@@ -4,6 +4,10 @@ import { exactSession, tmuxArgv, tmuxLiteral } from "@morndo/node-ops";
 
 const run = promisify(execFile);
 
+// send-keys -l does not expand formats; only a trailing ";" ends the tmux command (tmux-cli.ts rule for "\;").
+const sendKeysLiteral = (text: string): string =>
+  text.endsWith(";") ? `${text.slice(0, -1)}\\;` : text;
+
 export type SignInTerminal = {
   open(id: string, command: readonly string[]): Promise<void>;
   screen(id: string): Promise<string>;
@@ -40,7 +44,7 @@ export function tmuxTerminal(socket: string): SignInTerminal {
       }
     },
     async type(id, text) {
-      await tmux(["send-keys", "-t", pane(id), "-l", text]);
+      await tmux(["send-keys", "-t", pane(id), "-l", "--", sendKeysLiteral(text)]);
     },
     async enter(id) {
       await tmux(["send-keys", "-t", pane(id), "Enter"]);
