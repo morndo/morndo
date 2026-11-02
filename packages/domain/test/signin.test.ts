@@ -1,7 +1,7 @@
 // Sign-in from the app (ADR-0039): the pure rules. Locked by the keryx run app-sign-in.
 import { describe, expect, it } from "vitest";
 import {
-  ACCOUNT_NAME, SIGNIN_FRESH_MS, SIGNIN_TTL_MS, acceptsCode, cardTitle, checkTarget, linkAllowed, settle, targetKey, type SignIn,
+  SIGNIN_ACCOUNT, SIGNIN_FRESH_MS, SIGNIN_TTL_MS, acceptsCode, cardTitle, checkTarget, linkAllowed, settle, targetKey, type SignIn,
 } from "../src/signin.ts";
 
 const now = 1_800_000_000_000;
@@ -13,8 +13,8 @@ const live = (over: Partial<SignIn> = {}): SignIn => ({
 
 describe("sign-in rules (ADR-0039)", () => {
   it("names accounts as the pool does: main, or a short lowercase name", () => {
-    for (const ok of ["main", "a1", "a8", "work-2", "x_y"]) expect(ACCOUNT_NAME.test(ok)).toBe(true);
-    for (const bad of ["", "A1", "../a1", "a/b", "-a", "a".repeat(32), "a1 ", ".claude"]) expect(ACCOUNT_NAME.test(bad)).toBe(false);
+    for (const ok of ["main", "a1", "a8", "work-2", "x_y"]) expect(SIGNIN_ACCOUNT.test(ok)).toBe(true);
+    for (const bad of ["", "A1", "../a1", "a/b", "-a", "a".repeat(32), "a1 ", ".claude"]) expect(SIGNIN_ACCOUNT.test(bad)).toBe(false);
   });
 
   it("checks a target: a known runtime, a node name, an account name; Cursor signs in its main account only", () => {
