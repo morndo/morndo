@@ -415,7 +415,7 @@ fn unknown_frames_lines_that_are_not_json_and_stderr_are_notices() {
     );
     let unknown = rig.out(json!({"type": "something_new", "payload": 1}));
     assert!(
-        matches!(&unknown[0], Event::Notice { level: NoticeLevel::Warn, text } if text.contains("something_new"))
+        matches!(&unknown[0], Event::Notice { level: NoticeLevel::Info, text } if text.contains("something_new"))
     );
     let stderr = rig.feed(Record::new(
         Channel::Stderr,
