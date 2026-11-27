@@ -94,6 +94,10 @@ struct NoBounce: NSViewRepresentable {
                     scroll.verticalScrollElasticity = .none
                     scroll.horizontalScrollElasticity = .none
                     scroll.hasHorizontalScroller = false
+                    // The bar's own parts (page buttons) are not controls a person presses; they are not buttons to
+                    // assistive tools either, so none shows up as an unnamed button.
+                    scroll.verticalScroller?.setAccessibilityElement(false)
+                    scroll.verticalScroller?.setAccessibilityChildren([])
                     return
                 }
                 parent = current.superview

@@ -69,7 +69,9 @@ struct PagePane: View {
                 Toolbar(model: model)
                 Rectangle().fill(Palette.line).frame(height: 1)
                 if let notice = model.notice {
-                    NoticeBar(notice: notice) { Task { await model.retry() } }
+                    NoticeBar(words: notice.words, tone: notice == .unreachable ? Palette.bad : Palette.warn, action: ("Try again", { Task { await model.retry() } }))
+                } else if let linkNotice = model.linkNotice {
+                    NoticeBar(words: linkNotice, tone: Palette.muted, action: ("Dismiss", { model.dismissLinkNotice() }))
                 }
                 ScrollView {
                     PageContent(model: model)
@@ -190,24 +192,25 @@ struct Breadcrumb: View {
     }
 }
 
-/// The hub cannot be reached, or is being reached again: said in words, with a way to try now.
+/// A quiet line under the toolbar: the hub cannot be reached, or a link opened nothing; with a way to go on.
 private struct NoticeBar: View {
-    let notice: AppModel.Notice
-    let retry: () -> Void
+    let words: String
+    let tone: Color
+    let action: (String, () -> Void)
 
     var body: some View {
         HStack(spacing: 10) {
-            Dot(color: notice == .unreachable ? Palette.bad : Palette.warn)
-            Text(notice.words).font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.text2)
+            Dot(color: tone)
+            Text(words).font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.text2)
             Spacer(minLength: 8)
-            Button("Try again", action: retry)
+            Button(action.0, action: action.1)
                 .buttonStyle(PillButtonStyle(kind: .quiet, small: true))
-                .accessibilityIdentifier("notice.retry")
+                .accessibilityIdentifier("notice.action")
         }
         .padding(.horizontal, Tokens.Space.sp4)
         .padding(.vertical, 8)
         .background(Palette.surface)
-        .landmark("shell.notice", label: notice.words)
+        .landmark("shell.notice", label: words)
     }
 }
 

@@ -13,6 +13,8 @@ struct LaunchOptions: Equatable {
     var windowSize: CGSize?
     /// Start without saved window, sidebar or chat state (`--reset-state`).
     var resetState: Bool
+    /// A place to open once the hub has answered (`--open decision/d1`): see `LinkPlace`.
+    var open: String? = nil
 
     /// A value that is missing or does not make sense is ignored, not fatal.
     static func parse(_ arguments: [String]) -> LaunchOptions {
@@ -30,7 +32,7 @@ struct LaunchOptions: Equatable {
             let parts = text.split(separator: "x").compactMap { Double($0) }
             if parts.count == 2, parts[0] > 0, parts[1] > 0 { size = CGSize(width: parts[0], height: parts[1]) }
         }
-        return LaunchOptions(hubURL: url("--hub-url"), hubURLDev: url("--hub-url-dev"), viewer: value("--viewer"), windowSize: size, resetState: arguments.contains("--reset-state"))
+        return LaunchOptions(hubURL: url("--hub-url"), hubURLDev: url("--hub-url-dev"), viewer: value("--viewer"), windowSize: size, resetState: arguments.contains("--reset-state"), open: value("--open"))
     }
 }
 
