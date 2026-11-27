@@ -56,7 +56,9 @@ impl Mock {
         let shared = state.clone();
         tokio::spawn(async move {
             loop {
-                let Ok((stream, _)) = listener.accept().await else { return };
+                let Ok((stream, _)) = listener.accept().await else {
+                    return;
+                };
                 let state = shared.clone();
                 tokio::spawn(async move { serve(stream, state).await });
             }
@@ -65,7 +67,11 @@ impl Mock {
     }
 
     pub fn route(&self, target: &str, status: u16, body: &str) {
-        self.state.lock().unwrap().routes.insert(target.to_string(), (status, body.to_string()));
+        self.state
+            .lock()
+            .unwrap()
+            .routes
+            .insert(target.to_string(), (status, body.to_string()));
     }
 
     pub fn script(&self, steps: Vec<FeedStep>) {
@@ -114,11 +120,17 @@ async fn serve(mut stream: TcpStream, state: Arc<Mutex<State>>) {
         .filter_map(|l| l.split_once(':'))
         .map(|(k, v)| (k.trim().to_lowercase(), v.trim().to_string()))
         .collect();
-    if headers.get("upgrade").is_some_and(|v| v.eq_ignore_ascii_case("websocket")) {
+    if headers
+        .get("upgrade")
+        .is_some_and(|v| v.eq_ignore_ascii_case("websocket"))
+    {
         feed(stream, head, target, state).await;
         return;
     }
-    let length: usize = headers.get("content-length").and_then(|v| v.parse().ok()).unwrap_or(0);
+    let length: usize = headers
+        .get("content-length")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
     let mut body = head[end..].to_vec();
     while body.len() < length {
         let n = stream.read(&mut buf).await.unwrap_or(0);
@@ -130,12 +142,27 @@ async fn serve(mut stream: TcpStream, state: Arc<Mutex<State>>) {
     let path = target.split('?').next().unwrap_or("").to_string();
     let reply = {
         let mut s = state.lock().unwrap();
-        s.requests.push(Seen { method, target: target.clone(), headers, body });
-        s.routes.get(&target).or_else(|| s.routes.get(&path)).cloned()
+        s.requests.push(Seen {
+            method,
+            target: target.clone(),
+            headers,
+            body,
+        });
+        s.routes
+            .get(&target)
+            .or_else(|| s.routes.get(&path))
+            .cloned()
     };
     let (status, body) = reply.unwrap_or((404, r#"{"status":404}"#.to_string()));
-    let ctype = if status >= 400 { "application/problem+json" } else { "application/json" };
-    let out = format!("HTTP/1.1 {status} X\r\ncontent-type: {ctype}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+    let ctype = if status >= 400 {
+        "application/problem+json"
+    } else {
+        "application/json"
+    };
+    let out = format!(
+        "HTTP/1.1 {status} X\r\ncontent-type: {ctype}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    );
     let _ = stream.write_all(out.as_bytes()).await;
 }
 
@@ -145,13 +172,20 @@ async fn feed(stream: TcpStream, head: Vec<u8>, target: String, state: Arc<Mutex
         let mut s = state.lock().unwrap();
         s.feeds.push(target);
         let n = s.feeds.len();
-        let script = s.scripts.get(n - 1).or_else(|| s.scripts.last()).cloned().unwrap_or_default();
+        let script = s
+            .scripts
+            .get(n - 1)
+            .or_else(|| s.scripts.last())
+            .cloned()
+            .unwrap_or_default();
         let (tx, rx) = mpsc::unbounded_channel();
         s.live.push(tx);
         (script, rx)
     };
     let replay = Replay { head, stream };
-    let Ok(mut ws) = tokio_tungstenite::accept_async(replay).await else { return };
+    let Ok(mut ws) = tokio_tungstenite::accept_async(replay).await else {
+        return;
+    };
     let mut rx = rx;
     for step in script {
         match step {
@@ -183,7 +217,11 @@ struct Replay {
 }
 
 impl tokio::io::AsyncRead for Replay {
-    fn poll_read(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>, buf: &mut tokio::io::ReadBuf<'_>) -> std::task::Poll<std::io::Result<()>> {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
         if !self.head.is_empty() {
             let n = self.head.len().min(buf.remaining());
             let chunk: Vec<u8> = self.head.drain(..n).collect();
@@ -195,13 +233,23 @@ impl tokio::io::AsyncRead for Replay {
 }
 
 impl tokio::io::AsyncWrite for Replay {
-    fn poll_write(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>, buf: &[u8]) -> std::task::Poll<std::io::Result<usize>> {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
         std::pin::Pin::new(&mut self.stream).poll_write(cx, buf)
     }
-    fn poll_flush(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
         std::pin::Pin::new(&mut self.stream).poll_flush(cx)
     }
-    fn poll_shutdown(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
         std::pin::Pin::new(&mut self.stream).poll_shutdown(cx)
     }
 }
@@ -215,7 +263,10 @@ pub struct Recorder {
 
 impl FeedListener for Recorder {
     fn on_frame(&self, frame: Vec<u8>) {
-        self.frames.lock().unwrap().push(String::from_utf8(frame).unwrap());
+        self.frames
+            .lock()
+            .unwrap()
+            .push(String::from_utf8(frame).unwrap());
     }
     fn on_state(&self, state: ConnectionState) {
         self.states.lock().unwrap().push(state);

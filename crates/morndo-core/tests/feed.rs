@@ -9,17 +9,26 @@ use common::{FeedStep, Mock, Recorder, until};
 use morndo_core::{Backoff, ConnectionState, HubClient};
 
 fn fast() -> Backoff {
-    Backoff { initial: Duration::from_millis(20), max: Duration::from_millis(80) }
+    Backoff {
+        initial: Duration::from_millis(20),
+        max: Duration::from_millis(80),
+    }
 }
 
 fn frame(seq: u64) -> String {
-    format!(r#"{{"type":"lane.changed","laneId":"l{seq}","seq":{seq},"at":"2026-11-16T07:15:00+01:00"}}"#)
+    format!(
+        r#"{{"type":"lane.changed","laneId":"l{seq}","seq":{seq},"at":"2026-11-16T07:15:00+01:00"}}"#
+    )
 }
 
 #[tokio::test]
 async fn frames_arrive_in_order_and_the_state_is_connected() {
     let mock = Mock::start().await;
-    mock.script(vec![FeedStep::Send(frame(1)), FeedStep::Send(frame(2)), FeedStep::Send(frame(3))]);
+    mock.script(vec![
+        FeedStep::Send(frame(1)),
+        FeedStep::Send(frame(2)),
+        FeedStep::Send(frame(3)),
+    ]);
     let client = HubClient::with_backoff(mock.url.clone(), None, fast()).unwrap();
     let recorder = Arc::new(Recorder::default());
     client.subscribe(recorder.clone());
@@ -33,7 +42,8 @@ async fn frames_arrive_in_order_and_the_state_is_connected() {
 #[tokio::test]
 async fn the_viewer_rides_on_the_feed_url() {
     let mock = Mock::start().await;
-    let client = HubClient::with_backoff(mock.url.clone(), Some("lea-brandt".into()), fast()).unwrap();
+    let client =
+        HubClient::with_backoff(mock.url.clone(), Some("lea-brandt".into()), fast()).unwrap();
     let recorder = Arc::new(Recorder::default());
     client.subscribe(recorder.clone());
     until("a connection", || !mock.feeds().is_empty()).await;
@@ -44,16 +54,30 @@ async fn the_viewer_rides_on_the_feed_url() {
 #[tokio::test]
 async fn a_dropped_connection_reconnects_and_resumes_after_the_last_seq() {
     let mock = Mock::start().await;
-    mock.script(vec![FeedStep::Send(frame(1)), FeedStep::Send(frame(2)), FeedStep::Drop]);
+    mock.script(vec![
+        FeedStep::Send(frame(1)),
+        FeedStep::Send(frame(2)),
+        FeedStep::Drop,
+    ]);
     mock.script(vec![FeedStep::Send(frame(3))]);
-    let client = HubClient::with_backoff(mock.url.clone(), Some("lea-brandt".into()), fast()).unwrap();
+    let client =
+        HubClient::with_backoff(mock.url.clone(), Some("lea-brandt".into()), fast()).unwrap();
     let recorder = Arc::new(Recorder::default());
     client.subscribe(recorder.clone());
     until("the replayed frame", || recorder.frames().len() == 3).await;
     assert_eq!(recorder.frames(), [frame(1), frame(2), frame(3)]);
-    assert_eq!(mock.feeds(), ["/api/cockpit/feed?as=lea-brandt", "/api/cockpit/feed?as=lea-brandt&after=2"]);
+    assert_eq!(
+        mock.feeds(),
+        [
+            "/api/cockpit/feed?as=lea-brandt",
+            "/api/cockpit/feed?as=lea-brandt&after=2"
+        ]
+    );
     let states = recorder.states();
-    assert!(states.contains(&ConnectionState::Reconnecting), "reported the loss: {states:?}");
+    assert!(
+        states.contains(&ConnectionState::Reconnecting),
+        "reported the loss: {states:?}"
+    );
     assert_eq!(states.last(), Some(&ConnectionState::Connected));
     client.close();
 }
@@ -61,14 +85,21 @@ async fn a_dropped_connection_reconnects_and_resumes_after_the_last_seq() {
 #[tokio::test]
 async fn after_a_reset_the_next_connection_asks_for_no_cursor() {
     let mock = Mock::start().await;
-    mock.script(vec![FeedStep::Send(frame(5)), FeedStep::Send(r#"{"type":"feed.reset"}"#.into()), FeedStep::Drop]);
+    mock.script(vec![
+        FeedStep::Send(frame(5)),
+        FeedStep::Send(r#"{"type":"feed.reset"}"#.into()),
+        FeedStep::Drop,
+    ]);
     mock.script(vec![]);
     let client = HubClient::with_backoff(mock.url.clone(), None, fast()).unwrap();
     let recorder = Arc::new(Recorder::default());
     client.subscribe(recorder.clone());
     until("the second connection", || mock.feeds().len() == 2).await;
     assert_eq!(mock.feeds(), ["/api/cockpit/feed", "/api/cockpit/feed"]);
-    assert!(recorder.frames().iter().any(|f| f.contains("feed.reset")), "the reset reaches the app");
+    assert!(
+        recorder.frames().iter().any(|f| f.contains("feed.reset")),
+        "the reset reaches the app"
+    );
     client.close();
 }
 
@@ -81,20 +112,35 @@ async fn an_unreachable_hub_goes_reconnecting_then_offline_and_recovers_on_its_o
     let client = HubClient::with_backoff(format!("http://{addr}"), None, fast()).unwrap();
     let recorder = Arc::new(Recorder::default());
     client.subscribe(recorder.clone());
-    until("offline", || recorder.states().contains(&ConnectionState::Offline)).await;
-    assert_eq!(recorder.states().first(), Some(&ConnectionState::Reconnecting));
+    until("offline", || {
+        recorder.states().contains(&ConnectionState::Offline)
+    })
+    .await;
+    assert_eq!(
+        recorder.states().first(),
+        Some(&ConnectionState::Reconnecting)
+    );
     // The hub comes up on that port.
     let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
     let state = Arc::new(std::sync::Mutex::new(common::State::default()));
-    state.lock().unwrap().scripts.push(vec![FeedStep::Send(frame(1))]);
+    state
+        .lock()
+        .unwrap()
+        .scripts
+        .push(vec![FeedStep::Send(frame(1))]);
     tokio::spawn(async move {
         loop {
-            let Ok((stream, _)) = listener.accept().await else { return };
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
             let state = state.clone();
             tokio::spawn(async move { common::serve_for_tests(stream, state).await });
         }
     });
-    until("connected again", || recorder.states().last() == Some(&ConnectionState::Connected)).await;
+    until("connected again", || {
+        recorder.states().last() == Some(&ConnectionState::Connected)
+    })
+    .await;
     until("its frame", || recorder.frames().len() == 1).await;
     client.close();
 }
@@ -103,7 +149,15 @@ async fn an_unreachable_hub_goes_reconnecting_then_offline_and_recovers_on_its_o
 async fn close_stops_the_feed_for_good() {
     let mock = Mock::start().await;
     mock.script(vec![FeedStep::Send(frame(1)), FeedStep::Drop]);
-    let client = HubClient::with_backoff(mock.url.clone(), None, Backoff { initial: Duration::from_millis(200), max: Duration::from_millis(200) }).unwrap();
+    let client = HubClient::with_backoff(
+        mock.url.clone(),
+        None,
+        Backoff {
+            initial: Duration::from_millis(200),
+            max: Duration::from_millis(200),
+        },
+    )
+    .unwrap();
     let recorder = Arc::new(Recorder::default());
     client.subscribe(recorder.clone());
     until("the first frame", || recorder.frames().len() == 1).await;
@@ -114,14 +168,21 @@ async fn close_stops_the_feed_for_good() {
 
 #[test]
 fn backoff_grows_stays_under_its_cap_and_is_jittered() {
-    let backoff = Backoff { initial: Duration::from_millis(500), max: Duration::from_secs(15) };
+    let backoff = Backoff {
+        initial: Duration::from_millis(500),
+        max: Duration::from_secs(15),
+    };
     for attempt in 0..40 {
         let ceiling = (backoff.initial * 2u32.saturating_pow(attempt.min(10))).min(backoff.max);
         for _ in 0..50 {
             let delay = backoff.delay(attempt);
-            assert!(delay <= ceiling, "attempt {attempt}: {delay:?} over {ceiling:?}");
+            assert!(
+                delay <= ceiling,
+                "attempt {attempt}: {delay:?} over {ceiling:?}"
+            );
         }
     }
-    let spread: std::collections::HashSet<u128> = (0..50).map(|_| backoff.delay(6).as_millis()).collect();
+    let spread: std::collections::HashSet<u128> =
+        (0..50).map(|_| backoff.delay(6).as_millis()).collect();
     assert!(spread.len() > 5, "delays vary");
 }
