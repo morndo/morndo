@@ -1126,6 +1126,7 @@ scenario(["K43"], "who did it", async () => {
   const { c: late } = await connect(d, "late");
   const snap = await late.request("session.subscribe", { sessionId: sid });
   ok((snap.snapshot?.items ?? []).find((i: any) => i.kind === "user")?.by === "alice-client", "K43 the snapshot keeps who sent each message");
+  ok((snap.snapshot?.items ?? []).some((i: any) => i.kind === "notice" && /interrupt/i.test(i.text ?? "") && i.by === "bob-client"), `K43 the snapshot keeps who interrupted: the interruption's notice names them (${short((snap.snapshot?.items ?? []).filter((i: any) => i.kind === "notice").map((i: any) => [i.text, i.by ?? null]))})`);
   const { c: replay } = await connect(d, "replay");
   await replay.request("session.subscribe", { sessionId: sid, fromSeq: 1 });
   await replay.waitFor(() => replay.of(sid).some(n => n.event.type === "interrupted"), 8000, "replayed interrupt").catch(() => undefined);
@@ -1266,6 +1267,13 @@ scenario(["K48"], "tail", async () => {
   const lines = (t: string) => t.split("\n").filter(Boolean).length;
   ok(now.status === 0 && all.status === 0 && now.stdout.includes("echo: SCENARIO echo turn 20") && lines(now.stdout) < lines(all.stdout) * 0.8,
     `K48 tail without --from draws the state now (the conversation, not every state change and turn of its history) (${lines(now.stdout)} lines against ${lines(all.stdout)})`);
+  const tcwd = join(d.root, "term"); mkdirSync(tcwd);
+  const t = (await c.request("session.create", { engine: "pty", cwd: tcwd, title: "screen", pty: { command: ["/bin/sh", "-c", "printf 'screen-mark-%s\\n' 42; sleep 30"], cols: 80, rows: 24 } })).session.sessionId;
+  await c.request("session.subscribe", { sessionId: t });
+  await c.waitFor(() => c.of(t).some(n => n.event.type === "output" && Buffer.from(n.event.data, "base64").toString("utf8").includes("screen-mark-42")), 8000, "terminal output").catch(() => undefined);
+  const screen = spawnSync(bin, ["--socket", d.ready.socket, "tail", t], { encoding: "utf8", timeout: 10000 });
+  ok(screen.status === 0 && screen.stdout.includes("screen-mark-42"), `K48 tail without --from shows a terminal session's screen (${screen.status}, ${screen.stdout.includes("screen-mark-42") ? "screen shown" : "nothing of the screen"})`);
+  await c.request("session.stop", { sessionId: t, force: true });
   c.close(); await d.teardown();
 });
 
