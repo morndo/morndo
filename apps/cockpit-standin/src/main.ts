@@ -1,11 +1,15 @@
+import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { realpathSync } from "node:fs";
+import type { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { commandErrors, contractVersion, validate, type Command, type UploadInput } from "@morndo/cockpit-api";
 import { WebSocketServer } from "ws";
 import { image } from "./artwork.ts";
 import { Feed } from "./feed.ts";
 import { Idempotency } from "./idempotency.ts";
+import { LaneSessions, type SessionHost } from "./lane-sessions.ts";
+import { relaySessions } from "./session-relay.ts";
 import { Uploads } from "./uploads.ts";
 import { BASE, definitionFor, matchRoute, missing, Problem } from "./protocol.ts";
 import { DEMO_AT, World, type Module } from "./world.ts";
@@ -103,7 +107,7 @@ function afterParam(query: URLSearchParams): number | null {
   return after;
 }
 
-export async function start(module: Module, port: number, clock?: () => string): Promise<{ port: number; close: () => Promise<void> }> {
+export async function start(module: Module, port: number, clock?: () => string, host?: SessionHost): Promise<{ port: number; close: () => Promise<void> }> {
   const started = Date.now();
   const now = clock ?? (() => new Date(Date.parse(DEMO_AT) + Date.now() - started).toISOString());
   const worlds = new Map<Module, World>();
@@ -113,11 +117,18 @@ export async function start(module: Module, port: number, clock?: () => string):
   };
   let active = module;
   const worldOf = (): World => {
-    const world = worlds.get(active) ?? new World(active, origin);
+    const world = worlds.get(active) ?? new World(active, origin, host ? () => `new-${randomUUID()}` : undefined);
     worlds.set(active, world);
     return world;
   };
   const feed = new Feed();
+  const sessions = new LaneSessions(host, (world, events) => feed.publish(world, events, now()));
+  const hubDate = () => new Date(Date.parse(now())).toUTCString();
+  const refuseUpgrade = (socket: Duplex, problem: Problem["body"]) => {
+    if (!validate("ApiError", problem).ok) { socket.destroy(); return; }
+    const body = JSON.stringify(problem);
+    socket.end(`HTTP/1.1 ${problem.status} ${problem.title}\r\ncontent-type: application/problem+json\r\ncockpit-contract: ${contractVersion}\r\nDate: ${hubDate()}\r\ncontent-length: ${Buffer.byteLength(body)}\r\nconnection: close\r\n\r\n${body}`);
+  };
   const idempotency = new Idempotency();
   const uploads = new Uploads(origin);
   const tick = (world: World) => {
@@ -136,10 +147,14 @@ export async function start(module: Module, port: number, clock?: () => string):
     }
   };
   const ws = new WebSocketServer({ noServer: true, maxPayload: 1024 });
-  ws.on("headers", headers => headers.push(`cockpit-contract: ${contractVersion}`));
+  const relay = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 * 1024 });
+  for (const webSockets of [ws, relay]) {
+    webSockets.on("headers", headers => headers.push(`cockpit-contract: ${contractVersion}`, `Date: ${hubDate()}`));
+    webSockets.on("wsClientError", (_error, socket) => refuseUpgrade(socket, new Problem("badRequest", "Invalid WebSocket upgrade.").body));
+  }
   const server = createServer((req, res) => {
     // The Date header is the hub's clock (the demo clock here), so clients judge windows such as undoUntilAt by it.
-    res.setHeader("date", new Date(Date.parse(now())).toUTCString());
+    res.setHeader("date", hubDate());
     void (async () => {
       requireLocal(req);
       const url = parseUrl(req);
@@ -151,7 +166,7 @@ export async function start(module: Module, port: number, clock?: () => string):
         res.setHeader("allow", Object.keys(route.operations).map(value => value.toUpperCase()).join(", "));
         throw new Problem("methodNotAllowed", "That method is not available on this route.");
       }
-      if (operation["x-websocket-message"]) throw new Problem("badRequest", "Use a WebSocket to read the feed.");
+      if (operation.responses["101"]) throw new Problem("badRequest", "Use a WebSocket for this route.");
       const world = worldOf();
       const reader = url.searchParams.get("as");
       const viewer = world.viewer(reader);
@@ -167,6 +182,12 @@ export async function start(module: Module, port: number, clock?: () => string):
           }
           const audience = world.notificationAudience(command);
           const effect = world.act(command, viewer);
+          for (const event of effect.events) {
+            if (event.type === "lane.filed") sessions.file(world, event.laneId, command.type === "lane.file" ? command.engine : undefined);
+          }
+          if (command.type === "lane.act" && effect.laneId && (command.act === "stop" || command.act === "restart")) {
+            sessions.act(world, effect.laneId, command.act);
+          }
           const settings = command.type.startsWith("pin.") || command.type === "prefs.set" || command.type === "topic.seen" || command.type === "since.edit";
           const privateTo = (event: (typeof effect.events)[number]) =>
             settings || event.type === "drafts.changed" || (command.type === "decisionRight.set" && event.type === "prefs.changed") ? viewer.id : undefined;
@@ -227,23 +248,24 @@ export async function start(module: Module, port: number, clock?: () => string):
     try {
       requireLocal(req);
       const url = parseUrl(req);
-      if (!matchRoute(url.pathname)?.operations.get?.["x-websocket-message"]) throw missing("route");
+      const route = matchRoute(url.pathname);
+      if (!route?.operations.get?.responses["101"]) throw missing("route");
       const world = worldOf();
       const id = url.searchParams.get("as");
       const viewer = world.viewer(id);
+      if (route.path === `${BASE}/sessions`) {
+        relay.handleUpgrade(req, socket, head, client => {
+          relaySessions(client, host?.socketPath, viewer.id, sessionId => sessions.canUse(worldOf(), sessionId, viewer.id));
+        });
+        return;
+      }
       const after = afterParam(url.searchParams);
       tick(world);
       ws.handleUpgrade(req, socket, head, client => {
         feed.subscribe(client, { world: id ? () => world : worldOf, viewer: id ? () => viewer.id : () => worldOf().owner.id, named: Boolean(id) }, after);
       });
     } catch (error) {
-      const problem = refused(error).body;
-      if (!validate("ApiError", problem).ok) {
-        socket.destroy();
-        return;
-      }
-      const body = JSON.stringify(problem);
-      socket.end(`HTTP/1.1 ${problem.status} ${problem.title}\r\ncontent-type: application/problem+json\r\ncockpit-contract: ${contractVersion}\r\ncontent-length: ${Buffer.byteLength(body)}\r\nconnection: close\r\n\r\n${body}`);
+      refuseUpgrade(socket, refused(error).body);
     }
   });
   await new Promise<void>((resolve, reject) => {
@@ -254,6 +276,7 @@ export async function start(module: Module, port: number, clock?: () => string):
   const ping = setInterval(() => feed.ping(), 25000);
   const updates = setInterval(() => {
     for (const world of worlds.values()) tick(world);
+    sessions.maintain();
   }, 1000);
   const cleanup = setInterval(() => {
     idempotency.sweep();
@@ -262,16 +285,22 @@ export async function start(module: Module, port: number, clock?: () => string):
   const address = server.address();
   const bound = typeof address === "object" && address ? address.port : port;
   console.log(`cockpit-standin listening on http://127.0.0.1:${bound}`);
+  let closed: Promise<void> | undefined;
   return {
     port: bound,
-    close: () => new Promise((resolve, reject) => {
-      clearInterval(ping);
-      clearInterval(updates);
-      clearInterval(cleanup);
-      feed.close();
-      ws.close();
-      server.close(error => error ? reject(error) : resolve());
-    }),
+    close: () => closed ??= Promise.all([
+      new Promise<void>((resolve, reject) => {
+        clearInterval(ping);
+        clearInterval(updates);
+        clearInterval(cleanup);
+        feed.close();
+        for (const client of relay.clients) client.terminate();
+        ws.close();
+        relay.close();
+        server.close(error => error ? reject(error) : resolve());
+      }),
+      sessions.close(),
+    ]).then(() => {}),
   };
 }
 
@@ -288,11 +317,19 @@ function invokedDirectly(): boolean {
 if (invokedDirectly()) {
   const module = argument("--module", "gtm");
   const port = Number(argument("--port", "0"));
-  if ((module !== "gtm" && module !== "dev") || !Number.isInteger(port) || port < 0 || port > 65535) {
-    console.error("Use --module gtm|dev and --port 0..65535.");
+  const socketPath = argument("--sessiond-socket", "");
+  const cwd = argument("--session-cwd", "");
+  if ((module !== "gtm" && module !== "dev") || !Number.isInteger(port) || port < 0 || port > 65535 || Boolean(socketPath) !== Boolean(cwd)) {
+    console.error("Use --module gtm|dev and --port 0..65535. Provide --sessiond-socket and --session-cwd together.");
     process.exitCode = 1;
   } else {
-    start(module, port).catch((error: unknown) => {
+    start(module, port, undefined, socketPath && cwd ? { socketPath, cwd } : undefined).then(hub => {
+      const stop = () => {
+        void hub.close().catch(() => { process.exitCode = 1; });
+      };
+      process.once("SIGINT", stop);
+      process.once("SIGTERM", stop);
+    }).catch((error: unknown) => {
       console.error(error instanceof Error ? error.message : error);
       process.exitCode = 1;
     });

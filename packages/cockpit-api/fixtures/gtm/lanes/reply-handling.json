@@ -1,4 +1,5 @@
 {
+  "session": null,
   "id": "reply-handling",
   "topicId": "outbound",
   "title": "Meetings from replies",

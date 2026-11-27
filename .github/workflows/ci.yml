@@ -290,6 +290,7 @@ jobs:
       - run: cargo run --locked -p cockpit-api --bin export-schema -- --check
 
       - run: node scripts/cockpit-contract-check.ts
+      - run: node packages/session-api/scripts/generate.ts --check
 
       - name: Check compatibility and released baselines
         env:
@@ -345,3 +346,4 @@ jobs:
       - run: cargo build --locked --release -p sessions
 
       - run: node scripts/sessions-check.ts --bin target/release --times
+      - run: node scripts/cockpit-contract-v5-check.ts --sessions-bin target/release

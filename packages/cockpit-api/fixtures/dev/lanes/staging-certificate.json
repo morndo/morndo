@@ -1,4 +1,5 @@
 {
+  "session": null,
   "id": "staging-certificate",
   "topicId": "infra",
   "title": "Staging certificate",
