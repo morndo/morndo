@@ -1,7 +1,8 @@
 import type { InitializeParams, Request, Response } from "@morndo/session-api";
 import type { WebSocket } from "ws";
-import { NO_HOST, rpcError, SessionRpc } from "./session-rpc.ts";
+import { NO_HOST, rpcError, SESSION_OUTPUT_LIMIT, SessionRpc } from "./session-rpc.ts";
 
+const MAX_PENDING = 128;
 const SESSION_METHODS = new Set([
   "session.get", "session.subscribe", "session.unsubscribe", "session.history", "session.item",
   "session.send", "session.answer", "session.interrupt", "session.input", "session.resize",
@@ -21,7 +22,7 @@ export function relaySessions(client: WebSocket, path: string | undefined, perso
   };
   const send = (line: string) => {
     if (client.readyState !== client.OPEN) return;
-    if (client.bufferedAmount > 8 * 1024 * 1024) {
+    if (client.bufferedAmount > SESSION_OUTPUT_LIMIT) {
       client.close(1013, "Reconnect to resume");
       return;
     }
@@ -33,12 +34,17 @@ export function relaySessions(client: WebSocket, path: string | undefined, perso
     if (!mayWork(sessionId)) { end(sessionId); return; }
     if (notice.method === "session.resync") subscriptions.delete(sessionId);
     send(line);
-  }, 128) : null;
+  }, {
+    maxPending: MAX_PENDING,
+    onDisconnect: () => client.close(1012, "The session host restarted. Reconnect to resume."),
+  }) : null;
 
   client.once("close", () => upstream?.close());
   client.on("error", () => client.terminate());
 
   let initialized = false;
+  let handshake: Promise<boolean> | undefined;
+  let waiting = 0;
   client.on("message", (data, binary) => {
     const reply = (frame: Response) => send(JSON.stringify(frame));
     const fail = (id: Response["id"], code: number, message: string) => reply(rpcError(id, { code, message }));
@@ -69,30 +75,49 @@ export function relaySessions(client: WebSocket, path: string | undefined, perso
         return;
       }
       const identity = { protocolVersion, client: { name: person, version } } satisfies InitializeParams;
-      upstream.call(method, { ...identity }, frame => {
-        if (!frame.error) initialized = true;
-        if (hasId) reply({ ...frame, id: id ?? null });
+      handshake = new Promise(resolve => {
+        upstream.call(method, { ...identity }, frame => {
+          if (!frame.error) initialized = true;
+          if (hasId) reply({ ...frame, id: id ?? null });
+          resolve(initialized);
+        });
       });
       return;
     }
-    if (!initialized) { error(-32600, "Initialize the connection before calling session methods."); return; }
 
-    const subscription = method === "session.subscribe" ? { active: false } : undefined;
-    if (subscription) subscriptions.set(sessionId, subscription);
-    if (method === "session.unsubscribe") subscriptions.delete(sessionId);
-    upstream.call(method, params, frame => {
-      const isLatest = subscription && subscriptions.get(sessionId) === subscription;
-      // An in-flight response may also contain session data, including a subscription snapshot.
-      if (!mayWork(sessionId)) {
-        if (isLatest) end(sessionId);
-        forbidden();
-        return;
-      }
-      if (isLatest) {
-        if (frame.error) subscriptions.delete(sessionId);
-        else subscription.active = true;
-      }
-      if (hasId) reply({ ...frame, id: id ?? null });
-    });
+    const forward = () => {
+      if (client.readyState !== client.OPEN) return;
+      // A queued call must still be allowed when it is sent to the daemon.
+      if (!mayWork(sessionId)) { forbidden(); return; }
+      const subscription = method === "session.subscribe" ? { active: false } : undefined;
+      if (subscription) subscriptions.set(sessionId, subscription);
+      if (method === "session.unsubscribe") subscriptions.delete(sessionId);
+      upstream.call(method, params, frame => {
+        const isLatest = subscription && subscriptions.get(sessionId) === subscription;
+        // An in-flight response may also contain session data, including a subscription snapshot.
+        if (!mayWork(sessionId)) {
+          if (isLatest) end(sessionId);
+          forbidden();
+          return;
+        }
+        if (isLatest) {
+          if (frame.error) subscriptions.delete(sessionId);
+          else subscription.active = true;
+        }
+        if (hasId) reply({ ...frame, id: id ?? null });
+      });
+    };
+    const notInitialized = () => error(-32600, "Initialize the connection before calling session methods.");
+    if (initialized) forward();
+    else if (!handshake) notInitialized();
+    else if (waiting >= MAX_PENDING) error(-32603, "Too many outstanding session calls.");
+    else {
+      waiting++;
+      void handshake.then(ready => {
+        waiting--;
+        if (ready) forward();
+        else notInitialized();
+      });
+    }
   });
 }
