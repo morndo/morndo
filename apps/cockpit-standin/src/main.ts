@@ -138,6 +138,8 @@ export async function start(module: Module, port: number, clock?: () => string):
   const ws = new WebSocketServer({ noServer: true, maxPayload: 1024 });
   ws.on("headers", headers => headers.push(`cockpit-contract: ${contractVersion}`));
   const server = createServer((req, res) => {
+    // The Date header is the hub's clock (the demo clock here), so clients judge windows such as undoUntilAt by it.
+    res.setHeader("date", new Date(Date.parse(now())).toUTCString());
     void (async () => {
       requireLocal(req);
       const url = parseUrl(req);
