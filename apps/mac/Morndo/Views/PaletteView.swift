@@ -43,7 +43,7 @@ struct PaletteView: View {
             }
             .frame(maxWidth: 640)
             .background(RoundedRectangle(cornerRadius: Tokens.Radius.rXl).fill(Palette.raised))
-            .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.rXl).stroke(Palette.rim, lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.rXl).stroke(Palette.rim, lineWidth: 1).allowsHitTesting(false))
             .clipShape(RoundedRectangle(cornerRadius: Tokens.Radius.rXl))
             .shadow(color: .black.opacity(0.62), radius: 40, y: 28)
             .padding(.top, 90)

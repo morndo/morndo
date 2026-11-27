@@ -30,7 +30,7 @@ struct ChatPanel: View {
         }
         .padding(.top, 14).padding(.horizontal, 16).padding(.bottom, 16)
         .background(RoundedRectangle(cornerRadius: Tokens.Radius.r2xl).fill(Palette.raised))
-        .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.r2xl).stroke(Palette.rim, lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.r2xl).stroke(Palette.rim, lineWidth: 1).allowsHitTesting(false))
         .shadow(color: .black.opacity(0.62), radius: 40, y: 28)
         .shadow(color: .black.opacity(0.4), radius: 6, y: 2)
         .landmark("chat.panel", label: "Chat")
@@ -103,7 +103,7 @@ struct ChatPanel: View {
                     .buttonStyle(.plain)
                     .font(Fonts.sans(Tokens.FontSize.fsSm)).foregroundStyle(Palette.text2)
                     .padding(.horizontal, 12).frame(height: 30)
-                    .overlay(Capsule().stroke(Color(Tokens.Color.line2), lineWidth: 1))
+                    .overlay(Capsule().stroke(Color(Tokens.Color.line2), lineWidth: 1).allowsHitTesting(false))
                     .accessibilityIdentifier("chat.suggestion")
                 }
             }
@@ -141,7 +141,7 @@ struct ChatPanel: View {
         }
         .padding(Tokens.Space.sp2)
         .background(RoundedRectangle(cornerRadius: Tokens.Radius.rXl).fill(Palette.field))
-        .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.rXl).stroke(composing ? Palette.edge : Palette.rim, lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.rXl).stroke(composing ? Palette.edge : Palette.rim, lineWidth: 1).allowsHitTesting(false))
     }
 }
 

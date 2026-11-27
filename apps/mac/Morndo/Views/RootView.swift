@@ -116,7 +116,7 @@ private struct ToastView: View {
         }
         .padding(.leading, 14).padding(.trailing, 6).padding(.vertical, 6)
         .background(RoundedRectangle(cornerRadius: Tokens.Radius.rXl).fill(Palette.raised))
-        .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.rXl).stroke(Palette.rim, lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.rXl).stroke(Palette.rim, lineWidth: 1).allowsHitTesting(false))
         .shadow(color: .black.opacity(0.5), radius: 20, y: 10)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("shell.toast")

@@ -413,8 +413,8 @@ struct DecisionBar: View {
             }
             .padding(10)
             .frame(maxWidth: 832)
-            .background(Capsule().fill(Palette.field.opacity(0.94)))
-            .overlay(Capsule().stroke(Palette.rim, lineWidth: 1))
+            .background(Capsule().fill(Palette.field.opacity(0.94)).allowsHitTesting(false))
+            .overlay(Capsule().stroke(Palette.rim, lineWidth: 1).allowsHitTesting(false))
             .shadow(color: .black.opacity(0.5), radius: 22, y: 14)
             .padding(.horizontal, 36)
             .padding(.bottom, 16)
@@ -432,7 +432,7 @@ struct DecisionBar: View {
         switch action {
         case .approve:
             Button { Task { await decision.approve() } } label: {
-                HStack(spacing: 7) { IconView(name: "check"); Text(decision.approveLabel).lineLimit(1) }.fixedSize()
+                HStack(spacing: 7) { IconView(name: "check"); Text(decision.approveLabel).lineLimit(1).fixedSize() }
             }
             .buttonStyle(PillButtonStyle(kind: .ink)).controlSize(.large)
             .accessibilityLabel(decision.approveLabel)
