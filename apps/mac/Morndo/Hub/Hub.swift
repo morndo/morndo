@@ -1,0 +1,96 @@
+// What the app asks of a hub. The real one is the Rust core (CoreHub); the tests play a scripted one.
+
+import Foundation
+
+/// Where the live feed's connection stands.
+enum HubConnection: Sendable, Equatable {
+    case connected
+    case reconnecting
+    case offline
+}
+
+/// What the feed brings: a frame of the contract, or a change of the connection.
+enum FeedSignal: Sendable {
+    case frame(Cockpit.FeedFrame)
+    /// A frame this reader could not read at all: whatever it was, read everything again.
+    case unreadable
+    case state(HubConnection)
+}
+
+protocol FeedSubscription: Sendable {
+    func cancel()
+}
+
+/// A call to the hub that did not give an answer.
+enum HubFailure: Error, Equatable, Sendable {
+    case http(status: Int, problem: Cockpit.ApiError?)
+    case unreachable(String)
+    case undecodable(String)
+
+    /// What to tell the person, in plain words. `record` names what was asked for ("decision", "page").
+    func words(record: String = "page") -> String {
+        switch self {
+        case .unreachable:
+            return "The hub cannot be reached."
+        case .undecodable:
+            return "The hub sent something this app cannot read yet. Update Morndo."
+        case .http(let status, let problem):
+            switch status {
+            case 403: return "You are not allowed to do that."
+            case 404: return "That \(record) is not there any more."
+            case 400, 409, 422:
+                if let detail = problem?.detail, !detail.isEmpty { return detail }
+                return status == 409 ? "That can no longer be changed. Reload to see where it stands." : "The hub did not accept that."
+            case 429: return "Too many requests. Wait a moment and try again."
+            default: return problem?.detail.isEmpty == false ? problem!.detail : "The hub could not do that."
+            }
+        }
+    }
+}
+
+protocol Hub: Sendable {
+    /// Reads a view. `path` is relative to the cockpit API ("/brief", "/decisions/d1").
+    func get(_ path: String) async throws -> Data
+    /// Sends a command as JSON and returns the hub's reply.
+    func act(_ command: Data) async throws -> Data
+    /// Follows the feed until the subscription is cancelled; the first state is reported at once.
+    func subscribe(_ onSignal: @escaping @Sendable (FeedSignal) -> Void) -> any FeedSubscription
+    func close()
+}
+
+extension Hub {
+    func read<T: Decodable & Sendable>(_ type: T.Type, _ path: String) async throws -> T {
+        let data = try await get(path)
+        do {
+            return try JSONDecoder().decode(T.self, from: data)
+        } catch {
+            throw HubFailure.undecodable("\(path): \(error)")
+        }
+    }
+
+    /// Sends a command. The reply is nil when the hub accepted the command but sent something this reader cannot read
+    /// (a newer hub): the command was done either way, so that is not an error.
+    @discardableResult
+    func send(_ command: Cockpit.Command) async throws -> Cockpit.CommandResult? {
+        let reply = try await act(JSONEncoder().encode(command))
+        return try? JSONDecoder().decode(Cockpit.CommandResult.self, from: reply)
+    }
+}
+
+/// A hub's address and the person it answers as.
+struct HubEndpoint: Equatable, Sendable {
+    var url: URL
+    var viewer: String?
+}
+
+/// What stands in for a hub when none is set: every call fails as unreachable.
+struct OfflineHub: Hub {
+    func get(_ path: String) async throws -> Data { throw HubFailure.unreachable("no hub address") }
+    func act(_ command: Data) async throws -> Data { throw HubFailure.unreachable("no hub address") }
+    func subscribe(_ onSignal: @escaping @Sendable (FeedSignal) -> Void) -> any FeedSubscription { NoSubscription() }
+    func close() {}
+}
+
+struct NoSubscription: FeedSubscription {
+    func cancel() {}
+}

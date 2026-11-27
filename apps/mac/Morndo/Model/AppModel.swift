@@ -1,0 +1,333 @@
+import Foundation
+import Observation
+
+/// The window's state: which module, which page, the chat and the palette, and the live connection. It holds no
+/// business rules; every view is what the hub computed for this reader (ADR-0045, decision 3).
+@MainActor @Observable
+final class AppModel {
+    enum Module: String, CaseIterable, Sendable {
+        case gtm, dev
+
+        var name: String { self == .gtm ? "Go-to-market" : "Development" }
+    }
+
+    enum Notice: Equatable, Sendable {
+        case reconnecting
+        case unreachable
+
+        var words: String {
+            switch self {
+            case .reconnecting: "Reconnecting to the hub\u{2026}"
+            case .unreachable: "The hub cannot be reached. Morndo keeps trying and shows it again as soon as it answers."
+            }
+        }
+    }
+
+    let options: LaunchOptions
+    private let store: any SettingsStore
+    private let makeHub: (HubEndpoint) -> any Hub
+
+    private(set) var module: Module = .gtm
+    private(set) var page: Page = .brief
+    private(set) var hub: any Hub = OfflineHub()
+    private(set) var sidebar: SidebarModel
+    private(set) var brief: BriefModel
+    private(set) var queue: QueueModel
+    private(set) var chat: ChatModel
+    private(set) var palette: PaletteModel
+    private(set) var decision: DecisionModel?
+    private(set) var workspace: Cockpit.WorkspaceView?
+    private(set) var connection: HubConnection = .connected
+    private(set) var chatOpen = false
+    private(set) var paletteOpen = false
+    private(set) var toast: String?
+    private(set) var sidebarWidth: Double
+    var sidebarVisible = true
+    var addressSheetOpen = false
+
+    private var subscription: (any FeedSubscription)?
+    private var history: [Page] = [.brief]
+    private var cursor = 0
+    private var toastTask: Task<Void, Never>?
+
+    init(options: LaunchOptions, store: any SettingsStore, makeHub: @escaping (HubEndpoint) -> any Hub) {
+        self.options = options
+        self.store = store
+        self.makeHub = makeHub
+        if options.resetState { store.reset() }
+        sidebarWidth = SidebarWidth.clamp(store.double(for: .sidebarWidth) ?? SidebarWidth.standard)
+        let offline = OfflineHub()
+        sidebar = SidebarModel(hub: offline)
+        brief = BriefModel(hub: offline)
+        queue = QueueModel(hub: offline)
+        chat = ChatModel(hub: offline)
+        palette = PaletteModel(hub: offline)
+        if !options.resetState, let saved = store.string(for: .module), let module = Module(rawValue: saved) { self.module = module }
+    }
+
+    // MARK: Hubs
+
+    private func url(for module: Module) -> URL? {
+        switch module {
+        case .gtm: options.hubURL ?? store.string(for: .hubURL).flatMap(URL.init(string:))
+        case .dev: options.hubURLDev ?? store.string(for: .hubURLDev).flatMap(URL.init(string:))
+        }
+    }
+
+    var availableModules: [Module] { Module.allCases.filter { url(for: $0) != nil } }
+
+    /// True until a hub address is known, from the launch arguments or from Settings.
+    var needsAddress: Bool { url(for: .gtm) == nil && url(for: .dev) == nil }
+
+    var savedAddress: String { url(for: .gtm)?.absoluteString ?? "" }
+    var savedDevAddress: String { url(for: .dev)?.absoluteString ?? "" }
+
+    private func connect(_ module: Module) {
+        subscription?.cancel()
+        hub.close()
+        self.module = module
+        guard let url = url(for: module) else {
+            hub = OfflineHub()
+            sidebar = SidebarModel(hub: hub); brief = BriefModel(hub: hub); queue = QueueModel(hub: hub); chat = ChatModel(hub: hub); palette = PaletteModel(hub: hub)
+            return
+        }
+        let next = makeHub(HubEndpoint(url: url, viewer: options.viewer))
+        hub = next
+        sidebar = SidebarModel(hub: next)
+        brief = BriefModel(hub: next)
+        queue = QueueModel(hub: next)
+        chat = ChatModel(hub: next)
+        palette = PaletteModel(hub: next)
+        decision = nil
+        workspace = nil
+        connection = .connected
+        page = .brief
+        history = [.brief]
+        cursor = 0
+        chatOpen = false
+        paletteOpen = false
+    }
+
+    func start() async {
+        connect(module)
+        guard !needsAddress else { return }
+        await loadAll()
+        listen()
+    }
+
+    private func listen() {
+        subscription?.cancel()
+        subscription = hub.subscribe { [weak self] signal in
+            Task { @MainActor in await self?.handle(signal) }
+        }
+    }
+
+    func switchModule(to next: Module) async {
+        guard next != module, availableModules.contains(next) else { return }
+        store.set(next.rawValue, for: .module)
+        connect(next)
+        await loadAll()
+        listen()
+    }
+
+    /// Saves the hub addresses (Settings) and starts again with them.
+    func setAddresses(gtm: String, dev: String) async {
+        store.set(gtm.trimmingCharacters(in: .whitespaces).isEmpty ? nil : gtm.trimmingCharacters(in: .whitespaces), for: .hubURL)
+        store.set(dev.trimmingCharacters(in: .whitespaces).isEmpty ? nil : dev.trimmingCharacters(in: .whitespaces), for: .hubURLDev)
+        addressSheetOpen = false
+        await start()
+    }
+
+    // MARK: Reading
+
+    private func loadAll() async {
+        async let side: Void = sidebar.load()
+        async let work: Void = loadWorkspace()
+        async let current: Void = loadCurrentPage()
+        _ = await (side, work, current)
+    }
+
+    private func loadWorkspace() async {
+        workspace = try? await hub.read(Cockpit.WorkspaceView.self, "/workspace")
+    }
+
+    /// Reads what the page in front needs.
+    func loadCurrentPage() async {
+        switch page {
+        case .brief: await brief.load()
+        case .decide: await queue.load()
+        case .decision: await decision?.load()
+        default: break
+        }
+        if chatOpen { await chat.load() }
+    }
+
+    // MARK: The feed
+
+    func handle(_ signal: FeedSignal) async {
+        switch signal {
+        case .frame(let frame):
+            await refresh(FeedRouter.affected(by: frame))
+        case .unreadable:
+            await refresh(.all)
+        case .state(let state):
+            let regained = state == .connected && connection != .connected
+            connection = state
+            if regained { await refresh(.all) }
+        }
+    }
+
+    private func refresh(_ views: FeedRouter.Views) async {
+        guard !views.isEmpty else { return }
+        let sidebar = views.contains(.sidebar) ? self.sidebar : nil
+        let brief = views.contains(.brief) ? self.brief : nil
+        let queue = views.contains(.queue) && page == .decide ? self.queue : nil
+        let decision = views.contains(.decision) ? self.decision : nil
+        let chat = views.contains(.thread) && chatOpen ? self.chat : nil
+        async let a: Void = sidebar?.load() ?? ()
+        async let b: Void = brief?.load() ?? ()
+        async let c: Void = queue?.load() ?? ()
+        async let d: Void = decision?.load() ?? ()
+        async let e: Void = chat?.load() ?? ()
+        _ = await (a, b, c, d, e)
+    }
+
+    func retry() async {
+        await refresh(.all)
+        if workspace == nil { await loadWorkspace() }
+    }
+
+    var notice: Notice? {
+        switch connection {
+        case .offline: .unreachable
+        case .reconnecting: .reconnecting
+        case .connected: sidebar.view == nil && sidebar.failure != nil ? .unreachable : nil
+        }
+    }
+
+    // MARK: Navigation
+
+    func navigate(to next: Page) {
+        guard next != page else { closeOverlays(); return }
+        if cursor < history.count - 1 { history.removeSubrange((cursor + 1)...) }
+        history.append(next)
+        cursor = history.count - 1
+        show(next)
+    }
+
+    var canGoBack: Bool { cursor > 0 }
+    var canGoForward: Bool { cursor < history.count - 1 }
+
+    func goBack() { if canGoBack { cursor -= 1; show(history[cursor]) } }
+    func goForward() { if canGoForward { cursor += 1; show(history[cursor]) } }
+
+    private func show(_ next: Page) {
+        page = next
+        closeOverlays()
+        if case .decision(let id) = next {
+            if decision?.id != id { decision = DecisionModel(hub: hub, id: id) }
+        } else {
+            decision = nil
+        }
+    }
+
+    private func closeOverlays() {
+        chatOpen = false
+        paletteOpen = false
+    }
+
+    /// A pin: a page, a skill macro (opens New lane with the skill filled in), or a link.
+    func open(pin: Cockpit.Pin) {
+        if pin.kind == .skill, let run = pin.run {
+            openPalette(query: run + " ")
+        } else if let target = pin.target {
+            // A page pin that points at a decision is the Decide queue; the decision is only where it was last pointing.
+            navigate(to: pin.kind == .page && target.kind == .decision ? .decide : Page(target: target))
+        }
+    }
+
+    var breadcrumb: [String] {
+        switch page {
+        case .decision: decision?.breadcrumb ?? ["Decide", "Decision"]
+        case .topic(let id): [module.name, sidebar.view?.groups.first(where: { $0.id == id })?.name ?? page.title]
+        case .lane(let id): [module.name, sidebar.view?.groups.flatMap(\.lanes).first(where: { $0.id == id })?.title ?? page.title]
+        default: [module.name, page.title]
+        }
+    }
+
+    // MARK: Chat and palette
+
+    func toggleChat() {
+        if chatOpen { chatOpen = false; return }
+        paletteOpen = false
+        chat.open(page)
+        chatOpen = true
+        Task { await chat.load() }
+    }
+
+    func closeChat() { chatOpen = false }
+
+    /// Opens the chat on the thread of a page (the decision page's "Change something").
+    func openChat(on place: Page) {
+        paletteOpen = false
+        chat.open(place)
+        chatOpen = true
+        Task { await chat.load() }
+    }
+
+    func openPalette(query: String = "") {
+        palette.query = query
+        paletteOpen = true
+        Task { await palette.load() }
+    }
+
+    func closePalette() { paletteOpen = false }
+
+    func togglePalette() {
+        if paletteOpen { closePalette() } else { openPalette() }
+    }
+
+    /// Escape: closes what is on top (the palette, then the chat). False when there was nothing to close.
+    @discardableResult
+    func escape() -> Bool {
+        if paletteOpen { paletteOpen = false; return true }
+        if chatOpen { chatOpen = false; return true }
+        return false
+    }
+
+    /// Return in the palette.
+    func runPalette() async {
+        let outcome = await palette.run()
+        switch outcome {
+        case .filed, .ranSkill:
+            paletteOpen = false
+            if let receipt = palette.receipt { show(toast: receipt) }
+            await refresh([.sidebar, .brief])
+        case .pickedEngine, .needsWords, .failed:
+            break
+        }
+    }
+
+    func show(toast text: String) {
+        toast = text
+        toastTask?.cancel()
+        toastTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            if !Task.isCancelled { self?.toast = nil }
+        }
+    }
+
+    func dismissToast() { toast = nil }
+
+    // MARK: Sidebar width
+
+    func setSidebarWidth(_ width: Double) {
+        sidebarWidth = SidebarWidth.clamp(width)
+        store.set(sidebarWidth, for: .sidebarWidth)
+    }
+
+    func resetSidebarWidth() { setSidebarWidth(SidebarWidth.standard) }
+
+    /// An arrow key on the focused edge: one step narrower (-1) or wider (+1).
+    func nudgeSidebar(by direction: Double) { setSidebarWidth(sidebarWidth + direction * SidebarWidth.step) }
+}
