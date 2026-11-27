@@ -5,6 +5,7 @@
 //! answer is resolved exactly when it reached the process" simple to keep true.
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -59,6 +60,14 @@ pub enum Cmd {
     Unsubscribe { conn_id: u64 },
     /// A replay finished feeding a connection.
     ReplayDone { conn_id: u64, generation: u64 },
+    /// Older items of the conversation, oldest first.
+    History {
+        before: Option<String>,
+        limit: usize,
+        reply: Reply,
+    },
+    /// One item, whole.
+    Item { item_id: String, reply: Reply },
     /// A user message.
     Send { text: String, reply: Reply },
     /// An answer to an action.
@@ -142,6 +151,7 @@ struct Link {
     tx: mpsc::UnboundedSender<ToKeeper>,
 }
 
+#[allow(clippy::large_enum_variant)] // one per session, never moved around
 enum Eng {
     Claude(ClaudeEngine),
     Pty(PtyEngine),
@@ -178,6 +188,7 @@ struct Inflight {
 }
 
 struct Sub {
+    cancelled: Arc<AtomicBool>,
     conn_id: u64,
     out: Arc<OutQueue>,
     live: bool,
@@ -194,6 +205,10 @@ struct Pending {
     started: bool,
 }
 
+/// How many live events may wait behind a replay before its client is told to resync.
+const MAX_BUFFERED: usize = 200_000;
+/// How many bytes of a replay may wait in a connection's queue at once.
+const REPLAY_ROOM: usize = 512 * 1024;
 /// How many events a replay reads at once.
 const REPLAY_CHUNK: u64 = 500;
 /// How many bytes a client may leave unread before its connection is closed.
@@ -221,6 +236,7 @@ struct Actor {
     inflight: VecDeque<Inflight>,
     resolving: HashSet<String>,
     held: Vec<(String, Reply)>,
+    waiting_answers: Vec<(AnswerParams, String, Reply)>,
     issued: HashSet<String>,
     env: BTreeMap<String, String>,
     request_counter: u64,
@@ -254,6 +270,13 @@ fn initial_info(meta: &Meta) -> SessionInfo {
     }
 }
 
+fn resync_line(session_id: &str, last_seq: u64) -> Arc<str> {
+    let params = json!({"sessionId": session_id, "lastSeq": last_seq});
+    Arc::from(format!(
+        r#"{{"jsonrpc":"2.0","method":"session.resync","params":{params}}}"#
+    ))
+}
+
 fn notification_line(envelope: &EventEnvelope) -> Arc<str> {
     let params = serde_json::to_string(envelope).unwrap_or_default();
     Arc::from(format!(
@@ -267,6 +290,7 @@ pub async fn create(
     params: CreateParams,
     session_id: String,
     short: String,
+    created_at: Timestamp,
 ) -> Result<SessionHandle, ErrorObject> {
     let env = params.env.clone().unwrap_or_default();
     let mut stored = params.clone();
@@ -279,7 +303,7 @@ pub async fn create(
             .clone()
             .unwrap_or_else(|| default_title(&params)),
         cwd: params.cwd.clone(),
-        created_at: Timestamp::now(),
+        created_at,
         params: stored,
         env_names: env.keys().cloned().collect(),
         run: 1,
@@ -320,6 +344,7 @@ pub async fn create(
         inflight: VecDeque::new(),
         resolving: HashSet::new(),
         held: Vec::new(),
+        waiting_answers: Vec::new(),
         issued: HashSet::new(),
         env,
         request_counter: 0,
@@ -404,6 +429,7 @@ pub async fn recover(ctx: Arc<Context>, dir: SessionDir) -> anyhow::Result<Sessi
         inflight: VecDeque::new(),
         resolving: HashSet::new(),
         held: Vec::new(),
+        waiting_answers: Vec::new(),
         issued: HashSet::new(),
         env: BTreeMap::new(),
         request_counter: 0,
@@ -485,8 +511,7 @@ impl Actor {
         let run = self.meta.run;
         let run_dir = self.dir.run(run);
         let socket = launch::keeper_socket(&self.ctx.run_dir, &self.meta.short, run);
-        let mut env: BTreeMap<String, String> = std::env::vars().collect();
-        env.extend(self.env.clone());
+        let env = launch::child_env(std::env::vars_os(), &self.env);
         let resume_id = self
             .meta
             .params
@@ -839,18 +864,27 @@ impl Actor {
         if self.subs.is_empty() {
             return;
         }
+        let last = self.log.last_seq();
+        let session_id = self.meta.session_id.clone();
         for envelope in envelopes {
             let line = notification_line(envelope);
             self.subs.retain_mut(|sub| {
                 if sub.out.is_closed() {
+                    sub.cancelled.store(true, Ordering::SeqCst);
                     return false;
                 }
                 if sub.live {
-                    sub.out.push(line.clone())
-                } else {
-                    sub.buffered.push(line.clone());
-                    sub.buffered.len() < 200_000
+                    return sub.out.push(line.clone());
                 }
+                sub.buffered.push(line.clone());
+                if sub.buffered.len() < MAX_BUFFERED {
+                    return true;
+                }
+                // too far behind a replay to catch up: say so, then end the subscription
+                sub.cancelled.store(true, Ordering::SeqCst);
+                sub.out.purge(sub.generation);
+                sub.out.push(resync_line(&session_id, last));
+                false
             });
         }
     }
@@ -865,6 +899,9 @@ impl Actor {
             }
         }
         for (_, reply) in std::mem::take(&mut self.held) {
+            let _ = reply.send(Err(err(ErrorCode::NotRunning, "the session ended")));
+        }
+        for (_, _, reply) in std::mem::take(&mut self.waiting_answers) {
             let _ = reply.send(Err(err(ErrorCode::NotRunning, "the session ended")));
         }
         self.resolving.clear();
@@ -907,6 +944,22 @@ impl Actor {
                 self.handshake_deadline = Some(tokio::time::Instant::now() + HANDSHAKE_WAIT);
             }
             self.write(tag, line, None);
+        }
+        self.flush_answers();
+    }
+
+    /// Whether everything the keeper had logged when the link was made has been read.
+    fn caught_up(&self) -> bool {
+        self.link.is_none() || self.cursor.offset >= self.caught_up_to
+    }
+
+    /// Takes the answers that waited for the catch-up after a restart.
+    fn flush_answers(&mut self) {
+        if self.waiting_answers.is_empty() || !self.caught_up() {
+            return;
+        }
+        for (params, by, reply) in std::mem::take(&mut self.waiting_answers) {
+            self.answer(params, by, reply);
         }
     }
 
@@ -951,7 +1004,8 @@ impl Actor {
     }
 
     fn write_user(&mut self, text: &str, reply: Reply) {
-        let frame = json!({"type": "user", "message": {"role": "user", "content": text}, "parent_tool_use_id": null, "session_id": ""});
+        let frame = json!({"type": "user", "uuid": uuid::Uuid::new_v4().to_string(),
+            "message": {"role": "user", "content": text}, "parent_tool_use_id": null, "session_id": ""});
         self.write(Tag::User, format!("{frame}\n"), Some(reply));
     }
 
@@ -1004,7 +1058,7 @@ impl Actor {
                 self.subscribe(conn, id, from_seq);
                 self.start_now().await;
             }
-            Cmd::Unsubscribe { conn_id } => self.subs.retain(|s| s.conn_id != conn_id),
+            Cmd::Unsubscribe { conn_id } => self.drop_subs(conn_id),
             Cmd::ReplayDone {
                 conn_id,
                 generation,
@@ -1021,6 +1075,23 @@ impl Actor {
                         }
                     }
                 }
+            }
+            Cmd::History {
+                before,
+                limit,
+                reply,
+            } => {
+                let (items, more) = self.projection.history(before.as_deref(), limit);
+                let _ = reply.send(Ok(json!({"items": items, "more": more})));
+            }
+            Cmd::Item { item_id, reply } => {
+                let _ = reply.send(match self.projection.item(&item_id) {
+                    Some(item) => Ok(json!({"item": item})),
+                    None => Err(err(
+                        ErrorCode::InvalidParams,
+                        format!("there is no item {item_id}"),
+                    )),
+                });
             }
             Cmd::Send { text, reply } => self.send(text, reply),
             Cmd::Answer { params, by, reply } => self.answer(params, by, reply),
@@ -1177,6 +1248,11 @@ impl Actor {
     }
 
     fn answer(&mut self, params: AnswerParams, by: String, reply: Reply) {
+        if !self.caught_up() {
+            // an answer the keeper logged before a crash must count first: wait until the backlog is read
+            self.waiting_answers.push((params, by, reply));
+            return;
+        }
         let gone = || {
             err(
                 ErrorCode::ActionGone,
@@ -1276,9 +1352,20 @@ impl Actor {
         self.env = before;
     }
 
+    /// Ends a connection's subscription: a running replay stops and what it queued is taken back.
+    fn drop_subs(&mut self, conn_id: u64) {
+        self.subs.retain(|sub| {
+            if sub.conn_id != conn_id && !sub.out.is_closed() {
+                return true;
+            }
+            sub.cancelled.store(true, Ordering::SeqCst);
+            sub.out.purge(sub.generation);
+            false
+        });
+    }
+
     fn subscribe(&mut self, conn: ConnRef, id: Option<RequestId>, from_seq: Option<u64>) {
-        self.subs
-            .retain(|s| s.conn_id != conn.id && !s.out.is_closed());
+        self.drop_subs(conn.id);
         let last = self.log.last_seq();
         let replay = from_seq.map(|n| n.max(1)).filter(|n| *n <= last + 1);
         let result = match replay {
@@ -1303,7 +1390,9 @@ impl Actor {
         self.next_generation += 1;
         match replay {
             Some(from) if from <= last => {
+                let cancelled = Arc::new(AtomicBool::new(false));
                 self.subs.push(Sub {
+                    cancelled: cancelled.clone(),
                     conn_id: conn.id,
                     out: conn.out.clone(),
                     live: false,
@@ -1316,10 +1405,12 @@ impl Actor {
                     from,
                     last,
                     generation,
+                    cancelled,
                     self.cmd_tx.clone(),
                 ));
             }
             _ => self.subs.push(Sub {
+                cancelled: Arc::new(AtomicBool::new(false)),
                 conn_id: conn.id,
                 out: conn.out,
                 live: true,
@@ -1336,10 +1427,14 @@ async fn replay_task(
     from: u64,
     to: u64,
     generation: u64,
+    cancelled: Arc<AtomicBool>,
     commands: mpsc::UnboundedSender<Cmd>,
 ) {
     let mut next = from;
     while next <= to {
+        if cancelled.load(Ordering::SeqCst) {
+            return;
+        }
         let end = (next + REPLAY_CHUNK - 1).min(to);
         let chunk = {
             let reader = reader.clone();
@@ -1350,7 +1445,14 @@ async fn replay_task(
             return;
         };
         for envelope in &envelopes {
-            if !conn.out.push_wait(notification_line(envelope)).await {
+            if cancelled.load(Ordering::SeqCst) {
+                return;
+            }
+            if !conn
+                .out
+                .push_replay(notification_line(envelope), generation, REPLAY_ROOM)
+                .await
+            {
                 return;
             }
         }

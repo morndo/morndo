@@ -106,13 +106,75 @@ async fn read_lines(
     }
 }
 
+/// How long a gateway connection may take to complete its upgrade.
+const UPGRADE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// How many gateway connections may wait for their upgrade at once; a newer one evicts the oldest.
+const MAX_WAITING_UPGRADES: usize = 64;
+
+/// The gateway connections that have not completed their upgrade. Idle sockets cannot keep anyone out: when
+/// there are too many, the oldest is told to go, so a client that connects now is always taken.
+pub struct Handshakes {
+    cap: usize,
+    next: std::sync::atomic::AtomicU64,
+    waiting: std::sync::Mutex<std::collections::VecDeque<(u64, tokio::sync::oneshot::Sender<()>)>>,
+}
+
+impl Handshakes {
+    /// A list that holds at most `cap` waiting connections.
+    pub fn new(cap: usize) -> Self {
+        Self {
+            cap,
+            next: std::sync::atomic::AtomicU64::new(1),
+            waiting: std::sync::Mutex::new(std::collections::VecDeque::new()),
+        }
+    }
+
+    /// Registers a connection that starts its upgrade; the receiver resolves if it is evicted.
+    pub fn admit(&self) -> (u64, tokio::sync::oneshot::Receiver<()>) {
+        let id = self.next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let mut waiting = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
+        waiting.push_back((id, tx));
+        while waiting.len() > self.cap {
+            if let Some((_, oldest)) = waiting.pop_front() {
+                let _ = oldest.send(());
+            }
+        }
+        (id, rx)
+    }
+
+    /// The connection finished (or gave up) its upgrade.
+    pub fn done(&self, id: u64) {
+        self.waiting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|(i, _)| *i != id);
+    }
+
+    /// How many connections are waiting.
+    pub fn len(&self) -> usize {
+        self.waiting.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
+    /// Whether none is waiting.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
 /// Accepts connections on the WebSocket gateway.
 pub async fn serve_ws(daemon: Arc<Daemon>, listener: TcpListener, token: String) {
     let token: Arc<[u8]> = Arc::from(token.into_bytes());
+    let waiting = Arc::new(Handshakes::new(MAX_WAITING_UPGRADES));
     loop {
         match listener.accept().await {
             Ok((stream, _)) => {
-                tokio::spawn(ws_connection(daemon.clone(), stream, token.clone()));
+                tokio::spawn(ws_connection(
+                    daemon.clone(),
+                    stream,
+                    token.clone(),
+                    waiting.clone(),
+                ));
             }
             Err(error) => {
                 eprintln!("sessiond: gateway accept failed: {error}");
@@ -144,7 +206,12 @@ fn bearer_matches(request: &Request, token: &[u8]) -> bool {
 
 // the handshake callback's error type is tungstenite's, and large
 #[allow(clippy::result_large_err)]
-async fn ws_connection(daemon: Arc<Daemon>, stream: tokio::net::TcpStream, token: Arc<[u8]>) {
+async fn ws_connection(
+    daemon: Arc<Daemon>,
+    stream: tokio::net::TcpStream,
+    token: Arc<[u8]>,
+    waiting: Arc<Handshakes>,
+) {
     let check = |request: &Request, response: Response| -> Result<Response, ErrorResponse> {
         if request.uri().path() != "/v1" {
             return Err(refuse(StatusCode::NOT_FOUND, "not found"));
@@ -157,9 +224,14 @@ async fn ws_connection(daemon: Arc<Daemon>, stream: tokio::net::TcpStream, token
     let config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
         .max_message_size(Some(MAX_LINE))
         .max_frame_size(Some(MAX_LINE));
-    let Ok(socket) =
-        tokio_tungstenite::accept_hdr_async_with_config(stream, check, Some(config)).await
-    else {
+    let (waiting_id, evicted) = waiting.admit();
+    let upgraded = tokio::select! {
+        socket = tokio_tungstenite::accept_hdr_async_with_config(stream, check, Some(config)) => socket.ok(),
+        _ = evicted => None,
+        () = tokio::time::sleep(UPGRADE_TIMEOUT) => None,
+    };
+    waiting.done(waiting_id);
+    let Some(socket) = upgraded else {
         return;
     };
     let conn = daemon.new_connection();

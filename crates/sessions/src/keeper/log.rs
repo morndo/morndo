@@ -1,6 +1,6 @@
 //! The keeper's append-only log.
 //!
-//! A record is `[channel u8][tag length u16 LE][data length u32 LE][tag][data]`. A record's offset is the
+//! A record is `[channel u8][tag length u32 LE][data length u32 LE][tag][data]`. A record's offset is the
 //! file position where it starts; the offset after it is where the next one starts. A torn record at the
 //! end of the file (a crash mid-write) is never read and is cut off when the log is opened for writing.
 
@@ -89,7 +89,7 @@ pub struct Record {
     pub data: Vec<u8>,
 }
 
-const HEADER: usize = 7;
+const HEADER: usize = 9;
 
 impl Record {
     /// A record.
@@ -105,7 +105,7 @@ impl Record {
     pub fn encode(&self) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(HEADER + self.tag.len() + self.data.len());
         bytes.push(self.channel as u8);
-        bytes.extend_from_slice(&(self.tag.len() as u16).to_le_bytes());
+        bytes.extend_from_slice(&(self.tag.len() as u32).to_le_bytes());
         bytes.extend_from_slice(&(self.data.len() as u32).to_le_bytes());
         bytes.extend_from_slice(&self.tag);
         bytes.extend_from_slice(&self.data);
@@ -117,8 +117,8 @@ impl Record {
     pub fn decode(bytes: &[u8]) -> Option<(Record, usize)> {
         let header = bytes.get(..HEADER)?;
         let channel = Channel::from_u8(header[0])?;
-        let tag_len = u16::from_le_bytes([header[1], header[2]]) as usize;
-        let data_len = u32::from_le_bytes([header[3], header[4], header[5], header[6]]) as usize;
+        let tag_len = u32::from_le_bytes([header[1], header[2], header[3], header[4]]) as usize;
+        let data_len = u32::from_le_bytes([header[5], header[6], header[7], header[8]]) as usize;
         let end = HEADER.checked_add(tag_len)?.checked_add(data_len)?;
         let body = bytes.get(HEADER..end)?;
         let (tag, data) = body.split_at(tag_len);
@@ -200,8 +200,8 @@ impl LogReader {
         let Some(channel) = Channel::from_u8(header[0]) else {
             return Ok(None);
         };
-        let tag_len = u16::from_le_bytes([header[1], header[2]]) as usize;
-        let data_len = u32::from_le_bytes([header[3], header[4], header[5], header[6]]) as usize;
+        let tag_len = u32::from_le_bytes([header[1], header[2], header[3], header[4]]) as usize;
+        let data_len = u32::from_le_bytes([header[5], header[6], header[7], header[8]]) as usize;
         let mut body = vec![0u8; tag_len + data_len];
         if read_full(&self.file, &mut body, offset + HEADER as u64)? < body.len() {
             return Ok(None);

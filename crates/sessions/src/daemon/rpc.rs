@@ -8,9 +8,9 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use session_api::*;
 
-use super::Daemon;
 use super::outq::OutQueue;
 use super::session::{Cmd, ConnRef, SessionHandle};
+use super::{Daemon, validate};
 
 /// One client connection.
 pub struct Conn {
@@ -257,9 +257,7 @@ async fn dispatch(
             let p: SetModelParams = params(value)?;
             let handle = daemon.get(&p.session_id).await?;
             claude_only(&handle)?;
-            if p.model.trim().is_empty() {
-                return Err(error(ErrorCode::InvalidParams, "a model needs a name"));
-            }
+            validate::model(&p.model).map_err(|m| error(ErrorCode::InvalidParams, m))?;
             handle
                 .call(|reply| Cmd::SetModel {
                     model: p.model,
@@ -272,9 +270,7 @@ async fn dispatch(
             let p: SetPermissionModeParams = params(value)?;
             let handle = daemon.get(&p.session_id).await?;
             claude_only(&handle)?;
-            if p.mode.trim().is_empty() {
-                return Err(error(ErrorCode::InvalidParams, "a mode needs a name"));
-            }
+            validate::permission_mode(&p.mode).map_err(|m| error(ErrorCode::InvalidParams, m))?;
             handle
                 .call(|reply| Cmd::SetPermissionMode {
                     mode: p.mode,
@@ -336,6 +332,32 @@ async fn dispatch(
             let handle = daemon.get(&p.session_id).await?;
             handle
                 .call(|reply| Cmd::Restart { env: p.env, reply })
+                .await
+                .map(Some)
+        }
+        "session.history" => {
+            let p: HistoryParams = params(value)?;
+            let handle = daemon.get(&p.session_id).await?;
+            claude_only(&handle)?;
+            let limit = p.limit.unwrap_or(50).clamp(1, 200) as usize;
+            handle
+                .call(|reply| Cmd::History {
+                    before: p.before,
+                    limit,
+                    reply,
+                })
+                .await
+                .map(Some)
+        }
+        "session.item" => {
+            let p: ItemParams = params(value)?;
+            let handle = daemon.get(&p.session_id).await?;
+            claude_only(&handle)?;
+            handle
+                .call(|reply| Cmd::Item {
+                    item_id: p.item_id,
+                    reply,
+                })
                 .await
                 .map(Some)
         }

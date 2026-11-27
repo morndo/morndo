@@ -53,11 +53,15 @@ impl Projection {
             Event::ItemStarted { item_id, kind } => {
                 let item = match kind {
                     ItemKind::Assistant => Item::Assistant {
+                        parent_tool_use_id: None,
+                        truncated: false,
                         item_id: item_id.clone(),
                         text: String::new(),
                         complete: false,
                     },
                     ItemKind::Thinking => Item::Thinking {
+                        parent_tool_use_id: None,
+                        truncated: false,
                         item_id: item_id.clone(),
                         text: String::new(),
                         complete: false,
@@ -152,13 +156,104 @@ impl Projection {
         &self.pending
     }
 
-    /// The state to hand a client that joins now.
+    /// The items before `before` (an item id; none means the end), at most `limit` of them, oldest first and cut
+    /// to [`ITEM_TEXT_LIMIT`]; and whether older ones remain.
+    pub fn history(&self, before: Option<&str>, limit: usize) -> (Vec<Item>, bool) {
+        let end = match before {
+            Some(id) => match self.positions.get(id) {
+                Some(&at) => at,
+                None => return (Vec::new(), false),
+            },
+            None => self.items.len(),
+        };
+        let start = end.saturating_sub(limit);
+        (self.items[start..end].iter().map(cut).collect(), start > 0)
+    }
+
+    /// One item, whole.
+    pub fn item(&self, id: &str) -> Option<Item> {
+        self.positions.get(id).map(|&at| self.items[at].clone())
+    }
+
+    /// The state to hand a client that joins now: the newest items that fit [`SNAPSHOT_BYTES`], each cut to
+    /// [`ITEM_TEXT_LIMIT`], and whether older ones exist.
     pub fn snapshot(&self) -> SessionSnapshot {
+        let mut used = 0usize;
+        let mut start = self.items.len();
+        let mut items = Vec::new();
+        while start > 0 {
+            let item = cut(&self.items[start - 1]);
+            let size = serde_json::to_string(&item).map_or(0, |text| text.len());
+            if used + size > SNAPSHOT_BYTES && !items.is_empty() {
+                break;
+            }
+            used += size;
+            items.push(item);
+            start -= 1;
+        }
+        items.reverse();
         SessionSnapshot {
             session: self.info(),
-            items: self.items.clone(),
+            items,
+            older_items: start > 0,
             pending_actions: self.pending.clone(),
             screen: self.screen.as_ref().map(Screen::snapshot),
         }
     }
+}
+
+/// The most text of one item a snapshot or a history page carries.
+pub const ITEM_TEXT_LIMIT: usize = 64 * 1024;
+/// The most serialized bytes of items a snapshot carries.
+pub const SNAPSHOT_BYTES: usize = 2 * 1024 * 1024;
+
+fn clip(text: &str) -> Option<String> {
+    if text.len() <= ITEM_TEXT_LIMIT {
+        return None;
+    }
+    let mut end = ITEM_TEXT_LIMIT;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    Some(text[..end].to_owned())
+}
+
+/// A copy of `item` whose text (or tool input) is cut to [`ITEM_TEXT_LIMIT`], marked `truncated` when it was.
+fn cut(item: &Item) -> Item {
+    let mut item = item.clone();
+    match &mut item {
+        Item::User {
+            text, truncated, ..
+        }
+        | Item::Assistant {
+            text, truncated, ..
+        }
+        | Item::Thinking {
+            text, truncated, ..
+        }
+        | Item::ToolResult {
+            text, truncated, ..
+        }
+        | Item::Notice {
+            text, truncated, ..
+        }
+        | Item::Compaction {
+            text, truncated, ..
+        } => {
+            if let Some(short) = clip(text) {
+                *text = short;
+                *truncated = true;
+            }
+        }
+        Item::ToolUse {
+            input, truncated, ..
+        } => {
+            let whole = input.to_string();
+            if let Some(short) = clip(&whole) {
+                *input = serde_json::Value::String(short);
+                *truncated = true;
+            }
+        }
+    }
+    item
 }

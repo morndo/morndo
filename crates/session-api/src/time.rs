@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
-/// A point in time, written as an RFC 3339 string in UTC with millisecond precision.
+/// A point in time, written as an RFC 3339 string in UTC with exactly three fractional digits.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Timestamp(pub String);
@@ -18,16 +18,32 @@ impl Timestamp {
         Self::from_datetime(OffsetDateTime::now_utc())
     }
 
-    /// A timestamp from a datetime.
+    /// A timestamp from a datetime. The fraction always has exactly three digits, so timestamps sort as text.
     pub fn from_datetime(at: OffsetDateTime) -> Self {
         let at = at.to_offset(time::UtcOffset::UTC);
-        let at = at
-            .replace_nanosecond(at.nanosecond() / 1_000_000 * 1_000_000)
-            .unwrap_or(at);
-        Self(
-            at.format(&Rfc3339)
-                .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_owned()),
-        )
+        Self(format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
+            at.year(),
+            u8::from(at.month()),
+            at.day(),
+            at.hour(),
+            at.minute(),
+            at.second(),
+            at.millisecond()
+        ))
+    }
+
+    /// A timestamp from milliseconds since the Unix epoch, if they are in range.
+    pub fn from_millis(millis: i64) -> Option<Self> {
+        OffsetDateTime::from_unix_timestamp_nanos(i128::from(millis) * 1_000_000)
+            .ok()
+            .map(Self::from_datetime)
+    }
+
+    /// The milliseconds since the Unix epoch, if the string parses.
+    pub fn millis(&self) -> Option<i64> {
+        let at = OffsetDateTime::parse(&self.0, &Rfc3339).ok()?;
+        i64::try_from(at.unix_timestamp_nanos() / 1_000_000).ok()
     }
 
     /// A timestamp from seconds since the Unix epoch (fractions allowed), if they are in range.

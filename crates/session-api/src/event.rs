@@ -33,7 +33,13 @@ pub enum ItemKind {
     Thinking,
 }
 
-/// One entry of a conversation.
+fn not(value: &bool) -> bool {
+    !*value
+}
+
+/// One entry of a conversation. Every item names the tool call it happened under (`parentToolUseId`, null for the
+/// main conversation), so a subagent's work nests under its call. `truncated` is set on an item whose text or
+/// input was cut to 64 KiB for a snapshot or a history page; `session.item` returns it whole.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(
     tag = "kind",
@@ -41,12 +47,17 @@ pub enum ItemKind {
     rename_all_fields = "camelCase"
 )]
 pub enum Item {
-    /// A message a client sent.
+    /// A message a client sent, or a subagent's prompt.
     User {
         /// The item's id.
         item_id: String,
         /// The message.
         text: String,
+        /// The tool call it happened under.
+        parent_tool_use_id: Option<String>,
+        /// Whether the text was cut.
+        #[serde(default, skip_serializing_if = "not")]
+        truncated: bool,
     },
     /// Text of the assistant. `itemId` is `<message id>:<block index>`, the same while it streams.
     Assistant {
@@ -56,6 +67,11 @@ pub enum Item {
         text: String,
         /// Whether the text is final.
         complete: bool,
+        /// The tool call it happened under.
+        parent_tool_use_id: Option<String>,
+        /// Whether the text was cut.
+        #[serde(default, skip_serializing_if = "not")]
+        truncated: bool,
     },
     /// Reasoning of the assistant.
     Thinking {
@@ -65,6 +81,11 @@ pub enum Item {
         text: String,
         /// Whether the text is final.
         complete: bool,
+        /// The tool call it happened under.
+        parent_tool_use_id: Option<String>,
+        /// Whether the text was cut.
+        #[serde(default, skip_serializing_if = "not")]
+        truncated: bool,
     },
     /// A tool call.
     ToolUse {
@@ -74,8 +95,13 @@ pub enum Item {
         tool_name: String,
         /// The call's id.
         tool_use_id: String,
-        /// The call's input.
+        /// The call's input; when cut, a string holding its first 64 KiB.
         input: Value,
+        /// The tool call it happened under.
+        parent_tool_use_id: Option<String>,
+        /// Whether the input was cut.
+        #[serde(default, skip_serializing_if = "not")]
+        truncated: bool,
     },
     /// The result of a tool call.
     ToolResult {
@@ -87,13 +113,37 @@ pub enum Item {
         text: String,
         /// Whether the tool failed.
         is_error: bool,
+        /// The tool call it happened under.
+        parent_tool_use_id: Option<String>,
+        /// Whether the text was cut.
+        #[serde(default, skip_serializing_if = "not")]
+        truncated: bool,
     },
     /// Something Claude Code said outside the conversation, such as "[Request interrupted by user]".
     Notice {
         /// The item's id.
         item_id: String,
-        /// What it said.
+        /// What it said, without the CLI's command tags.
         text: String,
+        /// The tool call it happened under.
+        parent_tool_use_id: Option<String>,
+        /// Whether the text was cut.
+        #[serde(default, skip_serializing_if = "not")]
+        truncated: bool,
+    },
+    /// The conversation was compacted: the earlier part is replaced by a summary.
+    Compaction {
+        /// The item's id.
+        item_id: String,
+        /// What started it: `manual` or `auto`.
+        trigger: String,
+        /// The summary Claude Code kept.
+        text: String,
+        /// The tool call it happened under.
+        parent_tool_use_id: Option<String>,
+        /// Whether the text was cut.
+        #[serde(default, skip_serializing_if = "not")]
+        truncated: bool,
     },
 }
 
@@ -106,7 +156,8 @@ impl Item {
             | Item::Thinking { item_id, .. }
             | Item::ToolUse { item_id, .. }
             | Item::ToolResult { item_id, .. }
-            | Item::Notice { item_id, .. } => item_id,
+            | Item::Notice { item_id, .. }
+            | Item::Compaction { item_id, .. } => item_id,
         }
     }
 }

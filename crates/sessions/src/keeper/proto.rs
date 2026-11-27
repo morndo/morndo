@@ -182,20 +182,21 @@ async fn read_raw<R: AsyncRead + Unpin>(reader: &mut R) -> io::Result<Option<(u8
 }
 
 fn tagged(tag: &[u8], data: &[u8]) -> Vec<u8> {
-    let mut payload = Vec::with_capacity(2 + tag.len() + data.len());
-    payload.extend_from_slice(&(tag.len() as u16).to_le_bytes());
+    let mut payload = Vec::with_capacity(4 + tag.len() + data.len());
+    payload.extend_from_slice(&(tag.len() as u32).to_le_bytes());
     payload.extend_from_slice(tag);
     payload.extend_from_slice(data);
     payload
 }
 
 fn untag(payload: &[u8]) -> io::Result<(Vec<u8>, Vec<u8>)> {
-    let len = u16::from_le_bytes([
-        *payload.first().ok_or_else(|| bad("short frame"))?,
-        *payload.get(1).ok_or_else(|| bad("short frame"))?,
-    ]) as usize;
-    let tag = payload.get(2..2 + len).ok_or_else(|| bad("short frame"))?;
-    Ok((tag.to_vec(), payload[2 + len..].to_vec()))
+    let len = u32::from_le_bytes(
+        word(payload, 0, 4)?
+            .try_into()
+            .map_err(|_| bad("short frame"))?,
+    ) as usize;
+    let tag = payload.get(4..4 + len).ok_or_else(|| bad("short frame"))?;
+    Ok((tag.to_vec(), payload[4 + len..].to_vec()))
 }
 
 fn word(payload: &[u8], at: usize, width: usize) -> io::Result<&[u8]> {
