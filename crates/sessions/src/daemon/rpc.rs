@@ -22,6 +22,9 @@ pub struct Conn {
     pub name: Mutex<String>,
     /// The sessions it subscribed to.
     pub subscribed: Mutex<HashSet<String>>,
+    /// One worker per session this connection talks to, so its requests to one session keep their order while
+    /// requests to different sessions never wait for each other.
+    pub lanes: Mutex<std::collections::HashMap<String, tokio::sync::mpsc::UnboundedSender<Value>>>,
 }
 
 impl Conn {
@@ -32,7 +35,7 @@ impl Conn {
         }
     }
 
-    fn name(&self) -> String {
+    pub(super) fn name(&self) -> String {
         self.name.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
@@ -60,6 +63,53 @@ fn id_of(value: &Value) -> Option<RequestId> {
     }
 }
 
+/// Takes one line from a client. Requests do not wait for each other: each runs on its own, except that the
+/// requests of one connection to one session keep their order. Responses come in any order; ids match them.
+/// `initialize` runs first and inline, because later requests name the client by it.
+pub async fn submit(daemon: &Arc<Daemon>, conn: &Arc<Conn>, line: &str) {
+    let value: Value = match serde_json::from_str(line) {
+        Ok(value) => value,
+        Err(e) => {
+            conn.send(&Response::err(
+                None,
+                error(
+                    ErrorCode::ParseError,
+                    format!("the line is not valid JSON: {e}"),
+                ),
+            ));
+            return;
+        }
+    };
+    if value.get("method").and_then(Value::as_str) == Some("initialize") {
+        handle_value(daemon, conn, value).await;
+        return;
+    }
+    let lane = value["params"]["sessionId"].as_str().map(str::to_owned);
+    match lane {
+        None => {
+            let (daemon, conn) = (daemon.clone(), conn.clone());
+            tokio::spawn(async move { handle_value(&daemon, &conn, value).await });
+        }
+        Some(session) => {
+            let mut lanes = conn.lanes.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(tx) = lanes.get(&session) {
+                if tx.send(value.clone()).is_ok() {
+                    return;
+                }
+            }
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
+            let _ = tx.send(value);
+            lanes.insert(session, tx);
+            let (daemon, conn) = (daemon.clone(), conn.clone());
+            tokio::spawn(async move {
+                while let Some(value) = rx.recv().await {
+                    handle_value(&daemon, &conn, value).await;
+                }
+            });
+        }
+    }
+}
+
 /// Handles one line from a client: answers it, or reports why it cannot.
 pub async fn handle_line(daemon: &Arc<Daemon>, conn: &Arc<Conn>, line: &str) {
     let value: Value = match serde_json::from_str(line) {
@@ -75,6 +125,10 @@ pub async fn handle_line(daemon: &Arc<Daemon>, conn: &Arc<Conn>, line: &str) {
             return;
         }
     };
+    handle_value(daemon, conn, value).await;
+}
+
+async fn handle_value(daemon: &Arc<Daemon>, conn: &Arc<Conn>, value: Value) {
     let Value::Object(object) = &value else {
         conn.send(&Response::err(
             None,
@@ -222,9 +276,11 @@ async fn dispatch(
             if p.text.trim().is_empty() {
                 return Err(error(ErrorCode::InvalidParams, "a message needs text"));
             }
+            let by = conn.name();
             handle
                 .call(|reply| Cmd::Send {
                     text: p.text,
+                    by,
                     reply,
                 })
                 .await
@@ -248,8 +304,9 @@ async fn dispatch(
             let p: SessionParams = params(value)?;
             let handle = daemon.get(&p.session_id).await?;
             claude_only(&handle)?;
+            let by = conn.name();
             handle
-                .call(|reply| Cmd::Interrupt { reply })
+                .call(|reply| Cmd::Interrupt { by, reply })
                 .await
                 .map(Some)
         }

@@ -703,6 +703,7 @@ dependencies = [
  "base64",
  "clap",
  "futures-util",
+ "libc",
  "portable-pty",
  "rustix",
  "serde",

@@ -11,7 +11,7 @@ use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, 
 use tokio_tungstenite::tungstenite::http::{self, StatusCode};
 
 use super::Daemon;
-use super::rpc::{Conn, handle_line};
+use super::rpc::{Conn, submit};
 
 /// The longest request line or frame accepted.
 const MAX_LINE: usize = 16 * 1024 * 1024;
@@ -99,7 +99,7 @@ async fn read_lines(
         if text.is_empty() {
             continue;
         }
-        handle_line(daemon, conn, text).await;
+        submit(daemon, conn, text).await;
         if conn.out.is_closed() {
             return;
         }
@@ -111,33 +111,64 @@ const UPGRADE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 /// How many gateway connections may wait for their upgrade at once; a newer one evicts the oldest.
 const MAX_WAITING_UPGRADES: usize = 64;
 
-/// The gateway connections that have not completed their upgrade. Idle sockets cannot keep anyone out: when
-/// there are too many, the oldest is told to go, so a client that connects now is always taken.
+/// How many gateway connections one address may have waiting for their upgrade.
+const MAX_WAITING_PER_ADDRESS: usize = 8;
+
+/// The gateway connections that have not completed their upgrade. Idle sockets cannot keep anyone out: an address
+/// that has too many waiting loses its own oldest first, and when the whole list is full the address with the
+/// most waiting loses its oldest, so a client that connects now is taken and a flood hurts only itself.
 pub struct Handshakes {
     cap: usize,
+    per_address: usize,
     next: std::sync::atomic::AtomicU64,
-    waiting: std::sync::Mutex<std::collections::VecDeque<(u64, tokio::sync::oneshot::Sender<()>)>>,
+    waiting: std::sync::Mutex<
+        std::collections::VecDeque<(u64, std::net::IpAddr, tokio::sync::oneshot::Sender<()>)>,
+    >,
 }
 
 impl Handshakes {
-    /// A list that holds at most `cap` waiting connections.
-    pub fn new(cap: usize) -> Self {
+    /// A list that holds at most `cap` waiting connections, and `per_address` from one address.
+    pub fn new(cap: usize, per_address: usize) -> Self {
         Self {
             cap,
+            per_address,
             next: std::sync::atomic::AtomicU64::new(1),
             waiting: std::sync::Mutex::new(std::collections::VecDeque::new()),
         }
     }
 
-    /// Registers a connection that starts its upgrade; the receiver resolves if it is evicted.
-    pub fn admit(&self) -> (u64, tokio::sync::oneshot::Receiver<()>) {
+    /// Registers a connection from `address` that starts its upgrade; the receiver resolves if it is evicted.
+    pub fn admit(&self, address: std::net::IpAddr) -> (u64, tokio::sync::oneshot::Receiver<()>) {
         let id = self.next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let (tx, rx) = tokio::sync::oneshot::channel();
         let mut waiting = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
-        waiting.push_back((id, tx));
+        waiting.push_back((id, address, tx));
+        let from_here = |w: &std::collections::VecDeque<(
+            u64,
+            std::net::IpAddr,
+            tokio::sync::oneshot::Sender<()>,
+        )>| { w.iter().filter(|(_, a, _)| *a == address).count() };
+        while from_here(&waiting) > self.per_address {
+            if let Some(at) = waiting.iter().position(|(_, a, _)| *a == address) {
+                if let Some((_, _, oldest)) = waiting.remove(at) {
+                    let _ = oldest.send(());
+                }
+            }
+        }
         while waiting.len() > self.cap {
-            if let Some((_, oldest)) = waiting.pop_front() {
-                let _ = oldest.send(());
+            // the address with the most waiting loses its oldest
+            let mut counts: std::collections::HashMap<std::net::IpAddr, usize> =
+                std::collections::HashMap::new();
+            for (_, a, _) in waiting.iter() {
+                *counts.entry(*a).or_default() += 1;
+            }
+            let Some((&crowded, _)) = counts.iter().max_by_key(|(_, n)| **n) else {
+                break;
+            };
+            if let Some(at) = waiting.iter().position(|(_, a, _)| *a == crowded) {
+                if let Some((_, _, oldest)) = waiting.remove(at) {
+                    let _ = oldest.send(());
+                }
             }
         }
         (id, rx)
@@ -148,7 +179,7 @@ impl Handshakes {
         self.waiting
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .retain(|(i, _)| *i != id);
+            .retain(|(i, _, _)| *i != id);
     }
 
     /// How many connections are waiting.
@@ -165,13 +196,17 @@ impl Handshakes {
 /// Accepts connections on the WebSocket gateway.
 pub async fn serve_ws(daemon: Arc<Daemon>, listener: TcpListener, token: String) {
     let token: Arc<[u8]> = Arc::from(token.into_bytes());
-    let waiting = Arc::new(Handshakes::new(MAX_WAITING_UPGRADES));
+    let waiting = Arc::new(Handshakes::new(
+        MAX_WAITING_UPGRADES,
+        MAX_WAITING_PER_ADDRESS,
+    ));
     loop {
         match listener.accept().await {
-            Ok((stream, _)) => {
+            Ok((stream, peer)) => {
                 tokio::spawn(ws_connection(
                     daemon.clone(),
                     stream,
+                    peer.ip(),
                     token.clone(),
                     waiting.clone(),
                 ));
@@ -209,6 +244,7 @@ fn bearer_matches(request: &Request, token: &[u8]) -> bool {
 async fn ws_connection(
     daemon: Arc<Daemon>,
     stream: tokio::net::TcpStream,
+    address: std::net::IpAddr,
     token: Arc<[u8]>,
     waiting: Arc<Handshakes>,
 ) {
@@ -224,7 +260,7 @@ async fn ws_connection(
     let config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
         .max_message_size(Some(MAX_LINE))
         .max_frame_size(Some(MAX_LINE));
-    let (waiting_id, evicted) = waiting.admit();
+    let (waiting_id, evicted) = waiting.admit(address);
     let upgraded = tokio::select! {
         socket = tokio_tungstenite::accept_hdr_async_with_config(stream, check, Some(config)) => socket.ok(),
         _ = evicted => None,
@@ -279,7 +315,7 @@ async fn ws_connection(
             Message::Text(text) => {
                 let text = text.as_str().trim();
                 if !text.is_empty() {
-                    handle_line(&daemon, &conn, text).await;
+                    submit(&daemon, &conn, text).await;
                 }
             }
             Message::Ping(data) => {

@@ -22,12 +22,12 @@ use tokio::sync::{mpsc, oneshot};
 use super::launch::{self, Context};
 use super::outq::OutQueue;
 use crate::engine::answer::{AnswerError, map_answer};
-use crate::engine::claude::{self, ClaudeEngine, Obligation, Tag};
-use crate::engine::pty::{self, PtyEngine};
+use crate::engine::claude::{ClaudeEngine, Obligation, Tag};
+use crate::engine::pty::PtyEngine;
 use crate::keeper::log::{Channel, LogReader, Record};
 use crate::keeper::proto::{FromKeeper, SpawnSpec, ToKeeper};
 use crate::projection::Projection;
-use crate::store::eventlog::{Batch, EventLog, LogCursor, RangeReader};
+use crate::store::eventlog::{Batch, EventLog, EventPos, LogCursor, RangeReader};
 use crate::store::meta::{self, Meta, SessionDir};
 
 /// The result of a command.
@@ -69,7 +69,11 @@ pub enum Cmd {
     /// One item, whole.
     Item { item_id: String, reply: Reply },
     /// A user message.
-    Send { text: String, reply: Reply },
+    Send {
+        text: String,
+        by: String,
+        reply: Reply,
+    },
     /// An answer to an action.
     Answer {
         params: AnswerParams,
@@ -77,7 +81,7 @@ pub enum Cmd {
         reply: Reply,
     },
     /// Interrupt the current turn.
-    Interrupt { reply: Reply },
+    Interrupt { by: String, reply: Reply },
     /// Change the model.
     SetModel { model: String, reply: Reply },
     /// Change the permission mode.
@@ -212,7 +216,7 @@ const REPLAY_ROOM: usize = 512 * 1024;
 /// How many events a replay reads at once.
 const REPLAY_CHUNK: u64 = 500;
 /// How many bytes a client may leave unread before its connection is closed.
-pub const QUEUE_LIMIT: usize = 32 * 1024 * 1024;
+pub const QUEUE_LIMIT: usize = 16 * 1024 * 1024;
 const HANDSHAKE_WAIT: Duration = Duration::from_secs(30);
 /// A new session's process is started when its creator first talks to it, or after this long, so that a
 /// creator that subscribes right after `session.create` receives every event from seq 1.
@@ -229,13 +233,12 @@ struct Actor {
     saved_checkpoint: Value,
     info: Arc<RwLock<SessionInfo>>,
     subs: Vec<Sub>,
-    next_generation: u64,
     link: Option<Link>,
     link_generation: u64,
     caught_up_to: u64,
     inflight: VecDeque<Inflight>,
     resolving: HashSet<String>,
-    held: Vec<(String, Reply)>,
+    held: Vec<(String, String)>,
     waiting_answers: Vec<(AnswerParams, String, Reply)>,
     issued: HashSet<String>,
     env: BTreeMap<String, String>,
@@ -275,6 +278,14 @@ fn resync_line(session_id: &str, last_seq: u64) -> Arc<str> {
     Arc::from(format!(
         r#"{{"jsonrpc":"2.0","method":"session.resync","params":{params}}}"#
     ))
+}
+
+/// Reads an item back from the event log.
+fn loader(reader: &RangeReader) -> impl Fn(EventPos) -> Option<session_api::Item> + '_ {
+    move |pos| match reader.read_at(pos).ok()?.event {
+        Event::ItemCompleted { item } => Some(item),
+        _ => None,
+    }
 }
 
 fn notification_line(envelope: &EventEnvelope) -> Arc<str> {
@@ -325,7 +336,7 @@ pub async fn create(
     };
     let info = Arc::new(RwLock::new(initial_info(&meta)));
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-    let (msg_tx, msg_rx) = mpsc::channel(1024);
+    let (msg_tx, msg_rx) = mpsc::channel(8);
     let mut actor = Actor {
         ctx,
         dir,
@@ -337,7 +348,6 @@ pub async fn create(
         eng,
         info: info.clone(),
         subs: Vec::new(),
-        next_generation: 1,
         link: None,
         link_generation: 0,
         caught_up_to: 0,
@@ -391,9 +401,10 @@ fn private_dir(path: &std::path::Path) -> std::io::Result<()> {
 pub async fn recover(ctx: Arc<Context>, dir: SessionDir) -> anyhow::Result<SessionHandle> {
     let meta = meta::read(&dir)?;
     let mut projection = Projection::new(initial_info(&meta));
-    let (log, recovered) = EventLog::open(&dir.events(), &meta.session_id, |envelope| {
-        projection.apply(envelope)
-    })?;
+    let (log, recovered) =
+        EventLog::open_indexed(&dir.events(), &meta.session_id, |envelope, pos| {
+            projection.apply_at(envelope, Some(pos))
+        })?;
     let cursor = recovered.cursor.unwrap_or(LogCursor {
         run: meta.run,
         offset: 0,
@@ -408,7 +419,7 @@ pub async fn recover(ctx: Arc<Context>, dir: SessionDir) -> anyhow::Result<Sessi
     };
     let info = Arc::new(RwLock::new(projection.info()));
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-    let (msg_tx, msg_rx) = mpsc::channel(1024);
+    let (msg_tx, msg_rx) = mpsc::channel(8);
     let id = meta.session_id.clone();
     let engine = meta.engine;
     let mut actor = Actor {
@@ -422,7 +433,6 @@ pub async fn recover(ctx: Arc<Context>, dir: SessionDir) -> anyhow::Result<Sessi
         saved_checkpoint: recovered.checkpoint.unwrap_or(Value::Null),
         info: info.clone(),
         subs: Vec::new(),
-        next_generation: 1,
         link: None,
         link_generation: 0,
         caught_up_to: 0,
@@ -490,8 +500,13 @@ impl Actor {
                 () = async { match deadline { Some(at) => tokio::time::sleep_until(at).await, None => std::future::pending().await } } => {
                     self.handshake_deadline = None;
                     self.answer_restart();
-                    for (_, reply) in std::mem::take(&mut self.held) {
-                        let _ = reply.send(Err(err(ErrorCode::Internal, "the agent did not finish its handshake")));
+                    if !self.held.is_empty() {
+                        let lost = std::mem::take(&mut self.held).len();
+                        let notice = Event::Notice {
+                            level: NoticeLevel::Error,
+                            text: format!("{lost} message(s) were never sent: the agent did not finish its handshake"),
+                        };
+                        self.commit(Pending { events: vec![notice], ..Pending::default() }, false);
                     }
                 }
             }
@@ -590,6 +605,28 @@ impl Actor {
             }
             (None, true) => {}
         }
+        // the barrier: where the keeper's log ends once everything a dead daemon sent has been logged
+        let mut caught_up_to = 0;
+        if !fresh {
+            ToKeeper::End
+                .write_to(&mut stream)
+                .await
+                .map_err(|e| e.to_string())?;
+            caught_up_to = loop {
+                let frame = tokio::time::timeout(
+                    Duration::from_secs(10),
+                    FromKeeper::read_from(&mut stream),
+                )
+                .await
+                .map_err(|_| "the keeper did not answer the barrier".to_owned())?
+                .map_err(|e| format!("the keeper's answer was unreadable: {e}"))?;
+                match frame {
+                    Some(FromKeeper::End { offset }) => break offset,
+                    Some(_) => continue,
+                    None => return Err("the keeper hung up at the barrier".into()),
+                }
+            };
+        }
         ToKeeper::Subscribe { from }
             .write_to(&mut stream)
             .await
@@ -632,7 +669,7 @@ impl Actor {
                             return;
                         }
                     }
-                    Ok(Some(FromKeeper::Hello { .. })) => {}
+                    Ok(Some(FromKeeper::Hello { .. } | FromKeeper::End { .. })) => {}
                     Ok(None) | Err(_) => {
                         let _ = messages.send(KeeperMsg::Closed { generation }).await;
                         return;
@@ -641,14 +678,7 @@ impl Actor {
             }
         });
         self.link = Some(Link { tx });
-        self.caught_up_to = if fresh {
-            0
-        } else {
-            scan_end(
-                &self.dir.run(self.cursor.run).join("out.log"),
-                self.cursor.offset,
-            )
-        };
+        self.caught_up_to = caught_up_to;
         self.settle();
         Ok(())
     }
@@ -830,11 +860,13 @@ impl Actor {
                 checkpoint: checkpoint_changed.then(|| checkpoint.clone()),
                 durable: pending.durable,
             };
-            match self.log.append(batch) {
-                Ok(envelopes) => {
+            match self.log.append_indexed(batch) {
+                Ok(appended) => {
                     self.saved_checkpoint = checkpoint;
-                    for envelope in &envelopes {
-                        self.projection.apply(envelope);
+                    let mut envelopes = Vec::with_capacity(appended.len());
+                    for (envelope, pos) in appended {
+                        self.projection.apply_at(&envelope, Some(pos));
+                        envelopes.push(envelope);
                     }
                     *self.info.write().unwrap_or_else(|e| e.into_inner()) = self.projection.info();
                     self.publish(&envelopes);
@@ -854,6 +886,26 @@ impl Actor {
             self.answer_restart();
         }
         if exited || self.is_final() {
+            let lost = std::mem::take(&mut self.held).len();
+            if lost > 0 {
+                let notice = Event::Notice {
+                    level: NoticeLevel::Error,
+                    text: format!("{lost} message(s) were never sent: the session ended first"),
+                };
+                let at = Timestamp::now();
+                if let Ok(appended) = self.log.append_indexed(Batch {
+                    events: vec![(at, notice)],
+                    ..Batch::default()
+                }) {
+                    let mut envelopes = Vec::new();
+                    for (envelope, pos) in appended {
+                        self.projection.apply_at(&envelope, Some(pos));
+                        envelopes.push(envelope);
+                    }
+                    *self.info.write().unwrap_or_else(|e| e.into_inner()) = self.projection.info();
+                    self.publish(&envelopes);
+                }
+            }
             self.ended();
         }
         self.release_held();
@@ -874,7 +926,7 @@ impl Actor {
                     return false;
                 }
                 if sub.live {
-                    return sub.out.push(line.clone());
+                    return sub.out.push_tagged(line.clone(), sub.generation);
                 }
                 sub.buffered.push(line.clone());
                 if sub.buffered.len() < MAX_BUFFERED {
@@ -897,9 +949,6 @@ impl Actor {
             if let Some(reply) = flight.reply {
                 let _ = reply.send(Err(err(ErrorCode::NotRunning, "the session ended")));
             }
-        }
-        for (_, reply) in std::mem::take(&mut self.held) {
-            let _ = reply.send(Err(err(ErrorCode::NotRunning, "the session ended")));
         }
         for (_, _, reply) in std::mem::take(&mut self.waiting_answers) {
             let _ = reply.send(Err(err(ErrorCode::NotRunning, "the session ended")));
@@ -969,8 +1018,8 @@ impl Actor {
             return;
         }
         self.handshake_deadline = None;
-        for (text, reply) in std::mem::take(&mut self.held) {
-            self.write_user(&text, reply);
+        for (text, by) in std::mem::take(&mut self.held) {
+            self.write_user(&text, by, None);
         }
     }
 
@@ -1003,10 +1052,10 @@ impl Actor {
         }
     }
 
-    fn write_user(&mut self, text: &str, reply: Reply) {
+    fn write_user(&mut self, text: &str, by: String, reply: Option<Reply>) {
         let frame = json!({"type": "user", "uuid": uuid::Uuid::new_v4().to_string(),
             "message": {"role": "user", "content": text}, "parent_tool_use_id": null, "session_id": ""});
-        self.write(Tag::User, format!("{frame}\n"), Some(reply));
+        self.write(Tag::User { by: Some(by) }, format!("{frame}\n"), reply);
     }
 
     fn next_request_id(&mut self, prefix: &str) -> String {
@@ -1070,7 +1119,7 @@ impl Actor {
                 {
                     sub.live = true;
                     for line in std::mem::take(&mut sub.buffered) {
-                        if !sub.out.push(line) {
+                        if !sub.out.push_tagged(line, sub.generation) {
                             break;
                         }
                     }
@@ -1081,11 +1130,17 @@ impl Actor {
                 limit,
                 reply,
             } => {
-                let (items, more) = self.projection.history(before.as_deref(), limit);
+                let reader = self.log.reader();
+                let load = loader(&reader);
+                let (items, more) = self
+                    .projection
+                    .history_with(before.as_deref(), limit, &load);
                 let _ = reply.send(Ok(json!({"items": items, "more": more})));
             }
             Cmd::Item { item_id, reply } => {
-                let _ = reply.send(match self.projection.item(&item_id) {
+                let reader = self.log.reader();
+                let load = loader(&reader);
+                let _ = reply.send(match self.projection.item_with(&item_id, &load) {
                     Some(item) => Ok(json!({"item": item})),
                     None => Err(err(
                         ErrorCode::InvalidParams,
@@ -1093,9 +1148,9 @@ impl Actor {
                     )),
                 });
             }
-            Cmd::Send { text, reply } => self.send(text, reply),
+            Cmd::Send { text, by, reply } => self.send(text, by, reply),
             Cmd::Answer { params, by, reply } => self.answer(params, by, reply),
-            Cmd::Interrupt { reply } => {
+            Cmd::Interrupt { by, reply } => {
                 let outcome = self
                     .claude()
                     .map(|_| ())
@@ -1107,7 +1162,11 @@ impl Actor {
                     Ok(()) => {
                         let id = self.next_request_id("int");
                         let frame = json!({"type": "control_request", "request_id": id, "request": {"subtype": "interrupt"}});
-                        self.write(Tag::Interrupt, format!("{frame}\n"), Some(reply));
+                        self.write(
+                            Tag::Interrupt { by: Some(by) },
+                            format!("{frame}\n"),
+                            Some(reply),
+                        );
                     }
                 }
             }
@@ -1220,7 +1279,7 @@ impl Actor {
         true
     }
 
-    fn send(&mut self, text: String, reply: Reply) {
+    fn send(&mut self, text: String, by: String, reply: Reply) {
         let outcome = self.claude().map(|e| e.input_closed()).and_then(|closed| {
             if closed || self.is_final() {
                 Err(err(ErrorCode::NotRunning, "the session is not running"))
@@ -1241,9 +1300,15 @@ impl Actor {
         }
         let ready = matches!(&self.eng, Eng::Claude(e) if e.checkpoint().ready);
         if ready && self.held.is_empty() {
-            self.write_user(&text, reply);
+            self.write_user(&text, by, Some(reply));
         } else {
-            self.held.push((text, reply));
+            // accepted now, written once the handshake is over (exactly once); if it never finishes, a notice
+            // says the message was not sent
+            self.held.push((text, by));
+            if self.handshake_deadline.is_none() {
+                self.handshake_deadline = Some(tokio::time::Instant::now() + HANDSHAKE_WAIT);
+            }
+            let _ = reply.send(Ok(json!({})));
         }
     }
 
@@ -1364,6 +1429,12 @@ impl Actor {
         });
     }
 
+    fn snapshot(&self) -> session_api::SessionSnapshot {
+        let reader = self.log.reader();
+        let load = loader(&reader);
+        self.projection.snapshot_with(&load)
+    }
+
     fn subscribe(&mut self, conn: ConnRef, id: Option<RequestId>, from_seq: Option<u64>) {
         self.drop_subs(conn.id);
         let last = self.log.last_seq();
@@ -1376,7 +1447,7 @@ impl Actor {
             },
             None => SubscribeResult {
                 mode: SubscribeMode::Snapshot,
-                snapshot: Some(self.projection.snapshot()),
+                snapshot: Some(self.snapshot()),
                 next_seq: last + 1,
             },
         };
@@ -1386,8 +1457,7 @@ impl Actor {
         )) {
             return;
         }
-        let generation = self.next_generation;
-        self.next_generation += 1;
+        let generation = conn.out.next_tag();
         match replay {
             Some(from) if from <= last => {
                 let cancelled = Arc::new(AtomicBool::new(false));
@@ -1463,18 +1533,3 @@ async fn replay_task(
         generation,
     });
 }
-
-/// The offset after the last whole record at or after `from`.
-fn scan_end(path: &std::path::Path, from: u64) -> u64 {
-    let Ok(mut reader) = LogReader::open(path) else {
-        return from;
-    };
-    let mut at = from;
-    while let Ok(Some((_, next))) = reader.next(at) {
-        at = next;
-    }
-    at
-}
-
-#[allow(dead_code)]
-fn _uses(_: &claude::Checkpoint, _: &pty::Checkpoint) {}

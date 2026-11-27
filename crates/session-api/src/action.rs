@@ -8,6 +8,10 @@ use serde_json::Value;
 
 use crate::time::Timestamp;
 
+fn not(value: &bool) -> bool {
+    !*value
+}
+
 /// What an action asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -108,6 +112,10 @@ pub struct PendingAction {
     /// Whether the person must decide; no automatic answer fits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requires_user_interaction: Option<bool>,
+    /// Whether `input` (and `plan`) were cut to 64 KiB for this view. The live `action.requested` event carries
+    /// them whole, and answering hands Claude Code the original.
+    #[serde(default, skip_serializing_if = "not")]
+    pub truncated: bool,
     /// The subagent that asks, when Claude Code names one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,

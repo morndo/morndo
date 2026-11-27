@@ -39,8 +39,28 @@ struct Args {
     keeper_launch: Launch,
 }
 
+/// glibc raises its mmap threshold as large blocks are freed, after which megabyte-sized buffers (a tool result
+/// passing through) are carved from the heap and the process keeps the pages. Fixing the threshold keeps big
+/// buffers as mappings that are returned when freed, so memory follows what is live.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn keep_big_buffers_returnable() {
+    // SAFETY: mallopt only sets allocator tunables and is called before any other thread exists.
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 128 * 1024);
+        libc::mallopt(libc::M_TRIM_THRESHOLD, 512 * 1024);
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn keep_big_buffers_returnable() {}
+
+fn main() -> std::process::ExitCode {
+    keep_big_buffers_returnable();
+    run()
+}
+
 #[tokio::main]
-async fn main() -> std::process::ExitCode {
+async fn run() -> std::process::ExitCode {
     let args = Args::parse();
     let config = Config {
         data_dir: args.data_dir,
