@@ -19,7 +19,9 @@ const SCHEMA = "packages/cockpit-api/schema/cockpit.schema.json";
 const OPENAPI = "packages/cockpit-api/schema/cockpit.openapi.json";
 const STANDIN = "apps/cockpit-standin/src/main.ts";
 const BASE = "/api/cockpit";
-const VERSION = "1.2.0";
+// 1.2.0 or a later 1.x minor: a later contract keeps every promise this one checks (amended for 1.3.0, mac-foundation-relay)
+const VERSION_OK = (v: unknown) => typeof v === "string" && /^1\.([2-9]|[1-9]\d+)\.\d+$/.test(v);
+const VERSION = "1.2.0 or later";
 const IDS = ["P1", "C1", "C2", "C3", "C4", "C5", "C6", "R1", "R2", "R3", "R4", "R5", "R6", "R7",
   "Q1", "Q2", "Q3", "Q4", "Q5", "Q6", "Q7", "Q8", "Q9", "Q10"];
 const PEOPLE = ["lea-brandt", "jonas-falk", "tom-ahrens"];
@@ -49,8 +51,8 @@ if (!existsSync(SCHEMA)) fatal(`P1 no exported schema at ${SCHEMA}`);
 const schema: any = JSON.parse(readFileSync(SCHEMA, "utf8"));
 const openapi: any = existsSync(OPENAPI) ? JSON.parse(readFileSync(OPENAPI, "utf8")) : {};
 const defs: Record<string, any> = schema.$defs ?? {};
-ok(schema["x-contract-version"] === VERSION, `P1 the schema's x-contract-version is ${VERSION} (got ${schema["x-contract-version"]})`);
-ok(openapi.info?.version === VERSION, `P1 the OpenAPI info.version is ${VERSION} (got ${openapi.info?.version})`);
+ok(VERSION_OK(schema["x-contract-version"]), `P1 the schema's x-contract-version is ${VERSION} (got ${schema["x-contract-version"]})`);
+ok(VERSION_OK(openapi.info?.version), `P1 the OpenAPI info.version is ${VERSION} (got ${openapi.info?.version})`);
 ok(schema.$id === "urn:morndo:cockpit-api:1", `P1 the schema $id stays urn:morndo:cockpit-api:1 (got ${schema.$id})`);
 
 // C1: canDecide is a required, non-null boolean on every shape that offers a decision's buttons
@@ -354,11 +356,11 @@ async function run() {
   // P1 at runtime
   await scenario("P1 gtm", "gtm", async url => {
     const w = await get(url, "/workspace");
-    ok(w.headers.get("cockpit-contract") === VERSION && w.body?.contractVersion === VERSION, `P1 gtm names contract ${VERSION} (${w.headers.get("cockpit-contract")}, ${w.body?.contractVersion})`);
+    ok(VERSION_OK(w.headers.get("cockpit-contract")) && VERSION_OK(w.body?.contractVersion), `P1 gtm names contract ${VERSION} (${w.headers.get("cockpit-contract")}, ${w.body?.contractVersion})`);
   });
   await scenario("P1 dev", "dev", async url => {
     const w = await get(url, "/workspace");
-    ok(w.headers.get("cockpit-contract") === VERSION && w.body?.contractVersion === VERSION, `P1 dev names contract ${VERSION} (${w.headers.get("cockpit-contract")}, ${w.body?.contractVersion})`);
+    ok(VERSION_OK(w.headers.get("cockpit-contract")) && VERSION_OK(w.body?.contractVersion), `P1 dev names contract ${VERSION} (${w.headers.get("cockpit-contract")}, ${w.body?.contractVersion})`);
   });
 
   // C2: the owner decides everything, in both modules

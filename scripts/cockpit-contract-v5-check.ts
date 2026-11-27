@@ -4,13 +4,14 @@
 // A lane led by an agent runs in a session of the session runtime (morndo-sessiond). The lane names its session, and
 // the hub relays the session protocol to clients at /api/cockpit/sessions, deciding who may read a session and who may
 // answer, type or interrupt in it. This check starts a real session daemon (with scripts/fixtures/fake-claude.mjs as
-// the CLI) and the stand-in hub connected to it, and drives both. Assertion ids: P1, L1..L10. It is locked.
+// the CLI) and the stand-in hub connected to it, and drives both. Assertion ids: P1, L1..L12 (L11 terminal lanes and
+// L12 the hub's clock were added with the runtime's round 02, as were session.history and session.item in L3). Locked.
 //
 // usage: node scripts/cockpit-contract-v5-check.ts --sessions-bin <dir with morndo-sessiond and morndo-keeper> [--by-id]
 
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import net from "node:net";
-import { existsSync, mkdtempSync, readFileSync, rmSync, mkdirSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -20,7 +21,7 @@ const STANDIN = "apps/cockpit-standin/src/main.ts";
 const FAKE = resolve("scripts/fixtures/fake-claude.mjs");
 const BASE = "/api/cockpit";
 const VERSION = "1.3.0";
-const IDS = ["P1", "L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8", "L9", "L10"];
+const IDS = ["P1", "L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8", "L9", "L10", "L11", "L12"];
 const OWNER = "mara-lind";
 
 const argv = process.argv.slice(2);
@@ -64,6 +65,10 @@ const nullable = (s: any) => (s?.anyOf ?? s?.oneOf ?? []).some((b: any) => b?.ty
   const route = openapi.paths?.[`${BASE}/sessions`]?.get;
   ok(route && route.responses?.["101"], "L1 the OpenAPI document names the session relay (GET /api/cockpit/sessions, 101 Switching Protocols)");
   ok(typeof route?.description === "string" && /session/i.test(route.description) && /(read|answer)/i.test(route.description), "L1 the relay's description says who may read and who may answer");
+  const gen = spawnSync(process.execPath, ["packages/session-api/scripts/generate.ts", "--check"], { encoding: "utf8", timeout: 60000 });
+  ok(gen.status === 0 && existsSync("packages/session-api/src/generated.ts"), `L1 the session protocol's TypeScript types are generated from crates/session-api's schema and current (exit ${gen.status}: ${short((gen.stderr || gen.stdout || "").slice(-200))})`);
+  const info = `${openapi.info?.description ?? ""}`;
+  ok(/\bDate\b/.test(info) && /clock/i.test(info), "L12 the OpenAPI document says the Date header of every response is the hub's clock");
 }
 
 // ---- processes
@@ -104,8 +109,8 @@ async function sessiond(root: string) {
   sockets.push(ready.socket);
   return { child, socket: ready.socket as string, fake: join(root, "fake") };
 }
-async function standin(extra: string[]) {
-  const child = spawn(process.execPath, [STANDIN, "--module", "gtm", "--port", "0", ...extra], { stdio: ["ignore", "pipe", "pipe"] });
+async function standin(extra: string[], env: Record<string, string> = {}) {
+  const child = spawn(process.execPath, [STANDIN, "--module", "gtm", "--port", "0", ...extra], { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ...env } });
   children.push(child);
   const url = await new Promise<string>((res, rej) => {
     let out = "";
@@ -174,9 +179,14 @@ async function main() {
   const root = mkdtempSync(join(tmpdir(), "cc5-")); roots.push(root);
   const sd = await sessiond(root);
   const cwd = join(root, "lanes"); mkdirSync(cwd);
-  const hub = await standin(["--sessiond-socket", sd.socket, "--session-cwd", cwd]);
+  // the person's login shell: a stand-in that says how it was started, then runs /bin/sh
+  const shell = join(root, "login-shell.sh");
+  writeFileSync(shell, '#!/bin/sh\necho "login-shell:$1"\nexec /bin/sh "$@"\n'); chmodSync(shell, 0o755);
+  const hub = await standin(["--sessiond-socket", sd.socket, "--session-cwd", cwd], { SHELL: shell });
   const w = await get(hub.url, "/workspace");
   ok(w.body?.contractVersion === VERSION && (await fetch(hub.url + BASE + "/workspace")).headers.get("cockpit-contract") === VERSION, `P1 the stand-in names contract ${VERSION}`);
+  const dated = (await fetch(hub.url + BASE + "/workspace")).headers.get("date");
+  ok(dated && Number.isFinite(Date.parse(dated)), `L12 every response carries a Date header (${dated})`);
 
   // L2 a filed lane runs in a live session
   const a = await fileLane(hub.url, "SCENARIO hello");
@@ -199,6 +209,12 @@ async function main() {
   ok(sub.result?.mode === "replay" || sub.result?.mode === "snapshot", `L3 the owner may subscribe to a lane's session (${short(sub)})`);
   const text = await owner.waitFor(() => { const t = owner.of(a.sid).filter(e => e.event.type === "item.delta").map(e => e.event.text).join(""); return t.includes("Hello from the fake") ? t : undefined; }, 10000, "streamed text").catch(() => "");
   ok(text.includes("Hello from the fake"), "L3 the relay streams the session's events");
+  await owner.waitFor(() => owner.of(a.sid).find(e => e.event.type === "turn.completed"), 10000, "first turn").catch(() => undefined);
+  const hist = await owner.call("session.history", { sessionId: a.sid, limit: 50 });
+  const firstItem = hist.result?.items?.[0];
+  ok(Array.isArray(hist.result?.items) && typeof hist.result?.more === "boolean" && firstItem?.itemId, `L3 the owner may page a session's history through the relay (${short(hist)})`);
+  const one = await owner.call("session.item", { sessionId: a.sid, itemId: firstItem?.itemId });
+  ok(one.result?.item?.itemId === firstItem?.itemId, `L3 the owner may fetch one item whole through the relay (${short(one)})`);
 
   // L4 a question waits for the owner, shows on the lane, is answered through the relay
   const ownerFeed = feed(hub.url); await ownerFeed.opened;
@@ -235,6 +251,10 @@ async function main() {
   ok(r2?.by === "lea-brandt", `L5 the answer is credited to Lea (${short(r2)})`);
   const tomSend = await tom.call("session.send", { sessionId: c.sid, text: "hi" });
   ok(tomSend.error?.code === -32050, "L5 a watcher may not write to a session");
+  for (const [method, params] of [["session.history", { sessionId: c.sid }], ["session.item", { sessionId: c.sid, itemId: "x" }], ["session.get", { sessionId: c.sid }], ["session.interrupt", { sessionId: c.sid }]] as const) {
+    const r = await tom.call(method, params);
+    ok(r.error?.code === -32050, `L5 a watcher gets -32050 for ${method} (${short(r)})`);
+  }
 
   // L6 the relay passes only what clients may do; lane lifecycle goes through the hub's commands
   for (const method of ["session.create", "session.stop", "session.remove", "session.restart", "session.list"]) {
@@ -268,6 +288,33 @@ async function main() {
   await again.waitFor(() => again.of(b.sid).length >= before, 8000, "replay").catch(() => undefined);
   const seqs = again.of(b.sid).map(e => e.seq);
   ok(seqs.length >= before && seqs.every((s, i) => i === 0 || s === seqs[i - 1]! + 1), "L9 a reconnecting client replays the session from seq 1 without gaps");
+
+  // L11 a terminal lane runs the person's login shell; workers type and resize, watchers may not
+  const t = await act(hub.url, { type: "lane.file", text: "Tidy the export folder", topicId: "content", engine: "pty" });
+  let tl: any;
+  for (let i = 0; i < 100; i++) { tl = t.body?.laneId ? (await get(hub.url, `/lanes/${t.body.laneId}`)).body : undefined; if (tl?.session?.sessionId) break; await sleep(100); }
+  const tsid = tl?.session?.sessionId as string;
+  ok(t.status === 200 && tl?.session?.engine === "pty", `L11 lane.file with engine pty files a terminal lane (${short(tl?.session)})`);
+  const term = new Relay(hub.url); await term.opened;
+  await term.call("initialize", { protocolVersion: "1.0", client: { name: "term", version: "x" } });
+  await term.call("session.subscribe", { sessionId: tsid, fromSeq: 1 });
+  const screen = () => term.of(tsid).filter(e => e.event.type === "output").map(e => Buffer.from(e.event.data, "base64").toString("utf8")).join("");
+  const started = await term.waitFor(() => /login-shell:-l/.test(screen()), 8000, "login shell").catch(() => false);
+  ok(started, `L11 the terminal runs the person's login shell, $SHELL -l (${short(screen().slice(-120))})`);
+  const typed = await term.call("session.input", { sessionId: tsid, data: Buffer.from("printf 't%s\\n' $((40+2))\n").toString("base64") });
+  const ran = await term.waitFor(() => /\bt42\b/.test(screen()), 8000, "typed command").catch(() => false);
+  ok(typed.result !== undefined && ran, `L11 the owner types in the terminal through the relay and the shell runs it (${short(typed)})`);
+  const rs = await term.call("session.resize", { sessionId: tsid, cols: 100, rows: 30 });
+  const resized = await term.waitFor(() => term.of(tsid).find(e => e.event.type === "resized" && e.event.cols === 100 && e.event.rows === 30), 5000, "resized").catch(() => undefined);
+  ok(rs.result !== undefined && resized, `L11 the owner resizes the terminal through the relay (${short(rs)})`);
+  const tomType = await tom.call("session.input", { sessionId: tsid, data: Buffer.from("echo no\n").toString("base64") });
+  const tomSize = await tom.call("session.resize", { sessionId: tsid, cols: 80, rows: 24 });
+  ok(tomType.error?.code === -32050 && tomSize.error?.code === -32050, "L11 a watcher may neither type in nor resize a terminal lane");
+  const tStop = await act(hub.url, { type: "lane.act", laneId: t.body?.laneId, actId: "stop" });
+  let tl2: any;
+  for (let i = 0; i < 80; i++) { tl2 = (await get(hub.url, `/lanes/${t.body?.laneId}`)).body; if (tl2?.session?.state === "exited") break; await sleep(100); }
+  ok(tStop.status === 200 && tl2?.session?.state === "exited", `L11 stopping a terminal lane ends its shell (${short(tl2?.session)})`);
+  term.close();
 
   // L10 without a session daemon the hub still files the lane, with no session, and says so
   const bare = await standin([]);
