@@ -1,0 +1,99 @@
+import Testing
+@testable import Morndo
+
+@MainActor struct BriefModelTests {
+    @Test func theHeadlineCountsWhatWaits() async {
+        let hub = MockHub.gtm()
+        let model = BriefModel(hub: hub)
+        await model.load()
+        #expect(model.headline == "4 open \u{B7} about 10 minutes")
+        #expect(model.lede == "Four decisions need you and one thing is stuck. Everything else moved on its own while you slept.")
+    }
+
+    @Test func oneMinuteIsSingular() async {
+        let model = BriefModel(hub: MockHub.gtm())
+        await model.load()
+        #expect(BriefModel.headline(open: 1, minutes: 1) == "1 open \u{B7} about 1 minute")
+        #expect(BriefModel.headline(open: 0, minutes: 0) == "All decided. Nothing waits for you.")
+        _ = model
+    }
+
+    @Test func approvingSendsTheCommandAndShowsTheHubsNewState() async {
+        let hub = MockHub.gtm()
+        hub.reply(Path.brief, "brief", "brief-d2-approved")
+        let model = BriefModel(hub: hub)
+        await model.load()
+        await model.approve("d2")
+        #expect(hub.sent.last as NSDictionary? == ["type": "decision.approve", "decisionId": "d2"] as NSDictionary)
+        #expect(model.openCount == 3)
+        #expect(model.headline.hasPrefix("3 open"))
+        let d2 = model.view!.decisions.first { $0.id == "d2" }!
+        #expect(model.isSettled(d2))
+        #expect(model.doneNote(d2) == "Approved. The first 60 emails go out at 10:00.")
+    }
+
+    @Test func undoSendsDecisionUndo() async {
+        let hub = MockHub.gtm()
+        hub.reply(Path.brief, "brief-d2-approved", "brief")
+        let model = BriefModel(hub: hub)
+        await model.load()
+        await model.undo("d2")
+        #expect(hub.sent.last?["type"] as? String == "decision.undo")
+        #expect(model.openCount == 4)
+    }
+
+    @Test func aRefusedCommandSaysSoAndChangesNothing() async {
+        let hub = MockHub.gtm()
+        hub.failCommands(HubFailure.http(status: 403, problem: nil))
+        let model = BriefModel(hub: hub)
+        await model.load()
+        await model.approve("d2")
+        #expect(model.openCount == 4)
+        #expect(model.failure == "You are not allowed to do that.")
+    }
+
+    @Test func overnightUndoThenRedo() async {
+        let hub = MockHub.gtm()
+        hub.reply(Path.brief, "brief", "brief-o1-undone")
+        hub.replyToCommands("result-undo-o1")
+        let model = BriefModel(hub: hub)
+        await model.load()
+        let first = model.view!.overnight[0]
+        #expect(first.undoable && !first.undone)
+        await model.undoOvernight("o1")
+        #expect(hub.sent.last as NSDictionary? == ["type": "agentAction.undo", "actionId": "o1"] as NSDictionary)
+        #expect(model.view!.overnight[0].undone)
+        await model.redoOvernight("o1")
+        #expect(hub.sent.last?["type"] as? String == "agentAction.redo")
+    }
+
+    @Test func aRowSentOutsideOffersNoUndo() async {
+        let model = BriefModel(hub: MockHub.gtm())
+        await model.load()
+        let outside = model.view!.overnight.first { $0.id == "o3" }!
+        #expect(!model.canUndo(outside))
+        let inside = model.view!.overnight.first { $0.id == "o2" }!
+        #expect(model.canUndo(inside))
+    }
+
+    @Test func aTeammatesBriefHasTheirOwnLedeAndNoDecisions() async {
+        let hub = MockHub()
+        hub.reply(Path.brief, "brief-lea")
+        let model = BriefModel(hub: hub)
+        await model.load()
+        #expect(model.lede == "No decisions need you. Your brief covers the work shared with you.")
+        #expect(model.view!.decisions.isEmpty)
+        #expect(model.headline == "All decided. Nothing waits for you.")
+    }
+
+    @Test func spendIsOmittedWhenTheHubSendsNone() async {
+        let hub = MockHub()
+        hub.reply(Path.brief, "brief-lea")
+        let model = BriefModel(hub: hub)
+        await model.load()
+        #expect(model.spendLine == nil)
+        let owner = BriefModel(hub: MockHub.gtm())
+        await owner.load()
+        #expect(owner.spendLine == "\u{20AC}21 overnight \u{B7} \u{20AC}117 of \u{20AC}220 this week")
+    }
+}

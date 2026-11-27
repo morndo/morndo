@@ -1,0 +1,119 @@
+{
+ "id": "general",
+ "title": "Manager",
+ "sub": null,
+ "placeholder": "Tell the Manager",
+ "reading": "Reading this page",
+ "since": null,
+ "pinned": null,
+ "agents": null,
+ "suggestions": [
+  "What needs me today?",
+  "What is stuck?",
+  "Sum up this page"
+ ],
+ "messages": [
+  {
+   "id": "m3",
+   "author": {
+    "id": "manager",
+    "name": "Manager",
+    "shortName": "Manager",
+    "kind": "agent",
+    "avatar": null,
+    "role": null,
+    "state": null,
+    "word": null,
+    "text": null,
+    "skill": null,
+    "engine": null,
+    "record": null
+   },
+   "text": "Ask about anything on this page, or say what you want done. A new job becomes its own lane.",
+   "label": null,
+   "threadCard": null,
+   "readBack": null,
+   "actions": [],
+   "at": "2026-11-16T08:45:00+01:00",
+   "decisionId": null,
+   "attachment": null,
+   "model": null,
+   "page": null,
+   "audience": {
+    "kind": "topic"
+   },
+   "addressee": null
+  },
+  {
+   "id": "m9005",
+   "at": "2026-11-16T07:50:11.943Z",
+   "author": {
+    "id": "mara-lind",
+    "name": "Mara Lind",
+    "shortName": "Mara",
+    "kind": "person",
+    "avatar": "M",
+    "role": "Head of GTM",
+    "state": null,
+    "word": null,
+    "text": null,
+    "skill": null,
+    "engine": null,
+    "record": null
+   },
+   "text": "Summarise the brief for me",
+   "audience": {
+    "kind": "topic"
+   },
+   "label": {
+    "kind": "question",
+    "corrected": false,
+    "pinned": false
+   },
+   "threadCard": null,
+   "readBack": null,
+   "actions": [],
+   "decisionId": null,
+   "attachment": null,
+   "model": null,
+   "page": {
+    "kind": "brief",
+    "id": null
+   },
+   "addressee": null
+  },
+  {
+   "id": "m9006",
+   "at": "2026-11-16T07:50:11.943Z",
+   "author": {
+    "id": "manager",
+    "name": "Manager",
+    "shortName": "Manager",
+    "kind": "agent",
+    "avatar": "M",
+    "role": null,
+    "state": null,
+    "word": null,
+    "text": null,
+    "skill": null,
+    "engine": null,
+    "record": null
+   },
+   "text": "Three decisions need you and one thing is stuck. Everything else moved on its own while you slept.",
+   "audience": {
+    "kind": "topic"
+   },
+   "label": null,
+   "threadCard": null,
+   "readBack": null,
+   "actions": [],
+   "decisionId": null,
+   "attachment": null,
+   "model": null,
+   "page": null,
+   "addressee": null
+  }
+ ],
+ "nextCursor": null,
+ "scope": null
+}

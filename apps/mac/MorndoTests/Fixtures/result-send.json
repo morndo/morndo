@@ -1,0 +1,126 @@
+{
+ "ok": true,
+ "events": [
+  {
+   "type": "message.posted",
+   "threadId": "general",
+   "message": {
+    "id": "m9005",
+    "at": "2026-11-16T07:50:11.943Z",
+    "author": {
+     "id": "mara-lind",
+     "name": "Mara Lind",
+     "shortName": "Mara",
+     "kind": "person",
+     "avatar": "M",
+     "role": "Head of GTM",
+     "state": null,
+     "word": null,
+     "text": null,
+     "skill": null,
+     "engine": null,
+     "record": null
+    },
+    "text": "Summarise the brief for me",
+    "audience": {
+     "kind": "topic"
+    },
+    "label": {
+     "kind": "question",
+     "corrected": false,
+     "pinned": false
+    },
+    "threadCard": null,
+    "readBack": null,
+    "actions": [],
+    "decisionId": null,
+    "attachment": null,
+    "model": null,
+    "page": {
+     "kind": "brief",
+     "id": null
+    },
+    "addressee": null
+   },
+   "seq": 16,
+   "at": "2026-11-16T07:50:11.961Z"
+  },
+  {
+   "type": "message.posted",
+   "threadId": "general",
+   "message": {
+    "id": "m9006",
+    "at": "2026-11-16T07:50:11.943Z",
+    "author": {
+     "id": "manager",
+     "name": "Manager",
+     "shortName": "Manager",
+     "kind": "agent",
+     "avatar": "M",
+     "role": null,
+     "state": null,
+     "word": null,
+     "text": null,
+     "skill": null,
+     "engine": null,
+     "record": null
+    },
+    "text": "Three decisions need you and one thing is stuck. Everything else moved on its own while you slept.",
+    "audience": {
+     "kind": "topic"
+    },
+    "label": null,
+    "threadCard": null,
+    "readBack": null,
+    "actions": [],
+    "decisionId": null,
+    "attachment": null,
+    "model": null,
+    "page": null,
+    "addressee": null
+   },
+   "seq": 17,
+   "at": "2026-11-16T07:50:11.961Z"
+  }
+ ],
+ "laneId": null,
+ "message": {
+  "id": "m9005",
+  "at": "2026-11-16T07:50:11.943Z",
+  "author": {
+   "id": "mara-lind",
+   "name": "Mara Lind",
+   "shortName": "Mara",
+   "kind": "person",
+   "avatar": "M",
+   "role": "Head of GTM",
+   "state": null,
+   "word": null,
+   "text": null,
+   "skill": null,
+   "engine": null,
+   "record": null
+  },
+  "text": "Summarise the brief for me",
+  "audience": {
+   "kind": "topic"
+  },
+  "label": {
+   "kind": "question",
+   "corrected": false,
+   "pinned": false
+  },
+  "threadCard": null,
+  "readBack": null,
+  "actions": [],
+  "decisionId": null,
+  "attachment": null,
+  "model": null,
+  "page": {
+   "kind": "brief",
+   "id": null
+  },
+  "addressee": null
+ },
+ "receipt": null
+}
