@@ -1,4 +1,5 @@
 {
+  "session": null,
   "id": "upgrade-node-24",
   "topicId": "web",
   "title": "Upgrade to Node 24",

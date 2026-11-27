@@ -1,7 +1,10 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{ActionId, DecisionId, LaneId, MessageId, PersonId, PinId, SkillId, ThreadId, TopicId};
+use crate::{
+    ActionId, DecisionId, LaneId, MessageId, PersonId, PinId, SessionEngine, SkillId, ThreadId,
+    TopicId,
+};
 
 use crate::access::AccessGrantInput;
 use crate::event::FeedEvent;
@@ -78,6 +81,14 @@ pub enum Command {
     },
     #[serde(rename = "lane.file")]
     LaneFile {
+        /// Start the lane with this session engine when a host is connected.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "input::optional_known"
+        )]
+        #[schemars(with = "SessionEngine")]
+        engine: Option<SessionEngine>,
         /// To manager for this record.
         #[serde(default)]
         to_manager: bool,

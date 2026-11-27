@@ -218,6 +218,10 @@ export type Command =
        */
       attachment?: AttachmentInput | null;
       /**
+       * Start the lane with this session engine when a host is connected.
+       */
+      engine?: "claude" | "pty";
+      /**
        * Identifier of the associated lead.
        */
       leadId?: PersonId | null;
@@ -1740,6 +1744,20 @@ export type SearchKind = "topic" | "lane" | "person" | "decision" | "skill";
  */
 export type SearchState =
   "open" | "approved" | "declined" | "expired" | "new" | "ok" | "warn" | "bad" | "done" | "idle" | "next" | "parked";
+/**
+ * Engine running the lane's session.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "SessionEngine".
+ */
+export type SessionEngine = "claude" | "pty";
+/**
+ * Life cycle of a lane's session.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "SessionState".
+ */
+export type SessionState = "starting" | "idle" | "running" | "waiting" | "exited" | "failed";
 /**
  * Identifier of a runnable skill.
  *
@@ -5985,6 +6003,30 @@ export interface LaneAct {
   tone: "ink" | "quiet";
 }
 /**
+ * The session backing a lane, addressed through the cockpit session relay.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "LaneSession".
+ */
+export interface LaneSession {
+  /**
+   * Engine running the lane.
+   */
+  engine: "claude" | "pty";
+  /**
+   * Hub's identifier for the session host. The stand-in uses `local`.
+   */
+  host: string;
+  /**
+   * Identifier used by the session protocol.
+   */
+  sessionId: string;
+  /**
+   * Current life-cycle state.
+   */
+  state: "starting" | "idle" | "running" | "waiting" | "exited" | "failed";
+}
+/**
  * A work item and its record of progress. The lane's chat is shared with whoever works the lane.
  *
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
@@ -6105,6 +6147,10 @@ export interface LaneView {
    * Schedule that filed the lane, or null when it was not filed by one.
    */
   scheduleId: ScheduleId | null;
+  /**
+   * Live session or retained session record, or null if the lane has no session.
+   */
+  session: LaneSession | null;
   /**
    * Short for this record.
    */

@@ -1,4 +1,5 @@
 {
+  "session": null,
   "id": "shipment-filters",
   "topicId": "web",
   "title": "Shipment filters",
