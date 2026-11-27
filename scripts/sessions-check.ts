@@ -5,12 +5,13 @@
 // one per text frame over the WebSocket gateway — and drives Claude Code sessions through scripts/fixtures/
 // fake-claude.mjs (a scripted stand-in that speaks Claude Code's stream-json control protocol and logs what it
 // receives) and terminal sessions through /bin/sh. Every frame is validated against the exported JSON Schema. Each
-// assertion carries the plan's decision id (K1..K30). It is locked: implementers do not edit it or the fake.
+// assertion carries the plan's decision id (K1..K40; K31..K40 came from the first review and hands-on QA). It is
+// locked: implementers do not edit it or the fake.
 //
 // usage: node scripts/sessions-check.ts --bin <dir holding morndo-sessiond and morndo-keeper> [--seed N] [--only K12,K15]
 // exit 0 when every case passes
 
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, chmodSync, mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -22,7 +23,7 @@ import { isDeepStrictEqual } from "node:util";
 const require = createRequire(import.meta.url);
 const SCHEMA = "crates/session-api/schema/session.schema.json";
 const FAKE = resolve("scripts/fixtures/fake-claude.mjs");
-const IDS = Array.from({ length: 30 }, (_, i) => `K${i + 1}`);
+const IDS = Array.from({ length: 40 }, (_, i) => `K${i + 1}`);
 
 const argv = process.argv.slice(2);
 const arg = (name: string) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
@@ -802,6 +803,239 @@ scenario(["K30"], "drawn", async () => {
     ok([...answered.keys()].every(id => !requested.has(id) || resolved.has(id)), `K30 every accepted answer is resolved in the record (${sid.slice(0, 8)})`);
     v.close();
   }
+  c.close(); await d.teardown();
+});
+
+// ---- K31: turns are the CLI's to count — merged and folded sends never leave a session reading "running"
+scenario(["K31"], "merged turns", async () => {
+  const d = await daemon();
+  const { c } = await connect(d);
+  const settled = async (sid: string, what: string) => {
+    const end = Date.now() + 4000;
+    let st = "";
+    while (Date.now() < end) { st = (await c.request("session.get", { sessionId: sid })).session.state; if (st === "idle") break; await sleep(100); }
+    await sleep(800);
+    const later = (await c.request("session.get", { sessionId: sid })).session.state;
+    ok(st === "idle" && later === "idle", `K31 ${what}: the session reads idle once the CLI is done (${st}, then ${later})`);
+  };
+  // folded: two messages sent while a permission waits become part of the running turn
+  const a = await claudeSession(c, d);
+  await say(c, a.sid, "SCENARIO permissionfold");
+  const act = await actionOf(c, a.sid, "permission");
+  await say(c, a.sid, "also check A");
+  await say(c, a.sid, "also check B");
+  await c.request("session.answer", { sessionId: a.sid, actionId: act.actionId, answer: { kind: "allow" } });
+  const done = await turnDone(c, a.sid);
+  ok(/folded: also check A \| also check B/.test(done.event.result ?? textOf(c, a.sid)), `K31 messages sent during a tool round reach the CLI (${short(done.event.result)})`);
+  await settled(a.sid, "after a turn that folded two sends");
+  // merged: two messages queued while a turn runs are run by the CLI as one turn
+  const b = await claudeSession(c, d);
+  await say(c, b.sid, "SCENARIO ticks 6");
+  await sleep(150);
+  await say(c, b.sid, "SCENARIO echo first");
+  await say(c, b.sid, "second");
+  await c.waitFor(() => c.of(b.sid).filter(n => n.event.type === "turn.completed").length >= 2, 15000, "two turns");
+  ok(textOf(c, b.sid).includes("echo: SCENARIO echo first\nsecond"), "K31 the queued sends ran as one turn");
+  await settled(b.sid, "after queued sends merged into one turn");
+  // a session whose last turn completed is not resumed as an interrupted turn
+  await c.request("session.stop", { sessionId: b.sid });
+  await c.waitEvent(b.sid, e => e.type === "exited", 8000, "exited");
+  await c.request("session.restart", { sessionId: b.sid });
+  await c.waitFor(() => runsOf(d, b.sid).length >= 2, 8000, "second run");
+  ok(runsOf(d, b.sid)[1]?.resumeInterruptedTurn !== "1", "K31 a session whose turns all completed restarts without the interrupted-turn flag");
+  c.close(); await d.teardown();
+});
+
+// ---- K32: subagents — their items carry the parent tool call, interleaved frames never collide
+scenario(["K32"], "subagents", async () => {
+  const d = await daemon();
+  const { c } = await connect(d);
+  const { sid } = await claudeSession(c, d);
+  await say(c, sid, "SCENARIO subagents");
+  const act = await actionOf(c, sid, "permission");
+  ok(act.agentId === "agent-price" && act.toolName === "Read", `K32 a subagent's permission names its agent (${short([act.agentId, act.toolName])})`);
+  await c.request("session.answer", { sessionId: sid, actionId: act.actionId, answer: { kind: "allow" } });
+  await turnDone(c, sid);
+  const items = c.of(sid).filter(n => n.event.type === "item.completed").map(n => n.event.item);
+  const agents = items.filter(i => i.kind === "toolUse" && i.toolName === "Agent").map(i => i.toolUseId);
+  ok(agents.length === 2, `K32 both Agent calls are items (${agents.length})`);
+  const nested = items.filter(i => i.parentToolUseId);
+  ok(nested.length >= 6 && nested.every(i => agents.includes(i.parentToolUseId)), `K32 the subagents' items carry their Agent call's id (${nested.length} nested)`);
+  const prompts = items.filter(i => i.kind === "user" && i.parentToolUseId);
+  ok(prompts.length === 2 && prompts.some(i => i.text === "Look up the price.") && !items.some(i => i.kind === "notice" && /Look up the (price|date)/.test(i.text ?? "")), "K32 a subagent's prompt is a user item under its Agent call, not a notice");
+  const ids = items.map(i => i.itemId);
+  ok(new Set(ids).size === ids.length, `K32 interleaved messages give distinct item ids (${ids.length} items, ${new Set(ids).size} ids)`);
+  const snap = await (await connect(d, "snap")).c.request("session.subscribe", { sessionId: sid });
+  const snapIds = new Set((snap.snapshot?.items ?? []).map((i: any) => i.itemId));
+  ok(ids.every(id => snapIds.has(id)), "K32 the snapshot keeps every item, none overwritten");
+  c.close(); await d.teardown();
+});
+
+// ---- K33: compaction is an item of its own, and the CLI's command tags are not shown raw
+scenario(["K33"], "compaction", async () => {
+  const d = await daemon();
+  const { c } = await connect(d);
+  const { sid } = await claudeSession(c, d);
+  await say(c, sid, "SCENARIO compact");
+  await turnDone(c, sid);
+  const items = c.of(sid).filter(n => n.event.type === "item.completed").map(n => n.event.item);
+  const comp = items.find(i => i.kind === "compaction");
+  ok(comp && comp.trigger === "manual" && /price list/.test(comp.text ?? ""), `K33 a compaction is one item with its trigger and summary (${short(comp)})`);
+  const all = JSON.stringify(c.of(sid).map(n => n.event));
+  ok(!all.includes("<local-command-stdout>") && items.some(i => /Compacted/.test(i.text ?? "")), "K33 the CLI's command output shows without its tags");
+  c.close(); await d.teardown();
+});
+
+// ---- K34: a long lane can always be opened: bounded snapshots, history in pages, a big item on demand
+scenario(["K34"], "long lanes", async () => {
+  const d = await daemon();
+  const { c } = await connect(d);
+  const { sid } = await claudeSession(c, d);
+  await say(c, sid, "SCENARIO bigresults 45");
+  await c.waitFor(() => c.of(sid).find(n => n.event.type === "turn.completed"), 60000, "45 MB of results");
+  const { c: late } = await connect(d, "late");
+  const t0 = Date.now();
+  const snap = await late.request("session.subscribe", { sessionId: sid }, 20000).catch((e: any) => ({ error: e }));
+  ok(snap.mode === "snapshot" && !late.closed, `K34 a 45 MB conversation can still be opened (${short(snap.error ?? snap.mode)})`);
+  const size = JSON.stringify(snap).length;
+  ok(size < 8 * 1024 * 1024 && Date.now() - t0 < 10000, `K34 its snapshot is bounded (${(size / 1048576).toFixed(1)} MB in ${Date.now() - t0} ms)`);
+  const items: any[] = snap.snapshot?.items ?? [];
+  ok(snap.snapshot?.olderItems === true, "K34 the snapshot says older items exist");
+  ok(items.every(i => (i.text ?? "").length <= 70000) && items.some(i => i.truncated === true), "K34 big items in a snapshot are cut, and say so");
+  const big = items.find(i => i.truncated === true);
+  const full = await late.request("session.item", { sessionId: sid, itemId: big?.itemId });
+  ok((full.item?.text ?? "").length > 1000000 && !full.item?.truncated, "K34 session.item returns a cut item whole");
+  let before = items[0]?.itemId, pages = 0, seen = 0, more = true, first: any;
+  while (more && pages < 200) {
+    const h = await late.request("session.history", { sessionId: sid, before, limit: 20 });
+    pages++; seen += h.items.length; more = h.more; if (h.items.length) { before = h.items[0].itemId; first = h.items[0]; }
+    if (!h.items.length) break;
+  }
+  ok(!more && first && (first.kind === "user" && /bigresults/.test(first.text ?? "")), `K34 session.history pages back to the first item (${pages} pages, ${seen} items, first ${short(first?.kind)})`);
+  late.close(); c.close(); await d.teardown();
+});
+
+// ---- K35: hardening found by the security review
+scenario(["K35", "K37"], "hardening", async () => {
+  // a token file others may read is refused
+  const r = root();
+  const loose = join(r, "token"); writeFileSync(loose, randomBytes(24).toString("hex")); chmodSync(loose, 0o644);
+  const res = spawnSync(SESSIOND, ["--data-dir", join(r, "data"), "--run-dir", join(r, "run"), "--claude-bin", FAKE, "--keeper-bin", KEEPER, "--ws", "127.0.0.1:0", "--token-file", loose], { encoding: "utf8", timeout: 10000 });
+  ok(res.status !== 0 && /permission|mode|readable/i.test(res.stderr ?? ""), `K35 a token file readable by others is refused (exit ${res.status}: ${short((res.stderr ?? "").slice(-160))})`);
+  // the gateway closes silent connections and is not starved by many of them
+  const token = randomBytes(24).toString("hex");
+  const d = await daemon({ ws: true, token });
+  const [host, port] = d.ready.ws!.split(":");
+  const silent = net.createConnection(Number(port), host);
+  const closedAt = await new Promise<number>(res2 => { const t0 = Date.now(); silent.on("close", () => res2(Date.now() - t0)); setTimeout(() => res2(-1), 15000); });
+  ok(closedAt >= 0 && closedAt <= 12000, `K35 a connection that never sends its upgrade is closed (${closedAt} ms)`);
+  const idle: net.Socket[] = [];
+  for (let i = 0; i < 200; i++) idle.push(net.createConnection(Number(port), host));
+  await sleep(500);
+  const w = await Client.ws(`ws://${d.ready.ws}/v1`, { Authorization: `Bearer ${token}` }).catch(() => undefined);
+  const init = w ? await w.request("initialize", { protocolVersion: "1.0", client: { name: "after-200", version: "x" } }).catch(() => undefined) : undefined;
+  ok(init?.protocolVersion?.startsWith("1."), "K35 200 idle connections do not keep an authenticated client out");
+  idle.forEach(x => x.destroy()); w?.close();
+  // flag values cannot smuggle options into the CLI
+  const { c } = await connect(d);
+  const cwd = join(d.root, "flags"); mkdirSync(cwd);
+  for (const [key, value] of [["allowedTools", ["--dangerously-skip-permissions"]], ["disallowedTools", ["-x"]], ["addDirs", ["--settings=/tmp/x"]]] as const) {
+    const bad = await c.try("session.create", { engine: "claude", cwd, claude: { [key]: value } });
+    ok(bad.error?.code === -32602, `K35 ${key} refuses a value that starts with a dash (${short(bad.error ?? bad.result)})`);
+  }
+  const fine = await c.try("session.create", { engine: "claude", cwd, claude: { allowedTools: ["Bash(git *)", "Read"] } });
+  ok(fine.result?.session?.sessionId, "K35 ordinary tool rules are accepted");
+  const longModel = await c.try("session.setModel", { sessionId: fine.result?.session?.sessionId, model: "m".repeat(70000) });
+  ok(longModel.error?.code === -32602, "K37 a model name of 70,000 characters is refused");
+  const badMode = await c.try("session.setPermissionMode", { sessionId: fine.result?.session?.sessionId, mode: "everything" });
+  ok(badMode.error?.code === -32602, "K37 an unknown permission mode is refused");
+  // the client refuses a socket in a directory others may write
+  const open = join(d.root, "open"); mkdirSync(open); chmodSync(open, 0o777);
+  const trap = net.createServer(); let trapped = 0; trap.on("connection", s2 => { trapped++; s2.destroy(); });
+  await new Promise<void>(res3 => trap.listen(join(open, "s.sock"), () => res3()));
+  const cli = spawnSync(join(BIN!, "morndo-session"), ["--socket", join(open, "s.sock"), "list"], { encoding: "utf8", timeout: 10000 });
+  trap.close();
+  ok(cli.status !== 0 && trapped === 0 && /owner|permission|mode|unsafe/i.test(cli.stderr ?? ""), `K35 morndo-session refuses a socket others could have put there (exit ${cli.status}, connections ${trapped})`);
+  // the client never prints the model's escape codes raw
+  const u = await claudeSession(c, d);
+  await say(c, u.sid, "SCENARIO unicode");
+  await turnDone(c, u.sid);
+  const tail = spawnSync(join(BIN!, "morndo-session"), ["--socket", d.ready.socket, "tail", u.sid, "--from", "1"], { encoding: "utf8", timeout: 10000 });
+  ok(tail.status === 0 && !tail.stdout.includes("\u001b") && tail.stdout.includes("漢字"), `K35 morndo-session prints no raw escape codes (${tail.status}, ${tail.stdout.includes("\u001b") ? "raw ESC found" : "clean"})`);
+  c.close(); await d.teardown();
+});
+
+// ---- K36: who answered is the caller's own name on the socket; a relay decides it for people (documented); and a
+// stop with a question open is "cancelled" even though the CLI withdraws the question itself (see K17)
+scenario(["K36"], "stop cancels", async () => {
+  const d = await daemon();
+  const { c } = await connect(d);
+  const { sid } = await claudeSession(c, d);
+  await say(c, sid, "SCENARIO plan");
+  const p = await actionOf(c, sid, "plan");
+  await c.request("session.stop", { sessionId: sid });
+  await c.waitEvent(sid, e => e.type === "exited", 8000, "exited");
+  const res = c.of(sid).filter(n => n.event.type === "action.resolved" && n.event.actionId === p.actionId).map(n => n.event.resolution);
+  ok(res.length === 1 && res[0] === "cancelled", `K36 a stop resolves an open plan once, as cancelled (${short(res)})`);
+  c.close(); await d.teardown();
+});
+
+// ---- K38: unsubscribing ends a replay; a re-subscription never goes backwards
+scenario(["K38"], "replay control", async () => {
+  const d = await daemon();
+  const { c } = await connect(d);
+  const { sid } = await claudeSession(c, d);
+  await say(c, sid, "SCENARIO flood 30000");
+  await c.waitFor(() => c.of(sid).find(n => n.event.type === "turn.completed"), 30000, "flood");
+  const total = lastSeq(c, sid);
+  const { c: r } = await connect(d, "replayer");
+  await r.request("session.subscribe", { sessionId: sid, fromSeq: 1 });
+  await r.request("session.unsubscribe", { sessionId: sid });
+  const afterUnsub = r.of(sid).length;
+  await sleep(1000);
+  ok(r.of(sid).length - afterUnsub < 2000 && r.of(sid).length < total, `K38 a replay stops soon after unsubscribe (${afterUnsub} → ${r.of(sid).length} of ${total})`);
+  const mark = r.of(sid).length;
+  await r.request("session.subscribe", { sessionId: sid, fromSeq: total - 50 });
+  await r.waitFor(() => r.of(sid).length - mark >= 51, 5000, "re-subscribed replay").catch(() => undefined);
+  const again = r.of(sid).slice(mark).map(n => n.seq);
+  ok(again.length >= 51 && again[0] === total - 50 && again.every((v, i) => i === 0 || v === again[i - 1]! + 1), `K38 a re-subscription starts where asked and never goes backwards (${short(again.slice(0, 3))})`);
+  r.close(); c.close(); await d.teardown();
+});
+
+// ---- K39: an answer is written once even when the daemon dies right after taking it
+scenario(["K39"], "answer across a crash", async () => {
+  const rt = root();
+  let d = new Daemon(rt); await d.start();
+  let { c } = await connect(d);
+  const dupes: string[] = [];
+  for (let i = 0; i < 6; i++) {
+    const { sid } = await claudeSession(c, d);
+    await say(c, sid, "SCENARIO question");
+    const act = await actionOf(c, sid, "question");
+    const answers = { "Which file name should I use?": "alpha.txt", "Which sections should the file have?": ["Intro"] };
+    c.send(JSON.stringify({ jsonrpc: "2.0", id: 9000 + i, method: "session.answer", params: { sessionId: sid, actionId: act.actionId, answer: { kind: "answers", answers } } }));
+    await sleep(rand(0, 15));
+    c.close(); await d.kill("SIGKILL");
+    d = new Daemon(rt); await d.start();
+    ({ c } = await connect(d));
+    await c.request("session.subscribe", { sessionId: sid, fromSeq: 1 });
+    await c.try("session.answer", { sessionId: sid, actionId: act.actionId, answer: { kind: "answers", answers: { ...answers, "Which file name should I use?": "beta.txt" } } });
+    await c.waitFor(() => c.of(sid).find(n => n.event.type === "turn.completed"), 10000, "turn after answers").catch(() => undefined);
+    const sent = responsesTo(d, sid).filter(m => m.response?.request_id === act.actionId).length;
+    if (sent !== 1) dupes.push(`${i}: ${sent}`);
+  }
+  ok(dupes.length === 0, `K39 each question gets exactly one answer written to the CLI across a crash (${dupes.join(", ")}; seed ${SEED})`);
+  c.close(); await d.teardown();
+});
+
+// ---- K40: sessions list oldest first
+scenario(["K40"], "list order", async () => {
+  const d = await daemon();
+  const { c } = await connect(d);
+  const made: string[] = [];
+  for (let i = 0; i < 25; i++) made.push((await claudeSession(c, d)).sid);
+  const listed = (await c.request("session.list")).sessions.map((x: any) => x.sessionId);
+  ok(same(listed, made), "K40 session.list is oldest first, also within one second");
   c.close(); await d.teardown();
 });
 
