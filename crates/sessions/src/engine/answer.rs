@@ -37,13 +37,13 @@ fn response(action: &PendingAction, body: Value) -> String {
 /// approvePlan and rejectPlan.
 pub fn map_answer(action: &PendingAction, answer: &Answer) -> Result<Mapped, AnswerError> {
     let mapped = map_kind(action, answer)?;
-    if let Answer::Allow { input_sha256, .. } | Answer::ApprovePlan { input_sha256 } = answer {
-        if is_cut_somewhere(action) && input_sha256.as_deref() != Some(action.input_sha256.as_str())
-        {
-            return Err(AnswerError::NotShown(
+    if let Answer::Allow { input_sha256, .. } | Answer::ApprovePlan { input_sha256 } = answer
+        && is_cut_somewhere(action)
+        && input_sha256.as_deref() != Some(action.input_sha256.as_str())
+    {
+        return Err(AnswerError::NotShown(
                 "this request is too big for a client's view: fetch the whole request (session.action) and show it before approving, then send its inputSha256".into(),
             ));
-        }
     }
     Ok(mapped)
 }
