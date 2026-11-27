@@ -6,8 +6,16 @@ import { SessionRpc, type SessionNotice } from "./session-rpc.ts";
 import type { World } from "./world.ts";
 
 export type SessionHost = { socketPath: string; cwd: string; allowTerminalLanes?: boolean };
-type Tracked = { world: World; laneId: string; session: LaneSession; undone: boolean };
+type Tracked = {
+  world: World;
+  laneId: string;
+  session: LaneSession;
+  undone: boolean;
+  onState?: (state: SessionState) => void;
+};
+type LaneAct = "stop" | "restart";
 const ended = (state: SessionState) => state === "exited" || state === "failed";
+const identity = { protocolVersion: "1.0", client: { name: "cockpit-standin", version: "1" } } satisfies InitializeParams;
 
 /** Owns the sessions filed by the stand-in and follows their state independently of relay clients. */
 export class LaneSessions {
@@ -15,6 +23,8 @@ export class LaneSessions {
   private readonly publish: (world: World, events: Event[]) => void;
   private readonly sessions = new Map<string, Tracked>();
   private readonly busy = new Map<string, Promise<void>>();
+  private readonly pendingActs = new Map<string, { action: LaneAct }>();
+  private readonly restartLinks = new Set<SessionRpc>();
   private readonly creating = new Map<string, { cancelled: boolean }>();
   private link?: { rpc: SessionRpc; ready: Promise<unknown> };
   private closing = false;
@@ -80,19 +90,73 @@ export class LaneSessions {
     if (creation) creation.cancelled = true;
     if (tracked && !ended(tracked.session.state)) tracked.undone = true;
     this.run(laneId, async () => {
-      const session = this.forLane(world, laneId);
-      if (session?.undone) this.stopUndone(await this.connect(), session);
+      const session = tracked ?? this.forLane(world, laneId);
+      if (session && !ended(session.session.state)) {
+        session.undone = true;
+        this.stopUndone(await this.connect(), session);
+      }
     });
   }
 
-  act(world: World, laneId: string, action: "stop" | "restart"): void {
-    if (this.busy.has(laneId)) return;
+  /** Admit the next act against the queued work, even if that work has yet to change the lane's state. */
+  act(world: World, laneId: string, action: LaneAct): boolean {
+    const tracked = this.forLane(world, laneId);
+    if (!tracked || tracked.undone || this.closing) return false;
+    const pending = this.pendingActs.get(laneId);
+    // Repeating the last queued act shares its scheduled transition.
+    if (pending?.action === action) return true;
+    if (!pending && (action === "restart") !== ended(tracked.session.state)) return false;
+    const scheduled = { action };
+    this.pendingActs.set(laneId, scheduled);
     this.run(laneId, async () => {
-      const tracked = this.forLane(world, laneId);
-      if (!tracked || tracked.undone) return;
-      const rpc = await this.connect();
-      await rpc.request(`session.${action}`, { sessionId: tracked.session.sessionId });
+      try {
+        if (action === "restart") {
+          await this.restart(tracked);
+        } else if (!ended(tracked.session.state)) {
+          const rpc = await this.connect();
+          const { sessionId, state } = tracked.session;
+          await rpc.request("session.stop", { sessionId, ...(state === "starting" ? { force: true } : {}) });
+          await this.untilState(tracked, ended);
+        }
+      } finally {
+        if (this.pendingActs.get(laneId) === scheduled) this.pendingActs.delete(laneId);
+      }
     });
+    return true;
+  }
+
+  private async restart(tracked: Tracked): Promise<void> {
+    if (!this.host) return;
+    await this.connect();
+    // The daemon serializes calls to a session on each connection. Keep the restart's handshake
+    // off the connection that follows the lane and sends Stop.
+    const rpc = new SessionRpc(this.host.socketPath, () => {});
+    this.restartLinks.add(rpc);
+    const close = () => {
+      this.restartLinks.delete(rpc);
+      rpc.close();
+    };
+    const reply = rpc.request("initialize", { ...identity }).then(() =>
+      rpc.request<SessionResult>("session.restart", { sessionId: tracked.session.sessionId }));
+    void reply.then(close, close);
+    await this.untilState(tracked, state => !ended(state), reply);
+  }
+
+  private async untilState(tracked: Tracked, reached: (state: SessionState) => boolean, restart?: Promise<SessionResult>): Promise<void> {
+    if (reached(tracked.session.state)) return;
+    const state = Promise.withResolvers<void>();
+    tracked.onState = next => { if (reached(next)) state.resolve(); };
+    const timer = setTimeout(() => state.reject(new Error("The session state did not change in time.")), 32_000);
+    try {
+      // A restart can fail or exit without the follower seeing a live state, for example across a reconnect.
+      await (restart ? Promise.race([
+        state.promise,
+        restart.then(({ session }) => ended(session.state) ? undefined : state.promise),
+      ]) : state.promise);
+    } finally {
+      clearTimeout(timer);
+      delete tracked.onState;
+    }
   }
 
   private forLane(world: World, laneId: string): Tracked | undefined {
@@ -122,6 +186,7 @@ export class LaneSessions {
       // A disconnected host cannot accept stop calls.
     } finally {
       this.link?.rpc.close();
+      for (const rpc of this.restartLinks) rpc.close();
     }
   }
 
@@ -138,8 +203,7 @@ export class LaneSessions {
     if (!this.host) throw new Error("No session host is connected.");
     if (!this.link || this.link.rpc.closed) {
       const rpc = new SessionRpc(this.host.socketPath, notice => this.notice(rpc, notice));
-      const params = { protocolVersion: "1.0", client: { name: "cockpit-standin", version: "1" } } satisfies InitializeParams;
-      const ready = rpc.request("initialize", { ...params }).then(() => {
+      const ready = rpc.request("initialize", { ...identity }).then(() => {
         for (const tracked of this.sessions.values()) {
           this.follow(rpc, tracked);
           if (tracked.undone) this.stopUndone(rpc, tracked);
@@ -172,5 +236,6 @@ export class LaneSessions {
     if (ended(state)) tracked.undone = false;
     const events = tracked.world.updateLaneSession(tracked.laneId, tracked.session);
     if (events.length) this.publish(tracked.world, events);
+    tracked.onState?.(state);
   }
 }
