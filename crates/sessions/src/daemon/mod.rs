@@ -1,0 +1,441 @@
+//! `morndo-sessiond`: the daemon that runs every lane as a session.
+
+pub mod launch;
+pub mod outq;
+pub mod rpc;
+pub mod session;
+pub mod transport;
+pub mod validate;
+
+use std::collections::{BTreeMap, HashSet};
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use anyhow::{Context as _, bail};
+use serde_json::json;
+use session_api::{CreateParams, Engine, ErrorCode, ErrorObject, SessionInfo, Timestamp};
+use tokio::net::{TcpListener, UnixListener};
+
+use launch::Context;
+pub use launch::KeeperLaunch;
+use session::{Cmd, SessionHandle};
+use store_dir::SessionDir;
+
+use crate::store::meta as store_dir;
+
+/// What `morndo-sessiond` is started with.
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// Where sessions are kept.
+    pub data_dir: PathBuf,
+    /// Where sockets live.
+    pub run_dir: PathBuf,
+    /// The Claude Code executable; a bare name is looked up in `PATH`.
+    pub claude_bin: Option<PathBuf>,
+    /// The keeper executable; by default `morndo-keeper` next to this one.
+    pub keeper_bin: Option<PathBuf>,
+    /// The address of the WebSocket gateway.
+    pub ws: Option<String>,
+    /// The file holding the gateway's bearer token.
+    pub token_file: Option<PathBuf>,
+    /// How keepers are detached.
+    pub keeper_launch: KeeperLaunch,
+}
+
+/// The daemon's shared state.
+pub struct Daemon {
+    ctx: Arc<Context>,
+    sessions: tokio::sync::RwLock<BTreeMap<String, SessionHandle>>,
+    shorts: std::sync::Mutex<HashSet<String>>,
+    create_lock: tokio::sync::Mutex<()>,
+    last_created: std::sync::Mutex<i64>,
+    next_connection: AtomicU64,
+}
+
+fn invalid(message: impl Into<String>) -> ErrorObject {
+    ErrorCode::InvalidParams.with(message)
+}
+
+fn is_uuid(text: &str) -> bool {
+    let parts: Vec<&str> = text.split('-').collect();
+    parts.len() == 5
+        && [8, 4, 4, 4, 12]
+            .iter()
+            .zip(&parts)
+            .all(|(n, p)| p.len() == *n && p.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+impl Daemon {
+    pub(crate) fn new_connection(&self) -> Arc<rpc::Conn> {
+        Arc::new(rpc::Conn {
+            id: self.next_connection.fetch_add(1, Ordering::SeqCst),
+            out: outq::OutQueue::new(session::QUEUE_LIMIT),
+            name: std::sync::Mutex::new("anonymous".to_owned()),
+            subscribed: std::sync::Mutex::new(HashSet::new()),
+        })
+    }
+
+    pub(crate) async fn connection_closed(&self, conn: &rpc::Conn) {
+        conn.out.close();
+        let subscribed: Vec<String> = conn
+            .subscribed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain()
+            .collect();
+        let sessions = self.sessions.read().await;
+        for id in subscribed {
+            if let Some(handle) = sessions.get(&id) {
+                let _ = handle.tx.send(Cmd::Unsubscribe { conn_id: conn.id });
+            }
+        }
+    }
+
+    /// The session with this id.
+    pub async fn get(&self, id: &str) -> Result<SessionHandle, ErrorObject> {
+        self.sessions
+            .read()
+            .await
+            .get(id)
+            .cloned()
+            .ok_or_else(|| ErrorCode::UnknownSession.with(format!("there is no session {id}")))
+    }
+
+    /// Every session, oldest first.
+    pub async fn list(&self) -> Vec<SessionInfo> {
+        let mut all: Vec<SessionInfo> = self
+            .sessions
+            .read()
+            .await
+            .values()
+            .map(SessionHandle::info)
+            .collect();
+        all.sort_by(|a, b| (&a.created_at, &a.session_id).cmp(&(&b.created_at, &b.session_id)));
+        all
+    }
+
+    /// Creates a session.
+    pub async fn create(&self, mut params: CreateParams) -> Result<SessionInfo, ErrorObject> {
+        let cwd = std::path::absolute(&params.cwd)
+            .map_err(|e| invalid(format!("cwd is not a path: {e}")))?;
+        if !cwd.is_dir() {
+            return Err(invalid(format!(
+                "the working directory {} does not exist",
+                cwd.display()
+            )));
+        }
+        params.cwd = cwd.to_string_lossy().into_owned();
+        for name in params.env.iter().flat_map(|env| env.keys()) {
+            if name.is_empty() || name.contains(['=', '\0']) {
+                return Err(invalid(format!(
+                    "{name:?} is not a valid environment variable name"
+                )));
+            }
+        }
+        match params.engine {
+            Engine::Claude => {
+                if let Some(options) = &params.claude {
+                    launch::check_claude_options(options).map_err(invalid)?;
+                }
+                if let Some(resume) = params.claude.as_ref().and_then(|c| c.resume.as_deref())
+                    && !is_uuid(resume)
+                {
+                    return Err(invalid("claude.resume must be a session id (a UUID)"));
+                }
+            }
+            Engine::Pty => {
+                let Some(pty) = &params.pty else {
+                    return Err(invalid("a pty session needs pty options"));
+                };
+                if pty.command.is_empty() || pty.command[0].is_empty() {
+                    return Err(invalid("pty.command needs a program"));
+                }
+                if pty.cols == 0 || pty.rows == 0 {
+                    return Err(invalid("a terminal needs at least one column and one row"));
+                }
+            }
+        }
+        let _creating = self.create_lock.lock().await;
+        let id = match params
+            .claude
+            .as_ref()
+            .and_then(|c| c.resume.clone())
+            .filter(|_| params.engine == Engine::Claude)
+        {
+            Some(resume) => resume.to_ascii_lowercase(),
+            None => uuid::Uuid::new_v4().to_string(),
+        };
+        if self.sessions.read().await.contains_key(&id) {
+            return Err(invalid(format!("session {id} already exists")));
+        }
+        let hex: String = id.chars().filter(|c| *c != '-').collect();
+        let short = {
+            let mut shorts = self.shorts.lock().unwrap_or_else(|e| e.into_inner());
+            let short = [8, 12]
+                .iter()
+                .map(|n| hex[..*n].to_owned())
+                .find(|s| !shorts.contains(s))
+                .ok_or_else(|| ErrorCode::Internal.with("no free short id"))?;
+            shorts.insert(short.clone());
+            short
+        };
+        // creation times are strictly increasing, so the list order is the creation order
+        let created_at = {
+            let mut last = self.last_created.lock().unwrap_or_else(|e| e.into_inner());
+            let now = Timestamp::now().millis().unwrap_or(0);
+            *last = now.max(*last + 1);
+            Timestamp::from_millis(*last).unwrap_or_else(Timestamp::now)
+        };
+        match session::create(
+            self.ctx.clone(),
+            params,
+            id.clone(),
+            short.clone(),
+            created_at,
+        )
+        .await
+        {
+            Ok(handle) => {
+                let info = handle.info();
+                self.sessions.write().await.insert(id, handle);
+                Ok(info)
+            }
+            Err(e) => {
+                self.shorts
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&short);
+                Err(e)
+            }
+        }
+    }
+
+    /// Removes an ended session and its files.
+    pub async fn remove(&self, id: &str) -> Result<(), ErrorObject> {
+        let handle = self.get(id).await?;
+        handle.call(|reply| Cmd::Remove { reply }).await?;
+        let handle = self.sessions.write().await.remove(id);
+        if let Some(handle) = handle {
+            let dir = SessionDir::new(&self.ctx.data_dir, &handle.id);
+            if let Ok(meta) = store_dir::read(&dir) {
+                self.shorts
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&meta.short);
+            }
+            std::fs::remove_dir_all(&dir.root).map_err(|e| {
+                ErrorCode::Internal.with(format!("cannot delete the session's files: {e}"))
+            })?;
+        }
+        Ok(())
+    }
+}
+
+/// Creates `path` with mode 0700 when missing; refuses one that others can enter.
+fn private_dir(path: &Path) -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)
+        .with_context(|| format!("cannot create {}", path.display()))?;
+    let mode = std::fs::metadata(path)?.permissions().mode() & 0o777;
+    if mode & 0o077 != 0 {
+        bail!(
+            "{} has mode {mode:o}: it must not be accessible to group or others (chmod 700 it)",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+fn absolute(path: &Path) -> anyhow::Result<PathBuf> {
+    std::path::absolute(path).with_context(|| format!("{} is not a usable path", path.display()))
+}
+
+/// Runs the daemon until it is told to stop. Sessions and their keepers keep running when it does.
+pub async fn run(config: Config) -> anyhow::Result<()> {
+    let data_dir = absolute(&config.data_dir)?;
+    let run_dir = absolute(&config.run_dir)?;
+    private_dir(&data_dir)?;
+    private_dir(&run_dir)?;
+    launch::check_run_dir(&run_dir).map_err(anyhow::Error::msg)?;
+    let keeper_bin = match &config.keeper_bin {
+        Some(path) => absolute(path)?,
+        None => std::env::current_exe()?.with_file_name("morndo-keeper"),
+    };
+    let claude_bin = match &config.claude_bin {
+        Some(path) if path.components().count() > 1 => absolute(path)?,
+        Some(path) => path.clone(),
+        None => PathBuf::from("claude"),
+    };
+
+    // one daemon per run directory
+    let lock_path = run_dir.join("sessiond.lock");
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_path)?;
+    if rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive).is_err() {
+        bail!(
+            "another morndo-sessiond already runs with the run directory {}",
+            run_dir.display()
+        );
+    }
+    {
+        use std::io::Write;
+        let mut file = &lock;
+        let _ = file.set_len_zero();
+        let _ = write!(file, "{}", std::process::id());
+    }
+
+    let socket_path = run_dir.join("sessiond.sock");
+    let _ = std::fs::remove_file(&socket_path);
+    let listener = UnixListener::bind(&socket_path)
+        .with_context(|| format!("cannot listen on {}", socket_path.display()))?;
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&socket_path, std::fs::Permissions::from_mode(0o600))?;
+    }
+
+    let gateway = match (&config.ws, &config.token_file) {
+        (Some(address), Some(token_file)) => {
+            let token = read_token(token_file)?;
+            let tcp = TcpListener::bind(address)
+                .await
+                .with_context(|| format!("cannot listen on {address}"))?;
+            Some((tcp, token))
+        }
+        (Some(_), None) => bail!("--ws needs --token-file"),
+        (None, Some(_)) => bail!("--token-file needs --ws"),
+        (None, None) => None,
+    };
+
+    let ctx = Arc::new(Context {
+        data_dir: data_dir.clone(),
+        run_dir: run_dir.clone(),
+        claude_bin,
+        keeper_bin,
+        launch: config.keeper_launch,
+    });
+    let daemon = Arc::new(Daemon {
+        ctx: ctx.clone(),
+        sessions: tokio::sync::RwLock::new(BTreeMap::new()),
+        shorts: std::sync::Mutex::new(HashSet::new()),
+        create_lock: tokio::sync::Mutex::new(()),
+        last_created: std::sync::Mutex::new(0),
+        next_connection: AtomicU64::new(1),
+    });
+    daemon.recover_all().await;
+
+    let ws_address = match &gateway {
+        Some((tcp, _)) => Some(tcp.local_addr()?.to_string()),
+        None => None,
+    };
+    if let Some((tcp, token)) = gateway {
+        tokio::spawn(transport::serve_ws(daemon.clone(), tcp, token));
+    }
+    tokio::spawn(transport::serve_unix(daemon.clone(), listener));
+
+    println!(
+        "{}",
+        json!({"ready": true, "socket": socket_path, "ws": ws_address, "pid": std::process::id(), "version": crate::VERSION})
+    );
+
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let mut int = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
+    tokio::select! {
+        _ = term.recv() => {}
+        _ = int.recv() => {}
+    }
+    eprintln!("sessiond: stopping; sessions and their keepers keep running");
+    let _ = std::fs::remove_file(&socket_path);
+    drop(lock);
+    Ok(())
+}
+
+trait SetLenZero {
+    fn set_len_zero(&mut self) -> std::io::Result<()>;
+}
+
+impl SetLenZero for &std::fs::File {
+    fn set_len_zero(&mut self) -> std::io::Result<()> {
+        (**self).set_len(0)
+    }
+}
+
+impl Daemon {
+    /// Finds the sessions a previous daemon left and brings them back.
+    async fn recover_all(self: &Arc<Self>) {
+        let root = self.ctx.data_dir.join("sessions");
+        let Ok(entries) = std::fs::read_dir(&root) else {
+            return;
+        };
+        let mut tasks = Vec::new();
+        for entry in entries.flatten() {
+            let Some(id) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            let dir = SessionDir::new(&self.ctx.data_dir, &id);
+            if !dir.meta().exists() {
+                continue;
+            }
+            if let Ok(meta) = store_dir::read(&dir) {
+                self.shorts
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(meta.short);
+            }
+            let ctx = self.ctx.clone();
+            tasks.push(tokio::spawn(async move {
+                (id, session::recover(ctx, dir).await)
+            }));
+        }
+        for task in tasks {
+            match task.await {
+                Ok((id, Ok(handle))) => {
+                    if let Some(ms) = handle.info().created_at.millis() {
+                        let mut last = self.last_created.lock().unwrap_or_else(|e| e.into_inner());
+                        *last = (*last).max(ms);
+                    }
+                    self.sessions.write().await.insert(id, handle);
+                }
+                Ok((id, Err(error))) => {
+                    eprintln!("sessiond: cannot recover session {id}: {error:#}")
+                }
+                Err(error) => eprintln!("sessiond: recovery task failed: {error}"),
+            }
+        }
+    }
+}
+
+/// Reads the gateway's bearer token. The file must be the caller's own and closed to group and others, and the
+/// token at least 16 characters.
+pub fn read_token(path: &Path) -> anyhow::Result<String> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let metadata = std::fs::metadata(path)
+        .with_context(|| format!("cannot read the token file {}", path.display()))?;
+    let mode = metadata.permissions().mode() & 0o777;
+    if mode & 0o077 != 0 {
+        bail!(
+            "the token file {} has mode {mode:o}: it must not be readable by group or others (chmod 600 it)",
+            path.display()
+        );
+    }
+    if metadata.uid() != rustix::process::geteuid().as_raw() {
+        bail!("the token file {} belongs to another user", path.display());
+    }
+    let token = std::fs::read_to_string(path)
+        .with_context(|| format!("cannot read the token file {}", path.display()))?;
+    let token = token.trim().to_owned();
+    if token.len() < 16 {
+        bail!(
+            "the gateway token in {} is too short: use at least 16 characters",
+            path.display()
+        );
+    }
+    Ok(token)
+}
