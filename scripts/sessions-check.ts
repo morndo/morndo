@@ -5,8 +5,9 @@
 // one per text frame over the WebSocket gateway — and drives Claude Code sessions through scripts/fixtures/
 // fake-claude.mjs (a scripted stand-in that speaks Claude Code's stream-json control protocol and logs what it
 // receives) and terminal sessions through /bin/sh. Every frame is validated against the exported JSON Schema. Each
-// assertion carries the plan's decision id (K1..K42; K31..K40 came from the first review and hands-on QA, K41 and
-// K42 from the second round's own concerns). It is locked: implementers do not edit it or the fake.
+// assertion carries the plan's decision id (K1..K43; K31..K40 came from the first review and hands-on QA, K41 and
+// K42 from the second round's own concerns, K43 from the relay slice). It is locked: implementers do not edit it or the
+// fake.
 //
 // usage: node scripts/sessions-check.ts --bin <dir holding morndo-sessiond and morndo-keeper> [--seed N] [--only K12,K15]
 // exit 0 when every case passes
@@ -23,7 +24,7 @@ import { isDeepStrictEqual } from "node:util";
 const require = createRequire(import.meta.url);
 const SCHEMA = "crates/session-api/schema/session.schema.json";
 const FAKE = resolve("scripts/fixtures/fake-claude.mjs");
-const IDS = Array.from({ length: 42 }, (_, i) => `K${i + 1}`);
+const IDS = Array.from({ length: 43 }, (_, i) => `K${i + 1}`);
 
 const argv = process.argv.slice(2);
 const arg = (name: string) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
@@ -1090,6 +1091,41 @@ scenario(["K42"], "big permission", async () => {
   await turnDone(c, sid);
   ok(textOf(c, sid).includes("content intact: true"), `K42 allowing the cut action hands Claude Code its original 3 MB input (${short(textOf(c, sid).slice(-40))})`);
   late.close(); c.close(); await d.teardown();
+});
+
+// ---- K43: a message and an interrupt name the connection that sent them, in the live stream and in the record
+scenario(["K43"], "who did it", async () => {
+  const d = await daemon();
+  const { c: alice } = await connect(d, "alice-client");
+  const { c: bob } = await connect(d, "bob-client");
+  const { sid } = await claudeSession(alice, d);
+  await bob.request("session.subscribe", { sessionId: sid, fromSeq: 1 });
+  await say(alice, sid, "SCENARIO slow");
+  await alice.waitFor(() => alice.of(sid).some(n => n.event.type === "item.delta"), 8000, "slow streams");
+  await bob.request("session.interrupt", { sessionId: sid });
+  await turnDone(alice, sid);
+  const events = alice.of(sid).map(n => n.event);
+  const user = events.find(e => e.type === "item.completed" && e.item?.kind === "user");
+  ok(user?.item?.by === "alice-client", `K43 a message names the connection that sent it (${short(user?.item?.by ?? null)})`);
+  const intr = events.find(e => e.type === "interrupted");
+  ok(intr?.by === "bob-client", `K43 an interrupt names the connection that asked for it (${short(intr ?? null)})`);
+  const { c: late } = await connect(d, "late");
+  const snap = await late.request("session.subscribe", { sessionId: sid });
+  ok((snap.snapshot?.items ?? []).find((i: any) => i.kind === "user")?.by === "alice-client", "K43 the snapshot keeps who sent each message");
+  const { c: replay } = await connect(d, "replay");
+  await replay.request("session.subscribe", { sessionId: sid, fromSeq: 1 });
+  await replay.waitFor(() => replay.of(sid).some(n => n.event.type === "interrupted"), 8000, "replayed interrupt").catch(() => undefined);
+  ok(replay.of(sid).some(n => n.event.type === "interrupted" && n.event.by === "bob-client"), "K43 a replay keeps who interrupted");
+  const subagent = (await (async () => {
+    const { sid: s2 } = await claudeSession(alice, d);
+    await say(alice, s2, "SCENARIO subagents");
+    const a = await actionOf(alice, s2, "permission");
+    await alice.request("session.answer", { sessionId: s2, actionId: a.actionId, answer: { kind: "allow" } });
+    await turnDone(alice, s2);
+    return alice.of(s2).map(n => n.event).filter(e => e.type === "item.completed" && e.item?.kind === "user" && e.item?.parentToolUseId);
+  })());
+  ok(subagent.length === 2 && subagent.every(e => e.item.by === null || e.item.by === undefined), "K43 a subagent's prompt names no sender (Claude Code wrote it)");
+  late.close(); replay.close(); bob.close(); alice.close(); await d.teardown();
 });
 
 async function main() {
