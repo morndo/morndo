@@ -4,8 +4,9 @@
 // A lane led by an agent runs in a session of the session runtime (morndo-sessiond). The lane names its session, and
 // the hub relays the session protocol to clients at /api/cockpit/sessions, deciding who may read a session and who may
 // answer, type or interrupt in it. This check starts a real session daemon (with scripts/fixtures/fake-claude.mjs as
-// the CLI) and the stand-in hub connected to it, and drives both. Assertion ids: P1, L1..L12 (L11 terminal lanes and
-// L12 the hub's clock were added with the runtime's round 02, as were session.history and session.item in L3). Locked.
+// the CLI) and the stand-in hub connected to it, and drives both. Assertion ids: P1, L1..L13 (L11 terminal lanes and
+// L12 the hub's clock were added with the runtime's round 02, as were session.history and session.item in L3; L13 the
+// session host restarting, and the L3..L6 additions, came from the slice's first reviews). Locked.
 //
 // usage: node scripts/cockpit-contract-v5-check.ts --sessions-bin <dir with morndo-sessiond and morndo-keeper> [--by-id]
 
@@ -21,7 +22,7 @@ const STANDIN = "apps/cockpit-standin/src/main.ts";
 const FAKE = resolve("scripts/fixtures/fake-claude.mjs");
 const BASE = "/api/cockpit";
 const VERSION = "1.3.0";
-const IDS = ["P1", "L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8", "L9", "L10", "L11", "L12"];
+const IDS = ["P1", "L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8", "L9", "L10", "L11", "L12", "L13"];
 const OWNER = "mara-lind";
 
 const argv = process.argv.slice(2);
@@ -111,16 +112,30 @@ function daemonCall(socket: string, method: string, params: unknown): Promise<an
 }
 async function sessiond(root: string) {
   mkdirSync(join(root, "fake"), { recursive: true });
-  const child = spawn(join(BIN!, "morndo-sessiond"), ["--data-dir", join(root, "data"), "--run-dir", join(root, "run"), "--claude-bin", FAKE, "--keeper-bin", join(BIN!, "morndo-keeper")], { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, FAKE_CLAUDE_LOG: join(root, "fake") } });
-  children.push(child);
-  const ready = await new Promise<any>((res, rej) => {
-    let out = "";
-    const t = setTimeout(() => rej(new Error(`sessiond not ready: ${out.slice(0, 300)}`)), 15000);
-    child.stdout!.on("data", (b: Buffer) => { out += b; for (const l of out.split("\n")) { try { const j = JSON.parse(l); if (j.ready) { clearTimeout(t); res(j); } } catch { /* partial */ } } });
-    child.on("exit", c => { clearTimeout(t); rej(new Error(`sessiond exited ${c}`)); });
-  });
-  sockets.push(ready.socket);
-  return { child, socket: ready.socket as string, fake: join(root, "fake") };
+  const start = async () => {
+    const child = spawn(join(BIN!, "morndo-sessiond"), ["--data-dir", join(root, "data"), "--run-dir", join(root, "run"), "--claude-bin", FAKE, "--keeper-bin", join(BIN!, "morndo-keeper")], { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, FAKE_CLAUDE_LOG: join(root, "fake") } });
+    children.push(child);
+    const ready = await new Promise<any>((res, rej) => {
+      let out = "";
+      const t = setTimeout(() => rej(new Error(`sessiond not ready: ${out.slice(0, 300)}`)), 15000);
+      child.stdout!.on("data", (b: Buffer) => { out += b; for (const l of out.split("\n")) { try { const j = JSON.parse(l); if (j.ready) { clearTimeout(t); res(j); } } catch { /* partial */ } } });
+      child.on("exit", c => { clearTimeout(t); rej(new Error(`sessiond exited ${c}`)); });
+    });
+    return { child, ready };
+  };
+  let current = await start();
+  sockets.push(current.ready.socket);
+  return {
+    socket: current.ready.socket as string, fake: join(root, "fake"),
+    /** Stops the daemon and starts a new one on the same folders: sessions live on in their keepers. */
+    async restart() {
+      const old = current.child;
+      const gone = new Promise<void>(r => { old.once("exit", () => r()); });
+      old.kill("SIGTERM");
+      await Promise.race([gone, sleep(8000)]);
+      current = await start();
+    },
+  };
 }
 async function standin(extra: string[], env: Record<string, string> = {}) {
   const child = spawn(process.execPath, [STANDIN, "--module", "gtm", "--port", "0", ...extra], { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ...env } });
@@ -228,9 +243,23 @@ async function main() {
   ok(Array.isArray(hist.result?.items) && typeof hist.result?.more === "boolean" && firstItem?.itemId, `L3 the owner may page a session's history through the relay (${short(hist)})`);
   const one = await owner.call("session.item", { sessionId: a.sid, itemId: firstItem?.itemId });
   ok(one.result?.item?.itemId === firstItem?.itemId, `L3 the owner may fetch one item whole through the relay (${short(one)})`);
+  const pipe = new Relay(hub.url); await pipe.opened;
+  const [pi, pg] = await Promise.all([pipe.call("initialize", { protocolVersion: "1.0", client: { name: "pipe", version: "x" } }), pipe.call("session.get", { sessionId: a.sid })]);
+  ok(pi.result !== undefined && pg.result?.session?.sessionId === a.sid, `L3 a call sent right behind initialize, before its answer, is answered (${short(pg.error ?? "answered")})`);
+  pipe.close();
+  const streamed = (r: Relay, sid: string) => r.of(sid).filter(e => e.event.type === "item.delta").map(e => e.event.text ?? "").join("");
+  const big = await fileLane(hub.url, "SCENARIO bigpermission");
+  await owner.call("session.subscribe", { sessionId: big.sid, fromSeq: 1 });
+  const bigAsk = await owner.waitFor(() => owner.of(big.sid).find(e => e.event.type === "action.requested")?.event.action, 20000, "big action").catch(() => undefined);
+  ok(bigAsk && JSON.stringify(bigAsk.input ?? {}).length > 3_000_000 && !owner.closed, `L3 a 3 MB event passes the relay whole and the connection stays open (${JSON.stringify(bigAsk?.input ?? {}).length} bytes)`);
+  await owner.call("session.answer", { sessionId: big.sid, actionId: bigAsk?.actionId, answer: { kind: "allow" } });
+  const intact = await owner.waitFor(() => streamed(owner, big.sid).includes("content intact: true"), 15000, "intact").then(() => true, () => false);
+  ok(intact, "L3 an answer through the relay hands the CLI its original 3 MB input");
 
   // L4 a question waits for the owner, shows on the lane, is answered through the relay
   const ownerFeed = feed(hub.url); await ownerFeed.opened;
+  const waitCount = async (as?: string) => Number(/(\d+) wait for you/.exec(`${(await get(hub.url, "/manager", as)).body?.summary ?? ""}`)?.[1] ?? 0);
+  const waitingBefore = await waitCount();
   const b = await fileLane(hub.url, "SCENARIO question");
   await owner.call("session.subscribe", { sessionId: b.sid, fromSeq: 1 });
   const ask = await owner.waitFor(() => owner.of(b.sid).find(e => e.event.type === "action.requested")?.event.action, 10000, "action").catch(() => undefined);
@@ -238,6 +267,8 @@ async function main() {
   let lb: any;
   for (let i = 0; i < 50; i++) { lb = (await get(hub.url, `/lanes/${b.laneId}`)).body; if (lb?.session?.state === "waiting") break; await sleep(100); }
   ok(lb?.session?.state === "waiting" && /waits for you/i.test(`${lb?.stateWord} ${lb?.standing?.headline}`), `L4 the lane says it waits for you while the question is open (${short([lb?.session?.state, lb?.stateWord, lb?.standing?.headline])})`);
+  ok(lb?.waitsFor?.id === OWNER, `L4 the waiting lane names the person it waits for (${short(lb?.waitsFor?.id ?? null)})`);
+  ok(await waitCount() === waitingBefore + 1, `L4 the Manager counts the lane among those that wait for you (${waitingBefore} before, ${await waitCount()} now)`);
   ok(ownerFeed.frames.some(f => f.type === "lane.changed" && f.laneId === b.laneId), "L7 the owner's feed hears lane.changed when the session starts waiting");
   const ans = await owner.call("session.answer", { sessionId: b.sid, actionId: ask?.actionId, answer: { kind: "answers", answers: { "Which file name should I use?": "alpha.txt", "Which sections should the file have?": ["Intro"] } } });
   ok(ans.result !== undefined, `L4 the owner answers through the relay (${short(ans)})`);
@@ -258,6 +289,8 @@ async function main() {
   const leaSub = await lea.call("session.subscribe", { sessionId: c.sid, fromSeq: 1 });
   ok(leaSub.result !== undefined, `L5 a person with full access to the topic may read the session (${short(leaSub)})`);
   const leaAsk = await lea.waitFor(() => lea.of(c.sid).find(e => e.event.type === "action.requested")?.event.action, 10000, "lea action").catch(() => undefined);
+  const lc = (await get(hub.url, `/lanes/${c.laneId}`, "lea-brandt")).body;
+  ok(lc?.waitsFor?.id === OWNER && !/waits for you/i.test(`${lc?.stateWord}`) && /mara/i.test(`${lc?.stateWord} ${lc?.standing?.headline}`), `L5 a teammate who may answer sees whom the lane waits for, not "Waits for you" (${short([lc?.stateWord, lc?.waitsFor?.id ?? null])})`);
   const leaAns = await lea.call("session.answer", { sessionId: c.sid, actionId: leaAsk?.actionId, answer: { kind: "deny", message: "Not now." } });
   ok(leaAns.result !== undefined, `L5 a person who may work the lane may answer its question (${short(leaAns)})`);
   const r2 = await lea.waitFor(() => lea.of(c.sid).find(e => e.event.type === "action.resolved")?.event, 8000, "lea resolved").catch(() => undefined);
@@ -294,6 +327,8 @@ async function main() {
   let la: any;
   for (let i = 0; i < 80; i++) { la = (await get(hub.url, `/lanes/${a.laneId}`)).body; if (la?.session?.state === "exited") break; await sleep(100); }
   ok(la?.session?.state === "exited", `L6 stopping the lane ends its session (${short(la?.session)})`);
+  const sidebarNow = JSON.stringify((await get(hub.url, "/sidebar")).body ?? {});
+  ok(sidebarNow.includes(a.laneId) && la?.state !== "done" && (la?.acts ?? []).some((x: any) => x.id === "restart"), `L6 a stopped lane stays in the sidebar, not done, and offers Restart (${short([la?.state, (la?.acts ?? []).map((x: any) => x.id)])})`);
 
   const u = await fileLane(hub.url, "SCENARIO slow");
   const undone = await act(hub.url, { type: "lane.undoFile", laneId: u.laneId });
@@ -350,6 +385,30 @@ async function main() {
   const guarded = await standin(["--sessiond-socket", sd.socket, "--session-cwd", cwd], { SHELL: shell });
   const refused = await act(guarded.url, { type: "lane.file", text: "A shell, please", topicId: "content", engine: "pty" });
   ok(refused.status >= 400 && refused.status < 500 && /terminal/i.test(JSON.stringify(refused.body)), `L11 a stand-in started without --allow-terminal-lanes files no terminal lane (its only identity is ?as=) (${refused.status} ${short(refused.body)})`);
+
+  // L13 the session host restarts under a live relay client: the relay tells its clients (it closes them), a client that
+  // reconnects resumes exactly where it was, and the hub keeps following its lanes
+  const g = await fileLane(hub.url, "SCENARIO hello");
+  const r13 = new Relay(hub.url); await r13.opened;
+  await r13.call("initialize", { protocolVersion: "1.0", client: { name: "r13", version: "x" } });
+  await r13.call("session.subscribe", { sessionId: g.sid, fromSeq: 1 });
+  await r13.waitFor(() => r13.of(g.sid).some(e => e.event.type === "turn.completed"), 10000, "g's first turn").catch(() => undefined);
+  const lastG = Math.max(0, ...r13.of(g.sid).map(e => e.seq as number));
+  await sd.restart();
+  const told = await r13.waitFor(() => r13.closed, 15000, "the relay closes").then(() => true, () => false);
+  ok(told, "L13 when the session host restarts, the relay closes its clients' connections so they reconnect, instead of going quiet");
+  const r13b = new Relay(hub.url); await r13b.opened;
+  await r13b.call("initialize", { protocolVersion: "1.0", client: { name: "r13b", version: "x" } });
+  const resumed = await r13b.call("session.subscribe", { sessionId: g.sid, fromSeq: lastG + 1 });
+  ok(resumed.result !== undefined, `L13 after the restart a client resumes the session (${short(resumed.error ?? resumed.result?.mode)})`);
+  await r13b.call("session.send", { sessionId: g.sid, text: "SCENARIO echo after the restart" });
+  const echoed = await r13b.waitFor(() => r13b.of(g.sid).filter(e => e.event.type === "item.delta").map(e => e.event.text ?? "").join("").includes("echo: SCENARIO echo after the restart"), 15000, "echo after restart").then(() => true, () => false);
+  const firstNew = r13b.of(g.sid)[0]?.seq;
+  ok(echoed && firstNew === lastG + 1, `L13 the lane works after the restart and its stream goes on at seq ${lastG + 1} (first ${short(firstNew ?? null)})`);
+  let lg: any;
+  for (let i = 0; i < 60; i++) { lg = (await get(hub.url, `/lanes/${g.laneId}`)).body; if (lg?.session?.state === "idle") break; await sleep(250); }
+  ok(lg?.session?.state === "idle", `L13 the hub keeps following the lane's session after the host restarted (${short(lg?.session?.state ?? null)})`);
+  r13b.close();
 
   // L10 without a session daemon the hub still files the lane, with no session, and says so
   const bare = await standin([]);
