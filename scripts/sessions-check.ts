@@ -110,6 +110,23 @@ class Daemon {
     });
     return this.ready;
   }
+  /** Stops every session this daemon runs (keepers outlive a killed daemon by design), then the daemon. */
+  async teardown() {
+    try {
+      const c = await Client.unix(this.ready.socket, "teardown");
+      await c.request("initialize", { protocolVersion: "1.0", client: { name: "teardown", version: "check" } });
+      const running = ((await c.request("session.list")).sessions ?? []).filter((x: any) => x.state !== "exited" && x.state !== "failed");
+      for (const x of running) await c.try("session.stop", { sessionId: x.sessionId, force: true });
+      const end = Date.now() + 5000;
+      while (Date.now() < end) {
+        const left = ((await c.request("session.list")).sessions ?? []).filter((x: any) => x.state !== "exited" && x.state !== "failed");
+        if (left.length === 0) break;
+        await sleep(100);
+      }
+      c.close();
+    } catch { /* the daemon is already gone; the final sweep below stops what is left */ }
+    await this.kill("SIGTERM");
+  }
   async kill(signal: NodeJS.Signals = "SIGKILL") {
     if (!this.proc || this.proc.exitCode !== null || this.proc.signalCode) return;
     const done = new Promise(r => this.proc.once("exit", r));
@@ -263,7 +280,7 @@ scenario(["K1", "K2", "K3", "K4"], "plain turn", async () => {
   const states = c.of(sid).filter(n => n.event.type === "state").map(n => n.event.state);
   ok(states.includes("running") && states.at(-1) === "idle", `K4 the state runs and ends idle (${short(states)})`);
   ok(seqsMonotonic(c, sid) && c.of(sid)[0]?.seq === 1, "K4 event seqs start at 1 and have no gap");
-  c.close(); await d.kill();
+  c.close(); await d.teardown();
 });
 
 // ---- K5 K6 K7: a permission, allowed, denied, remembered
@@ -314,7 +331,7 @@ scenario(["K5", "K6", "K7"], "permissions", async () => {
   const bad = await c.try("session.answer", { sessionId: s4.sid, actionId: act4.actionId, answer: { kind: "allow", remember: true } });
   ok(bad.error?.code === -32011, `K7 remember is refused where always-allow is suppressed (${short(bad)})`);
   await c.request("session.answer", { sessionId: s4.sid, actionId: act4.actionId, answer: { kind: "deny", message: "no" } });
-  c.close(); await d.kill();
+  c.close(); await d.teardown();
 });
 
 // ---- K8 K9: questions and plans
@@ -361,7 +378,7 @@ scenario(["K8", "K9"], "questions and plans", async () => {
   const rr = responsesTo(d, s3.sid)[0]?.response?.response;
   ok(rr?.behavior === "deny" && rr?.message === "Add a test step first.", "K9 rejecting a plan sends the feedback");
   ok(c.of(s3.sid).some(n => n.event.type === "action.resolved" && n.event.resolution === "rejected"), "K9 the plan resolves as rejected");
-  c.close(); await d.kill();
+  c.close(); await d.teardown();
 });
 
 // ---- K10 K11: two clients, first answer wins; a withdrawn request
@@ -397,7 +414,7 @@ scenario(["K10", "K11"], "races and withdrawals", async () => {
   ok(late.error?.code === -32010, "K11 a withdrawn action cannot be answered");
   await turnDone(a, s2.sid);
   ok(responsesTo(d, s2.sid).length === 0, "K11 nothing is sent for a withdrawn request");
-  a.close(); b.close(); await d.kill();
+  a.close(); b.close(); await d.teardown();
 });
 
 // ---- K12 K13: interrupt, and messages while busy
@@ -420,7 +437,7 @@ scenario(["K12", "K13"], "interrupt and queue", async () => {
   ok(echo && c.of(sid).filter(n => n.event.type === "state").at(-1)?.event.state === "idle", "K13 the session ends idle");
   const none = await c.try("session.interrupt", { sessionId: sid });
   ok(none.result !== undefined, "K12 interrupting an idle session is harmless");
-  c.close(); await d.kill();
+  c.close(); await d.teardown();
 });
 
 // ---- K14: replay and snapshots
@@ -449,7 +466,7 @@ scenario(["K14"], "replay", async () => {
   ok(fresh.of(sid)[0]?.seq === snap.nextSeq, "K14 events after a snapshot start at its nextSeq");
   const far = await fresh.request("session.subscribe", { sessionId: sid, fromSeq: 999999 });
   ok(far.mode === "snapshot", "K14 a seq from the future gets a snapshot");
-  c.close(); late.close(); fresh.close(); await d.kill();
+  c.close(); late.close(); fresh.close(); await d.teardown();
 });
 
 // ---- K15: the daemon dies while a question is open; the session lives on
@@ -494,7 +511,7 @@ scenario(["K15"], "daemon restart", async () => {
   const ticks = [...textOf(c, sid, from).matchAll(/tick (\d+);/g)].map(m => Number(m[1]));
   ok(same(ticks, Array.from({ length: 30 }, (_, i) => i + 1)), `K15 a turn that streamed while the daemon was down arrives whole and in order (${ticks.length} ticks)`);
   ok(seqsMonotonic(c, sid), "K15 seqs stay continuous through a second restart");
-  c.close(); await d3.kill();
+  c.close(); await d3.teardown();
 });
 
 // ---- K16 K17: claude crashes, is restarted with --resume; stopping
@@ -538,7 +555,7 @@ scenario(["K16", "K17", "K26"], "crash, restart, stop", async () => {
   const s4 = await claudeSession(c, d);
   const rm2 = await c.try("session.remove", { sessionId: s4.sid });
   ok(rm2.error?.code === -32003 || rm2.error?.code === -32004, `K26 a running session cannot be removed (${short(rm2)})`);
-  c.close(); await d.kill();
+  c.close(); await d.teardown();
 });
 
 // ---- K18: a flood, a fast client and one that does not read
@@ -566,7 +583,7 @@ scenario(["K18"], "flood", async () => {
   const listed = await other.request("session.list");
   ok(Date.now() - t1 < 2000 && listed.sessions.length === 1, "K18 a client that stops reading does not stall the daemon");
   stalled.destroy();
-  c.close(); other.close(); await d.kill();
+  c.close(); other.close(); await d.teardown();
 });
 
 // ---- K19 K20 K21: text integrity, rate limits, privacy
@@ -598,7 +615,7 @@ scenario(["K19", "K20", "K21"], "integrity and privacy", async () => {
   ok(!wire.includes(secret) && !wire.includes("owner@example.test") && !wire.includes("Example Org"), "K21 none of them reaches a client");
   const info = (await c.request("session.get", { sessionId: sid })).session;
   ok(!JSON.stringify(info).includes(secret), "K21 session.get names no env value");
-  c.close(); await d.kill();
+  c.close(); await d.teardown();
 });
 
 // ---- K22 K23: terminal sessions
@@ -664,7 +681,7 @@ scenario(["K22", "K23"], "terminal", async () => {
   const ts = await c.request("session.subscribe", { sessionId: tsid });
   ok(ts.snapshot?.screen?.alternate === true && ts.snapshot.screen.text.includes("FULLSCREEN"), "K22 a snapshot of a full-screen program is on the alternate screen");
   await c.request("session.stop", { sessionId: tsid, force: true });
-  c.close(); await d3.kill();
+  c.close(); await d3.teardown();
 });
 
 // ---- K24 K25: the gateway and permissions
@@ -695,7 +712,7 @@ scenario(["K24", "K25"], "gateway and permissions", async () => {
   ok(runMode === 0o700, `K25 the run directory is 0700 (${runMode.toString(8)})`);
   ok((sockMode & 0o077) === 0, `K25 the socket is not open to group or others (${sockMode.toString(8)})`);
   ok((statSync(d.dataDir).mode & 0o077) === 0, "K25 the data directory is private");
-  w.close(); c.close(); await d.kill();
+  w.close(); c.close(); await d.teardown();
 });
 
 // ---- K28: bad input never kills a connection or a session
@@ -723,7 +740,7 @@ scenario(["K28"], "robustness", async () => {
   ok(c.of(sid).some(n => n.event.type === "notice"), "K28 the unknown frame is kept as a notice, not dropped silently");
   const still = await c.request("session.list");
   ok(still.sessions.length === 1, "K28 the connection still works after all of it");
-  c.close(); await d.kill();
+  c.close(); await d.teardown();
 });
 
 // ---- K29: many sessions at once
@@ -736,7 +753,7 @@ scenario(["K29"], "many sessions", async () => {
   await Promise.all(sids.map(s => turnDone(c, s)));
   ok(sids.every(s => textOf(c, s) === "Hello from the fake. Ünïcödé ✓ 日本語 🙂"), "K29 twenty sessions run side by side and each gets its own text");
   ok(sids.every(s => seqsMonotonic(c, s)), "K29 each session has its own seq");
-  c.close(); await d.kill();
+  c.close(); await d.teardown();
 });
 
 // ---- K30: drawn sequences of operations, with invariants
@@ -783,7 +800,7 @@ scenario(["K30"], "drawn", async () => {
     ok([...answered.keys()].every(id => !requested.has(id) || resolved.has(id)), `K30 every accepted answer is resolved in the record (${sid.slice(0, 8)})`);
     v.close();
   }
-  c.close(); await d.kill();
+  c.close(); await d.teardown();
 });
 
 async function main() {
@@ -795,7 +812,18 @@ async function main() {
     if (process.argv.includes("--times")) console.log(`  ${s.name}: ${((Date.now() - t0) / 1000).toFixed(1)} s`);
   }
 }
-try { await main(); } finally { for (const r of roots) { try { rmSync(r, { recursive: true, force: true }); } catch { /* best effort */ } } }
+try { await main(); } finally {
+  // the final sweep: a session process still alive (a scenario failed half way) is stopped, so its keeper exits too
+  for (const r of roots) {
+    const fake = join(r, "fake");
+    if (existsSync(fake)) for (const f of readdirSync(fake).filter(x => x.endsWith(".pid"))) {
+      const pid = Number(readFileSync(join(fake, f), "utf8"));
+      try { process.kill(pid, 0); process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
+    }
+  }
+  await sleep(300);
+  for (const r of roots) { try { rmSync(r, { recursive: true, force: true }); } catch { /* best effort */ } }
+}
 const missing = ONLY ? [] : IDS.filter(id => !counts[id]);
 ok(missing.length === 0, `META every plan decision has an assertion (missing ${missing.join(", ")})`);
 if (argv.includes("--by-id")) console.log(IDS.map(id => `${id} ${counts[id] ?? 0}`).join(", "));
