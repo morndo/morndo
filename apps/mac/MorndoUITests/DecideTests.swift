@@ -41,13 +41,16 @@ final class DecideTests: XCTestCase {
         app.el("decision.approve").click()
         waitExists(app.el("decision.undo"))
         waitText(app.el("decision.state"), contains: "Approved")
-        XCTAssertEqual(try await hub.get("/decisions/d1")["state"] as? String, "approved")
+        let approved = try await hub.get("/decisions/d1")["state"] as? String
+        XCTAssertEqual(approved, "approved")
         app.el("decision.undo").click()
         waitExists(app.el("decision.approve"))
-        XCTAssertEqual(try await hub.get("/decisions/d1")["state"] as? String, "open")
+        let reopened = try await hub.get("/decisions/d1")["state"] as? String
+        XCTAssertEqual(reopened, "open")
         app.el("decision.decline").click()
         waitText(app.el("decision.state"), contains: "Declined")
-        XCTAssertEqual(try await hub.get("/decisions/d1")["state"] as? String, "declined")
+        let declined = try await hub.get("/decisions/d1")["state"] as? String
+        XCTAssertEqual(declined, "declined")
         app.el("decision.undo").click()
         waitExists(app.el("decision.approve"))
     }
