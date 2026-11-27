@@ -44,6 +44,8 @@ pub fn document() -> Value {
         ItemParams,
         ItemResult,
         ResyncNotice,
+        ActionParams,
+        ActionResult,
     );
     let defs = generator.take_definitions(true);
     json!({

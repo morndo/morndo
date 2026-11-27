@@ -144,11 +144,11 @@ impl Projection {
                 permission_mode: Some(mode),
                 ..
             } => {
+                // the handshake of a (re)started CLI states the mode in force: it replaces the previous run's
                 self.info
                     .claude
                     .get_or_insert_with(ClaudeInfo::default)
-                    .permission_mode
-                    .get_or_insert_with(|| mode.clone());
+                    .permission_mode = Some(mode.clone());
             }
             Event::ClaudeSettings {
                 model,
@@ -164,7 +164,12 @@ impl Projection {
             }
             Event::ActionRequested { action } => {
                 self.pending.retain(|a| a.action_id != action.action_id);
-                self.pending.push(action.clone());
+                let mut action = action.clone();
+                if action.input_sha256.is_empty() {
+                    // an event written before actions carried a fingerprint
+                    action.input_sha256 = crate::engine::claude::fingerprint(&action.input);
+                }
+                self.pending.push(action);
             }
             Event::ActionResolved { action_id, .. } => {
                 self.pending.retain(|a| &a.action_id != action_id)
@@ -247,6 +252,11 @@ impl Projection {
     /// The session as `session.get` reports it.
     pub fn info(&self) -> SessionInfo {
         self.info.clone()
+    }
+
+    /// One open action, whole (nothing cut).
+    pub fn action(&self, id: &str) -> Option<PendingAction> {
+        self.pending.iter().find(|a| a.action_id == id).cloned()
     }
 
     /// The open actions, oldest first, whole (an answer is built from the original input).
@@ -342,12 +352,57 @@ fn clip(text: &str) -> Option<String> {
     Some(text[..end].to_owned())
 }
 
-/// A copy of an open action whose input and plan are cut to [`ITEM_TEXT_LIMIT`], marked `truncated` when they were.
+/// Fields of an input up to this size stay whole in a cut view; only the big ones are cut.
+const SMALL_FIELD: usize = 4 * 1024;
+
+/// An input that fits [`ITEM_TEXT_LIMIT`] as it is; one that does not keeps its small fields whole (the file, the
+/// command, the URL it is about) and has only its big fields cut, so what it targets is always in sight.
+fn cut_input(input: &serde_json::Value) -> Option<serde_json::Value> {
+    use serde_json::Value;
+    let whole = input.to_string();
+    if whole.len() <= ITEM_TEXT_LIMIT {
+        return None;
+    }
+    if let Value::Object(map) = input {
+        let size = |v: &Value| v.to_string().len();
+        let small_total: usize = map.values().map(size).filter(|n| *n <= SMALL_FIELD).sum();
+        let bigs = map
+            .values()
+            .filter(|v| size(v) > SMALL_FIELD)
+            .count()
+            .max(1);
+        let budget = (ITEM_TEXT_LIMIT.saturating_sub(small_total + 2048) / bigs).max(1024);
+        let cut: serde_json::Map<String, Value> = map
+            .iter()
+            .map(|(key, value)| {
+                if size(value) <= SMALL_FIELD {
+                    return (key.clone(), value.clone());
+                }
+                let text = match value {
+                    Value::String(text) => text.clone(),
+                    other => other.to_string(),
+                };
+                let mut end = budget.min(text.len());
+                while !text.is_char_boundary(end) {
+                    end -= 1;
+                }
+                (key.clone(), Value::String(text[..end].to_owned()))
+            })
+            .collect();
+        let cut = Value::Object(cut);
+        if cut.to_string().len() <= ITEM_TEXT_LIMIT + 4096 {
+            return Some(cut);
+        }
+    }
+    Some(Value::String(clip(&whole).unwrap_or(whole)))
+}
+
+/// A copy of an open action whose input and plan are cut for a client's view, marked `truncated` when they were.
+/// `inputSha256` stays that of the whole input.
 fn cut_action(action: &PendingAction) -> PendingAction {
     let mut action = action.clone();
-    let whole = action.input.to_string();
-    if let Some(short) = clip(&whole) {
-        action.input = serde_json::Value::String(short);
+    if let Some(cut) = cut_input(&action.input) {
+        action.input = cut;
         action.truncated = true;
     }
     if let Some(short) = action.plan.as_deref().and_then(clip) {

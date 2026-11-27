@@ -3,6 +3,8 @@
 use serde_json::{Value, json};
 use session_api::{ActionKind, Answer, AnswerValue, PendingAction, Resolution};
 
+use crate::projection::ITEM_TEXT_LIMIT;
+
 /// An answer turned into the line to write to Claude Code and how the action then counts as resolved.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mapped {
@@ -19,6 +21,9 @@ pub enum AnswerError {
     DoesNotFit(String),
     /// The answer is of the right kind but incomplete or malformed.
     Invalid(String),
+    /// An allow or plan approval of a request that is cut in some view, without the fingerprint of the whole
+    /// request: nobody may approve what they were not shown.
+    NotShown(String),
 }
 
 fn response(action: &PendingAction, body: Value) -> String {
@@ -31,6 +36,28 @@ fn response(action: &PendingAction, body: Value) -> String {
 /// permission takes allow and deny; question takes answers (every question answered) and deny; plan takes
 /// approvePlan and rejectPlan.
 pub fn map_answer(action: &PendingAction, answer: &Answer) -> Result<Mapped, AnswerError> {
+    let mapped = map_kind(action, answer)?;
+    if let Answer::Allow { input_sha256, .. } | Answer::ApprovePlan { input_sha256 } = answer
+        && is_cut_somewhere(action)
+        && input_sha256.as_deref() != Some(action.input_sha256.as_str())
+    {
+        return Err(AnswerError::NotShown(
+                "this request is too big for a client's view: fetch the whole request (session.action) and show it before approving, then send its inputSha256".into(),
+            ));
+    }
+    Ok(mapped)
+}
+
+/// Whether a client's view of this action is cut: its input or plan is over [`ITEM_TEXT_LIMIT`].
+pub fn is_cut_somewhere(action: &PendingAction) -> bool {
+    action.input.to_string().len() > ITEM_TEXT_LIMIT
+        || action
+            .plan
+            .as_ref()
+            .is_some_and(|p| p.len() > ITEM_TEXT_LIMIT)
+}
+
+fn map_kind(action: &PendingAction, answer: &Answer) -> Result<Mapped, AnswerError> {
     let misfit = |what: &str| {
         AnswerError::DoesNotFit(format!(
             "a {} action does not take {what}",
@@ -43,6 +70,7 @@ pub fn map_answer(action: &PendingAction, answer: &Answer) -> Result<Mapped, Ans
             Answer::Allow {
                 updated_input,
                 remember,
+                ..
             },
         ) => {
             let mut body = json!({"behavior": "allow", "updatedInput": updated_input.clone().unwrap_or_else(|| action.input.clone())});
@@ -114,7 +142,7 @@ pub fn map_answer(action: &PendingAction, answer: &Answer) -> Result<Mapped, Ans
                 resolution: Resolution::Answered,
             })
         }
-        (ActionKind::Plan, Answer::ApprovePlan) => Ok(Mapped {
+        (ActionKind::Plan, Answer::ApprovePlan { .. }) => Ok(Mapped {
             line: response(
                 action,
                 json!({"behavior": "allow", "updatedInput": action.input}),
@@ -128,7 +156,7 @@ pub fn map_answer(action: &PendingAction, answer: &Answer) -> Result<Mapped, Ans
         (_, Answer::Allow { .. }) => Err(misfit("allow")),
         (_, Answer::Deny { .. }) => Err(misfit("deny")),
         (_, Answer::Answers { .. }) => Err(misfit("answers")),
-        (_, Answer::ApprovePlan) => Err(misfit("a plan approval")),
+        (_, Answer::ApprovePlan { .. }) => Err(misfit("a plan approval")),
         (_, Answer::RejectPlan { .. }) => Err(misfit("a plan rejection")),
     }
 }

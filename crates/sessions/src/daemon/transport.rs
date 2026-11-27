@@ -24,7 +24,7 @@ pub async fn serve_unix(daemon: Arc<Daemon>, listener: UnixListener) {
                 tokio::spawn(unix_connection(daemon.clone(), stream));
             }
             Err(error) => {
-                eprintln!("sessiond: accept failed: {error}");
+                crate::log!("sessiond: accept failed: {error}");
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             }
         }
@@ -57,13 +57,32 @@ async fn unix_connection(daemon: Arc<Daemon>, stream: UnixStream) {
     });
     let reading = read_lines(&daemon, &conn, reader);
     tokio::pin!(reading);
-    tokio::select! {
-        () = &mut reading => {}
-        _ = &mut writer_task => {}
+    let reader_done = tokio::select! {
+        () = &mut reading => true,
+        _ = &mut writer_task => false,
+    };
+    if reader_done {
+        // the client is done sending (or half-closed): what it asked is still answered
+        conn.wait_idle(REPLY_WAIT).await;
     }
     daemon.connection_closed(&conn).await;
-    if !writer_task.is_finished() {
-        let _ = writer_task.await;
+    drain_writer(&conn, writer_task).await;
+}
+
+/// How long a connection whose client is done sending waits for its requests to be answered.
+const REPLY_WAIT: std::time::Duration = std::time::Duration::from_secs(35);
+
+/// Waits for the writer to hand over what was queued; a client that stopped reading is cut loose after a while.
+async fn drain_writer(conn: &Conn, mut writer_task: tokio::task::JoinHandle<()>) {
+    if writer_task.is_finished() {
+        return;
+    }
+    if tokio::time::timeout(std::time::Duration::from_secs(30), &mut writer_task)
+        .await
+        .is_err()
+    {
+        conn.out.close();
+        writer_task.abort();
     }
 }
 
@@ -92,6 +111,13 @@ async fn read_lines(
             conn.out.push(Arc::from(
                 serde_json::to_string(&response).unwrap_or_default(),
             ));
+            // let the client read the error: what it is still sending is discarded for a moment, because closing a
+            // socket with unread data resets the connection and would take the error with it
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(3),
+                tokio::io::copy(&mut reader, &mut tokio::io::sink()),
+            )
+            .await;
             return;
         }
         let text = String::from_utf8_lossy(&line);
@@ -193,9 +219,83 @@ impl Handshakes {
     }
 }
 
+/// How many failed handshakes an address may make before it is slowed.
+const FREE_FAILURES: u32 = 3;
+/// How long a failure is remembered.
+const FAILURE_MEMORY: std::time::Duration = std::time::Duration::from_secs(60);
+/// How many addresses are tracked at once.
+const MAX_TRACKED: usize = 2048;
+
+/// Failed gateway handshakes per address. An address that keeps failing is made to wait before its next connection
+/// is taken (100 ms doubling to 5 s), so a bearer token cannot be guessed online at speed; a success forgives.
+pub struct AuthFailures {
+    seen: std::sync::Mutex<std::collections::HashMap<std::net::IpAddr, (u32, std::time::Instant)>>,
+}
+
+impl Default for AuthFailures {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AuthFailures {
+    /// An empty record.
+    pub fn new() -> Self {
+        Self {
+            seen: std::sync::Mutex::new(std::collections::HashMap::new()),
+        }
+    }
+
+    /// How long to hold a new connection from `address` before taking it.
+    pub fn penalty(&self, address: std::net::IpAddr) -> std::time::Duration {
+        let seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        match seen.get(&address) {
+            Some((count, at)) if *count > FREE_FAILURES && at.elapsed() < FAILURE_MEMORY => {
+                let steps = (*count - FREE_FAILURES - 1).min(6);
+                std::time::Duration::from_millis(100u64 << steps)
+                    .min(std::time::Duration::from_secs(5))
+            }
+            _ => std::time::Duration::ZERO,
+        }
+    }
+
+    /// A handshake from `address` failed.
+    pub fn failed(&self, address: std::net::IpAddr) {
+        let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        if seen.len() >= MAX_TRACKED && !seen.contains_key(&address) {
+            seen.retain(|_, (_, at)| at.elapsed() < FAILURE_MEMORY);
+            if seen.len() >= MAX_TRACKED {
+                seen.clear();
+            }
+        }
+        let entry = seen
+            .entry(address)
+            .or_insert((0, std::time::Instant::now()));
+        if entry.1.elapsed() >= FAILURE_MEMORY {
+            entry.0 = 0;
+        }
+        entry.0 += 1;
+        entry.1 = std::time::Instant::now();
+    }
+
+    /// A handshake from `address` succeeded.
+    pub fn succeeded(&self, address: std::net::IpAddr) {
+        self.seen
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&address);
+    }
+
+    /// How many addresses are tracked.
+    pub fn tracked(&self) -> usize {
+        self.seen.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+}
+
 /// Accepts connections on the WebSocket gateway.
 pub async fn serve_ws(daemon: Arc<Daemon>, listener: TcpListener, token: String) {
     let token: Arc<[u8]> = Arc::from(token.into_bytes());
+    let failures = Arc::new(AuthFailures::new());
     let waiting = Arc::new(Handshakes::new(
         MAX_WAITING_UPGRADES,
         MAX_WAITING_PER_ADDRESS,
@@ -209,10 +309,11 @@ pub async fn serve_ws(daemon: Arc<Daemon>, listener: TcpListener, token: String)
                     peer.ip(),
                     token.clone(),
                     waiting.clone(),
+                    failures.clone(),
                 ));
             }
             Err(error) => {
-                eprintln!("sessiond: gateway accept failed: {error}");
+                crate::log!("sessiond: gateway accept failed: {error}");
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             }
         }
@@ -247,7 +348,12 @@ async fn ws_connection(
     address: std::net::IpAddr,
     token: Arc<[u8]>,
     waiting: Arc<Handshakes>,
+    failures: Arc<AuthFailures>,
 ) {
+    let delay = failures.penalty(address);
+    if !delay.is_zero() {
+        tokio::time::sleep(delay).await;
+    }
     let check = |request: &Request, response: Response| -> Result<Response, ErrorResponse> {
         if request.uri().path() != "/v1" {
             return Err(refuse(StatusCode::NOT_FOUND, "not found"));
@@ -262,7 +368,18 @@ async fn ws_connection(
         .max_frame_size(Some(MAX_LINE));
     let (waiting_id, evicted) = waiting.admit(address);
     let upgraded = tokio::select! {
-        socket = tokio_tungstenite::accept_hdr_async_with_config(stream, check, Some(config)) => socket.ok(),
+        socket = tokio_tungstenite::accept_hdr_async_with_config(stream, check, Some(config)) => {
+            match socket {
+                Ok(socket) => {
+                    failures.succeeded(address);
+                    Some(socket)
+                }
+                Err(_) => {
+                    failures.failed(address);
+                    None
+                }
+            }
+        }
         _ = evicted => None,
         () = tokio::time::sleep(UPGRADE_TIMEOUT) => None,
     };
@@ -305,10 +422,14 @@ async fn ws_connection(
         }
         let _ = sink.close().await;
     });
+    let mut writer_gone = false;
     loop {
         let message = tokio::select! {
             message = source.next() => message,
-            _ = &mut writer_task => break,
+            _ = &mut writer_task => {
+                writer_gone = true;
+                break;
+            }
         };
         let Some(Ok(message)) = message else { break };
         match message {
@@ -337,11 +458,12 @@ async fn ws_connection(
             break;
         }
     }
+    if !writer_gone {
+        conn.wait_idle(REPLY_WAIT).await;
+    }
     daemon.connection_closed(&conn).await;
     drop(pongs_tx);
-    if !writer_task.is_finished() {
-        let _ = writer_task.await;
-    }
+    drain_writer(&conn, writer_task).await;
 }
 
 #[allow(dead_code)]

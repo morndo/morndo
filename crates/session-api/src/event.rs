@@ -128,6 +128,8 @@ pub enum Item {
         item_id: String,
         /// What it said, without the CLI's command tags.
         text: String,
+        /// For the CLI's interruption notice, the client name of the connection that interrupted; otherwise null.
+        by: Option<String>,
         /// The tool call it happened under.
         parent_tool_use_id: Option<String>,
         /// Whether the text was cut.

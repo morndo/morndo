@@ -44,6 +44,8 @@ struct Child {
     stdin: mpsc::UnboundedSender<StdinMsg>,
     master: Option<Arc<Mutex<Box<dyn MasterPty + Send>>>>,
     stopping: AtomicBool,
+    /// Whether the child's stdin was closed: what is written after that is dropped, not logged.
+    stdin_closed: AtomicBool,
 }
 
 struct Shared {
@@ -65,7 +67,7 @@ impl Shared {
             Ok(_) => {
                 self.end.send_replace(log.end());
             }
-            Err(error) => eprintln!("keeper: cannot write the log: {error}"),
+            Err(error) => crate::log!("keeper: cannot write the log: {error}"),
         }
     }
 
@@ -134,17 +136,17 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
             accepted = listener.accept() => {
                 match accepted {
                     Ok((stream, _)) => { tokio::spawn(connection(stream, shared.clone())); }
-                    Err(error) => eprintln!("keeper: accept failed: {error}"),
+                    Err(error) => crate::log!("keeper: accept failed: {error}"),
                 }
             }
             _ = &mut idle, if waiting => {
-                eprintln!("keeper: nobody asked it to start a program; leaving");
+                crate::log!("keeper: nobody asked it to start a program; leaving");
                 shared.quit();
             }
             _ = watchdog.tick() => {
                 // a keeper whose socket was deleted (its run directory is gone) can never be found again
                 if !shared.socket.exists() {
-                    eprintln!("keeper: my socket {} is gone; nobody can reach me, so I am ending my program", shared.socket.display());
+                    crate::log!("keeper: my socket {} is gone; nobody can reach me, so I am ending my program", shared.socket.display());
                     if shared.child().is_none() {
                         shared.quit();
                     }
@@ -241,6 +243,9 @@ async fn connection(stream: UnixStream, shared: Arc<Shared>) {
             ToKeeper::Write { tag, data } => {
                 if let Some(child) = shared.child() {
                     // logged here, in the order frames arrive, so a barrier after this connection ends covers it
+                    if child.stdin_closed.load(Ordering::SeqCst) {
+                        continue;
+                    }
                     if child.kind == SpawnKind::Pipe {
                         shared.append(&Record::new(Channel::Stdin, tag, data.clone()));
                     }
@@ -249,7 +254,9 @@ async fn connection(stream: UnixStream, shared: Arc<Shared>) {
             }
             ToKeeper::CloseStdin { tag } => {
                 if let Some(child) = shared.child() {
-                    if child.kind == SpawnKind::Pipe {
+                    if child.kind == SpawnKind::Pipe
+                        && !child.stdin_closed.swap(true, Ordering::SeqCst)
+                    {
                         shared.append(&Record::new(Channel::CloseStdin, tag, vec![]));
                     }
                     let _ = child.stdin.send(StdinMsg::Close);
@@ -348,7 +355,7 @@ async fn stream_records(
     }
     .await;
     if let Err(error) = result {
-        eprintln!("keeper: a subscriber went away: {error}");
+        crate::log!("keeper: a subscriber went away: {error}");
     }
 }
 
@@ -376,7 +383,9 @@ fn stop(shared: &Arc<Shared>, force: bool, term_after_ms: u64, kill_after_ms: u6
     }
     match child.kind {
         SpawnKind::Pipe => {
-            shared.append(&Record::new(Channel::CloseStdin, b"stop".to_vec(), vec![]));
+            if !child.stdin_closed.swap(true, Ordering::SeqCst) {
+                shared.append(&Record::new(Channel::CloseStdin, b"stop".to_vec(), vec![]));
+            }
             let _ = child.stdin.send(StdinMsg::Close);
         }
         SpawnKind::Pty => {
@@ -454,6 +463,7 @@ fn spawn_pipe(shared: &Arc<Shared>, spec: &SpawnSpec) -> io::Result<()> {
         stdin: tx,
         master: None,
         stopping: AtomicBool::new(false),
+        stdin_closed: AtomicBool::new(false),
     }));
     if let Some(stdin) = stdin {
         tokio::spawn(pipe_stdin(stdin, rx));
@@ -639,6 +649,7 @@ fn spawn_pty(shared: &Arc<Shared>, spec: &SpawnSpec) -> io::Result<()> {
         stdin: input_tx,
         master: Some(master),
         stopping: AtomicBool::new(false),
+        stdin_closed: AtomicBool::new(false),
     }));
 
     // the terminal's blocking ends run on threads; keystrokes are not logged

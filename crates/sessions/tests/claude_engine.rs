@@ -584,6 +584,7 @@ fn allow_sends_the_original_input_and_only_remembers_when_asked() {
         &Answer::Allow {
             updated_input: None,
             remember: None,
+            input_sha256: None,
         },
     )
     .unwrap();
@@ -604,6 +605,7 @@ fn allow_sends_the_original_input_and_only_remembers_when_asked() {
         &Answer::Allow {
             updated_input: Some(json!({"content": "edited"})),
             remember: Some(true),
+            input_sha256: None,
         },
     )
     .unwrap();
@@ -626,6 +628,7 @@ fn remember_is_refused_where_always_allow_is_suppressed() {
         &Answer::Allow {
             updated_input: None,
             remember: Some(true),
+            input_sha256: None,
         },
     );
     assert!(matches!(refused, Err(AnswerError::DoesNotFit(_))));
@@ -648,7 +651,7 @@ fn deny_and_plan_answers_carry_the_persons_words() {
         json!({"behavior": "deny", "message": "Use drafts/ instead."})
     );
     let plan = pending(plan_frame("req-3"));
-    let approved = map_answer(&plan, &Answer::ApprovePlan).unwrap();
+    let approved = map_answer(&plan, &Answer::ApprovePlan { input_sha256: None }).unwrap();
     assert_eq!(approved.resolution, Resolution::Approved);
     assert_eq!(
         response_of(&approved)["response"]["response"],
@@ -724,7 +727,7 @@ fn an_answer_of_the_wrong_kind_does_not_fit() {
     let question = pending(question_frame("req-2"));
     let plan = pending(plan_frame("req-3"));
     assert!(matches!(
-        map_answer(&permission, &Answer::ApprovePlan),
+        map_answer(&permission, &Answer::ApprovePlan { input_sha256: None }),
         Err(AnswerError::DoesNotFit(_))
     ));
     assert!(matches!(
@@ -741,7 +744,8 @@ fn an_answer_of_the_wrong_kind_does_not_fit() {
             &question,
             &Answer::Allow {
                 updated_input: None,
-                remember: None
+                remember: None,
+                input_sha256: None,
             }
         ),
         Err(AnswerError::DoesNotFit(_))
@@ -769,7 +773,8 @@ fn an_answer_of_the_wrong_kind_does_not_fit() {
             &plan,
             &Answer::Allow {
                 updated_input: None,
-                remember: None
+                remember: None,
+                input_sha256: None,
             }
         ),
         Err(AnswerError::DoesNotFit(_))

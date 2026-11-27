@@ -20,12 +20,50 @@
         }
       ]
     },
+    "ActionParams": {
+      "description": "`session.action` params.",
+      "properties": {
+        "actionId": {
+          "description": "The open action.",
+          "type": "string"
+        },
+        "sessionId": {
+          "description": "The session.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "actionId"
+      ],
+      "type": "object"
+    },
+    "ActionResult": {
+      "description": "`session.action` result.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/PendingAction",
+          "description": "The open action, whole: nothing cut."
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "type": "object"
+    },
     "Answer": {
       "description": "A person's answer to a pending action.",
       "oneOf": [
         {
           "description": "Grant a permission, optionally with an edited input and a request to remember it.",
           "properties": {
+            "inputSha256": {
+              "description": "The action's `inputSha256`, required when the action's input is cut anywhere.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "kind": {
               "const": "allow",
               "type": "string"
@@ -88,6 +126,13 @@
         {
           "description": "Approve a plan.",
           "properties": {
+            "inputSha256": {
+              "description": "The action's `inputSha256`, required when the plan is cut anywhere.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "kind": {
               "const": "approvePlan",
               "type": "string"
@@ -1369,6 +1414,13 @@
         {
           "description": "Something Claude Code said outside the conversation, such as \"[Request interrupted by user]\".",
           "properties": {
+            "by": {
+              "description": "For the CLI's interruption notice, the client name of the connection that interrupted; otherwise null.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "itemId": {
               "description": "The item's id.",
               "type": "string"
@@ -1571,6 +1623,11 @@
         },
         "input": {
           "description": "The tool's input, exactly as Claude Code sent it."
+        },
+        "inputSha256": {
+          "default": "",
+          "description": "The hex SHA-256 of the whole input as the daemon holds it (its JSON text). An `allow` or `approvePlan` of an\naction whose input is cut anywhere (over 64 KiB) must carry it back, which proves the whole request was\nfetched (`session.action`) and shown.",
+          "type": "string"
         },
         "kind": {
           "$ref": "#/$defs/ActionKind",
@@ -2402,5 +2459,5 @@
   },
   "$id": "https://morndo.com/schema/session.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "x-protocol-version": "1.2.0"
+  "x-protocol-version": "1.3.0"
 }
