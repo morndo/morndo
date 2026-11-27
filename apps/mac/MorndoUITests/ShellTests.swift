@@ -111,7 +111,8 @@ final class ShellTests: XCTestCase {
         let app = launchApp(gtm: gtm, dev: dev)
         waitExists(app.el("sidebar.group.partnerships"))
         app.el("toolbar.workspace").click()
-        let item = app.menuItems["Development"]
+        // the same choice may also sit in the menu bar; take the one in the menu the toolbar button opened
+        let item = app.windows.firstMatch.menuItems["Development"]
         waitExists(item)
         item.click()
         for group in (devSidebar["groups"] as? [[String: Any]]) ?? [] {
@@ -126,7 +127,11 @@ final class ShellTests: XCTestCase {
         let gtm = try await Pool.fresh("gtm")
         let app = launchApp(gtm: gtm)
         waitExists(app.el("brief.page"))
-        let unnamed = app.buttons.allElementsBoundByIndex.filter { $0.isHittable && $0.label.trimmingCharacters(in: .whitespaces).isEmpty }
-        XCTAssertTrue(unnamed.isEmpty, "buttons without a label: \(unnamed.map(\.identifier))")
+        // The window's close, minimise and full-screen buttons are macOS's own (identifiers "_XCUI:..."), which VoiceOver
+        // names by their role; every button the app itself draws needs a label.
+        let unnamed = app.buttons.allElementsBoundByIndex.filter {
+            $0.isHittable && !$0.identifier.hasPrefix("_XCUI:") && $0.label.trimmingCharacters(in: .whitespaces).isEmpty
+        }
+        XCTAssertTrue(unnamed.isEmpty, "buttons without a label: \(unnamed.map { $0.identifier.isEmpty ? $0.debugDescription.prefix(160).description : $0.identifier })")
     }
 }
