@@ -13,6 +13,11 @@ struct MorndoApp: App {
         // Launch arguments such as `--viewer lea-brandt` are ours; without this AppKit takes the bare word for a file to
         // open, finds none, and shows no window.
         UserDefaults.standard.register(defaults: ["NSTreatUnknownArgumentsAsOpen": "NO"])
+        // On macOS 26 AppKit keeps restored window state in a service of its own, and a launch that LaunchServices did
+        // not make (a shell, the UI test runner) restores the saved "no window" state: the Window scene never appears.
+        // The app restores what it needs itself (its own store), so it opts out of AppKit's restoration (evidence: the
+        // unified log shows launchedByLS=0 on those launches; with this default the window opens in every launch mode).
+        UserDefaults.standard.register(defaults: ["ApplePersistenceIgnoreState": true])
         Fonts.register()
         let options = LaunchOptions.parse(CommandLine.arguments)
         self.options = options
@@ -29,6 +34,7 @@ struct MorndoApp: App {
                     .frame(minWidth: 860, minHeight: 560)
                     .background(WindowConfigurator(size: options.windowSize))
                     .preferredColorScheme(.dark)
+                    .onOpenURL { url in Task { await model.open(url: url) } }
                     .task {
                         await model.start()
                         #if DEBUG

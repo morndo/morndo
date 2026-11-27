@@ -47,6 +47,10 @@ targets:
         LSApplicationCategoryType: public.app-category.productivity
         NSHumanReadableCopyright: Morndo
         NSPrincipalClass: NSApplication
+        CFBundleURLTypes:
+          - CFBundleURLName: com.morndo.link
+            CFBundleURLSchemes:
+              - morndo
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.morndo.Morndo

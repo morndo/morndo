@@ -38,6 +38,7 @@ struct BriefPage: View {
                 Spacer(minLength: 0)
             }
             .padding(.top, 14)
+            .landmark("brief.masthead", label: "\(view.title), \(Clock.dayMonthYear(view.at) ?? "") \(Clock.twelveHour(view.at) ?? "")\(view.edition.map { ", edition \($0.used) of \($0.of)" } ?? "")")
 
             column {
                 under(view)
@@ -227,6 +228,13 @@ private struct Hero: View {
                     LinearGradient(colors: [Color(red: 9 / 255, green: 16 / 255, blue: 18 / 255).opacity(0.5), Color(red: 9 / 255, green: 16 / 255, blue: 18 / 255).opacity(0.12), .clear], startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.55))
                     Masthead(title: view.title)
                         .padding(.top, 34)
+                    if let edition = view.edition {
+                        Text("Edition \(edition.used) of \(edition.of)")
+                            .font(Fonts.mono(Tokens.FontSize.fs2xs)).foregroundStyle(Palette.sun.opacity(0.85))
+                            .padding(10)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                            .accessibilityIdentifier("brief.edition")
+                    }
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: Tokens.Radius.rXs))
@@ -261,7 +269,7 @@ private struct Masthead: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
         .accessibilityAddTraits(.isHeader)
-        .accessibilityIdentifier("brief.masthead")
+        .accessibilityIdentifier("brief.title")
     }
 }
 

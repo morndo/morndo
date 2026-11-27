@@ -41,6 +41,8 @@ final class AppModel {
     private(set) var chatOpen = false
     private(set) var paletteOpen = false
     private(set) var toast: String?
+    /// Said quietly when a link names a place the viewer may not open, or that is not there.
+    private(set) var linkNotice: String?
     private(set) var sidebarWidth: Double
     var sidebarVisible = true
     var addressSheetOpen = false
@@ -113,6 +115,9 @@ final class AppModel {
         guard !needsAddress else { return }
         await loadAll()
         listen()
+        if let text = options.open {
+            if let place = LinkPlace.parse(text) { await open(place: place) } else { linkNotice = Self.cannotOpen }
+        }
     }
 
     private func listen() {
@@ -207,7 +212,31 @@ final class AppModel {
 
     // MARK: Navigation
 
+    static let cannotOpen = "That link opens something you may not open, or that is not there any more."
+
+    /// A `morndo://` link, followed while the app runs or at launch.
+    func open(url: URL) async {
+        guard let place = LinkPlace.parse(url: url) else { linkNotice = Self.cannotOpen; return }
+        await open(place: place)
+    }
+
+    /// Opens a place. The hub says whether this reader may: a 403 or 404 opens nothing and shows a quiet notice.
+    func open(place: LinkPlace) async {
+        if let wanted = place.module, wanted != module {
+            guard availableModules.contains(wanted) else { linkNotice = Self.cannotOpen; return }
+            await switchModule(to: wanted)
+        }
+        if let path = place.checkPath {
+            do { _ = try await hub.get(path) } catch { linkNotice = Self.cannotOpen; return }
+        }
+        navigate(to: place.page)
+        if case .decision = place.page { await decision?.load() }
+    }
+
+    func dismissLinkNotice() { linkNotice = nil }
+
     func navigate(to next: Page) {
+        linkNotice = nil
         guard next != page else { closeOverlays(); return }
         if cursor < history.count - 1 { history.removeSubrange((cursor + 1)...) }
         history.append(next)
