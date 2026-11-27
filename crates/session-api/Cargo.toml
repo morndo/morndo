@@ -1,0 +1,20 @@
+[package]
+name = "session-api"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "session_api"
+
+[[bin]]
+name = "export-session-schema"
+path = "src/bin/export-session-schema.rs"
+
+[dependencies]
+schemars = "1"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+time = { version = "0.3.55", features = ["formatting", "parsing"] }

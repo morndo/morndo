@@ -1,0 +1,39 @@
+[package]
+name = "sessions"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "sessions"
+
+[[bin]]
+name = "morndo-sessiond"
+path = "src/bin/morndo-sessiond.rs"
+
+[[bin]]
+name = "morndo-keeper"
+path = "src/bin/morndo-keeper.rs"
+
+[[bin]]
+name = "morndo-session"
+path = "src/bin/morndo-session.rs"
+
+[dependencies]
+anyhow = "1.0.105"
+base64 = "0.23.1"
+clap = { version = "4.6", features = ["derive"] }
+futures-util = "0.3.34"
+portable-pty = "0.9.0"
+rustix = { version = "1.1.6", features = ["fs", "process", "termios", "stdio"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+session-api = { version = "0.1.0", path = "../session-api" }
+subtle = "2.6.1"
+time = { version = "0.3.55", features = ["formatting", "parsing"] }
+tokio = { version = "1.54.1", features = ["full"] }
+tokio-tungstenite = "0.30.0"
+uuid = { version = "1.29.3", features = ["v4"] }
+vt100 = "0.18.1"
