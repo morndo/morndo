@@ -80,6 +80,30 @@ import Testing
         #expect(model.view!.overnight.first { $0.id == "o1" }!.undone == false)
     }
 
+    @Test func aWindowThatHasPassedOffersNoUndoEvenIfTheHubStillSaysUndoable() async {
+        let model = BriefModel(hub: MockHub.gtm())
+        await model.load()
+        // o1 is undoable by the hub's flag but its window closed at 07:00; the brief was written at 07:15.
+        let expired = model.view!.overnight.first { $0.id == "o1" }!
+        #expect(expired.undoable)
+        #expect(!model.canUndo(expired))
+    }
+
+    @Test func undoIsJudgedByTheHubsClockNotTheDevices() async {
+        let hub = MockHub.gtm()
+        let model = BriefModel(hub: hub)
+        await model.load()
+        let row = model.view!.overnight.first { $0.id == "o2" }!  // window open until 2026-11-16 23:30 (+01:00)
+        // The hub's clock reads 16 November 23:00 local: still open.
+        let evening = Cockpit.Timestamp("2026-11-16T23:00:00+01:00").date!
+        hub.clockOffset = evening.timeIntervalSinceNow
+        #expect(model.canUndo(row))
+        // Past the window by the hub's clock.
+        let night = Cockpit.Timestamp("2026-11-16T23:45:00+01:00").date!
+        hub.clockOffset = night.timeIntervalSinceNow
+        #expect(!model.canUndo(row))
+    }
+
     @Test func aRowSentOutsideOffersNoUndo() async {
         let model = BriefModel(hub: MockHub.gtm())
         await model.load()

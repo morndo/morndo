@@ -32,6 +32,8 @@ final class MockHub: Hub, @unchecked Sendable {
     private(set) var reads: [String] = []
     private(set) var commands: [Data] = []
     private(set) var closed = false
+    /// What the hub's clock reads against the device's; nil until set.
+    var clockOffset: TimeInterval?
 
     init(_ paths: [String: String] = [:]) {
         for (path, fixture) in paths { replies[path] = [.success(Fixture.data(fixture))] }

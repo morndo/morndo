@@ -10,7 +10,7 @@ cockpit API; the hub (or `apps/cockpit-standin`) computes every view.
 apps/mac/scripts/build-core.sh                 # crates/morndo-core -> MorndoCore/MorndoCoreFFI.xcframework + Swift bindings
 cd apps/mac && xcodegen                        # writes Morndo.xcodeproj (ignored)
 xcodebuild build -project Morndo.xcodeproj -scheme Morndo -destination 'platform=macOS' -derivedDataPath <dir>
-xcodebuild test  -project Morndo.xcodeproj -scheme MorndoUnit -destination 'platform=macOS' -derivedDataPath <dir>
+xcodebuild test  -project Morndo.xcodeproj -scheme Morndo -only-testing:MorndoTests -destination 'platform=macOS' -derivedDataPath <dir>
 apps/mac/scripts/ui-test.sh <dir>              # the UI tests, against fresh stand-ins
 ```
 

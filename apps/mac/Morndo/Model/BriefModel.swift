@@ -44,8 +44,14 @@ final class BriefModel {
     func undoOvernight(_ id: Cockpit.ActionId) async { await run(.agentActionUndo(.init(actionId: id))) }
     func redoOvernight(_ id: Cockpit.ActionId) async { await run(.agentActionRedo(.init(actionId: id))) }
 
-    /// A row can be undone while the hub says so and it has not been undone; one sent outside cannot.
-    func canUndo(_ row: Cockpit.OvernightAction) -> Bool { row.undoable && !row.undone }
+    /// A row can be undone while the hub says so, it has not been undone, and its window is still open by the hub's
+    /// clock (its Date header; until one came, the time the brief was written). One sent outside cannot.
+    func canUndo(_ row: Cockpit.OvernightAction) -> Bool {
+        guard row.undoable, !row.undone else { return false }
+        guard let until = row.undoUntilAt?.date else { return true }
+        guard let now = hub.hubNow ?? view?.at.date else { return true }
+        return until > now
+    }
     func canRedo(_ row: Cockpit.OvernightAction) -> Bool { row.undone }
 
     /// "€21 overnight · €117 of €220 this week", or nil when the hub sends no spend (a teammate's brief).

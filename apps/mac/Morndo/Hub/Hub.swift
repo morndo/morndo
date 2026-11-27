@@ -56,9 +56,15 @@ protocol Hub: Sendable {
     /// Follows the feed until the subscription is cancelled; the first state is reported at once.
     func subscribe(_ onSignal: @escaping @Sendable (FeedSignal) -> Void) -> any FeedSubscription
     func close()
+    /// The hub's clock minus this device's, in seconds, from the Date header of its latest answer; nil before one came.
+    /// Undo windows and due times are judged by the hub's clock, never by the device's alone.
+    var clockOffset: TimeInterval? { get }
 }
 
 extension Hub {
+    /// The hub's time now, when an answer has told us how its clock runs.
+    var hubNow: Date? { clockOffset.map { Date().addingTimeInterval($0) } }
+
     func read<T: Decodable & Sendable>(_ type: T.Type, _ path: String) async throws -> T {
         let data = try await get(path)
         do {
@@ -89,6 +95,7 @@ struct OfflineHub: Hub {
     func act(_ command: Data) async throws -> Data { throw HubFailure.unreachable("no hub address") }
     func subscribe(_ onSignal: @escaping @Sendable (FeedSignal) -> Void) -> any FeedSubscription { NoSubscription() }
     func close() {}
+    var clockOffset: TimeInterval? { nil }
 }
 
 struct NoSubscription: FeedSubscription {

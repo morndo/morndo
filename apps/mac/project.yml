@@ -82,9 +82,6 @@ targets:
         TEST_TARGET_NAME: Morndo
         # The ad-hoc signed runner loads the ad-hoc signed bundle; library validation would refuse it.
         ENABLE_HARDENED_RUNTIME: NO
-        # The locked UI tests await inside XCTAssertEqual, which Swift 6 mode refuses; Swift 5 mode accepts it.
-        SWIFT_VERSION: "5.0"
-        SWIFT_STRICT_CONCURRENCY: minimal
 schemes:
   Morndo:
     build:
@@ -96,11 +93,3 @@ schemes:
         - MorndoUITests
     run:
       config: Debug
-  # The unit tests alone: builds no UI test target.
-  MorndoUnit:
-    build:
-      targets:
-        Morndo: all
-    test:
-      targets:
-        - MorndoTests
