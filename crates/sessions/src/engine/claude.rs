@@ -155,6 +155,9 @@ pub struct Checkpoint {
     /// The `uuid`s of the last 256 messages written, so a message is never sent twice across a restart.
     #[serde(default)]
     pub sent_uuids: Vec<String>,
+    /// Who asked for the interrupt whose notice has not come yet.
+    #[serde(default)]
+    pub interrupted_by: Option<String>,
     /// Whether the last result ended a turn that was aborted (`aborted_tools`).
     pub aborted: bool,
     /// A compaction whose summary has not arrived: its item id and trigger.
@@ -208,6 +211,7 @@ impl Checkpoint {
             uuids: Vec::new(),
             aborted: false,
             sent_uuids: Vec::new(),
+            interrupted_by: None,
             compaction: None,
             started: false,
             stdin_closed: false,
@@ -407,7 +411,10 @@ impl ClaudeEngine {
                     },
                 });
             }
-            Tag::Interrupt { by } => events.push(Event::Interrupted { by }),
+            Tag::Interrupt { by } => {
+                self.cp.interrupted_by = by.clone();
+                events.push(Event::Interrupted { by });
+            }
             Tag::Answer {
                 action_id,
                 resolution,
@@ -863,9 +870,16 @@ impl ClaudeEngine {
                 if text.is_empty() {
                     continue;
                 }
+                // the CLI's own interruption notice names who asked for the interrupt
+                let by = if text.contains("interrupted by user") {
+                    self.cp.interrupted_by.take()
+                } else {
+                    None
+                };
                 Item::Notice {
                     item_id: format!("notice:{item_id}"),
                     text,
+                    by,
                     parent_tool_use_id: None,
                     truncated: false,
                 }

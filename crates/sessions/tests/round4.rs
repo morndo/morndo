@@ -643,3 +643,30 @@ async fn a_line_that_is_too_long_is_answered_before_the_connection_ends() {
         .unwrap();
     assert!(reply.contains("too long"), "{reply:?}");
 }
+
+#[test]
+fn the_interruption_notice_names_the_connection_that_interrupted() {
+    let mut rig = Rig::new();
+    rig.inp(
+        Tag::User { by: None },
+        json!({"type": "user", "message": {"role": "user", "content": "go"}}),
+    );
+    rig.inp(
+        Tag::Interrupt {
+            by: Some("bob-client".into()),
+        },
+        json!({"type": "control_request", "request_id": "i1", "request": {"subtype": "interrupt"}}),
+    );
+    let events = rig.out(json!({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "[Request interrupted by user]"}]}}));
+    assert!(
+        matches!(&events[0], Event::ItemCompleted { item: Item::Notice { by, .. } } if by.as_deref() == Some("bob-client")),
+        "{events:?}"
+    );
+    let other = rig.out(json!({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "<local-command-stdout>ok</local-command-stdout>"}]}}));
+    assert!(matches!(
+        &other[0],
+        Event::ItemCompleted {
+            item: Item::Notice { by: None, .. }
+        }
+    ));
+}
