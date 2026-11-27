@@ -14,6 +14,10 @@ export type ActionKind = "permission" | "question" | "plan";
  */
 export type Answer =
   | {
+      /**
+       * The action's `inputSha256`, required when the action's input is cut anywhere.
+       */
+      inputSha256?: string | null;
       kind: "allow";
       /**
        * Whether to apply the suggested rules.
@@ -43,6 +47,10 @@ export type Answer =
       kind: "answers";
     }
   | {
+      /**
+       * The action's `inputSha256`, required when the plan is cut anywhere.
+       */
+      inputSha256?: string | null;
       kind: "approvePlan";
     }
   | {
@@ -253,6 +261,10 @@ export type Event =
           }
         | {
             /**
+             * For the CLI's interruption notice, the client name of the connection that interrupted; otherwise null.
+             */
+            by?: string | null;
+            /**
              * The item's id.
              */
             itemId: string;
@@ -462,7 +474,7 @@ export type Event =
       };
     }
   | {
-      action: PendingAction;
+      action: PendingAction1;
       type: "action.requested";
     }
   | {
@@ -653,6 +665,10 @@ export type Item =
     }
   | {
       /**
+       * For the CLI's interruption notice, the client name of the connection that interrupted; otherwise null.
+       */
+      by?: string | null;
+      /**
        * The item's id.
        */
       itemId: string;
@@ -737,6 +753,153 @@ export type SessionState = "starting" | "idle" | "running" | "waiting" | "exited
 export type SubscribeMode = "replay" | "snapshot";
 
 /**
+ * `session.action` params.
+ *
+ * This interface was referenced by `SessionSchemaRoot`'s JSON-Schema
+ * via the `definition` "ActionParams".
+ */
+export interface ActionParams {
+  /**
+   * The open action.
+   */
+  actionId: string;
+  /**
+   * The session.
+   */
+  sessionId: string;
+}
+/**
+ * `session.action` result.
+ *
+ * This interface was referenced by `SessionSchemaRoot`'s JSON-Schema
+ * via the `definition` "ActionResult".
+ */
+export interface ActionResult {
+  action: PendingAction;
+}
+/**
+ * The open action, whole: nothing cut.
+ */
+export interface PendingAction {
+  /**
+   * The action's id (Claude Code's request id); stable across daemon restarts.
+   */
+  actionId: string;
+  /**
+   * The subagent that asks, when Claude Code names one.
+   */
+  agentId?: string | null;
+  /**
+   * Whether "no" should be the preselected answer.
+   */
+  defaultToNo?: boolean | null;
+  /**
+   * What the tool is about to do, such as a file name or a command's purpose.
+   */
+  description?: string | null;
+  /**
+   * The tool's input, exactly as Claude Code sent it.
+   */
+  input: {
+    [k: string]: unknown;
+  };
+  /**
+   * The hex SHA-256 of the whole input as the daemon holds it (its JSON text). An `allow` or `approvePlan` of an
+   * action whose input is cut anywhere (over 64 KiB) must carry it back, which proves the whole request was
+   * fetched (`session.action`) and shown.
+   */
+  inputSha256?: string;
+  /**
+   * What it asks for.
+   */
+  kind: "permission" | "question" | "plan";
+  /**
+   * The plan, markdown, of a plan action.
+   */
+  plan?: string | null;
+  /**
+   * The questions of a question action.
+   */
+  questions?: Question[] | null;
+  /**
+   * Why Claude Code asks, with escape codes stripped.
+   */
+  reason?: string | null;
+  /**
+   * When the action was requested.
+   */
+  requestedAt: string;
+  /**
+   * Whether the person must decide; no automatic answer fits.
+   */
+  requiresUserInteraction?: boolean | null;
+  /**
+   * Permission rules Claude Code suggests remembering.
+   */
+  suggestions?: unknown[] | null;
+  /**
+   * Whether remembering the decision is not offered.
+   */
+  suppressAlwaysAllow?: boolean | null;
+  /**
+   * A short title for people, the tool's display name.
+   */
+  title: string;
+  /**
+   * The tool concerned.
+   */
+  toolName: string;
+  /**
+   * The tool call concerned.
+   */
+  toolUseId: string;
+  /**
+   * Whether `input` (and `plan`) were cut to 64 KiB for this view. The live `action.requested` event carries
+   * them whole, and answering hands Claude Code the original.
+   */
+  truncated?: boolean;
+}
+/**
+ * One question of an `AskUserQuestion` action.
+ *
+ * This interface was referenced by `SessionSchemaRoot`'s JSON-Schema
+ * via the `definition` "Question".
+ */
+export interface Question {
+  /**
+   * A short label.
+   */
+  header?: string | null;
+  /**
+   * Whether several choices may be given.
+   */
+  multiSelect?: boolean;
+  /**
+   * The choices.
+   */
+  options?: QuestionOption[];
+  /**
+   * The question; it is also the key of its answer.
+   */
+  question: string;
+}
+/**
+ * One choice of a question.
+ *
+ * This interface was referenced by `SessionSchemaRoot`'s JSON-Schema
+ * via the `definition` "QuestionOption".
+ */
+export interface QuestionOption {
+  /**
+   * What the choice means.
+   */
+  description?: string | null;
+  /**
+   * The text to show and to answer with.
+   */
+  label: string;
+}
+/**
  * What `session.answer` takes.
  *
  * This interface was referenced by `SessionSchemaRoot`'s JSON-Schema
@@ -752,6 +915,10 @@ export interface AnswerParams {
    */
   answer:
     | {
+        /**
+         * The action's `inputSha256`, required when the action's input is cut anywhere.
+         */
+        inputSha256?: string | null;
         kind: "allow";
         /**
          * Whether to apply the suggested rules.
@@ -781,6 +948,10 @@ export interface AnswerParams {
         kind: "answers";
       }
     | {
+        /**
+         * The action's `inputSha256`, required when the plan is cut anywhere.
+         */
+        inputSha256?: string | null;
         kind: "approvePlan";
       }
     | {
@@ -1024,7 +1195,7 @@ export interface RateLimitWindow {
 /**
  * The action.
  */
-export interface PendingAction {
+export interface PendingAction1 {
   /**
    * The action's id (Claude Code's request id); stable across daemon restarts.
    */
@@ -1048,6 +1219,12 @@ export interface PendingAction {
     [k: string]: unknown;
   };
   /**
+   * The hex SHA-256 of the whole input as the daemon holds it (its JSON text). An `allow` or `approvePlan` of an
+   * action whose input is cut anywhere (over 64 KiB) must carry it back, which proves the whole request was
+   * fetched (`session.action`) and shown.
+   */
+  inputSha256?: string;
+  /**
    * What it asks for.
    */
   kind: "permission" | "question" | "plan";
@@ -1064,7 +1241,7 @@ export interface PendingAction {
    */
   reason?: string | null;
   /**
-   * A point in time as an RFC 3339 string in UTC, for example 2026-11-27T10:15:30.123Z.
+   * When the action was requested.
    */
   requestedAt: string;
   /**
@@ -1096,46 +1273,6 @@ export interface PendingAction {
    * them whole, and answering hands Claude Code the original.
    */
   truncated?: boolean;
-}
-/**
- * One question of an `AskUserQuestion` action.
- *
- * This interface was referenced by `SessionSchemaRoot`'s JSON-Schema
- * via the `definition` "Question".
- */
-export interface Question {
-  /**
-   * A short label.
-   */
-  header?: string | null;
-  /**
-   * Whether several choices may be given.
-   */
-  multiSelect?: boolean;
-  /**
-   * The choices.
-   */
-  options?: QuestionOption[];
-  /**
-   * The question; it is also the key of its answer.
-   */
-  question: string;
-}
-/**
- * One choice of a question.
- *
- * This interface was referenced by `SessionSchemaRoot`'s JSON-Schema
- * via the `definition` "QuestionOption".
- */
-export interface QuestionOption {
-  /**
-   * What the choice means.
-   */
-  description?: string | null;
-  /**
-   * The text to show and to answer with.
-   */
-  label: string;
 }
 /**
  * An event with its place in the session's record. It is the params of every `session.event`
@@ -1332,6 +1469,10 @@ export interface EventEnvelope {
               truncated?: boolean;
             }
           | {
+              /**
+               * For the CLI's interruption notice, the client name of the connection that interrupted; otherwise null.
+               */
+              by?: string | null;
               /**
                * The item's id.
                */
@@ -1542,7 +1683,7 @@ export interface EventEnvelope {
         };
       }
     | {
-        action: PendingAction;
+        action: PendingAction1;
         type: "action.requested";
       }
     | {
@@ -1884,6 +2025,10 @@ export interface ItemResult {
       }
     | {
         /**
+         * For the CLI's interruption notice, the client name of the connection that interrupted; otherwise null.
+         */
+        by?: string | null;
+        /**
          * The item's id.
          */
         itemId: string;
@@ -1996,7 +2141,7 @@ export interface SessionInfo {
  * This interface was referenced by `SessionSchemaRoot`'s JSON-Schema
  * via the `definition` "PendingAction".
  */
-export interface PendingAction1 {
+export interface PendingAction2 {
   /**
    * The action's id (Claude Code's request id); stable across daemon restarts.
    */
@@ -2020,6 +2165,12 @@ export interface PendingAction1 {
     [k: string]: unknown;
   };
   /**
+   * The hex SHA-256 of the whole input as the daemon holds it (its JSON text). An `allow` or `approvePlan` of an
+   * action whose input is cut anywhere (over 64 KiB) must carry it back, which proves the whole request was
+   * fetched (`session.action`) and shown.
+   */
+  inputSha256?: string;
+  /**
    * What it asks for.
    */
   kind: "permission" | "question" | "plan";
@@ -2036,7 +2187,7 @@ export interface PendingAction1 {
    */
   reason?: string | null;
   /**
-   * A point in time as an RFC 3339 string in UTC, for example 2026-11-27T10:15:30.123Z.
+   * When the action was requested.
    */
   requestedAt: string;
   /**
@@ -2345,7 +2496,7 @@ export interface SessionSnapshot {
   /**
    * The open actions.
    */
-  pendingActions: PendingAction1[];
+  pendingActions: PendingAction2[];
   /**
    * The screen (terminal sessions).
    */
