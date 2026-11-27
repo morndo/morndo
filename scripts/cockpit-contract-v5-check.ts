@@ -341,7 +341,10 @@ async function main() {
   for (let i = 0; i < 50; i++) { const l = (await get(hub.url, `/lanes/${rsl.laneId}`)).body; if (l?.session?.state === "idle") break; await sleep(100); }
   await act(hub.url, { type: "lane.act", laneId: rsl.laneId, act: "stop" });
   for (let i = 0; i < 50; i++) { const l = (await get(hub.url, `/lanes/${rsl.laneId}`)).body; if (l?.session?.state === "exited") break; await sleep(100); }
-  const [restarted, stoppedAgain] = await Promise.all([act(hub.url, { type: "lane.act", laneId: rsl.laneId, act: "restart" }), act(hub.url, { type: "lane.act", laneId: rsl.laneId, act: "stop" })]);
+  // in order: the Restart is accepted, then the Stop goes out at once, while the restarted CLI is still starting (two
+  // requests sent side by side may reach the hub in either order, and a Stop that came first would rightly be refused)
+  const restarted = await act(hub.url, { type: "lane.act", laneId: rsl.laneId, act: "restart" });
+  const stoppedAgain = await act(hub.url, { type: "lane.act", laneId: rsl.laneId, act: "stop" });
   let afterBoth: any;
   for (let i = 0; i < 80; i++) { await sleep(100); afterBoth = await daemonCall(sd.socket, "session.get", { sessionId: rsl.sid }); if (["exited", "failed"].includes(afterBoth.result?.session?.state)) break; }
   ok(restarted.status === 200 && stoppedAgain.status === 200 && ["exited", "failed"].includes(afterBoth.result?.session?.state), `L6 a Stop sent right behind a Restart is carried out, not dropped (${restarted.status}/${stoppedAgain.status}, ${short(afterBoth.result?.session?.state ?? afterBoth.error)})`);
