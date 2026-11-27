@@ -2574,12 +2574,16 @@ export class World {
   private laneAct(id: string, actionId: string, viewer: Actor): Effect {
     const lane = this.visibleLane(id, viewer);
     if (lane.topicId) this.writableTopic(lane.topicId, viewer, lane);
+    if (lane.session && (actionId === "stop" || actionId === "restart")) {
+      if (!this.mayWorkLane(lane, viewer)) throw new Problem("forbidden", "This reader cannot change that work.");
+      return done([], id);
+    }
     const action = byId(lane.acts, actionId);
     if (actionId === "undo-file" && action) return this.undo(`file-${id}`, true, viewer);
     if (lane.decisionId && actionId === "undo" && action) return this.setDecision(lane.decisionId, "open", viewer);
     if (lane.decisionId && actionId === "approve" && action) return this.setDecision(lane.decisionId, "approved", viewer);
     if (!action) throw new Problem("badRequest", "That choice is not available on this lane.");
-    if (action.target || (lane.session && (actionId === "stop" || actionId === "restart"))) return done([], id);
+    if (action.target) return done([], id);
     if (id === "webinar" && (actionId === "post-passing" || actionId === "one-more-round")) {
       return this.settleWebinar(lane, actionId, viewer);
     }

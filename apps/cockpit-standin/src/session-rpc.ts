@@ -24,6 +24,7 @@ export class SessionRpc {
   private readonly chunks: Buffer[] = [];
   private bytes = 0;
   private stopped = false;
+  private connected = false;
   private readonly onDisconnect: (() => void) | undefined;
 
   constructor(path: string, onNotice: (notice: SessionNotice, line: string) => void,
@@ -31,6 +32,7 @@ export class SessionRpc {
     this.maxPending = maxPending;
     this.onDisconnect = onDisconnect;
     this.socket = createConnection(path);
+    this.socket.once("connect", () => { this.connected = true; });
     this.socket.on("data", (chunk: Buffer) => {
       let start = 0;
       while (start < chunk.length && !this.stopped) {
@@ -76,13 +78,21 @@ export class SessionRpc {
       reply(rpcError(null, { code: -32600, message: "The session request is too large." }));
       return;
     }
-    const timer = setTimeout(() => this.disconnect(), method === "initialize" ? 3000 : 32_000);
-    this.pending.set(id, frame => {
+    const complete = (frame: Response) => {
       this.pending.delete(id);
       clearTimeout(timer);
       reply(frame);
-    });
+    };
+    const timer = setTimeout(() => complete(rpcError(id, { code: -32603, message: "The session call timed out." })),
+      method === "initialize" ? 3000 : 32_000);
+    this.pending.set(id, complete);
     this.socket.write(line);
+  }
+
+  /** A revoked subscription needs no reply or slot in the pending-call limit. */
+  unsubscribe(sessionId: string): void {
+    if (this.closed) return;
+    this.socket.write(JSON.stringify({ jsonrpc: "2.0", method: "session.unsubscribe", params: { sessionId } }) + "\n");
   }
 
   async request<T>(method: string, params: NonNullable<Request["params"]>): Promise<T> {
@@ -101,7 +111,7 @@ export class SessionRpc {
 
   private disconnect(): void {
     if (this.stopped) return;
-    this.onDisconnect?.();
+    if (this.connected) this.onDisconnect?.();
     this.close();
   }
 }

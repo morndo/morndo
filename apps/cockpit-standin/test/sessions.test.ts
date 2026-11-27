@@ -6,6 +6,7 @@ import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
+import { clearTimeout, setTimeout } from "node:timers";
 import { afterEach, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { start } from "../src/main.ts";
@@ -17,11 +18,12 @@ type Notice = { method: string; params: { sessionId: string; seq?: number; event
 
 const cleanup: (() => void | Promise<void>)[] = [];
 afterEach(async () => {
+  vi.useRealTimers();
   vi.unstubAllEnvs();
   for (const close of cleanup.splice(0).reverse()) await close();
 });
 
-async function daemon(options: { deferCreate?: boolean; deferInitializeFor?: string; itemText?: string } = {}) {
+async function daemon(options: { deferCreate?: boolean; deferInitializeFor?: string; holdRestart?: boolean; itemText?: string } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "relay-test-"));
   const socketPath = join(dir, "session.sock");
   const cwd = join(dir, "lanes");
@@ -32,6 +34,10 @@ async function daemon(options: { deferCreate?: boolean; deferInitializeFor?: str
   let createReply: (() => void) | undefined;
   let initializeReply: (() => void) | undefined;
   let historyReply: (() => void) | undefined;
+  let restartReply: (() => void) | undefined;
+  let restartingOn: Socket | undefined;
+  const historyReceived = Promise.withResolvers<void>();
+  const restartReceived = Promise.withResolvers<() => void>();
   let deferHistory = false;
   const send = (socket: Socket, message: object) => socket.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
   let seq = 0;
@@ -84,12 +90,27 @@ async function daemon(options: { deferCreate?: boolean; deferInitializeFor?: str
           subscribed.delete(sessionId);
           reply({});
           break;
-        case "session.stop":
+        case "session.stop": {
+          // The real daemon queues same-session calls on the same connection until restart replies.
+          if (restartingOn === socket) break;
+          reply({ session: { sessionId, state: "exited" } });
+          notice(sessionId, { type: "state", state: "exited" });
+          restartReply?.();
+          break;
+        }
         case "session.restart": {
-          const state = method === "session.stop" ? "exited" : "running";
-          states.set(sessionId, state);
-          reply({ session: { sessionId, state } });
-          notice(sessionId, { type: "state", state });
+          if (options.holdRestart) {
+            restartingOn = socket;
+            restartReply = () => {
+              restartingOn = undefined;
+              restartReply = undefined;
+              reply({ session: { sessionId, state: states.get(sessionId) } });
+            };
+            restartReceived.resolve(() => notice(sessionId, { type: "state", state: "starting" }));
+          } else {
+            reply({ session: { sessionId, state: "running" } });
+            notice(sessionId, { type: "state", state: "running" });
+          }
           break;
         }
         case "session.get":
@@ -99,6 +120,7 @@ async function daemon(options: { deferCreate?: boolean; deferInitializeFor?: str
           reply({ item: { itemId: params.itemId, text: options.itemText } });
           break;
         case "session.history":
+          historyReceived.resolve();
           if (deferHistory) historyReply = () => reply({ items: ["private answer"] });
           else reply({ items: [] });
           break;
@@ -128,7 +150,10 @@ async function daemon(options: { deferCreate?: boolean; deferInitializeFor?: str
       }
     },
     deferHistory() { deferHistory = true; },
+    historyReceived: historyReceived.promise,
     replyToHistory() { historyReply?.(); },
+    async publishRestart() { (await restartReceived.promise)(); },
+    finishRestart() { restartReply?.(); },
   };
 }
 
@@ -227,7 +252,7 @@ it("checks owner, full, view and no-access rights on every call and notice, and 
     expect((await worker.call("session.subscribe", params)).result).toBeDefined();
   }
   for (const watcher of [view, none]) {
-    for (const method of ["session.get", "session.subscribe", "session.answer", "session.unsubscribe", "session.setModel"]) {
+    for (const method of ["session.get", "session.subscribe", "session.action", "session.answer", "session.unsubscribe", "session.setModel"]) {
       expect((await watcher.call(method, params)).error?.code).toBe(-32050);
     }
   }
@@ -259,6 +284,46 @@ it("checks owner, full, view and no-access rights on every call and notice, and 
   expect(full.notices.some(event => event.method === "session.resync")).toBe(false);
 });
 
+it("passes a full worker's action lookup and plan approval fingerprint to the daemon", async () => {
+  const host = await daemon();
+  const hub = await cockpit(host);
+  const { laneId } = await hub.act({ ...filing, engine: "claude" });
+  await expect.poll(async () => (await hub.lane(laneId)).session?.sessionId).toBeDefined();
+  const sessionId = (await hub.lane(laneId)).session!.sessionId;
+  await hub.act(grant("lea-brandt", "all"));
+  const worker = await hub.relay("lea-brandt");
+  const action = { sessionId, actionId: "sample-plan" };
+  expect((await worker.call("session.action", action)).result).toBeDefined();
+  const approval = { ...action, answer: { kind: "approvePlan", inputSha256: "a".repeat(64) } };
+  expect((await worker.call("session.answer", approval)).result).toBeDefined();
+  expect(host.calls.filter(call => call.by === "lea-brandt").slice(1).map(call => [call.method, call.params])).toEqual([
+    ["session.action", action], ["session.answer", approval],
+  ]);
+});
+
+it("ends a quiet subscription at revocation and lets the worker explicitly subscribe again", async () => {
+  const host = await daemon();
+  const hub = await cockpit(host);
+  const { laneId } = await hub.act({ ...filing, engine: "claude" });
+  await expect.poll(async () => (await hub.lane(laneId)).session?.sessionId).toBeDefined();
+  const sessionId = (await hub.lane(laneId)).session!.sessionId;
+  await hub.act(grant("lea-brandt", "all"));
+  const worker = await hub.relay("lea-brandt");
+  await worker.call("session.subscribe", { sessionId });
+  await hub.act(grant("lea-brandt", "view"));
+  const revoked = { method: "session.unsubscribed", params: { sessionId, reason: "forbidden" } };
+  await expect.poll(() => worker.notices).toMatchObject([revoked]);
+  await expect.poll(() => host.calls.filter(call => call.method === "session.unsubscribe" && call.by === "lea-brandt")).toHaveLength(1);
+  await hub.act(grant("lea-brandt", "all"));
+  const missed = host.notice(sessionId, { type: "state", state: "waiting" });
+  await worker.call("session.get", { sessionId });
+  expect(worker.notices).toHaveLength(1);
+  await worker.call("session.subscribe", { sessionId });
+  const next = host.notice(sessionId, { type: "state", state: "idle" });
+  await expect.poll(() => worker.notices.at(-1)?.params.seq).toBe(next);
+  expect(worker.notices.some(notice => notice.params.seq === missed)).toBe(false);
+});
+
 it("admits a stage worker only for lanes in a granted stage", () => {
   const world = new World("gtm");
   const session = { sessionId: "example-session", engine: "claude", host: "local", state: "running" } as const;
@@ -276,6 +341,60 @@ it("files without an agent host and answers initialize with the host error", asy
   expect(lane.session).toBeNull();
   expect(lane.standing.headline).toMatch(/no agent host/i);
   expect((await hub.relay()).initialization.error?.code).toBe(-32051);
+});
+
+it("answers repeated initialize requests when the configured Unix socket is absent", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "relay-no-host-"));
+  cleanup.push(() => rm(dir, { recursive: true, force: true }));
+  const hub = await cockpit({ socketPath: join(dir, "absent.sock"), cwd: dir });
+  const relay = await hub.relay(undefined, false);
+  for (let i = 0; i < 2; i++) expect((await relay.handshake()).error?.code).toBe(-32051);
+});
+
+it("times out only the slow call and ignores its late reply on the same connection", async () => {
+  const host = await daemon();
+  const hub = await cockpit(host);
+  const { laneId } = await hub.act({ ...filing, engine: "claude" });
+  await expect.poll(async () => (await hub.lane(laneId)).session?.sessionId).toBeDefined();
+  const sessionId = (await hub.lane(laneId)).session!.sessionId;
+  const relay = await hub.relay();
+  await relay.call("session.subscribe", { sessionId });
+  host.deferHistory();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const slow = relay.call("session.history", { sessionId });
+  await host.historyReceived;
+  await vi.advanceTimersByTimeAsync(32_000);
+  expect((await slow).error).toMatchObject({ code: -32603, message: expect.stringMatching(/timed out/i) });
+  vi.useRealTimers();
+  host.replyToHistory();
+  expect((await relay.call("session.get", { sessionId })).result).toBeDefined();
+  const next = host.notice(sessionId, { type: "state", state: "waiting" });
+  await expect.poll(() => relay.notices.at(-1)?.params.seq).toBe(next);
+  expect(host.calls.filter(call => call.method === "initialize" && call.by === "mara-lind")).toHaveLength(1);
+});
+
+it.each([false, true])("carries out Stop behind a held Restart (starting was published: %s)", async starting => {
+  const host = await daemon({ holdRestart: true });
+  const hub = await cockpit(host);
+  cleanup.push(() => host.finishRestart());
+  const { laneId } = await hub.act({ ...filing, engine: "claude" });
+  await expect.poll(async () => (await hub.lane(laneId)).session?.state).toBe("running");
+  const act = (act: string) => hub.act({ type: "lane.act", laneId, act });
+  await act("stop");
+  await expect.poll(async () => (await hub.lane(laneId)).session?.state).toBe("exited");
+  await act("restart");
+  try {
+    if (!starting) await act("stop");
+    await host.publishRestart();
+    if (starting) {
+      await expect.poll(async () => (await hub.lane(laneId)).session?.state).toBe("starting");
+      await act("stop");
+    }
+    await expect.poll(async () => (await hub.lane(laneId)).session?.state).toBe("exited");
+    expect(host.calls.filter(call => call.method === "session.stop").at(-1)?.params.force).toBe(true);
+  } finally {
+    host.finishRestart();
+  }
 });
 
 it("opens a terminal in the fallback login shell and offers stop, then restart", async () => {

@@ -124,6 +124,7 @@ export async function start(module: Module, port: number, clock?: () => string, 
   };
   const feed = new Feed();
   const sessions = new LaneSessions(host, (world, events) => feed.publish(world, events, now()));
+  const checkRelayAccess = new Set<() => void>();
   const hubDate = () => new Date(Date.parse(now())).toUTCString();
   const refuseUpgrade = (socket: Duplex, problem: Problem["body"]) => {
     if (!validate("ApiError", problem).ok) { socket.destroy(); return; }
@@ -136,7 +137,10 @@ export async function start(module: Module, port: number, clock?: () => string, 
     const at = now();
     const audience = world.hasTimedWorkChange(at) ? world.notificationAudience() : undefined;
     const events = world.advance(at);
-    if (events.length) feed.publish(world, events, at, audience ? { audience } : undefined);
+    if (events.length) {
+      for (const check of checkRelayAccess) check();
+      feed.publish(world, events, at, audience ? { audience } : undefined);
+    }
   };
   const requireLocal = (req: IncomingMessage) => {
     const address = server.address();
@@ -191,7 +195,9 @@ export async function start(module: Module, port: number, clock?: () => string, 
             if (event.type === "lane.removed") sessions.remove(world, event.laneId);
           }
           if (command.type === "lane.act" && effect.laneId && (command.act === "stop" || command.act === "restart")) {
-            sessions.act(world, effect.laneId, command.act);
+            if (!sessions.act(world, effect.laneId, command.act)) {
+              throw new Problem("badRequest", "That choice is not available on this lane.");
+            }
           }
           const settings = command.type.startsWith("pin.") || command.type === "prefs.set" || command.type === "topic.seen" || command.type === "since.edit";
           const privateTo = (event: (typeof effect.events)[number]) =>
@@ -209,6 +215,7 @@ export async function start(module: Module, port: number, clock?: () => string, 
             active = command.moduleId;
             feed.moduleSwitched();
           }
+          for (const check of checkRelayAccess) check();
           return { ...effect, events };
         }, saved => world.authorizeReplay(command, saved, viewer));
         respond(res, 200, definition, {
@@ -260,7 +267,9 @@ export async function start(module: Module, port: number, clock?: () => string, 
       const viewer = world.viewer(id);
       if (route.path === `${BASE}/sessions`) {
         relay.handleUpgrade(req, socket, head, client => {
-          relaySessions(client, host?.socketPath, viewer.id, sessionId => sessions.canUse(worldOf(), sessionId, viewer.id));
+          const check = relaySessions(client, host?.socketPath, viewer.id, sessionId => sessions.canUse(worldOf(), sessionId, viewer.id));
+          checkRelayAccess.add(check);
+          client.once("close", () => checkRelayAccess.delete(check));
         });
         return;
       }
