@@ -262,6 +262,7 @@ async fn stream_records(
     from: u64,
 ) {
     let sent = Arc::new(AtomicU64::new(from));
+    let _gone = Gone(sent.clone());
     shared
         .sent
         .lock()
@@ -293,8 +294,16 @@ async fn stream_records(
     if let Err(error) = result {
         eprintln!("keeper: a subscriber went away: {error}");
     }
-    // a subscriber that is gone must not hold the keeper back from leaving
-    sent.store(u64::MAX, Ordering::SeqCst);
+}
+
+/// Marks a subscriber as caught up for good when its task ends, however it ends (an aborted task included),
+/// so a subscriber that is gone never holds the keeper back from leaving.
+struct Gone(Arc<AtomicU64>);
+
+impl Drop for Gone {
+    fn drop(&mut self) {
+        self.0.store(u64::MAX, Ordering::SeqCst);
+    }
 }
 
 fn stop(shared: &Arc<Shared>, force: bool, term_after_ms: u64, kill_after_ms: u64) {
