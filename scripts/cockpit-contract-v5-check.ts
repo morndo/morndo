@@ -247,6 +247,8 @@ async function main() {
   const [pi, pg] = await Promise.all([pipe.call("initialize", { protocolVersion: "1.0", client: { name: "pipe", version: "x" } }), pipe.call("session.get", { sessionId: a.sid })]);
   ok(pi.result !== undefined && pg.result?.session?.sessionId === a.sid, `L3 a call sent right behind initialize, before its answer, is answered (${short(pg.error ?? "answered")})`);
   pipe.close();
+  const mode = await owner.call("session.setPermissionMode", { sessionId: a.sid, mode: "acceptEdits" });
+  ok(mode.result !== undefined, `L3 the owner may change a session's permission mode through the relay (${short(mode.error ?? "ok")})`);
   const streamed = (r: Relay, sid: string) => r.of(sid).filter(e => e.event.type === "item.delta").map(e => e.event.text ?? "").join("");
   const big = await fileLane(hub.url, "SCENARIO bigpermission");
   await owner.call("session.subscribe", { sessionId: big.sid, fromSeq: 1 });
@@ -297,7 +299,7 @@ async function main() {
   ok(r2?.by === "lea-brandt", `L5 the answer is credited to Lea (${short(r2)})`);
   const tomSend = await tom.call("session.send", { sessionId: c.sid, text: "hi" });
   ok(tomSend.error?.code === -32050, "L5 a watcher may not write to a session");
-  for (const [method, params] of [["session.history", { sessionId: c.sid }], ["session.item", { sessionId: c.sid, itemId: "x" }], ["session.get", { sessionId: c.sid }], ["session.interrupt", { sessionId: c.sid }]] as const) {
+  for (const [method, params] of [["session.history", { sessionId: c.sid }], ["session.item", { sessionId: c.sid, itemId: "x" }], ["session.get", { sessionId: c.sid }], ["session.interrupt", { sessionId: c.sid }], ["session.setPermissionMode", { sessionId: c.sid, mode: "acceptEdits" }], ["session.setModel", { sessionId: c.sid, model: "sonnet" }]] as const) {
     const r = await tom.call(method, params);
     ok(r.error?.code === -32050, `L5 a watcher gets -32050 for ${method} (${short(r)})`);
   }
