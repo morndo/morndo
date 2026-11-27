@@ -4,12 +4,15 @@
 //! is closed (it reconnects with `fromSeq`) rather than stalling the session or the other clients. A replay
 //! waits for room instead, so replaying a long record to a slow client does not close it.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::Notify;
 
 struct Inner {
+    /// Tags taken back by [`OutQueue::purge`]; a late line of one is dropped.
+    dead: HashSet<u64>,
     queue: VecDeque<(u64, Arc<str>)>,
     bytes: usize,
     closed: bool,
@@ -22,6 +25,7 @@ pub struct OutQueue {
     space: Notify,
     closing: Notify,
     hard_limit: usize,
+    tags: AtomicU64,
 }
 
 impl OutQueue {
@@ -29,6 +33,7 @@ impl OutQueue {
     pub fn new(hard_limit: usize) -> Arc<Self> {
         Arc::new(Self {
             inner: Mutex::new(Inner {
+                dead: HashSet::new(),
                 queue: VecDeque::new(),
                 bytes: 0,
                 closed: false,
@@ -36,6 +41,7 @@ impl OutQueue {
             ready: Notify::new(),
             space: Notify::new(),
             closing: Notify::new(),
+            tags: AtomicU64::new(1),
             hard_limit,
         })
     }
@@ -54,6 +60,9 @@ impl OutQueue {
         let mut inner = self.lock();
         if inner.closed {
             return false;
+        }
+        if tag != 0 && inner.dead.contains(&tag) {
+            return true; // a late line of a subscription that was ended: dropped
         }
         if inner.bytes + line.len() > self.hard_limit {
             inner.closed = true;
@@ -92,9 +101,16 @@ impl OutQueue {
         }
     }
 
-    /// Takes back every line queued with `tag` that has not been written yet.
+    /// A tag no other subscription on this connection has: tags are unique per connection, so ending one
+    /// session's subscription never takes another session's lines.
+    pub fn next_tag(&self) -> u64 {
+        self.tags.fetch_add(1, Ordering::SeqCst)
+    }
+
+    /// Takes back every line queued with `tag` that has not been written yet, and drops any that arrives later.
     pub fn purge(&self, tag: u64) {
         let mut inner = self.lock();
+        inner.dead.insert(tag);
         let mut removed = 0;
         inner.queue.retain(|(t, line)| {
             if *t == tag {

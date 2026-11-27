@@ -44,7 +44,7 @@ impl Rig {
     }
     fn user(&mut self, text: &str) -> Vec<Event> {
         self.inp(
-            Tag::User,
+            Tag::User { by: None },
             json!({"type": "user", "message": {"role": "user", "content": text}}),
         )
     }
@@ -811,6 +811,7 @@ fn the_projection_folds_events_into_a_snapshot() {
         },
         Event::ItemCompleted {
             item: Item::User {
+                by: None,
                 parent_tool_use_id: None,
                 truncated: false,
                 item_id: "user:1-0".into(),

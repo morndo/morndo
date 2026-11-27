@@ -25,10 +25,18 @@ use crate::keeper::log::{Channel, ExitRecord, Record, StartRecord};
 pub enum Tag {
     /// The initialize request.
     Init,
-    /// A user message.
-    User,
-    /// An interrupt request.
-    Interrupt,
+    /// A user message, and the client name of the connection that sent it.
+    User {
+        /// The sender.
+        #[serde(default)]
+        by: Option<String>,
+    },
+    /// An interrupt request, and the client name of the connection that asked.
+    Interrupt {
+        /// The asker.
+        #[serde(default)]
+        by: Option<String>,
+    },
     /// An answer to an action.
     Answer {
         /// The action answered.
@@ -125,6 +133,9 @@ pub struct Checkpoint {
     pub ready: bool,
     /// The account's plan from the handshake.
     pub subscription_type: Option<String>,
+    /// The permission mode the CLI last reported.
+    #[serde(default)]
+    pub permission_mode: Option<String>,
     /// The message whose blocks are streaming.
     pub current_message: Option<String>,
     /// How many blocks of each recent message have been completed, newest last (the last 64 messages).
@@ -183,6 +194,7 @@ impl Checkpoint {
             init_id: None,
             ready: false,
             subscription_type: None,
+            permission_mode: None,
             current_message: None,
             block_counts: Vec::new(),
             open: Vec::new(),
@@ -359,7 +371,7 @@ impl ClaudeEngine {
                     .ok()
                     .and_then(|v| v["request_id"].as_str().map(str::to_owned));
             }
-            Tag::User => {
+            Tag::User { by } => {
                 let frame = serde_json::from_slice::<Value>(&record.data).unwrap_or(Value::Null);
                 let text = flatten(&frame["message"]["content"]);
                 self.cp.outstanding += 1;
@@ -372,12 +384,13 @@ impl ClaudeEngine {
                     item: Item::User {
                         item_id: format!("user:{}-{offset}", self.cp.run),
                         text,
+                        by,
                         parent_tool_use_id: None,
                         truncated: false,
                     },
                 });
             }
-            Tag::Interrupt => {}
+            Tag::Interrupt { by } => events.push(Event::Interrupted { by }),
             Tag::Answer {
                 action_id,
                 resolution,
@@ -508,6 +521,7 @@ impl ClaudeEngine {
             self.cp.subscription_type = body["account"]["subscriptionType"]
                 .as_str()
                 .map(str::to_owned);
+            self.cp.permission_mode = body["current_permission_mode"].as_str().map(str::to_owned);
             events.push(Event::ClaudeReady {
                 claude_code_version: body["claude_code_version"].as_str().map(str::to_owned),
                 capabilities: strings(&body["capabilities"]),
@@ -539,6 +553,9 @@ impl ClaudeEngine {
                 ));
                 return;
             }
+            if let Awaiting::Mode { mode } = &awaited {
+                self.cp.permission_mode = Some(mode.clone());
+            }
             events.push(match awaited {
                 Awaiting::Model { model } => Event::ClaudeSettings {
                     model: Some(model),
@@ -562,33 +579,46 @@ impl ClaudeEngine {
                 self.cp.compaction =
                     Some((format!("compaction:{}-{offset}", self.cp.run), trigger));
             }
-            Some("init") => events.push(Event::ClaudeInit {
-                model: frame["model"].as_str().unwrap_or_default().to_owned(),
-                permission_mode: frame["permissionMode"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_owned(),
-                claude_code_version: frame["claude_code_version"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_owned(),
-                capabilities: strings(&frame["capabilities"]),
-                tools: strings(&frame["tools"]),
-                mcp_servers: frame["mcp_servers"]
-                    .as_array()
-                    .map(|servers| {
-                        servers
-                            .iter()
-                            .map(|s| McpServer {
-                                name: s["name"].as_str().unwrap_or_default().to_owned(),
-                                status: s["status"].as_str().unwrap_or_default().to_owned(),
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default(),
-                subscription_type: self.cp.subscription_type.clone(),
-            }),
+            Some("init") => {
+                self.cp.permission_mode = frame["permissionMode"].as_str().map(str::to_owned);
+                events.push(Event::ClaudeInit {
+                    model: frame["model"].as_str().unwrap_or_default().to_owned(),
+                    permission_mode: frame["permissionMode"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned(),
+                    claude_code_version: frame["claude_code_version"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned(),
+                    capabilities: strings(&frame["capabilities"]),
+                    tools: strings(&frame["tools"]),
+                    mcp_servers: frame["mcp_servers"]
+                        .as_array()
+                        .map(|servers| {
+                            servers
+                                .iter()
+                                .map(|s| McpServer {
+                                    name: s["name"].as_str().unwrap_or_default().to_owned(),
+                                    status: s["status"].as_str().unwrap_or_default().to_owned(),
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    subscription_type: self.cp.subscription_type.clone(),
+                });
+            }
             Some("status") => {
+                // the CLI reports a mode switch (a plan approved) with a bare status frame that carries only the mode
+                if let Some(mode) = frame["permissionMode"].as_str()
+                    && self.cp.permission_mode.as_deref() != Some(mode)
+                {
+                    self.cp.permission_mode = Some(mode.to_owned());
+                    events.push(Event::ClaudeSettings {
+                        model: None,
+                        permission_mode: Some(mode.to_owned()),
+                    });
+                }
                 if let Some(status) = frame["status"].as_str() {
                     events.push(Event::ClaudeStatus {
                         status: status.to_owned(),
@@ -793,6 +823,7 @@ impl ClaudeEngine {
                 Item::User {
                     item_id: format!("prompt:{item_id}"),
                     text: strip_command_tags(&text),
+                    by: None,
                     parent_tool_use_id: parent.clone(),
                     truncated: false,
                 }
@@ -940,6 +971,7 @@ impl ClaudeEngine {
             suppress_always_allow: request["suppress_always_allow_rule"].as_bool(),
             requires_user_interaction: request["requires_user_interaction"].as_bool(),
             agent_id: request["agent_id"].as_str().map(str::to_owned),
+            truncated: false,
             requested_at: now.clone(),
             input,
         };

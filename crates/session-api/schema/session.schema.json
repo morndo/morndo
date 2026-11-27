@@ -634,6 +634,26 @@
           "type": "object"
         },
         {
+          "description": "A client interrupted the turn.",
+          "properties": {
+            "by": {
+              "description": "The client name of the connection that asked; from its own identity, never from a parameter.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "interrupted",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The model or permission mode changed.",
           "properties": {
             "model": {
@@ -1143,6 +1163,13 @@
         {
           "description": "A message a client sent, or a subagent's prompt.",
           "properties": {
+            "by": {
+              "description": "The client name of the connection that sent it; null for a subagent's prompt and anything else Claude\nCode wrote. It comes from the connection's own identity, never from a parameter.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "itemId": {
               "description": "The item's id.",
               "type": "string"
@@ -1610,6 +1637,10 @@
         "toolUseId": {
           "description": "The tool call concerned.",
           "type": "string"
+        },
+        "truncated": {
+          "description": "Whether `input` (and `plan`) were cut to 64 KiB for this view. The live `action.requested` event carries\nthem whole, and answering hands Claude Code the original.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -2371,5 +2402,5 @@
   },
   "$id": "https://morndo.com/schema/session.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "x-protocol-version": "1.1.0"
+  "x-protocol-version": "1.2.0"
 }
