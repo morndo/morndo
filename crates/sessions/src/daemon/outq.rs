@@ -20,6 +20,7 @@ pub struct OutQueue {
     inner: Mutex<Inner>,
     ready: Notify,
     space: Notify,
+    closing: Notify,
     hard_limit: usize,
 }
 
@@ -34,6 +35,7 @@ impl OutQueue {
             }),
             ready: Notify::new(),
             space: Notify::new(),
+            closing: Notify::new(),
             hard_limit,
         })
     }
@@ -55,6 +57,7 @@ impl OutQueue {
             drop(inner);
             self.ready.notify_one();
             self.space.notify_waiters();
+            self.closing.notify_waiters();
             return false;
         }
         inner.bytes += line.len();
@@ -116,6 +119,20 @@ impl OutQueue {
         drop(inner);
         self.ready.notify_one();
         self.space.notify_waiters();
+        self.closing.notify_waiters();
+    }
+
+    /// Resolves once the queue is closed, whether by overflow or by `close`.
+    pub async fn closed(&self) {
+        loop {
+            let waiting = self.closing.notified();
+            tokio::pin!(waiting);
+            waiting.as_mut().enable();
+            if self.lock().closed {
+                return;
+            }
+            waiting.await;
+        }
     }
 
     /// Whether the queue is closed.

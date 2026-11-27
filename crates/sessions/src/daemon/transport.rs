@@ -35,19 +35,43 @@ async fn unix_connection(daemon: Arc<Daemon>, stream: UnixStream) {
     let conn = daemon.new_connection();
     let (reader, mut writer) = stream.into_split();
     let out = conn.out.clone();
-    let writer_task = tokio::spawn(async move {
+    let mut writer_task = tokio::spawn(async move {
         while let Some(lines) = out.pop_all().await {
             let mut buffer = String::with_capacity(lines.iter().map(|l| l.len() + 1).sum());
             for line in lines {
                 buffer.push_str(&line);
                 buffer.push('\n');
             }
-            if writer.write_all(buffer.as_bytes()).await.is_err() {
-                break;
+            // a client that stopped reading blocks the write; its queue overflowing closes the
+            // connection even then
+            tokio::select! {
+                written = writer.write_all(buffer.as_bytes()) => {
+                    if written.is_err() {
+                        break;
+                    }
+                }
+                () = out.closed() => break,
             }
         }
         let _ = writer.shutdown().await;
     });
+    let reading = read_lines(&daemon, &conn, reader);
+    tokio::pin!(reading);
+    tokio::select! {
+        () = &mut reading => {}
+        _ = &mut writer_task => {}
+    }
+    daemon.connection_closed(&conn).await;
+    if !writer_task.is_finished() {
+        let _ = writer_task.await;
+    }
+}
+
+async fn read_lines(
+    daemon: &Arc<Daemon>,
+    conn: &Arc<Conn>,
+    reader: tokio::net::unix::OwnedReadHalf,
+) {
     let mut reader = BufReader::new(reader);
     let mut line = Vec::new();
     loop {
@@ -57,7 +81,7 @@ async fn unix_connection(daemon: Arc<Daemon>, stream: UnixStream) {
             .read_until(b'\n', &mut line)
             .await
         {
-            Ok(0) | Err(_) => break,
+            Ok(0) | Err(_) => return,
             Ok(n) => n,
         };
         if read > MAX_LINE {
@@ -68,20 +92,18 @@ async fn unix_connection(daemon: Arc<Daemon>, stream: UnixStream) {
             conn.out.push(Arc::from(
                 serde_json::to_string(&response).unwrap_or_default(),
             ));
-            break;
+            return;
         }
         let text = String::from_utf8_lossy(&line);
         let text = text.trim();
         if text.is_empty() {
             continue;
         }
-        handle_line(&daemon, &conn, text).await;
+        handle_line(daemon, conn, text).await;
         if conn.out.is_closed() {
-            break;
+            return;
         }
     }
-    daemon.connection_closed(&conn).await;
-    let _ = writer_task.await;
 }
 
 /// Accepts connections on the WebSocket gateway.
@@ -144,18 +166,25 @@ async fn ws_connection(daemon: Arc<Daemon>, stream: tokio::net::TcpStream, token
     let (mut sink, mut source) = socket.split();
     let (pongs_tx, mut pongs_rx) = tokio::sync::mpsc::unbounded_channel::<Message>();
     let out = conn.out.clone();
-    let writer_task = tokio::spawn(async move {
+    let mut writer_task = tokio::spawn(async move {
         loop {
             tokio::select! {
+                () = out.closed() => break,
                 lines = out.pop_all() => {
                     let Some(lines) = lines else { break };
-                    for line in lines {
-                        if sink.feed(Message::text(line.to_string())).await.is_err() {
-                            return;
+                    let sent = async {
+                        for line in lines {
+                            sink.feed(Message::text(line.to_string())).await?;
                         }
-                    }
-                    if sink.flush().await.is_err() {
-                        return;
+                        sink.flush().await
+                    };
+                    tokio::select! {
+                        result = sent => {
+                            if result.is_err() {
+                                return;
+                            }
+                        }
+                        () = out.closed() => break,
                     }
                 }
                 pong = pongs_rx.recv() => {
@@ -168,7 +197,12 @@ async fn ws_connection(daemon: Arc<Daemon>, stream: tokio::net::TcpStream, token
         }
         let _ = sink.close().await;
     });
-    while let Some(Ok(message)) = source.next().await {
+    loop {
+        let message = tokio::select! {
+            message = source.next() => message,
+            _ = &mut writer_task => break,
+        };
+        let Some(Ok(message)) = message else { break };
         match message {
             Message::Text(text) => {
                 let text = text.as_str().trim();
@@ -197,7 +231,9 @@ async fn ws_connection(daemon: Arc<Daemon>, stream: tokio::net::TcpStream, token
     }
     daemon.connection_closed(&conn).await;
     drop(pongs_tx);
-    let _ = writer_task.await;
+    if !writer_task.is_finished() {
+        let _ = writer_task.await;
+    }
 }
 
 #[allow(dead_code)]
