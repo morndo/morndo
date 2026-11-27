@@ -170,7 +170,12 @@ const scenarios = {
     const tid = await toolUse("ExitPlanMode", input);
     const answer = await ask({ tool_name: "ExitPlanMode", display_name: "ExitPlanMode", input, tool_use_id: tid });
     if (turn?.aborted) return;
-    if (answer.behavior === "allow") { permissionMode = "default"; await toolResult(tid, "User has approved your plan. You can now start coding."); await result("success", "plan approved"); }
+    if (answer.behavior === "allow") {
+      permissionMode = "default";
+      await out({ type: "system", subtype: "status", status: null, permissionMode, ...common() });
+      await toolResult(tid, "User has approved your plan. You can now start coding.");
+      await result("success", "plan approved");
+    }
     else { await toolResult(tid, answer.message ?? "rejected", true); await result("success", `plan rejected: ${answer.message}`); }
   },
   async withdraw() {
@@ -328,6 +333,8 @@ async function onLine(line) {
   if (msg.type === "control_request") {
     const req = msg.request ?? {};
     if (req.subtype === "initialize") {
+      const slow = /^slow-start-(\d+)s$/.exec(flag("--model") ?? "");
+      if (slow) await sleep(Number(slow[1]) * 1000);
       initialized = true;
       await out({ type: "control_response", response: { subtype: "success", request_id: msg.request_id, response: {
         account: { email: "owner@example.test", organization: "Example Org", subscriptionType: "Claude Max", apiProvider: "firstParty" },
