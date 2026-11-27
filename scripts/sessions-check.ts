@@ -1316,6 +1316,8 @@ scenario(["K52"], "slow replayer", async () => {
   const { c } = await connect(d);
   const { sid } = await claudeSession(c, d);
   // a history larger than the daemon's send queue (32 MiB), so a replay to a reader that has stopped must wait for room
+  // (measured on 2026-11-27: with the held events bounded by size the daemon grows about 5 MB here, without it 100 MB
+  // or more; the bound below leaves room for a full send queue)
   await say(c, sid, "SCENARIO bigresults 40");
   await c.waitFor(() => c.of(sid).some(n => n.event.type === "turn.completed"), 120000, "40 MB of history");
   await c.request("session.unsubscribe", { sessionId: sid });
@@ -1330,7 +1332,7 @@ scenario(["K52"], "slow replayer", async () => {
   let info: any;
   for (let i = 0; i < 960; i++) { info = (await c.request("session.get", { sessionId: sid })).session; if (info.state === "idle" && info.lastSeq >= seq0 + 400) break; await sleep(250); }
   const grew = rss() - before;
-  ok(grew < 110 * 1024 * 1024, `K52 a subscriber that stopped reading during its replay does not make the daemon hold a 200 MB turn for it (grew ${(grew / 1048576).toFixed(1)} MB)`);
+  ok(grew < 48 * 1024 * 1024, `K52 a subscriber that stopped reading during its replay does not make the daemon hold a 200 MB turn for it (grew ${(grew / 1048576).toFixed(1)} MB)`);
   slow.resume();
   await slow.waitFor(() => slow.raw.some(m => m.method === "session.resync" && m.params?.sessionId === sid) || slow.closed, 30000, "resync or close").catch(() => undefined);
   ok(slow.raw.some(m => m.method === "session.resync" && m.params?.sessionId === sid) || slow.closed, "K52 instead it is told to resync, or its connection ends");
