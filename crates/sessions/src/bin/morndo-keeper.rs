@@ -25,7 +25,11 @@ struct Args {
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
     let args = Args::parse();
-    let config = sessions::keeper::server::Config { dir: args.dir, socket: args.socket, idle: Duration::from_secs(args.idle_secs) };
+    let config = sessions::keeper::server::Config {
+        dir: args.dir,
+        socket: args.socket,
+        idle: Duration::from_secs(args.idle_secs),
+    };
     match sessions::keeper::server::run(config).await {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {

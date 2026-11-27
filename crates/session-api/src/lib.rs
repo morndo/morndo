@@ -17,9 +17,7 @@ pub use action::{
     ActionKind, Answer, AnswerParams, AnswerValue, PendingAction, Question, QuestionOption,
     Resolution,
 };
-pub use event::{
-    Event, EventEnvelope, Item, ItemKind, NoticeLevel, RateLimitWindow, ServerModel,
-};
+pub use event::{Event, EventEnvelope, Item, ItemKind, NoticeLevel, RateLimitWindow, ServerModel};
 pub use methods::*;
 pub use rpc::{ErrorCode, ErrorObject, Notification, Request, RequestId, Response};
 pub use session::{

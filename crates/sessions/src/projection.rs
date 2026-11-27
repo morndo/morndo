@@ -5,7 +5,8 @@ use std::collections::HashMap;
 
 use base64::Engine as _;
 use session_api::{
-    ClaudeInfo, Engine, Event, EventEnvelope, ExitInfo, Item, ItemKind, PendingAction, SessionInfo, SessionSnapshot,
+    ClaudeInfo, Engine, Event, EventEnvelope, ExitInfo, Item, ItemKind, PendingAction, SessionInfo,
+    SessionSnapshot,
 };
 
 use crate::screen::Screen;
@@ -23,7 +24,13 @@ impl Projection {
     /// A projection of a session that has no events yet; `info` says what it is.
     pub fn new(info: SessionInfo) -> Self {
         let screen = (info.engine == Engine::Pty).then(|| Screen::new(24, 80));
-        Self { info, items: Vec::new(), positions: HashMap::new(), pending: Vec::new(), screen }
+        Self {
+            info,
+            items: Vec::new(),
+            positions: HashMap::new(),
+            pending: Vec::new(),
+            screen,
+        }
     }
 
     /// Applies the next event.
@@ -37,30 +44,60 @@ impl Projection {
             }
             Event::Exited { code, signal } => {
                 self.info.pid = None;
-                self.info.exit = Some(ExitInfo { code: *code, signal: signal.clone(), at: envelope.at.clone() });
+                self.info.exit = Some(ExitInfo {
+                    code: *code,
+                    signal: signal.clone(),
+                    at: envelope.at.clone(),
+                });
             }
             Event::ItemStarted { item_id, kind } => {
                 let item = match kind {
-                    ItemKind::Assistant => Item::Assistant { item_id: item_id.clone(), text: String::new(), complete: false },
-                    ItemKind::Thinking => Item::Thinking { item_id: item_id.clone(), text: String::new(), complete: false },
+                    ItemKind::Assistant => Item::Assistant {
+                        item_id: item_id.clone(),
+                        text: String::new(),
+                        complete: false,
+                    },
+                    ItemKind::Thinking => Item::Thinking {
+                        item_id: item_id.clone(),
+                        text: String::new(),
+                        complete: false,
+                    },
                 };
                 self.put(item);
             }
             Event::ItemDelta { item_id, text } => {
-                if let Some(&at) = self.positions.get(item_id) {
-                    if let Item::Assistant { text: so_far, .. } | Item::Thinking { text: so_far, .. } = &mut self.items[at] {
-                        so_far.push_str(text);
-                    }
+                if let Some(&at) = self.positions.get(item_id)
+                    && let Item::Assistant { text: so_far, .. }
+                    | Item::Thinking { text: so_far, .. } = &mut self.items[at]
+                {
+                    so_far.push_str(text);
                 }
             }
             Event::ItemCompleted { item } => self.put(item.clone()),
-            Event::ClaudeInit { model, permission_mode, .. } => {
-                self.info.claude = Some(ClaudeInfo { model: Some(model.clone()), permission_mode: Some(permission_mode.clone()) });
+            Event::ClaudeInit {
+                model,
+                permission_mode,
+                ..
+            } => {
+                self.info.claude = Some(ClaudeInfo {
+                    model: Some(model.clone()),
+                    permission_mode: Some(permission_mode.clone()),
+                });
             }
-            Event::ClaudeReady { permission_mode: Some(mode), .. } => {
-                self.info.claude.get_or_insert_with(ClaudeInfo::default).permission_mode.get_or_insert_with(|| mode.clone());
+            Event::ClaudeReady {
+                permission_mode: Some(mode),
+                ..
+            } => {
+                self.info
+                    .claude
+                    .get_or_insert_with(ClaudeInfo::default)
+                    .permission_mode
+                    .get_or_insert_with(|| mode.clone());
             }
-            Event::ClaudeSettings { model, permission_mode } => {
+            Event::ClaudeSettings {
+                model,
+                permission_mode,
+            } => {
                 let claude = self.info.claude.get_or_insert_with(ClaudeInfo::default);
                 if let Some(model) = model {
                     claude.model = Some(model.clone());
@@ -73,9 +110,14 @@ impl Projection {
                 self.pending.retain(|a| a.action_id != action.action_id);
                 self.pending.push(action.clone());
             }
-            Event::ActionResolved { action_id, .. } => self.pending.retain(|a| &a.action_id != action_id),
+            Event::ActionResolved { action_id, .. } => {
+                self.pending.retain(|a| &a.action_id != action_id)
+            }
             Event::Output { data } => {
-                if let (Some(screen), Ok(bytes)) = (&mut self.screen, base64::engine::general_purpose::STANDARD.decode(data)) {
+                if let (Some(screen), Ok(bytes)) = (
+                    &mut self.screen,
+                    base64::engine::general_purpose::STANDARD.decode(data),
+                ) {
                     screen.feed(&bytes);
                 }
             }
@@ -93,7 +135,8 @@ impl Projection {
         match self.positions.get(item.id()) {
             Some(&at) => self.items[at] = item,
             None => {
-                self.positions.insert(item.id().to_owned(), self.items.len());
+                self.positions
+                    .insert(item.id().to_owned(), self.items.len());
                 self.items.push(item);
             }
         }

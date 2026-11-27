@@ -5,8 +5,14 @@ use session_api::*;
 
 #[test]
 fn events_are_tagged_by_type_and_camel_cased() {
-    let event = Event::ItemDelta { item_id: "msg_1:0".into(), text: "hi".into() };
-    assert_eq!(serde_json::to_value(&event).unwrap(), json!({"type": "item.delta", "itemId": "msg_1:0", "text": "hi"}));
+    let event = Event::ItemDelta {
+        item_id: "msg_1:0".into(),
+        text: "hi".into(),
+    };
+    assert_eq!(
+        serde_json::to_value(&event).unwrap(),
+        json!({"type": "item.delta", "itemId": "msg_1:0", "text": "hi"})
+    );
     let event = Event::ClaudeRateLimit {
         status: "allowed_warning".into(),
         rate_limit_type: Some("seven_day".into()),
@@ -24,16 +30,28 @@ fn events_are_tagged_by_type_and_camel_cased() {
 fn answers_use_a_kind_tag() {
     let answer: Answer = serde_json::from_value(json!({"kind": "approvePlan"})).unwrap();
     assert_eq!(answer, Answer::ApprovePlan);
-    let answer: Answer = serde_json::from_value(json!({"kind": "answers", "answers": {"Q?": ["a", "b"], "R?": "free text"}})).unwrap();
+    let answer: Answer = serde_json::from_value(
+        json!({"kind": "answers", "answers": {"Q?": ["a", "b"], "R?": "free text"}}),
+    )
+    .unwrap();
     match answer {
         Answer::Answers { answers } => {
-            assert_eq!(answers["Q?"], AnswerValue::Many(vec!["a".into(), "b".into()]));
+            assert_eq!(
+                answers["Q?"],
+                AnswerValue::Many(vec!["a".into(), "b".into()])
+            );
             assert_eq!(answers["R?"], AnswerValue::One("free text".into()));
         }
         other => panic!("not answers: {other:?}"),
     }
     let allow: Answer = serde_json::from_value(json!({"kind": "allow", "remember": true})).unwrap();
-    assert_eq!(allow, Answer::Allow { updated_input: None, remember: Some(true) });
+    assert_eq!(
+        allow,
+        Answer::Allow {
+            updated_input: None,
+            remember: Some(true)
+        }
+    );
     assert!(serde_json::from_value::<Answer>(json!({"kind": "shrug"})).is_err());
 }
 
@@ -61,7 +79,10 @@ fn a_response_carries_a_result_or_an_error_never_both() {
     let ok = serde_json::to_value(Response::ok(Some(RequestId::Number(7)), json!({}))).unwrap();
     assert_eq!(ok, json!({"jsonrpc": "2.0", "id": 7, "result": {}}));
     let err = serde_json::to_value(Response::err(None, ErrorCode::ParseError.with("bad"))).unwrap();
-    assert_eq!(err, json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": "bad"}}));
+    assert_eq!(
+        err,
+        json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": "bad"}})
+    );
 }
 
 #[test]
@@ -79,7 +100,15 @@ fn the_schema_defines_the_named_types_and_the_version() {
     assert_eq!(schema["x-protocol-version"], PROTOCOL_VERSION);
     let defs = schema["$defs"].as_object().unwrap();
     for name in [
-        "EventEnvelope", "Event", "SessionInfo", "SessionSnapshot", "PendingAction", "Item", "CreateParams", "AnswerParams", "Answer",
+        "EventEnvelope",
+        "Event",
+        "SessionInfo",
+        "SessionSnapshot",
+        "PendingAction",
+        "Item",
+        "CreateParams",
+        "AnswerParams",
+        "Answer",
         "SubscribeResult",
     ] {
         assert!(defs.contains_key(name), "missing {name}");

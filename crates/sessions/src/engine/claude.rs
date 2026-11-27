@@ -13,8 +13,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use session_api::{
-    ActionKind, Event, Item, ItemKind, McpServer, NoticeLevel, PendingAction, Question, RateLimitWindow, Resolution, ServerModel,
-    SessionState, Timestamp,
+    ActionKind, Event, Item, ItemKind, McpServer, NoticeLevel, PendingAction, Question,
+    RateLimitWindow, Resolution, ServerModel, SessionState, Timestamp,
 };
 
 use crate::keeper::log::{Channel, ExitRecord, Record, StartRecord};
@@ -89,10 +89,18 @@ impl Obligation {
         match self {
             Obligation::Initialize { request_id } => (
                 Tag::Init,
-                format!("{}\n", json!({"type": "control_request", "request_id": request_id, "request": {"subtype": "initialize", "hooks": null}})),
+                format!(
+                    "{}\n",
+                    json!({"type": "control_request", "request_id": request_id, "request": {"subtype": "initialize", "hooks": null}})
+                ),
             ),
-            Obligation::ReplyUnsupported { request_id, subtype } => (
-                Tag::Reply { request_id: request_id.clone() },
+            Obligation::ReplyUnsupported {
+                request_id,
+                subtype,
+            } => (
+                Tag::Reply {
+                    request_id: request_id.clone(),
+                },
                 format!(
                     "{}\n",
                     json!({"type": "control_response", "response": {"subtype": "error", "request_id": request_id,
@@ -194,7 +202,9 @@ const MAX_NOTICE: usize = 2000;
 impl ClaudeEngine {
     /// An engine for the given run of the process (counted from 1).
     pub fn new(run: u32) -> Self {
-        Self { cp: Checkpoint::new(run) }
+        Self {
+            cp: Checkpoint::new(run),
+        }
     }
 
     /// An engine continuing from a checkpoint.
@@ -229,10 +239,15 @@ impl ClaudeEngine {
         }
         let mut owed = Vec::new();
         if !self.cp.init_written {
-            owed.push(Obligation::Initialize { request_id: format!("init-{}", self.cp.run) });
+            owed.push(Obligation::Initialize {
+                request_id: format!("init-{}", self.cp.run),
+            });
         }
         for (request_id, subtype) in &self.cp.unsupported {
-            owed.push(Obligation::ReplyUnsupported { request_id: request_id.clone(), subtype: subtype.clone() });
+            owed.push(Obligation::ReplyUnsupported {
+                request_id: request_id.clone(),
+                subtype: subtype.clone(),
+            });
         }
         owed
     }
@@ -261,19 +276,33 @@ impl ClaudeEngine {
                 }
             }
             Channel::Exit => {
-                let exit = serde_json::from_slice::<ExitRecord>(&record.data).unwrap_or(ExitRecord { code: None, signal: None });
+                let exit =
+                    serde_json::from_slice::<ExitRecord>(&record.data).unwrap_or(ExitRecord {
+                        code: None,
+                        signal: None,
+                    });
                 for id in std::mem::take(&mut self.cp.open) {
-                    events.push(Event::ActionResolved { action_id: id, resolution: Resolution::Cancelled, by: None });
+                    events.push(Event::ActionResolved {
+                        action_id: id,
+                        resolution: Resolution::Cancelled,
+                        by: None,
+                    });
                 }
                 self.cp.interrupted = self.cp.queued > 0;
                 self.cp.queued = 0;
                 self.cp.exited = true;
                 self.cp.unsupported.clear();
                 self.cp.awaiting.clear();
-                events.push(Event::Exited { code: exit.code, signal: exit.signal });
+                events.push(Event::Exited {
+                    code: exit.code,
+                    signal: exit.signal,
+                });
             }
             Channel::Error => {
-                events.push(notice(NoticeLevel::Error, &String::from_utf8_lossy(&record.data)));
+                events.push(notice(
+                    NoticeLevel::Error,
+                    &String::from_utf8_lossy(&record.data),
+                ));
                 if !self.cp.started {
                     self.cp.failed = true;
                 }
@@ -306,28 +335,47 @@ impl ClaudeEngine {
     }
 
     fn stdin_record(&mut self, offset: u64, record: &Record, events: &mut Vec<Event>) {
-        let Ok(tag) = serde_json::from_slice::<Tag>(&record.tag) else { return };
+        let Ok(tag) = serde_json::from_slice::<Tag>(&record.tag) else {
+            return;
+        };
         match tag {
             Tag::Init => {
                 self.cp.init_written = true;
-                self.cp.init_id = serde_json::from_slice::<Value>(&record.data).ok().and_then(|v| v["request_id"].as_str().map(str::to_owned));
+                self.cp.init_id = serde_json::from_slice::<Value>(&record.data)
+                    .ok()
+                    .and_then(|v| v["request_id"].as_str().map(str::to_owned));
             }
             Tag::User => {
                 let frame = serde_json::from_slice::<Value>(&record.data).unwrap_or(Value::Null);
                 let text = flatten(&frame["message"]["content"]);
                 self.cp.queued += 1;
-                events.push(Event::ItemCompleted { item: Item::User { item_id: format!("user:{}-{offset}", self.cp.run), text } });
+                events.push(Event::ItemCompleted {
+                    item: Item::User {
+                        item_id: format!("user:{}-{offset}", self.cp.run),
+                        text,
+                    },
+                });
             }
             Tag::Interrupt => {}
-            Tag::Answer { action_id, resolution, by } => {
+            Tag::Answer {
+                action_id,
+                resolution,
+                by,
+            } => {
                 if let Some(at) = self.cp.open.iter().position(|id| id == &action_id) {
                     self.cp.open.remove(at);
-                    events.push(Event::ActionResolved { action_id, resolution, by });
+                    events.push(Event::ActionResolved {
+                        action_id,
+                        resolution,
+                        by,
+                    });
                 }
             }
             Tag::Reply { request_id } => self.cp.unsupported.retain(|(id, _)| id != &request_id),
             Tag::SetModel { request_id, model } => {
-                self.cp.awaiting.insert(request_id, Awaiting::Model { model });
+                self.cp
+                    .awaiting
+                    .insert(request_id, Awaiting::Model { model });
             }
             Tag::SetPermissionMode { request_id, mode } => {
                 self.cp.awaiting.insert(request_id, Awaiting::Mode { mode });
@@ -335,19 +383,35 @@ impl ClaudeEngine {
         }
     }
 
-    fn stdout_line(&mut self, offset: u64, index: usize, line: &str, now: &Timestamp, events: &mut Vec<Event>) {
+    fn stdout_line(
+        &mut self,
+        offset: u64,
+        index: usize,
+        line: &str,
+        now: &Timestamp,
+        events: &mut Vec<Event>,
+    ) {
         let Ok(frame) = serde_json::from_str::<Value>(line) else {
-            events.push(notice(NoticeLevel::Warn, &format!("a line that is not JSON came from the agent: {}", clip(line.trim_end(), 200))));
+            events.push(notice(
+                NoticeLevel::Warn,
+                &format!(
+                    "a line that is not JSON came from the agent: {}",
+                    clip(line.trim_end(), 200)
+                ),
+            ));
             return;
         };
         let Some(kind) = frame["type"].as_str() else {
-            events.push(notice(NoticeLevel::Warn, "a frame without a type came from the agent"));
+            events.push(notice(
+                NoticeLevel::Warn,
+                "a frame without a type came from the agent",
+            ));
             return;
         };
         match kind {
             "control_response" => self.control_response(&frame, events),
             "system" => self.system(&frame, events),
-            "stream_event" => self.stream_event(&frame, events),
+            "stream_event" => self.stream_event(offset, &frame, events),
             "assistant" => self.assistant(offset, &frame, events),
             "user" => self.user(offset, index, &frame, events),
             "result" => self.result(&frame, events),
@@ -357,14 +421,29 @@ impl ClaudeEngine {
                 let id = frame["request_id"].as_str().unwrap_or_default();
                 if let Some(at) = self.cp.open.iter().position(|open| open == id) {
                     self.cp.open.remove(at);
-                    events.push(Event::ActionResolved { action_id: id.to_owned(), resolution: Resolution::Withdrawn, by: None });
+                    events.push(Event::ActionResolved {
+                        action_id: id.to_owned(),
+                        resolution: Resolution::Withdrawn,
+                        by: None,
+                    });
                 } else {
                     self.cp.unsupported.retain(|(open, _)| open != id);
                 }
             }
-            "keep_alive" | "tool_progress" | "auth_status" | "tool_use_summary" | "prompt_suggestion" | "streamlined_text"
+            "keep_alive"
+            | "tool_progress"
+            | "auth_status"
+            | "tool_use_summary"
+            | "prompt_suggestion"
+            | "streamlined_text"
             | "streamlined_tool_use_summary" => {}
-            other => events.push(notice(NoticeLevel::Warn, &format!("a frame of an unknown type came from the agent: {}", clip(other, 80)))),
+            other => events.push(notice(
+                NoticeLevel::Warn,
+                &format!(
+                    "a frame of an unknown type came from the agent: {}",
+                    clip(other, 80)
+                ),
+            )),
         }
     }
 
@@ -375,6 +454,14 @@ impl ClaudeEngine {
         }
     }
 
+    /// A stand-in message id for a stream that has no `message_start`.
+    fn orphan_message(&mut self, offset: u64) -> Option<String> {
+        let id = format!("stream-{}-{offset}", self.cp.run);
+        self.cp.current_message = Some(id.clone());
+        self.cp.block_cursor = Some((id.clone(), 0));
+        Some(id)
+    }
+
     fn control_response(&mut self, frame: &Value, events: &mut Vec<Event>) {
         let response = &frame["response"];
         let id = response["request_id"].as_str().unwrap_or_default();
@@ -382,11 +469,19 @@ impl ClaudeEngine {
         if self.cp.init_id.as_deref() == Some(id) && !self.cp.ready {
             self.cp.ready = true;
             if !ok {
-                events.push(notice(NoticeLevel::Error, &format!("the agent's handshake failed: {}", clip(response["error"].as_str().unwrap_or("no reason given"), 300))));
+                events.push(notice(
+                    NoticeLevel::Error,
+                    &format!(
+                        "the agent's handshake failed: {}",
+                        clip(response["error"].as_str().unwrap_or("no reason given"), 300)
+                    ),
+                ));
                 return;
             }
             let body = &response["response"];
-            self.cp.subscription_type = body["account"]["subscriptionType"].as_str().map(str::to_owned);
+            self.cp.subscription_type = body["account"]["subscriptionType"]
+                .as_str()
+                .map(str::to_owned);
             events.push(Event::ClaudeReady {
                 claude_code_version: body["claude_code_version"].as_str().map(str::to_owned),
                 capabilities: strings(&body["capabilities"]),
@@ -396,7 +491,10 @@ impl ClaudeEngine {
                         models
                             .iter()
                             .filter_map(|m| {
-                                Some(ServerModel { value: m["value"].as_str()?.to_owned(), display_name: m["displayName"].as_str().map(str::to_owned) })
+                                Some(ServerModel {
+                                    value: m["value"].as_str()?.to_owned(),
+                                    display_name: m["displayName"].as_str().map(str::to_owned),
+                                })
                             })
                             .collect()
                     })
@@ -406,12 +504,24 @@ impl ClaudeEngine {
             });
         } else if let Some(awaited) = self.cp.awaiting.remove(id) {
             if !ok {
-                events.push(notice(NoticeLevel::Warn, &format!("the agent refused a change: {}", clip(response["error"].as_str().unwrap_or("no reason given"), 300))));
+                events.push(notice(
+                    NoticeLevel::Warn,
+                    &format!(
+                        "the agent refused a change: {}",
+                        clip(response["error"].as_str().unwrap_or("no reason given"), 300)
+                    ),
+                ));
                 return;
             }
             events.push(match awaited {
-                Awaiting::Model { model } => Event::ClaudeSettings { model: Some(model), permission_mode: None },
-                Awaiting::Mode { mode } => Event::ClaudeSettings { model: None, permission_mode: Some(mode) },
+                Awaiting::Model { model } => Event::ClaudeSettings {
+                    model: Some(model),
+                    permission_mode: None,
+                },
+                Awaiting::Mode { mode } => Event::ClaudeSettings {
+                    model: None,
+                    permission_mode: Some(mode),
+                },
             });
         }
     }
@@ -420,8 +530,14 @@ impl ClaudeEngine {
         match frame["subtype"].as_str() {
             Some("init") => events.push(Event::ClaudeInit {
                 model: frame["model"].as_str().unwrap_or_default().to_owned(),
-                permission_mode: frame["permissionMode"].as_str().unwrap_or_default().to_owned(),
-                claude_code_version: frame["claude_code_version"].as_str().unwrap_or_default().to_owned(),
+                permission_mode: frame["permissionMode"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+                claude_code_version: frame["claude_code_version"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
                 capabilities: strings(&frame["capabilities"]),
                 tools: strings(&frame["tools"]),
                 mcp_servers: frame["mcp_servers"]
@@ -429,7 +545,10 @@ impl ClaudeEngine {
                     .map(|servers| {
                         servers
                             .iter()
-                            .map(|s| McpServer { name: s["name"].as_str().unwrap_or_default().to_owned(), status: s["status"].as_str().unwrap_or_default().to_owned() })
+                            .map(|s| McpServer {
+                                name: s["name"].as_str().unwrap_or_default().to_owned(),
+                                status: s["status"].as_str().unwrap_or_default().to_owned(),
+                            })
                             .collect()
                     })
                     .unwrap_or_default(),
@@ -437,7 +556,9 @@ impl ClaudeEngine {
             }),
             Some("status") => {
                 if let Some(status) = frame["status"].as_str() {
-                    events.push(Event::ClaudeStatus { status: status.to_owned() });
+                    events.push(Event::ClaudeStatus {
+                        status: status.to_owned(),
+                    });
                 }
             }
             Some("api_retry") => events.push(Event::ClaudeRetry {
@@ -455,7 +576,7 @@ impl ClaudeEngine {
         }
     }
 
-    fn stream_event(&mut self, frame: &Value, events: &mut Vec<Event>) {
+    fn stream_event(&mut self, offset: u64, frame: &Value, events: &mut Vec<Event>) {
         self.activity();
         if !frame["parent_tool_use_id"].is_null() {
             return; // a sub-agent's stream; its finished messages arrive as items
@@ -469,24 +590,63 @@ impl ClaudeEngine {
             }
             Some("message_stop") => self.cp.current_message = None,
             Some("content_block_start") => {
-                let (Some(message), Some(index)) = (&self.cp.current_message, event["index"].as_u64()) else { return };
+                let Some(index) = event["index"].as_u64() else {
+                    return;
+                };
+                let Some(message) = self
+                    .cp
+                    .current_message
+                    .clone()
+                    .or_else(|| self.orphan_message(offset))
+                else {
+                    return;
+                };
                 let kind = match event["content_block"]["type"].as_str() {
                     Some("text") => ItemKind::Assistant,
                     Some("thinking") => ItemKind::Thinking,
                     _ => return,
                 };
-                events.push(Event::ItemStarted { item_id: format!("{message}:{index}"), kind });
+                events.push(Event::ItemStarted {
+                    item_id: format!("{message}:{index}"),
+                    kind,
+                });
             }
             Some("content_block_delta") => {
-                let (Some(message), Some(index)) = (&self.cp.current_message, event["index"].as_u64()) else { return };
+                let Some(index) = event["index"].as_u64() else {
+                    return;
+                };
                 let delta = &event["delta"];
+                let orphan = self.cp.current_message.is_none();
+                let Some(message) = self
+                    .cp
+                    .current_message
+                    .clone()
+                    .or_else(|| self.orphan_message(offset))
+                else {
+                    return;
+                };
+                if orphan {
+                    // no message_start was seen: the stream is joined in the middle of a block
+                    let kind = if delta["type"] == "thinking_delta" {
+                        ItemKind::Thinking
+                    } else {
+                        ItemKind::Assistant
+                    };
+                    events.push(Event::ItemStarted {
+                        item_id: format!("{message}:{index}"),
+                        kind,
+                    });
+                }
                 let text = match delta["type"].as_str() {
                     Some("text_delta") => delta["text"].as_str(),
                     Some("thinking_delta") => delta["thinking"].as_str(),
                     _ => None,
                 };
                 if let Some(text) = text.filter(|t| !t.is_empty()) {
-                    events.push(Event::ItemDelta { item_id: format!("{message}:{index}"), text: text.to_owned() });
+                    events.push(Event::ItemDelta {
+                        item_id: format!("{message}:{index}"),
+                        text: text.to_owned(),
+                    });
                 }
             }
             _ => {}
@@ -496,7 +656,9 @@ impl ClaudeEngine {
     fn assistant(&mut self, offset: u64, frame: &Value, events: &mut Vec<Event>) {
         self.activity();
         let message = &frame["message"];
-        let id = message["id"].as_str().map_or_else(|| format!("msg-{}-{offset}", self.cp.run), str::to_owned);
+        let id = message["id"]
+            .as_str()
+            .map_or_else(|| format!("msg-{}-{offset}", self.cp.run), str::to_owned);
         let mut next = match &self.cp.block_cursor {
             Some((current, next)) if current == &id => *next,
             _ => 0,
@@ -510,8 +672,16 @@ impl ClaudeEngine {
             let item_id = format!("{id}:{next}");
             next += 1;
             let item = match block["type"].as_str() {
-                Some("text") => Item::Assistant { item_id, text: block["text"].as_str().unwrap_or_default().to_owned(), complete: true },
-                Some("thinking") => Item::Thinking { item_id, text: block["thinking"].as_str().unwrap_or_default().to_owned(), complete: true },
+                Some("text") => Item::Assistant {
+                    item_id,
+                    text: block["text"].as_str().unwrap_or_default().to_owned(),
+                    complete: true,
+                },
+                Some("thinking") => Item::Thinking {
+                    item_id,
+                    text: block["thinking"].as_str().unwrap_or_default().to_owned(),
+                    complete: true,
+                },
                 Some("tool_use") => Item::ToolUse {
                     item_id,
                     tool_name: block["name"].as_str().unwrap_or_default().to_owned(),
@@ -530,13 +700,17 @@ impl ClaudeEngine {
         let run = self.cp.run;
         match content {
             Value::String(text) => events.push(Event::ItemCompleted {
-                item: Item::Notice { item_id: format!("notice:{run}-{offset}-{index}-0"), text: text.clone() },
+                item: Item::Notice {
+                    item_id: format!("notice:{run}-{offset}-{index}-0"),
+                    text: text.clone(),
+                },
             }),
             Value::Array(blocks) => {
                 for (i, block) in blocks.iter().enumerate() {
                     match block["type"].as_str() {
                         Some("tool_result") => {
-                            let tool_use_id = block["tool_use_id"].as_str().unwrap_or_default().to_owned();
+                            let tool_use_id =
+                                block["tool_use_id"].as_str().unwrap_or_default().to_owned();
                             events.push(Event::ItemCompleted {
                                 item: Item::ToolResult {
                                     item_id: format!("result:{tool_use_id}"),
@@ -547,7 +721,10 @@ impl ClaudeEngine {
                             });
                         }
                         Some("text") => events.push(Event::ItemCompleted {
-                            item: Item::Notice { item_id: format!("notice:{run}-{offset}-{index}-{i}"), text: block["text"].as_str().unwrap_or_default().to_owned() },
+                            item: Item::Notice {
+                                item_id: format!("notice:{run}-{offset}-{index}-{i}"),
+                                text: block["text"].as_str().unwrap_or_default().to_owned(),
+                            },
                         }),
                         _ => {}
                     }
@@ -566,8 +743,15 @@ impl ClaudeEngine {
             cost_usd: frame["total_cost_usd"].as_f64().unwrap_or(0.0),
             duration_ms: frame["duration_ms"].as_f64().unwrap_or(0.0).max(0.0) as u64,
             num_turns: frame["num_turns"].as_u64().unwrap_or(0) as u32,
-            usage: if frame["usage"].is_null() { json!({}) } else { frame["usage"].clone() },
-            denials: frame["permission_denials"].as_array().cloned().unwrap_or_default(),
+            usage: if frame["usage"].is_null() {
+                json!({})
+            } else {
+                frame["usage"].clone()
+            },
+            denials: frame["permission_denials"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default(),
             subtype,
         });
         self.cp.queued = self.cp.queued.saturating_sub(1);
@@ -597,18 +781,35 @@ impl ClaudeEngine {
             _ => ActionKind::Permission,
         };
         let questions = (kind == ActionKind::Question)
-            .then(|| input["questions"].as_array().map(|list| list.iter().filter_map(|q| serde_json::from_value::<Question>(q.clone()).ok()).collect()))
+            .then(|| {
+                input["questions"].as_array().map(|list| {
+                    list.iter()
+                        .filter_map(|q| serde_json::from_value::<Question>(q.clone()).ok())
+                        .collect()
+                })
+            })
             .flatten();
         let action = PendingAction {
             action_id: id.clone(),
             kind,
-            title: request["display_name"].as_str().unwrap_or(&tool_name).to_owned(),
+            title: request["display_name"]
+                .as_str()
+                .unwrap_or(&tool_name)
+                .to_owned(),
             tool_name,
-            tool_use_id: request["tool_use_id"].as_str().unwrap_or_default().to_owned(),
+            tool_use_id: request["tool_use_id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
             description: request["description"].as_str().map(str::to_owned),
-            reason: request["decision_reason"].as_str().map(strip_escapes).filter(|r| !r.is_empty()),
+            reason: request["decision_reason"]
+                .as_str()
+                .map(strip_escapes)
+                .filter(|r| !r.is_empty()),
             questions,
-            plan: (kind == ActionKind::Plan).then(|| input["plan"].as_str().map(str::to_owned)).flatten(),
+            plan: (kind == ActionKind::Plan)
+                .then(|| input["plan"].as_str().map(str::to_owned))
+                .flatten(),
             suggestions: request["permission_suggestions"].as_array().cloned(),
             default_to_no: request["default_to_no"].as_bool(),
             suppress_always_allow: request["suppress_always_allow_rule"].as_bool(),
@@ -625,7 +826,11 @@ fn rate_limit(frame: &Value, events: &mut Vec<Event>) {
     let info = &frame["rate_limit_info"];
     let timestamp = |value: &Value| {
         let seconds = value.as_f64()?;
-        Timestamp::from_unix(if seconds > 1e11 { seconds / 1000.0 } else { seconds })
+        Timestamp::from_unix(if seconds > 1e11 {
+            seconds / 1000.0
+        } else {
+            seconds
+        })
     };
     let kind = info["rateLimitType"].as_str().map(str::to_owned);
     let windows: Vec<RateLimitWindow> = info["unifiedWindows"]
@@ -642,7 +847,10 @@ fn rate_limit(frame: &Value, events: &mut Vec<Event>) {
                 .collect()
         })
         .unwrap_or_default();
-    let utilization = kind.as_ref().and_then(|k| windows.iter().find(|w| &w.name == k)).and_then(|w| w.utilization);
+    let utilization = kind
+        .as_ref()
+        .and_then(|k| windows.iter().find(|w| &w.name == k))
+        .and_then(|w| w.utilization);
     events.push(Event::ClaudeRateLimit {
         status: info["status"].as_str().unwrap_or("unknown").to_owned(),
         rate_limit_type: kind,
@@ -653,7 +861,10 @@ fn rate_limit(frame: &Value, events: &mut Vec<Event>) {
 }
 
 fn notice(level: NoticeLevel, text: &str) -> Event {
-    Event::Notice { level, text: clip(text, MAX_NOTICE) }
+    Event::Notice {
+        level,
+        text: clip(text, MAX_NOTICE),
+    }
 }
 
 fn clip(text: &str, max: usize) -> String {
@@ -666,11 +877,25 @@ fn clip(text: &str, max: usize) -> String {
 }
 
 fn strings(value: &Value) -> Vec<String> {
-    value.as_array().map(|list| list.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default()
+    value
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn text_lines(data: &[u8]) -> impl Iterator<Item = &str> {
-    data.split(|b| *b == b'\n').filter(|l| !l.is_empty()).filter_map(|l| std::str::from_utf8(l).ok().or(Some("")).filter(|s| !s.is_empty()))
+    data.split(|b| *b == b'\n')
+        .filter(|l| !l.is_empty())
+        .filter_map(|l| {
+            std::str::from_utf8(l)
+                .ok()
+                .or(Some(""))
+                .filter(|s| !s.is_empty())
+        })
 }
 
 /// The text of a message's content: a string as it is, text blocks joined by newlines, anything else as JSON.
@@ -706,7 +931,9 @@ pub fn strip_escapes(text: &str) -> String {
                 }
                 Some(']') => {
                     while let Some(next) = chars.next() {
-                        if next == '\u{7}' || (next == '\u{1b}' && chars.next_if_eq(&'\\').is_some()) {
+                        if next == '\u{7}'
+                            || (next == '\u{1b}' && chars.next_if_eq(&'\\').is_some())
+                        {
                             break;
                         }
                     }

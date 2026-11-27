@@ -1,0 +1,1378 @@
+//! A session: one task that owns its event log, its engine, its keeper link and its subscribers.
+//!
+//! Everything a session does happens in this task, one message at a time: commands from clients and
+//! records from the keeper. That is what makes "the first answer wins", "seqs have no gaps" and "an
+//! answer is resolved exactly when it reached the process" simple to keep true.
+
+use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use session_api::{
+    AnswerParams, ClaudeInfo, CreateParams, Engine, ErrorCode, ErrorObject, Event, EventEnvelope,
+    NoticeLevel, RequestId, Response, SessionInfo, SessionState, SubscribeMode, SubscribeResult,
+    Timestamp,
+};
+use tokio::io::AsyncWriteExt;
+use tokio::net::UnixStream;
+use tokio::sync::{mpsc, oneshot};
+
+use super::launch::{self, Context};
+use super::outq::OutQueue;
+use crate::engine::answer::{AnswerError, map_answer};
+use crate::engine::claude::{self, ClaudeEngine, Obligation, Tag};
+use crate::engine::pty::{self, PtyEngine};
+use crate::keeper::log::{Channel, LogReader, Record};
+use crate::keeper::proto::{FromKeeper, SpawnSpec, ToKeeper};
+use crate::projection::Projection;
+use crate::store::eventlog::{Batch, EventLog, LogCursor, RangeReader};
+use crate::store::meta::{self, Meta, SessionDir};
+
+/// The result of a command.
+pub type RpcResult = Result<Value, ErrorObject>;
+/// Where a command's result goes.
+pub type Reply = oneshot::Sender<RpcResult>;
+
+fn err(code: ErrorCode, message: impl Into<String>) -> ErrorObject {
+    code.with(message)
+}
+
+/// One client connection, as a session sees it.
+#[derive(Clone)]
+pub struct ConnRef {
+    /// The connection's number.
+    pub id: u64,
+    /// Where its lines go.
+    pub out: Arc<OutQueue>,
+}
+
+/// What clients ask a session to do.
+pub enum Cmd {
+    /// Subscribe a connection; the actor writes the response to the connection itself so it precedes the events.
+    Subscribe {
+        conn: ConnRef,
+        id: Option<RequestId>,
+        from_seq: Option<u64>,
+    },
+    /// Drop a connection's subscription.
+    Unsubscribe { conn_id: u64 },
+    /// A replay finished feeding a connection.
+    ReplayDone { conn_id: u64, generation: u64 },
+    /// A user message.
+    Send { text: String, reply: Reply },
+    /// An answer to an action.
+    Answer {
+        params: AnswerParams,
+        by: String,
+        reply: Reply,
+    },
+    /// Interrupt the current turn.
+    Interrupt { reply: Reply },
+    /// Change the model.
+    SetModel { model: String, reply: Reply },
+    /// Change the permission mode.
+    SetPermissionMode { mode: String, reply: Reply },
+    /// Type into a terminal.
+    Input { data: Vec<u8>, reply: Reply },
+    /// Resize a terminal.
+    Resize { cols: u16, rows: u16, reply: Reply },
+    /// Stop the process.
+    Stop { force: bool, reply: Reply },
+    /// Start an exited session again.
+    Restart {
+        env: Option<BTreeMap<String, String>>,
+        reply: Reply,
+    },
+    /// Let go of the session's files (it is being removed); only an ended session accepts.
+    Remove { reply: Reply },
+}
+
+/// How the daemon reaches a session.
+#[derive(Clone)]
+pub struct SessionHandle {
+    /// The session's id.
+    pub id: String,
+    /// The engine.
+    pub engine: Engine,
+    /// The session as `session.get` reports it, kept current by the session's task.
+    pub info: Arc<RwLock<SessionInfo>>,
+    /// Commands to the session's task.
+    pub tx: mpsc::UnboundedSender<Cmd>,
+}
+
+impl SessionHandle {
+    /// The session as it is now.
+    pub fn info(&self) -> SessionInfo {
+        self.info.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Sends a command and waits for its result.
+    pub async fn call(&self, make: impl FnOnce(Reply) -> Cmd) -> RpcResult {
+        let (reply, result) = oneshot::channel();
+        self.tx
+            .send(make(reply))
+            .map_err(|_| err(ErrorCode::NotRunning, "the session is gone"))?;
+        match tokio::time::timeout(Duration::from_secs(30), result).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err(err(ErrorCode::Internal, "the session dropped the request")),
+            Err(_) => Err(err(
+                ErrorCode::Internal,
+                "the session did not answer in time",
+            )),
+        }
+    }
+}
+
+enum KeeperMsg {
+    Record {
+        generation: u64,
+        offset: u64,
+        record: Record,
+    },
+    SpawnFailed {
+        generation: u64,
+    },
+    Closed {
+        generation: u64,
+    },
+}
+
+struct Link {
+    tx: mpsc::UnboundedSender<ToKeeper>,
+}
+
+enum Eng {
+    Claude(ClaudeEngine),
+    Pty(PtyEngine),
+}
+
+impl Eng {
+    fn feed(&mut self, offset: u64, record: &Record, now: &Timestamp) -> Vec<Event> {
+        match self {
+            Eng::Claude(engine) => engine.feed(offset, record, now),
+            Eng::Pty(engine) => engine.feed(record),
+        }
+    }
+
+    fn checkpoint(&self) -> Value {
+        match self {
+            Eng::Claude(engine) => serde_json::to_value(engine.checkpoint()),
+            Eng::Pty(engine) => serde_json::to_value(engine.checkpoint()),
+        }
+        .unwrap_or(Value::Null)
+    }
+
+    fn obligations(&self) -> Vec<Obligation> {
+        match self {
+            Eng::Claude(engine) => engine.obligations(),
+            Eng::Pty(_) => Vec::new(),
+        }
+    }
+}
+
+struct Inflight {
+    tag: Vec<u8>,
+    data: Vec<u8>,
+    reply: Option<Reply>,
+}
+
+struct Sub {
+    conn_id: u64,
+    out: Arc<OutQueue>,
+    live: bool,
+    buffered: Vec<Arc<str>>,
+    generation: u64,
+}
+
+#[derive(Default)]
+struct Pending {
+    events: Vec<Event>,
+    cursor: Option<LogCursor>,
+    durable: bool,
+    acks: Vec<Reply>,
+    started: bool,
+}
+
+/// How many events a replay reads at once.
+const REPLAY_CHUNK: u64 = 500;
+/// How many bytes a client may leave unread before its connection is closed.
+pub const QUEUE_LIMIT: usize = 32 * 1024 * 1024;
+const HANDSHAKE_WAIT: Duration = Duration::from_secs(30);
+/// A new session's process is started when its creator first talks to it, or after this long, so that a
+/// creator that subscribes right after `session.create` receives every event from seq 1.
+const START_GATE: Duration = Duration::from_millis(200);
+
+struct Actor {
+    ctx: Arc<Context>,
+    dir: SessionDir,
+    meta: Meta,
+    log: EventLog,
+    projection: Projection,
+    eng: Eng,
+    cursor: LogCursor,
+    saved_checkpoint: Value,
+    info: Arc<RwLock<SessionInfo>>,
+    subs: Vec<Sub>,
+    next_generation: u64,
+    link: Option<Link>,
+    link_generation: u64,
+    caught_up_to: u64,
+    inflight: VecDeque<Inflight>,
+    resolving: HashSet<String>,
+    held: Vec<(String, Reply)>,
+    issued: HashSet<String>,
+    env: BTreeMap<String, String>,
+    request_counter: u64,
+    restart_reply: Option<Reply>,
+    start_deadline: Option<tokio::time::Instant>,
+    handshake_deadline: Option<tokio::time::Instant>,
+    cmd_tx: mpsc::UnboundedSender<Cmd>,
+    msg_tx: mpsc::Sender<KeeperMsg>,
+}
+
+fn initial_info(meta: &Meta) -> SessionInfo {
+    SessionInfo {
+        session_id: meta.session_id.clone(),
+        engine: meta.engine,
+        title: meta.title.clone(),
+        cwd: meta.cwd.clone(),
+        created_at: meta.created_at.clone(),
+        state: SessionState::Starting,
+        last_seq: 0,
+        pending_actions: 0,
+        pid: None,
+        exit: None,
+        claude: (meta.engine == Engine::Claude).then(|| ClaudeInfo {
+            model: meta.params.claude.as_ref().and_then(|c| c.model.clone()),
+            permission_mode: meta
+                .params
+                .claude
+                .as_ref()
+                .and_then(|c| c.permission_mode.clone()),
+        }),
+    }
+}
+
+fn notification_line(envelope: &EventEnvelope) -> Arc<str> {
+    let params = serde_json::to_string(envelope).unwrap_or_default();
+    Arc::from(format!(
+        r#"{{"jsonrpc":"2.0","method":"session.event","params":{params}}}"#
+    ))
+}
+
+/// Creates a session: its directory, its first event and its keeper.
+pub async fn create(
+    ctx: Arc<Context>,
+    params: CreateParams,
+    session_id: String,
+    short: String,
+) -> Result<SessionHandle, ErrorObject> {
+    let env = params.env.clone().unwrap_or_default();
+    let mut stored = params.clone();
+    stored.env = None;
+    let meta = Meta {
+        session_id: session_id.clone(),
+        engine: params.engine,
+        title: params
+            .title
+            .clone()
+            .unwrap_or_else(|| default_title(&params)),
+        cwd: params.cwd.clone(),
+        created_at: Timestamp::now(),
+        params: stored,
+        env_names: env.keys().cloned().collect(),
+        run: 1,
+        short,
+    };
+    let dir = SessionDir::new(&ctx.data_dir, &session_id);
+    let internal = |e: std::io::Error| {
+        err(
+            ErrorCode::Internal,
+            format!("cannot create the session's files: {e}"),
+        )
+    };
+    private_dir(&dir.root).map_err(internal)?;
+    meta::write(&dir, &meta).map_err(internal)?;
+    let (log, _) = EventLog::open(&dir.events(), &session_id, |_| {}).map_err(internal)?;
+    let eng = match meta.engine {
+        Engine::Claude => Eng::Claude(ClaudeEngine::new(1)),
+        Engine::Pty => Eng::Pty(PtyEngine::new()),
+    };
+    let info = Arc::new(RwLock::new(initial_info(&meta)));
+    let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+    let (msg_tx, msg_rx) = mpsc::channel(1024);
+    let mut actor = Actor {
+        ctx,
+        dir,
+        projection: Projection::new(initial_info(&meta)),
+        meta,
+        log,
+        saved_checkpoint: Value::Null,
+        cursor: LogCursor { run: 1, offset: 0 },
+        eng,
+        info: info.clone(),
+        subs: Vec::new(),
+        next_generation: 1,
+        link: None,
+        link_generation: 0,
+        caught_up_to: 0,
+        inflight: VecDeque::new(),
+        resolving: HashSet::new(),
+        held: Vec::new(),
+        issued: HashSet::new(),
+        env,
+        request_counter: 0,
+        restart_reply: None,
+        start_deadline: None,
+        handshake_deadline: None,
+        cmd_tx: cmd_tx.clone(),
+        msg_tx,
+    };
+    let engine = actor.meta.engine;
+    actor.start_deadline = Some(tokio::time::Instant::now() + START_GATE);
+    tokio::spawn(actor.run(cmd_rx, msg_rx));
+    Ok(SessionHandle {
+        id: session_id,
+        engine,
+        info,
+        tx: cmd_tx,
+    })
+}
+
+fn default_title(params: &CreateParams) -> String {
+    match params.engine {
+        Engine::Claude => "claude session".to_owned(),
+        Engine::Pty => params
+            .pty
+            .as_ref()
+            .and_then(|p| p.command.first())
+            .map_or_else(
+                || "terminal".to_owned(),
+                |c| c.rsplit('/').next().unwrap_or(c).to_owned(),
+            ),
+    }
+}
+
+fn private_dir(path: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)
+}
+
+/// Brings a session back from its directory after a daemon restart.
+pub async fn recover(ctx: Arc<Context>, dir: SessionDir) -> anyhow::Result<SessionHandle> {
+    let meta = meta::read(&dir)?;
+    let mut projection = Projection::new(initial_info(&meta));
+    let (log, recovered) = EventLog::open(&dir.events(), &meta.session_id, |envelope| {
+        projection.apply(envelope)
+    })?;
+    let cursor = recovered.cursor.unwrap_or(LogCursor {
+        run: meta.run,
+        offset: 0,
+    });
+    let eng = match (meta.engine, recovered.checkpoint.clone()) {
+        (Engine::Claude, Some(cp)) => {
+            Eng::Claude(ClaudeEngine::restore(serde_json::from_value(cp)?))
+        }
+        (Engine::Claude, None) => Eng::Claude(ClaudeEngine::new(cursor.run)),
+        (Engine::Pty, Some(cp)) => Eng::Pty(PtyEngine::restore(serde_json::from_value(cp)?)),
+        (Engine::Pty, None) => Eng::Pty(PtyEngine::new()),
+    };
+    let info = Arc::new(RwLock::new(projection.info()));
+    let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+    let (msg_tx, msg_rx) = mpsc::channel(1024);
+    let id = meta.session_id.clone();
+    let engine = meta.engine;
+    let mut actor = Actor {
+        ctx,
+        dir,
+        meta,
+        log,
+        projection,
+        eng,
+        cursor,
+        saved_checkpoint: recovered.checkpoint.unwrap_or(Value::Null),
+        info: info.clone(),
+        subs: Vec::new(),
+        next_generation: 1,
+        link: None,
+        link_generation: 0,
+        caught_up_to: 0,
+        inflight: VecDeque::new(),
+        resolving: HashSet::new(),
+        held: Vec::new(),
+        issued: HashSet::new(),
+        env: BTreeMap::new(),
+        request_counter: 0,
+        restart_reply: None,
+        start_deadline: None,
+        handshake_deadline: None,
+        cmd_tx: cmd_tx.clone(),
+        msg_tx,
+    };
+    actor.reattach().await;
+    tokio::spawn(actor.run(cmd_rx, msg_rx));
+    Ok(SessionHandle {
+        id,
+        engine,
+        info,
+        tx: cmd_tx,
+    })
+}
+
+impl Actor {
+    fn state(&self) -> SessionState {
+        self.projection.info().state
+    }
+
+    fn is_final(&self) -> bool {
+        matches!(self.state(), SessionState::Exited | SessionState::Failed)
+    }
+
+    async fn run(
+        mut self,
+        mut commands: mpsc::UnboundedReceiver<Cmd>,
+        mut messages: mpsc::Receiver<KeeperMsg>,
+    ) {
+        loop {
+            let deadline = self.handshake_deadline;
+            let gate = self.start_deadline;
+            tokio::select! {
+                () = async { match gate { Some(at) => tokio::time::sleep_until(at).await, None => std::future::pending().await } } => {
+                    self.start_now().await;
+                }
+                command = commands.recv() => {
+                    let Some(command) = command else { break };
+                    if !self.command(command).await {
+                        break;
+                    }
+                }
+                message = messages.recv() => {
+                    let Some(first) = message else { break };
+                    let mut batch = vec![first];
+                    while batch.len() < 256 {
+                        match messages.try_recv() {
+                            Ok(more) => batch.push(more),
+                            Err(_) => break,
+                        }
+                    }
+                    self.keeper_messages(batch).await;
+                }
+                () = async { match deadline { Some(at) => tokio::time::sleep_until(at).await, None => std::future::pending().await } } => {
+                    self.handshake_deadline = None;
+                    self.answer_restart();
+                    for (_, reply) in std::mem::take(&mut self.held) {
+                        let _ = reply.send(Err(err(ErrorCode::Internal, "the agent did not finish its handshake")));
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- starting a run
+
+    async fn start_now(&mut self) {
+        if self.start_deadline.take().is_some() {
+            self.begin_run(false).await;
+        }
+    }
+
+    /// Starts the keeper and the process for the current run.
+    async fn begin_run(&mut self, resume: bool) {
+        let run = self.meta.run;
+        let run_dir = self.dir.run(run);
+        let socket = launch::keeper_socket(&self.ctx.run_dir, &self.meta.short, run);
+        let mut env: BTreeMap<String, String> = std::env::vars().collect();
+        env.extend(self.env.clone());
+        let resume_id = self
+            .meta
+            .params
+            .claude
+            .as_ref()
+            .and_then(|c| c.resume.clone());
+        let resume = resume || resume_id.is_some();
+        let spec = launch::spawn_spec(
+            &self.ctx,
+            &self.meta.params,
+            &self.meta.session_id,
+            resume,
+            env,
+        );
+        let result = async {
+            launch::launch_keeper(&self.ctx, &self.meta.short, run, &run_dir, &socket)
+                .await
+                .map_err(|e| format!("cannot start the keeper: {e}"))?;
+            self.connect(&socket, 0, Some(spec)).await
+        }
+        .await;
+        if let Err(message) = result {
+            self.fail_start(&message);
+        }
+    }
+
+    /// Records that the process could not be started.
+    fn fail_start(&mut self, message: &str) {
+        let record = Record::new(Channel::Error, vec![], message.as_bytes().to_vec());
+        let before = self.cursor;
+        let mut pending = Pending::default();
+        self.absorb(before.offset, &record, &mut pending, false);
+        // the record is not in any keeper log: it takes no room in one
+        self.cursor = before;
+        pending.cursor = Some(before);
+        pending.started = true;
+        self.commit(pending, true);
+    }
+
+    /// Connects to a keeper's socket, optionally starts its program, and subscribes from `from`.
+    async fn connect(
+        &mut self,
+        socket: &std::path::Path,
+        from: u64,
+        spec: Option<SpawnSpec>,
+    ) -> Result<(), String> {
+        let mut stream = None;
+        for _ in 0..100 {
+            match UnixStream::connect(socket).await {
+                Ok(s) => {
+                    stream = Some(s);
+                    break;
+                }
+                Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+            }
+        }
+        let mut stream = stream
+            .ok_or_else(|| format!("the keeper's socket {} never came up", socket.display()))?;
+        let fresh = spec.is_some();
+        let hello =
+            tokio::time::timeout(Duration::from_secs(5), FromKeeper::read_from(&mut stream))
+                .await
+                .map_err(|_| "the keeper did not say hello".to_owned())?
+                .map_err(|e| format!("the keeper's hello was unreadable: {e}"))?;
+        let Some(FromKeeper::Hello { spawned, .. }) = hello else {
+            return Err("the keeper hung up".into());
+        };
+        match (spec, spawned) {
+            (Some(spec), false) => ToKeeper::Spawn(spec)
+                .write_to(&mut stream)
+                .await
+                .map_err(|e| e.to_string())?,
+            (Some(_), true) => return Err("the keeper already runs a program".into()),
+            (None, false) => {
+                return Err("the daemon restarted before the program was started".into());
+            }
+            (None, true) => {}
+        }
+        ToKeeper::Subscribe { from }
+            .write_to(&mut stream)
+            .await
+            .map_err(|e| e.to_string())?;
+        self.link_generation += 1;
+        let generation = self.link_generation;
+        let (mut reader, mut writer) = stream.into_split();
+        let (tx, mut rx) = mpsc::unbounded_channel::<ToKeeper>();
+        tokio::spawn(async move {
+            while let Some(frame) = rx.recv().await {
+                if frame.write_to(&mut writer).await.is_err() {
+                    break;
+                }
+            }
+            let _ = writer.shutdown().await;
+        });
+        let messages = self.msg_tx.clone();
+        tokio::spawn(async move {
+            loop {
+                match FromKeeper::read_from(&mut reader).await {
+                    Ok(Some(FromKeeper::Record { offset, record })) => {
+                        if messages
+                            .send(KeeperMsg::Record {
+                                generation,
+                                offset,
+                                record,
+                            })
+                            .await
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
+                    Ok(Some(FromKeeper::SpawnFailed { .. })) => {
+                        if messages
+                            .send(KeeperMsg::SpawnFailed { generation })
+                            .await
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
+                    Ok(Some(FromKeeper::Hello { .. })) => {}
+                    Ok(None) | Err(_) => {
+                        let _ = messages.send(KeeperMsg::Closed { generation }).await;
+                        return;
+                    }
+                }
+            }
+        });
+        self.link = Some(Link { tx });
+        self.caught_up_to = if fresh {
+            0
+        } else {
+            scan_end(
+                &self.dir.run(self.cursor.run).join("out.log"),
+                self.cursor.offset,
+            )
+        };
+        self.settle();
+        Ok(())
+    }
+
+    /// After a daemon restart: find the keeper again and read on from the cursor, or from its log file.
+    async fn reattach(&mut self) {
+        if matches!(self.state(), SessionState::Exited | SessionState::Failed) {
+            return;
+        }
+        let socket = launch::keeper_socket(&self.ctx.run_dir, &self.meta.short, self.cursor.run);
+        let mut tries = 0;
+        loop {
+            match self.connect_existing(&socket).await {
+                Ok(()) => return,
+                Err(message) if tries >= 2 || !socket.exists() => {
+                    eprintln!("sessiond: session {}: {message}", self.meta.session_id);
+                    break;
+                }
+                Err(_) => {
+                    tries += 1;
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            }
+        }
+        // no keeper answers: what its log holds is all there will be
+        self.catch_up_from_file();
+        if !matches!(self.state(), SessionState::Exited | SessionState::Failed) {
+            self.synthetic_end("the process's keeper is gone and left no exit record");
+        }
+    }
+
+    async fn connect_existing(&mut self, socket: &std::path::Path) -> Result<(), String> {
+        let from = self.cursor.offset;
+        self.connect(socket, from, None).await
+    }
+
+    /// Ends the session for a keeper that cannot say how its process ended: as failed when the process never
+    /// started, otherwise as exited with no code. The records made up here take no room in the keeper's log.
+    fn synthetic_end(&mut self, why: &str) {
+        let started = match &self.eng {
+            Eng::Claude(e) => e.checkpoint().started,
+            Eng::Pty(e) => e.checkpoint().started,
+        };
+        let record = if started {
+            Record::new(
+                Channel::Exit,
+                vec![],
+                br#"{"code":null,"signal":null}"#.to_vec(),
+            )
+        } else {
+            Record::new(Channel::Error, vec![], why.as_bytes().to_vec())
+        };
+        let before = self.cursor;
+        let mut pending = Pending::default();
+        if started {
+            pending.events.push(Event::Notice {
+                level: NoticeLevel::Error,
+                text: why.to_owned(),
+            });
+        }
+        self.absorb(before.offset, &record, &mut pending, false);
+        self.cursor = before;
+        pending.cursor = Some(before);
+        self.commit(pending, true);
+    }
+
+    fn catch_up_from_file(&mut self) {
+        let path = self.dir.run(self.cursor.run).join("out.log");
+        let Ok(mut reader) = LogReader::open(&path) else {
+            return;
+        };
+        loop {
+            let mut pending = Pending::default();
+            let mut count = 0;
+            while count < 256 {
+                match reader.next(self.cursor.offset) {
+                    Ok(Some((record, next))) => {
+                        let offset = self.cursor.offset;
+                        self.absorb(offset, &record, &mut pending, true);
+                        debug_assert_eq!(self.cursor.offset, next);
+                        count += 1;
+                    }
+                    _ => break,
+                }
+            }
+            if count == 0 {
+                break;
+            }
+            self.commit(pending, false);
+        }
+    }
+
+    // ---- records from the keeper
+
+    async fn keeper_messages(&mut self, messages: Vec<KeeperMsg>) {
+        let mut pending = Pending::default();
+        let mut closed = false;
+        let mut failed = false;
+        for message in messages {
+            match message {
+                KeeperMsg::Record {
+                    generation,
+                    offset,
+                    record,
+                } if generation == self.link_generation => {
+                    self.absorb(offset, &record, &mut pending, false);
+                }
+                KeeperMsg::SpawnFailed { generation } if generation == self.link_generation => {
+                    failed = true
+                }
+                KeeperMsg::Closed { generation } if generation == self.link_generation => {
+                    closed = true
+                }
+                _ => {}
+            }
+        }
+        self.commit(pending, false);
+        let _ = failed; // the keeper logged why; the record reaches the engine like any other
+        if closed {
+            self.link_closed();
+        }
+    }
+
+    /// Feeds one keeper record to the engine and gathers what follows from it.
+    fn absorb(&mut self, offset: u64, record: &Record, pending: &mut Pending, from_file: bool) {
+        if offset < self.cursor.offset {
+            return;
+        }
+        let now = Timestamp::now();
+        if record.channel == Channel::Stdin
+            && self
+                .inflight
+                .front()
+                .is_some_and(|f| f.tag == record.tag && f.data == record.data)
+            && let Some(reply) = self.inflight.pop_front().and_then(|f| f.reply)
+        {
+            pending.acks.push(reply);
+        }
+        if record.channel == Channel::Start {
+            pending.started = true;
+        }
+        let events = self.eng.feed(offset, record, &now);
+        if events.iter().any(|e| {
+            matches!(
+                e,
+                Event::ActionRequested { .. } | Event::ActionResolved { .. } | Event::Exited { .. }
+            )
+        }) {
+            pending.durable = true;
+        }
+        pending.events.extend(events);
+        let next = offset + record.encode().len() as u64;
+        self.cursor.offset = next;
+        pending.cursor = Some(self.cursor);
+        let _ = from_file;
+    }
+
+    /// Writes a batch to the log, folds it into the projection and tells subscribers.
+    fn commit(&mut self, mut pending: Pending, force: bool) {
+        let checkpoint = self.eng.checkpoint();
+        let checkpoint_changed = checkpoint != self.saved_checkpoint;
+        let exited = pending
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::Exited { .. }));
+        let is_claude = matches!(self.eng, Eng::Claude(_));
+        let up = pending.events.iter().any(|e| {
+            if is_claude {
+                matches!(e, Event::ClaudeReady { .. })
+            } else {
+                matches!(e, Event::Started { .. })
+            }
+        });
+        if !pending.events.is_empty() || checkpoint_changed || force {
+            let now = Timestamp::now();
+            let batch = Batch {
+                events: pending.events.drain(..).map(|e| (now.clone(), e)).collect(),
+                cursor: pending.cursor,
+                checkpoint: checkpoint_changed.then(|| checkpoint.clone()),
+                durable: pending.durable,
+            };
+            match self.log.append(batch) {
+                Ok(envelopes) => {
+                    self.saved_checkpoint = checkpoint;
+                    for envelope in &envelopes {
+                        self.projection.apply(envelope);
+                    }
+                    *self.info.write().unwrap_or_else(|e| e.into_inner()) = self.projection.info();
+                    self.publish(&envelopes);
+                }
+                Err(error) => eprintln!(
+                    "sessiond: session {}: cannot write the event log: {error}",
+                    self.meta.session_id
+                ),
+            }
+        }
+        for reply in pending.acks.drain(..) {
+            let _ = reply.send(Ok(json!({})));
+        }
+        self.resolving
+            .retain(|id| self.projection.pending().iter().any(|a| &a.action_id == id));
+        if up {
+            self.answer_restart();
+        }
+        if exited || self.is_final() {
+            self.ended();
+        }
+        self.release_held();
+        self.settle();
+    }
+
+    fn publish(&mut self, envelopes: &[EventEnvelope]) {
+        if self.subs.is_empty() {
+            return;
+        }
+        for envelope in envelopes {
+            let line = notification_line(envelope);
+            self.subs.retain_mut(|sub| {
+                if sub.out.is_closed() {
+                    return false;
+                }
+                if sub.live {
+                    sub.out.push(line.clone())
+                } else {
+                    sub.buffered.push(line.clone());
+                    sub.buffered.len() < 200_000
+                }
+            });
+        }
+    }
+
+    /// The process is over: nothing more can be written to it.
+    fn ended(&mut self) {
+        self.link = None;
+        self.handshake_deadline = None;
+        for flight in self.inflight.drain(..) {
+            if let Some(reply) = flight.reply {
+                let _ = reply.send(Err(err(ErrorCode::NotRunning, "the session ended")));
+            }
+        }
+        for (_, reply) in std::mem::take(&mut self.held) {
+            let _ = reply.send(Err(err(ErrorCode::NotRunning, "the session ended")));
+        }
+        self.resolving.clear();
+        self.answer_restart();
+    }
+
+    fn answer_restart(&mut self) {
+        if let Some(reply) = self.restart_reply.take() {
+            let _ = reply.send(Ok(json!({"session": self.projection.info()})));
+        }
+    }
+
+    /// The keeper hung up. Anything it logged but did not stream is read from its file; if the process is
+    /// still not known to have ended, the keeper died with it.
+    fn link_closed(&mut self) {
+        self.link = None;
+        self.catch_up_from_file();
+        if !self.is_final() {
+            self.synthetic_end("the process's keeper went away without an exit record");
+        }
+        self.ended();
+    }
+
+    /// Writes what the process is owed once everything it already has has been read.
+    fn settle(&mut self) {
+        if self.link.is_none() || self.cursor.offset < self.caught_up_to {
+            return;
+        }
+        let owed = self.eng.obligations();
+        let keys: HashSet<String> = owed.iter().map(|o| format!("{o:?}")).collect();
+        self.issued.retain(|key| keys.contains(key));
+        for obligation in owed {
+            let key = format!("{obligation:?}");
+            if self.issued.contains(&key) {
+                continue;
+            }
+            let (tag, line) = obligation.line();
+            self.issued.insert(key);
+            if matches!(obligation, Obligation::Initialize { .. }) {
+                self.handshake_deadline = Some(tokio::time::Instant::now() + HANDSHAKE_WAIT);
+            }
+            self.write(tag, line, None);
+        }
+    }
+
+    fn release_held(&mut self) {
+        let ready = matches!(&self.eng, Eng::Claude(e) if e.checkpoint().ready);
+        if !ready || self.held.is_empty() {
+            return;
+        }
+        self.handshake_deadline = None;
+        for (text, reply) in std::mem::take(&mut self.held) {
+            self.write_user(&text, reply);
+        }
+    }
+
+    // ---- writing to the process
+
+    fn write(&mut self, tag: Tag, line: String, reply: Option<Reply>) {
+        let Some(link) = &self.link else {
+            if let Some(reply) = reply {
+                let _ = reply.send(Err(err(
+                    ErrorCode::NotRunning,
+                    "the session is not running",
+                )));
+            }
+            return;
+        };
+        let (tag, data) = (tag.encode(), line.into_bytes());
+        self.inflight.push_back(Inflight {
+            tag: tag.clone(),
+            data: data.clone(),
+            reply,
+        });
+        if link.tx.send(ToKeeper::Write { tag, data }).is_err()
+            && let Some(flight) = self.inflight.pop_back()
+            && let Some(reply) = flight.reply
+        {
+            let _ = reply.send(Err(err(
+                ErrorCode::NotRunning,
+                "the session is not running",
+            )));
+        }
+    }
+
+    fn write_user(&mut self, text: &str, reply: Reply) {
+        let frame = json!({"type": "user", "message": {"role": "user", "content": text}, "parent_tool_use_id": null, "session_id": ""});
+        self.write(Tag::User, format!("{frame}\n"), Some(reply));
+    }
+
+    fn next_request_id(&mut self, prefix: &str) -> String {
+        self.request_counter += 1;
+        format!("{prefix}-{}-{}", self.cursor.run, self.request_counter)
+    }
+
+    fn claude(&self) -> Result<&ClaudeEngine, ErrorObject> {
+        match &self.eng {
+            Eng::Claude(engine) => Ok(engine),
+            Eng::Pty(_) => Err(err(
+                ErrorCode::WrongEngine,
+                "this method is for claude sessions",
+            )),
+        }
+    }
+
+    fn require_pty(&self) -> Result<(), ErrorObject> {
+        match &self.eng {
+            Eng::Pty(_) => Ok(()),
+            Eng::Claude(_) => Err(err(
+                ErrorCode::WrongEngine,
+                "this method is for terminal sessions",
+            )),
+        }
+    }
+
+    fn require_running(&self) -> Result<(), ErrorObject> {
+        if self.is_final() || self.link.is_none() {
+            return Err(err(ErrorCode::NotRunning, "the session is not running"));
+        }
+        Ok(())
+    }
+
+    // ---- commands
+
+    /// Handles one command; false when the session is to stop its task.
+    async fn command(&mut self, command: Cmd) -> bool {
+        if self.start_deadline.is_some()
+            && !matches!(
+                command,
+                Cmd::Subscribe { .. } | Cmd::Unsubscribe { .. } | Cmd::ReplayDone { .. }
+            )
+        {
+            self.start_now().await;
+        }
+        match command {
+            Cmd::Subscribe { conn, id, from_seq } => {
+                self.subscribe(conn, id, from_seq);
+                self.start_now().await;
+            }
+            Cmd::Unsubscribe { conn_id } => self.subs.retain(|s| s.conn_id != conn_id),
+            Cmd::ReplayDone {
+                conn_id,
+                generation,
+            } => {
+                if let Some(sub) = self
+                    .subs
+                    .iter_mut()
+                    .find(|s| s.conn_id == conn_id && s.generation == generation)
+                {
+                    sub.live = true;
+                    for line in std::mem::take(&mut sub.buffered) {
+                        if !sub.out.push(line) {
+                            break;
+                        }
+                    }
+                }
+            }
+            Cmd::Send { text, reply } => self.send(text, reply),
+            Cmd::Answer { params, by, reply } => self.answer(params, by, reply),
+            Cmd::Interrupt { reply } => {
+                let outcome = self
+                    .claude()
+                    .map(|_| ())
+                    .and_then(|()| self.require_running());
+                match outcome {
+                    Err(e) => {
+                        let _ = reply.send(Err(e));
+                    }
+                    Ok(()) => {
+                        let id = self.next_request_id("int");
+                        let frame = json!({"type": "control_request", "request_id": id, "request": {"subtype": "interrupt"}});
+                        self.write(Tag::Interrupt, format!("{frame}\n"), Some(reply));
+                    }
+                }
+            }
+            Cmd::SetModel { model, reply } => {
+                let outcome = self
+                    .claude()
+                    .map(|_| ())
+                    .and_then(|()| self.require_running());
+                match outcome {
+                    Err(e) => {
+                        let _ = reply.send(Err(e));
+                    }
+                    Ok(()) => {
+                        let id = self.next_request_id("mdl");
+                        let frame = json!({"type": "control_request", "request_id": id, "request": {"subtype": "set_model", "model": model}});
+                        self.write(
+                            Tag::SetModel {
+                                request_id: id,
+                                model,
+                            },
+                            format!("{frame}\n"),
+                            Some(reply),
+                        );
+                    }
+                }
+            }
+            Cmd::SetPermissionMode { mode, reply } => {
+                let outcome = self
+                    .claude()
+                    .map(|_| ())
+                    .and_then(|()| self.require_running());
+                match outcome {
+                    Err(e) => {
+                        let _ = reply.send(Err(e));
+                    }
+                    Ok(()) => {
+                        let id = self.next_request_id("mode");
+                        let frame = json!({"type": "control_request", "request_id": id, "request": {"subtype": "set_permission_mode", "mode": mode}});
+                        self.write(
+                            Tag::SetPermissionMode {
+                                request_id: id,
+                                mode,
+                            },
+                            format!("{frame}\n"),
+                            Some(reply),
+                        );
+                    }
+                }
+            }
+            Cmd::Input { data, reply } => {
+                let outcome = self.require_pty().and_then(|()| self.require_running());
+                let _ = reply.send(outcome.and_then(|()| {
+                    let link = self
+                        .link
+                        .as_ref()
+                        .ok_or_else(|| err(ErrorCode::NotRunning, "the session is not running"))?;
+                    link.tx
+                        .send(ToKeeper::Write {
+                            tag: Vec::new(),
+                            data,
+                        })
+                        .map_err(|_| err(ErrorCode::NotRunning, "the session is not running"))?;
+                    Ok(json!({}))
+                }));
+            }
+            Cmd::Resize { cols, rows, reply } => {
+                let outcome = self.require_pty().and_then(|()| self.require_running());
+                let _ = reply.send(outcome.and_then(|()| {
+                    let link = self
+                        .link
+                        .as_ref()
+                        .ok_or_else(|| err(ErrorCode::NotRunning, "the session is not running"))?;
+                    link.tx
+                        .send(ToKeeper::Resize { cols, rows })
+                        .map_err(|_| err(ErrorCode::NotRunning, "the session is not running"))?;
+                    Ok(json!({}))
+                }));
+            }
+            Cmd::Stop { force, reply } => {
+                let outcome = self.require_running().and_then(|()| {
+                    let link = self
+                        .link
+                        .as_ref()
+                        .ok_or_else(|| err(ErrorCode::NotRunning, "the session is not running"))?;
+                    let frame = ToKeeper::Stop {
+                        force,
+                        term_after_ms: 10_000,
+                        kill_after_ms: 5_000,
+                    };
+                    link.tx
+                        .send(frame)
+                        .map_err(|_| err(ErrorCode::NotRunning, "the session is not running"))?;
+                    Ok(json!({}))
+                });
+                let _ = reply.send(outcome);
+            }
+            Cmd::Restart { env, reply } => self.restart(env, reply).await,
+            Cmd::Remove { reply } => {
+                if !self.is_final() {
+                    let _ = reply.send(Err(err(
+                        ErrorCode::Running,
+                        "the session is running; stop it first",
+                    )));
+                } else {
+                    let _ = reply.send(Ok(json!({})));
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    fn send(&mut self, text: String, reply: Reply) {
+        let outcome = self.claude().map(|e| e.input_closed()).and_then(|closed| {
+            if closed || self.is_final() {
+                Err(err(ErrorCode::NotRunning, "the session is not running"))
+            } else {
+                Ok(())
+            }
+        });
+        if let Err(e) = outcome {
+            let _ = reply.send(Err(e));
+            return;
+        }
+        if self.link.is_none() {
+            let _ = reply.send(Err(err(
+                ErrorCode::NotRunning,
+                "the session is not running",
+            )));
+            return;
+        }
+        let ready = matches!(&self.eng, Eng::Claude(e) if e.checkpoint().ready);
+        if ready && self.held.is_empty() {
+            self.write_user(&text, reply);
+        } else {
+            self.held.push((text, reply));
+        }
+    }
+
+    fn answer(&mut self, params: AnswerParams, by: String, reply: Reply) {
+        let gone = || {
+            err(
+                ErrorCode::ActionGone,
+                "the action is already resolved, withdrawn or unknown",
+            )
+        };
+        let outcome = (|| {
+            self.claude()?;
+            self.require_running()?;
+            let action = self
+                .projection
+                .pending()
+                .iter()
+                .find(|a| a.action_id == params.action_id)
+                .cloned()
+                .ok_or_else(gone)?;
+            if self.resolving.contains(&params.action_id) {
+                return Err(gone());
+            }
+            match map_answer(&action, &params.answer) {
+                Ok(mapped) => Ok((action, mapped)),
+                Err(AnswerError::DoesNotFit(message)) => {
+                    Err(err(ErrorCode::AnswerMismatch, message))
+                }
+                Err(AnswerError::Invalid(message)) => Err(err(ErrorCode::InvalidParams, message)),
+            }
+        })();
+        match outcome {
+            Err(e) => {
+                let _ = reply.send(Err(e));
+            }
+            Ok((action, mapped)) => {
+                self.resolving.insert(action.action_id.clone());
+                let tag = Tag::Answer {
+                    action_id: action.action_id.clone(),
+                    resolution: mapped.resolution,
+                    by: Some(by),
+                };
+                self.write(tag, mapped.line, Some(reply));
+                if self.link.is_none() {
+                    self.resolving.remove(&action.action_id);
+                }
+            }
+        }
+    }
+
+    /// Starts the process again; the reply is sent once it has started (or failed to).
+    async fn restart(&mut self, env: Option<BTreeMap<String, String>>, reply: Reply) {
+        if !self.is_final() {
+            let _ = reply.send(Err(err(ErrorCode::Running, "the session is running")));
+            return;
+        }
+        let interrupted = matches!(&self.eng, Eng::Claude(e) if e.turn_interrupted());
+        if let Some(env) = env {
+            self.env = env;
+        }
+        let missing: Vec<&String> = self
+            .meta
+            .env_names
+            .iter()
+            .filter(|n| !self.env.contains_key(*n))
+            .collect();
+        let mut pending = Pending::default();
+        if !missing.is_empty() {
+            let names: Vec<&str> = missing.iter().map(|s| s.as_str()).collect();
+            pending.events.push(Event::Notice { level: NoticeLevel::Warn, text: format!("started without the environment variables {}: values are never stored, give them again with the restart", names.join(", ")) });
+        }
+        self.meta.run += 1;
+        if let Err(e) = meta::write(&self.dir, &self.meta) {
+            let _ = reply.send(Err(err(ErrorCode::Internal, e.to_string())));
+            return;
+        }
+        self.cursor = LogCursor {
+            run: self.meta.run,
+            offset: 0,
+        };
+        self.eng = match self.meta.engine {
+            Engine::Claude => Eng::Claude(ClaudeEngine::new(self.meta.run)),
+            Engine::Pty => Eng::Pty(PtyEngine::new()),
+        };
+        self.link = None;
+        self.issued.clear();
+        self.saved_checkpoint = Value::Null;
+        pending.events.push(Event::State {
+            state: SessionState::Starting,
+        });
+        pending.cursor = Some(self.cursor);
+        pending.durable = true;
+        self.commit(pending, true);
+        self.restart_reply = Some(reply);
+        let before = self.env.clone();
+        if interrupted {
+            self.env
+                .insert("CLAUDE_CODE_RESUME_INTERRUPTED_TURN".into(), "1".into());
+        }
+        self.begin_run(true).await;
+        self.env = before;
+    }
+
+    fn subscribe(&mut self, conn: ConnRef, id: Option<RequestId>, from_seq: Option<u64>) {
+        self.subs
+            .retain(|s| s.conn_id != conn.id && !s.out.is_closed());
+        let last = self.log.last_seq();
+        let replay = from_seq.map(|n| n.max(1)).filter(|n| *n <= last + 1);
+        let result = match replay {
+            Some(from) => SubscribeResult {
+                mode: SubscribeMode::Replay,
+                snapshot: None,
+                next_seq: from,
+            },
+            None => SubscribeResult {
+                mode: SubscribeMode::Snapshot,
+                snapshot: Some(self.projection.snapshot()),
+                next_seq: last + 1,
+            },
+        };
+        let response = Response::ok(id, serde_json::to_value(&result).unwrap_or(Value::Null));
+        if !conn.out.push(Arc::from(
+            serde_json::to_string(&response).unwrap_or_default(),
+        )) {
+            return;
+        }
+        let generation = self.next_generation;
+        self.next_generation += 1;
+        match replay {
+            Some(from) if from <= last => {
+                self.subs.push(Sub {
+                    conn_id: conn.id,
+                    out: conn.out.clone(),
+                    live: false,
+                    buffered: Vec::new(),
+                    generation,
+                });
+                tokio::spawn(replay_task(
+                    self.log.reader(),
+                    conn,
+                    from,
+                    last,
+                    generation,
+                    self.cmd_tx.clone(),
+                ));
+            }
+            _ => self.subs.push(Sub {
+                conn_id: conn.id,
+                out: conn.out,
+                live: true,
+                buffered: Vec::new(),
+                generation,
+            }),
+        }
+    }
+}
+
+async fn replay_task(
+    reader: RangeReader,
+    conn: ConnRef,
+    from: u64,
+    to: u64,
+    generation: u64,
+    commands: mpsc::UnboundedSender<Cmd>,
+) {
+    let mut next = from;
+    while next <= to {
+        let end = (next + REPLAY_CHUNK - 1).min(to);
+        let chunk = {
+            let reader = reader.clone();
+            tokio::task::spawn_blocking(move || reader.read_range(next, end)).await
+        };
+        let Ok(Ok(envelopes)) = chunk else {
+            conn.out.close();
+            return;
+        };
+        for envelope in &envelopes {
+            if !conn.out.push_wait(notification_line(envelope)).await {
+                return;
+            }
+        }
+        next = end + 1;
+    }
+    let _ = commands.send(Cmd::ReplayDone {
+        conn_id: conn.id,
+        generation,
+    });
+}
+
+/// The offset after the last whole record at or after `from`.
+fn scan_end(path: &std::path::Path, from: u64) -> u64 {
+    let Ok(mut reader) = LogReader::open(path) else {
+        return from;
+    };
+    let mut at = from;
+    while let Ok(Some((_, next))) = reader.next(at) {
+        at = next;
+    }
+    at
+}
+
+#[allow(dead_code)]
+fn _uses(_: &claude::Checkpoint, _: &pty::Checkpoint) {}

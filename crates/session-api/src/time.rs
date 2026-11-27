@@ -21,8 +21,13 @@ impl Timestamp {
     /// A timestamp from a datetime.
     pub fn from_datetime(at: OffsetDateTime) -> Self {
         let at = at.to_offset(time::UtcOffset::UTC);
-        let at = at.replace_nanosecond(at.nanosecond() / 1_000_000 * 1_000_000).unwrap_or(at);
-        Self(at.format(&Rfc3339).unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_owned()))
+        let at = at
+            .replace_nanosecond(at.nanosecond() / 1_000_000 * 1_000_000)
+            .unwrap_or(at);
+        Self(
+            at.format(&Rfc3339)
+                .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_owned()),
+        )
     }
 
     /// A timestamp from seconds since the Unix epoch (fractions allowed), if they are in range.
@@ -31,7 +36,9 @@ impl Timestamp {
             return None;
         }
         let nanos = (seconds * 1e9) as i128;
-        OffsetDateTime::from_unix_timestamp_nanos(nanos).ok().map(Self::from_datetime)
+        OffsetDateTime::from_unix_timestamp_nanos(nanos)
+            .ok()
+            .map(Self::from_datetime)
     }
 
     /// The timestamp as a string.

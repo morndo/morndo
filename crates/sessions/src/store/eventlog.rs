@@ -81,11 +81,23 @@ fn corrupt(message: String) -> io::Error {
 
 impl EventLog {
     /// Opens (creating) the log, calling `visit` for every event in it in order, and repairing a torn tail.
-    pub fn open(path: &Path, session_id: &str, mut visit: impl FnMut(&EventEnvelope)) -> io::Result<(Self, Recovered)> {
-        let file = OpenOptions::new().create(true).read(true).append(true).open(path)?;
+    pub fn open(
+        path: &Path,
+        session_id: &str,
+        mut visit: impl FnMut(&EventEnvelope),
+    ) -> io::Result<(Self, Recovered)> {
+        let file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .append(true)
+            .open(path)?;
         let total = file.metadata()?.len();
         let mut reader = BufReader::new(File::open(path)?);
-        let mut recovered = Recovered { last_seq: 0, cursor: None, checkpoint: None };
+        let mut recovered = Recovered {
+            last_seq: 0,
+            cursor: None,
+            checkpoint: None,
+        };
         let mut index = Vec::new();
         let mut at = 0u64;
         let mut text = String::new();
@@ -96,22 +108,40 @@ impl EventLog {
                 break;
             }
             let whole = text.ends_with('\n');
-            let parsed = if whole { serde_json::from_str::<Line>(text.trim_end()).ok() } else { None };
+            let parsed = if whole {
+                serde_json::from_str::<Line>(text.trim_end()).ok()
+            } else {
+                None
+            };
             let Some(line) = parsed else {
                 if at + read >= total {
                     break; // a torn last line
                 }
-                return Err(corrupt(format!("{}: unreadable line at byte {at}", path.display())));
+                return Err(corrupt(format!(
+                    "{}: unreadable line at byte {at}",
+                    path.display()
+                )));
             };
-            if let (Some(seq), Some(time), Some(event)) = (line.seq, line.at.clone(), line.event.clone()) {
+            if let (Some(seq), Some(time), Some(event)) =
+                (line.seq, line.at.clone(), line.event.clone())
+            {
                 if seq != recovered.last_seq + 1 {
-                    return Err(corrupt(format!("{}: seq {seq} follows {}", path.display(), recovered.last_seq)));
+                    return Err(corrupt(format!(
+                        "{}: seq {seq} follows {}",
+                        path.display(),
+                        recovered.last_seq
+                    )));
                 }
                 if seq % INDEX_EVERY == 1 {
                     index.push((seq, at));
                 }
                 recovered.last_seq = seq;
-                visit(&EventEnvelope { session_id: session_id.to_owned(), seq, at: time, event });
+                visit(&EventEnvelope {
+                    session_id: session_id.to_owned(),
+                    seq,
+                    at: time,
+                    event,
+                });
             }
             if line.ko.is_some() {
                 recovered.cursor = line.ko;
@@ -124,7 +154,14 @@ impl EventLog {
         if at < total {
             file.set_len(at)?;
         }
-        let log = Self { path: path.to_owned(), session_id: session_id.to_owned(), file, last_seq: recovered.last_seq, length: at, index };
+        let log = Self {
+            path: path.to_owned(),
+            session_id: session_id.to_owned(),
+            file,
+            last_seq: recovered.last_seq,
+            length: at,
+            index,
+        };
         Ok((log, recovered))
     }
 
@@ -157,10 +194,25 @@ impl EventLog {
             };
             serde_json::to_writer(&mut bytes, &line).map_err(io::Error::other)?;
             bytes.push(b'\n');
-            envelopes.push(EventEnvelope { session_id: self.session_id.clone(), seq, at, event });
+            envelopes.push(EventEnvelope {
+                session_id: self.session_id.clone(),
+                seq,
+                at,
+                event,
+            });
         }
         if cursor.is_some() || checkpoint.is_some() {
-            serde_json::to_writer(&mut bytes, &Line { seq: None, at: None, event: None, ko: cursor, cp: checkpoint }).map_err(io::Error::other)?;
+            serde_json::to_writer(
+                &mut bytes,
+                &Line {
+                    seq: None,
+                    at: None,
+                    event: None,
+                    ko: cursor,
+                    cp: checkpoint,
+                },
+            )
+            .map_err(io::Error::other)?;
             bytes.push(b'\n');
         }
         if bytes.is_empty() {
@@ -178,11 +230,44 @@ impl EventLog {
 
     /// The events with seqs from `from` to `to`, both included, read back from disk.
     pub fn read_range(&self, from: u64, to: u64) -> io::Result<Vec<EventEnvelope>> {
+        self.reader().read_range(from, to)
+    }
+
+    /// A handle that reads ranges without borrowing the log; it sees what was appended so far.
+    pub fn reader(&self) -> RangeReader {
+        RangeReader {
+            path: self.path.clone(),
+            session_id: self.session_id.clone(),
+            index: self.index.clone(),
+            length: self.length,
+            last_seq: self.last_seq,
+        }
+    }
+}
+
+/// Reads ranges of a log's events; cheap to clone and send to another task.
+#[derive(Debug, Clone)]
+pub struct RangeReader {
+    path: PathBuf,
+    session_id: String,
+    index: Vec<(u64, u64)>,
+    length: u64,
+    last_seq: u64,
+}
+
+impl RangeReader {
+    /// The events with seqs from `from` to `to`, both included.
+    pub fn read_range(&self, from: u64, to: u64) -> io::Result<Vec<EventEnvelope>> {
         let from = from.max(1);
         if from > self.last_seq || from > to {
             return Ok(Vec::new());
         }
-        let start = self.index.iter().rev().find(|(seq, _)| *seq <= from).map_or(0, |(_, offset)| *offset);
+        let start = self
+            .index
+            .iter()
+            .rev()
+            .find(|(seq, _)| *seq <= from)
+            .map_or(0, |(_, offset)| *offset);
         let mut file = File::open(&self.path)?;
         file.seek(SeekFrom::Start(start))?;
         let mut reader = BufReader::new(file);
@@ -196,13 +281,20 @@ impl EventLog {
             if read == 0 || read_so_far > self.length {
                 break;
             }
-            let Ok(line) = serde_json::from_str::<Line>(text.trim_end()) else { break };
+            let Ok(line) = serde_json::from_str::<Line>(text.trim_end()) else {
+                break;
+            };
             if let (Some(seq), Some(at), Some(event)) = (line.seq, line.at, line.event) {
                 if seq > to {
                     break;
                 }
                 if seq >= from {
-                    out.push(EventEnvelope { session_id: self.session_id.clone(), seq, at, event });
+                    out.push(EventEnvelope {
+                        session_id: self.session_id.clone(),
+                        seq,
+                        at,
+                        event,
+                    });
                 }
             }
         }

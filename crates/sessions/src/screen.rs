@@ -26,7 +26,14 @@ fn non_zero(value: u16) -> NonZeroU16 {
 impl Screen {
     /// An empty screen of `rows` by `cols`.
     pub fn new(rows: u16, cols: u16) -> Self {
-        Self { parser: vt100::Parser::new_with_callbacks(non_zero(rows), non_zero(cols), 0, Title::default()) }
+        Self {
+            parser: vt100::Parser::new_with_callbacks(
+                non_zero(rows),
+                non_zero(cols),
+                0,
+                Title::default(),
+            ),
+        }
     }
 
     /// Feeds output bytes; a sequence may be split across calls.
@@ -48,7 +55,8 @@ impl Screen {
         ScreenSnapshot {
             cols: cols.get(),
             rows: rows.get(),
-            vt: base64::engine::general_purpose::STANDARD.encode(screen.state_formatted().as_bytes()),
+            vt: base64::engine::general_purpose::STANDARD
+                .encode(screen.state_formatted().as_bytes()),
             text: screen.contents(),
             cursor: Cursor { row, col },
             alternate: screen.alternate_screen(),

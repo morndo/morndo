@@ -40,7 +40,9 @@ pub struct SessionDir {
 impl SessionDir {
     /// The directory of session `id` under the data directory.
     pub fn new(data_dir: &Path, id: &str) -> Self {
-        Self { root: data_dir.join("sessions").join(id) }
+        Self {
+            root: data_dir.join("sessions").join(id),
+        }
     }
 
     /// `meta.json`.
