@@ -11,7 +11,7 @@ use session_api::{
     Answer, AnswerParams, AnswerValue, CreateParams, Engine, Event, EventEnvelope, Item,
     PendingAction, PtyOptions, SessionInfo, SubscribeResult,
 };
-use sessions::client::{CallError, Client, Events, check_socket, default_socket, sanitize};
+use sessions::client::{CallError, Client, Events, check_socket, default_socket, quote, sanitize};
 
 #[derive(Clone, Copy, ValueEnum)]
 enum EngineArg {
@@ -162,7 +162,7 @@ enum AnswerCommand {
 }
 
 fn fail(message: impl std::fmt::Display) -> ! {
-    eprintln!("morndo-session: {message}");
+    eprintln!("morndo-session: {}", sanitize(&message.to_string()));
     std::process::exit(1)
 }
 
@@ -170,8 +170,22 @@ fn unwrap<T>(result: Result<T, CallError>) -> T {
     result.unwrap_or_else(|e| fail(e))
 }
 
+/// Like other command-line tools, end quietly when the reader of our output goes away (`| head`, `grep -q`)
+/// instead of panicking on the broken pipe.
+fn quiet_on_broken_pipe() {
+    // SAFETY: restoring SIGPIPE's default action before any thread exists.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
+}
+
+fn main() {
+    quiet_on_broken_pipe();
+    run();
+}
+
 #[tokio::main]
-async fn main() {
+async fn run() {
     let cli = Cli::parse();
     let socket = cli.socket.unwrap_or_else(default_socket);
     if let Err(why) = check_socket(&socket) {
@@ -404,11 +418,14 @@ fn parse_answers(pairs: &[String]) -> BTreeMap<String, AnswerValue> {
 #[derive(Default)]
 struct Printer {
     streaming: Option<String>,
+    /// The next streamed character starts a line.
+    at_line_start: bool,
     /// Write terminal output bytes as they are (only when this process is the terminal view).
     raw: bool,
 }
 
 impl Printer {
+    /// A line the CLI itself prints. It never starts with the model-text prefix `│ `.
     fn line(&mut self, text: &str) {
         if self.streaming.take().is_some() {
             println!();
@@ -416,18 +433,42 @@ impl Printer {
         println!("{}", sanitize(text));
     }
 
+    /// Words a model chose, quoted line by line so none can pass for one of the CLI's own lines.
+    fn model(&mut self, text: &str) {
+        if self.streaming.take().is_some() {
+            println!();
+        }
+        println!("{}", quote(text));
+    }
+
+    /// Streamed model text: every line it starts carries the prefix.
+    fn stream(&mut self, item_id: &str, text: &str) {
+        if self.streaming.as_deref() != Some(item_id) {
+            if self.streaming.is_some() {
+                println!();
+            }
+            self.streaming = Some(item_id.to_owned());
+            self.at_line_start = true;
+        }
+        for (i, part) in sanitize(text).split('\n').enumerate() {
+            if i > 0 {
+                println!();
+                self.at_line_start = true;
+            }
+            if !part.is_empty() {
+                if self.at_line_start {
+                    print!("│ ");
+                    self.at_line_start = false;
+                }
+                print!("{part}");
+            }
+        }
+        let _ = std::io::stdout().flush();
+    }
+
     fn event(&mut self, envelope: &EventEnvelope) {
         match &envelope.event {
-            Event::ItemDelta { item_id, text } => {
-                if self.streaming.as_deref() != Some(item_id) {
-                    if self.streaming.is_some() {
-                        println!();
-                    }
-                    self.streaming = Some(item_id.clone());
-                }
-                print!("{}", sanitize(text));
-                let _ = std::io::stdout().flush();
-            }
+            Event::ItemDelta { item_id, text } => self.stream(item_id, text),
             Event::ItemCompleted { item } => self.item(item),
             Event::ActionRequested { action } => self.action(action),
             Event::ActionResolved {
@@ -440,23 +481,34 @@ impl Printer {
                     by.as_ref().map(|b| format!(" by {b}")).unwrap_or_default()
                 ));
             }
+            Event::Interrupted { by } => self.line(&format!(
+                "[interrupted{}]",
+                by.as_ref().map(|b| format!(" by {b}")).unwrap_or_default()
+            )),
             Event::TurnCompleted {
-                is_error,
-                cost_usd,
-                result,
-                ..
+                is_error, cost_usd, ..
             } => {
                 self.line(&format!(
-                    "[turn {} · ${cost_usd:.4}{}]",
+                    "[turn {} · ${cost_usd:.4}]",
                     if *is_error { "failed" } else { "done" },
-                    result.as_ref().map(|_| "").unwrap_or("")
                 ));
             }
             Event::State { state } => self.line(&format!("[state {state:?}]")),
             Event::Exited { code, signal } => {
                 self.line(&format!("[exited code={code:?} signal={signal:?}]"))
             }
-            Event::Notice { level, text } => self.line(&format!("[{level:?}] {text}")),
+            Event::Notice { level, text } => {
+                self.line(&format!("[{level:?}]"));
+                self.model(text);
+            }
+            Event::ClaudeSettings {
+                model,
+                permission_mode,
+            } => self.line(&format!(
+                "[settings model={} mode={}]",
+                model.clone().unwrap_or_default(),
+                permission_mode.clone().unwrap_or_default()
+            )),
             Event::ClaudeRateLimit {
                 status,
                 utilization,
@@ -495,62 +547,76 @@ impl Printer {
 
     fn item(&mut self, item: &Item) {
         match item {
-            Item::User { text, .. } => self.line(&format!("> {text}")),
+            Item::User { text, by, .. } => {
+                self.line(&format!(
+                    "[message{}]",
+                    by.as_ref()
+                        .map(|b| format!(" from {b}"))
+                        .unwrap_or_default()
+                ));
+                self.model(text);
+            }
             Item::Assistant { item_id, text, .. } | Item::Thinking { item_id, text, .. } => {
                 if self.streaming.as_deref() == Some(item_id) {
                     self.streaming = None;
                     println!();
                 } else {
-                    self.line(text);
+                    self.model(text);
                 }
             }
             Item::ToolUse {
                 tool_name, input, ..
-            } => self.line(&format!(
-                "[tool {tool_name}] {}",
-                clip(&input.to_string(), 160)
-            )),
-            Item::ToolResult { text, is_error, .. } => self.line(&format!(
-                "[result{}] {}",
-                if *is_error { " error" } else { "" },
-                clip(text, 200)
-            )),
-            Item::Notice { text, .. } => self.line(&format!("[note] {text}")),
+            } => {
+                self.line(&format!("[tool {}]", sanitize(tool_name)));
+                self.model(&clip(&input.to_string(), 160));
+            }
+            Item::ToolResult { text, is_error, .. } => {
+                self.line(&format!(
+                    "[result{}]",
+                    if *is_error { " error" } else { "" }
+                ));
+                self.model(&clip(text, 200));
+            }
+            Item::Notice { text, .. } => {
+                self.line("[note]");
+                self.model(text);
+            }
             Item::Compaction { trigger, text, .. } => {
-                self.line(&format!("[compacted ({trigger})] {}", clip(text, 300)))
+                self.line(&format!("[compacted ({trigger})]"));
+                self.model(&clip(text, 300));
             }
         }
     }
 
+    /// An action as the person who answers it must see it: the whole request, every word of it quoted.
     fn action(&mut self, action: &PendingAction) {
         self.line(&format!(
-            "[ASK {}] {:?}: {}{}{}",
+            "[ASK {}] {:?}{}",
             action.action_id,
             action.kind,
-            action.title,
             action
                 .agent_id
                 .as_ref()
                 .map(|a| format!(" (agent {a})"))
-                .unwrap_or_default(),
-            action
-                .description
-                .as_ref()
-                .map(|d| format!(" — {d}"))
                 .unwrap_or_default()
         ));
+        self.model(&format!("tool: {}", action.title));
+        if let Some(description) = &action.description {
+            self.model(&format!("description: {description}"));
+        }
         if let Some(reason) = &action.reason {
-            self.line(&format!("  why: {reason}"));
+            self.model(&format!("why: {reason}"));
         }
         if action.questions.is_none() && action.plan.is_none() {
-            self.line(&format!(
-                "  input: {}",
-                clip(&action.input.to_string(), 400)
-            ));
+            let whole = match &action.input {
+                serde_json::Value::String(text) if action.truncated => text.clone(),
+                other => serde_json::to_string_pretty(other).unwrap_or_default(),
+            };
+            self.model(&format!("input:\n{whole}"));
         }
         for (i, q) in action.questions.iter().flatten().enumerate() {
-            self.line(&format!(
-                "  {}. {}{}",
+            self.model(&format!(
+                "{}. {}{}",
                 i + 1,
                 q.question,
                 if q.multi_select {
@@ -560,11 +626,14 @@ impl Printer {
                 }
             ));
             for o in &q.options {
-                self.line(&format!("       - {}", o.label));
+                self.model(&format!("     - {}", o.label));
             }
         }
         if let Some(plan) = &action.plan {
-            self.line(plan);
+            self.model(plan);
+        }
+        if action.truncated {
+            self.line("[this view is cut to 64 KiB; Claude Code asked for the whole request and gets it when you answer]");
         }
     }
 }
@@ -590,7 +659,10 @@ async fn tail(
         client
             .request(
                 "session.subscribe",
-                &json!({"sessionId": session, "fromSeq": from.unwrap_or(1)}),
+                &match from {
+                    Some(from) => json!({"sessionId": session, "fromSeq": from}),
+                    None => json!({"sessionId": session}),
+                },
             )
             .await,
     );
@@ -693,11 +765,11 @@ async fn attach(client: Client, mut events: Events, session: &str) {
                     }
                     let outcome = chat_command(&client, session, word, &rest, open.first()).await;
                     if let Err(e) = outcome {
-                        println!("[{e}]");
+                        println!("[{}]", sanitize(&e.to_string()));
                     }
                 } else if !line.trim().is_empty()
                     && let Err(e) = client.request("session.send", &json!({"sessionId": session, "text": line})).await {
-                        println!("[{e}]");
+                        println!("[{}]", sanitize(&e.to_string()));
                     }
             }
         }

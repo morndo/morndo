@@ -53,6 +53,9 @@ pub enum Item {
         item_id: String,
         /// The message.
         text: String,
+        /// The client name of the connection that sent it; null for a subagent's prompt and anything else Claude
+        /// Code wrote. It comes from the connection's own identity, never from a parameter.
+        by: Option<String>,
         /// The tool call it happened under.
         parent_tool_use_id: Option<String>,
         /// Whether the text was cut.
@@ -279,6 +282,12 @@ pub enum Event {
         mcp_servers: Vec<McpServer>,
         /// The account's plan.
         subscription_type: Option<String>,
+    },
+    /// A client interrupted the turn.
+    #[serde(rename = "interrupted")]
+    Interrupted {
+        /// The client name of the connection that asked; from its own identity, never from a parameter.
+        by: Option<String>,
     },
     /// The model or permission mode changed.
     #[serde(rename = "claude.settings")]

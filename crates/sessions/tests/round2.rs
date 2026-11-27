@@ -52,7 +52,7 @@ impl Rig {
     }
     fn send(&mut self, uuid: &str, text: &str) -> Vec<Event> {
         self.inp(
-            Tag::User,
+            Tag::User { by: None },
             json!({"type": "user", "uuid": uuid, "message": {"role": "user", "content": text}}),
         )
     }
@@ -113,7 +113,7 @@ fn two_sends_that_ran_as_one_turn_do_not_leave_the_session_running() {
     // a result without the CLI's counters falls back to one result per send
     let mut old = Rig::new();
     old.inp(
-        Tag::User,
+        Tag::User { by: None },
         json!({"type": "user", "message": {"role": "user", "content": "x"}}),
     );
     let done = old.out(json!({"type": "result", "subtype": "success", "is_error": false}));
@@ -230,6 +230,7 @@ fn items_name_their_parent_and_a_subagents_prompt_is_a_user_item() {
         Event::ItemCompleted {
             item:
                 Item::User {
+                    by: None,
                     text,
                     parent_tool_use_id,
                     ..
@@ -556,10 +557,11 @@ fn a_token_file_others_can_read_is_refused() {
 
 #[tokio::test]
 async fn the_oldest_connection_waiting_for_its_upgrade_gives_way_to_a_new_one() {
-    let waiting = Handshakes::new(2);
-    let (first, mut first_cancel) = waiting.admit();
-    let (second, mut second_cancel) = waiting.admit();
-    let (third, mut third_cancel) = waiting.admit();
+    let waiting = Handshakes::new(2, 2);
+    let ip: std::net::IpAddr = "192.0.2.1".parse().unwrap();
+    let (first, mut first_cancel) = waiting.admit(ip);
+    let (second, mut second_cancel) = waiting.admit(ip);
+    let (third, mut third_cancel) = waiting.admit(ip);
     assert!(
         tokio::time::timeout(Duration::from_millis(200), &mut first_cancel)
             .await

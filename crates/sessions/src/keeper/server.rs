@@ -32,9 +32,10 @@ pub struct Config {
     pub idle: Duration,
 }
 
+/// What the stdin task does; the record of it is already in the log by the time it is sent.
 enum StdinMsg {
-    Write { tag: Vec<u8>, data: Vec<u8> },
-    Close { tag: Vec<u8> },
+    Write { data: Vec<u8> },
+    Close,
 }
 
 struct Child {
@@ -53,6 +54,7 @@ struct Shared {
     child: Mutex<Option<Arc<Child>>>,
     spawn_lock: tokio::sync::Mutex<bool>,
     exited: AtomicBool,
+    connections: std::sync::atomic::AtomicUsize,
     sent: Mutex<Vec<Arc<AtomicU64>>>,
 }
 
@@ -117,6 +119,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         child: Mutex::new(None),
         spawn_lock: tokio::sync::Mutex::new(false),
         exited: AtomicBool::new(false),
+        connections: std::sync::atomic::AtomicUsize::new(0),
         sent: Mutex::new(Vec::new()),
     });
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
@@ -159,7 +162,24 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     }
 }
 
+/// Counts a connection while it is being read.
+struct Open(Arc<Shared>);
+
+impl Open {
+    fn new(shared: &Arc<Shared>) -> Self {
+        shared.connections.fetch_add(1, Ordering::SeqCst);
+        Self(shared.clone())
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.0.connections.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 async fn connection(stream: UnixStream, shared: Arc<Shared>) {
+    let _open = Open::new(&shared);
     let (mut reader, writer) = stream.into_split();
     let writer = Arc::new(tokio::sync::Mutex::new(writer));
     let hello = {
@@ -220,12 +240,19 @@ async fn connection(stream: UnixStream, shared: Arc<Shared>) {
             }
             ToKeeper::Write { tag, data } => {
                 if let Some(child) = shared.child() {
-                    let _ = child.stdin.send(StdinMsg::Write { tag, data });
+                    // logged here, in the order frames arrive, so a barrier after this connection ends covers it
+                    if child.kind == SpawnKind::Pipe {
+                        shared.append(&Record::new(Channel::Stdin, tag, data.clone()));
+                    }
+                    let _ = child.stdin.send(StdinMsg::Write { data });
                 }
             }
             ToKeeper::CloseStdin { tag } => {
                 if let Some(child) = shared.child() {
-                    let _ = child.stdin.send(StdinMsg::Close { tag });
+                    if child.kind == SpawnKind::Pipe {
+                        shared.append(&Record::new(Channel::CloseStdin, tag, vec![]));
+                    }
+                    let _ = child.stdin.send(StdinMsg::Close);
                 }
             }
             ToKeeper::Resize { cols, rows } => {
@@ -254,6 +281,23 @@ async fn connection(stream: UnixStream, shared: Arc<Shared>) {
                     && !shared.exited.load(Ordering::SeqCst)
                 {
                     signals::kill_group(child.pid, signal);
+                }
+            }
+            ToKeeper::End => {
+                // every other connection is read to its end first: what a daemon that died had sent is logged
+                for _ in 0..300 {
+                    if shared.connections.load(Ordering::SeqCst) <= 1 {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                let offset = *shared.end.borrow();
+                if (FromKeeper::End { offset })
+                    .write_to(&mut *writer.lock().await)
+                    .await
+                    .is_err()
+                {
+                    break;
                 }
             }
             ToKeeper::Stop {
@@ -332,9 +376,8 @@ fn stop(shared: &Arc<Shared>, force: bool, term_after_ms: u64, kill_after_ms: u6
     }
     match child.kind {
         SpawnKind::Pipe => {
-            let _ = child.stdin.send(StdinMsg::Close {
-                tag: b"stop".to_vec(),
-            });
+            shared.append(&Record::new(Channel::CloseStdin, b"stop".to_vec(), vec![]));
+            let _ = child.stdin.send(StdinMsg::Close);
         }
         SpawnKind::Pty => {
             signals::kill_group(child.pid, signals::SIGHUP);
@@ -413,7 +456,7 @@ fn spawn_pipe(shared: &Arc<Shared>, spec: &SpawnSpec) -> io::Result<()> {
         stopping: AtomicBool::new(false),
     }));
     if let Some(stdin) = stdin {
-        tokio::spawn(pipe_stdin(shared.clone(), stdin, rx));
+        tokio::spawn(pipe_stdin(stdin, rx));
     }
     let mut readers = Vec::new();
     if let Some(stdout) = stdout {
@@ -453,22 +496,17 @@ fn spawn_pipe(shared: &Arc<Shared>, spec: &SpawnSpec) -> io::Result<()> {
 }
 
 async fn pipe_stdin(
-    shared: Arc<Shared>,
     mut stdin: tokio::process::ChildStdin,
     mut rx: mpsc::UnboundedReceiver<StdinMsg>,
 ) {
     while let Some(message) = rx.recv().await {
         match message {
-            StdinMsg::Write { tag, data } => {
-                shared.append(&Record::new(Channel::Stdin, tag, data.clone()));
+            StdinMsg::Write { data } => {
                 if stdin.write_all(&data).await.is_err() || stdin.flush().await.is_err() {
                     break;
                 }
             }
-            StdinMsg::Close { tag } => {
-                shared.append(&Record::new(Channel::CloseStdin, tag, vec![]));
-                break;
-            }
+            StdinMsg::Close => break,
         }
     }
     drop(stdin);

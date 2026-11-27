@@ -74,11 +74,13 @@ impl Daemon {
             out: outq::OutQueue::new(session::QUEUE_LIMIT),
             name: std::sync::Mutex::new("anonymous".to_owned()),
             subscribed: std::sync::Mutex::new(HashSet::new()),
+            lanes: std::sync::Mutex::new(std::collections::HashMap::new()),
         })
     }
 
     pub(crate) async fn connection_closed(&self, conn: &rpc::Conn) {
         conn.out.close();
+        conn.lanes.lock().unwrap_or_else(|e| e.into_inner()).clear();
         let subscribed: Vec<String> = conn
             .subscribed
             .lock()
