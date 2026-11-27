@@ -24,7 +24,7 @@ import { isDeepStrictEqual } from "node:util";
 const require = createRequire(import.meta.url);
 const SCHEMA = "crates/session-api/schema/session.schema.json";
 const FAKE = resolve("scripts/fixtures/fake-claude.mjs");
-const IDS = Array.from({ length: 51 }, (_, i) => `K${i + 1}`);
+const IDS = Array.from({ length: 54 }, (_, i) => `K${i + 1}`);
 
 const argv = process.argv.slice(2);
 const arg = (name: string) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
@@ -1080,7 +1080,7 @@ scenario(["K41"], "bounded memory", async () => {
 });
 
 // ---- K42: a big pending action is cut for display, and Claude Code still gets its original input
-scenario(["K42"], "big permission", async () => {
+scenario(["K42", "K49"], "big permission", async () => {
   const d = await daemon();
   const { c } = await connect(d);
   const { sid } = await claudeSession(c, d);
@@ -1096,6 +1096,9 @@ scenario(["K42"], "big permission", async () => {
   ok(blind.error?.code === -32012, `K49 an allow on a cut request without its fingerprint is refused, so nobody approves what they were not shown (${short(blind.error ?? blind.result)})`);
   const wrong = await late.try("session.answer", { sessionId: sid, actionId: pa?.actionId, answer: { kind: "allow", inputSha256: "0".repeat(64) } });
   ok(wrong.error?.code === -32012, "K49 an allow with a wrong fingerprint is refused");
+  const shownCli = spawnSync(join(BIN!, "morndo-session"), ["--socket", d.ready.socket, "tail", sid], { encoding: "utf8", timeout: 20000, maxBuffer: 64 * 1024 * 1024 });
+  ok(shownCli.status === 0 && (shownCli.stdout ?? "").includes("big.txt"), `K49 what the CLI shows of a cut request names its target (the file it writes), however big the content (${shownCli.status}, ${(shownCli.stdout ?? "").includes("big.txt") ? "target shown" : "target missing"})`);
+  ok(pa && JSON.stringify(pa.input ?? {}).includes("big.txt"), "K49 a cut request keeps its small fields whole (only the big one is cut)");
   const whole = await late.request("session.action", { sessionId: sid, actionId: pa?.actionId });
   ok(JSON.stringify(whole.action?.input ?? {}).length > 3_000_000 && whole.action?.truncated !== true && whole.action?.inputSha256 === pa?.inputSha256, `K49 session.action returns the request whole, with the same fingerprint (${JSON.stringify(whole.action?.input ?? {}).length} bytes)`);
   await late.request("session.answer", { sessionId: sid, actionId: pa?.actionId, answer: { kind: "allow", inputSha256: whole.action?.inputSha256 } });
@@ -1296,6 +1299,69 @@ scenario(["K51"], "bounded per connection", async () => {
   ok(grew < 24 * 1024 * 1024, `K51 20,000 requests naming sessions that do not exist and 2,000 subscribe cycles leave the daemon's memory flat (grew ${(grew / 1048576).toFixed(1)} MB)`);
   const still = await c.request("session.get", { sessionId: sid });
   ok(still.session?.sessionId === sid, "K51 the connection still works afterwards");
+  c.close(); await d.teardown();
+});
+
+// ---- K52: a subscriber that does not read cannot make the daemon hold a big turn for it while it replays
+scenario(["K52"], "slow replayer", async () => {
+  const d = await daemon();
+  const { c } = await connect(d);
+  const { sid } = await claudeSession(c, d);
+  // a history larger than the daemon's send queue (32 MiB), so a replay to a reader that has stopped must wait for room
+  await say(c, sid, "SCENARIO bigresults 40");
+  await c.waitFor(() => c.of(sid).some(n => n.event.type === "turn.completed"), 120000, "40 MB of history");
+  await c.request("session.unsubscribe", { sessionId: sid });
+  const rss = () => Number(spawnSync("ps", ["-o", "rss=", "-p", String(d.ready.pid)], { encoding: "utf8" }).stdout.trim()) * 1024;
+  const { c: slow } = await connect(d, "slow");
+  slow.pause();
+  slow.send(JSON.stringify({ jsonrpc: "2.0", id: 990040, method: "session.subscribe", params: { sessionId: sid, fromSeq: 1 } }));
+  await sleep(800);
+  const before = rss();
+  const seq0 = (await c.request("session.get", { sessionId: sid })).session.lastSeq;
+  await say(c, sid, "SCENARIO bigresults 200");
+  let info: any;
+  for (let i = 0; i < 960; i++) { info = (await c.request("session.get", { sessionId: sid })).session; if (info.state === "idle" && info.lastSeq >= seq0 + 400) break; await sleep(250); }
+  const grew = rss() - before;
+  ok(grew < 110 * 1024 * 1024, `K52 a subscriber that stopped reading during its replay does not make the daemon hold a 200 MB turn for it (grew ${(grew / 1048576).toFixed(1)} MB)`);
+  slow.resume();
+  await slow.waitFor(() => slow.raw.some(m => m.method === "session.resync" && m.params?.sessionId === sid) || slow.closed, 30000, "resync or close").catch(() => undefined);
+  ok(slow.raw.some(m => m.method === "session.resync" && m.params?.sessionId === sid) || slow.closed, "K52 instead it is told to resync, or its connection ends");
+  slow.close(); c.close(); await d.teardown();
+});
+
+// ---- K53: an answer that comes after a stop is not recorded as given: the question stays cancelled
+scenario(["K53"], "answer after stop", async () => {
+  const d = await daemon();
+  const { c } = await connect(d);
+  const { sid } = await claudeSession(c, d);
+  await say(c, sid, "SCENARIO question");
+  const act = await actionOf(c, sid, "question");
+  await c.request("session.stop", { sessionId: sid });
+  const after = await c.try("session.answer", { sessionId: sid, actionId: act.actionId, answer: { kind: "answers", answers: { "Which file name should I use?": "alpha.txt", "Which sections should the file have?": ["Intro"] } } });
+  await c.waitEvent(sid, e => e.type === "exited", 8000, "exited").catch(() => undefined);
+  await sleep(300);
+  const res = c.of(sid).filter(n => n.event.type === "action.resolved" && n.event.actionId === act.actionId).map(n => n.event.resolution);
+  ok(after.error !== undefined && res.length === 1 && res[0] === "cancelled", `K53 an answer after a stop is refused and the question is cancelled once (${short(after.error ?? after.result)}, ${short(res)})`);
+  c.close(); await d.teardown();
+});
+
+// ---- K54: a message accepted before a daemon restart reaches the CLI exactly once after it
+scenario(["K54"], "message across a restart", async () => {
+  const rt = root();
+  let d = new Daemon(rt); await d.start();
+  let { c } = await connect(d);
+  const cwd = join(d.root, "slow"); mkdirSync(cwd);
+  const sid: string = (await c.request("session.create", { engine: "claude", cwd, title: "slow start", claude: { model: "slow-start-5s" } })).session.sessionId;
+  await c.request("session.send", { sessionId: sid, text: "SCENARIO hello" });
+  await sleep(400);
+  c.close(); await d.kill("SIGKILL");
+  d = new Daemon(rt); await d.start();
+  ({ c } = await connect(d));
+  await c.request("session.subscribe", { sessionId: sid, fromSeq: 1 });
+  await c.waitFor(() => c.of(sid).some(n => n.event.type === "turn.completed"), 30000, "the message after the restart").catch(() => undefined);
+  await sleep(500);
+  const users = stdinOf(d, sid).filter(m => m.type === "user");
+  ok(users.length === 1 && JSON.stringify(users[0]?.message?.content).includes("SCENARIO hello"), `K54 a message accepted before a daemon restart reaches the CLI exactly once after it (${users.length} times)`);
   c.close(); await d.teardown();
 });
 
