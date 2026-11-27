@@ -234,7 +234,7 @@ async fn a_second_connection_reads_on_from_an_offset() {
     FromKeeper::read_from(&mut first).await.unwrap();
     ToKeeper::Spawn(spec(&["/bin/sh", "-c", "echo a; sleep 0.3; echo b; sleep 0.3; echo c; sleep 5"], SpawnKind::Pipe)).write_to(&mut first).await.unwrap();
     ToKeeper::Subscribe { from: 0 }.write_to(&mut first).await.unwrap();
-    let mut after_a = 0;
+    let after_a;
     loop {
         if let Some(FromKeeper::Record { offset, record }) = FromKeeper::read_from(&mut first).await.unwrap() {
             if record.channel == Channel::Stdout && record.data == b"a\n" {
