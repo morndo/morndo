@@ -80,14 +80,15 @@ async function stopAllSessions(socket: string) {
     const call = (method: string, params: unknown) => new Promise<any>(res => { const i = ++id; pending.set(i, res); sock.write(JSON.stringify({ jsonrpc: "2.0", id: i, method, params }) + "\n"); });
     sock.on("data", b => { buf += b; let k; while ((k = buf.indexOf("\n")) >= 0) { const l = buf.slice(0, k); buf = buf.slice(k + 1); try { const m = JSON.parse(l); if (m.id !== undefined) { pending.get(m.id)?.(m); pending.delete(m.id); } } catch { /* partial */ } } });
     sock.on("error", () => done());
-    sock.on("connect", async () => {
+    const onConnect = async () => {
       const t = setTimeout(() => { sock.destroy(); done(); }, 8000);
       await call("initialize", { protocolVersion: "1.0", client: { name: "v5-teardown", version: "x" } });
       const list = (await call("session.list", {})).result?.sessions ?? [];
       for (const x of list) if (x.state !== "exited" && x.state !== "failed") await call("session.stop", { sessionId: x.sessionId, force: true });
       await sleep(800);
       clearTimeout(t); sock.destroy(); done();
-    });
+    };
+    sock.on("connect", () => { void onConnect(); });
   });
 }
 async function sessiond(root: string) {
