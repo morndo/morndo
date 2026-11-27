@@ -123,6 +123,8 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     let mut hup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
     let idle = tokio::time::sleep(config.idle);
     tokio::pin!(idle);
+    let mut watchdog = tokio::time::interval(Duration::from_secs(5));
+    watchdog.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         let waiting = !*shared.spawn_lock.lock().await;
         tokio::select! {
@@ -135,6 +137,16 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
             _ = &mut idle, if waiting => {
                 eprintln!("keeper: nobody asked it to start a program; leaving");
                 shared.quit();
+            }
+            _ = watchdog.tick() => {
+                // a keeper whose socket was deleted (its run directory is gone) can never be found again
+                if !shared.socket.exists() {
+                    eprintln!("keeper: my socket {} is gone; nobody can reach me, so I am ending my program", shared.socket.display());
+                    if shared.child().is_none() {
+                        shared.quit();
+                    }
+                    stop(&shared, true, 0, 0);
+                }
             }
             _ = hup.recv() => {}
             _ = term.recv() => {
