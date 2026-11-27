@@ -216,7 +216,7 @@ const REPLAY_ROOM: usize = 512 * 1024;
 /// How many events a replay reads at once.
 const REPLAY_CHUNK: u64 = 500;
 /// How many bytes a client may leave unread before its connection is closed.
-pub const QUEUE_LIMIT: usize = 16 * 1024 * 1024;
+pub const QUEUE_LIMIT: usize = 32 * 1024 * 1024;
 const HANDSHAKE_WAIT: Duration = Duration::from_secs(30);
 /// A new session's process is started when its creator first talks to it, or after this long, so that a
 /// creator that subscribes right after `session.create` receives every event from seq 1.
