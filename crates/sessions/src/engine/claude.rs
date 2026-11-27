@@ -155,6 +155,10 @@ pub struct Checkpoint {
     /// The `uuid`s of the last 256 messages written, so a message is never sent twice across a restart.
     #[serde(default)]
     pub sent_uuids: Vec<String>,
+    /// Frame types already noted (the first of each type, at most 64), so a type the runtime does not know costs
+    /// one quiet note, not one per frame.
+    #[serde(default)]
+    pub noted_types: Vec<String>,
     /// Who asked for the interrupt whose notice has not come yet.
     #[serde(default)]
     pub interrupted_by: Option<String>,
@@ -212,6 +216,7 @@ impl Checkpoint {
             aborted: false,
             sent_uuids: Vec::new(),
             interrupted_by: None,
+            noted_types: Vec::new(),
             compaction: None,
             started: false,
             stdin_closed: false,
@@ -494,20 +499,30 @@ impl ClaudeEngine {
                     self.cp.unsupported.retain(|(open, _)| open != id);
                 }
             }
-            "keep_alive"
+            "command_lifecycle"
+            | "keep_alive"
             | "tool_progress"
             | "auth_status"
             | "tool_use_summary"
             | "prompt_suggestion"
             | "streamlined_text"
             | "streamlined_tool_use_summary" => {}
-            other => events.push(notice(
-                NoticeLevel::Warn,
-                &format!(
-                    "a frame of an unknown type came from the agent: {}",
-                    clip(other, 80)
-                ),
-            )),
+            other => {
+                // a type Claude Code added: one quiet note per type per session; the raw frame is in the keeper's log
+                if !self.cp.noted_types.iter().any(|t| t == other) {
+                    if self.cp.noted_types.len() >= 64 {
+                        self.cp.noted_types.remove(0);
+                    }
+                    self.cp.noted_types.push(other.to_owned());
+                    events.push(notice(
+                        NoticeLevel::Info,
+                        &format!(
+                            "a frame of a type this runtime does not know came from the agent: {}",
+                            clip(other, 80)
+                        ),
+                    ));
+                }
+            }
         }
     }
 
