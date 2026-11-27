@@ -21,7 +21,7 @@ afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close();
 });
 
-async function daemon() {
+async function daemon(options: { deferCreate?: boolean; deferInitializeFor?: string; itemText?: string } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "relay-test-"));
   const socketPath = join(dir, "session.sock");
   const cwd = join(dir, "lanes");
@@ -29,11 +29,14 @@ async function daemon() {
   const sockets = new Set<Socket>();
   const listeners = new Map<Socket, Set<string>>();
   const states = new Map<string, string>();
+  let createReply: (() => void) | undefined;
+  let initializeReply: (() => void) | undefined;
   let historyReply: (() => void) | undefined;
   let deferHistory = false;
   const send = (socket: Socket, message: object) => socket.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
   let seq = 0;
   const notice = (sessionId: string, event: Record<string, unknown>) => {
+    if (event.type === "state" && typeof event.state === "string") states.set(sessionId, event.state);
     const next = ++seq;
     for (const [socket, ids] of listeners) {
       if (ids.has(sessionId)) send(socket, { method: "session.event", params: { sessionId, seq: next, event } });
@@ -57,11 +60,20 @@ async function daemon() {
       calls.push({ ...call, by });
       const reply = (result: object) => send(socket, { id, result });
       switch (method) {
-        case "initialize": reply({ protocolVersion: "1.1.0" }); break;
+        case "initialize": {
+          const initialized = () => reply({ protocolVersion: "1.1.0" });
+          if (by === options.deferInitializeFor) initializeReply = initialized;
+          else initialized();
+          break;
+        }
         case "session.create": {
           const sessionId = randomUUID();
-          states.set(sessionId, "running");
-          reply({ session: { sessionId, engine: params.engine, state: "running", lastSeq: seq } });
+          const created = () => {
+            states.set(sessionId, "running");
+            reply({ session: { sessionId, engine: params.engine, state: "running", lastSeq: seq } });
+          };
+          if (options.deferCreate) createReply = created;
+          else created();
           break;
         }
         case "session.subscribe":
@@ -80,6 +92,12 @@ async function daemon() {
           notice(sessionId, { type: "state", state });
           break;
         }
+        case "session.get":
+          reply({ session: { sessionId, state: states.get(sessionId) } });
+          break;
+        case "session.item":
+          reply({ item: { itemId: params.itemId, text: options.itemText } });
+          break;
         case "session.history":
           if (deferHistory) historyReply = () => reply({ items: ["private answer"] });
           else reply({ items: [] });
@@ -101,6 +119,9 @@ async function daemon() {
   });
   return {
     socketPath, cwd, calls, notice,
+    dropConnections() { for (const socket of sockets) socket.destroy(); },
+    replyToCreate() { createReply?.(); },
+    replyToInitialize() { initializeReply?.(); },
     resync(sessionId: string) {
       for (const [socket, ids] of listeners) {
         if (ids.delete(sessionId)) send(socket, { method: "session.resync", params: { sessionId, lastSeq: seq } });
@@ -111,15 +132,18 @@ async function daemon() {
   };
 }
 
-async function cockpit(host?: { socketPath: string; cwd: string }) {
+async function cockpit(host?: { socketPath: string; cwd: string; allowTerminalLanes?: boolean }) {
   const hub = await start("gtm", 0, undefined, host);
   cleanup.push(hub.close);
   const base = `http://127.0.0.1:${hub.port}/api/cockpit`;
+  const post = (command: object, person?: string) => fetch(base + "/actions" + (person ? `?as=${person}` : ""), {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(command),
+  });
   return {
+    post,
+    get(path: string) { return fetch(base + path); },
     async act(command: object, person?: string) {
-      const response = await fetch(base + "/actions" + (person ? `?as=${person}` : ""), {
-        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(command),
-      });
+      const response = await post(command, person);
       const result = await response.json() as { laneId: string };
       expect(response.status, JSON.stringify(result)).toBe(200);
       return result;
@@ -129,14 +153,16 @@ async function cockpit(host?: { socketPath: string; cwd: string }) {
       expect(response.status).toBe(200);
       return response.json() as Promise<{
         session: { sessionId: string; host: string; engine: string; state: string } | null;
-        stateWord: string; standing: { headline: string }; acts: { id: string }[];
+        state: string; stateWord: string; closedAt: string | null;
+        standing: { headline: string }; waitsFor: { id: string } | null; acts: { id: string }[];
       }>;
     },
-    async relay(person = "mara-lind") {
+    async relay(person = "mara-lind", initialize = true) {
       const ws = new WebSocket(base.replace("http:", "ws:") + `/sessions?as=${person}`);
       cleanup.push(() => ws.terminate());
       await once(ws, "open");
       const notices: Notice[] = [];
+      const closed = once(ws, "close") as Promise<[number, Buffer]>;
       const pending = new Map<number, (reply: Result) => void>();
       ws.on("message", data => {
         if (!Buffer.isBuffer(data)) throw new Error("Expected a WebSocket buffer");
@@ -153,8 +179,9 @@ async function cockpit(host?: { socketPath: string; cwd: string }) {
           ws.send(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
         });
       }
-      const initialization = await call("initialize", { protocolVersion: "1.0", client: { name: "made-up-client", version: "1" } });
-      return { call, initialization, notices };
+      const handshake = () => call("initialize", { protocolVersion: "1.0", client: { name: "made-up-client", version: "1" } });
+      const initialization = initialize ? await handshake() : {};
+      return { call, handshake, initialization, notices, closed };
     },
   };
 }
@@ -254,7 +281,7 @@ it("files without an agent host and answers initialize with the host error", asy
 it("opens a terminal in the fallback login shell and offers stop, then restart", async () => {
   vi.stubEnv("SHELL", undefined);
   const host = await daemon();
-  const hub = await cockpit(host);
+  const hub = await cockpit({ ...host, allowTerminalLanes: true });
   const { laneId } = await hub.act({ ...filing, engine: "pty" });
   await expect.poll(async () => (await hub.lane(laneId)).session).toMatchObject({ engine: "pty", state: "running" });
   const { session, acts } = await hub.lane(laneId);
@@ -269,7 +296,11 @@ it("opens a terminal in the fallback login shell and offers stop, then restart",
   expect((await owner.call("session.resize", { sessionId, cols: 90, rows: 24 })).result).toBeDefined();
   await hub.act({ type: "lane.act", laneId, act: "stop" });
   await expect.poll(async () => (await hub.lane(laneId)).session?.state).toBe("exited");
-  expect((await hub.lane(laneId)).acts.map(act => act.id)).toContain("restart");
+  const stopped = await hub.lane(laneId);
+  expect(stopped).toMatchObject({ state: "idle", stateWord: "Stopped", closedAt: null });
+  expect(stopped.acts.map(act => act.id)).toContain("restart");
+  const manager = await hub.get("/manager");
+  expect(await manager.text()).toContain(laneId);
   await hub.act({ type: "lane.act", laneId, act: "restart" });
   await expect.poll(async () => (await hub.lane(laneId)).session?.state).toBe("running");
 });
@@ -303,4 +334,129 @@ it.each(["SIGINT", "SIGTERM"] as const)("force-stops its live session on %s", as
   child.kill(signal);
   expect(await exit).toEqual([0, null]);
   expect(host.calls.filter(call => call.method === "session.stop").map(call => call.params)).toEqual([{ sessionId, force: true }]);
+});
+
+
+it.each([false, true])("undoing a filed lane force-stops its session (create in flight: %s)", async deferCreate => {
+  const host = await daemon({ deferCreate });
+  const hub = await cockpit(host);
+  const { laneId } = await hub.act({ ...filing, engine: "claude" });
+  await expect.poll(() => host.calls.some(call => call.method === "session.create")).toBe(true);
+  if (!deferCreate) await expect.poll(async () => (await hub.lane(laneId)).session?.sessionId).toBeDefined();
+
+  await hub.act({ type: "lane.undoFile", laneId });
+  expect((await hub.get(`/lanes/${laneId}`)).status).toBe(404);
+  if (deferCreate) host.replyToCreate();
+  await expect.poll(() => host.calls.find(call => call.method === "session.stop")?.params.force).toBe(true);
+  if (deferCreate) expect(host.calls.some(call => call.method === "session.send")).toBe(false);
+  await hub.act({ type: "agentAction.redo", actionId: `file-${laneId}` });
+  await expect.poll(() => hub.lane(laneId)).toMatchObject({ stateWord: "Stopped", session: { state: "exited" } });
+  expect(host.calls.filter(call => call.method === "session.create")).toHaveLength(1);
+});
+
+it("refuses terminal filing before creating any lane when a host is configured without the opt-in", async () => {
+  const host = await daemon();
+  const hub = await cockpit(host);
+  const before = await (await hub.get("/sidebar")).json();
+  const refused = await hub.post({ ...filing, engine: "pty" });
+  expect(refused.status).toBe(403);
+  expect(await refused.text()).toMatch(/terminal/i);
+  expect(await (await hub.get("/sidebar")).json()).toEqual(before);
+  expect(host.calls).toEqual([]);
+});
+
+it("names the eligible person leading a waiting session and falls back to the owner when their access drops", async () => {
+  const host = await daemon();
+  const hub = await cockpit(host);
+  const topicId = "partnerships";
+  const managerWaits = async () => {
+    const manager = await (await hub.get("/manager")).json() as { summary: string };
+    return Number(/(\d+) wait for you/.exec(manager.summary)?.[1] ?? 0);
+  };
+  const before = await managerWaits();
+  await hub.act(grant("lea-brandt", "all", topicId));
+  const { laneId } = await hub.act({ ...filing, topicId, leadId: "lea-brandt", engine: "claude" });
+  await expect.poll(async () => (await hub.lane(laneId)).session?.sessionId).toBeDefined();
+  host.notice((await hub.lane(laneId)).session!.sessionId, { type: "state", state: "waiting" });
+  await expect.poll(() => hub.lane(laneId)).toMatchObject({ stateWord: "Waits for Lea", waitsFor: { id: "lea-brandt" } });
+  expect(await hub.lane(laneId, "lea-brandt")).toMatchObject({ stateWord: "Waits for you", waitsFor: { id: "lea-brandt" } });
+  expect(await managerWaits()).toBe(before);
+
+  await hub.act(grant("lea-brandt", "view", topicId));
+  expect(await hub.lane(laneId)).toMatchObject({ stateWord: "Waits for you", waitsFor: { id: "mara-lind" } });
+  expect(await managerWaits()).toBe(before + 1);
+});
+
+it("answers pipelined calls in order behind initialize and keeps the person's identity", async () => {
+  const host = await daemon({ deferInitializeFor: "mara-lind" });
+  const hub = await cockpit(host);
+  const { laneId } = await hub.act({ ...filing, engine: "claude" });
+  await expect.poll(async () => (await hub.lane(laneId)).session?.sessionId).toBeDefined();
+  const sessionId = (await hub.lane(laneId)).session!.sessionId;
+  const relay = await hub.relay("mara-lind", false);
+  const ready = relay.handshake();
+  const replies = Promise.all([ready, relay.call("session.subscribe", { sessionId }), relay.call("session.get", { sessionId })]);
+  await expect.poll(() => host.calls.some(call => call.method === "initialize" && call.by === "mara-lind")).toBe(true);
+  host.replyToInitialize();
+  expect(await replies).toEqual([
+    { jsonrpc: "2.0", id: 1, result: { protocolVersion: "1.1.0" } },
+    { jsonrpc: "2.0", id: 2, result: expect.objectContaining({ mode: "snapshot" }) },
+    { jsonrpc: "2.0", id: 3, result: { session: { sessionId, state: "running" } } },
+  ]);
+  expect(host.calls.filter(call => call.by === "mara-lind").map(call => call.method)).toEqual(["initialize", "session.subscribe", "session.get"]);
+});
+
+it("forwards a large reply, an event larger than the daemon's request limit and the next notice", async () => {
+  const itemText = "x".repeat(2 * 1024 * 1024) + "é";
+  const host = await daemon({ itemText });
+  const hub = await cockpit(host);
+  const { laneId } = await hub.act({ ...filing, engine: "claude" });
+  await expect.poll(async () => (await hub.lane(laneId)).session?.sessionId).toBeDefined();
+  const sessionId = (await hub.lane(laneId)).session!.sessionId;
+  const relay = await hub.relay();
+  expect((await relay.call("session.subscribe", { sessionId })).result).toBeDefined();
+  const result = await relay.call("session.item", { sessionId, itemId: "sample-item" });
+  expect(result.result?.item).toMatchObject({ itemId: "sample-item", text: itemText });
+  const input = "x".repeat(17 * 1024 * 1024) + "界";
+  const seq = host.notice(sessionId, { type: "action.requested", action: { input: { content: input } } });
+  host.notice(sessionId, { type: "state", state: "waiting" });
+  await expect.poll(() => relay.notices.length, { timeout: 5000 }).toBe(2);
+  expect(relay.notices[0]?.params.seq).toBe(seq);
+  expect(relay.notices[0]?.params.event?.action).toMatchObject({ input: { content: input } });
+  expect(relay.notices[1]?.params.seq).toBe(seq + 1);
+});
+
+it("closes an idle subscriber with 1012 when its upstream goes away", async () => {
+  const host = await daemon();
+  const hub = await cockpit(host);
+  const { laneId } = await hub.act({ ...filing, engine: "claude" });
+  await expect.poll(async () => (await hub.lane(laneId)).session?.sessionId).toBeDefined();
+  const sessionId = (await hub.lane(laneId)).session!.sessionId;
+  const relay = await hub.relay();
+  expect((await relay.call("session.subscribe", { sessionId })).result).toBeDefined();
+  let closed: number | undefined;
+  void relay.closed.then(([code]) => { closed = code; });
+  host.dropConnections();
+  await expect.poll(() => closed).toBe(1012);
+  expect((await relay.closed)[1].toString()).toMatch(/reconnect/i);
+});
+
+
+it("checks rights again before dispatching calls queued behind initialize", async () => {
+  const host = await daemon({ deferInitializeFor: "lea-brandt" });
+  const hub = await cockpit(host);
+  const { laneId } = await hub.act({ ...filing, engine: "claude" });
+  await expect.poll(async () => (await hub.lane(laneId)).session?.sessionId).toBeDefined();
+  const sessionId = (await hub.lane(laneId)).session!.sessionId;
+  await hub.act(grant("lea-brandt", "all"));
+
+  const relay = await hub.relay("lea-brandt", false);
+  const initialized = relay.handshake();
+  const history = relay.call("session.history", { sessionId });
+  await expect.poll(() => host.calls.some(call => call.method === "initialize" && call.by === "lea-brandt")).toBe(true);
+  await hub.act(grant("lea-brandt", "view"));
+  host.replyToInitialize();
+  expect((await initialized).result).toBeDefined();
+  expect((await history).error?.code).toBe(-32050);
+  expect(host.calls.some(call => call.method === "session.history")).toBe(false);
 });

@@ -10,6 +10,7 @@ import { Feed } from "./feed.ts";
 import { Idempotency } from "./idempotency.ts";
 import { LaneSessions, type SessionHost } from "./lane-sessions.ts";
 import { relaySessions } from "./session-relay.ts";
+import { SESSION_REQUEST_LIMIT } from "./session-rpc.ts";
 import { Uploads } from "./uploads.ts";
 import { BASE, definitionFor, matchRoute, missing, Problem } from "./protocol.ts";
 import { DEMO_AT, World, type Module } from "./world.ts";
@@ -147,7 +148,7 @@ export async function start(module: Module, port: number, clock?: () => string, 
     }
   };
   const ws = new WebSocketServer({ noServer: true, maxPayload: 1024 });
-  const relay = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 * 1024 });
+  const relay = new WebSocketServer({ noServer: true, maxPayload: SESSION_REQUEST_LIMIT });
   for (const webSockets of [ws, relay]) {
     webSockets.on("headers", headers => headers.push(`cockpit-contract: ${contractVersion}`, `Date: ${hubDate()}`));
     webSockets.on("wsClientError", (_error, socket) => refuseUpgrade(socket, new Problem("badRequest", "Invalid WebSocket upgrade.").body));
@@ -174,6 +175,9 @@ export async function start(module: Module, port: number, clock?: () => string, 
       const definition = definitionFor(operation);
       if (method === "post" && definition === "CommandResult") {
         const command = await readCommand(req);
+        if (command.type === "lane.file" && command.engine === "pty" && !host?.allowTerminalLanes) {
+          throw new Problem("forbidden", "Terminal lanes require --allow-terminal-lanes on the stand-in.");
+        }
         const key = header(req.headers["idempotency-key"]);
         const scope = command.type === "module.switch" && viewer.id === world.owner.id ? "owner" : `${world.module}:${viewer.id}`;
         const result = idempotency.run(scope, key, command, () => {
@@ -183,7 +187,8 @@ export async function start(module: Module, port: number, clock?: () => string, 
           const audience = world.notificationAudience(command);
           const effect = world.act(command, viewer);
           for (const event of effect.events) {
-            if (event.type === "lane.filed") sessions.file(world, event.laneId, command.type === "lane.file" ? command.engine : undefined);
+            if (event.type === "lane.filed") sessions.file(world, event.laneId);
+            if (event.type === "lane.removed") sessions.remove(world, event.laneId);
           }
           if (command.type === "lane.act" && effect.laneId && (command.act === "stop" || command.act === "restart")) {
             sessions.act(world, effect.laneId, command.act);
@@ -323,7 +328,8 @@ if (invokedDirectly()) {
     console.error("Use --module gtm|dev and --port 0..65535. Provide --sessiond-socket and --session-cwd together.");
     process.exitCode = 1;
   } else {
-    start(module, port, undefined, socketPath && cwd ? { socketPath, cwd } : undefined).then(hub => {
+    const host = socketPath && cwd ? { socketPath, cwd, allowTerminalLanes: process.argv.includes("--allow-terminal-lanes") } : undefined;
+    start(module, port, undefined, host).then(hub => {
       const stop = () => {
         void hub.close().catch(() => { process.exitCode = 1; });
       };

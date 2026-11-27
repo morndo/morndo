@@ -58,6 +58,7 @@ type FileOptions = {
   leadId?: string | null;
   attachment?: Attachment | null;
   model?: ModelId | null;
+  engine?: SessionEngine | null;
   fromChat?: boolean;
   route?: boolean;
   authorize?: HistoryAction["authorize"];
@@ -67,8 +68,8 @@ const SESSION_STANDING = {
   starting: ["new", "Starting", "The session is starting."],
   idle: ["idle", "Idle", "The session is ready for a message."],
   running: ["ok", "Working", "The session is running."],
-  waiting: ["warn", "Waits for you", "An action in the session needs an answer."],
-  exited: ["done", "Exited", "The session has ended."],
+  waiting: ["warn", "Waiting", "An action in the session needs an answer."],
+  exited: ["idle", "Stopped", "The session has ended. Restart to continue."],
   failed: ["bad", "Failed", "The session could not start."],
 } as const satisfies Record<SessionState, readonly [LaneView["state"], string, string]>;
 
@@ -244,6 +245,7 @@ export class World {
   private readonly lanes = new Map<string, LaneView>();
   private readonly removed = new Set<string>();
   private readonly filed = new Map<string, Receipt>();
+  private readonly filedEngines = new Map<string, SessionEngine>();
   private readonly decisions = new Map<string, DecisionView>();
   private readonly threads = new Map<string, ThreadView>();
   private readonly access = new Map<string, AccessView>();
@@ -368,10 +370,10 @@ export class World {
   }
 
   /** Return the ask and effective engine for a newly filed lane. */
-  sessionWork(id: string, requested?: SessionEngine): { engine: SessionEngine; text: string } | undefined {
+  sessionWork(id: string): { engine: SessionEngine; text: string } | undefined {
     const lane = this.lanes.get(id);
     if (!lane || this.removed.has(id) || lane.session) return undefined;
-    const engine = requested ?? (lane.lead.kind === "agent" ? "claude" : undefined);
+    const engine = this.filedEngines.get(id) ?? (lane.lead.kind === "agent" ? "claude" : undefined);
     const text = this.threads.get(`lane:${id}`)?.messages[0]?.text ?? lane.asked;
     return engine ? { engine, text } : undefined;
   }
@@ -381,7 +383,7 @@ export class World {
     const lane = this.lanes.get(laneId);
     const viewer = this.people.get(personId);
     return Boolean(lane?.session?.sessionId === sessionId && !this.removed.has(laneId)
-      && viewer && viewer.membershipState !== "invited" && this.sharedLane(lane, viewer));
+      && viewer && this.mayWorkLane(lane, viewer));
   }
 
   /** Update the lane from the runtime and announce an actual change to its readers. */
@@ -399,9 +401,9 @@ export class World {
       lane.stateWord = stateWord;
       lane.status = detail;
       lane.standing = { headline: stateWord, detail };
-      lane.waitsFor = session.state === "waiting" ? this.owner : null;
+      lane.waitsFor = session.state === "waiting" ? this.sessionResponder(lane) : null;
       const final = session.state === "exited" || session.state === "failed";
-      lane.closedAt = final ? this.now : null;
+      lane.closedAt = null;
       lane.acts = lane.acts.filter(act => act.id !== "stop" && act.id !== "restart");
       lane.acts.push({ id: final ? "restart" : "stop", label: final ? "Restart" : "Stop", tone: "quiet", personId: null, target: null });
     }
@@ -652,6 +654,15 @@ export class World {
     return Boolean(entry?.access.kind === "stages" && stage && entry.access.stages?.includes(stage));
   }
 
+  private mayWorkLane(lane: LaneView, viewer: Actor): boolean {
+    return viewer.kind === "person" && viewer.membershipState !== "invited" && this.sharedLane(lane, viewer);
+  }
+
+  private sessionResponder(lane: LaneView): Actor {
+    const lead = this.people.get(lane.lead.id);
+    return lead && this.mayWorkLane(lane, lead) ? lead : this.owner;
+  }
+
   private hasDecisionRight(decision: DecisionView, viewer: Actor): boolean {
     return viewer.id === this.owner.id || viewer.id === this.decisionHolder(decision).id;
   }
@@ -705,8 +716,10 @@ export class World {
     const canDecide = decision && this.hasDecisionRight(decision, viewer);
     const standing = lane.standing;
     if (viewer.id !== this.owner.id) this.shareLaneCopy(lane);
-    if (lane.session?.state === "waiting" && this.sharedLane(lane, viewer)) {
-      lane.stateWord = "Waits for you";
+    if (lane.session?.state === "waiting") {
+      const responder = this.sessionResponder(lane);
+      lane.waitsFor = responder;
+      lane.stateWord = `Waits for ${responder.id === viewer.id ? "you" : responder.shortName}`;
       lane.standing.headline = lane.stateWord;
     }
     lane.leadName = labelFor(lane, viewer);
@@ -1095,7 +1108,9 @@ export class World {
     const lanes = this.allLanes(viewer).filter(lane => lane.state !== "done" && (this.module !== "dev" || lane.state !== "next"))
       .sort((a, b) => (order.get(a.id) ?? -1) - (order.get(b.id) ?? -1) || sortLanes(a, b));
     const projects = new Set(lanes.flatMap(lane => lane.topicId ? [lane.topicId] : []));
-    const waiting = lanes.filter(lane => !lane.waitsFor && (lane.state === "warn" || (this.module === "gtm" && lane.state === "bad"))).length;
+    const waiting = lanes.filter(lane => lane.waitsFor
+      ? lane.waitsFor.id === viewer.id
+      : lane.state === "warn" || (this.module === "gtm" && lane.state === "bad")).length;
     const asks: Ask[] = [...this.filed.values()].reverse().flatMap(receipt => {
       const lane = this.lane(receipt.laneId);
       if (!lane) return [];
@@ -2457,6 +2472,7 @@ export class World {
     if (topic) topic.open = true;
     this.lanes.set(id, lane);
     this.filed.set(id, receipt);
+    if (options.engine) this.filedEngines.set(id, options.engine);
     this.threads.set(`lane:${id}`, {
       id: `lane:${id}`, title: text, sub: topic?.name ?? null, placeholder: "Message the lane",
       reading: null, since: null, pinned: null, agents: null, suggestions: [], messages: [ask, message], scope: null, nextCursor: null,
@@ -2523,7 +2539,7 @@ export class World {
   private fileCommand(command: Extract<Command, { type: "lane.file" }>, viewer: Actor): Effect {
     const options: FileOptions = {
       topicId: command.toManager ? null : command.topicId ?? null, leadId: command.leadId ?? null,
-      attachment: command.attachment ?? null, model: command.model ?? null, route: !command.toManager,
+      attachment: command.attachment ?? null, model: command.model ?? null, engine: command.engine ?? null, route: !command.toManager,
     };
     const filed = this.fileAsk(command.text, viewer, options);
     return done(filed.events, filed.lane.id, filed.message, filed.receipt);

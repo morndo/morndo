@@ -1,7 +1,9 @@
 import { createConnection } from "node:net";
 import type { ErrorObject, EventEnvelope, Request, Response, ResyncNotice } from "@morndo/session-api";
 
-const MAX_MESSAGE = 16 * 1024 * 1024;
+// sessiond caps requests at MAX_LINE and can emit any one line that fits its outgoing QUEUE_LIMIT.
+export const SESSION_REQUEST_LIMIT = 16 * 1024 * 1024;
+export const SESSION_OUTPUT_LIMIT = 32 * 1024 * 1024;
 
 export const NO_HOST: ErrorObject = { code: -32051, message: "No session host is connected." };
 
@@ -19,35 +21,45 @@ export class SessionRpc {
   private readonly maxPending: number;
   private readonly pending = new Map<number, (reply: Response) => void>();
   private serial = 0;
-  private buffer = "";
+  private readonly chunks: Buffer[] = [];
+  private bytes = 0;
+  private stopped = false;
+  private readonly onDisconnect: (() => void) | undefined;
 
-  constructor(path: string, onNotice: (notice: SessionNotice, line: string) => void, maxPending = Infinity) {
+  constructor(path: string, onNotice: (notice: SessionNotice, line: string) => void,
+    { maxPending = Infinity, onDisconnect }: { maxPending?: number; onDisconnect?: () => void } = {}) {
     this.maxPending = maxPending;
+    this.onDisconnect = onDisconnect;
     this.socket = createConnection(path);
-    this.socket.setEncoding("utf8");
-    this.socket.on("data", (chunk: string) => {
-      this.buffer += chunk;
-      let end: number;
-      while ((end = this.buffer.indexOf("\n")) >= 0) {
-        const line = this.buffer.slice(0, end);
-        this.buffer = this.buffer.slice(end + 1);
-        if (line.length > MAX_MESSAGE) { this.close(); return; }
+    this.socket.on("data", (chunk: Buffer) => {
+      let start = 0;
+      while (start < chunk.length && !this.stopped) {
+        const end = chunk.indexOf(10, start);
+        const part = chunk.subarray(start, end < 0 ? chunk.length : end);
+        this.bytes += part.length;
+        if (this.bytes > SESSION_OUTPUT_LIMIT) { this.disconnect(); return; }
+        this.chunks.push(part);
+        if (end < 0) return;
+
+        const line = Buffer.concat(this.chunks, this.bytes).toString("utf8");
+        this.chunks.length = 0;
+        this.bytes = 0;
+        start = end + 1;
         let frame: Response & Partial<SessionNotice>;
-        try { frame = JSON.parse(line) as typeof frame; } catch { this.close(); return; }
-        if (!frame || frame.jsonrpc !== "2.0") { this.close(); return; }
+        try { frame = JSON.parse(line) as typeof frame; } catch { this.disconnect(); return; }
+        if (!frame || frame.jsonrpc !== "2.0") { this.disconnect(); return; }
         if (typeof frame.id === "number") this.pending.get(frame.id)?.(frame);
         else if (frame.method === "session.event" || frame.method === "session.resync") {
           if (typeof frame.params?.sessionId === "string") onNotice(frame as SessionNotice, line);
         }
       }
-      if (this.buffer.length > MAX_MESSAGE) this.close();
     });
-    this.socket.on("error", () => this.close());
-    this.socket.on("close", () => this.close());
+    this.socket.on("error", () => this.disconnect());
+    this.socket.on("close", () => this.disconnect());
   }
 
   get closed(): boolean {
-    return this.socket.destroyed;
+    return this.stopped || this.socket.destroyed;
   }
 
   /** Reply callbacks run in wire order, including before subsequent notices in the same socket chunk. */
@@ -58,14 +70,19 @@ export class SessionRpc {
       return;
     }
     const id = ++this.serial;
-    const timer = setTimeout(() => this.close(), method === "initialize" ? 3000 : 32_000);
+    const request = { jsonrpc: "2.0", id, method, params } satisfies Request;
+    const line = JSON.stringify(request) + "\n";
+    if (Buffer.byteLength(line) > SESSION_REQUEST_LIMIT) {
+      reply(rpcError(null, { code: -32600, message: "The session request is too large." }));
+      return;
+    }
+    const timer = setTimeout(() => this.disconnect(), method === "initialize" ? 3000 : 32_000);
     this.pending.set(id, frame => {
       this.pending.delete(id);
       clearTimeout(timer);
       reply(frame);
     });
-    const request = { jsonrpc: "2.0", id, method, params } satisfies Request;
-    this.socket.write(JSON.stringify(request) + "\n");
+    this.socket.write(line);
   }
 
   async request<T>(method: string, params: NonNullable<Request["params"]>): Promise<T> {
@@ -75,7 +92,16 @@ export class SessionRpc {
   }
 
   close(): void {
+    if (this.stopped) return;
+    this.stopped = true;
     this.socket.destroy();
+    this.chunks.length = 0;
     for (const reply of this.pending.values()) reply(rpcError(null, NO_HOST));
+  }
+
+  private disconnect(): void {
+    if (this.stopped) return;
+    this.onDisconnect?.();
+    this.close();
   }
 }
