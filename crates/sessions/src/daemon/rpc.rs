@@ -92,10 +92,10 @@ pub async fn submit(daemon: &Arc<Daemon>, conn: &Arc<Conn>, line: &str) {
         }
         Some(session) => {
             let mut lanes = conn.lanes.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(tx) = lanes.get(&session) {
-                if tx.send(value.clone()).is_ok() {
-                    return;
-                }
+            if let Some(tx) = lanes.get(&session)
+                && tx.send(value.clone()).is_ok()
+            {
+                return;
             }
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
             let _ = tx.send(value);

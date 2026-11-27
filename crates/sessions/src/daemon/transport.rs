@@ -149,10 +149,10 @@ impl Handshakes {
             tokio::sync::oneshot::Sender<()>,
         )>| { w.iter().filter(|(_, a, _)| *a == address).count() };
         while from_here(&waiting) > self.per_address {
-            if let Some(at) = waiting.iter().position(|(_, a, _)| *a == address) {
-                if let Some((_, _, oldest)) = waiting.remove(at) {
-                    let _ = oldest.send(());
-                }
+            if let Some(at) = waiting.iter().position(|(_, a, _)| *a == address)
+                && let Some((_, _, oldest)) = waiting.remove(at)
+            {
+                let _ = oldest.send(());
             }
         }
         while waiting.len() > self.cap {
@@ -165,10 +165,10 @@ impl Handshakes {
             let Some((&crowded, _)) = counts.iter().max_by_key(|(_, n)| **n) else {
                 break;
             };
-            if let Some(at) = waiting.iter().position(|(_, a, _)| *a == crowded) {
-                if let Some((_, _, oldest)) = waiting.remove(at) {
-                    let _ = oldest.send(());
-                }
+            if let Some(at) = waiting.iter().position(|(_, a, _)| *a == crowded)
+                && let Some((_, _, oldest)) = waiting.remove(at)
+            {
+                let _ = oldest.send(());
             }
         }
         (id, rx)
