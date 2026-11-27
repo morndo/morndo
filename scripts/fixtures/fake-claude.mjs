@@ -264,6 +264,18 @@ const scenarios = {
     await out({ type: "user", message: { role: "user", content: [{ type: "text", text: "<local-command-stdout>Compacted </local-command-stdout>" }] }, parent_tool_use_id: null, ...common() });
     await result("success", "");
   },
+  async bigpermission() {
+    // a permission whose input is 3 MB: clients get it cut, and Claude Code must still get the original back
+    const content = "y".repeat(3 * 1024 * 1024);
+    const input = { file_path: `${process.cwd()}/big.txt`, content };
+    const tid = await toolUse("Write", input);
+    const answer = await ask({ tool_name: "Write", display_name: "Write", description: "big.txt", input, tool_use_id: tid });
+    if (turn?.aborted) return;
+    const intact = answer.updatedInput?.content === content;
+    await toolResult(tid, answer.behavior === "allow" ? "File created successfully" : answer.message, answer.behavior !== "allow");
+    await streamText(`content intact: ${intact}`);
+    await result("success", `content intact: ${intact}`);
+  },
   async bigresults(arg) {
     // many large tool results, so the conversation grows past what one snapshot line may hold
     const n = Number(arg ?? 45);
