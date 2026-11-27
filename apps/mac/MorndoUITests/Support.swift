@@ -8,6 +8,7 @@
 //   --viewer <personId>        read and act as that person (the stand-in's ?as=); omitted for the owner
 //   --window-size 1440x900     the window's content size
 //   --reset-state              start without saved window, sidebar or chat state
+//   --open <place>             open a place at launch, as a morndo:// link would: decision/<id>, lane/<id>, brief, decide
 
 import Foundation
 import XCTest
@@ -76,11 +77,12 @@ struct Standin {
 }
 
 @MainActor
-func launchApp(gtm: URL, dev: URL? = nil, viewer: String? = nil) -> XCUIApplication {
+func launchApp(gtm: URL, dev: URL? = nil, viewer: String? = nil, open place: String? = nil) -> XCUIApplication {
     let app = XCUIApplication()
     var args = ["--hub-url", gtm.absoluteString, "--window-size", "1440x900", "--reset-state"]
     if let dev { args += ["--hub-url-dev", dev.absoluteString] }
     if let viewer { args += ["--viewer", viewer] }
+    if let place { args += ["--open", place] }
     app.launchArguments = args
     app.launch()
     return app
