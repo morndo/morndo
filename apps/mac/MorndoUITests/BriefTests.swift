@@ -1,0 +1,108 @@
+// The brief (locked; docs/design/cockpit/ui-inventory.md, the brief; README "Attention and decision rights").
+
+import XCTest
+
+final class BriefTests: XCTestCase {
+    override func setUp() { continueAfterFailure = false }
+
+    /// The brief opens first and says what the hub says: its lede, the decisions that wait, and when the next one comes.
+    @MainActor func testBriefReadsLikeTheHub() async throws {
+        let gtm = try await Pool.fresh("gtm")
+        let brief = try await Standin(base: gtm).get("/brief")
+        let app = launchApp(gtm: gtm)
+        waitExists(app.el("brief.page"))
+        waitExists(app.el("brief.masthead"))
+        waitExists(app.el("brief.artwork"))
+        waitText(app.el("brief.lede"), contains: brief["lede"] as? String ?? "?")
+        let open = brief["openCount"] as? Int ?? -1
+        waitText(app.el("brief.decisions"), contains: "\(open) open")
+        for decision in (brief["decisions"] as? [[String: Any]]) ?? [] {
+            let id = decision["id"] as? String ?? ""
+            let card = app.el("brief.decision.\(id)")
+            waitExists(card)
+            XCTAssertTrue(card.label.contains(decision["title"] as? String ?? "?") || app.el("brief.decision.\(id).title").label.contains(decision["title"] as? String ?? "?"), "card \(id) names its decision")
+            waitExists(app.el("brief.decision.\(id).approve"))
+        }
+        waitExists(app.el("brief.next"))
+        waitExists(app.el("shell.breadcrumb"))
+    }
+
+    /// Approving on the brief stamps the card with its done note and offers Undo; the count follows; Undo puts it back.
+    @MainActor func testApproveAndUndoOnTheBrief() async throws {
+        let gtm = try await Pool.fresh("gtm")
+        let hub = Standin(base: gtm)
+        let app = launchApp(gtm: gtm)
+        waitExists(app.el("brief.decision.d2.approve"))
+        app.el("brief.decision.d2.approve").click()
+        waitExists(app.el("brief.decision.d2.done"))
+        waitExists(app.el("brief.decision.d2.undo"))
+        waitText(app.el("brief.decisions"), contains: "3 open")
+        let after = try await hub.get("/decisions/d2")
+        XCTAssertEqual(after["state"] as? String, "approved", "the hub records the approval")
+        app.el("brief.decision.d2.undo").click()
+        waitExists(app.el("brief.decision.d2.approve"))
+        waitText(app.el("brief.decisions"), contains: "4 open")
+        let undone = try await hub.get("/decisions/d2")
+        XCTAssertEqual(undone["state"] as? String, "open", "Undo reopens it at the hub")
+    }
+
+    /// When everything is decided, the card says so.
+    @MainActor func testAllDecided() async throws {
+        let gtm = try await Pool.fresh("gtm")
+        let app = launchApp(gtm: gtm)
+        for id in ["d1", "d2", "d3", "d4"] {
+            let approve = app.el("brief.decision.\(id).approve")
+            waitExists(approve)
+            approve.click()
+            waitExists(app.el("brief.decision.\(id).done"))
+        }
+        waitText(app.el("brief.decisions"), contains: "All decided")
+    }
+
+    /// What another client does reaches the open brief without a reload.
+    @MainActor func testLiveUpdateFromAnotherClient() async throws {
+        let gtm = try await Pool.fresh("gtm")
+        let hub = Standin(base: gtm)
+        let app = launchApp(gtm: gtm)
+        waitExists(app.el("brief.decision.d3.approve"))
+        try await hub.act(["type": "decision.approve", "decisionId": "d3"])
+        waitExists(app.el("brief.decision.d3.done"), timeout: 6)
+        waitText(app.el("brief.decisions"), contains: "3 open")
+    }
+
+    /// "Done while you slept" lists what agents decided overnight, each with Undo where it can still be undone.
+    @MainActor func testOvernightUndo() async throws {
+        let gtm = try await Pool.fresh("gtm")
+        let brief = try await Standin(base: gtm).get("/brief")
+        let app = launchApp(gtm: gtm)
+        waitExists(app.el("brief.overnight"))
+        let rows = (brief["overnight"] as? [[String: Any]]) ?? []
+        XCTAssertFalse(rows.isEmpty)
+        for row in rows {
+            let id = row["id"] as? String ?? ""
+            waitExists(app.el("brief.overnight.\(id)"))
+            let undo = app.el("brief.overnight.\(id).undo")
+            if (row["undoable"] as? Bool) == true {
+                XCTAssertTrue(undo.exists, "overnight \(id) offers Undo")
+            } else {
+                XCTAssertFalse(undo.exists && undo.isEnabled, "overnight \(id) was sent outside and offers no Undo")
+            }
+        }
+        let first = rows.first { ($0["undoable"] as? Bool) == true }?["id"] as? String ?? "o1"
+        app.el("brief.overnight.\(first).undo").click()
+        waitExists(app.el("brief.overnight.\(first).redo"))
+    }
+
+    /// A teammate's brief covers the work shared with them and lists only decisions they may decide.
+    @MainActor func testTeammateBrief() async throws {
+        let gtm = try await Pool.fresh("gtm")
+        let hub = Standin(base: gtm)
+        let leaBrief = try await hub.get("/brief", as: "lea-brandt")
+        let app = launchApp(gtm: gtm, viewer: "lea-brandt")
+        waitExists(app.el("brief.page"))
+        waitText(app.el("brief.lede"), contains: leaBrief["lede"] as? String ?? "?")
+        for id in ["d1", "d2", "d3", "d4"] {
+            XCTAssertFalse(app.el("brief.decision.\(id).approve").exists, "Lea is offered no Approve on \(id)")
+        }
+    }
+}
