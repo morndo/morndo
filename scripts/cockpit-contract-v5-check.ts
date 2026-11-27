@@ -96,6 +96,19 @@ async function stopAllSessions(socket: string) {
     sock.on("connect", () => { void onConnect(); });
   });
 }
+function daemonCall(socket: string, method: string, params: unknown): Promise<any> {
+  return new Promise(done => {
+    const sock = net.createConnection(socket);
+    let buf = "";
+    const t = setTimeout(() => { sock.destroy(); done({ error: { code: "timeout" } }); }, 8000);
+    sock.on("data", b => { buf += b; let k; while ((k = buf.indexOf("\n")) >= 0) { const l = buf.slice(0, k); buf = buf.slice(k + 1); try { const m = JSON.parse(l); if (m.id === 2) { clearTimeout(t); sock.destroy(); done(m); } } catch { /* partial */ } } });
+    sock.on("error", () => { clearTimeout(t); done({ error: { code: "socket" } }); });
+    sock.on("connect", () => {
+      sock.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "1.0", client: { name: "v5-probe", version: "x" } } }) + "\n");
+      sock.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method, params }) + "\n");
+    });
+  });
+}
 async function sessiond(root: string) {
   mkdirSync(join(root, "fake"), { recursive: true });
   const child = spawn(join(BIN!, "morndo-sessiond"), ["--data-dir", join(root, "data"), "--run-dir", join(root, "run"), "--claude-bin", FAKE, "--keeper-bin", join(BIN!, "morndo-keeper")], { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, FAKE_CLAUDE_LOG: join(root, "fake") } });
@@ -182,7 +195,7 @@ async function main() {
   // the person's login shell: a stand-in that says how it was started, then runs /bin/sh
   const shell = join(root, "login-shell.sh");
   writeFileSync(shell, '#!/bin/sh\necho "login-shell:$1"\nexec /bin/sh "$@"\n'); chmodSync(shell, 0o755);
-  const hub = await standin(["--sessiond-socket", sd.socket, "--session-cwd", cwd], { SHELL: shell });
+  const hub = await standin(["--sessiond-socket", sd.socket, "--session-cwd", cwd, "--allow-terminal-lanes"], { SHELL: shell });
   const w = await get(hub.url, "/workspace");
   ok(w.body?.contractVersion === VERSION && (await fetch(hub.url + BASE + "/workspace")).headers.get("cockpit-contract") === VERSION, `P1 the stand-in names contract ${VERSION}`);
   const dated = (await fetch(hub.url + BASE + "/workspace")).headers.get("date");
@@ -282,6 +295,12 @@ async function main() {
   for (let i = 0; i < 80; i++) { la = (await get(hub.url, `/lanes/${a.laneId}`)).body; if (la?.session?.state === "exited") break; await sleep(100); }
   ok(la?.session?.state === "exited", `L6 stopping the lane ends its session (${short(la?.session)})`);
 
+  const u = await fileLane(hub.url, "SCENARIO slow");
+  const undone = await act(hub.url, { type: "lane.undoFile", laneId: u.laneId });
+  let ended: any;
+  for (let i = 0; i < 80; i++) { ended = await daemonCall(sd.socket, "session.get", { sessionId: u.sid }); if (ended.error?.code === -32001 || ["exited", "failed"].includes(ended.result?.session?.state)) break; await sleep(100); }
+  ok(undone.status === 200 && (ended.error?.code === -32001 || ["exited", "failed"].includes(ended.result?.session?.state)), `L6 undoing a lane ends its session, which nobody could reach afterwards (${undone.status}, ${short(ended.error ?? ended.result?.session?.state)})`);
+
   // L8 a guessed session id gives nothing to a person who may not read its lane
   const jonas = new Relay(hub.url, "jonas-falk"); await jonas.opened;
   await jonas.call("initialize", { protocolVersion: "1.0", client: { name: "jonas", version: "x" } });
@@ -327,6 +346,10 @@ async function main() {
   for (let i = 0; i < 80; i++) { tl2 = (await get(hub.url, `/lanes/${t.body?.laneId}`)).body; if (tl2?.session?.state === "exited") break; await sleep(100); }
   ok(tStop.status === 200 && tl2?.session?.state === "exited", `L11 stopping a terminal lane ends its shell (${short(tl2?.session)})`);
   term.close();
+
+  const guarded = await standin(["--sessiond-socket", sd.socket, "--session-cwd", cwd], { SHELL: shell });
+  const refused = await act(guarded.url, { type: "lane.file", text: "A shell, please", topicId: "content", engine: "pty" });
+  ok(refused.status >= 400 && refused.status < 500 && /terminal/i.test(JSON.stringify(refused.body)), `L11 a stand-in started without --allow-terminal-lanes files no terminal lane (its only identity is ?as=) (${refused.status} ${short(refused.body)})`);
 
   // L10 without a session daemon the hub still files the lane, with no session, and says so
   const bare = await standin([]);
