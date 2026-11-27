@@ -105,6 +105,14 @@ it("refuses to rewrite the release baseline at the same major", () => {
     git("-c", "user.name=Demo", "-c", "user.email=demo@example.test", "-c", "core.hooksPath=/dev/null", "commit", "-qm", "Release contract");
     const check = () => spawnSync(process.execPath, [script, "--base-ref", "HEAD"], { cwd: dir, encoding: "utf8" });
     expect(check().status).toBe(0);
+    const current = join(schemaDir, "cockpit.schema.json");
+    const original = readFileSync(current, "utf8");
+    const breaking = JSON.parse(original) as { $defs: { LaneView: Shape } };
+    delete breaking.$defs.LaneView.properties?.session;
+    writeFileSync(current, JSON.stringify(breaking));
+    expect(check().stderr).toContain("LaneView.session: removed property");
+    writeFileSync(current, original);
+
     writeFileSync(candidate, readFileSync(candidate, "utf8") + "\n");
     const edited = check();
     expect(edited.status).toBe(1);

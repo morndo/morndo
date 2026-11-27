@@ -4,8 +4,8 @@ import { loadFixtures } from "@morndo/cockpit-api";
 import type {
   AccessView, Actor, ApiError, Ask, Attachment, BriefView, Command, CommandResult, DailyLimit,
   DecisionQueueView, DecisionView, DraftsView, Event, Forecast, GoalChange, GuardrailChange, HistoryEntry, HistoryPage, LabelKind, LaneAct,
-  LaneView, MadeRecordView, ManagerView, MeasuredValue, MembersView, Message, MessageAudience, ModelId, ModelsView, OvernightAction, PullsView, Receipt,
-  RecentView, Report, SearchView, SettingsView, SidebarView, SkillsView, SpotCheck, Target, Theme, ThemePatch, ThreadView,
+  LaneSession, LaneView, MadeRecordView, ManagerView, MeasuredValue, MembersView, Message, MessageAudience, ModelId, ModelsView, OvernightAction, PullsView, Receipt,
+  RecentView, Report, SearchView, SessionEngine, SessionState, SettingsView, SidebarView, SkillsView, SpotCheck, Target, Theme, ThemePatch, ThreadView,
   TopicView, UsageView, WorkspaceView,
 } from "@morndo/cockpit-api";
 import { artwork } from "./artwork.ts";
@@ -58,11 +58,21 @@ type FileOptions = {
   leadId?: string | null;
   attachment?: Attachment | null;
   model?: ModelId | null;
+  engine?: SessionEngine | null;
   fromChat?: boolean;
   route?: boolean;
   authorize?: HistoryAction["authorize"];
 };
 type Preferences = Pick<SettingsView, "theme" | "chatMode" | "layout" | "briefsPerDay" | "interruptOnlyUrgent">;
+const SESSION_STANDING = {
+  starting: ["new", "Starting", "The session is starting."],
+  idle: ["idle", "Idle", "The session is ready for a message."],
+  running: ["ok", "Working", "The session is running."],
+  waiting: ["warn", "Waiting", "An action in the session needs an answer."],
+  exited: ["idle", "Stopped", "The session has ended. Restart to continue."],
+  failed: ["bad", "Failed", "The session could not start."],
+} as const satisfies Record<SessionState, readonly [LaneView["state"], string, string]>;
+
 type FileResult = { lane: LaneView; receipt: Receipt; message: Message; events: Event[] };
 
 function requireRecord<T>(record: T | undefined | null, kind: string): T {
@@ -235,6 +245,7 @@ export class World {
   private readonly lanes = new Map<string, LaneView>();
   private readonly removed = new Set<string>();
   private readonly filed = new Map<string, Receipt>();
+  private readonly filedEngines = new Map<string, SessionEngine>();
   private readonly decisions = new Map<string, DecisionView>();
   private readonly threads = new Map<string, ThreadView>();
   private readonly access = new Map<string, AccessView>();
@@ -264,9 +275,11 @@ export class World {
   private messageSerial = 0;
   private now = DEMO_AT;
   private readonly origin: () => string;
+  private readonly newLaneId: () => string;
 
-  constructor(module: Module, origin = () => "https://status.example.test") {
+  constructor(module: Module, origin = () => "https://status.example.test", newLaneId?: () => string) {
     this.origin = origin;
+    this.newLaneId = newLaneId ?? (() => `new-${++this.serial}`);
     this.module = module;
     this.routes = module === "dev" ? DEV_ROUTES : GTM_ROUTES;
     const files = loadFixtures(module);
@@ -354,6 +367,47 @@ export class World {
     const person = this.people.get(id);
     if (!person) throw new Problem("forbidden", "This reader is not part of the workspace.");
     return person;
+  }
+
+  /** Return the ask and effective engine for a newly filed lane. */
+  sessionWork(id: string): { engine: SessionEngine; text: string } | undefined {
+    const lane = this.lanes.get(id);
+    if (!lane || this.removed.has(id) || lane.session) return undefined;
+    const engine = this.filedEngines.get(id) ?? (lane.lead.kind === "agent" ? "claude" : undefined);
+    const text = this.threads.get(`lane:${id}`)?.messages[0]?.text ?? lane.asked;
+    return engine ? { engine, text } : undefined;
+  }
+
+  /** A session is part of its lane's work, including the transcript and any pending actions. */
+  canUseLaneSession(laneId: string, sessionId: string, personId: string): boolean {
+    const lane = this.lanes.get(laneId);
+    const viewer = this.people.get(personId);
+    return Boolean(lane?.session?.sessionId === sessionId && !this.removed.has(laneId)
+      && viewer && this.mayWorkLane(lane, viewer));
+  }
+
+  /** Update the lane from the runtime and announce an actual change to its readers. */
+  updateLaneSession(id: string, session: LaneSession | null): Event[] {
+    const lane = this.lanes.get(id);
+    if (!lane) return [];
+    if (!session) {
+      if (lane.session || lane.standing.headline === "No agent host is connected.") return [];
+      lane.standing = { headline: "No agent host is connected.", detail: lane.status };
+    } else {
+      if (lane.session?.sessionId === session.sessionId && lane.session.state === session.state) return [];
+      lane.session = session;
+      const [state, stateWord, detail] = SESSION_STANDING[session.state];
+      lane.state = state;
+      lane.stateWord = stateWord;
+      lane.status = detail;
+      lane.standing = { headline: stateWord, detail };
+      lane.waitsFor = session.state === "waiting" ? this.sessionResponder(lane) : null;
+      const final = session.state === "exited" || session.state === "failed";
+      lane.closedAt = null;
+      lane.acts = lane.acts.filter(act => act.id !== "stop" && act.id !== "restart");
+      lane.acts.push({ id: final ? "restart" : "stop", label: final ? "Restart" : "Stop", tone: "quiet", personId: null, target: null });
+    }
+    return this.removed.has(id) ? [] : laneUpdate(id, lane.topicId);
   }
 
   get(path: string, query: URLSearchParams): Outcome {
@@ -600,6 +654,15 @@ export class World {
     return Boolean(entry?.access.kind === "stages" && stage && entry.access.stages?.includes(stage));
   }
 
+  private mayWorkLane(lane: LaneView, viewer: Actor): boolean {
+    return viewer.kind === "person" && viewer.membershipState !== "invited" && this.sharedLane(lane, viewer);
+  }
+
+  private sessionResponder(lane: LaneView): Actor {
+    const lead = this.people.get(lane.lead.id);
+    return lead && this.mayWorkLane(lane, lead) ? lead : this.owner;
+  }
+
   private hasDecisionRight(decision: DecisionView, viewer: Actor): boolean {
     return viewer.id === this.owner.id || viewer.id === this.decisionHolder(decision).id;
   }
@@ -653,6 +716,12 @@ export class World {
     const canDecide = decision && this.hasDecisionRight(decision, viewer);
     const standing = lane.standing;
     if (viewer.id !== this.owner.id) this.shareLaneCopy(lane);
+    if (lane.session?.state === "waiting") {
+      const responder = this.sessionResponder(lane);
+      lane.waitsFor = responder;
+      lane.stateWord = `Waits for ${responder.id === viewer.id ? "you" : responder.shortName}`;
+      lane.standing.headline = lane.stateWord;
+    }
     lane.leadName = labelFor(lane, viewer);
     if (decision && (decision.state === "approved" || decision.state === "declined")) {
       const actor = this.decisionAction(decision.id)?.row.actor ?? this.owner;
@@ -1039,7 +1108,9 @@ export class World {
     const lanes = this.allLanes(viewer).filter(lane => lane.state !== "done" && (this.module !== "dev" || lane.state !== "next"))
       .sort((a, b) => (order.get(a.id) ?? -1) - (order.get(b.id) ?? -1) || sortLanes(a, b));
     const projects = new Set(lanes.flatMap(lane => lane.topicId ? [lane.topicId] : []));
-    const waiting = lanes.filter(lane => !lane.waitsFor && (lane.state === "warn" || (this.module === "gtm" && lane.state === "bad"))).length;
+    const waiting = lanes.filter(lane => lane.waitsFor
+      ? lane.waitsFor.id === viewer.id
+      : lane.state === "warn" || (this.module === "gtm" && lane.state === "bad")).length;
     const asks: Ask[] = [...this.filed.values()].reverse().flatMap(receipt => {
       const lane = this.lane(receipt.laneId);
       if (!lane) return [];
@@ -2365,14 +2436,14 @@ export class World {
     const assigned = proposedLead ?? (topic && leadFor(topic, text, this.routes)) ?? blankActor("Manager");
     const requester = viewer.id === this.owner.id ? "your" : `${viewer.shortName}'s`;
     const lead = { ...assigned, state: "new", word: "Leads", text: `Reading ${requester} ask`, engine: model?.name ?? assigned.engine ?? "Auto" } satisfies Actor;
-    const id = `new-${++this.serial}`;
+    const id = this.newLaneId();
     const chain = /\b(then|once|after|before)\b/i.test(text);
     const source = options.fromChat && topic ? `In the ${topic.name} chat` : `${viewer.id === this.owner.id ? "You" : viewer.name} to the Manager`;
     const note = topic ? `Filed under ${topic.name}. ${lead.name} leads.` : "The Manager keeps it until it knows where it belongs.";
     const status = topic ? `${lead.name} is reading ${requester} ask and will set what done means before starting.` : note;
     const askText = options.attachment ? `${text} (with ${options.attachment.name})` : text;
     const lane: LaneView = {
-      id, topicId, title: text, state: "new", stateWord: "Starting", lead, waitsFor: null,
+      id, topicId, title: text, session: null, state: "new", stateWord: "Starting", lead, waitsFor: null,
       openedAt: this.now, closedAt: null, next: null, nextAt: new Date(Date.parse(this.now) + 3600000).toISOString(),
       afterNext: null, afterNextAt: null, decisionId: null,
       short: null, ask: null, shortAfter: null, recommendation: null, yours: null, checks: [], delay: null,
@@ -2401,6 +2472,7 @@ export class World {
     if (topic) topic.open = true;
     this.lanes.set(id, lane);
     this.filed.set(id, receipt);
+    if (options.engine) this.filedEngines.set(id, options.engine);
     this.threads.set(`lane:${id}`, {
       id: `lane:${id}`, title: text, sub: topic?.name ?? null, placeholder: "Message the lane",
       reading: null, since: null, pinned: null, agents: null, suggestions: [], messages: [ask, message], scope: null, nextCursor: null,
@@ -2467,7 +2539,7 @@ export class World {
   private fileCommand(command: Extract<Command, { type: "lane.file" }>, viewer: Actor): Effect {
     const options: FileOptions = {
       topicId: command.toManager ? null : command.topicId ?? null, leadId: command.leadId ?? null,
-      attachment: command.attachment ?? null, model: command.model ?? null, route: !command.toManager,
+      attachment: command.attachment ?? null, model: command.model ?? null, engine: command.engine ?? null, route: !command.toManager,
     };
     const filed = this.fileAsk(command.text, viewer, options);
     return done(filed.events, filed.lane.id, filed.message, filed.receipt);
@@ -2502,6 +2574,10 @@ export class World {
   private laneAct(id: string, actionId: string, viewer: Actor): Effect {
     const lane = this.visibleLane(id, viewer);
     if (lane.topicId) this.writableTopic(lane.topicId, viewer, lane);
+    if (lane.session && (actionId === "stop" || actionId === "restart")) {
+      if (!this.mayWorkLane(lane, viewer)) throw new Problem("forbidden", "This reader cannot change that work.");
+      return done([], id);
+    }
     const action = byId(lane.acts, actionId);
     if (actionId === "undo-file" && action) return this.undo(`file-${id}`, true, viewer);
     if (lane.decisionId && actionId === "undo" && action) return this.setDecision(lane.decisionId, "open", viewer);

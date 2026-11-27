@@ -4,8 +4,7 @@ import type { ApiError, ErrorCode, FieldError } from "@morndo/cockpit-api";
 export const BASE = "/api/cockpit";
 
 interface Operation {
-  responses: { "200"?: { content: { "application/json"?: { schema: { $ref: string } } } } };
-  "x-websocket-message"?: { $ref: string };
+  responses: { "101"?: object; "200"?: { content: { "application/json"?: { schema: { $ref: string } } } } };
 }
 
 const document = JSON.parse(readFileSync(new URL("../../../packages/cockpit-api/schema/cockpit.openapi.json", import.meta.url), "utf8")) as {
