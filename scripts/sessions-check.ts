@@ -24,7 +24,7 @@ import { isDeepStrictEqual } from "node:util";
 const require = createRequire(import.meta.url);
 const SCHEMA = "crates/session-api/schema/session.schema.json";
 const FAKE = resolve("scripts/fixtures/fake-claude.mjs");
-const IDS = Array.from({ length: 54 }, (_, i) => `K${i + 1}`);
+const IDS = Array.from({ length: 56 }, (_, i) => `K${i + 1}`);
 
 const argv = process.argv.slice(2);
 const arg = (name: string) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
@@ -1372,6 +1372,56 @@ scenario(["K54"], "message across a restart", async () => {
   await sleep(500);
   const users = stdinOf(d, sid).filter(m => m.type === "user");
   ok(users.length === 1 && JSON.stringify(users[0]?.message?.content).includes("SCENARIO hello"), `K54 a message accepted before a daemon restart reaches the CLI exactly once after it (${users.length} times)`);
+  c.close(); await d.teardown();
+});
+
+// ---- K55: a lane goes on after a restart: a stopped or crashed session takes messages again once restarted, from any
+// connection, and the CLI resumes the same conversation
+scenario(["K55"], "restart and go on", async () => {
+  const d = await daemon();
+  const { c } = await connect(d);
+  const { sid } = await claudeSession(c, d);
+  await say(c, sid, "SCENARIO hello");
+  await turnDone(c, sid);
+  const restartAndSend = async (how: string, text: string) => {
+    const mark = lastSeq(c, sid);
+    await c.request("session.restart", { sessionId: sid });
+    await c.waitFor(() => c.of(sid).some(n => n.seq > mark && n.event.type === "state" && n.event.state === "idle"), 15000, `idle after ${how}`).catch(() => undefined);
+    const sent = await c.try("session.send", { sessionId: sid, text });
+    await c.waitFor(() => textOf(c, sid, mark).includes(`echo: ${text}`), 15000, `echo after ${how}`).catch(() => undefined);
+    ok(sent.result !== undefined && textOf(c, sid, mark).includes(`echo: ${text}`), `K55 after ${how} and a restart, a message is taken and answered (${short(sent.error ?? "taken")})`);
+  };
+  await c.request("session.stop", { sessionId: sid });
+  await c.waitEvent(sid, e => e.type === "exited", 8000, "exited after stop");
+  await restartAndSend("a stop", "SCENARIO echo after the stop");
+  const { c: o } = await connect(d, "other");
+  await o.request("session.subscribe", { sessionId: sid });
+  const fromOther = await o.try("session.send", { sessionId: sid, text: "SCENARIO echo from another client" });
+  await c.waitFor(() => textOf(c, sid).includes("echo: SCENARIO echo from another client"), 15000, "echo from another client").catch(() => undefined);
+  ok(fromOther.result !== undefined && textOf(c, sid).includes("echo: SCENARIO echo from another client"), `K55 another connection's message after the restart is answered too (${short(fromOther.error ?? "taken")})`);
+  const before = lastSeq(c, sid);
+  await say(c, sid, "SCENARIO crash 3");
+  await c.waitFor(() => c.of(sid).some(n => n.seq > before && n.event.type === "exited"), 10000, "the crash").catch(() => undefined);
+  await restartAndSend("a crash", "SCENARIO echo after the crash");
+  const last = runsOf(d, sid).at(-1);
+  const a: string[] = last?.argv ?? [];
+  ok(a.some((x, i) => (x === "--resume" && a[i + 1] === sid) || x === `--resume=${sid}`), `K55 the restarted CLI resumes the same conversation (${short(a.filter(x => x.startsWith("--resume")))})`);
+  o.close(); c.close(); await d.teardown();
+});
+
+// ---- K56: a frame type the runtime does not know (Claude Code adds them: command_lifecycle) stays out of people's way:
+// never a warning in the conversation, at most one quiet record per type
+scenario(["K56"], "unknown frame types", async () => {
+  const d = await daemon();
+  const { c } = await connect(d);
+  const { sid } = await claudeSession(c, d);
+  await say(c, sid, "SCENARIO lifecycle");
+  await turnDone(c, sid);
+  await say(c, sid, "SCENARIO lifecycle");
+  await turnDone(c, sid, lastSeq(c, sid));
+  const about = c.of(sid).map(n => n.event).filter(e => (e.type === "notice" || (e.type === "item.completed" && e.item?.kind === "notice")) && /command_lifecycle/.test(JSON.stringify(e)));
+  ok(about.length <= 1 && about.every(e => (e.level ?? e.item?.level ?? "info") === "info"), `K56 six command_lifecycle frames make at most one quiet note, never a warning (${about.length} notes: ${short(about.map(e => e.level ?? e.item?.level))})`);
+  ok(textOf(c, sid).includes("Hello from the fake."), "K56 and the turn goes on as usual");
   c.close(); await d.teardown();
 });
 
