@@ -21,7 +21,6 @@ const flag = name => {
   const a = argv[i];
   return a.includes("=") ? a.slice(a.indexOf("=") + 1) : argv[i + 1];
 };
-const has = name => argv.some(a => a === name || a.startsWith(`${name}=`));
 const resume = flag("--resume");
 const sessionId = flag("--session-id") ?? resume ?? randomUUID();
 const logDir = process.env.FAKE_CLAUDE_LOG ?? "/tmp";
@@ -95,7 +94,7 @@ function ask(request) {
   const requestId = uuid();
   return new Promise(resolve => {
     pending.set(requestId, { resolve, toolUseId: request.tool_use_id, toolName: request.tool_name });
-    out({ type: "control_request", request_id: requestId, request: { subtype: "can_use_tool", ...request } });
+    void out({ type: "control_request", request_id: requestId, request: { subtype: "can_use_tool", ...request } });
     if (turn) turn.lastRequestId = requestId;
   });
 }
@@ -123,7 +122,7 @@ const scenarios = {
     await streamText(text, 3);
     await result("success", text);
   },
-  async permission(arg) {
+  async permission() {
     const input = { file_path: `${process.cwd()}/notes/hello.txt`, content: "hi\n" };
     const tid = await toolUse("Write", input);
     const answer = await ask({ tool_name: "Write", display_name: "Write", description: "notes/hello.txt", input, permission_suggestions: SUGGESTION, tool_use_id: tid });
@@ -230,12 +229,12 @@ async function runTurn(msg) {
   await systemInit();
   await out({ type: "system", subtype: "status", status: "requesting", ...common() });
   const m = /^SCENARIO\s+(\S+)(?:\s+(\S+))?/.exec(text.trim());
-  const fn = m ? scenarios[m[1]] : scenarios.echo;
-  try { await (fn ?? scenarios.echo)(m?.[2]); }
+  const name = m && Object.hasOwn(scenarios, m[1]) ? m[1] : "echo";
+  try { await scenarios[name](m?.[2]); }
   finally {
     turn = null; busy = false;
     const next = queue.shift();
-    if (next) runTurn(next);
+    if (next) void runTurn(next);
   }
 }
 
@@ -284,7 +283,7 @@ rl.on("line", async line => {
   if (msg.type === "user") {
     if (!initialized) appendFileSync(`${base}.order.jsonl`, JSON.stringify({ userBeforeInitialize: true }) + "\n");
     if (busy) { queue.push(msg); return; }
-    runTurn(msg);
+    void runTurn(msg);
   }
 });
 rl.on("close", async () => {
