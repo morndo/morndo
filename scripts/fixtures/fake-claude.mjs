@@ -5,6 +5,11 @@
 // stream_event deltas, assistant and user messages, can_use_tool requests, control_cancel_request, interrupt receipts,
 // rate_limit_event, system/api_retry and result. What it does is chosen by the user message: "SCENARIO <name> [arg]".
 //
+// Like Claude Code it merges sends: messages that arrive while a turn runs are run together as one turn, and a message
+// that arrives while a tool round waits on a permission is folded into the running turn; every result carries
+// queued_turn_count and user_message_uuids. When stdin closes with a question open it first sends control_cancel_request
+// (recorded in run 3), then the rejected tool result and an aborted_tools result.
+//
 // It writes its arguments, every stdin frame and every stdout frame to $FAKE_CLAUDE_LOG/<session-id>.*, so the check can
 // prove what the runtime sent. It never writes the value of an environment variable anywhere, only whether it is set
 // and its SHA-256.
@@ -105,7 +110,8 @@ async function result(subtype = "success", text = "done", extra = {}) {
     type: "result", subtype, is_error: subtype !== "success", result: subtype === "success" ? text : undefined,
     total_cost_usd: Number(cost.toFixed(6)), duration_ms: 1234, duration_api_ms: 1000, num_turns: 1,
     usage: { input_tokens: 8, output_tokens: 42, cache_read_input_tokens: 1000, cache_creation_input_tokens: 0 },
-    permission_denials: extra.denials ?? [], terminal_reason: extra.terminalReason ?? (subtype === "success" ? "completed" : "aborted_tools"), ...common(),
+    permission_denials: extra.denials ?? [], terminal_reason: extra.terminalReason ?? (subtype === "success" ? "completed" : "aborted_tools"),
+    queued_turn_count: queue.length, user_message_uuids: turn?.uuids ?? [], ...common(),
   });
 }
 
@@ -219,13 +225,63 @@ const scenarios = {
     await streamText(`echo: ${turn.text}`);
     await result("success", `echo: ${turn.text}`);
   },
+  async permissionfold() {
+    // a permission whose answer is awaited while more messages arrive: they are folded into this turn
+    const input = { file_path: `${process.cwd()}/fold.txt`, content: "x\n" };
+    const tid = await toolUse("Write", input);
+    const answer = await ask({ tool_name: "Write", display_name: "Write", description: "fold.txt", input, tool_use_id: tid });
+    if (turn?.aborted) return;
+    await toolResult(tid, answer.behavior === "allow" ? "File created successfully" : answer.message, answer.behavior !== "allow");
+    const folded = turn.folded.length ? ` folded: ${turn.folded.join(" | ")}` : "";
+    await streamText(`done${folded}`);
+    await result("success", `done${folded}`);
+  },
+  async subagents() {
+    // two subagents run side by side; their frames interleave and carry parent_tool_use_id; one asks a permission
+    const ta = await toolUse("Agent", { description: "Find the price", prompt: "Look up the price." });
+    const tb = await toolUse("Agent", { description: "Find the date", prompt: "Look up the date." });
+    const sub = (parent, content) => out({ type: "assistant", message: { id: `msg_sub_${parent.slice(-6)}_${uuid().slice(0, 6)}`, role: "assistant", model, content }, parent_tool_use_id: parent, ...common() });
+    await out({ type: "user", message: { role: "user", content: [{ type: "text", text: "Look up the price." }] }, parent_tool_use_id: ta, ...common() });
+    await out({ type: "user", message: { role: "user", content: [{ type: "text", text: "Look up the date." }] }, parent_tool_use_id: tb, ...common() });
+    const ma = `msg_sa_${uuid().slice(0, 8)}`, mb = `msg_sb_${uuid().slice(0, 8)}`;
+    await out({ type: "assistant", message: { id: ma, role: "assistant", model, content: [{ type: "thinking", thinking: "price first" }] }, parent_tool_use_id: ta, ...common() });
+    await out({ type: "assistant", message: { id: mb, role: "assistant", model, content: [{ type: "thinking", thinking: "date first" }] }, parent_tool_use_id: tb, ...common() });
+    const ra = `toolu_ra_${uuid().slice(0, 8)}`;
+    await out({ type: "assistant", message: { id: ma, role: "assistant", model, content: [{ type: "tool_use", id: ra, name: "Read", input: { file_path: "prices.md" } }] }, parent_tool_use_id: ta, ...common() });
+    await out({ type: "assistant", message: { id: mb, role: "assistant", model, content: [{ type: "text", text: "The date is 4 December." }] }, parent_tool_use_id: tb, ...common() });
+    const answer = await ask({ tool_name: "Read", display_name: "Read", description: "prices.md", input: { file_path: "prices.md" }, tool_use_id: ra, agent_id: "agent-price" });
+    if (turn?.aborted) return;
+    await out({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: ra, content: answer.behavior === "allow" ? "Price: 120 EUR" : "denied", is_error: answer.behavior !== "allow" }] }, parent_tool_use_id: ta, ...common() });
+    await sub(ta, [{ type: "text", text: "The price is 120 EUR." }]);
+    await toolResult(ta, "[Subagent hand-back] The price is 120 EUR.");
+    await toolResult(tb, "[Subagent hand-back] The date is 4 December.");
+    await streamText("Price 120 EUR, date 4 December.");
+    await result("success", "Price 120 EUR, date 4 December.");
+  },
+  async compact() {
+    await out({ type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "manual", pre_tokens: 48213 }, ...common() });
+    await out({ type: "user", message: { role: "user", content: [{ type: "text", text: "This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.\n\nSummary: the owner asked for a price list." }] }, parent_tool_use_id: null, isSynthetic: true, ...common() });
+    await out({ type: "user", message: { role: "user", content: [{ type: "text", text: "<local-command-stdout>Compacted </local-command-stdout>" }] }, parent_tool_use_id: null, ...common() });
+    await result("success", "");
+  },
+  async bigresults(arg) {
+    // many large tool results, so the conversation grows past what one snapshot line may hold
+    const n = Number(arg ?? 45);
+    const chunk = "x".repeat(1024 * 1024);
+    for (let i = 0; i < n; i++) {
+      const tid = await toolUse("Read", { file_path: `big-${i}.log` });
+      await toolResult(tid, `${i}:${chunk}`);
+    }
+    await streamText("read them all");
+    await result("success", "read them all");
+  },
 };
 
-async function runTurn(msg) {
+const textOf = msg => { const c = msg.message?.content; return typeof c === "string" ? c : (c ?? []).filter(x => x.type === "text").map(x => x.text).join(""); };
+async function runTurn(msgs) {
   busy = true;
-  const content = msg.message?.content;
-  const text = typeof content === "string" ? content : (content ?? []).filter(c => c.type === "text").map(c => c.text).join("");
-  turn = { aborted: false, text };
+  const text = msgs.map(textOf).join("\n");
+  turn = { aborted: false, text, uuids: msgs.map(m => m.uuid).filter(Boolean), folded: [] };
   await systemInit();
   await out({ type: "system", subtype: "status", status: "requesting", ...common() });
   const m = /^SCENARIO\s+(\S+)(?:\s+(\S+))?/.exec(text.trim());
@@ -233,8 +289,9 @@ async function runTurn(msg) {
   try { await scenarios[name](m?.[2]); }
   finally {
     turn = null; busy = false;
-    const next = queue.shift();
-    if (next) void runTurn(next);
+    // queued sends coalesce: everything that waited runs as one turn
+    const next = queue.splice(0);
+    if (next.length) void runTurn(next);
   }
 }
 
@@ -282,8 +339,9 @@ async function onLine(line) {
   }
   if (msg.type === "user") {
     if (!initialized) appendFileSync(`${base}.order.jsonl`, JSON.stringify({ userBeforeInitialize: true }) + "\n");
+    if (busy && turn && pending.size > 0) { turn.folded.push(textOf(msg)); if (msg.uuid) turn.uuids.push(msg.uuid); return; }
     if (busy) { queue.push(msg); return; }
-    void runTurn(msg);
+    void runTurn([msg]);
   }
 }
 rl.on("line", line => { void onLine(line); });
@@ -292,6 +350,7 @@ async function onClose() {
   if (pending.size > 0) {
     for (const [rid, p] of pending) {
       pending.delete(rid);
+      await out({ type: "control_cancel_request", request_id: rid });
       await toolResult(p.toolUseId, "The user doesn't want to proceed with this tool use. The tool use was rejected.", true);
     }
     await out({ type: "user", message: { role: "user", content: [{ type: "text", text: "[Request interrupted by user for tool use]" }] }, parent_tool_use_id: null, ...common() });
