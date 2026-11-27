@@ -36,15 +36,29 @@ final class ShellTests: XCTestCase {
         waitExists(app.el("sidebar.account"))
     }
 
-    /// A sidebar row is one icon and one name: no counts or status words on rows; a colour mark only where it matters.
+    /// A sidebar row is one icon and one name: its label is exactly the name the hub gives it, with no count or
+    /// status word added; a colour mark appears only where it matters and says what it means to VoiceOver.
     @MainActor func testSidebarRowsAndMarks() async throws {
         let gtm = try await Pool.fresh("gtm")
+        let sidebar = try await Standin(base: gtm).get("/sidebar")
         let app = launchApp(gtm: gtm)
         waitExists(app.el("sidebar.group.partnerships"))
-        for row in app.all(prefix: "sidebar.group.") + app.all(prefix: "sidebar.lane.") {
-            XCTAssertNil(row.label.range(of: #"\b\d+\b"#, options: .regularExpression), "row \(row.identifier) carries no count (“\(row.label)”)")
+        if !app.el("sidebar.lane.halden-offer").exists { app.el("sidebar.group.partnerships").click() }
+        waitExists(app.el("sidebar.lane.halden-offer"))
+        for group in (sidebar["groups"] as? [[String: Any]]) ?? [] {
+            let id = group["id"] as? String ?? ""
+            let row = app.el("sidebar.group.\(id)")
+            XCTAssertEqual(row.label, group["name"] as? String, "topic row \(id) reads its name and nothing else")
+            for lane in (group["lanes"] as? [[String: Any]]) ?? [] {
+                let laneId = lane["id"] as? String ?? ""
+                let laneRow = app.el("sidebar.lane.\(laneId)")
+                guard laneRow.exists else { continue }
+                XCTAssertEqual(laneRow.label, lane["title"] as? String, "lane row \(laneId) reads its title and nothing else")
+                if let word = lane["stateWord"] as? String, !word.isEmpty {
+                    XCTAssertFalse(laneRow.label.contains(word), "lane row \(laneId) carries no status word (“\(word)”)")
+                }
+            }
         }
-        // marks say what they mean to VoiceOver: stuck, waiting on you, or working
         for mark in app.all(prefix: "sidebar.mark.") {
             XCTAssertTrue(["stuck", "waiting", "working"].contains(mark.value as? String ?? ""), "mark \(mark.identifier) has value stuck, waiting or working (got \(String(describing: mark.value)))")
         }
