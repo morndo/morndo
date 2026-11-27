@@ -218,6 +218,7 @@ fn a_big_pending_input_is_cut_for_display_and_kept_whole_for_the_answer() {
         suppress_always_allow: None,
         requires_user_interaction: None,
         agent_id: None,
+        input_sha256: String::new(),
         truncated: false,
         requested_at: Timestamp::now(),
     };

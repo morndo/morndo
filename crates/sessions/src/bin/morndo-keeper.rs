@@ -33,7 +33,7 @@ async fn main() -> std::process::ExitCode {
     match sessions::keeper::server::run(config).await {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("morndo-keeper: {error}");
+            sessions::log!("morndo-keeper: {error}");
             std::process::ExitCode::FAILURE
         }
     }

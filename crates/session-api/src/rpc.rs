@@ -114,6 +114,8 @@ pub enum ErrorCode {
     ActionGone,
     /// The answer does not fit the action.
     AnswerMismatch,
+    /// An allow of a request that is cut in some view, without the fingerprint of the whole request.
+    RequestNotShown,
 }
 
 impl ErrorCode {
@@ -131,6 +133,7 @@ impl ErrorCode {
             Self::Running => -32004,
             Self::ActionGone => -32010,
             Self::AnswerMismatch => -32011,
+            Self::RequestNotShown => -32012,
         }
     }
 
