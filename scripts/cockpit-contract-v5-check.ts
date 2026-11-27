@@ -255,6 +255,15 @@ async function main() {
     const r = await tom.call(method, params);
     ok(r.error?.code === -32050, `L5 a watcher gets -32050 for ${method} (${short(r)})`);
   }
+  // rights hold for every call and every event: a person whose access is taken away stops hearing the session at once
+  await act(hub.url, { type: "access.set", topicId: "content", personId: "lea-brandt", access: { kind: "view", stages: [] } });
+  const leaHeard = lea.of(c.sid).length;
+  await owner.call("session.subscribe", { sessionId: c.sid });
+  await owner.call("session.send", { sessionId: c.sid, text: "SCENARIO hello" });
+  const ownerHeard = await owner.waitFor(() => owner.of(c.sid).some(e => e.event.type === "item.delta" && /Hello from the fake/.test(e.event.text ?? "")), 10000, "owner hears c").catch(() => false);
+  await sleep(300);
+  const leaGet = await lea.call("session.get", { sessionId: c.sid });
+  ok(ownerHeard && lea.of(c.sid).length === leaHeard && leaGet.error?.code === -32050, `L5 once Lea is a watcher she hears nothing more of the session and gets -32050 (${lea.of(c.sid).length - leaHeard} new events, ${short(leaGet.error)})`);
 
   // L6 the relay passes only what clients may do; lane lifecycle goes through the hub's commands
   for (const method of ["session.create", "session.stop", "session.remove", "session.restart", "session.list"]) {
