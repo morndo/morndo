@@ -70,25 +70,31 @@ final class BriefTests: XCTestCase {
         waitText(app.el("brief.decisions"), contains: "3 open")
     }
 
-    /// "Done while you slept" lists what agents decided overnight, each with Undo where it can still be undone.
+    /// "Done while you slept" lists what agents decided overnight, each with Undo while it can still be undone: the row
+    /// is undoable and its window (undoUntilAt) is still open by the hub's clock, which the hub sends as its Date header.
     @MainActor func testOvernightUndo() async throws {
         let gtm = try await Pool.fresh("gtm")
-        let brief = try await Standin(base: gtm).get("/brief")
+        let (brief, hubNow) = try await Standin(base: gtm).getWithClock("/brief")
         let app = launchApp(gtm: gtm)
         waitExists(app.el("brief.overnight"))
         let rows = (brief["overnight"] as? [[String: Any]]) ?? []
         XCTAssertFalse(rows.isEmpty)
+        let iso = ISO8601DateFormatter()
+        var open: [String] = []
         for row in rows {
             let id = row["id"] as? String ?? ""
             waitExists(app.el("brief.overnight.\(id)"))
+            let until = (row["undoUntilAt"] as? String).flatMap { iso.date(from: $0) }
+            let canUndo = (row["undoable"] as? Bool) == true && (until.map { $0 > hubNow } ?? false)
             let undo = app.el("brief.overnight.\(id).undo")
-            if (row["undoable"] as? Bool) == true {
-                XCTAssertTrue(undo.exists, "overnight \(id) offers Undo")
+            if canUndo {
+                open.append(id)
+                XCTAssertTrue(undo.exists, "overnight \(id) offers Undo while its window is open")
             } else {
-                XCTAssertFalse(undo.exists && undo.isEnabled, "overnight \(id) was sent outside and offers no Undo")
+                XCTAssertFalse(undo.exists && undo.isEnabled, "overnight \(id) offers no Undo: it was sent outside or its window has passed")
             }
         }
-        let first = rows.first { ($0["undoable"] as? Bool) == true }?["id"] as? String ?? "o1"
+        let first = try XCTUnwrap(open.first, "at least one overnight row can still be undone")
         app.el("brief.overnight.\(first).undo").click()
         waitExists(app.el("brief.overnight.\(first).redo"))
     }
