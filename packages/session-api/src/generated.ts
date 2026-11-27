@@ -127,6 +127,11 @@ export type Event =
       item:
         | {
             /**
+             * The client name of the connection that sent it; null for a subagent's prompt and anything else Claude
+             * Code wrote. It comes from the connection's own identity, never from a parameter.
+             */
+            by?: string | null;
+            /**
              * The item's id.
              */
             itemId: string;
@@ -346,6 +351,13 @@ export type Event =
     }
   | {
       /**
+       * The client name of the connection that asked; from its own identity, never from a parameter.
+       */
+      by?: string | null;
+      type: "interrupted";
+    }
+  | {
+      /**
        * The new model.
        */
       model?: string | null;
@@ -514,6 +526,11 @@ export type Timestamp = string;
  */
 export type Item =
   | {
+      /**
+       * The client name of the connection that sent it; null for a subagent's prompt and anything else Claude
+       * Code wrote. It comes from the connection's own identity, never from a parameter.
+       */
+      by?: string | null;
       /**
        * The item's id.
        */
@@ -1074,6 +1091,11 @@ export interface PendingAction {
    * The tool call concerned.
    */
   toolUseId: string;
+  /**
+   * Whether `input` (and `plan`) were cut to 64 KiB for this view. The live `action.requested` event carries
+   * them whole, and answering hands Claude Code the original.
+   */
+  truncated?: boolean;
 }
 /**
  * One question of an `AskUserQuestion` action.
@@ -1184,6 +1206,11 @@ export interface EventEnvelope {
          */
         item:
           | {
+              /**
+               * The client name of the connection that sent it; null for a subagent's prompt and anything else Claude
+               * Code wrote. It comes from the connection's own identity, never from a parameter.
+               */
+              by?: string | null;
               /**
                * The item's id.
                */
@@ -1401,6 +1428,13 @@ export interface EventEnvelope {
          */
         tools: string[];
         type: "claude.init";
+      }
+    | {
+        /**
+         * The client name of the connection that asked; from its own identity, never from a parameter.
+         */
+        by?: string | null;
+        type: "interrupted";
       }
     | {
         /**
@@ -1724,6 +1758,11 @@ export interface ItemResult {
   item:
     | {
         /**
+         * The client name of the connection that sent it; null for a subagent's prompt and anything else Claude
+         * Code wrote. It comes from the connection's own identity, never from a parameter.
+         */
+        by?: string | null;
+        /**
          * The item's id.
          */
         itemId: string;
@@ -2024,6 +2063,11 @@ export interface PendingAction1 {
    * The tool call concerned.
    */
   toolUseId: string;
+  /**
+   * Whether `input` (and `plan`) were cut to 64 KiB for this view. The live `action.requested` event carries
+   * them whole, and answering hands Claude Code the original.
+   */
+  truncated?: boolean;
 }
 /**
  * A request or, without an `id`, a notification sent by a client.
