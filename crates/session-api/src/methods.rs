@@ -1,0 +1,219 @@
+//! Parameters and results of the methods.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+pub use crate::event::McpServer;
+use crate::session::{SessionInfo, SessionState};
+
+/// The client's name and version.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientInfo {
+    /// The name; it is what `action.resolved` reports in `by`. On the socket it is the client's own word; a relay
+    /// that serves several people (the hub) sets it to the person who answered.
+    pub name: String,
+    /// The version.
+    pub version: String,
+}
+
+/// The server's name and version.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerInfo {
+    /// The name.
+    pub name: String,
+    /// The version.
+    pub version: String,
+}
+
+/// `initialize` params.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct InitializeParams {
+    /// The protocol version the client speaks; the major number must match the server's.
+    pub protocol_version: String,
+    /// The client.
+    pub client: ClientInfo,
+}
+
+/// `initialize` result.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct InitializeResult {
+    /// The protocol version the server speaks.
+    pub protocol_version: String,
+    /// The server.
+    pub server: ServerInfo,
+    /// The engines it offers.
+    pub engines: Vec<String>,
+}
+
+/// `session.list` result.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ListResult {
+    /// Every session, oldest first.
+    pub sessions: Vec<SessionInfo>,
+}
+
+/// Params of the methods that take only a session.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionParams {
+    /// The session.
+    pub session_id: String,
+}
+
+/// A result that holds one session.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionResult {
+    /// The session.
+    pub session: SessionInfo,
+}
+
+/// `session.subscribe` params.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscribeParams {
+    /// The session.
+    pub session_id: String,
+    /// The first sequence number wanted. Without it, or when the daemon no longer holds it, the client
+    /// gets a snapshot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_seq: Option<u64>,
+}
+
+/// `session.send` params.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SendParams {
+    /// The session.
+    pub session_id: String,
+    /// The message.
+    pub text: String,
+}
+
+/// `session.setModel` params.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SetModelParams {
+    /// The session.
+    pub session_id: String,
+    /// The model.
+    pub model: String,
+}
+
+/// `session.setPermissionMode` params.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SetPermissionModeParams {
+    /// The session.
+    pub session_id: String,
+    /// The mode, such as `acceptEdits`, `plan` or `default`.
+    pub mode: String,
+}
+
+/// `session.input` params.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct InputParams {
+    /// The session.
+    pub session_id: String,
+    /// The bytes to type, base64.
+    pub data: String,
+}
+
+/// `session.resize` params.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ResizeParams {
+    /// The session.
+    pub session_id: String,
+    /// Width in columns.
+    pub cols: u16,
+    /// Height in rows.
+    pub rows: u16,
+}
+
+/// `session.stop` params.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StopParams {
+    /// The session.
+    pub session_id: String,
+    /// Kill the process at once instead of asking it to finish.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub force: Option<bool>,
+}
+
+/// `session.restart` params.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RestartParams {
+    /// The session.
+    pub session_id: String,
+    /// Environment variables for the new process. Values are never stored, so after a daemon restart
+    /// the client must give them again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env: Option<std::collections::BTreeMap<String, String>>,
+}
+
+/// `session.history` params.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryParams {
+    /// The session.
+    pub session_id: String,
+    /// Return the items before this one (an `itemId`); without it, the newest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+    /// At most this many items (default 50, most 200).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+/// `session.history` result.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryResult {
+    /// The items, oldest first; item text over 64 KiB is cut and marked `truncated`.
+    pub items: Vec<crate::event::Item>,
+    /// Whether there are items older than the first returned.
+    pub more: bool,
+}
+
+/// `session.item` params.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemParams {
+    /// The session.
+    pub session_id: String,
+    /// The item.
+    pub item_id: String,
+}
+
+/// `session.item` result.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemResult {
+    /// The item, whole.
+    pub item: crate::event::Item,
+}
+
+/// The params of a `session.resync` notification: the subscription to this session ended because the client
+/// fell too far behind; subscribe again (with a `fromSeq` it still holds, or for a snapshot).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ResyncNotice {
+    /// The session.
+    pub session_id: String,
+    /// The sequence number of the newest event at that moment.
+    pub last_seq: u64,
+}
+
+/// The state a session can be in once it no longer runs.
+pub fn is_final(state: SessionState) -> bool {
+    matches!(state, SessionState::Exited | SessionState::Failed)
+}
