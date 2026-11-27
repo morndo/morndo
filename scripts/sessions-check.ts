@@ -78,6 +78,7 @@ function valid(def: string, value: unknown, what: string) {
 
 // ---- a daemon in its own directories
 type Ready = { ready: true; socket: string; ws: string | null; pid: number; version: string };
+const daemons: Daemon[] = []; // every daemon started, so the final cleanup stops them even when a scenario failed half way
 class Daemon {
   proc!: ChildProcess; ready!: Ready; logs = "";
   readonly root: string;
@@ -96,6 +97,7 @@ class Daemon {
     }
     args.push(...(this.opts.extraArgs ?? []));
     this.proc = spawn(SESSIOND, args, { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, FAKE_CLAUDE_LOG: this.fakeLog } });
+    daemons.push(this);
     this.ready = await new Promise<Ready>((resolveReady, reject) => {
       let out = "";
       const timer = setTimeout(() => reject(new Error(`no ready line in 15 s: ${out.slice(0, 400)} ${this.logs.slice(0, 400)}`)), 15000);
@@ -813,6 +815,8 @@ async function main() {
   }
 }
 try { await main(); } finally {
+  // every daemon still running (a scenario failed before its teardown) stops its sessions and goes
+  for (const d of daemons.slice().reverse()) { if (d.ready && d.proc?.exitCode === null && !d.proc.signalCode) await d.teardown(); }
   // the final sweep: a session process still alive (a scenario failed half way) is stopped, so its keeper exits too
   for (const r of roots) {
     const fake = join(r, "fake");
