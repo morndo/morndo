@@ -254,9 +254,11 @@ async function main() {
   await owner.call("session.subscribe", { sessionId: big.sid, fromSeq: 1 });
   const bigAsk = await owner.waitFor(() => owner.of(big.sid).find(e => e.event.type === "action.requested")?.event.action, 20000, "big action").catch(() => undefined);
   ok(bigAsk && JSON.stringify(bigAsk.input ?? {}).length > 3_000_000 && !owner.closed, `L3 a 3 MB event passes the relay whole and the connection stays open (${JSON.stringify(bigAsk?.input ?? {}).length} bytes)`);
-  await owner.call("session.answer", { sessionId: big.sid, actionId: bigAsk?.actionId, answer: { kind: "allow" } });
+  const wholeBig = await owner.call("session.action", { sessionId: big.sid, actionId: bigAsk?.actionId });
+  ok(JSON.stringify(wholeBig.result?.action?.input ?? {}).length > 3_000_000 && wholeBig.result?.action?.inputSha256 === bigAsk?.inputSha256, `L3 the owner fetches a big request whole through the relay (session.action) (${short(wholeBig.error ?? "whole")})`);
+  await owner.call("session.answer", { sessionId: big.sid, actionId: bigAsk?.actionId, answer: { kind: "allow", inputSha256: wholeBig.result?.action?.inputSha256 } });
   const intact = await owner.waitFor(() => streamed(owner, big.sid).includes("content intact: true"), 15000, "intact").then(() => true, () => false);
-  ok(intact, "L3 an answer through the relay hands the CLI its original 3 MB input");
+  ok(intact, "L3 an answer through the relay, with the request's fingerprint, hands the CLI its original 3 MB input");
 
   // L4 a question waits for the owner, shows on the lane, is answered through the relay
   const ownerFeed = feed(hub.url); await ownerFeed.opened;
@@ -299,7 +301,7 @@ async function main() {
   ok(r2?.by === "lea-brandt", `L5 the answer is credited to Lea (${short(r2)})`);
   const tomSend = await tom.call("session.send", { sessionId: c.sid, text: "hi" });
   ok(tomSend.error?.code === -32050, "L5 a watcher may not write to a session");
-  for (const [method, params] of [["session.history", { sessionId: c.sid }], ["session.item", { sessionId: c.sid, itemId: "x" }], ["session.get", { sessionId: c.sid }], ["session.interrupt", { sessionId: c.sid }], ["session.setPermissionMode", { sessionId: c.sid, mode: "acceptEdits" }], ["session.setModel", { sessionId: c.sid, model: "sonnet" }]] as const) {
+  for (const [method, params] of [["session.history", { sessionId: c.sid }], ["session.item", { sessionId: c.sid, itemId: "x" }], ["session.get", { sessionId: c.sid }], ["session.interrupt", { sessionId: c.sid }], ["session.action", { sessionId: c.sid, actionId: "x" }], ["session.setPermissionMode", { sessionId: c.sid, mode: "acceptEdits" }], ["session.setModel", { sessionId: c.sid, model: "sonnet" }]] as const) {
     const r = await tom.call(method, params);
     ok(r.error?.code === -32050, `L5 a watcher gets -32050 for ${method} (${short(r)})`);
   }
