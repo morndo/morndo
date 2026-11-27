@@ -29,7 +29,7 @@ fn events_are_tagged_by_type_and_camel_cased() {
 #[test]
 fn answers_use_a_kind_tag() {
     let answer: Answer = serde_json::from_value(json!({"kind": "approvePlan"})).unwrap();
-    assert_eq!(answer, Answer::ApprovePlan);
+    assert_eq!(answer, Answer::ApprovePlan { input_sha256: None });
     let answer: Answer = serde_json::from_value(
         json!({"kind": "answers", "answers": {"Q?": ["a", "b"], "R?": "free text"}}),
     )
@@ -49,7 +49,8 @@ fn answers_use_a_kind_tag() {
         allow,
         Answer::Allow {
             updated_input: None,
-            remember: Some(true)
+            remember: Some(true),
+            input_sha256: None,
         }
     );
     assert!(serde_json::from_value::<Answer>(json!({"kind": "shrug"})).is_err());
