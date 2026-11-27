@@ -269,6 +269,12 @@ const scenarios = {
     await out({ type: "user", message: { role: "user", content: [{ type: "text", text: "<local-command-stdout>Compacted </local-command-stdout>" }] }, parent_tool_use_id: null, ...common() });
     await result("success", "");
   },
+  async lifecycle() {
+    // Claude Code 2.1.332 sends command_lifecycle frames the runtime has no use for yet (recorded run 3)
+    for (const state of ["started", "started", "completed"]) await out({ type: "command_lifecycle", command_uuid: turn?.uuids?.[0] ?? uuid(), state, ...common() });
+    await streamText("Hello from the fake.");
+    await result("success", "Hello from the fake.");
+  },
   async longcommand() {
     // a permission whose dangerous part sits past what a short preview shows, and whose description tries to look
     // like the client's own lines (a forged status line, a right-to-left override)
