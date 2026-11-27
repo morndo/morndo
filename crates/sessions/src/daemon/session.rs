@@ -964,8 +964,27 @@ impl Actor {
     }
 
     /// The process is over: nothing more can be written to it.
+    /// Everything that belonged to the previous run of the process is dropped in one place, so a restart cannot
+    /// leave part of the old run behind (a session that reads idle yet refuses messages as "stopping").
+    fn reset_for_new_run(&mut self) {
+        self.link = None;
+        self.stopping = false;
+        self.issued.clear();
+        self.resolving.clear();
+        self.handshake_deadline = None;
+        for flight in self.inflight.drain(..) {
+            if let Some(reply) = flight.reply {
+                let _ = reply.send(Err(err(ErrorCode::NotRunning, "the session was restarted")));
+            }
+        }
+        for (_, _, reply) in std::mem::take(&mut self.waiting_answers) {
+            let _ = reply.send(Err(err(ErrorCode::NotRunning, "the session was restarted")));
+        }
+    }
+
     fn ended(&mut self) {
         self.link = None;
+        self.stopping = false;
         self.handshake_deadline = None;
         for flight in self.inflight.drain(..) {
             if let Some(reply) = flight.reply {
@@ -1459,8 +1478,7 @@ impl Actor {
             Engine::Claude => Eng::Claude(ClaudeEngine::new(self.meta.run)),
             Engine::Pty => Eng::Pty(PtyEngine::new()),
         };
-        self.link = None;
-        self.issued.clear();
+        self.reset_for_new_run();
         self.saved_checkpoint = Value::Null;
         pending.events.push(Event::State {
             state: SessionState::Starting,
