@@ -239,7 +239,7 @@ async function runTurn(msg) {
 }
 
 const rl = createInterface({ input: process.stdin });
-rl.on("line", async line => {
+async function onLine(line) {
   if (!line.trim()) return;
   appendFileSync(`${base}.stdin.jsonl`, line + "\n");
   let msg;
@@ -285,8 +285,9 @@ rl.on("line", async line => {
     if (busy) { queue.push(msg); return; }
     void runTurn(msg);
   }
-});
-rl.on("close", async () => {
+}
+rl.on("line", line => { void onLine(line); });
+async function onClose() {
   // stdin closed: a pending question is cancelled the way Claude Code does it, then the process exits
   if (pending.size > 0) {
     for (const [rid, p] of pending) {
@@ -300,7 +301,8 @@ rl.on("close", async () => {
   }
   await outQueue;
   process.exit(0);
-});
+}
+rl.on("close", () => { void onClose(); });
 process.on("SIGTERM", () => process.exit(143));
 process.on("SIGINT", () => { if (turn) turn.aborted = true; });
 writeFileSync(`${base}.pid`, String(process.pid));
