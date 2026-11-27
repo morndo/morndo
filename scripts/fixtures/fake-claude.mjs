@@ -1,0 +1,307 @@
+#!/usr/bin/env node
+// A stand-in for Claude Code's structured mode (--input-format/--output-format stream-json with the control protocol),
+// for scripts/sessions-check.ts. It is locked with the check. Its frames copy the shapes Claude Code 2.1.332 wrote in
+// three recorded runs (.keryx/runs/mac-foundation/evidence/claude-stream-json-run*.jsonl): initialize, system/init,
+// stream_event deltas, assistant and user messages, can_use_tool requests, control_cancel_request, interrupt receipts,
+// rate_limit_event, system/api_retry and result. What it does is chosen by the user message: "SCENARIO <name> [arg]".
+//
+// It writes its arguments, every stdin frame and every stdout frame to $FAKE_CLAUDE_LOG/<session-id>.*, so the check can
+// prove what the runtime sent. It never writes the value of an environment variable anywhere, only whether it is set
+// and its SHA-256.
+
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+
+const argv = process.argv.slice(2);
+const flag = name => {
+  const i = argv.findIndex(a => a === name || a.startsWith(`${name}=`));
+  if (i < 0) return undefined;
+  const a = argv[i];
+  return a.includes("=") ? a.slice(a.indexOf("=") + 1) : argv[i + 1];
+};
+const has = name => argv.some(a => a === name || a.startsWith(`${name}=`));
+const resume = flag("--resume");
+const sessionId = flag("--session-id") ?? resume ?? randomUUID();
+const logDir = process.env.FAKE_CLAUDE_LOG ?? "/tmp";
+mkdirSync(logDir, { recursive: true });
+const base = join(logDir, sessionId);
+const secret = process.env.MORNDO_TEST_SECRET;
+const runId = randomUUID();
+appendFileSync(`${base}.runs.jsonl`, JSON.stringify({
+  runId, pid: process.pid, argv, cwd: process.cwd(), resume: resume ?? null,
+  resumeInterruptedTurn: process.env.CLAUDE_CODE_RESUME_INTERRUPTED_TURN ?? null,
+  claudeConfigDir: process.env.CLAUDE_CONFIG_DIR ?? null,
+  secretSet: secret !== undefined, secretSha256: secret === undefined ? null : createHash("sha256").update(secret).digest("hex"),
+  stdinIsTty: process.stdin.isTTY ?? false, stdoutIsTty: process.stdout.isTTY ?? false,
+}) + "\n");
+
+const model = flag("--model") ?? "claude-haiku-5-5";
+let permissionMode = flag("--permission-mode") ?? "default";
+const CAPABILITIES = ["interrupt_receipt_v1", "interrupt_cancel_queued_v1", "ask_user_question_unanswered_v1"];
+
+let outQueue = Promise.resolve();
+function out(obj) {
+  const line = JSON.stringify(obj) + "\n";
+  appendFileSync(`${base}.stdout.jsonl`, line);
+  outQueue = outQueue.then(() => new Promise(resolve => { if (process.stdout.write(line)) resolve(); else process.stdout.once("drain", resolve); }));
+  return outQueue;
+}
+function raw(text) {
+  outQueue = outQueue.then(() => new Promise(resolve => { if (process.stdout.write(text)) resolve(); else process.stdout.once("drain", resolve); }));
+  return outQueue;
+}
+const uuid = () => randomUUID();
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const common = () => ({ session_id: sessionId, uuid: uuid() });
+
+let initialized = false;
+let turn = null; // { aborted, cancel }
+const pending = new Map(); // request_id -> { resolve, toolUseId, toolName }
+const queue = [];
+let busy = false;
+
+function systemInit() {
+  return out({
+    type: "system", subtype: "init", cwd: process.cwd(), model, permissionMode, claude_code_version: "2.1.332-fake",
+    capabilities: CAPABILITIES, tools: ["Bash", "Edit", "Read", "Write", "AskUserQuestion", "ExitPlanMode"],
+    mcp_servers: [{ name: "example-docs", status: "connected" }], apiKeySource: "none", output_style: "default", ...common(),
+  });
+}
+async function streamText(text, chunk = 4, delay = 0) {
+  const msgId = `msg_${uuid().slice(0, 12)}`;
+  await out({ type: "stream_event", event: { type: "message_start", message: { id: msgId, role: "assistant", model } }, parent_tool_use_id: null, ...common() });
+  await out({ type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } }, parent_tool_use_id: null, ...common() });
+  for (let i = 0; i < text.length; i += chunk) {
+    if (turn?.aborted) break;
+    await out({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: text.slice(i, i + chunk) } }, parent_tool_use_id: null, ...common() });
+    if (delay) await sleep(delay);
+  }
+  await out({ type: "stream_event", event: { type: "content_block_stop", index: 0 }, parent_tool_use_id: null, ...common() });
+  await out({ type: "assistant", message: { id: msgId, role: "assistant", model, content: [{ type: "text", text }] }, parent_tool_use_id: null, ...common() });
+  await out({ type: "stream_event", event: { type: "message_delta", delta: { stop_reason: "end_turn" } }, parent_tool_use_id: null, ...common() });
+  await out({ type: "stream_event", event: { type: "message_stop" }, parent_tool_use_id: null, ...common() });
+}
+async function toolUse(name, input) {
+  const id = `toolu_${uuid().replace(/-/g, "").slice(0, 20)}`;
+  await out({ type: "assistant", message: { id: `msg_${uuid().slice(0, 12)}`, role: "assistant", model, content: [{ type: "tool_use", id, name, input }] }, parent_tool_use_id: null, ...common() });
+  return id;
+}
+function toolResult(toolUseId, content, isError = false) {
+  return out({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: toolUseId, content, is_error: isError }] }, parent_tool_use_id: null, ...common() });
+}
+function ask(request) {
+  const requestId = uuid();
+  return new Promise(resolve => {
+    pending.set(requestId, { resolve, toolUseId: request.tool_use_id, toolName: request.tool_name });
+    out({ type: "control_request", request_id: requestId, request: { subtype: "can_use_tool", ...request } });
+    if (turn) turn.lastRequestId = requestId;
+  });
+}
+let cost = 0;
+async function result(subtype = "success", text = "done", extra = {}) {
+  cost += 0.0012;
+  await out({
+    type: "result", subtype, is_error: subtype !== "success", result: subtype === "success" ? text : undefined,
+    total_cost_usd: Number(cost.toFixed(6)), duration_ms: 1234, duration_api_ms: 1000, num_turns: 1,
+    usage: { input_tokens: 8, output_tokens: 42, cache_read_input_tokens: 1000, cache_creation_input_tokens: 0 },
+    permission_denials: extra.denials ?? [], terminal_reason: extra.terminalReason ?? (subtype === "success" ? "completed" : "aborted_tools"), ...common(),
+  });
+}
+
+const QUESTIONS = [
+  { question: "Which file name should I use?", header: "File name", options: [{ label: "alpha.txt", description: "The first name" }, { label: "beta.txt", description: "The second name" }], multiSelect: false },
+  { question: "Which sections should the file have?", header: "Sections", options: [{ label: "Intro", description: "An opening" }, { label: "Summary", description: "A closing" }, { label: "Links", description: "References" }], multiSelect: true },
+];
+const SUGGESTION = [{ type: "addRules", rules: [{ toolName: "Write", ruleContent: "notes/**" }], behavior: "allow", destination: "session" }];
+
+const scenarios = {
+  async hello() { await streamText("Hello from the fake. Ünïcödé ✓ 日本語 🙂", 5); await result("success", "Hello from the fake. Ünïcödé ✓ 日本語 🙂"); },
+  async unicode() {
+    const text = "RTL שלום · CJK 漢字かな · emoji 👩‍💻🧪 · combining é · ANSI \u001b[31mred\u001b[0m · tab\tend";
+    await streamText(text, 3);
+    await result("success", text);
+  },
+  async permission(arg) {
+    const input = { file_path: `${process.cwd()}/notes/hello.txt`, content: "hi\n" };
+    const tid = await toolUse("Write", input);
+    const answer = await ask({ tool_name: "Write", display_name: "Write", description: "notes/hello.txt", input, permission_suggestions: SUGGESTION, tool_use_id: tid });
+    if (turn?.aborted) return;
+    if (answer.behavior === "allow") {
+      await toolResult(tid, `File created successfully at: ${answer.updatedInput?.file_path ?? input.file_path}`);
+      await streamText("Created the file.");
+      await result("success", "Created the file.");
+    } else {
+      await toolResult(tid, answer.message ?? "denied", true);
+      await streamText("I will not write the file.");
+      await result("success", "I will not write the file.", { denials: [{ tool_name: "Write", tool_use_id: tid, tool_input: input }] });
+    }
+  },
+  async bash() {
+    const input = { command: "echo hello > notes.md", description: "Write notes.md" };
+    const tid = await toolUse("Bash", input);
+    const answer = await ask({ tool_name: "Bash", display_name: "Bash", description: "Write notes.md", input, tool_use_id: tid, default_to_no: true, suppress_always_allow_rule: true, decision_reason: "\u001b[1mWrites a file\u001b[0m", decision_reason_type: "rule" });
+    if (turn?.aborted) return;
+    await toolResult(tid, answer.behavior === "allow" ? "ok" : answer.message, answer.behavior !== "allow");
+    await result("success", "bash done");
+  },
+  async question() {
+    const input = { questions: QUESTIONS };
+    const tid = await toolUse("AskUserQuestion", input);
+    const answer = await ask({ tool_name: "AskUserQuestion", display_name: "AskUserQuestion", input, tool_use_id: tid, requires_user_interaction: true });
+    if (turn?.aborted) return;
+    if (answer.behavior === "allow") {
+      const pairs = Object.entries(answer.updatedInput?.answers ?? {}).map(([q, a]) => `"${q}"="${Array.isArray(a) ? a.join(", ") : a}"`).join(", ");
+      await toolResult(tid, `Your questions have been answered: ${pairs}. You can now continue with the user's answers in mind.`);
+      await result("success", `answers: ${pairs}`);
+    } else {
+      await toolResult(tid, answer.message ?? "declined", true);
+      await result("success", "no answers");
+    }
+  },
+  async plan() {
+    const input = { plan: "# Plan: create notes.md\n\n- Write one line, `hello`.\n- Read it back." };
+    const tid = await toolUse("ExitPlanMode", input);
+    const answer = await ask({ tool_name: "ExitPlanMode", display_name: "ExitPlanMode", input, tool_use_id: tid });
+    if (turn?.aborted) return;
+    if (answer.behavior === "allow") { permissionMode = "default"; await toolResult(tid, "User has approved your plan. You can now start coding."); await result("success", "plan approved"); }
+    else { await toolResult(tid, answer.message ?? "rejected", true); await result("success", `plan rejected: ${answer.message}`); }
+  },
+  async withdraw() {
+    const input = { file_path: `${process.cwd()}/w.txt`, content: "w" };
+    const tid = await toolUse("Write", input);
+    const p = ask({ tool_name: "Write", display_name: "Write", description: "w.txt", input, tool_use_id: tid });
+    await sleep(800);
+    const rid = turn.lastRequestId;
+    pending.delete(rid);
+    await out({ type: "control_cancel_request", request_id: rid });
+    await toolResult(tid, "The request was withdrawn.", true);
+    await result("success", "withdrawn");
+    void p;
+  },
+  async slow() {
+    await out({ type: "system", subtype: "status", status: "requesting", ...common() });
+    for (let i = 0; i < 150 && !turn?.aborted; i++) {
+      await out({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: `.` } }, parent_tool_use_id: null, ...common() });
+      await sleep(200);
+    }
+    if (!turn?.aborted) await result("success", "slow done");
+  },
+  async ticks(arg) {
+    const n = Number(arg ?? 40);
+    for (let i = 1; i <= n && !turn?.aborted; i++) { await streamText(`tick ${i};`, 50); await sleep(100); }
+    if (!turn?.aborted) await result("success", `ticks ${n}`);
+  },
+  async flood(arg) {
+    const n = Number(arg ?? 20000);
+    const msgId = `msg_${uuid().slice(0, 12)}`;
+    await out({ type: "stream_event", event: { type: "message_start", message: { id: msgId, role: "assistant", model } }, parent_tool_use_id: null, ...common() });
+    await out({ type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } }, parent_tool_use_id: null, ...common() });
+    for (let i = 0; i < n; i++) await out({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: `${i % 10}` } }, parent_tool_use_id: null, ...common() });
+    let text = ""; for (let i = 0; i < n; i++) text += `${i % 10}`;
+    await out({ type: "assistant", message: { id: msgId, role: "assistant", model, content: [{ type: "text", text }] }, parent_tool_use_id: null, ...common() });
+    await result("success", `flood ${n}`);
+  },
+  async crash(arg) { await streamText("about to crash"); await outQueue; process.exit(Number(arg ?? 3)); },
+  async ratelimit() {
+    await out({ type: "rate_limit_event", rate_limit_info: { status: "allowed_warning", resetsAt: 1796043600, rateLimitType: "seven_day", overageStatus: "rejected", isUsingOverage: false, unifiedWindows: { seven_day: { utilization: 0.81, resetsAt: 1796043600, status: "allowed_warning" } } }, ...common() });
+    await out({ type: "system", subtype: "api_retry", attempt: 1, max_retries: 10, retry_delay_ms: 500, error_status: 529, error: "overloaded", ...common() });
+    await streamText("recovered");
+    await result("success", "recovered");
+  },
+  async garbage() {
+    await raw("this is not json\n");
+    await out({ type: "something_new_from_a_later_version", payload: { a: 1 }, ...common() });
+    await scenarios.hello();
+  },
+  async echo() {
+    // repeats the text of the user message back, so the check can see what reached the CLI
+    await streamText(`echo: ${turn.text}`);
+    await result("success", `echo: ${turn.text}`);
+  },
+};
+
+async function runTurn(msg) {
+  busy = true;
+  const content = msg.message?.content;
+  const text = typeof content === "string" ? content : (content ?? []).filter(c => c.type === "text").map(c => c.text).join("");
+  turn = { aborted: false, text };
+  await systemInit();
+  await out({ type: "system", subtype: "status", status: "requesting", ...common() });
+  const m = /^SCENARIO\s+(\S+)(?:\s+(\S+))?/.exec(text.trim());
+  const fn = m ? scenarios[m[1]] : scenarios.echo;
+  try { await (fn ?? scenarios.echo)(m?.[2]); }
+  finally {
+    turn = null; busy = false;
+    const next = queue.shift();
+    if (next) runTurn(next);
+  }
+}
+
+const rl = createInterface({ input: process.stdin });
+rl.on("line", async line => {
+  if (!line.trim()) return;
+  appendFileSync(`${base}.stdin.jsonl`, line + "\n");
+  let msg;
+  try { msg = JSON.parse(line); } catch { return; }
+  if (msg.type === "control_request") {
+    const req = msg.request ?? {};
+    if (req.subtype === "initialize") {
+      initialized = true;
+      await out({ type: "control_response", response: { subtype: "success", request_id: msg.request_id, response: {
+        account: { email: "owner@example.test", organization: "Example Org", subscriptionType: "Claude Max", apiProvider: "firstParty" },
+        models: [{ value: "default" }, { value: "opus" }, { value: "sonnet" }, { value: "haiku" }], current_permission_mode: permissionMode,
+        capabilities: CAPABILITIES, claude_code_version: "2.1.332-fake", session_state: busy ? "running" : "idle", pending_permission_requests: [], pid: process.pid,
+      } } });
+      return;
+    }
+    if (req.subtype === "interrupt") {
+      if (turn) {
+        turn.aborted = true;
+        for (const [rid, p] of pending) { pending.delete(rid); p.resolve({ behavior: "deny", message: "interrupted" }); }
+        await out({ type: "control_response", response: { subtype: "success", request_id: msg.request_id, response: { still_queued: queue.map(q => q.uuid ?? null).filter(Boolean) } } });
+        await out({ type: "user", message: { role: "user", content: [{ type: "text", text: "[Request interrupted by user]" }] }, parent_tool_use_id: null, ...common() });
+        await result("error_during_execution", "", { terminalReason: "aborted_streaming" });
+      } else {
+        await out({ type: "control_response", response: { subtype: "success", request_id: msg.request_id, response: { still_queued: [] } } });
+      }
+      return;
+    }
+    if (req.subtype === "set_permission_mode") { permissionMode = req.mode; await out({ type: "control_response", response: { subtype: "success", request_id: msg.request_id, response: {} } }); return; }
+    if (req.subtype === "set_model") { await out({ type: "control_response", response: { subtype: "success", request_id: msg.request_id, response: {} } }); return; }
+    await out({ type: "control_response", response: { subtype: "error", request_id: msg.request_id, error: `fake does not handle ${req.subtype}` } });
+    return;
+  }
+  if (msg.type === "control_response") {
+    const r = msg.response ?? {};
+    const p = pending.get(r.request_id);
+    if (!p) { appendFileSync(`${base}.late.jsonl`, line + "\n"); return; }
+    pending.delete(r.request_id);
+    p.resolve(r.subtype === "success" ? r.response : { behavior: "deny", message: r.error ?? "error" });
+    return;
+  }
+  if (msg.type === "user") {
+    if (!initialized) appendFileSync(`${base}.order.jsonl`, JSON.stringify({ userBeforeInitialize: true }) + "\n");
+    if (busy) { queue.push(msg); return; }
+    runTurn(msg);
+  }
+});
+rl.on("close", async () => {
+  // stdin closed: a pending question is cancelled the way Claude Code does it, then the process exits
+  if (pending.size > 0) {
+    for (const [rid, p] of pending) {
+      pending.delete(rid);
+      await toolResult(p.toolUseId, "The user doesn't want to proceed with this tool use. The tool use was rejected.", true);
+    }
+    await out({ type: "user", message: { role: "user", content: [{ type: "text", text: "[Request interrupted by user for tool use]" }] }, parent_tool_use_id: null, ...common() });
+    await result("error_during_execution", "", { terminalReason: "aborted_tools" });
+    await outQueue;
+    process.exit(1);
+  }
+  await outQueue;
+  process.exit(0);
+});
+process.on("SIGTERM", () => process.exit(143));
+process.on("SIGINT", () => { if (turn) turn.aborted = true; });
+writeFileSync(`${base}.pid`, String(process.pid));
