@@ -273,7 +273,7 @@ async function main() {
   const laneA = (await get(hub.url, `/lanes/${a.laneId}`)).body;
   const stopAct = (laneA?.acts ?? []).find((x: any) => x.id === "stop");
   ok(stopAct, `L6 a lane with a live session offers a Stop act (${short((laneA?.acts ?? []).map((x: any) => x.id))})`);
-  const stopped = await act(hub.url, { type: "lane.act", laneId: a.laneId, actId: "stop" });
+  const stopped = await act(hub.url, { type: "lane.act", laneId: a.laneId, act: "stop" });
   ok(stopped.status === 200, `L6 lane.act stop is accepted (${stopped.status} ${short(stopped.body)})`);
   let la: any;
   for (let i = 0; i < 80; i++) { la = (await get(hub.url, `/lanes/${a.laneId}`)).body; if (la?.session?.state === "exited") break; await sleep(100); }
@@ -319,7 +319,7 @@ async function main() {
   const tomType = await tom.call("session.input", { sessionId: tsid, data: Buffer.from("echo no\n").toString("base64") });
   const tomSize = await tom.call("session.resize", { sessionId: tsid, cols: 80, rows: 24 });
   ok(tomType.error?.code === -32050 && tomSize.error?.code === -32050, "L11 a watcher may neither type in nor resize a terminal lane");
-  const tStop = await act(hub.url, { type: "lane.act", laneId: t.body?.laneId, actId: "stop" });
+  const tStop = await act(hub.url, { type: "lane.act", laneId: t.body?.laneId, act: "stop" });
   let tl2: any;
   for (let i = 0; i < 80; i++) { tl2 = (await get(hub.url, `/lanes/${t.body?.laneId}`)).body; if (tl2?.session?.state === "exited") break; await sleep(100); }
   ok(tStop.status === 200 && tl2?.session?.state === "exited", `L11 stopping a terminal lane ends its shell (${short(tl2?.session)})`);
