@@ -63,7 +63,7 @@ const number = (value: number): string => (Number.isInteger(value) ? String(valu
 function colour(value: string): string {
   const hex = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.exec(value);
   if (hex) {
-    const digits = hex[1]!.length === 3 ? [...hex[1]!].map(char => char + char).join("") : hex[1]!;
+    const digits = hex[1]!.length === 3 ? hex[1]!.split("").map(char => char + char).join("") : hex[1]!;
     return `RGBA(hex: 0x${digits.toUpperCase()})`;
   }
   const rgba = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*(?:,\s*([\d.]+)\s*)?\)$/.exec(value);
