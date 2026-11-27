@@ -45,6 +45,10 @@ final class CoreHub: Hub, @unchecked Sendable {
         client.close()
     }
 
+    var clockOffset: TimeInterval? {
+        client.clockOffsetMillis().map { Double($0) / 1000 }
+    }
+
     private static func failure(_ error: any Error) -> HubFailure {
         guard let error = error as? MorndoCore.HubError else { return .unreachable("\(error)") }
         switch error {
