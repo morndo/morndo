@@ -25,9 +25,48 @@ pub struct Conn {
     /// One worker per session this connection talks to, so its requests to one session keep their order while
     /// requests to different sessions never wait for each other.
     pub lanes: Mutex<std::collections::HashMap<String, tokio::sync::mpsc::UnboundedSender<Value>>>,
+    /// How many requests are being handled.
+    pub inflight: std::sync::atomic::AtomicUsize,
+    /// Woken when `inflight` falls to zero.
+    pub idle: tokio::sync::Notify,
 }
 
+/// The most sessions one connection may be working with at once.
+const MAX_ACTIVE_SESSIONS: usize = 256;
+
 impl Conn {
+    fn begin(&self) {
+        self.inflight
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn finish(&self) {
+        if self
+            .inflight
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst)
+            == 1
+        {
+            self.idle.notify_waiters();
+        }
+    }
+
+    /// Waits (at most `limit`) until every request taken so far has been answered, so a client that is done
+    /// sending still gets its replies.
+    pub async fn wait_idle(&self, limit: std::time::Duration) {
+        let end = tokio::time::Instant::now() + limit;
+        while self.inflight.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+            let waiting = self.idle.notified();
+            tokio::pin!(waiting);
+            waiting.as_mut().enable();
+            if self.inflight.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+                break;
+            }
+            if tokio::time::timeout_at(end, waiting).await.is_err() {
+                break;
+            }
+        }
+    }
+
     pub(super) fn reference(&self) -> ConnRef {
         ConnRef {
             id: self.id,
@@ -87,25 +126,56 @@ pub async fn submit(daemon: &Arc<Daemon>, conn: &Arc<Conn>, line: &str) {
     let lane = value["params"]["sessionId"].as_str().map(str::to_owned);
     match lane {
         None => {
-            let (daemon, conn) = (daemon.clone(), conn.clone());
-            tokio::spawn(async move { handle_value(&daemon, &conn, value).await });
-        }
-        Some(session) => {
-            let mut lanes = conn.lanes.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(tx) = lanes.get(&session)
-                && tx.send(value.clone()).is_ok()
-            {
-                return;
-            }
-            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
-            let _ = tx.send(value);
-            lanes.insert(session, tx);
+            conn.begin();
             let (daemon, conn) = (daemon.clone(), conn.clone());
             tokio::spawn(async move {
-                while let Some(value) = rx.recv().await {
-                    handle_value(&daemon, &conn, value).await;
-                }
+                handle_value(&daemon, &conn, value).await;
+                conn.finish();
             });
+        }
+        Some(session) => {
+            // a session that does not exist costs nothing that lasts: answered here, no worker, no entry
+            if !daemon.exists(&session).await {
+                handle_value(daemon, conn, value).await;
+                return;
+            }
+            let mut lanes = conn.lanes.lock().unwrap_or_else(|e| e.into_inner());
+            if !lanes.contains_key(&session) {
+                if lanes.len() >= MAX_ACTIVE_SESSIONS {
+                    drop(lanes);
+                    let id = value.get("id").and_then(id_of);
+                    conn.send(&Response::err(
+                        id,
+                        error(
+                            ErrorCode::InvalidParams,
+                            "too many sessions in use on one connection",
+                        ),
+                    ));
+                    return;
+                }
+                let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
+                lanes.insert(session.clone(), tx);
+                let (daemon, conn, session) = (daemon.clone(), conn.clone(), session.clone());
+                tokio::spawn(async move {
+                    while let Some(value) = rx.recv().await {
+                        handle_value(&daemon, &conn, value).await;
+                        conn.finish();
+                        // a worker with nothing waiting goes away, under the lock a sender takes, so no request
+                        // can be queued behind its back
+                        let mut lanes = conn.lanes.lock().unwrap_or_else(|e| e.into_inner());
+                        if rx.is_empty() {
+                            lanes.remove(&session);
+                            return;
+                        }
+                    }
+                });
+            }
+            if let Some(tx) = lanes.get(&session) {
+                conn.begin();
+                if tx.send(value).is_err() {
+                    conn.finish();
+                }
+            }
         }
     }
 }
@@ -389,6 +459,18 @@ async fn dispatch(
             let handle = daemon.get(&p.session_id).await?;
             handle
                 .call(|reply| Cmd::Restart { env: p.env, reply })
+                .await
+                .map(Some)
+        }
+        "session.action" => {
+            let p: ActionParams = params(value)?;
+            let handle = daemon.get(&p.session_id).await?;
+            claude_only(&handle)?;
+            handle
+                .call(|reply| Cmd::Action {
+                    action_id: p.action_id,
+                    reply,
+                })
                 .await
                 .map(Some)
         }

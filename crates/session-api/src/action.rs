@@ -112,6 +112,11 @@ pub struct PendingAction {
     /// Whether the person must decide; no automatic answer fits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requires_user_interaction: Option<bool>,
+    /// The hex SHA-256 of the whole input as the daemon holds it (its JSON text). An `allow` or `approvePlan` of an
+    /// action whose input is cut anywhere (over 64 KiB) must carry it back, which proves the whole request was
+    /// fetched (`session.action`) and shown.
+    #[serde(default)]
+    pub input_sha256: String,
     /// Whether `input` (and `plan`) were cut to 64 KiB for this view. The live `action.requested` event carries
     /// them whole, and answering hands Claude Code the original.
     #[serde(default, skip_serializing_if = "not")]
@@ -149,6 +154,9 @@ pub enum Answer {
         /// Whether to apply the suggested rules.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         remember: Option<bool>,
+        /// The action's `inputSha256`, required when the action's input is cut anywhere.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        input_sha256: Option<String>,
     },
     /// Decline a permission or a question, with words for Claude.
     Deny {
@@ -161,7 +169,11 @@ pub enum Answer {
         answers: BTreeMap<String, AnswerValue>,
     },
     /// Approve a plan.
-    ApprovePlan,
+    ApprovePlan {
+        /// The action's `inputSha256`, required when the plan is cut anywhere.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        input_sha256: Option<String>,
+    },
     /// Reject a plan with feedback.
     RejectPlan {
         /// What to change.

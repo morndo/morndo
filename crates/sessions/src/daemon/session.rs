@@ -28,6 +28,7 @@ use crate::keeper::log::{Channel, LogReader, Record};
 use crate::keeper::proto::{FromKeeper, SpawnSpec, ToKeeper};
 use crate::projection::Projection;
 use crate::store::eventlog::{Batch, EventLog, EventPos, LogCursor, RangeReader};
+use crate::store::held::{self, Held};
 use crate::store::meta::{self, Meta, SessionDir};
 
 /// The result of a command.
@@ -68,6 +69,8 @@ pub enum Cmd {
     },
     /// One item, whole.
     Item { item_id: String, reply: Reply },
+    /// One open action, whole.
+    Action { action_id: String, reply: Reply },
     /// A user message.
     Send {
         text: String,
@@ -197,6 +200,7 @@ struct Sub {
     out: Arc<OutQueue>,
     live: bool,
     buffered: Vec<Arc<str>>,
+    buffered_bytes: usize,
     generation: u64,
 }
 
@@ -211,6 +215,8 @@ struct Pending {
 
 /// How many live events may wait behind a replay before its client is told to resync.
 const MAX_BUFFERED: usize = 200_000;
+/// How many bytes of live events may wait behind a replay: a reader that stopped cannot pin a big turn.
+const MAX_BUFFERED_BYTES: usize = 32 * 1024 * 1024;
 /// How many bytes of a replay may wait in a connection's queue at once.
 const REPLAY_ROOM: usize = 512 * 1024;
 /// How many events a replay reads at once.
@@ -238,7 +244,8 @@ struct Actor {
     caught_up_to: u64,
     inflight: VecDeque<Inflight>,
     resolving: HashSet<String>,
-    held: Vec<(String, String)>,
+    held: Vec<Held>,
+    stopping: bool,
     waiting_answers: Vec<(AnswerParams, String, Reply)>,
     issued: HashSet<String>,
     env: BTreeMap<String, String>,
@@ -354,6 +361,7 @@ pub async fn create(
         inflight: VecDeque::new(),
         resolving: HashSet::new(),
         held: Vec::new(),
+        stopping: false,
         waiting_answers: Vec::new(),
         issued: HashSet::new(),
         env,
@@ -417,6 +425,7 @@ pub async fn recover(ctx: Arc<Context>, dir: SessionDir) -> anyhow::Result<Sessi
         (Engine::Pty, Some(cp)) => Eng::Pty(PtyEngine::restore(serde_json::from_value(cp)?)),
         (Engine::Pty, None) => Eng::Pty(PtyEngine::new()),
     };
+    let held_messages = held::load(&dir);
     let info = Arc::new(RwLock::new(projection.info()));
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let (msg_tx, msg_rx) = mpsc::channel(8);
@@ -438,7 +447,8 @@ pub async fn recover(ctx: Arc<Context>, dir: SessionDir) -> anyhow::Result<Sessi
         caught_up_to: 0,
         inflight: VecDeque::new(),
         resolving: HashSet::new(),
-        held: Vec::new(),
+        held: held_messages,
+        stopping: false,
         waiting_answers: Vec::new(),
         issued: HashSet::new(),
         env: BTreeMap::new(),
@@ -502,6 +512,7 @@ impl Actor {
                     self.answer_restart();
                     if !self.held.is_empty() {
                         let lost = std::mem::take(&mut self.held).len();
+                        let _ = held::save(&self.dir, &[]);
                         let notice = Event::Notice {
                             level: NoticeLevel::Error,
                             text: format!("{lost} message(s) were never sent: the agent did not finish its handshake"),
@@ -694,7 +705,7 @@ impl Actor {
             match self.connect_existing(&socket).await {
                 Ok(()) => return,
                 Err(message) if tries >= 2 || !socket.exists() => {
-                    eprintln!("sessiond: session {}: {message}", self.meta.session_id);
+                    crate::log!("sessiond: session {}: {message}", self.meta.session_id);
                     break;
                 }
                 Err(_) => {
@@ -820,6 +831,15 @@ impl Actor {
         if record.channel == Channel::Start {
             pending.started = true;
         }
+        if record.channel == Channel::CloseStdin {
+            // the input is closed: what was sent but not logged will never be, and nothing more is taken
+            for flight in self.inflight.drain(..) {
+                if let Some(reply) = flight.reply {
+                    let _ = reply.send(Err(err(ErrorCode::NotRunning, "the session is stopping")));
+                }
+            }
+            self.resolving.clear();
+        }
         let events = self.eng.feed(offset, record, &now);
         if events.iter().any(|e| {
             matches!(
@@ -871,7 +891,7 @@ impl Actor {
                     *self.info.write().unwrap_or_else(|e| e.into_inner()) = self.projection.info();
                     self.publish(&envelopes);
                 }
-                Err(error) => eprintln!(
+                Err(error) => crate::log!(
                     "sessiond: session {}: cannot write the event log: {error}",
                     self.meta.session_id
                 ),
@@ -887,6 +907,7 @@ impl Actor {
         }
         if exited || self.is_final() {
             let lost = std::mem::take(&mut self.held).len();
+            let _ = held::save(&self.dir, &[]);
             if lost > 0 {
                 let notice = Event::Notice {
                     level: NoticeLevel::Error,
@@ -928,8 +949,9 @@ impl Actor {
                 if sub.live {
                     return sub.out.push_tagged(line.clone(), sub.generation);
                 }
+                sub.buffered_bytes += line.len();
                 sub.buffered.push(line.clone());
-                if sub.buffered.len() < MAX_BUFFERED {
+                if sub.buffered.len() < MAX_BUFFERED && sub.buffered_bytes < MAX_BUFFERED_BYTES {
                     return true;
                 }
                 // too far behind a replay to catch up: say so, then end the subscription
@@ -995,6 +1017,7 @@ impl Actor {
             self.write(tag, line, None);
         }
         self.flush_answers();
+        self.release_held();
     }
 
     /// Whether everything the keeper had logged when the link was made has been read.
@@ -1014,13 +1037,19 @@ impl Actor {
 
     fn release_held(&mut self) {
         let ready = matches!(&self.eng, Eng::Claude(e) if e.checkpoint().ready);
-        if !ready || self.held.is_empty() {
+        if !ready || self.held.is_empty() || !self.caught_up() {
             return;
         }
         self.handshake_deadline = None;
-        for (text, by) in std::mem::take(&mut self.held) {
-            self.write_user(&text, by, None);
+        let waiting = std::mem::take(&mut self.held);
+        for message in waiting {
+            // one a previous daemon already wrote is not written again
+            if matches!(&self.eng, Eng::Claude(e) if e.has_sent(&message.uuid)) {
+                continue;
+            }
+            self.write_user(&message.text, message.by, Some(message.uuid), None);
         }
+        let _ = held::save(&self.dir, &self.held);
     }
 
     // ---- writing to the process
@@ -1052,8 +1081,9 @@ impl Actor {
         }
     }
 
-    fn write_user(&mut self, text: &str, by: String, reply: Option<Reply>) {
-        let frame = json!({"type": "user", "uuid": uuid::Uuid::new_v4().to_string(),
+    fn write_user(&mut self, text: &str, by: String, uuid: Option<String>, reply: Option<Reply>) {
+        let uuid = uuid.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let frame = json!({"type": "user", "uuid": uuid,
             "message": {"role": "user", "content": text}, "parent_tool_use_id": null, "session_id": ""});
         self.write(Tag::User { by: Some(by) }, format!("{frame}\n"), reply);
     }
@@ -1081,6 +1111,16 @@ impl Actor {
                 "this method is for terminal sessions",
             )),
         }
+    }
+
+    /// A claude session that takes input: running, not being stopped, its input not closed.
+    fn require_open(&self) -> Result<(), ErrorObject> {
+        self.require_running()?;
+        let closed = matches!(&self.eng, Eng::Claude(e) if e.input_closed());
+        if self.stopping || closed {
+            return Err(err(ErrorCode::NotRunning, "the session is stopping"));
+        }
+        Ok(())
     }
 
     fn require_running(&self) -> Result<(), ErrorObject> {
@@ -1118,6 +1158,7 @@ impl Actor {
                     .find(|s| s.conn_id == conn_id && s.generation == generation)
                 {
                     sub.live = true;
+                    sub.buffered_bytes = 0;
                     for line in std::mem::take(&mut sub.buffered) {
                         if !sub.out.push_tagged(line, sub.generation) {
                             break;
@@ -1148,13 +1189,19 @@ impl Actor {
                     )),
                 });
             }
+            Cmd::Action { action_id, reply } => {
+                let _ = reply.send(match self.projection.action(&action_id) {
+                    Some(action) => Ok(json!({"action": action})),
+                    None => Err(err(
+                        ErrorCode::ActionGone,
+                        "the action is already resolved, withdrawn or unknown",
+                    )),
+                });
+            }
             Cmd::Send { text, by, reply } => self.send(text, by, reply),
             Cmd::Answer { params, by, reply } => self.answer(params, by, reply),
             Cmd::Interrupt { by, reply } => {
-                let outcome = self
-                    .claude()
-                    .map(|_| ())
-                    .and_then(|()| self.require_running());
+                let outcome = self.claude().map(|_| ()).and_then(|()| self.require_open());
                 match outcome {
                     Err(e) => {
                         let _ = reply.send(Err(e));
@@ -1171,10 +1218,7 @@ impl Actor {
                 }
             }
             Cmd::SetModel { model, reply } => {
-                let outcome = self
-                    .claude()
-                    .map(|_| ())
-                    .and_then(|()| self.require_running());
+                let outcome = self.claude().map(|_| ()).and_then(|()| self.require_open());
                 match outcome {
                     Err(e) => {
                         let _ = reply.send(Err(e));
@@ -1194,10 +1238,7 @@ impl Actor {
                 }
             }
             Cmd::SetPermissionMode { mode, reply } => {
-                let outcome = self
-                    .claude()
-                    .map(|_| ())
-                    .and_then(|()| self.require_running());
+                let outcome = self.claude().map(|_| ()).and_then(|()| self.require_open());
                 match outcome {
                     Err(e) => {
                         let _ = reply.send(Err(e));
@@ -1261,6 +1302,10 @@ impl Actor {
                         .map_err(|_| err(ErrorCode::NotRunning, "the session is not running"))?;
                     Ok(json!({}))
                 });
+                if outcome.is_ok() {
+                    // from here on nothing more is written to the process
+                    self.stopping = true;
+                }
                 let _ = reply.send(outcome);
             }
             Cmd::Restart { env, reply } => self.restart(env, reply).await,
@@ -1281,7 +1326,7 @@ impl Actor {
 
     fn send(&mut self, text: String, by: String, reply: Reply) {
         let outcome = self.claude().map(|e| e.input_closed()).and_then(|closed| {
-            if closed || self.is_final() {
+            if closed || self.is_final() || self.stopping {
                 Err(err(ErrorCode::NotRunning, "the session is not running"))
             } else {
                 Ok(())
@@ -1300,11 +1345,24 @@ impl Actor {
         }
         let ready = matches!(&self.eng, Eng::Claude(e) if e.checkpoint().ready);
         if ready && self.held.is_empty() {
-            self.write_user(&text, by, Some(reply));
+            self.write_user(&text, by, None, Some(reply));
         } else {
             // accepted now, written once the handshake is over (exactly once); if it never finishes, a notice
             // says the message was not sent
-            self.held.push((text, by));
+            self.held.push(Held {
+                uuid: uuid::Uuid::new_v4().to_string(),
+                text,
+                by,
+            });
+            // recorded on disk before it is answered: a daemon restarted meanwhile still delivers it, once
+            if let Err(error) = held::save(&self.dir, &self.held) {
+                self.held.pop();
+                let _ = reply.send(Err(err(
+                    ErrorCode::Internal,
+                    format!("cannot keep the message: {error}"),
+                )));
+                return;
+            }
             if self.handshake_deadline.is_none() {
                 self.handshake_deadline = Some(tokio::time::Instant::now() + HANDSHAKE_WAIT);
             }
@@ -1326,7 +1384,7 @@ impl Actor {
         };
         let outcome = (|| {
             self.claude()?;
-            self.require_running()?;
+            self.require_open()?;
             let action = self
                 .projection
                 .pending()
@@ -1343,6 +1401,9 @@ impl Actor {
                     Err(err(ErrorCode::AnswerMismatch, message))
                 }
                 Err(AnswerError::Invalid(message)) => Err(err(ErrorCode::InvalidParams, message)),
+                Err(AnswerError::NotShown(message)) => {
+                    Err(err(ErrorCode::RequestNotShown, message))
+                }
             }
         })();
         match outcome {
@@ -1467,6 +1528,7 @@ impl Actor {
                     out: conn.out.clone(),
                     live: false,
                     buffered: Vec::new(),
+                    buffered_bytes: 0,
                     generation,
                 });
                 tokio::spawn(replay_task(
@@ -1485,6 +1547,7 @@ impl Actor {
                 out: conn.out,
                 live: true,
                 buffered: Vec::new(),
+                buffered_bytes: 0,
                 generation,
             }),
         }

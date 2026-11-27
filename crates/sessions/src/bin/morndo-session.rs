@@ -11,7 +11,9 @@ use session_api::{
     Answer, AnswerParams, AnswerValue, CreateParams, Engine, Event, EventEnvelope, Item,
     PendingAction, PtyOptions, SessionInfo, SubscribeResult,
 };
-use sessions::client::{CallError, Client, Events, check_socket, default_socket, quote, sanitize};
+use sessions::client::{
+    CallError, Client, Events, check_socket, default_socket, parse_picks, quote, sanitize,
+};
 
 #[derive(Clone, Copy, ValueEnum)]
 enum EngineArg {
@@ -300,15 +302,25 @@ async fn run() {
             } else {
                 action
             };
+            // an allow is only given for a request this process has fetched whole and printed
+            let shown = whole_action(&client, &session, &action).await;
+            if matches!(answer, AnswerCommand::Allow { .. } | AnswerCommand::Approve) {
+                match &shown {
+                    Some(action) => Printer::default().action(action),
+                    None => fail("cannot fetch the request, so it is not approved"),
+                }
+            }
+            let sha = shown.as_ref().map(|a| a.input_sha256.clone());
             let answer = match answer {
                 AnswerCommand::Allow { remember } => Answer::Allow {
                     updated_input: None,
                     remember: remember.then_some(true),
+                    input_sha256: sha.clone(),
                 },
                 AnswerCommand::Deny { message } => Answer::Deny {
                     message: message.join(" "),
                 },
-                AnswerCommand::Approve => Answer::ApprovePlan,
+                AnswerCommand::Approve => Answer::ApprovePlan { input_sha256: sha },
                 AnswerCommand::Reject { feedback } => Answer::RejectPlan {
                     feedback: feedback.join(" "),
                 },
@@ -368,6 +380,39 @@ async fn run() {
         } => tail(client, events, &session, from, follow, json).await,
         Command::Attach { session } => attach(client, events, &session).await,
     }
+}
+
+/// The open action, whole, from the daemon; none when it cannot be had.
+async fn whole_action(client: &Client, session: &str, action_id: &str) -> Option<PendingAction> {
+    let result = client
+        .request(
+            "session.action",
+            &json!({"sessionId": session, "actionId": action_id}),
+        )
+        .await
+        .ok()?;
+    serde_json::from_value(result["action"].clone()).ok()
+}
+
+/// Replaces the actions a snapshot shows cut by the whole ones, so the person sees the whole request.
+async fn whole_actions(
+    client: &Client,
+    session: &str,
+    actions: &[PendingAction],
+) -> Vec<PendingAction> {
+    let mut out = Vec::new();
+    for action in actions {
+        if action.truncated {
+            out.push(
+                whole_action(client, session, &action.action_id)
+                    .await
+                    .unwrap_or_else(|| action.clone()),
+            );
+        } else {
+            out.push(action.clone());
+        }
+    }
+    out
 }
 
 async fn first_open(client: &Client, session: &str) -> Option<String> {
@@ -601,6 +646,9 @@ impl Printer {
                 .unwrap_or_default()
         ));
         self.model(&format!("tool: {}", action.title));
+        if let Some((key, value)) = target_of(&action.input) {
+            self.model(&format!("target: {key} = {value}"));
+        }
         if let Some(description) = &action.description {
             self.model(&format!("description: {description}"));
         }
@@ -633,9 +681,28 @@ impl Printer {
             self.model(plan);
         }
         if action.truncated {
-            self.line("[this view is cut to 64 KiB; Claude Code asked for the whole request and gets it when you answer]");
+            self.line(
+                "[this request is cut here and could not be fetched whole: do not approve it]",
+            );
         }
     }
+}
+
+/// What a request is about, if it names one: the file, the address or the command.
+fn target_of(input: &serde_json::Value) -> Option<(&'static str, String)> {
+    for key in ["file_path", "path", "notebook_path", "url", "command"] {
+        if let Some(value) = input.get(key).and_then(|v| v.as_str()) {
+            let first: String = value
+                .lines()
+                .next()
+                .unwrap_or("")
+                .chars()
+                .take(300)
+                .collect();
+            return Some((key, first));
+        }
+    }
+    None
 }
 
 fn clip(text: &str, max: usize) -> String {
@@ -675,8 +742,12 @@ async fn tail(
             for item in &snapshot.items {
                 printer.item(item);
             }
-            for action in &snapshot.pending_actions {
-                printer.action(action);
+            if let Some(screen) = &snapshot.screen {
+                printer.line(&format!("[screen {}x{}]", screen.cols, screen.rows));
+                println!("{}", sanitize(&screen.text));
+            }
+            for action in whole_actions(&client, session, &snapshot.pending_actions).await {
+                printer.action(&action);
             }
         }
     }
@@ -721,7 +792,8 @@ async fn attach(client: Client, mut events: Events, session: &str) {
     for item in &snapshot.items {
         printer.item(item);
     }
-    let mut open: Vec<PendingAction> = snapshot.pending_actions.clone();
+    let mut open: Vec<PendingAction> =
+        whole_actions(&client, session, &snapshot.pending_actions).await;
     for action in &open {
         printer.action(action);
     }
@@ -807,10 +879,12 @@ async fn chat_command(
         "allow" => Answer::Allow {
             updated_input: None,
             remember: None,
+            input_sha256: action.map(|a| a.input_sha256.clone()),
         },
         "allow!" => Answer::Allow {
             updated_input: None,
             remember: Some(true),
+            input_sha256: action.map(|a| a.input_sha256.clone()),
         },
         "deny" => Answer::Deny {
             message: if rest.is_empty() {
@@ -819,7 +893,9 @@ async fn chat_command(
                 rest.to_owned()
             },
         },
-        "approve" => Answer::ApprovePlan,
+        "approve" => Answer::ApprovePlan {
+            input_sha256: action.map(|a| a.input_sha256.clone()),
+        },
         "reject" => Answer::RejectPlan {
             feedback: rest.to_owned(),
         },
@@ -827,21 +903,11 @@ async fn chat_command(
             let action = action.ok_or_else(|| need("answer"))?;
             let questions = action.questions.clone().unwrap_or_default();
             let mut answers: BTreeMap<String, Vec<String>> = BTreeMap::new();
-            for part in rest.split_whitespace() {
-                let Some((n, label)) = part.split_once('=') else {
+            for (n, label) in parse_picks(rest) {
+                let Some(q) = questions.get(n.wrapping_sub(1)) else {
                     continue;
                 };
-                let Some(q) = n
-                    .parse::<usize>()
-                    .ok()
-                    .and_then(|n| questions.get(n.wrapping_sub(1)))
-                else {
-                    continue;
-                };
-                answers
-                    .entry(q.question.clone())
-                    .or_default()
-                    .push(label.to_owned());
+                answers.entry(q.question.clone()).or_default().push(label);
             }
             Answer::Answers {
                 answers: answers

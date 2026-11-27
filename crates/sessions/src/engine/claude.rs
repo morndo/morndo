@@ -152,6 +152,9 @@ pub struct Checkpoint {
     pub outstanding: u32,
     /// The `uuid`s of those sends that carry one.
     pub uuids: Vec<String>,
+    /// The `uuid`s of the last 256 messages written, so a message is never sent twice across a restart.
+    #[serde(default)]
+    pub sent_uuids: Vec<String>,
     /// Whether the last result ended a turn that was aborted (`aborted_tools`).
     pub aborted: bool,
     /// A compaction whose summary has not arrived: its item id and trigger.
@@ -204,6 +207,7 @@ impl Checkpoint {
             outstanding: 0,
             uuids: Vec::new(),
             aborted: false,
+            sent_uuids: Vec::new(),
             compaction: None,
             started: false,
             stdin_closed: false,
@@ -249,6 +253,11 @@ impl ClaudeEngine {
     /// Whether a turn is running or queued.
     pub fn turn_running(&self) -> bool {
         self.cp.running
+    }
+
+    /// Whether the message with this `uuid` has been written to the process.
+    pub fn has_sent(&self, uuid: &str) -> bool {
+        self.cp.sent_uuids.iter().any(|u| u == uuid)
     }
 
     /// Whether the process's stdin is closed or the process is gone.
@@ -364,6 +373,10 @@ impl ClaudeEngine {
         let Ok(tag) = serde_json::from_slice::<Tag>(&record.tag) else {
             return;
         };
+        // what was written after the input closed never reached the process: it counts for nothing
+        if self.cp.stdin_closed && !matches!(tag, Tag::Reply { .. }) {
+            return;
+        }
         match tag {
             Tag::Init => {
                 self.cp.init_written = true;
@@ -377,6 +390,10 @@ impl ClaudeEngine {
                 self.cp.outstanding += 1;
                 if let Some(uuid) = frame["uuid"].as_str() {
                     self.cp.uuids.push(uuid.to_owned());
+                    self.cp.sent_uuids.push(uuid.to_owned());
+                    if self.cp.sent_uuids.len() > 256 {
+                        self.cp.sent_uuids.remove(0);
+                    }
                 }
                 self.cp.running = true;
                 self.cp.aborted = false;
@@ -971,6 +988,7 @@ impl ClaudeEngine {
             suppress_always_allow: request["suppress_always_allow_rule"].as_bool(),
             requires_user_interaction: request["requires_user_interaction"].as_bool(),
             agent_id: request["agent_id"].as_str().map(str::to_owned),
+            input_sha256: fingerprint(&input),
             truncated: false,
             requested_at: now.clone(),
             input,
@@ -981,6 +999,13 @@ impl ClaudeEngine {
 }
 
 /// The tool call a frame happened under: its `parent_tool_use_id`, null for the main conversation.
+/// The hex SHA-256 of an input's JSON text.
+pub fn fingerprint(input: &Value) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(serde_json::to_vec(input).unwrap_or_default());
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 fn parent_of(frame: &Value) -> Option<String> {
     frame["parent_tool_use_id"].as_str().map(str::to_owned)
 }
