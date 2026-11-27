@@ -5,8 +5,8 @@
 // one per text frame over the WebSocket gateway — and drives Claude Code sessions through scripts/fixtures/
 // fake-claude.mjs (a scripted stand-in that speaks Claude Code's stream-json control protocol and logs what it
 // receives) and terminal sessions through /bin/sh. Every frame is validated against the exported JSON Schema. Each
-// assertion carries the plan's decision id (K1..K40; K31..K40 came from the first review and hands-on QA). It is
-// locked: implementers do not edit it or the fake.
+// assertion carries the plan's decision id (K1..K42; K31..K40 came from the first review and hands-on QA, K41 and
+// K42 from the second round's own concerns). It is locked: implementers do not edit it or the fake.
 //
 // usage: node scripts/sessions-check.ts --bin <dir holding morndo-sessiond and morndo-keeper> [--seed N] [--only K12,K15]
 // exit 0 when every case passes
@@ -23,7 +23,7 @@ import { isDeepStrictEqual } from "node:util";
 const require = createRequire(import.meta.url);
 const SCHEMA = "crates/session-api/schema/session.schema.json";
 const FAKE = resolve("scripts/fixtures/fake-claude.mjs");
-const IDS = Array.from({ length: 40 }, (_, i) => `K${i + 1}`);
+const IDS = Array.from({ length: 42 }, (_, i) => `K${i + 1}`);
 
 const argv = process.argv.slice(2);
 const arg = (name: string) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
@@ -1037,6 +1037,59 @@ scenario(["K40"], "list order", async () => {
   const listed = (await c.request("session.list")).sessions.map((x: any) => x.sessionId);
   ok(same(listed, made), "K40 session.list is oldest first, also within one second");
   c.close(); await d.teardown();
+});
+
+// ---- K41: a long lane's memory stays bounded; everything is still there to fetch
+scenario(["K41"], "bounded memory", async () => {
+  const d = await daemon();
+  const { c } = await connect(d);
+  const cwd = join(d.root, "mem"); mkdirSync(cwd);
+  const sid: string = (await c.request("session.create", { engine: "claude", cwd, title: "memory" })).session.sessionId;
+  const rss = () => Number(spawnSync("ps", ["-o", "rss=", "-p", String(d.ready.pid)], { encoding: "utf8" }).stdout.trim()) * 1024;
+  const settle = async (minSeq: number, ms: number) => {
+    const end = Date.now() + ms;
+    let info: any;
+    while (Date.now() < end) { info = (await c.request("session.get", { sessionId: sid })).session; if (info.state === "idle" && info.lastSeq >= minSeq) return info; await sleep(250); }
+    return info;
+  };
+  await say(c, sid, "SCENARIO hello");
+  const warm = await settle(1, 15000);
+  const before = rss();
+  await say(c, sid, "SCENARIO bigresults 200");
+  const after = await settle((warm?.lastSeq ?? 0) + 400, 240000);
+  ok(after?.state === "idle" && after.lastSeq >= (warm?.lastSeq ?? 0) + 400, `K41 a turn with 200 MB of tool results completes (${short(after && [after.state, after.lastSeq])})`);
+  const grew = rss() - before;
+  ok(grew < 64 * 1024 * 1024, `K41 the daemon's memory stays bounded through a 200 MB conversation (grew ${(grew / 1048576).toFixed(1)} MB)`);
+  const { c: late } = await connect(d, "late");
+  let before2: string | undefined, first: any, pages = 0, more = true;
+  while (more && pages < 400) { const h = await late.request("session.history", { sessionId: sid, before: before2, limit: 50 }); pages++; more = h.more; if (h.items.length) { before2 = h.items[0].itemId; first = h.items[0]; } else break; }
+  const firstResult = await (async () => {
+    let b: string | undefined, found: any, n = 0, m = true;
+    while (m && n < 400) { const h = await late.request("session.history", { sessionId: sid, before: b, limit: 50 }); n++; m = h.more; for (const i of h.items) if (i.kind === "toolResult" && (i.text ?? "").startsWith("0:")) found = i; if (h.items.length) b = h.items[0].itemId; else break; }
+    return found;
+  })();
+  const whole = firstResult ? await late.request("session.item", { sessionId: sid, itemId: firstResult.itemId }) : undefined;
+  ok(first?.kind === "user" && (whole?.item?.text ?? "").length === 2 + 1024 * 1024 && !whole?.item?.truncated, `K41 the first result of the 200 MB turn is still served whole (${(whole?.item?.text ?? "").length} bytes; first item ${short(first?.kind)})`);
+  late.close(); c.close(); await d.teardown();
+});
+
+// ---- K42: a big pending action is cut for display, and Claude Code still gets its original input
+scenario(["K42"], "big permission", async () => {
+  const d = await daemon();
+  const { c } = await connect(d);
+  const { sid } = await claudeSession(c, d);
+  await say(c, sid, "SCENARIO bigpermission");
+  await actionOf(c, sid, "permission");
+  const { c: late } = await connect(d, "late");
+  const snap = await late.request("session.subscribe", { sessionId: sid });
+  const pa = snap.snapshot?.pendingActions?.[0];
+  const shown = JSON.stringify(pa?.input ?? null).length;
+  ok(pa && pa.truncated === true && shown < 70 * 1024, `K42 a snapshot cuts a 3 MB pending action's input and says so (${shown} bytes, truncated ${pa?.truncated})`);
+  ok(JSON.stringify(snap).length < 4 * 1024 * 1024, "K42 the snapshot stays small with a 3 MB action open");
+  await late.request("session.answer", { sessionId: sid, actionId: pa?.actionId, answer: { kind: "allow" } });
+  await turnDone(c, sid);
+  ok(textOf(c, sid).includes("content intact: true"), `K42 allowing the cut action hands Claude Code its original 3 MB input (${short(textOf(c, sid).slice(-40))})`);
+  late.close(); c.close(); await d.teardown();
 });
 
 async function main() {
