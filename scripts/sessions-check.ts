@@ -399,8 +399,8 @@ scenario(["K10", "K11"], "races and withdrawals", async () => {
   ok(wins === 1 && loses === 1, `K10 of two answers to one action, one wins and the other gets -32010 (${short([ra, rb])})`);
   await turnDone(a, sid);
   ok(responsesTo(d, sid).length === 1, "K10 claude receives exactly one answer");
-  const resolvedA = a.of(sid).find(n => n.event.type === "action.resolved")?.event;
-  const resolvedB = b.of(sid).find(n => n.event.type === "action.resolved")?.event;
+  const resolvedA = (await a.waitEvent(sid, e => e.type === "action.resolved", 5000, "resolved on mac")).event;
+  const resolvedB = (await b.waitEvent(sid, e => e.type === "action.resolved", 5000, "resolved on web")).event;
   ok(resolvedA && same(resolvedA, resolvedB) && (resolvedA.by === "mac" || resolvedA.by === "web"), `K10 both clients see the same resolution and who gave it (${short(resolvedA)})`);
   const again = await a.try("session.answer", { sessionId: sid, actionId: act.actionId, answer: { kind: "allow" } });
   ok(again.error?.code === -32010, "K10 answering a resolved action is refused");

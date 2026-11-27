@@ -28,7 +28,7 @@ function start(module) {
 }
 function stopAll() { for (const child of running.values()) { try { child.kill("SIGTERM"); } catch { /* gone */ } } running.clear(); }
 
-const server = http.createServer(async (req, res) => {
+async function handle(req, res) {
   const url = new URL(req.url ?? "/", "http://pool");
   const reply = (code, body) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify(body)); };
   try {
@@ -41,7 +41,8 @@ const server = http.createServer(async (req, res) => {
       reply(200, {});
     } else reply(404, { error: "no such route" });
   } catch (e) { reply(500, { error: String(e?.message ?? e) }); }
-});
+}
+const server = http.createServer((req, res) => { void handle(req, res); });
 server.listen(0, "127.0.0.1", () => { process.stdout.write(JSON.stringify({ pool: `http://127.0.0.1:${server.address().port}` }) + "\n"); });
 for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sig, () => { stopAll(); process.exit(0); });
 process.on("exit", stopAll);
