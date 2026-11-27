@@ -41,6 +41,8 @@ pub struct State {
     /// The script each new feed connection plays; the last one repeats.
     pub scripts: Vec<Vec<FeedStep>>,
     pub live: Vec<mpsc::UnboundedSender<String>>,
+    /// The Date header every plain answer carries; none when unset.
+    pub date: Option<String>,
 }
 
 pub struct Mock {
@@ -64,6 +66,10 @@ impl Mock {
             }
         });
         Mock { url, state }
+    }
+
+    pub fn set_date(&self, value: &str) {
+        self.state.lock().unwrap().date = Some(value.to_string());
     }
 
     pub fn route(&self, target: &str, status: u16, body: &str) {
@@ -159,8 +165,15 @@ async fn serve(mut stream: TcpStream, state: Arc<Mutex<State>>) {
     } else {
         "application/json"
     };
+    let date = state
+        .lock()
+        .unwrap()
+        .date
+        .clone()
+        .map(|d| format!("date: {d}\r\n"))
+        .unwrap_or_default();
     let out = format!(
-        "HTTP/1.1 {status} X\r\ncontent-type: {ctype}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status} X\r\ncontent-type: {ctype}\r\n{date}content-length: {}\r\nconnection: close\r\n\r\n{body}",
         body.len()
     );
     let _ = stream.write_all(out.as_bytes()).await;

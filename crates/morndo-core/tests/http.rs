@@ -112,3 +112,39 @@ fn a_bad_base_url_is_refused_at_once() {
         Err(HubError::InvalidUrl { .. })
     ));
 }
+
+#[tokio::test]
+async fn the_hub_clock_is_read_from_the_date_header() {
+    let mock = Mock::start().await;
+    mock.route("/api/cockpit/brief", 200, "{}");
+    let client = HubClient::new(mock.url.clone(), None).unwrap();
+    assert_eq!(
+        client.clock_offset_millis(),
+        None,
+        "unknown before the first answer"
+    );
+    // The hub's clock runs on 16 November 2026; the device's does not.
+    mock.set_date("Mon, 16 Nov 2026 08:45:00 GMT");
+    client.get("/api/cockpit/brief".into()).await.unwrap();
+    let offset = client
+        .clock_offset_millis()
+        .expect("an offset after an answer with a Date header");
+    let hub_now = 1_794_818_700_000i64; // 2026-11-16T08:45:00Z
+    let device_now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    assert!(
+        (device_now + offset - hub_now).abs() < 3_000,
+        "device clock plus offset is the hub's clock: {offset}"
+    );
+}
+
+#[tokio::test]
+async fn an_answer_without_a_date_header_leaves_the_offset_alone() {
+    let mock = Mock::start().await;
+    mock.route("/api/cockpit/brief", 200, "{}");
+    let client = HubClient::new(mock.url.clone(), None).unwrap();
+    client.get("/api/cockpit/brief".into()).await.unwrap();
+    assert_eq!(client.clock_offset_millis(), None);
+}

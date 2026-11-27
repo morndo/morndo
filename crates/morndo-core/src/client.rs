@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -42,7 +43,11 @@ pub struct HubClient {
     config: Arc<Config>,
     http: reqwest::Client,
     feed: Mutex<Option<Feed>>,
+    /// The hub's clock minus this device's, in milliseconds, from the latest answer's Date header; `NO_OFFSET` until one came.
+    offset: Arc<AtomicI64>,
 }
+
+const NO_OFFSET: i64 = i64::MIN;
 
 impl HubClient {
     /// As `new`, with a backoff of the caller's choosing (the tests use a fast one).
@@ -74,11 +79,31 @@ impl HubClient {
             }),
             http,
             feed: Mutex::new(None),
+            offset: Arc::new(AtomicI64::new(NO_OFFSET)),
         }))
     }
 
-    async fn send(request: reqwest::RequestBuilder) -> Result<Vec<u8>, HubError> {
+    async fn send(
+        request: reqwest::RequestBuilder,
+        offset: Arc<AtomicI64>,
+    ) -> Result<Vec<u8>, HubError> {
         let response = request.send().await.map_err(network)?;
+        if let Some(date) = response
+            .headers()
+            .get(reqwest::header::DATE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| httpdate::parse_http_date(v).ok())
+        {
+            let hub = date
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            let device = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            offset.store(hub - device, Ordering::Relaxed);
+        }
         let status = response.status();
         let body = response.bytes().await.map_err(network)?.to_vec();
         if status.is_success() {
@@ -118,7 +143,7 @@ impl HubClient {
         let url = self.config.url(&path)?;
         let request = self.http.get(url);
         runtime()
-            .spawn(HubClient::send(request))
+            .spawn(HubClient::send(request, self.offset.clone()))
             .await
             .map_err(joined)?
     }
@@ -134,7 +159,7 @@ impl HubClient {
             .header("idempotency-key", uuid::Uuid::new_v4().to_string())
             .body(command_json);
         runtime()
-            .spawn(HubClient::send(request))
+            .spawn(HubClient::send(request, self.offset.clone()))
             .await
             .map_err(joined)?
     }
@@ -153,6 +178,15 @@ impl HubClient {
             .replace(Feed { stop, task })
         {
             previous.end();
+        }
+    }
+
+    /// The hub's clock minus this device's, in milliseconds, as the latest answer's Date header gave it; none until an
+    /// answer with one has come. A client judges undo windows and due times by the hub's clock (device time plus this).
+    pub fn clock_offset_millis(&self) -> Option<i64> {
+        match self.offset.load(Ordering::Relaxed) {
+            NO_OFFSET => None,
+            value => Some(value),
         }
     }
 
