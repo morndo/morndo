@@ -1,0 +1,2157 @@
+{
+  "$defs": {
+    "ActionKind": {
+      "description": "What an action asks for.",
+      "oneOf": [
+        {
+          "const": "permission",
+          "description": "Permission to use a tool.",
+          "type": "string"
+        },
+        {
+          "const": "question",
+          "description": "Questions for the person (`AskUserQuestion`).",
+          "type": "string"
+        },
+        {
+          "const": "plan",
+          "description": "Approval of a plan (`ExitPlanMode`).",
+          "type": "string"
+        }
+      ]
+    },
+    "Answer": {
+      "description": "A person's answer to a pending action.",
+      "oneOf": [
+        {
+          "description": "Grant a permission, optionally with an edited input and a request to remember it.",
+          "properties": {
+            "kind": {
+              "const": "allow",
+              "type": "string"
+            },
+            "remember": {
+              "description": "Whether to apply the suggested rules.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "updatedInput": {
+              "description": "An input to use instead of the original."
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Decline a permission or a question, with words for Claude.",
+          "properties": {
+            "kind": {
+              "const": "deny",
+              "type": "string"
+            },
+            "message": {
+              "description": "What to tell Claude.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "message"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Answer every question, by question text.",
+          "properties": {
+            "answers": {
+              "additionalProperties": {
+                "$ref": "#/$defs/AnswerValue"
+              },
+              "description": "The answers.",
+              "type": "object"
+            },
+            "kind": {
+              "const": "answers",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "answers"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Approve a plan.",
+          "properties": {
+            "kind": {
+              "const": "approvePlan",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Reject a plan with feedback.",
+          "properties": {
+            "feedback": {
+              "description": "What to change.",
+              "type": "string"
+            },
+            "kind": {
+              "const": "rejectPlan",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "feedback"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "AnswerParams": {
+      "description": "What `session.answer` takes.",
+      "properties": {
+        "actionId": {
+          "description": "The action to answer.",
+          "type": "string"
+        },
+        "answer": {
+          "$ref": "#/$defs/Answer",
+          "description": "The answer."
+        },
+        "sessionId": {
+          "description": "The session.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "actionId",
+        "answer"
+      ],
+      "type": "object"
+    },
+    "AnswerValue": {
+      "anyOf": [
+        {
+          "description": "One answer, a label or free text.",
+          "type": "string"
+        },
+        {
+          "description": "Several answers, for a multi-select question.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      ],
+      "description": "The answer to one question: free text or a list of chosen labels."
+    },
+    "ClaudeInfo": {
+      "description": "What the Claude Code process reports about itself.",
+      "properties": {
+        "model": {
+          "description": "The model in use.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "permissionMode": {
+          "description": "The permission mode in force.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ClaudeOptions": {
+      "description": "Options for a claude session.",
+      "properties": {
+        "addDirs": {
+          "description": "`--add-dir`, once per folder.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "allowedTools": {
+          "description": "`--allowedTools`.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "appendSystemPrompt": {
+          "description": "`--append-system-prompt`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "disallowedTools": {
+          "description": "`--disallowedTools`.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "effort": {
+          "description": "`--effort`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model": {
+          "description": "`--model`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "permissionMode": {
+          "description": "`--permission-mode`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "resume": {
+          "description": "A Claude Code session id to continue (`--resume`); it becomes the session's id.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "settingSources": {
+          "description": "`--setting-sources`, for example `user,project`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ClientInfo": {
+      "description": "The client's name and version.",
+      "properties": {
+        "name": {
+          "description": "The name; it is what `action.resolved` reports in `by`.",
+          "type": "string"
+        },
+        "version": {
+          "description": "The version.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version"
+      ],
+      "type": "object"
+    },
+    "CreateParams": {
+      "description": "What `session.create` takes.",
+      "properties": {
+        "claude": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClaudeOptions"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Options of the claude engine."
+        },
+        "cwd": {
+          "description": "The working directory; it must exist.",
+          "type": "string"
+        },
+        "engine": {
+          "$ref": "#/$defs/Engine",
+          "description": "The engine to run."
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Environment variables added to the daemon's for the process. The values reach the process and\nnothing else: they are not stored and never sent to a client.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "pty": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PtyOptions"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Options of the terminal engine; required for it."
+        },
+        "title": {
+          "description": "A name for people.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "engine",
+        "cwd"
+      ],
+      "type": "object"
+    },
+    "Cursor": {
+      "description": "The cursor position of a screen.",
+      "properties": {
+        "col": {
+          "description": "Zero-based column.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "row": {
+          "description": "Zero-based row.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "row",
+        "col"
+      ],
+      "type": "object"
+    },
+    "Engine": {
+      "description": "Which engine runs a session.",
+      "oneOf": [
+        {
+          "const": "claude",
+          "description": "Claude Code in its structured stream-json mode, over pipes.",
+          "type": "string"
+        },
+        {
+          "const": "pty",
+          "description": "Any program in a pseudo-terminal, with a screen model for snapshots.",
+          "type": "string"
+        }
+      ]
+    },
+    "ErrorObject": {
+      "description": "An error object inside a response.",
+      "properties": {
+        "code": {
+          "description": "One of the codes in [`ErrorCode`].",
+          "format": "int32",
+          "type": "integer"
+        },
+        "data": {
+          "description": "Extra detail for programs, when there is some."
+        },
+        "message": {
+          "description": "A short sentence for people.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "type": "object"
+    },
+    "Event": {
+      "description": "Something that happened in a session.",
+      "oneOf": [
+        {
+          "description": "The session's state changed.",
+          "properties": {
+            "state": {
+              "$ref": "#/$defs/SessionState",
+              "description": "The new state."
+            },
+            "type": {
+              "const": "state",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The process started.",
+          "properties": {
+            "pid": {
+              "description": "Its process id.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "started",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "pid"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The process ended.",
+          "properties": {
+            "code": {
+              "description": "The exit code, when it exited by itself.",
+              "format": "int32",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "signal": {
+              "description": "The signal name, when a signal ended it.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "exited",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The assistant began a text or reasoning block.",
+          "properties": {
+            "itemId": {
+              "description": "The item's id.",
+              "type": "string"
+            },
+            "kind": {
+              "$ref": "#/$defs/ItemKind",
+              "description": "Its kind."
+            },
+            "type": {
+              "const": "item.started",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "itemId",
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "More text for a streaming item.",
+          "properties": {
+            "itemId": {
+              "description": "The item's id.",
+              "type": "string"
+            },
+            "text": {
+              "description": "The added text.",
+              "type": "string"
+            },
+            "type": {
+              "const": "item.delta",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "itemId",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "An item is complete.",
+          "properties": {
+            "item": {
+              "$ref": "#/$defs/Item",
+              "description": "The item."
+            },
+            "type": {
+              "const": "item.completed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "item"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Claude Code finished its handshake.",
+          "properties": {
+            "capabilities": {
+              "description": "Its capability flags.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "claudeCodeVersion": {
+              "description": "The Claude Code version.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "models": {
+              "description": "The models it offers.",
+              "items": {
+                "$ref": "#/$defs/ServerModel"
+              },
+              "type": "array"
+            },
+            "permissionMode": {
+              "description": "The permission mode in force.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "subscriptionType": {
+              "description": "The account's plan, such as `Claude Max`. The account's email and organisation are dropped.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "claude.ready",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "capabilities",
+            "models"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Claude Code announced a turn (`system/init`).",
+          "properties": {
+            "capabilities": {
+              "description": "Its capability flags.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "claudeCodeVersion": {
+              "description": "The Claude Code version.",
+              "type": "string"
+            },
+            "mcpServers": {
+              "description": "The MCP servers and their status.",
+              "items": {
+                "$ref": "#/$defs/McpServer"
+              },
+              "type": "array"
+            },
+            "model": {
+              "description": "The model.",
+              "type": "string"
+            },
+            "permissionMode": {
+              "description": "The permission mode.",
+              "type": "string"
+            },
+            "subscriptionType": {
+              "description": "The account's plan.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "tools": {
+              "description": "The tools available.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "claude.init",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "model",
+            "permissionMode",
+            "claudeCodeVersion",
+            "capabilities",
+            "tools",
+            "mcpServers"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The model or permission mode changed.",
+          "properties": {
+            "model": {
+              "description": "The new model.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "permissionMode": {
+              "description": "The new permission mode.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "claude.settings",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Claude Code's status line, such as `requesting`.",
+          "properties": {
+            "status": {
+              "description": "The status.",
+              "type": "string"
+            },
+            "type": {
+              "const": "claude.status",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "status"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Claude Code is retrying an API call.",
+          "properties": {
+            "attempt": {
+              "description": "The attempt number.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "delayMs": {
+              "description": "The wait before the next attempt, in milliseconds.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "error": {
+              "description": "The failure.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "errorStatus": {
+              "description": "The HTTP status of the failure.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "maxRetries": {
+              "description": "The most attempts it will make.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "claude.retry",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "attempt",
+            "maxRetries",
+            "delayMs"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The subscription's rate-limit state.",
+          "properties": {
+            "rateLimitType": {
+              "description": "The window the status is about, such as `seven_day`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "resetsAt": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Timestamp"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "When that window resets."
+            },
+            "status": {
+              "description": "`allowed`, `allowed_warning` or `rejected`.",
+              "type": "string"
+            },
+            "type": {
+              "const": "claude.rateLimit",
+              "type": "string"
+            },
+            "utilization": {
+              "description": "The share of that window used, 0 to 1.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "windows": {
+              "description": "Every window Claude Code reported.",
+              "items": {
+                "$ref": "#/$defs/RateLimitWindow"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "type",
+            "status",
+            "windows"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A turn is over.",
+          "properties": {
+            "costUsd": {
+              "description": "The session's total cost so far, in US dollars.",
+              "format": "double",
+              "type": "number"
+            },
+            "denials": {
+              "description": "The tool uses that were denied.",
+              "items": true,
+              "type": "array"
+            },
+            "durationMs": {
+              "description": "How long the turn took, in milliseconds.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "isError": {
+              "description": "Whether the turn failed or was interrupted.",
+              "type": "boolean"
+            },
+            "numTurns": {
+              "description": "How many model turns it took.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "result": {
+              "description": "The final text, when there is one.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "subtype": {
+              "description": "Claude Code's result subtype, such as `success`.",
+              "type": "string"
+            },
+            "terminalReason": {
+              "description": "Why the turn stopped.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "turn.completed",
+              "type": "string"
+            },
+            "usage": {
+              "description": "Token usage as Claude Code reported it."
+            }
+          },
+          "required": [
+            "type",
+            "isError",
+            "subtype",
+            "costUsd",
+            "durationMs",
+            "numTurns",
+            "usage",
+            "denials"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "An action needs an answer.",
+          "properties": {
+            "action": {
+              "$ref": "#/$defs/PendingAction",
+              "description": "The action."
+            },
+            "type": {
+              "const": "action.requested",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "action"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "An action is over.",
+          "properties": {
+            "actionId": {
+              "description": "The action.",
+              "type": "string"
+            },
+            "by": {
+              "description": "The name of the client that answered, when a client did.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "resolution": {
+              "$ref": "#/$defs/Resolution",
+              "description": "How it ended."
+            },
+            "type": {
+              "const": "action.resolved",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "actionId",
+            "resolution"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A note for the record: a frame Claude Code sent that this version does not know, a line that was\nnot JSON, or something the runtime did.",
+          "properties": {
+            "level": {
+              "$ref": "#/$defs/NoticeLevel",
+              "description": "How serious it is."
+            },
+            "text": {
+              "description": "What happened.",
+              "type": "string"
+            },
+            "type": {
+              "const": "notice",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "level",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Output of a terminal program.",
+          "properties": {
+            "data": {
+              "description": "The bytes, base64.",
+              "type": "string"
+            },
+            "type": {
+              "const": "output",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A terminal was resized.",
+          "properties": {
+            "cols": {
+              "description": "Width in columns.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "rows": {
+              "description": "Height in rows.",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "resized",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "cols",
+            "rows"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "EventEnvelope": {
+      "description": "An event with its place in the session's record. It is the params of every `session.event`\nnotification.",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "When the event was recorded."
+        },
+        "event": {
+          "$ref": "#/$defs/Event",
+          "description": "The event."
+        },
+        "seq": {
+          "description": "The event's sequence number: 1 for the first, never reused, no gaps.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sessionId": {
+          "description": "The session.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "seq",
+        "at",
+        "event"
+      ],
+      "type": "object"
+    },
+    "ExitInfo": {
+      "description": "How a session's process ended.",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "When the exit was noticed."
+        },
+        "code": {
+          "description": "The exit code, when the process exited by itself.",
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "signal": {
+          "description": "The signal name, such as `SIGKILL`, when a signal ended it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "at"
+      ],
+      "type": "object"
+    },
+    "InitializeParams": {
+      "description": "`initialize` params.",
+      "properties": {
+        "client": {
+          "$ref": "#/$defs/ClientInfo",
+          "description": "The client."
+        },
+        "protocolVersion": {
+          "description": "The protocol version the client speaks; the major number must match the server's.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocolVersion",
+        "client"
+      ],
+      "type": "object"
+    },
+    "InitializeResult": {
+      "description": "`initialize` result.",
+      "properties": {
+        "engines": {
+          "description": "The engines it offers.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "protocolVersion": {
+          "description": "The protocol version the server speaks.",
+          "type": "string"
+        },
+        "server": {
+          "$ref": "#/$defs/ServerInfo",
+          "description": "The server."
+        }
+      },
+      "required": [
+        "protocolVersion",
+        "server",
+        "engines"
+      ],
+      "type": "object"
+    },
+    "InputParams": {
+      "description": "`session.input` params.",
+      "properties": {
+        "data": {
+          "description": "The bytes to type, base64.",
+          "type": "string"
+        },
+        "sessionId": {
+          "description": "The session.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "data"
+      ],
+      "type": "object"
+    },
+    "Item": {
+      "description": "One entry of a conversation.",
+      "oneOf": [
+        {
+          "description": "A message a client sent.",
+          "properties": {
+            "itemId": {
+              "description": "The item's id.",
+              "type": "string"
+            },
+            "kind": {
+              "const": "user",
+              "type": "string"
+            },
+            "text": {
+              "description": "The message.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "itemId",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Text of the assistant. `itemId` is `<message id>:<block index>`, the same while it streams.",
+          "properties": {
+            "complete": {
+              "description": "Whether the text is final.",
+              "type": "boolean"
+            },
+            "itemId": {
+              "description": "The item's id.",
+              "type": "string"
+            },
+            "kind": {
+              "const": "assistant",
+              "type": "string"
+            },
+            "text": {
+              "description": "The text so far, or all of it when `complete`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "itemId",
+            "text",
+            "complete"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Reasoning of the assistant.",
+          "properties": {
+            "complete": {
+              "description": "Whether the text is final.",
+              "type": "boolean"
+            },
+            "itemId": {
+              "description": "The item's id.",
+              "type": "string"
+            },
+            "kind": {
+              "const": "thinking",
+              "type": "string"
+            },
+            "text": {
+              "description": "The text so far, or all of it when `complete`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "itemId",
+            "text",
+            "complete"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A tool call.",
+          "properties": {
+            "input": {
+              "description": "The call's input."
+            },
+            "itemId": {
+              "description": "The item's id.",
+              "type": "string"
+            },
+            "kind": {
+              "const": "toolUse",
+              "type": "string"
+            },
+            "toolName": {
+              "description": "The tool.",
+              "type": "string"
+            },
+            "toolUseId": {
+              "description": "The call's id.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "itemId",
+            "toolName",
+            "toolUseId",
+            "input"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The result of a tool call.",
+          "properties": {
+            "isError": {
+              "description": "Whether the tool failed.",
+              "type": "boolean"
+            },
+            "itemId": {
+              "description": "The item's id.",
+              "type": "string"
+            },
+            "kind": {
+              "const": "toolResult",
+              "type": "string"
+            },
+            "text": {
+              "description": "The result as text.",
+              "type": "string"
+            },
+            "toolUseId": {
+              "description": "The call this answers.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "itemId",
+            "toolUseId",
+            "text",
+            "isError"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Something Claude Code said outside the conversation, such as \"[Request interrupted by user]\".",
+          "properties": {
+            "itemId": {
+              "description": "The item's id.",
+              "type": "string"
+            },
+            "kind": {
+              "const": "notice",
+              "type": "string"
+            },
+            "text": {
+              "description": "What it said.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "itemId",
+            "text"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ItemKind": {
+      "description": "The kind of an item that is being streamed.",
+      "oneOf": [
+        {
+          "const": "assistant",
+          "description": "Text of the assistant.",
+          "type": "string"
+        },
+        {
+          "const": "thinking",
+          "description": "Reasoning of the assistant.",
+          "type": "string"
+        }
+      ]
+    },
+    "ListResult": {
+      "description": "`session.list` result.",
+      "properties": {
+        "sessions": {
+          "description": "Every session, oldest first.",
+          "items": {
+            "$ref": "#/$defs/SessionInfo"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "sessions"
+      ],
+      "type": "object"
+    },
+    "McpServer": {
+      "description": "An MCP server and whether it connected.",
+      "properties": {
+        "name": {
+          "description": "The server's name.",
+          "type": "string"
+        },
+        "status": {
+          "description": "Its status, such as `connected`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "status"
+      ],
+      "type": "object"
+    },
+    "NoticeLevel": {
+      "description": "How serious a notice is.",
+      "oneOf": [
+        {
+          "const": "info",
+          "description": "For the record.",
+          "type": "string"
+        },
+        {
+          "const": "warn",
+          "description": "Something unexpected the session survived.",
+          "type": "string"
+        },
+        {
+          "const": "error",
+          "description": "Something failed.",
+          "type": "string"
+        }
+      ]
+    },
+    "PendingAction": {
+      "description": "Something a session waits for a person to decide.",
+      "properties": {
+        "actionId": {
+          "description": "The action's id (Claude Code's request id); stable across daemon restarts.",
+          "type": "string"
+        },
+        "defaultToNo": {
+          "description": "Whether \"no\" should be the preselected answer.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "description": {
+          "description": "What the tool is about to do, such as a file name or a command's purpose.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "input": {
+          "description": "The tool's input, exactly as Claude Code sent it."
+        },
+        "kind": {
+          "$ref": "#/$defs/ActionKind",
+          "description": "What it asks for."
+        },
+        "plan": {
+          "description": "The plan, markdown, of a plan action.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "questions": {
+          "description": "The questions of a question action.",
+          "items": {
+            "$ref": "#/$defs/Question"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "reason": {
+          "description": "Why Claude Code asks, with escape codes stripped.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "requestedAt": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "When the action was requested."
+        },
+        "requiresUserInteraction": {
+          "description": "Whether the person must decide; no automatic answer fits.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "suggestions": {
+          "description": "Permission rules Claude Code suggests remembering.",
+          "items": true,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "suppressAlwaysAllow": {
+          "description": "Whether remembering the decision is not offered.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "title": {
+          "description": "A short title for people, the tool's display name.",
+          "type": "string"
+        },
+        "toolName": {
+          "description": "The tool concerned.",
+          "type": "string"
+        },
+        "toolUseId": {
+          "description": "The tool call concerned.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "actionId",
+        "kind",
+        "toolName",
+        "toolUseId",
+        "title",
+        "input",
+        "requestedAt"
+      ],
+      "type": "object"
+    },
+    "PtyOptions": {
+      "description": "Options for a terminal session.",
+      "properties": {
+        "cols": {
+          "description": "Terminal width in columns.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "command": {
+          "description": "The program and its arguments.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "rows": {
+          "description": "Terminal height in rows.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "command",
+        "cols",
+        "rows"
+      ],
+      "type": "object"
+    },
+    "Question": {
+      "description": "One question of an `AskUserQuestion` action.",
+      "properties": {
+        "header": {
+          "description": "A short label.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "multiSelect": {
+          "default": false,
+          "description": "Whether several choices may be given.",
+          "type": "boolean"
+        },
+        "options": {
+          "default": [],
+          "description": "The choices.",
+          "items": {
+            "$ref": "#/$defs/QuestionOption"
+          },
+          "type": "array"
+        },
+        "question": {
+          "description": "The question; it is also the key of its answer.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "question"
+      ],
+      "type": "object"
+    },
+    "QuestionOption": {
+      "description": "One choice of a question.",
+      "properties": {
+        "description": {
+          "description": "What the choice means.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "label": {
+          "description": "The text to show and to answer with.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label"
+      ],
+      "type": "object"
+    },
+    "RateLimitWindow": {
+      "description": "One rate-limit window of the subscription.",
+      "properties": {
+        "name": {
+          "description": "The window, such as `seven_day`.",
+          "type": "string"
+        },
+        "resetsAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the window resets."
+        },
+        "status": {
+          "description": "The window's status.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "utilization": {
+          "description": "The share of the window used, 0 to 1.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "Request": {
+      "description": "A request or, without an `id`, a notification sent by a client.",
+      "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The id to echo in the response; absent for a notification."
+        },
+        "jsonrpc": {
+          "description": "Always `\"2.0\"`.",
+          "type": "string"
+        },
+        "method": {
+          "description": "The method name, for example `session.create`.",
+          "type": "string"
+        },
+        "params": {
+          "description": "The method's parameters, an object."
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "method"
+      ],
+      "type": "object"
+    },
+    "RequestId": {
+      "anyOf": [
+        {
+          "description": "A string id.",
+          "type": "string"
+        },
+        {
+          "description": "A numeric id.",
+          "format": "int64",
+          "type": "integer"
+        }
+      ],
+      "description": "The id of a request: a string, a number or null, echoed in the response."
+    },
+    "ResizeParams": {
+      "description": "`session.resize` params.",
+      "properties": {
+        "cols": {
+          "description": "Width in columns.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rows": {
+          "description": "Height in rows.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sessionId": {
+          "description": "The session.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "cols",
+        "rows"
+      ],
+      "type": "object"
+    },
+    "Resolution": {
+      "description": "How an action ended.",
+      "oneOf": [
+        {
+          "const": "allowed",
+          "description": "A permission was granted.",
+          "type": "string"
+        },
+        {
+          "const": "denied",
+          "description": "A permission or question was declined.",
+          "type": "string"
+        },
+        {
+          "const": "answered",
+          "description": "Questions were answered.",
+          "type": "string"
+        },
+        {
+          "const": "approved",
+          "description": "A plan was approved.",
+          "type": "string"
+        },
+        {
+          "const": "rejected",
+          "description": "A plan was rejected.",
+          "type": "string"
+        },
+        {
+          "const": "withdrawn",
+          "description": "Claude Code withdrew the request.",
+          "type": "string"
+        },
+        {
+          "const": "cancelled",
+          "description": "The session ended with the action open.",
+          "type": "string"
+        }
+      ]
+    },
+    "Response": {
+      "description": "A response to a request: a `result` or an `error`.",
+      "properties": {
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorObject"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The error of a failed call."
+        },
+        "id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The id of the request this answers; null when the request could not be read."
+        },
+        "jsonrpc": {
+          "description": "Always `\"2.0\"`.",
+          "type": "string"
+        },
+        "result": {
+          "description": "The result of a successful call."
+        }
+      },
+      "required": [
+        "jsonrpc"
+      ],
+      "type": "object"
+    },
+    "RestartParams": {
+      "description": "`session.restart` params.",
+      "properties": {
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Environment variables for the new process. Values are never stored, so after a daemon restart\nthe client must give them again.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "sessionId": {
+          "description": "The session.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "type": "object"
+    },
+    "ScreenSnapshot": {
+      "description": "The state of a terminal session's screen.",
+      "properties": {
+        "alternate": {
+          "description": "Whether the alternate screen is in use.",
+          "type": "boolean"
+        },
+        "cols": {
+          "description": "Width in columns.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cursor": {
+          "$ref": "#/$defs/Cursor",
+          "description": "Where the cursor is."
+        },
+        "rows": {
+          "description": "Height in rows.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "text": {
+          "description": "The plain text of the screen, one line per row.",
+          "type": "string"
+        },
+        "title": {
+          "description": "The window title the program set.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "vt": {
+          "description": "Base64 of the escape codes that redraw the screen with its colours and attributes.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "cols",
+        "rows",
+        "vt",
+        "text",
+        "cursor",
+        "alternate"
+      ],
+      "type": "object"
+    },
+    "SendParams": {
+      "description": "`session.send` params.",
+      "properties": {
+        "sessionId": {
+          "description": "The session.",
+          "type": "string"
+        },
+        "text": {
+          "description": "The message.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "text"
+      ],
+      "type": "object"
+    },
+    "ServerInfo": {
+      "description": "The server's name and version.",
+      "properties": {
+        "name": {
+          "description": "The name.",
+          "type": "string"
+        },
+        "version": {
+          "description": "The version.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version"
+      ],
+      "type": "object"
+    },
+    "ServerModel": {
+      "description": "A model the Claude Code process offers.",
+      "properties": {
+        "displayName": {
+          "description": "A name for people.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "value": {
+          "description": "The value to pass to `session.setModel`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "value"
+      ],
+      "type": "object"
+    },
+    "SessionInfo": {
+      "description": "A session as `session.list`, `session.get` and `session.create` describe it. It never names an\nenvironment value.",
+      "properties": {
+        "claude": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClaudeInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The claude engine's details."
+        },
+        "createdAt": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "When the session was created."
+        },
+        "cwd": {
+          "description": "The working directory of the process.",
+          "type": "string"
+        },
+        "engine": {
+          "$ref": "#/$defs/Engine",
+          "description": "The engine running it."
+        },
+        "exit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExitInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the process ended, once it has."
+        },
+        "lastSeq": {
+          "description": "The sequence number of the newest event, 0 before the first.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pendingActions": {
+          "description": "How many actions are open.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pid": {
+          "description": "The process id of the running process.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "sessionId": {
+          "description": "The session's id, a UUID. For a claude session it is also Claude Code's session id.",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/SessionState",
+          "description": "Where the session is in its life."
+        },
+        "title": {
+          "description": "A name for people.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "engine",
+        "title",
+        "cwd",
+        "createdAt",
+        "state",
+        "lastSeq",
+        "pendingActions"
+      ],
+      "type": "object"
+    },
+    "SessionParams": {
+      "description": "Params of the methods that take only a session.",
+      "properties": {
+        "sessionId": {
+          "description": "The session.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "type": "object"
+    },
+    "SessionResult": {
+      "description": "A result that holds one session.",
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/SessionInfo",
+          "description": "The session."
+        }
+      },
+      "required": [
+        "session"
+      ],
+      "type": "object"
+    },
+    "SessionSnapshot": {
+      "description": "The state of a session at one sequence number.",
+      "properties": {
+        "items": {
+          "description": "The conversation so far (claude sessions).",
+          "items": {
+            "$ref": "#/$defs/Item"
+          },
+          "type": "array"
+        },
+        "pendingActions": {
+          "description": "The open actions.",
+          "items": {
+            "$ref": "#/$defs/PendingAction"
+          },
+          "type": "array"
+        },
+        "screen": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScreenSnapshot"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The screen (terminal sessions)."
+        },
+        "session": {
+          "$ref": "#/$defs/SessionInfo",
+          "description": "The session."
+        }
+      },
+      "required": [
+        "session",
+        "items",
+        "pendingActions"
+      ],
+      "type": "object"
+    },
+    "SessionState": {
+      "description": "Where a session is in its life.",
+      "oneOf": [
+        {
+          "const": "starting",
+          "description": "The process is being started or has not answered its handshake yet.",
+          "type": "string"
+        },
+        {
+          "const": "idle",
+          "description": "A claude session between turns.",
+          "type": "string"
+        },
+        {
+          "const": "running",
+          "description": "A turn is running, or a terminal program is running.",
+          "type": "string"
+        },
+        {
+          "const": "waiting",
+          "description": "One or more actions are open and need an answer.",
+          "type": "string"
+        },
+        {
+          "const": "exited",
+          "description": "The process ended; the record stays until the session is removed.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "The process could not be started.",
+          "type": "string"
+        }
+      ]
+    },
+    "SetModelParams": {
+      "description": "`session.setModel` params.",
+      "properties": {
+        "model": {
+          "description": "The model.",
+          "type": "string"
+        },
+        "sessionId": {
+          "description": "The session.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "model"
+      ],
+      "type": "object"
+    },
+    "SetPermissionModeParams": {
+      "description": "`session.setPermissionMode` params.",
+      "properties": {
+        "mode": {
+          "description": "The mode, such as `acceptEdits`, `plan` or `default`.",
+          "type": "string"
+        },
+        "sessionId": {
+          "description": "The session.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "mode"
+      ],
+      "type": "object"
+    },
+    "StopParams": {
+      "description": "`session.stop` params.",
+      "properties": {
+        "force": {
+          "description": "Kill the process at once instead of asking it to finish.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "sessionId": {
+          "description": "The session.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "type": "object"
+    },
+    "SubscribeMode": {
+      "description": "How `session.subscribe` served the client.",
+      "oneOf": [
+        {
+          "const": "replay",
+          "description": "Every event from the requested `fromSeq` follows, then live ones.",
+          "type": "string"
+        },
+        {
+          "const": "snapshot",
+          "description": "A snapshot of the state up to `nextSeq - 1` came first; events from `nextSeq` follow.",
+          "type": "string"
+        }
+      ]
+    },
+    "SubscribeParams": {
+      "description": "`session.subscribe` params.",
+      "properties": {
+        "fromSeq": {
+          "description": "The first sequence number wanted. Without it, or when the daemon no longer holds it, the client\ngets a snapshot.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "sessionId": {
+          "description": "The session.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "type": "object"
+    },
+    "SubscribeResult": {
+      "description": "What `session.subscribe` returns.",
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/SubscribeMode",
+          "description": "How the client was served."
+        },
+        "nextSeq": {
+          "description": "The sequence number of the first event that follows.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "snapshot": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionSnapshot"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The snapshot, in `snapshot` mode."
+        }
+      },
+      "required": [
+        "mode",
+        "nextSeq"
+      ],
+      "type": "object"
+    },
+    "Timestamp": {
+      "description": "A point in time as an RFC 3339 string in UTC, for example 2026-11-27T10:15:30.123Z.",
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "$id": "https://morndo.com/schema/session.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "x-protocol-version": "1.0.0"
+}
