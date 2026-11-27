@@ -1,0 +1,454 @@
+import Charts
+import SwiftUI
+
+/// Decide: the queue of what waits for this reader (docs/design/cockpit/ui-inventory.md, section 8).
+struct DecidePage: View {
+    let model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Tokens.Space.sp7) {
+            VStack(alignment: .leading, spacing: Tokens.Space.sp2) {
+                Text("Decide").style(Styles.h1).accessibilityAddTraits(.isHeader)
+                Text(summary).style(Styles.prose)
+                    .accessibilityIdentifier("decide.summary")
+            }
+            if let failure = model.queue.failure, model.queue.view == nil {
+                Prose(text: failure)
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(model.queue.items, id: \.id) { item in
+                    QueueRow(item: item) { model.navigate(to: Page(target: item.target)) }
+                }
+            }
+        }
+        .frame(maxWidth: 832, alignment: .leading)
+        .padding(.horizontal, 36)
+        .padding(.top, Tokens.Space.sp8)
+        .padding(.bottom, Tokens.Space.sp7)
+        .frame(maxWidth: .infinity)
+        .landmark("decide.page", label: "Decide")
+    }
+
+    private var summary: String {
+        guard model.queue.view != nil else { return "" }
+        return model.queue.openCount == 0 ? "All decided. Nothing waits for you." : "\(model.queue.openCount) open"
+    }
+}
+
+private struct QueueRow: View {
+    let item: Cockpit.QueueItem
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HoverReader { hovering in
+                HStack(alignment: .firstTextBaseline, spacing: Tokens.Space.sp3) {
+                    VStack(alignment: .leading, spacing: Tokens.Space.sp1) {
+                        HStack(spacing: 6) {
+                            Text(item.topicName).style(Styles.source)
+                            if let proposer = item.proposer {
+                                Text("\u{B7}").foregroundStyle(Palette.muted)
+                                Text(proposer.name)
+                            }
+                            if !item.canDecide {
+                                Text("\u{B7}").foregroundStyle(Palette.muted)
+                                Text("You may read this one")
+                            }
+                        }
+                        .style(Styles.meta)
+                        Text(item.title).style(Styles.itemTitle).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 12)
+                    stateChip
+                    IconView(name: "right", size: 14).foregroundStyle(Palette.muted)
+                }
+                .padding(.horizontal, 14).padding(.vertical, 14)
+                .background(RoundedRectangle(cornerRadius: Tokens.Radius.rMd).fill(hovering ? Palette.surface : .clear))
+                .contentShape(Rectangle())
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(item.title)
+        .accessibilityValue(stateWord)
+        .accessibilityIdentifier("decide.item.\(item.id)")
+    }
+
+    private var stateWord: String {
+        switch item.state {
+        case .open: "Open"
+        case .approved: "Approved"
+        case .declined: "Declined"
+        case .expired: "Expired"
+        case .unknown(let value): value
+        }
+    }
+
+    @ViewBuilder private var stateChip: some View {
+        if item.state != .open {
+            Text(stateWord).font(Fonts.sans(Tokens.FontSize.fsXs, weight: 500)).foregroundStyle(Palette.text)
+                .padding(.horizontal, 9).frame(height: 22)
+                .background(Capsule().fill(Palette.fill))
+        }
+    }
+}
+
+// MARK: - One decision
+
+/// A decision on its own page: why, the numbers, what could happen, what is suggested, what follows. The buttons are in
+/// the bar under it (`DecisionBar`).
+struct DecisionPage: View {
+    let model: AppModel
+    let decision: DecisionModel
+
+    var body: some View {
+        Group {
+            if let view = decision.view {
+                content(view)
+            } else if let failure = decision.failure {
+                VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
+                    Text("Decision").style(Styles.h1)
+                    Prose(text: failure)
+                }
+                .frame(maxWidth: 832, alignment: .leading).padding(36)
+            } else {
+                Color.clear.frame(height: 400)
+            }
+        }
+        .landmark("decision.page", label: "Decision")
+    }
+
+    private func content(_ view: Cockpit.DecisionView) -> some View {
+        VStack(alignment: .leading, spacing: Tokens.Space.sp8) {
+            header(view)
+            ForEach(Array(decision.sections.enumerated()), id: \.offset) { index, section in
+                sectionView(section, view: view, number: index + 1)
+            }
+        }
+        .frame(maxWidth: 832, alignment: .leading)
+        .padding(.horizontal, 36)
+        .padding(.top, Tokens.Space.sp8)
+        .padding(.bottom, Tokens.Space.sp7)
+        .frame(maxWidth: .infinity)
+    }
+
+    private func header(_ view: Cockpit.DecisionView) -> some View {
+        VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
+            HStack(spacing: 7) {
+                Text(view.topicName)
+                    .font(Fonts.sans(Tokens.FontSize.fsXs, weight: 500)).foregroundStyle(Palette.text)
+                    .padding(.horizontal, 9).frame(height: 22).background(Capsule().fill(Palette.fill))
+                HStack(spacing: 6) { Dot(color: Palette.warn); Text(view.contextLine.split(separator: "\u{B7}").dropFirst().first.map { $0.trimmingCharacters(in: .whitespaces) } ?? "") }
+                Text("\u{B7}")
+                Text("\(view.minutes) min to read")
+                Text("\u{B7}")
+                Text("\(view.position.index) of \(view.position.of)")
+                Spacer(minLength: 8)
+                Text(decision.stateWord)
+                    .font(Fonts.sans(Tokens.FontSize.fsXs, weight: 600))
+                    .foregroundStyle(view.state == .open ? Palette.text2 : Palette.inkFg)
+                    .padding(.horizontal, 10).frame(height: 22)
+                    .background(Capsule().fill(view.state == .open ? Palette.fill : Palette.ink))
+                    .accessibilityLabel(decision.stateWord)
+                    .accessibilityIdentifier("decision.state")
+            }
+            .style(Styles.meta)
+            Text(view.title).style(Styles.h1)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("decision.title")
+            if let provenance = view.provenance {
+                Text(provenanceLine(provenance))
+                    .style(Styles.meta)
+            }
+        }
+    }
+
+    /// "Part of the lane Search budget shift · written by Paid buyer · numbers checked by the Manager at 07:05"
+    private func provenanceLine(_ provenance: Cockpit.Provenance) -> AttributedString {
+        var line = AttributedString("Part of the lane ")
+        var lane = AttributedString(provenance.laneTitle)
+        lane.foregroundColor = Palette.text
+        lane.underlineStyle = .single
+        line += lane
+        line += AttributedString(" \u{B7} written by \(provenance.writtenBy) \u{B7} numbers checked by \(provenance.checkedBy) at \(Clock.hourMinute(provenance.checkedAt) ?? "")")
+        return line
+    }
+
+    @ViewBuilder
+    private func sectionView(_ section: DecisionModel.Section, view: Cockpit.DecisionView, number: Int) -> some View {
+        switch section {
+        case .context:
+            VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
+                SectionLabel(number: number, title: "Context")
+                Prose(text: view.context ?? "").frame(maxWidth: Tokens.Size.wRead, alignment: .leading)
+            }
+            .landmark("decision.section.context", label: "Context")
+        case .numbers:
+            VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
+                SectionLabel(number: number, title: "Numbers")
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 10)], alignment: .leading, spacing: 10) {
+                    ForEach(Array(view.numbers.enumerated()), id: \.offset) { _, stat in StatBox(stat: stat) }
+                }
+            }
+            .landmark("decision.section.numbers", label: "Numbers")
+        case .scenarios:
+            VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
+                SectionLabel(number: number, title: "Opportunity and risk", note: "\u{B7} \(view.opportunity?.unit ?? view.risk?.unit ?? "")")
+                HStack(alignment: .top, spacing: 10) {
+                    if let opportunity = view.opportunity { ScenarioCard(scenario: opportunity, color: Palette.best) }
+                    if let risk = view.risk { ScenarioCard(scenario: risk, color: Palette.worst) }
+                }
+            }
+            .landmark("decision.section.scenarios", label: "Opportunity and risk")
+        case .suggestion:
+            VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
+                SectionLabel(number: number, title: "Suggestion")
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(view.suggestion ?? "")
+                        .font(Fonts.serif(Tokens.FontSize.fsXl)).foregroundStyle(Palette.text)
+                        .lineSpacing(Fonts.lineSpacing(size: Tokens.FontSize.fsXl, multiple: 1.34, serif: true))
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let guardrail = view.guardrail {
+                        HStack(alignment: .top, spacing: 9) {
+                            IconView(name: "shield", size: 16).foregroundStyle(Palette.muted).padding(.top, 2)
+                            Text(guardrail).font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.text2)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("decision.guardrail")
+                    }
+                }
+                .padding(.horizontal, 24).padding(.vertical, 22)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: Tokens.Radius.rLg).fill(Palette.surface))
+            }
+            .landmark("decision.section.suggestion", label: "Suggestion")
+        case .nextSteps:
+            VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
+                SectionLabel(number: number, title: "Next steps")
+                StepsTable(steps: view.nextSteps, now: view.dueAt)
+            }
+            .landmark("decision.section.nextSteps", label: "Next steps")
+        }
+    }
+}
+
+private struct StatBox: View {
+    let stat: Cockpit.Stat
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(stat.label).font(Fonts.sans(Tokens.FontSize.fsXs)).foregroundStyle(Palette.muted)
+            Text(value).font(Fonts.serif(Tokens.FontSize.fs2xl, weight: 500)).tracking(-0.4).foregroundStyle(Palette.text).lineLimit(1)
+            if let sub = stat.sub {
+                Text(sub).font(Fonts.sans(Tokens.FontSize.fsXs)).foregroundStyle(Palette.muted)
+            }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 15)
+        .frame(maxWidth: .infinity, minHeight: 112, alignment: .topLeading)
+        .background(RoundedRectangle(cornerRadius: Tokens.Radius.rLg).fill(Palette.surface))
+        .accessibilityElement(children: .combine)
+    }
+
+    private var value: String {
+        if !stat.value.isEmpty { return stat.value }
+        return stat.money.map(Money.text) ?? ""
+    }
+}
+
+/// One scenario as a line against the "no change" line.
+private struct ScenarioCard: View {
+    let scenario: Cockpit.Scenario
+    let color: Color
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(scenario.label).font(Fonts.sans(Tokens.FontSize.fsXs)).foregroundStyle(Palette.muted)
+                Text(scenario.headline).font(Fonts.serif(Tokens.FontSize.fsXl, weight: 500)).foregroundStyle(Palette.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(scenario.condition).font(Fonts.sans(Tokens.FontSize.fsSm)).foregroundStyle(Palette.text2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            chart
+                .frame(height: 142)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(scenario.summary)
+            HStack(spacing: 16) {
+                legend(color: color, dashed: false, text: scenario.seriesLabel)
+                legend(color: Palette.muted, dashed: true, text: scenario.baselineLabel)
+            }
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: Tokens.Radius.rLg).fill(Palette.surface))
+        .accessibilityElement(children: .contain)
+    }
+
+    private var chart: some View {
+        let low = scenario.axis.first ?? 0
+        let high = scenario.axis.last ?? 1
+        return Chart {
+            ForEach(Array(scenario.baseline.enumerated()), id: \.offset) { _, point in
+                LineMark(x: .value("When", point.x), y: .value("Baseline", point.y), series: .value("Series", "baseline"))
+                    .foregroundStyle(Palette.muted)
+                    .lineStyle(StrokeStyle(lineWidth: 1.5, lineCap: .round, dash: [3, 4]))
+            }
+            ForEach(Array(scenario.series.enumerated()), id: \.offset) { _, point in
+                LineMark(x: .value("When", point.x), y: .value("Value", point.y), series: .value("Series", "series"))
+                    .foregroundStyle(color)
+                    .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+            }
+            if let marker = scenario.marker, let at = scenario.series.first(where: { $0.x == marker.x }) {
+                PointMark(x: .value("When", at.x), y: .value("Value", at.y))
+                    .foregroundStyle(color).symbolSize(60)
+                    .annotation(position: .top, spacing: 4) { Text(marker.label).font(Fonts.sans(Tokens.FontSize.fs3xs)).foregroundStyle(Palette.muted) }
+            } else if let last = scenario.series.last {
+                PointMark(x: .value("When", last.x), y: .value("Value", last.y))
+                    .foregroundStyle(color).symbolSize(60)
+                    .annotation(position: .trailing, spacing: 4) { Text(Self.number(last.y)).font(Fonts.sans(Tokens.FontSize.fs2xs, weight: 600)).foregroundStyle(Palette.text) }
+            }
+        }
+        .chartYScale(domain: low...high)
+        .chartYAxis {
+            AxisMarks(values: scenario.axis) { value in
+                AxisGridLine(stroke: StrokeStyle(lineWidth: 1)).foregroundStyle(Palette.line)
+                AxisValueLabel { if let number = value.as(Double.self) { Text(Self.number(number)).font(Fonts.sans(Tokens.FontSize.fs3xs)).foregroundStyle(Palette.muted) } }
+            }
+        }
+        .chartXAxis {
+            AxisMarks { _ in
+                AxisValueLabel().font(Fonts.sans(Tokens.FontSize.fs3xs)).foregroundStyle(Palette.muted)
+            }
+        }
+        .chartLegend(.hidden)
+    }
+
+    private static func number(_ value: Double) -> String {
+        value.rounded() == value ? String(Int(value)) : String(format: "%.1f", value)
+    }
+
+    private func legend(color: Color, dashed: Bool, text: String) -> some View {
+        HStack(spacing: 6) {
+            if dashed {
+                Rectangle().fill(.clear).frame(width: 14, height: 0).overlay(alignment: .center) { Line().stroke(color, style: StrokeStyle(lineWidth: 2, dash: [2, 2])).frame(width: 14, height: 2) }
+            } else {
+                Capsule().fill(color).frame(width: 14, height: 2)
+            }
+            Text(text).font(Fonts.sans(Tokens.FontSize.fs2xs)).foregroundStyle(Palette.muted)
+        }
+    }
+
+    private struct Line: Shape {
+        func path(in rect: CGRect) -> Path {
+            var path = Path()
+            path.move(to: CGPoint(x: rect.minX, y: rect.midY))
+            path.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
+            return path
+        }
+    }
+}
+
+private struct StepsTable: View {
+    let steps: [Cockpit.NextStep]
+    let now: Cockpit.Timestamp
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                head("Step").frame(maxWidth: .infinity, alignment: .leading)
+                head("Who").frame(width: 130, alignment: .leading)
+                head("By when").frame(width: 130, alignment: .leading)
+            }
+            .padding(.horizontal, 16).padding(.vertical, 10)
+            Rectangle().fill(Palette.line).frame(height: 1)
+            ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
+                HStack(alignment: .firstTextBaseline) {
+                    Text(step.step).font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.text)
+                        .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+                    Text(step.who).font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.text2)
+                        .frame(width: 130, alignment: .leading)
+                    Text(when(step)).font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.text2)
+                        .frame(width: 130, alignment: .leading)
+                }
+                .padding(.horizontal, 16).padding(.vertical, 11)
+                if index < steps.count - 1 { Rectangle().fill(Palette.lineSoft).frame(height: 1) }
+            }
+        }
+        .background(RoundedRectangle(cornerRadius: Tokens.Radius.rLg).fill(Palette.surface))
+        .accessibilityElement(children: .contain)
+    }
+
+    private func head(_ text: String) -> some View {
+        Text(text).font(Fonts.sans(Tokens.FontSize.fsXs, weight: 500)).foregroundStyle(Palette.muted)
+    }
+
+    private func when(_ step: Cockpit.NextStep) -> String {
+        if let done = step.doneAt { return "Done \(Clock.hourMinute(done) ?? "")" }
+        guard let due = step.dueAt else { return "After your answer" }
+        return Clock.due(due, now: now).replacingOccurrences(of: "Due ", with: "").capitalizedFirst
+    }
+}
+
+private extension String {
+    var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() }
+}
+
+/// The bar under a decision: its buttons, or who decides, or its state with Undo.
+struct DecisionBar: View {
+    let model: AppModel
+    let decision: DecisionModel
+
+    var body: some View {
+        if let view = decision.view {
+            HStack(spacing: 16) {
+                Text(note(view))
+                    .font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.muted)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, 10)
+                    .accessibilityIdentifier(decision.canDecide ? "decision.note" : "decision.whoDecides")
+                HStack(spacing: 8) {
+                    ForEach([DecisionModel.Action.decline, .change, .approve, .undo].filter(decision.actions.contains), id: \.self) { action in button(action) }
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: 832)
+            .background(Capsule().fill(Palette.field.opacity(0.94)))
+            .overlay(Capsule().stroke(Palette.rim, lineWidth: 1))
+            .shadow(color: .black.opacity(0.5), radius: 22, y: 14)
+            .padding(.horizontal, 36)
+            .padding(.bottom, 16)
+            .frame(maxWidth: .infinity)
+            .landmark("decision.bar")
+        }
+    }
+
+    private func note(_ view: Cockpit.DecisionView) -> String {
+        if !decision.canDecide { return decision.whoDecides }
+        return view.state == .open ? (view.ifNoAnswer ?? "") : ""
+    }
+
+    @ViewBuilder private func button(_ action: DecisionModel.Action) -> some View {
+        switch action {
+        case .approve:
+            Button { Task { await decision.approve() } } label: {
+                HStack(spacing: 7) { IconView(name: "check"); Text(decision.approveLabel).lineLimit(1) }.fixedSize()
+            }
+            .buttonStyle(PillButtonStyle(kind: .ink)).controlSize(.large)
+            .accessibilityLabel(decision.approveLabel)
+            .accessibilityIdentifier("decision.approve")
+        case .decline:
+            Button("Decline") { Task { await decision.decline() } }
+                .buttonStyle(PillButtonStyle(kind: .quiet))
+                .accessibilityIdentifier("decision.decline")
+        case .change:
+            Button("Change something") { model.openChat(on: decision.page) }
+                .buttonStyle(PillButtonStyle(kind: .quiet))
+                .accessibilityIdentifier("decision.change")
+        case .undo:
+            Button("Undo") { Task { await decision.undo() } }
+                .buttonStyle(PillButtonStyle(kind: .quiet))
+                .accessibilityIdentifier("decision.undo")
+        }
+    }
+}

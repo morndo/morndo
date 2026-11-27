@@ -1,0 +1,245 @@
+import AppKit
+import SwiftUI
+
+/// The window: the sidebar on the frame, the page flush beside it, the palette over everything.
+struct RootView: View {
+    @Bindable var model: AppModel
+    @State private var keys = KeyMonitor()
+
+    var body: some View {
+        ZStack {
+            Palette.frame
+            if model.needsAddress {
+                AddressSetup(model: model)
+            } else {
+                HStack(spacing: 0) {
+                    if model.sidebarVisible {
+                        SidebarPane(model: model)
+                            .frame(width: model.sidebarWidth)
+                            .transition(.move(edge: .leading))
+                    }
+                    PagePane(model: model)
+                }
+                .overlay(alignment: .leading) {
+                    if model.sidebarVisible {
+                        SidebarEdge(
+                            width: model.sidebarWidth,
+                            onResize: { model.setSidebarWidth($0) },
+                            onReset: { model.resetSidebarWidth() },
+                            onNudge: { model.nudgeSidebar(by: $0) }
+                        )
+                        .frame(width: 10)
+                        .offset(x: model.sidebarWidth - 5)
+                    }
+                }
+            }
+            if model.paletteOpen {
+                PaletteView(model: model)
+                    .transition(.opacity)
+            }
+        }
+        .ignoresSafeArea()
+        .animation(.easeOut(duration: Tokens.Duration.tMove), value: model.sidebarVisible)
+        .sheet(isPresented: $model.addressSheetOpen) { AddressSheet(model: model) }
+        .onAppear { keys.install(model) }
+    }
+}
+
+/// Escape closes what is on top, wherever the focus is.
+@MainActor
+final class KeyMonitor {
+    private var monitor: Any?
+
+    func install(_ model: AppModel) {
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            if event.keyCode == 53, model.escape() { return nil }
+            return event
+        }
+    }
+}
+
+/// The page, with its toolbar: only the content scrolls.
+struct PagePane: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        ZStack(alignment: .bottomTrailing) {
+            VStack(spacing: 0) {
+                Toolbar(model: model)
+                Rectangle().fill(Palette.line).frame(height: 1)
+                if let notice = model.notice {
+                    NoticeBar(notice: notice) { Task { await model.retry() } }
+                }
+                ScrollView {
+                    PageContent(model: model)
+                        .frame(maxWidth: .infinity)
+                        .background(NoBounce())
+                }
+                .scrollIndicators(.automatic)
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if case .decision = model.page, let decision = model.decision { DecisionBar(model: model, decision: decision) }
+                }
+                .accessibilityIdentifier("shell.content")
+                .id(model.page)
+            }
+            .background(Palette.bg)
+            if model.chatOpen {
+                FloatingChat(model: model)
+                    .transition(.scale(scale: 0.96, anchor: .bottomTrailing).combined(with: .opacity))
+            }
+            if let toast = model.toast {
+                ToastView(text: toast) { model.dismissToast() }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .padding(.bottom, 24)
+                    .allowsHitTesting(true)
+            }
+        }
+        .animation(.easeOut(duration: Tokens.Duration.tMove), value: model.chatOpen)
+        .clipped()
+    }
+}
+
+private struct ToastView: View {
+    let text: String
+    let dismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            IconView(name: "check", size: 14).foregroundStyle(Palette.ok)
+            Text(text).font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.text)
+            Button(action: dismiss) { IconView(name: "x", size: 12) }
+                .buttonStyle(IconButtonStyle())
+                .accessibilityLabel("Dismiss")
+        }
+        .padding(.leading, 14).padding(.trailing, 6).padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: Tokens.Radius.rXl).fill(Palette.raised))
+        .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.rXl).stroke(Palette.rim, lineWidth: 1))
+        .shadow(color: .black.opacity(0.5), radius: 20, y: 10)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("shell.toast")
+    }
+}
+
+/// The 48-point bar: sidebar, back and forward, where you are, and Chat.
+struct Toolbar: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        HStack(spacing: 2) {
+            Button { model.sidebarVisible.toggle() } label: { IconView(name: "panel") }
+                .buttonStyle(IconButtonStyle())
+                .accessibilityLabel("Show or hide the sidebar")
+                .accessibilityIdentifier("toolbar.sidebar")
+            Button { model.goBack() } label: { IconView(name: "left") }
+                .buttonStyle(IconButtonStyle())
+                .disabled(!model.canGoBack)
+                .accessibilityLabel("Back")
+                .accessibilityIdentifier("toolbar.back")
+            Button { model.goForward() } label: { IconView(name: "right") }
+                .buttonStyle(IconButtonStyle())
+                .disabled(!model.canGoForward)
+                .accessibilityLabel("Forward")
+                .accessibilityIdentifier("toolbar.forward")
+            Breadcrumb(parts: model.breadcrumb)
+                .padding(.leading, Tokens.Space.sp3)
+            Spacer(minLength: 8)
+            Button { model.toggleChat() } label: {
+                HStack(spacing: 7) {
+                    IconView(name: "chat", size: 13)
+                    Text("Chat").font(Fonts.sans(Tokens.FontSize.fsUi, weight: 500))
+                }
+                .foregroundStyle(model.chatOpen ? Palette.text : Palette.text2)
+                .padding(.leading, 10).padding(.trailing, 12)
+                .frame(height: 30)
+                .background(RoundedRectangle(cornerRadius: Tokens.Radius.rSm).fill(model.chatOpen ? Palette.fill : Palette.surface))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Chat")
+            .accessibilityValue(model.chatOpen ? "open" : "closed")
+            .accessibilityIdentifier("toolbar.chat")
+        }
+        .padding(.leading, Tokens.Space.sp2)
+        .padding(.trailing, Tokens.Space.sp3)
+        .frame(height: Tokens.Size.hBar)
+        .background(WindowDragArea())
+        .landmark("shell.toolbar")
+    }
+}
+
+/// Where you are: the place above in a quiet grey, then the page itself, brighter.
+struct Breadcrumb: View {
+    let parts: [String]
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(Array(parts.enumerated()), id: \.offset) { index, part in
+                let last = index == parts.count - 1
+                Text(part)
+                    .font(Fonts.sans(Tokens.FontSize.fsMd, weight: last ? 500 : 400))
+                    .foregroundStyle(last ? Palette.text2 : Palette.muted)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if !last { Text("/").font(Fonts.sans(Tokens.FontSize.fsMd)).foregroundStyle(Palette.muted) }
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(parts.joined(separator: ", "))
+        .accessibilityIdentifier("shell.breadcrumb")
+    }
+}
+
+/// The hub cannot be reached, or is being reached again: said in words, with a way to try now.
+private struct NoticeBar: View {
+    let notice: AppModel.Notice
+    let retry: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Dot(color: notice == .unreachable ? Palette.bad : Palette.warn)
+            Text(notice.words).font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.text2)
+            Spacer(minLength: 8)
+            Button("Try again", action: retry)
+                .buttonStyle(PillButtonStyle(kind: .quiet, small: true))
+                .accessibilityIdentifier("notice.retry")
+        }
+        .padding(.horizontal, Tokens.Space.sp4)
+        .padding(.vertical, 8)
+        .background(Palette.surface)
+        .landmark("shell.notice", label: notice.words)
+    }
+}
+
+/// What the page in front shows; it reads what the page needs when the page opens.
+struct PageContent: View {
+    let model: AppModel
+
+    var body: some View {
+        Group {
+            switch model.page {
+            case .brief: BriefPage(model: model)
+            case .decide: DecidePage(model: model)
+            case .decision: if let decision = model.decision { DecisionPage(model: model, decision: decision) }
+            default: ElsewherePage(model: model)
+            }
+        }
+        .task(id: model.page) { await model.loadCurrentPage() }
+    }
+}
+
+/// A page the Mac app does not draw yet: it says so and where to find it, instead of a blank.
+struct ElsewherePage: View {
+    let model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Tokens.Space.sp4) {
+            Text(model.breadcrumb.last ?? model.page.title).style(Styles.h1)
+            Prose(text: "This page is not in the Mac app yet. It is in the web app, with the same records.")
+        }
+        .frame(maxWidth: 680, alignment: .leading)
+        .padding(.horizontal, 36)
+        .padding(.top, Tokens.Space.sp8)
+        .landmark("elsewhere.page")
+    }
+}
