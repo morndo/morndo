@@ -50,7 +50,7 @@ test("the Swift types: reader enums keep an unknown case, ids are typed, nulls s
   assert.match(block("ModelState"), /case signedIn[\s\S]*case unknown\(String\)/);
   assert.match(block("DecisionId"), /rawValue: String/);
   assert.match(swift, /@Present var /);
-  assert.match(swift, /struct Present<Value>/);
+  assert.match(swift, /struct Present<Value\b/);
   // tagged unions keep an unknown case and decode by their tag
   assert.match(block("HistoryEntry"), /case unknown\(String\)/);
   assert.match(block("FeedEvent"), /var seq\b/);

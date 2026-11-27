@@ -1,6 +1,6 @@
 {
  "title": "The Monday Brief",
- "lede": "Three decisions need you and one thing is stuck. Everything else moved on its own while you slept.",
+ "lede": "Four decisions need you and one thing is stuck. Everything else moved on its own while you slept.",
  "cadence": "Until then you hear only about what cannot wait.",
  "spend": {
   "overnight": {
@@ -125,7 +125,7 @@
    "minutes": 2,
    "doneNote": "Approved. The first 60 emails go out at 10:00.",
    "laneId": "sequence-b",
-   "state": "approved",
+   "state": "open",
    "rule": "inYourName",
    "proposer": {
     "id": "outbound-manager",
@@ -202,8 +202,8 @@
    "canDecide": true
   }
  ],
- "openCount": 3,
- "minutes": 8,
+ "openCount": 4,
+ "minutes": 10,
  "burns": [
   {
    "topicId": "content",
@@ -250,7 +250,7 @@
    "laneId": "brand-list",
    "text": "Partnerships added 32 brands from Clay, found 58 contacts in Apollo and drafted 24 emails for Lea to check.",
    "undoable": true,
-   "undone": false,
+   "undone": true,
    "at": "2026-11-16T07:30:00+01:00",
    "undoUntilAt": "2026-11-16T23:30:00+01:00",
    "relatedLaneIds": [

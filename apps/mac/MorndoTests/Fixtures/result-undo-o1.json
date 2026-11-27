@@ -1,8 +1,0 @@
-{
- "type": "urn:morndo:cockpit:problem:conflict",
- "status": 409,
- "title": "Conflict",
- "detail": "The undo window for this action has passed.",
- "code": "conflict",
- "errors": []
-}

@@ -14,7 +14,7 @@ struct ContractTests {
         #expect(brief.decisions[0].canDecide)
         #expect(brief.overnight.first?.undoable == true)
         #expect(brief.artwork.src == "/api/cockpit/brief/artwork/13/image")
-        #expect(brief.spend?.cap?.amountMinor == 22000)
+        #expect(brief.spend?.cap.amountMinor == 22000)
     }
 
     @Test func aTeammatesBriefHasNullSpend() throws {
@@ -73,7 +73,7 @@ struct ContractTests {
 
     @Test func aResetSignalDecodes() throws {
         let frame = Data(#"{"type":"feed.reset"}"#.utf8)
-        guard case .reset = try JSONDecoder().decode(Cockpit.FeedFrame.self, from: frame) else { Issue.record("not a reset"); return }
+        guard case .resetSignal = try JSONDecoder().decode(Cockpit.FeedFrame.self, from: frame) else { Issue.record("not a reset"); return }
     }
 
     @Test func aCommandEncodesAsTheHubExpectsIt() throws {

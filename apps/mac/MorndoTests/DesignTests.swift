@@ -20,8 +20,9 @@ struct DesignTests {
 
     @Test func theBundledFontsLoad() {
         Fonts.register()
-        #expect(NSFont(name: "Newsreader", size: 16) != nil || NSFont(name: "Newsreader-Regular", size: 16) != nil)
-        #expect(NSFont(name: "SchibstedGrotesk-Regular", size: 14) != nil || NSFont(name: "Schibsted Grotesk", size: 14) != nil)
+        #expect(NSFont(name: Fonts.serifRegular, size: 16) != nil)
+        #expect(NSFont(name: Fonts.serifItalic, size: 16) != nil)
+        #expect(NSFont(name: Fonts.sansRegular, size: 14) != nil)
     }
 
     @Test func everyIconThePagesNeedIsInTheCatalogue() {

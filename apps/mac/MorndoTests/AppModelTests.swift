@@ -143,6 +143,7 @@ import Testing
         let options = LaunchOptions(hubURL: gtmURL, hubURLDev: nil, viewer: nil, windowSize: nil, resetState: true)
         let model = AppModel(options: options, store: store, makeHub: { _ in MockHub.gtm() })
         #expect(model.sidebarWidth == 236)
+        store.set(300.0, for: .sidebarWidth)
         let remembered = AppModel(options: LaunchOptions(hubURL: gtmURL, hubURLDev: nil, viewer: nil, windowSize: nil, resetState: false), store: store, makeHub: { _ in MockHub.gtm() })
         #expect(remembered.sidebarWidth == 300)
     }
