@@ -1,0 +1,105 @@
+// Helpers for the Mac app's UI tests (locked with them; .keryx/runs/mac-foundation-app/PLAN.md lists the
+// accessibility identifiers and launch arguments the app provides).
+//
+// Each test asks the stand-in pool (apps/mac/scripts/standin-pool.mjs, started by apps/mac/scripts/ui-test.sh) for a
+// fresh cockpit stand-in, so no two tests share state, and launches the app against it with:
+//   --hub-url <url>            the cockpit API of the go-to-market module (the stand-in plays the hub)
+//   --hub-url-dev <url>        the same for the development module (the workspace menu switches between them)
+//   --viewer <personId>        read and act as that person (the stand-in's ?as=); omitted for the owner
+//   --window-size 1440x900     the window's content size
+//   --reset-state              start without saved window, sidebar or chat state
+
+import Foundation
+import XCTest
+
+enum Pool {
+    static var url: URL {
+        guard let value = ProcessInfo.processInfo.environment["MORNDO_STANDIN_POOL"], let url = URL(string: value) else {
+            fatalError("MORNDO_STANDIN_POOL is not set; run the UI tests with apps/mac/scripts/ui-test.sh")
+        }
+        return url
+    }
+
+    static func fresh(_ module: String = "gtm") async throws -> URL {
+        var request = URLRequest(url: url.appending(path: "fresh").appending(queryItems: [URLQueryItem(name: "module", value: module)]))
+        request.httpMethod = "POST"
+        let (data, _) = try await URLSession.shared.data(for: request)
+        let body = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        guard let value = body?["url"] as? String, let standin = URL(string: value) else { throw StandinError.noURL(String(decoding: data, as: UTF8.self)) }
+        return standin
+    }
+}
+
+enum StandinError: Error { case noURL(String), http(Int, String) }
+
+/// Talks to a stand-in directly, as another client would: to read what the app should show, and to change state behind its back.
+struct Standin {
+    let base: URL
+
+    func get(_ path: String, as viewer: String? = nil) async throws -> [String: Any] {
+        var components = URLComponents(url: base.appending(path: "api/cockpit" + path), resolvingAgainstBaseURL: false)!
+        if let viewer { components.queryItems = [URLQueryItem(name: "as", value: viewer)] }
+        let (data, response) = try await URLSession.shared.data(from: components.url!)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard status == 200 else { throw StandinError.http(status, String(decoding: data, as: UTF8.self)) }
+        return (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+    }
+
+    @discardableResult
+    func act(_ command: [String: Any], as viewer: String? = nil) async throws -> [String: Any] {
+        var components = URLComponents(url: base.appending(path: "api/cockpit/actions"), resolvingAgainstBaseURL: false)!
+        if let viewer { components.queryItems = [URLQueryItem(name: "as", value: viewer)] }
+        var request = URLRequest(url: components.url!)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "content-type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: command)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard status == 200 else { throw StandinError.http(status, String(decoding: data, as: UTF8.self)) }
+        return (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+    }
+}
+
+@MainActor
+func launchApp(gtm: URL, dev: URL? = nil, viewer: String? = nil) -> XCUIApplication {
+    let app = XCUIApplication()
+    var args = ["--hub-url", gtm.absoluteString, "--window-size", "1440x900", "--reset-state"]
+    if let dev { args += ["--hub-url-dev", dev.absoluteString] }
+    if let viewer { args += ["--viewer", viewer] }
+    app.launchArguments = args
+    app.launch()
+    return app
+}
+
+extension XCUIApplication {
+    /// The element with this accessibility identifier, whatever its type.
+    @MainActor func el(_ id: String) -> XCUIElement { descendants(matching: .any).matching(identifier: id).firstMatch }
+    @MainActor func all(prefix: String) -> [XCUIElement] {
+        descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", prefix)).allElementsBoundByIndex
+    }
+}
+
+extension XCTestCase {
+    /// Waits until the element's label (or value) contains the text.
+    @MainActor func waitText(_ element: XCUIElement, contains text: String, timeout: TimeInterval = 8, file: StaticString = #filePath, line: UInt = #line) {
+        // XCTest evaluates the predicate on the main thread while it waits.
+        let predicate = NSPredicate { object, _ in
+            MainActor.assumeIsolated {
+                guard let e = object as? XCUIElement, e.exists else { return false }
+                return e.label.contains(text) || ((e.value as? String)?.contains(text) ?? false)
+            }
+        }
+        let exp = expectation(for: predicate, evaluatedWith: element)
+        let result = XCTWaiter().wait(for: [exp], timeout: timeout)
+        XCTAssertEqual(result, .completed, "expected \(element.identifier) to show “\(text)”, it shows “\(element.exists ? element.label : "nothing")”", file: file, line: line)
+    }
+
+    @MainActor func waitGone(_ element: XCUIElement, timeout: TimeInterval = 5, file: StaticString = #filePath, line: UInt = #line) {
+        let exp = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: element)
+        XCTAssertEqual(XCTWaiter().wait(for: [exp], timeout: timeout), .completed, "expected \(element.identifier) to go away", file: file, line: line)
+    }
+
+    @MainActor func waitExists(_ element: XCUIElement, timeout: TimeInterval = 8, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(element.waitForExistence(timeout: timeout), "expected \(element.identifier) to exist", file: file, line: line)
+    }
+}
