@@ -132,3 +132,77 @@ impl Client {
         }
     }
 }
+
+/// `text` made safe to show on a terminal: escape sequences and other control characters (newlines and tabs
+/// excepted) are replaced by visible placeholders, so text a model chose cannot move the cursor, rewrite a line,
+/// set a title or write the clipboard.
+pub fn sanitize(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '\n' | '\t' => c,
+            '\u{1b}' => '\u{241b}',
+            c if (c as u32) < 0x20 => char::from_u32(0x2400 + c as u32).unwrap_or('\u{fffd}'),
+            '\u{7f}' => '\u{2421}',
+            c if c.is_control() => '\u{fffd}',
+            c => c,
+        })
+        .collect()
+}
+
+/// Refuses a socket another user could have put there: it must be a socket owned by the caller, in a directory the
+/// caller owns that group and others cannot write to.
+pub fn check_socket(socket: &Path) -> Result<(), String> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    let me = rustix::process::geteuid().as_raw();
+    let meta = std::fs::symlink_metadata(socket)
+        .map_err(|e| format!("cannot look at {}: {e}", socket.display()))?;
+    if !meta.file_type().is_socket() {
+        return Err(format!("{} is not a socket", socket.display()));
+    }
+    if meta.uid() != me {
+        return Err(format!(
+            "the socket {} is owned by another user",
+            socket.display()
+        ));
+    }
+    let dir = socket.parent().unwrap_or_else(|| Path::new("."));
+    let dir_meta =
+        std::fs::metadata(dir).map_err(|e| format!("cannot look at {}: {e}", dir.display()))?;
+    if dir_meta.uid() != me {
+        return Err(format!(
+            "the directory {} is owned by another user",
+            dir.display()
+        ));
+    }
+    let mode = dir_meta.mode() & 0o777;
+    if mode & 0o022 != 0 {
+        return Err(format!(
+            "the directory {} has mode {mode:o}: others could replace the socket; it must not be writable by group or others",
+            dir.display()
+        ));
+    }
+    Ok(())
+}
+
+/// Where the daemon's socket is by default: `$MORNDO_SESSIOND_SOCKET`, else `sessiond.sock` in a private per-user
+/// folder (`$XDG_RUNTIME_DIR` on Linux, the per-user `$TMPDIR` on macOS, `/tmp/morndo-<uid>` otherwise).
+/// The folder is checked by [`check_socket`] before anything is sent to it.
+pub fn default_socket() -> std::path::PathBuf {
+    if let Some(path) = std::env::var_os("MORNDO_SESSIOND_SOCKET") {
+        return path.into();
+    }
+    let run = match (
+        std::env::var_os("XDG_RUNTIME_DIR"),
+        std::env::var_os("TMPDIR"),
+    ) {
+        (Some(dir), _) => std::path::PathBuf::from(dir).join("morndo-sessions"),
+        (None, Some(dir)) if cfg!(target_os = "macos") => {
+            std::path::PathBuf::from(dir).join("morndo-sessions")
+        }
+        _ => std::path::PathBuf::from(format!(
+            "/tmp/morndo-{}",
+            rustix::process::getuid().as_raw()
+        )),
+    };
+    run.join("sessiond.sock")
+}

@@ -28,4 +28,4 @@ pub use time::Timestamp;
 
 /// The protocol version this crate describes. Servers answer `initialize` with it; the major number
 /// changes only with an incompatible change.
-pub const PROTOCOL_VERSION: &str = "1.0.0";
+pub const PROTOCOL_VERSION: &str = "1.1.0";

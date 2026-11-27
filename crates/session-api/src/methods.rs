@@ -10,7 +10,8 @@ use crate::session::{SessionInfo, SessionState};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ClientInfo {
-    /// The name; it is what `action.resolved` reports in `by`.
+    /// The name; it is what `action.resolved` reports in `by`. On the socket it is the client's own word; a relay
+    /// that serves several people (the hub) sets it to the person who answered.
     pub name: String,
     /// The version.
     pub version: String,
@@ -157,6 +158,59 @@ pub struct RestartParams {
     /// the client must give them again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env: Option<std::collections::BTreeMap<String, String>>,
+}
+
+/// `session.history` params.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryParams {
+    /// The session.
+    pub session_id: String,
+    /// Return the items before this one (an `itemId`); without it, the newest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+    /// At most this many items (default 50, most 200).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+/// `session.history` result.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryResult {
+    /// The items, oldest first; item text over 64 KiB is cut and marked `truncated`.
+    pub items: Vec<crate::event::Item>,
+    /// Whether there are items older than the first returned.
+    pub more: bool,
+}
+
+/// `session.item` params.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemParams {
+    /// The session.
+    pub session_id: String,
+    /// The item.
+    pub item_id: String,
+}
+
+/// `session.item` result.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemResult {
+    /// The item, whole.
+    pub item: crate::event::Item,
+}
+
+/// The params of a `session.resync` notification: the subscription to this session ended because the client
+/// fell too far behind; subscribe again (with a `fromSeq` it still holds, or for a snapshot).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ResyncNotice {
+    /// The session.
+    pub session_id: String,
+    /// The sequence number of the newest event at that moment.
+    pub last_seq: u64,
 }
 
 /// The state a session can be in once it no longer runs.

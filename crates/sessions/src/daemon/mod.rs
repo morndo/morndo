@@ -5,6 +5,7 @@ pub mod outq;
 pub mod rpc;
 pub mod session;
 pub mod transport;
+pub mod validate;
 
 use std::collections::{BTreeMap, HashSet};
 use std::os::unix::fs::DirBuilderExt;
@@ -14,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context as _, bail};
 use serde_json::json;
-use session_api::{CreateParams, Engine, ErrorCode, ErrorObject, SessionInfo};
+use session_api::{CreateParams, Engine, ErrorCode, ErrorObject, SessionInfo, Timestamp};
 use tokio::net::{TcpListener, UnixListener};
 
 use launch::Context;
@@ -49,6 +50,7 @@ pub struct Daemon {
     sessions: tokio::sync::RwLock<BTreeMap<String, SessionHandle>>,
     shorts: std::sync::Mutex<HashSet<String>>,
     create_lock: tokio::sync::Mutex<()>,
+    last_created: std::sync::Mutex<i64>,
     next_connection: AtomicU64,
 }
 
@@ -134,6 +136,9 @@ impl Daemon {
         }
         match params.engine {
             Engine::Claude => {
+                if let Some(options) = &params.claude {
+                    launch::check_claude_options(options).map_err(invalid)?;
+                }
                 if let Some(resume) = params.claude.as_ref().and_then(|c| c.resume.as_deref())
                     && !is_uuid(resume)
                 {
@@ -176,7 +181,22 @@ impl Daemon {
             shorts.insert(short.clone());
             short
         };
-        match session::create(self.ctx.clone(), params, id.clone(), short.clone()).await {
+        // creation times are strictly increasing, so the list order is the creation order
+        let created_at = {
+            let mut last = self.last_created.lock().unwrap_or_else(|e| e.into_inner());
+            let now = Timestamp::now().millis().unwrap_or(0);
+            *last = now.max(*last + 1);
+            Timestamp::from_millis(*last).unwrap_or_else(Timestamp::now)
+        };
+        match session::create(
+            self.ctx.clone(),
+            params,
+            id.clone(),
+            short.clone(),
+            created_at,
+        )
+        .await
+        {
             Ok(handle) => {
                 let info = handle.info();
                 self.sessions.write().await.insert(id, handle);
@@ -283,15 +303,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
 
     let gateway = match (&config.ws, &config.token_file) {
         (Some(address), Some(token_file)) => {
-            let token = std::fs::read_to_string(token_file)
-                .with_context(|| format!("cannot read the token file {}", token_file.display()))?;
-            let token = token.trim().to_owned();
-            if token.len() < 16 {
-                bail!(
-                    "the gateway token in {} is too short: use at least 16 characters",
-                    token_file.display()
-                );
-            }
+            let token = read_token(token_file)?;
             let tcp = TcpListener::bind(address)
                 .await
                 .with_context(|| format!("cannot listen on {address}"))?;
@@ -314,6 +326,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         sessions: tokio::sync::RwLock::new(BTreeMap::new()),
         shorts: std::sync::Mutex::new(HashSet::new()),
         create_lock: tokio::sync::Mutex::new(()),
+        last_created: std::sync::Mutex::new(0),
         next_connection: AtomicU64::new(1),
     });
     daemon.recover_all().await;
@@ -384,6 +397,10 @@ impl Daemon {
         for task in tasks {
             match task.await {
                 Ok((id, Ok(handle))) => {
+                    if let Some(ms) = handle.info().created_at.millis() {
+                        let mut last = self.last_created.lock().unwrap_or_else(|e| e.into_inner());
+                        *last = (*last).max(ms);
+                    }
                     self.sessions.write().await.insert(id, handle);
                 }
                 Ok((id, Err(error))) => {
@@ -393,4 +410,32 @@ impl Daemon {
             }
         }
     }
+}
+
+/// Reads the gateway's bearer token. The file must be the caller's own and closed to group and others, and the
+/// token at least 16 characters.
+pub fn read_token(path: &Path) -> anyhow::Result<String> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let metadata = std::fs::metadata(path)
+        .with_context(|| format!("cannot read the token file {}", path.display()))?;
+    let mode = metadata.permissions().mode() & 0o777;
+    if mode & 0o077 != 0 {
+        bail!(
+            "the token file {} has mode {mode:o}: it must not be readable by group or others (chmod 600 it)",
+            path.display()
+        );
+    }
+    if metadata.uid() != rustix::process::geteuid().as_raw() {
+        bail!("the token file {} belongs to another user", path.display());
+    }
+    let token = std::fs::read_to_string(path)
+        .with_context(|| format!("cannot read the token file {}", path.display()))?;
+    let token = token.trim().to_owned();
+    if token.len() < 16 {
+        bail!(
+            "the gateway token in {} is too short: use at least 16 characters",
+            path.display()
+        );
+    }
+    Ok(token)
 }

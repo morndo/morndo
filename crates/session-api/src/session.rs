@@ -208,8 +208,12 @@ pub struct ScreenSnapshot {
 pub struct SessionSnapshot {
     /// The session.
     pub session: SessionInfo,
-    /// The conversation so far (claude sessions).
+    /// The newest items of the conversation (claude sessions), as many as fit a bound of a few MiB; any item
+    /// text over 64 KiB is cut and marked `truncated`. `session.history` and `session.item` give the rest.
     pub items: Vec<Item>,
+    /// Whether the conversation holds items older than the first of `items`.
+    #[serde(default)]
+    pub older_items: bool,
     /// The open actions.
     pub pending_actions: Vec<PendingAction>,
     /// The screen (terminal sessions).

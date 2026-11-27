@@ -11,7 +11,7 @@ use session_api::{
     Answer, AnswerParams, AnswerValue, CreateParams, Engine, Event, EventEnvelope, Item,
     PendingAction, PtyOptions, SessionInfo, SubscribeResult,
 };
-use sessions::client::{CallError, Client, Events};
+use sessions::client::{CallError, Client, Events, check_socket, default_socket, sanitize};
 
 #[derive(Clone, Copy, ValueEnum)]
 enum EngineArg {
@@ -161,20 +161,6 @@ enum AnswerCommand {
     },
 }
 
-fn default_socket() -> PathBuf {
-    if let Some(path) = std::env::var_os("MORNDO_SESSIOND_SOCKET") {
-        return PathBuf::from(path);
-    }
-    let run = match std::env::var_os("XDG_RUNTIME_DIR") {
-        Some(dir) => PathBuf::from(dir).join("morndo-sessions"),
-        None => PathBuf::from(format!(
-            "/tmp/morndo-{}",
-            rustix::process::getuid().as_raw()
-        )),
-    };
-    run.join("sessiond.sock")
-}
-
 fn fail(message: impl std::fmt::Display) -> ! {
     eprintln!("morndo-session: {message}");
     std::process::exit(1)
@@ -188,6 +174,9 @@ fn unwrap<T>(result: Result<T, CallError>) -> T {
 async fn main() {
     let cli = Cli::parse();
     let socket = cli.socket.unwrap_or_else(default_socket);
+    if let Err(why) = check_socket(&socket) {
+        fail(format!("will not talk to {}: {why}", socket.display()));
+    }
     let (client, events, _) = Client::connect(&socket, "morndo-session")
         .await
         .unwrap_or_else(|e| {
@@ -216,8 +205,8 @@ async fn main() {
                         format!("{:?}", s.state).to_lowercase(),
                         s.engine,
                         s.pending_actions,
-                        s.title,
-                        s.cwd
+                        sanitize(&s.title),
+                        sanitize(&s.cwd)
                     );
                 }
             }
@@ -415,6 +404,8 @@ fn parse_answers(pairs: &[String]) -> BTreeMap<String, AnswerValue> {
 #[derive(Default)]
 struct Printer {
     streaming: Option<String>,
+    /// Write terminal output bytes as they are (only when this process is the terminal view).
+    raw: bool,
 }
 
 impl Printer {
@@ -422,7 +413,7 @@ impl Printer {
         if self.streaming.take().is_some() {
             println!();
         }
-        println!("{text}");
+        println!("{}", sanitize(text));
     }
 
     fn event(&mut self, envelope: &EventEnvelope) {
@@ -434,7 +425,7 @@ impl Printer {
                     }
                     self.streaming = Some(item_id.clone());
                 }
-                print!("{text}");
+                print!("{}", sanitize(text));
                 let _ = std::io::stdout().flush();
             }
             Event::ItemCompleted { item } => self.item(item),
@@ -490,7 +481,11 @@ impl Printer {
             )),
             Event::Output { data } => {
                 if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data) {
-                    let _ = std::io::stdout().write_all(&bytes);
+                    if self.raw {
+                        let _ = std::io::stdout().write_all(&bytes);
+                    } else {
+                        print!("{}", sanitize(&String::from_utf8_lossy(&bytes)));
+                    }
                     let _ = std::io::stdout().flush();
                 }
             }
@@ -521,15 +516,23 @@ impl Printer {
                 clip(text, 200)
             )),
             Item::Notice { text, .. } => self.line(&format!("[note] {text}")),
+            Item::Compaction { trigger, text, .. } => {
+                self.line(&format!("[compacted ({trigger})] {}", clip(text, 300)))
+            }
         }
     }
 
     fn action(&mut self, action: &PendingAction) {
         self.line(&format!(
-            "[ASK {}] {:?}: {}{}",
+            "[ASK {}] {:?}: {}{}{}",
             action.action_id,
             action.kind,
             action.title,
+            action
+                .agent_id
+                .as_ref()
+                .map(|a| format!(" (agent {a})"))
+                .unwrap_or_default(),
             action
                 .description
                 .as_ref()
@@ -537,10 +540,16 @@ impl Printer {
                 .unwrap_or_default()
         ));
         if let Some(reason) = &action.reason {
-            println!("  why: {reason}");
+            self.line(&format!("  why: {reason}"));
+        }
+        if action.questions.is_none() && action.plan.is_none() {
+            self.line(&format!(
+                "  input: {}",
+                clip(&action.input.to_string(), 400)
+            ));
         }
         for (i, q) in action.questions.iter().flatten().enumerate() {
-            println!(
+            self.line(&format!(
                 "  {}. {}{}",
                 i + 1,
                 q.question,
@@ -549,13 +558,13 @@ impl Printer {
                 } else {
                     ""
                 }
-            );
+            ));
             for o in &q.options {
-                println!("       - {}", o.label);
+                self.line(&format!("       - {}", o.label));
             }
         }
         if let Some(plan) = &action.plan {
-            println!("{plan}");
+            self.line(plan);
         }
     }
 }
@@ -836,7 +845,10 @@ async fn attach_terminal(
             }
         }
     });
-    let mut printer = Printer::default();
+    let mut printer = Printer {
+        raw: true,
+        ..Printer::default()
+    };
     let mut last = std::time::Instant::now();
     loop {
         tokio::select! {

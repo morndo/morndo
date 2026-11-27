@@ -57,7 +57,49 @@ pub fn keeper_socket(run_dir: &Path, short: &str, run: u32) -> PathBuf {
     run_dir.join(format!("k-{short}-{run}.sock"))
 }
 
-/// The arguments Claude Code is started with.
+/// Refuses option values that could pass for flags of their own: a tool rule or a directory that starts with a dash.
+/// (Claude Code reads `--allowedTools`, `--disallowedTools` and `--add-dir` as lists, so a value such as
+/// `--permission-mode` would become an option.)
+pub fn check_claude_options(options: &ClaudeOptions) -> Result<(), String> {
+    let lists = [
+        ("allowedTools", &options.allowed_tools),
+        ("disallowedTools", &options.disallowed_tools),
+        ("addDirs", &options.add_dirs),
+    ];
+    for (name, list) in lists {
+        for value in list.iter().flatten() {
+            if value.is_empty() || value.starts_with('-') {
+                return Err(format!(
+                    "claude.{name} values must not be empty or start with \"-\": {value:?}"
+                ));
+            }
+        }
+    }
+    if let Some(model) = &options.model {
+        super::validate::model(model)?;
+    }
+    if let Some(mode) = &options.permission_mode {
+        super::validate::permission_mode(mode)?;
+    }
+    Ok(())
+}
+
+/// The environment a session's process gets: the daemon's, with the session's added. A variable whose name or
+/// value is not UTF-8 cannot travel in the spawn frame and is left out rather than stopping the session.
+pub fn child_env(
+    daemon: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+    session: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let mut env: BTreeMap<String, String> = daemon
+        .into_iter()
+        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
+        .collect();
+    env.extend(session.clone());
+    env
+}
+
+/// The arguments Claude Code is started with. Every value is passed as one `--flag=value` argument, so no value
+/// can be read as a flag.
 pub fn claude_args(session_id: &str, resume: bool, options: &ClaudeOptions) -> Vec<String> {
     let mut args: Vec<String> = [
         "--output-format",
@@ -71,28 +113,29 @@ pub fn claude_args(session_id: &str, resume: bool, options: &ClaudeOptions) -> V
     .into_iter()
     .map(str::to_owned)
     .collect();
-    args.push(if resume { "--resume" } else { "--session-id" }.to_owned());
-    args.push(session_id.to_owned());
-    let mut pair = |flag: &str, value: &Option<String>| {
+    args.push(format!(
+        "--{}={session_id}",
+        if resume { "resume" } else { "session-id" }
+    ));
+    let mut one = |flag: &str, value: &Option<String>| {
         if let Some(value) = value {
-            args.push(flag.to_owned());
-            args.push(value.clone());
+            args.push(format!("--{flag}={value}"));
         }
     };
-    pair("--model", &options.model);
-    pair("--permission-mode", &options.permission_mode);
-    pair("--append-system-prompt", &options.append_system_prompt);
-    pair("--setting-sources", &options.setting_sources);
-    pair("--effort", &options.effort);
-    let mut list = |flag: &str, values: &Option<Vec<String>>| {
-        if let Some(values) = values.as_ref().filter(|v| !v.is_empty()) {
-            args.push(flag.to_owned());
-            args.extend(values.iter().cloned());
+    one("model", &options.model);
+    one("permission-mode", &options.permission_mode);
+    one("append-system-prompt", &options.append_system_prompt);
+    one("setting-sources", &options.setting_sources);
+    one("effort", &options.effort);
+    for (flag, values) in [
+        ("allowedTools", &options.allowed_tools),
+        ("disallowedTools", &options.disallowed_tools),
+        ("add-dir", &options.add_dirs),
+    ] {
+        for value in values.iter().flatten() {
+            args.push(format!("--{flag}={value}"));
         }
-    };
-    list("--allowedTools", &options.allowed_tools);
-    list("--disallowedTools", &options.disallowed_tools);
-    list("--add-dir", &options.add_dirs);
+    }
     args
 }
 

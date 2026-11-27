@@ -108,6 +108,9 @@ pub struct PendingAction {
     /// Whether the person must decide; no automatic answer fits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requires_user_interaction: Option<bool>,
+    /// The subagent that asks, when Claude Code names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
     /// When the action was requested.
     pub requested_at: Timestamp,
 }

@@ -259,7 +259,7 @@
       "description": "The client's name and version.",
       "properties": {
         "name": {
-          "description": "The name; it is what `action.resolved` reports in `by`.",
+          "description": "The name; it is what `action.resolved` reports in `by`. On the socket it is the client's own word; a relay\nthat serves several people (the hub) sets it to the person who answered.",
           "type": "string"
         },
         "version": {
@@ -1025,6 +1025,56 @@
       ],
       "type": "object"
     },
+    "HistoryParams": {
+      "description": "`session.history` params.",
+      "properties": {
+        "before": {
+          "description": "Return the items before this one (an `itemId`); without it, the newest.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "limit": {
+          "description": "At most this many items (default 50, most 200).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "sessionId": {
+          "description": "The session.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId"
+      ],
+      "type": "object"
+    },
+    "HistoryResult": {
+      "description": "`session.history` result.",
+      "properties": {
+        "items": {
+          "description": "The items, oldest first; item text over 64 KiB is cut and marked `truncated`.",
+          "items": {
+            "$ref": "#/$defs/Item"
+          },
+          "type": "array"
+        },
+        "more": {
+          "description": "Whether there are items older than the first returned.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "items",
+        "more"
+      ],
+      "type": "object"
+    },
     "InitializeParams": {
       "description": "`initialize` params.",
       "properties": {
@@ -1088,10 +1138,10 @@
       "type": "object"
     },
     "Item": {
-      "description": "One entry of a conversation.",
+      "description": "One entry of a conversation. Every item names the tool call it happened under (`parentToolUseId`, null for the\nmain conversation), so a subagent's work nests under its call. `truncated` is set on an item whose text or\ninput was cut to 64 KiB for a snapshot or a history page; `session.item` returns it whole.",
       "oneOf": [
         {
-          "description": "A message a client sent.",
+          "description": "A message a client sent, or a subagent's prompt.",
           "properties": {
             "itemId": {
               "description": "The item's id.",
@@ -1101,9 +1151,20 @@
               "const": "user",
               "type": "string"
             },
+            "parentToolUseId": {
+              "description": "The tool call it happened under.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "text": {
               "description": "The message.",
               "type": "string"
+            },
+            "truncated": {
+              "description": "Whether the text was cut.",
+              "type": "boolean"
             }
           },
           "required": [
@@ -1128,9 +1189,20 @@
               "const": "assistant",
               "type": "string"
             },
+            "parentToolUseId": {
+              "description": "The tool call it happened under.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "text": {
               "description": "The text so far, or all of it when `complete`.",
               "type": "string"
+            },
+            "truncated": {
+              "description": "Whether the text was cut.",
+              "type": "boolean"
             }
           },
           "required": [
@@ -1156,9 +1228,20 @@
               "const": "thinking",
               "type": "string"
             },
+            "parentToolUseId": {
+              "description": "The tool call it happened under.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "text": {
               "description": "The text so far, or all of it when `complete`.",
               "type": "string"
+            },
+            "truncated": {
+              "description": "Whether the text was cut.",
+              "type": "boolean"
             }
           },
           "required": [
@@ -1173,7 +1256,7 @@
           "description": "A tool call.",
           "properties": {
             "input": {
-              "description": "The call's input."
+              "description": "The call's input; when cut, a string holding its first 64 KiB."
             },
             "itemId": {
               "description": "The item's id.",
@@ -1183,6 +1266,13 @@
               "const": "toolUse",
               "type": "string"
             },
+            "parentToolUseId": {
+              "description": "The tool call it happened under.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "toolName": {
               "description": "The tool.",
               "type": "string"
@@ -1190,6 +1280,10 @@
             "toolUseId": {
               "description": "The call's id.",
               "type": "string"
+            },
+            "truncated": {
+              "description": "Whether the input was cut.",
+              "type": "boolean"
             }
           },
           "required": [
@@ -1216,6 +1310,13 @@
               "const": "toolResult",
               "type": "string"
             },
+            "parentToolUseId": {
+              "description": "The tool call it happened under.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "text": {
               "description": "The result as text.",
               "type": "string"
@@ -1223,6 +1324,10 @@
             "toolUseId": {
               "description": "The call this answers.",
               "type": "string"
+            },
+            "truncated": {
+              "description": "Whether the text was cut.",
+              "type": "boolean"
             }
           },
           "required": [
@@ -1245,14 +1350,64 @@
               "const": "notice",
               "type": "string"
             },
+            "parentToolUseId": {
+              "description": "The tool call it happened under.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "text": {
-              "description": "What it said.",
+              "description": "What it said, without the CLI's command tags.",
               "type": "string"
+            },
+            "truncated": {
+              "description": "Whether the text was cut.",
+              "type": "boolean"
             }
           },
           "required": [
             "kind",
             "itemId",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The conversation was compacted: the earlier part is replaced by a summary.",
+          "properties": {
+            "itemId": {
+              "description": "The item's id.",
+              "type": "string"
+            },
+            "kind": {
+              "const": "compaction",
+              "type": "string"
+            },
+            "parentToolUseId": {
+              "description": "The tool call it happened under.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "text": {
+              "description": "The summary Claude Code kept.",
+              "type": "string"
+            },
+            "trigger": {
+              "description": "What started it: `manual` or `auto`.",
+              "type": "string"
+            },
+            "truncated": {
+              "description": "Whether the text was cut.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "itemId",
+            "trigger",
             "text"
           ],
           "type": "object"
@@ -1273,6 +1428,37 @@
           "type": "string"
         }
       ]
+    },
+    "ItemParams": {
+      "description": "`session.item` params.",
+      "properties": {
+        "itemId": {
+          "description": "The item.",
+          "type": "string"
+        },
+        "sessionId": {
+          "description": "The session.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "itemId"
+      ],
+      "type": "object"
+    },
+    "ItemResult": {
+      "description": "`session.item` result.",
+      "properties": {
+        "item": {
+          "$ref": "#/$defs/Item",
+          "description": "The item, whole."
+        }
+      },
+      "required": [
+        "item"
+      ],
+      "type": "object"
     },
     "ListResult": {
       "description": "`session.list` result.",
@@ -1334,6 +1520,13 @@
         "actionId": {
           "description": "The action's id (Claude Code's request id); stable across daemon restarts.",
           "type": "string"
+        },
+        "agentId": {
+          "description": "The subagent that asks, when Claude Code names one.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "defaultToNo": {
           "description": "Whether \"no\" should be the preselected answer.",
@@ -1730,6 +1923,26 @@
       ],
       "type": "object"
     },
+    "ResyncNotice": {
+      "description": "The params of a `session.resync` notification: the subscription to this session ended because the client\nfell too far behind; subscribe again (with a `fromSeq` it still holds, or for a snapshot).",
+      "properties": {
+        "lastSeq": {
+          "description": "The sequence number of the newest event at that moment.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sessionId": {
+          "description": "The session.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "lastSeq"
+      ],
+      "type": "object"
+    },
     "ScreenSnapshot": {
       "description": "The state of a terminal session's screen.",
       "properties": {
@@ -1950,11 +2163,16 @@
       "description": "The state of a session at one sequence number.",
       "properties": {
         "items": {
-          "description": "The conversation so far (claude sessions).",
+          "description": "The newest items of the conversation (claude sessions), as many as fit a bound of a few MiB; any item\ntext over 64 KiB is cut and marked `truncated`. `session.history` and `session.item` give the rest.",
           "items": {
             "$ref": "#/$defs/Item"
           },
           "type": "array"
+        },
+        "olderItems": {
+          "default": false,
+          "description": "Whether the conversation holds items older than the first of `items`.",
+          "type": "boolean"
         },
         "pendingActions": {
           "description": "The open actions.",
@@ -2153,5 +2371,5 @@
   },
   "$id": "https://morndo.com/schema/session.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "x-protocol-version": "1.0.0"
+  "x-protocol-version": "1.1.0"
 }

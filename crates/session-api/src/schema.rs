@@ -39,6 +39,11 @@ pub fn document() -> Value {
         ResizeParams,
         StopParams,
         RestartParams,
+        HistoryParams,
+        HistoryResult,
+        ItemParams,
+        ItemResult,
+        ResyncNotice,
     );
     let defs = generator.take_definitions(true);
     json!({

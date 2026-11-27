@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
 
 struct Inner {
-    queue: VecDeque<Arc<str>>,
+    queue: VecDeque<(u64, Arc<str>)>,
     bytes: usize,
     closed: bool,
 }
@@ -46,6 +46,11 @@ impl OutQueue {
 
     /// Queues a line. Returns false when the queue is closed or this push overflowed it (which closes it).
     pub fn push(&self, line: Arc<str>) -> bool {
+        self.push_tagged(line, 0)
+    }
+
+    /// Queues a line marked with `tag` (a replay's number), so [`OutQueue::purge`] can take it back out.
+    pub fn push_tagged(&self, line: Arc<str>, tag: u64) -> bool {
         let mut inner = self.lock();
         if inner.closed {
             return false;
@@ -61,14 +66,14 @@ impl OutQueue {
             return false;
         }
         inner.bytes += line.len();
-        inner.queue.push_back(line);
+        inner.queue.push_back((tag, line));
         drop(inner);
         self.ready.notify_one();
         true
     }
 
-    /// Queues a line once there is room (a quarter of the bound); false when the queue is closed.
-    pub async fn push_wait(&self, line: Arc<str>) -> bool {
+    /// Queues a replay's line once less than `room` bytes wait in the queue; false when the queue is closed.
+    pub async fn push_replay(&self, line: Arc<str>, tag: u64, room: usize) -> bool {
         loop {
             let waiting = self.space.notified();
             tokio::pin!(waiting);
@@ -78,13 +83,30 @@ impl OutQueue {
                 if inner.closed {
                     return false;
                 }
-                if inner.bytes < self.hard_limit / 4 {
+                if inner.bytes < room {
                     drop(inner);
-                    return self.push(line);
+                    return self.push_tagged(line, tag);
                 }
             }
             waiting.await;
         }
+    }
+
+    /// Takes back every line queued with `tag` that has not been written yet.
+    pub fn purge(&self, tag: u64) {
+        let mut inner = self.lock();
+        let mut removed = 0;
+        inner.queue.retain(|(t, line)| {
+            if *t == tag {
+                removed += line.len();
+                false
+            } else {
+                true
+            }
+        });
+        inner.bytes -= removed;
+        drop(inner);
+        self.space.notify_waiters();
     }
 
     /// Waits for lines and takes them all; `None` once the queue is closed.
@@ -100,7 +122,7 @@ impl OutQueue {
                 }
                 if !inner.queue.is_empty() {
                     inner.bytes = 0;
-                    let lines = inner.queue.drain(..).collect();
+                    let lines = inner.queue.drain(..).map(|(_, line)| line).collect();
                     drop(inner);
                     self.space.notify_waiters();
                     return Some(lines);

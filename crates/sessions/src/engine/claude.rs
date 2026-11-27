@@ -127,16 +127,24 @@ pub struct Checkpoint {
     pub subscription_type: Option<String>,
     /// The message whose blocks are streaming.
     pub current_message: Option<String>,
-    /// The message the next completed block belongs to, and its index.
-    pub block_cursor: Option<(String, u32)>,
+    /// How many blocks of each recent message have been completed, newest last (the last 64 messages).
+    pub block_counts: Vec<(String, u32)>,
     /// Open actions, oldest first.
     pub open: Vec<String>,
     /// Control requests that are owed an error reply: id and subtype.
     pub unsupported: Vec<(String, String)>,
     /// Requests the runtime sent that await a response.
     pub awaiting: BTreeMap<String, Awaiting>,
-    /// How many turns are running or queued.
-    pub queued: u32,
+    /// Whether the CLI is running a turn or has one queued, as its own signals say.
+    pub running: bool,
+    /// How many sends no result has accounted for yet.
+    pub outstanding: u32,
+    /// The `uuid`s of those sends that carry one.
+    pub uuids: Vec<String>,
+    /// Whether the last result ended a turn that was aborted (`aborted_tools`).
+    pub aborted: bool,
+    /// A compaction whose summary has not arrived: its item id and trigger.
+    pub compaction: Option<(String, String)>,
     /// Whether the process was started.
     pub started: bool,
     /// Whether the process's stdin was closed.
@@ -176,11 +184,15 @@ impl Checkpoint {
             ready: false,
             subscription_type: None,
             current_message: None,
-            block_cursor: None,
+            block_counts: Vec::new(),
             open: Vec::new(),
             unsupported: Vec::new(),
             awaiting: BTreeMap::new(),
-            queued: 0,
+            running: false,
+            outstanding: 0,
+            uuids: Vec::new(),
+            aborted: false,
+            compaction: None,
             started: false,
             stdin_closed: false,
             exited: false,
@@ -224,7 +236,7 @@ impl ClaudeEngine {
 
     /// Whether a turn is running or queued.
     pub fn turn_running(&self) -> bool {
-        self.cp.queued > 0
+        self.cp.running
     }
 
     /// Whether the process's stdin is closed or the process is gone.
@@ -288,8 +300,10 @@ impl ClaudeEngine {
                         by: None,
                     });
                 }
-                self.cp.interrupted = self.cp.queued > 0;
-                self.cp.queued = 0;
+                self.cp.interrupted = self.cp.running || self.cp.aborted;
+                self.cp.running = false;
+                self.cp.outstanding = 0;
+                self.cp.uuids.clear();
                 self.cp.exited = true;
                 self.cp.unsupported.clear();
                 self.cp.awaiting.clear();
@@ -323,7 +337,7 @@ impl ClaudeEngine {
             SessionState::Starting
         } else if !self.cp.open.is_empty() {
             SessionState::Waiting
-        } else if self.cp.queued > 0 {
+        } else if self.cp.running {
             SessionState::Running
         } else {
             SessionState::Idle
@@ -348,11 +362,18 @@ impl ClaudeEngine {
             Tag::User => {
                 let frame = serde_json::from_slice::<Value>(&record.data).unwrap_or(Value::Null);
                 let text = flatten(&frame["message"]["content"]);
-                self.cp.queued += 1;
+                self.cp.outstanding += 1;
+                if let Some(uuid) = frame["uuid"].as_str() {
+                    self.cp.uuids.push(uuid.to_owned());
+                }
+                self.cp.running = true;
+                self.cp.aborted = false;
                 events.push(Event::ItemCompleted {
                     item: Item::User {
                         item_id: format!("user:{}-{offset}", self.cp.run),
                         text,
+                        parent_tool_use_id: None,
+                        truncated: false,
                     },
                 });
             }
@@ -410,7 +431,7 @@ impl ClaudeEngine {
         };
         match kind {
             "control_response" => self.control_response(&frame, events),
-            "system" => self.system(&frame, events),
+            "system" => self.system(offset, &frame, events),
             "stream_event" => self.stream_event(offset, &frame, events),
             "assistant" => self.assistant(offset, &frame, events),
             "user" => self.user(offset, index, &frame, events),
@@ -421,9 +442,15 @@ impl ClaudeEngine {
                 let id = frame["request_id"].as_str().unwrap_or_default();
                 if let Some(at) = self.cp.open.iter().position(|open| open == id) {
                     self.cp.open.remove(at);
+                    // a stop the runtime asked for ends open actions as cancelled, whoever says so first
+                    let resolution = if self.cp.stdin_closed {
+                        Resolution::Cancelled
+                    } else {
+                        Resolution::Withdrawn
+                    };
                     events.push(Event::ActionResolved {
                         action_id: id.to_owned(),
-                        resolution: Resolution::Withdrawn,
+                        resolution,
                         by: None,
                     });
                 } else {
@@ -449,8 +476,8 @@ impl ClaudeEngine {
 
     /// A frame that shows a turn is going on starts one if the runtime did not know of it.
     fn activity(&mut self) {
-        if self.cp.queued == 0 && !self.cp.exited {
-            self.cp.queued = 1;
+        if !self.cp.exited {
+            self.cp.running = true;
         }
     }
 
@@ -458,7 +485,6 @@ impl ClaudeEngine {
     fn orphan_message(&mut self, offset: u64) -> Option<String> {
         let id = format!("stream-{}-{offset}", self.cp.run);
         self.cp.current_message = Some(id.clone());
-        self.cp.block_cursor = Some((id.clone(), 0));
         Some(id)
     }
 
@@ -526,8 +552,16 @@ impl ClaudeEngine {
         }
     }
 
-    fn system(&mut self, frame: &Value, events: &mut Vec<Event>) {
+    fn system(&mut self, offset: u64, frame: &Value, events: &mut Vec<Event>) {
         match frame["subtype"].as_str() {
+            Some("compact_boundary") => {
+                let trigger = frame["compact_metadata"]["trigger"]
+                    .as_str()
+                    .unwrap_or("manual")
+                    .to_owned();
+                self.cp.compaction =
+                    Some((format!("compaction:{}-{offset}", self.cp.run), trigger));
+            }
             Some("init") => events.push(Event::ClaudeInit {
                 model: frame["model"].as_str().unwrap_or_default().to_owned(),
                 permission_mode: frame["permissionMode"]
@@ -585,7 +619,6 @@ impl ClaudeEngine {
         match event["type"].as_str() {
             Some("message_start") => {
                 let id = event["message"]["id"].as_str().map(str::to_owned);
-                self.cp.block_cursor = id.clone().map(|id| (id, 0));
                 self.cp.current_message = id;
             }
             Some("message_stop") => self.cp.current_message = None,
@@ -656,13 +689,11 @@ impl ClaudeEngine {
     fn assistant(&mut self, offset: u64, frame: &Value, events: &mut Vec<Event>) {
         self.activity();
         let message = &frame["message"];
+        let parent = parent_of(frame);
         let id = message["id"]
             .as_str()
             .map_or_else(|| format!("msg-{}-{offset}", self.cp.run), str::to_owned);
-        let mut next = match &self.cp.block_cursor {
-            Some((current, next)) if current == &id => *next,
-            _ => 0,
-        };
+        let mut next = self.block_count(&id);
         let blocks: Vec<Value> = match &message["content"] {
             Value::String(text) => vec![json!({"type": "text", "text": text})],
             Value::Array(blocks) => blocks.clone(),
@@ -671,71 +702,143 @@ impl ClaudeEngine {
         for block in blocks {
             let item_id = format!("{id}:{next}");
             next += 1;
+            let parent_tool_use_id = parent.clone();
             let item = match block["type"].as_str() {
                 Some("text") => Item::Assistant {
                     item_id,
                     text: block["text"].as_str().unwrap_or_default().to_owned(),
                     complete: true,
+                    parent_tool_use_id,
+                    truncated: false,
                 },
                 Some("thinking") => Item::Thinking {
                     item_id,
                     text: block["thinking"].as_str().unwrap_or_default().to_owned(),
                     complete: true,
+                    parent_tool_use_id,
+                    truncated: false,
                 },
                 Some("tool_use") => Item::ToolUse {
                     item_id,
                     tool_name: block["name"].as_str().unwrap_or_default().to_owned(),
                     tool_use_id: block["id"].as_str().unwrap_or_default().to_owned(),
                     input: block["input"].clone(),
+                    parent_tool_use_id,
+                    truncated: false,
                 },
                 _ => continue,
             };
             events.push(Event::ItemCompleted { item });
         }
-        self.cp.block_cursor = Some((id, next));
+        self.set_block_count(id, next);
+    }
+
+    /// How many blocks of message `id` have been completed.
+    fn block_count(&self, id: &str) -> u32 {
+        self.cp
+            .block_counts
+            .iter()
+            .find(|(m, _)| m == id)
+            .map_or(0, |(_, n)| *n)
+    }
+
+    fn set_block_count(&mut self, id: String, count: u32) {
+        let counts = &mut self.cp.block_counts;
+        match counts.iter_mut().find(|(m, _)| *m == id) {
+            Some(entry) => entry.1 = count,
+            None => {
+                counts.push((id, count));
+                if counts.len() > 64 {
+                    counts.remove(0);
+                }
+            }
+        }
     }
 
     fn user(&mut self, offset: u64, index: usize, frame: &Value, events: &mut Vec<Event>) {
         let content = &frame["message"]["content"];
         let run = self.cp.run;
-        match content {
-            Value::String(text) => events.push(Event::ItemCompleted {
-                item: Item::Notice {
-                    item_id: format!("notice:{run}-{offset}-{index}-0"),
-                    text: text.clone(),
-                },
-            }),
-            Value::Array(blocks) => {
-                for (i, block) in blocks.iter().enumerate() {
-                    match block["type"].as_str() {
-                        Some("tool_result") => {
-                            let tool_use_id =
-                                block["tool_use_id"].as_str().unwrap_or_default().to_owned();
-                            events.push(Event::ItemCompleted {
-                                item: Item::ToolResult {
-                                    item_id: format!("result:{tool_use_id}"),
-                                    tool_use_id,
-                                    text: flatten(&block["content"]),
-                                    is_error: block["is_error"].as_bool().unwrap_or(false),
-                                },
-                            });
-                        }
-                        Some("text") => events.push(Event::ItemCompleted {
-                            item: Item::Notice {
-                                item_id: format!("notice:{run}-{offset}-{index}-{i}"),
-                                text: block["text"].as_str().unwrap_or_default().to_owned(),
-                            },
-                        }),
-                        _ => {}
-                    }
+        let parent = parent_of(frame);
+        let texts: Vec<(usize, String)> = match content {
+            Value::String(text) => vec![(0, text.clone())],
+            Value::Array(blocks) => blocks
+                .iter()
+                .enumerate()
+                .filter(|(_, b)| b["type"] == "text")
+                .map(|(i, b)| (i, b["text"].as_str().unwrap_or_default().to_owned()))
+                .collect(),
+            _ => Vec::new(),
+        };
+        if let Value::Array(blocks) = content {
+            for block in blocks {
+                if block["type"] == "tool_result" {
+                    let tool_use_id = block["tool_use_id"].as_str().unwrap_or_default().to_owned();
+                    events.push(Event::ItemCompleted {
+                        item: Item::ToolResult {
+                            item_id: format!("result:{tool_use_id}"),
+                            tool_use_id,
+                            text: flatten(&block["content"]),
+                            is_error: block["is_error"].as_bool().unwrap_or(false),
+                            parent_tool_use_id: parent.clone(),
+                            truncated: false,
+                        },
+                    });
                 }
             }
-            _ => {}
+        }
+        for (i, text) in texts {
+            let item_id = format!("{run}-{offset}-{index}-{i}");
+            let item = if parent.is_some() {
+                // a subagent's prompt, under the call that started it
+                Item::User {
+                    item_id: format!("prompt:{item_id}"),
+                    text: strip_command_tags(&text),
+                    parent_tool_use_id: parent.clone(),
+                    truncated: false,
+                }
+            } else if let Some((compaction_id, trigger)) = self
+                .cp
+                .compaction
+                .clone()
+                .filter(|_| is_summary(frame, &text))
+            {
+                self.cp.compaction = None;
+                Item::Compaction {
+                    item_id: compaction_id,
+                    trigger,
+                    text,
+                    parent_tool_use_id: None,
+                    truncated: false,
+                }
+            } else {
+                let text = strip_command_tags(&text);
+                if text.is_empty() {
+                    continue;
+                }
+                Item::Notice {
+                    item_id: format!("notice:{item_id}"),
+                    text,
+                    parent_tool_use_id: None,
+                    truncated: false,
+                }
+            };
+            events.push(Event::ItemCompleted { item });
         }
     }
 
     fn result(&mut self, frame: &Value, events: &mut Vec<Event>) {
         let subtype = frame["subtype"].as_str().unwrap_or("unknown").to_owned();
+        if let Some((item_id, trigger)) = self.cp.compaction.take() {
+            events.push(Event::ItemCompleted {
+                item: Item::Compaction {
+                    item_id,
+                    trigger,
+                    text: String::new(),
+                    parent_tool_use_id: None,
+                    truncated: false,
+                },
+            });
+        }
         events.push(Event::TurnCompleted {
             is_error: frame["is_error"].as_bool().unwrap_or(subtype != "success"),
             result: frame["result"].as_str().map(str::to_owned),
@@ -754,7 +857,29 @@ impl ClaudeEngine {
                 .unwrap_or_default(),
             subtype,
         });
-        self.cp.queued = self.cp.queued.saturating_sub(1);
+        // the CLI counts turns: which sends this result consumed, and how many turns wait
+        match frame["user_message_uuids"].as_array() {
+            Some(consumed) => {
+                for uuid in consumed.iter().filter_map(Value::as_str) {
+                    if let Some(at) = self.cp.uuids.iter().position(|u| u == uuid) {
+                        self.cp.uuids.remove(at);
+                        self.cp.outstanding = self.cp.outstanding.saturating_sub(1);
+                    }
+                }
+            }
+            None => self.cp.outstanding = self.cp.outstanding.saturating_sub(1),
+        }
+        match frame["queued_turn_count"].as_u64() {
+            Some(waiting) => {
+                self.cp.running = waiting > 0;
+                if waiting == 0 {
+                    self.cp.outstanding = 0;
+                    self.cp.uuids.clear();
+                }
+            }
+            None => self.cp.running = self.cp.outstanding > 0,
+        }
+        self.cp.aborted = frame["terminal_reason"] == "aborted_tools";
         self.cp.current_message = None;
     }
 
@@ -814,12 +939,59 @@ impl ClaudeEngine {
             default_to_no: request["default_to_no"].as_bool(),
             suppress_always_allow: request["suppress_always_allow_rule"].as_bool(),
             requires_user_interaction: request["requires_user_interaction"].as_bool(),
+            agent_id: request["agent_id"].as_str().map(str::to_owned),
             requested_at: now.clone(),
             input,
         };
         self.cp.open.push(id);
         events.push(Event::ActionRequested { action });
     }
+}
+
+/// The tool call a frame happened under: its `parent_tool_use_id`, null for the main conversation.
+fn parent_of(frame: &Value) -> Option<String> {
+    frame["parent_tool_use_id"].as_str().map(str::to_owned)
+}
+
+/// Whether a main-conversation user message is the summary a compaction leaves behind.
+fn is_summary(frame: &Value, text: &str) -> bool {
+    frame["isSynthetic"].as_bool().unwrap_or(false)
+        || text.starts_with("This session is being continued from a previous conversation")
+}
+
+/// `text` without the CLI's command wrappers: the output of `<local-command-stdout>` and `<local-command-stderr>`,
+/// the name and arguments of a command, and nothing for its message.
+pub fn strip_command_tags(text: &str) -> String {
+    let mut out = text.to_owned();
+    for tag in [
+        "local-command-stdout",
+        "local-command-stderr",
+        "command-name",
+        "command-args",
+    ] {
+        let (open, close) = (format!("<{tag}>"), format!("</{tag}>"));
+        while let Some(start) = out.find(&open) {
+            let inner_start = start + open.len();
+            let Some(len) = out[inner_start..].find(&close) else {
+                break;
+            };
+            let mut inner = out[inner_start..inner_start + len].trim().to_owned();
+            if tag == "command-name" && !inner.is_empty() {
+                inner.push(' '); // the command and its arguments read as one line
+            }
+            out.replace_range(start..inner_start + len + close.len(), &inner);
+        }
+    }
+    while let (Some(start), Some(end)) = (
+        out.find("<command-message>"),
+        out.find("</command-message>"),
+    ) {
+        if end < start {
+            break;
+        }
+        out.replace_range(start..end + "</command-message>".len(), "");
+    }
+    out.trim().to_owned()
 }
 
 fn rate_limit(frame: &Value, events: &mut Vec<Event>) {
