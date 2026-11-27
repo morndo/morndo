@@ -1,0 +1,31 @@
+// The stand-in's Date header carries the hub's clock (its demo clock), so a client judges undo windows and due times
+// against the hub, not against its own device clock.
+import { afterEach, describe, expect, it } from "vitest";
+import { start } from "../src/main.ts";
+
+const servers: Array<{ close: () => Promise<void> }> = [];
+afterEach(async () => { await Promise.all(servers.splice(0).map(s => s.close())); });
+
+describe("the hub's clock", () => {
+  it("is the Date header of every answer, success or problem", async () => {
+    const at = "2026-11-16T09:12:34+01:00";
+    const server = await start("gtm", 0, () => at);
+    servers.push(server);
+    const ok = await fetch(`http://127.0.0.1:${server.port}/api/cockpit/brief`);
+    expect(ok.status).toBe(200);
+    expect(Date.parse(ok.headers.get("date") ?? "")).toBe(Date.parse("2026-11-16T08:12:34Z"));
+    const missing = await fetch(`http://127.0.0.1:${server.port}/api/cockpit/lanes/no-such-lane`);
+    expect(missing.status).toBe(404);
+    expect(Date.parse(missing.headers.get("date") ?? "")).toBe(Date.parse("2026-11-16T08:12:34Z"));
+  });
+
+  it("keeps an overnight row whose window has passed apart from one still open, by that clock", async () => {
+    const server = await start("gtm", 0, () => "2026-11-16T08:45:00+01:00");
+    servers.push(server);
+    const response = await fetch(`http://127.0.0.1:${server.port}/api/cockpit/brief`);
+    const hubNow = Date.parse(response.headers.get("date") ?? "");
+    const brief = await response.json() as { overnight: Array<{ id: string; undoable: boolean; undoUntilAt: string | null }> };
+    const open = brief.overnight.filter(row => row.undoable && row.undoUntilAt && Date.parse(row.undoUntilAt) > hubNow).map(row => row.id);
+    expect(open).toEqual(["o2", "o4", "o5"]);
+  });
+});
