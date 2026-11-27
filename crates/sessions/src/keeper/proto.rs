@@ -103,6 +103,10 @@ pub enum ToKeeper {
         /// The signal number.
         signal: i32,
     },
+    /// Ask where the log ends. The keeper answers [`FromKeeper::End`] once every other connection has been read to
+    /// its end (a daemon that died has sent all it is going to send), so the offset covers everything such a
+    /// daemon wrote. A daemon that reconnects reads up to it before it takes any answer.
+    End,
     /// Stop the child: with `force` kill it at once; otherwise ask it to finish (close stdin, or hang up
     /// the terminal), then send SIGTERM after `term_after_ms` and SIGKILL `kill_after_ms` after that.
     Stop {
@@ -133,6 +137,11 @@ pub enum FromKeeper {
         offset: u64,
         /// The record.
         record: Record,
+    },
+    /// The answer to [`ToKeeper::End`]: the offset after the last record logged.
+    End {
+        /// The offset.
+        offset: u64,
     },
     /// The child could not be started.
     SpawnFailed {
@@ -226,6 +235,7 @@ impl ToKeeper {
                 write_raw(writer, 5, &payload).await
             }
             ToKeeper::Signal { signal } => write_raw(writer, 6, &signal.to_le_bytes()).await,
+            ToKeeper::End => write_raw(writer, 8, &[]).await,
             ToKeeper::Stop {
                 force,
                 term_after_ms,
@@ -282,6 +292,7 @@ impl ToKeeper {
                     word(&payload, 9, 8)?.try_into().map_err(|_| bad("short"))?,
                 ),
             },
+            8 => ToKeeper::End,
             _ => return Err(bad("unknown frame type")),
         }))
     }
@@ -313,6 +324,7 @@ impl FromKeeper {
                 payload.extend_from_slice(&record.encode());
                 write_raw(writer, 2, &payload).await
             }
+            FromKeeper::End { offset } => write_raw(writer, 4, &offset.to_le_bytes()).await,
             FromKeeper::SpawnFailed { message } => write_raw(writer, 3, message.as_bytes()).await,
         }
     }
@@ -338,6 +350,11 @@ impl FromKeeper {
                 let (record, _) = Record::decode(&payload[8..]).ok_or_else(|| bad("bad record"))?;
                 FromKeeper::Record { offset, record }
             }
+            4 => FromKeeper::End {
+                offset: u64::from_le_bytes(
+                    word(&payload, 0, 8)?.try_into().map_err(|_| bad("short"))?,
+                ),
+            },
             3 => FromKeeper::SpawnFailed {
                 message: String::from_utf8_lossy(&payload).into_owned(),
             },

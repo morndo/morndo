@@ -24,6 +24,18 @@ pub struct LogCursor {
     pub offset: u64,
 }
 
+/// A [`Line`] that borrows its event, so writing a big one copies nothing.
+#[derive(Serialize)]
+struct LineRef<'a> {
+    seq: u64,
+    at: &'a Timestamp,
+    event: &'a Event,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ko: Option<LogCursor>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cp: Option<Value>,
+}
+
 #[derive(Serialize, Deserialize)]
 struct Line {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -62,6 +74,15 @@ pub struct Recovered {
     pub checkpoint: Option<Value>,
 }
 
+/// Where one event's line sits in the log file, so it can be read back alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EventPos {
+    /// The byte offset of the line.
+    pub offset: u64,
+    /// The length of the line, newline included.
+    pub len: u32,
+}
+
 const INDEX_EVERY: u64 = 256;
 
 /// The log of one session.
@@ -85,6 +106,15 @@ impl EventLog {
         path: &Path,
         session_id: &str,
         mut visit: impl FnMut(&EventEnvelope),
+    ) -> io::Result<(Self, Recovered)> {
+        Self::open_indexed(path, session_id, |envelope, _| visit(envelope))
+    }
+
+    /// Like [`EventLog::open`], and tells `visit` where each event's line sits.
+    pub fn open_indexed(
+        path: &Path,
+        session_id: &str,
+        mut visit: impl FnMut(&EventEnvelope, EventPos),
     ) -> io::Result<(Self, Recovered)> {
         let file = OpenOptions::new()
             .create(true)
@@ -136,12 +166,18 @@ impl EventLog {
                     index.push((seq, at));
                 }
                 recovered.last_seq = seq;
-                visit(&EventEnvelope {
-                    session_id: session_id.to_owned(),
-                    seq,
-                    at: time,
-                    event,
-                });
+                visit(
+                    &EventEnvelope {
+                        session_id: session_id.to_owned(),
+                        seq,
+                        at: time,
+                        event,
+                    },
+                    EventPos {
+                        offset: at,
+                        len: read as u32,
+                    },
+                );
             }
             if line.ko.is_some() {
                 recovered.cursor = line.ko;
@@ -172,6 +208,15 @@ impl EventLog {
 
     /// Appends a batch in one write and returns its events with their seqs.
     pub fn append(&mut self, batch: Batch) -> io::Result<Vec<EventEnvelope>> {
+        Ok(self
+            .append_indexed(batch)?
+            .into_iter()
+            .map(|(envelope, _)| envelope)
+            .collect())
+    }
+
+    /// Like [`EventLog::append`], and tells where each event's line was written.
+    pub fn append_indexed(&mut self, batch: Batch) -> io::Result<Vec<(EventEnvelope, EventPos)>> {
         let mut bytes = Vec::new();
         let mut envelopes = Vec::with_capacity(batch.events.len());
         let count = batch.events.len();
@@ -181,25 +226,33 @@ impl EventLog {
         let mut new_index = Vec::new();
         for (i, (at, event)) in batch.events.into_iter().enumerate() {
             seq += 1;
+            let start = bytes.len();
             if seq % INDEX_EVERY == 1 {
-                new_index.push((seq, self.length + bytes.len() as u64));
+                new_index.push((seq, self.length + start as u64));
             }
             let last = i + 1 == count;
-            let line = Line {
-                seq: Some(seq),
-                at: Some(at.clone()),
-                event: Some(event.clone()),
+            let line = LineRef {
+                seq,
+                at: &at,
+                event: &event,
                 ko: if last { cursor.take() } else { None },
                 cp: if last { checkpoint.take() } else { None },
             };
             serde_json::to_writer(&mut bytes, &line).map_err(io::Error::other)?;
             bytes.push(b'\n');
-            envelopes.push(EventEnvelope {
-                session_id: self.session_id.clone(),
-                seq,
-                at,
-                event,
-            });
+            let pos = EventPos {
+                offset: self.length + start as u64,
+                len: (bytes.len() - start) as u32,
+            };
+            envelopes.push((
+                EventEnvelope {
+                    session_id: self.session_id.clone(),
+                    seq,
+                    at,
+                    event,
+                },
+                pos,
+            ));
         }
         if cursor.is_some() || checkpoint.is_some() {
             serde_json::to_writer(
@@ -256,6 +309,24 @@ pub struct RangeReader {
 }
 
 impl RangeReader {
+    /// The one event whose line sits at `pos`.
+    pub fn read_at(&self, pos: EventPos) -> io::Result<EventEnvelope> {
+        use std::os::unix::fs::FileExt;
+        let file = File::open(&self.path)?;
+        let mut buffer = vec![0u8; pos.len as usize];
+        file.read_exact_at(&mut buffer, pos.offset)?;
+        let line: Line = serde_json::from_slice(&buffer).map_err(io::Error::other)?;
+        match (line.seq, line.at, line.event) {
+            (Some(seq), Some(at), Some(event)) => Ok(EventEnvelope {
+                session_id: self.session_id.clone(),
+                seq,
+                at,
+                event,
+            }),
+            _ => Err(corrupt(format!("no event at byte {}", pos.offset))),
+        }
+    }
+
     /// The events with seqs from `from` to `to`, both included.
     pub fn read_range(&self, from: u64, to: u64) -> io::Result<Vec<EventEnvelope>> {
         let from = from.max(1);

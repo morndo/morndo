@@ -38,8 +38,9 @@ pub enum CallError {
 impl std::fmt::Display for CallError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            CallError::Rpc(e) => write!(f, "{} (code {})", e.message, e.code),
-            CallError::Io(e) => write!(f, "connection failed: {e}"),
+            // an error can quote what the model wrote (a question's text): it is shown neutralised
+            CallError::Rpc(e) => write!(f, "{} (code {})", sanitize(&e.message), e.code),
+            CallError::Io(e) => write!(f, "connection failed: {}", sanitize(&e.to_string())),
         }
     }
 }
@@ -134,19 +135,42 @@ impl Client {
 }
 
 /// `text` made safe to show on a terminal: escape sequences and other control characters (newlines and tabs
-/// excepted) are replaced by visible placeholders, so text a model chose cannot move the cursor, rewrite a line,
-/// set a title or write the clipboard.
+/// excepted) are replaced by visible placeholders, and bidirectional and zero-width controls, which are not
+/// "control" characters but can reorder or hide text, are shown as their escapes (`\u{202e}`). Text a model chose
+/// cannot move the cursor, rewrite a line, set a title, write the clipboard or reverse what follows it.
 pub fn sanitize(text: &str) -> String {
-    text.chars()
-        .map(|c| match c {
-            '\n' | '\t' => c,
-            '\u{1b}' => '\u{241b}',
-            c if (c as u32) < 0x20 => char::from_u32(0x2400 + c as u32).unwrap_or('\u{fffd}'),
-            '\u{7f}' => '\u{2421}',
-            c if c.is_control() => '\u{fffd}',
-            c => c,
-        })
-        .collect()
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\n' | '\t' => out.push(c),
+            '\u{1b}' => out.push('\u{241b}'),
+            c if (c as u32) < 0x20 => {
+                out.push(char::from_u32(0x2400 + c as u32).unwrap_or('\u{fffd}'))
+            }
+            '\u{7f}' => out.push('\u{2421}'),
+            c if c.is_control() => out.push('\u{fffd}'),
+            '\u{ad}'
+            | '\u{61c}'
+            | '\u{180e}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206f}'
+            | '\u{feff}' => out.push_str(&format!("\\u{{{:04x}}}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// `text` as a block of model words: sanitized, with every line prefixed `│ `, so no line of it can pass for a line
+/// the CLI itself prints (those never start with the prefix).
+pub fn quote(text: &str) -> String {
+    sanitize(text)
+        .split('\n')
+        .map(|line| format!("│ {line}"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Refuses a socket another user could have put there: it must be a socket owned by the caller, in a directory the
@@ -165,7 +189,11 @@ pub fn check_socket(socket: &Path) -> Result<(), String> {
             socket.display()
         ));
     }
-    let dir = socket.parent().unwrap_or_else(|| Path::new("."));
+    // a bare file name is in the current folder
+    let dir = match socket.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
     let dir_meta =
         std::fs::metadata(dir).map_err(|e| format!("cannot look at {}: {e}", dir.display()))?;
     if dir_meta.uid() != me {
