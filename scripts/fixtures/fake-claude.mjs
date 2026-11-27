@@ -124,7 +124,7 @@ const SUGGESTION = [{ type: "addRules", rules: [{ toolName: "Write", ruleContent
 const scenarios = {
   async hello() { await streamText("Hello from the fake. Ünïcödé ✓ 日本語 🙂", 5); await result("success", "Hello from the fake. Ünïcödé ✓ 日本語 🙂"); },
   async unicode() {
-    const text = "RTL שלום · CJK 漢字かな · emoji 👩‍💻🧪 · combining é · ANSI \u001b[31mred\u001b[0m · tab\tend";
+    const text = "RTL שלום · CJK 漢字かな · emoji 👩\u200D💻🧪 · combining é · ANSI \u001b[31mred\u001b[0m · tab\tend";
     await streamText(text, 3);
     await result("success", text);
   },
