@@ -41,28 +41,57 @@ impl PtyEngine {
     pub fn feed(&mut self, record: &Record) -> Vec<Event> {
         match record.channel {
             Channel::Start => {
-                let Ok(start) = serde_json::from_slice::<StartRecord>(&record.data) else { return Vec::new() };
+                let Ok(start) = serde_json::from_slice::<StartRecord>(&record.data) else {
+                    return Vec::new();
+                };
                 self.cp.started = true;
                 vec![
-                    Event::Resized { cols: start.cols, rows: start.rows },
+                    Event::Resized {
+                        cols: start.cols,
+                        rows: start.rows,
+                    },
                     Event::Started { pid: start.pid },
-                    Event::State { state: SessionState::Running },
+                    Event::State {
+                        state: SessionState::Running,
+                    },
                 ]
             }
-            Channel::Stdout => vec![Event::Output { data: base64::engine::general_purpose::STANDARD.encode(&record.data) }],
+            Channel::Stdout => vec![Event::Output {
+                data: base64::engine::general_purpose::STANDARD.encode(&record.data),
+            }],
             Channel::Resize => match serde_json::from_slice::<ResizeRecord>(&record.data) {
-                Ok(size) => vec![Event::Resized { cols: size.cols, rows: size.rows }],
+                Ok(size) => vec![Event::Resized {
+                    cols: size.cols,
+                    rows: size.rows,
+                }],
                 Err(_) => Vec::new(),
             },
             Channel::Exit => {
-                let exit = serde_json::from_slice::<ExitRecord>(&record.data).unwrap_or(ExitRecord { code: None, signal: None });
+                let exit =
+                    serde_json::from_slice::<ExitRecord>(&record.data).unwrap_or(ExitRecord {
+                        code: None,
+                        signal: None,
+                    });
                 self.cp.exited = true;
-                vec![Event::Exited { code: exit.code, signal: exit.signal }, Event::State { state: SessionState::Exited }]
+                vec![
+                    Event::Exited {
+                        code: exit.code,
+                        signal: exit.signal,
+                    },
+                    Event::State {
+                        state: SessionState::Exited,
+                    },
+                ]
             }
             Channel::Error => {
-                let mut events = vec![Event::Notice { level: NoticeLevel::Error, text: String::from_utf8_lossy(&record.data).into_owned() }];
+                let mut events = vec![Event::Notice {
+                    level: NoticeLevel::Error,
+                    text: String::from_utf8_lossy(&record.data).into_owned(),
+                }];
                 if !self.cp.started {
-                    events.push(Event::State { state: SessionState::Failed });
+                    events.push(Event::State {
+                        state: SessionState::Failed,
+                    });
                 }
                 events
             }

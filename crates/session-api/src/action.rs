@@ -124,7 +124,11 @@ pub enum AnswerValue {
 
 /// A person's answer to a pending action.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum Answer {
     /// Grant a permission, optionally with an edited input and a request to remember it.
     Allow {

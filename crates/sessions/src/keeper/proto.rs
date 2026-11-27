@@ -152,7 +152,11 @@ fn bad(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.to_owned())
 }
 
-async fn write_raw<W: AsyncWrite + Unpin>(writer: &mut W, kind: u8, payload: &[u8]) -> io::Result<()> {
+async fn write_raw<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    kind: u8,
+    payload: &[u8],
+) -> io::Result<()> {
     let mut frame = Vec::with_capacity(5 + payload.len());
     frame.push(kind);
     frame.extend_from_slice(&(payload.len() as u32).to_le_bytes());
@@ -163,9 +167,8 @@ async fn write_raw<W: AsyncWrite + Unpin>(writer: &mut W, kind: u8, payload: &[u
 
 async fn read_raw<R: AsyncRead + Unpin>(reader: &mut R) -> io::Result<Option<(u8, Vec<u8>)>> {
     let mut kind = [0u8; 1];
-    match reader.read(&mut kind).await? {
-        0 => return Ok(None),
-        _ => {}
+    if reader.read(&mut kind).await? == 0 {
+        return Ok(None);
     }
     let mut len = [0u8; 4];
     reader.read_exact(&mut len).await?;
@@ -187,20 +190,32 @@ fn tagged(tag: &[u8], data: &[u8]) -> Vec<u8> {
 }
 
 fn untag(payload: &[u8]) -> io::Result<(Vec<u8>, Vec<u8>)> {
-    let len = u16::from_le_bytes([*payload.first().ok_or_else(|| bad("short frame"))?, *payload.get(1).ok_or_else(|| bad("short frame"))?]) as usize;
+    let len = u16::from_le_bytes([
+        *payload.first().ok_or_else(|| bad("short frame"))?,
+        *payload.get(1).ok_or_else(|| bad("short frame"))?,
+    ]) as usize;
     let tag = payload.get(2..2 + len).ok_or_else(|| bad("short frame"))?;
     Ok((tag.to_vec(), payload[2 + len..].to_vec()))
 }
 
 fn word(payload: &[u8], at: usize, width: usize) -> io::Result<&[u8]> {
-    payload.get(at..at + width).ok_or_else(|| bad("short frame"))
+    payload
+        .get(at..at + width)
+        .ok_or_else(|| bad("short frame"))
 }
 
 impl ToKeeper {
     /// Writes the frame.
     pub async fn write_to<W: AsyncWrite + Unpin>(&self, writer: &mut W) -> io::Result<()> {
         match self {
-            ToKeeper::Spawn(spec) => write_raw(writer, 1, &serde_json::to_vec(spec).map_err(io::Error::other)?).await,
+            ToKeeper::Spawn(spec) => {
+                write_raw(
+                    writer,
+                    1,
+                    &serde_json::to_vec(spec).map_err(io::Error::other)?,
+                )
+                .await
+            }
             ToKeeper::Subscribe { from } => write_raw(writer, 2, &from.to_le_bytes()).await,
             ToKeeper::Write { tag, data } => write_raw(writer, 3, &tagged(tag, data)).await,
             ToKeeper::CloseStdin { tag } => write_raw(writer, 4, &tagged(tag, &[])).await,
@@ -210,7 +225,11 @@ impl ToKeeper {
                 write_raw(writer, 5, &payload).await
             }
             ToKeeper::Signal { signal } => write_raw(writer, 6, &signal.to_le_bytes()).await,
-            ToKeeper::Stop { force, term_after_ms, kill_after_ms } => {
+            ToKeeper::Stop {
+                force,
+                term_after_ms,
+                kill_after_ms,
+            } => {
                 let mut payload = vec![u8::from(*force)];
                 payload.extend_from_slice(&term_after_ms.to_le_bytes());
                 payload.extend_from_slice(&kill_after_ms.to_le_bytes());
@@ -221,24 +240,46 @@ impl ToKeeper {
 
     /// Reads a frame; `None` at a clean end of the stream.
     pub async fn read_from<R: AsyncRead + Unpin>(reader: &mut R) -> io::Result<Option<ToKeeper>> {
-        let Some((kind, payload)) = read_raw(reader).await? else { return Ok(None) };
+        let Some((kind, payload)) = read_raw(reader).await? else {
+            return Ok(None);
+        };
         Ok(Some(match kind {
-            1 => ToKeeper::Spawn(serde_json::from_slice(&payload).map_err(|_| bad("bad spawn spec"))?),
-            2 => ToKeeper::Subscribe { from: u64::from_le_bytes(word(&payload, 0, 8)?.try_into().map_err(|_| bad("short"))?) },
+            1 => ToKeeper::Spawn(
+                serde_json::from_slice(&payload).map_err(|_| bad("bad spawn spec"))?,
+            ),
+            2 => ToKeeper::Subscribe {
+                from: u64::from_le_bytes(
+                    word(&payload, 0, 8)?.try_into().map_err(|_| bad("short"))?,
+                ),
+            },
             3 => {
                 let (tag, data) = untag(&payload)?;
                 ToKeeper::Write { tag, data }
             }
-            4 => ToKeeper::CloseStdin { tag: untag(&payload)?.0 },
-            5 => ToKeeper::Resize {
-                cols: u16::from_le_bytes(word(&payload, 0, 2)?.try_into().map_err(|_| bad("short"))?),
-                rows: u16::from_le_bytes(word(&payload, 2, 2)?.try_into().map_err(|_| bad("short"))?),
+            4 => ToKeeper::CloseStdin {
+                tag: untag(&payload)?.0,
             },
-            6 => ToKeeper::Signal { signal: i32::from_le_bytes(word(&payload, 0, 4)?.try_into().map_err(|_| bad("short"))?) },
+            5 => ToKeeper::Resize {
+                cols: u16::from_le_bytes(
+                    word(&payload, 0, 2)?.try_into().map_err(|_| bad("short"))?,
+                ),
+                rows: u16::from_le_bytes(
+                    word(&payload, 2, 2)?.try_into().map_err(|_| bad("short"))?,
+                ),
+            },
+            6 => ToKeeper::Signal {
+                signal: i32::from_le_bytes(
+                    word(&payload, 0, 4)?.try_into().map_err(|_| bad("short"))?,
+                ),
+            },
             7 => ToKeeper::Stop {
                 force: *payload.first().ok_or_else(|| bad("short"))? != 0,
-                term_after_ms: u64::from_le_bytes(word(&payload, 1, 8)?.try_into().map_err(|_| bad("short"))?),
-                kill_after_ms: u64::from_le_bytes(word(&payload, 9, 8)?.try_into().map_err(|_| bad("short"))?),
+                term_after_ms: u64::from_le_bytes(
+                    word(&payload, 1, 8)?.try_into().map_err(|_| bad("short"))?,
+                ),
+                kill_after_ms: u64::from_le_bytes(
+                    word(&payload, 9, 8)?.try_into().map_err(|_| bad("short"))?,
+                ),
             },
             _ => return Err(bad("unknown frame type")),
         }))
@@ -249,9 +290,22 @@ impl FromKeeper {
     /// Writes the frame.
     pub async fn write_to<W: AsyncWrite + Unpin>(&self, writer: &mut W) -> io::Result<()> {
         match self {
-            FromKeeper::Hello { version, spawned, pid } => {
-                let hello = Hello { version: version.clone(), spawned: *spawned, pid: *pid };
-                write_raw(writer, 1, &serde_json::to_vec(&hello).map_err(io::Error::other)?).await
+            FromKeeper::Hello {
+                version,
+                spawned,
+                pid,
+            } => {
+                let hello = Hello {
+                    version: version.clone(),
+                    spawned: *spawned,
+                    pid: *pid,
+                };
+                write_raw(
+                    writer,
+                    1,
+                    &serde_json::to_vec(&hello).map_err(io::Error::other)?,
+                )
+                .await
             }
             FromKeeper::Record { offset, record } => {
                 let mut payload = offset.to_le_bytes().to_vec();
@@ -264,18 +318,28 @@ impl FromKeeper {
 
     /// Reads a frame; `None` at a clean end of the stream.
     pub async fn read_from<R: AsyncRead + Unpin>(reader: &mut R) -> io::Result<Option<FromKeeper>> {
-        let Some((kind, payload)) = read_raw(reader).await? else { return Ok(None) };
+        let Some((kind, payload)) = read_raw(reader).await? else {
+            return Ok(None);
+        };
         Ok(Some(match kind {
             1 => {
-                let hello: Hello = serde_json::from_slice(&payload).map_err(|_| bad("bad hello"))?;
-                FromKeeper::Hello { version: hello.version, spawned: hello.spawned, pid: hello.pid }
+                let hello: Hello =
+                    serde_json::from_slice(&payload).map_err(|_| bad("bad hello"))?;
+                FromKeeper::Hello {
+                    version: hello.version,
+                    spawned: hello.spawned,
+                    pid: hello.pid,
+                }
             }
             2 => {
-                let offset = u64::from_le_bytes(word(&payload, 0, 8)?.try_into().map_err(|_| bad("short"))?);
+                let offset =
+                    u64::from_le_bytes(word(&payload, 0, 8)?.try_into().map_err(|_| bad("short"))?);
                 let (record, _) = Record::decode(&payload[8..]).ok_or_else(|| bad("bad record"))?;
                 FromKeeper::Record { offset, record }
             }
-            3 => FromKeeper::SpawnFailed { message: String::from_utf8_lossy(&payload).into_owned() },
+            3 => FromKeeper::SpawnFailed {
+                message: String::from_utf8_lossy(&payload).into_owned(),
+            },
             _ => return Err(bad("unknown frame type")),
         }))
     }

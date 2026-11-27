@@ -70,12 +70,22 @@ pub struct Notification<T> {
 impl Response {
     /// A successful response.
     pub fn ok(id: Option<RequestId>, result: Value) -> Self {
-        Self { jsonrpc: "2.0".into(), id, result: Some(result), error: None }
+        Self {
+            jsonrpc: "2.0".into(),
+            id,
+            result: Some(result),
+            error: None,
+        }
     }
 
     /// A failed response.
     pub fn err(id: Option<RequestId>, error: ErrorObject) -> Self {
-        Self { jsonrpc: "2.0".into(), id, result: None, error: Some(error) }
+        Self {
+            jsonrpc: "2.0".into(),
+            id,
+            result: None,
+            error: Some(error),
+        }
     }
 }
 
@@ -126,6 +136,10 @@ impl ErrorCode {
 
     /// An error object with this code.
     pub fn with(self, message: impl Into<String>) -> ErrorObject {
-        ErrorObject { code: self.code(), message: message.into(), data: None }
+        ErrorObject {
+            code: self.code(),
+            message: message.into(),
+            data: None,
+        }
     }
 }

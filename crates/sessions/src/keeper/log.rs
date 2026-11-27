@@ -94,7 +94,11 @@ const HEADER: usize = 7;
 impl Record {
     /// A record.
     pub fn new(channel: Channel, tag: impl Into<Vec<u8>>, data: impl Into<Vec<u8>>) -> Self {
-        Self { channel, tag: tag.into(), data: data.into() }
+        Self {
+            channel,
+            tag: tag.into(),
+            data: data.into(),
+        }
     }
 
     /// The bytes as they are stored.
@@ -118,7 +122,14 @@ impl Record {
         let end = HEADER.checked_add(tag_len)?.checked_add(data_len)?;
         let body = bytes.get(HEADER..end)?;
         let (tag, data) = body.split_at(tag_len);
-        Some((Record { channel, tag: tag.to_vec(), data: data.to_vec() }, end))
+        Some((
+            Record {
+                channel,
+                tag: tag.to_vec(),
+                data: data.to_vec(),
+            },
+            end,
+        ))
     }
 }
 
@@ -132,9 +143,15 @@ pub struct LogWriter {
 impl LogWriter {
     /// Opens (creating) the log, cutting off a torn record at its end.
     pub fn open(path: &Path) -> io::Result<Self> {
-        let file = OpenOptions::new().create(true).read(true).append(true).open(path)?;
+        let file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .append(true)
+            .open(path)?;
         let length = file.metadata()?.len();
-        let mut reader = LogReader { file: file.try_clone()? };
+        let mut reader = LogReader {
+            file: file.try_clone()?,
+        };
         let mut at = 0;
         while let Some((_, next)) = reader.next(at)? {
             at = next;
@@ -169,7 +186,9 @@ pub struct LogReader {
 impl LogReader {
     /// Opens the log for reading.
     pub fn open(path: &Path) -> io::Result<Self> {
-        Ok(Self { file: File::open(path)? })
+        Ok(Self {
+            file: File::open(path)?,
+        })
     }
 
     /// The record at `offset` and the offset after it; `None` when no whole record is there (yet).
@@ -178,7 +197,9 @@ impl LogReader {
         if read_full(&self.file, &mut header, offset)? < HEADER {
             return Ok(None);
         }
-        let Some(channel) = Channel::from_u8(header[0]) else { return Ok(None) };
+        let Some(channel) = Channel::from_u8(header[0]) else {
+            return Ok(None);
+        };
         let tag_len = u16::from_le_bytes([header[1], header[2]]) as usize;
         let data_len = u32::from_le_bytes([header[3], header[4], header[5], header[6]]) as usize;
         let mut body = vec![0u8; tag_len + data_len];
@@ -186,7 +207,14 @@ impl LogReader {
             return Ok(None);
         }
         let data = body.split_off(tag_len);
-        Ok(Some((Record { channel, tag: body, data }, offset + (HEADER + tag_len + data_len) as u64)))
+        Ok(Some((
+            Record {
+                channel,
+                tag: body,
+                data,
+            },
+            offset + (HEADER + tag_len + data_len) as u64,
+        )))
     }
 }
 

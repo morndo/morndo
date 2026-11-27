@@ -12,8 +12,8 @@ use std::time::Duration;
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
-use tokio::net::{UnixListener, UnixStream};
 use tokio::net::unix::OwnedWriteHalf;
+use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
@@ -80,7 +80,12 @@ impl Shared {
     async fn linger_and_quit(self: Arc<Self>) -> ! {
         for _ in 0..150 {
             let end = *self.end.borrow();
-            let all = self.sent.lock().unwrap_or_else(|e| e.into_inner()).iter().all(|sent| sent.load(Ordering::SeqCst) >= end);
+            let all = self
+                .sent
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .all(|sent| sent.load(Ordering::SeqCst) >= end);
             if all {
                 break;
             }
@@ -147,7 +152,11 @@ async fn connection(stream: UnixStream, shared: Arc<Shared>) {
     let writer = Arc::new(tokio::sync::Mutex::new(writer));
     let hello = {
         let spawned = *shared.spawn_lock.lock().await;
-        FromKeeper::Hello { version: "1".into(), spawned, pid: shared.child().map(|c| c.pid) }
+        FromKeeper::Hello {
+            version: "1".into(),
+            spawned,
+            pid: shared.child().map(|c| c.pid),
+        }
     };
     if hello.write_to(&mut *writer.lock().await).await.is_err() {
         return;
@@ -167,9 +176,18 @@ async fn connection(stream: UnixStream, shared: Arc<Shared>) {
                 match result {
                     Ok(()) => *spawned = true,
                     Err(error) => {
-                        let message = format!("cannot start {}: {error}", spec.argv.first().map(String::as_str).unwrap_or("(nothing)"));
-                        shared.append(&Record::new(Channel::Error, vec![], message.clone().into_bytes()));
-                        let _ = FromKeeper::SpawnFailed { message }.write_to(&mut *writer.lock().await).await;
+                        let message = format!(
+                            "cannot start {}: {error}",
+                            spec.argv.first().map(String::as_str).unwrap_or("(nothing)")
+                        );
+                        shared.append(&Record::new(
+                            Channel::Error,
+                            vec![],
+                            message.clone().into_bytes(),
+                        ));
+                        let _ = FromKeeper::SpawnFailed { message }
+                            .write_to(&mut *writer.lock().await)
+                            .await;
                         let shared = shared.clone();
                         tokio::spawn(async move {
                             tokio::time::sleep(Duration::from_secs(2)).await;
@@ -182,7 +200,11 @@ async fn connection(stream: UnixStream, shared: Arc<Shared>) {
                 if let Some(old) = subscription.take() {
                     old.abort();
                 }
-                subscription = Some(tokio::spawn(stream_records(shared.clone(), writer.clone(), from)));
+                subscription = Some(tokio::spawn(stream_records(
+                    shared.clone(),
+                    writer.clone(),
+                    from,
+                )));
             }
             ToKeeper::Write { tag, data } => {
                 if let Some(child) = shared.child() {
@@ -195,25 +217,38 @@ async fn connection(stream: UnixStream, shared: Arc<Shared>) {
                 }
             }
             ToKeeper::Resize { cols, rows } => {
-                if let Some(child) = shared.child() {
-                    if let Some(master) = &child.master {
-                        let size = PtySize { rows, cols, pixel_width: 0, pixel_height: 0 };
-                        let done = master.lock().unwrap_or_else(|e| e.into_inner()).resize(size);
-                        if done.is_ok() {
-                            let data = serde_json::to_vec(&ResizeRecord { cols, rows }).unwrap_or_default();
-                            shared.append(&Record::new(Channel::Resize, vec![], data));
-                        }
+                if let Some(child) = shared.child()
+                    && let Some(master) = &child.master
+                {
+                    let size = PtySize {
+                        rows,
+                        cols,
+                        pixel_width: 0,
+                        pixel_height: 0,
+                    };
+                    let done = master
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .resize(size);
+                    if done.is_ok() {
+                        let data =
+                            serde_json::to_vec(&ResizeRecord { cols, rows }).unwrap_or_default();
+                        shared.append(&Record::new(Channel::Resize, vec![], data));
                     }
                 }
             }
             ToKeeper::Signal { signal } => {
-                if let Some(child) = shared.child() {
-                    if !shared.exited.load(Ordering::SeqCst) {
-                        signals::kill_group(child.pid, signal);
-                    }
+                if let Some(child) = shared.child()
+                    && !shared.exited.load(Ordering::SeqCst)
+                {
+                    signals::kill_group(child.pid, signal);
                 }
             }
-            ToKeeper::Stop { force, term_after_ms, kill_after_ms } => stop(&shared, force, term_after_ms, kill_after_ms),
+            ToKeeper::Stop {
+                force,
+                term_after_ms,
+                kill_after_ms,
+            } => stop(&shared, force, term_after_ms, kill_after_ms),
         }
     }
     if let Some(task) = subscription {
@@ -221,9 +256,17 @@ async fn connection(stream: UnixStream, shared: Arc<Shared>) {
     }
 }
 
-async fn stream_records(shared: Arc<Shared>, writer: Arc<tokio::sync::Mutex<OwnedWriteHalf>>, from: u64) {
+async fn stream_records(
+    shared: Arc<Shared>,
+    writer: Arc<tokio::sync::Mutex<OwnedWriteHalf>>,
+    from: u64,
+) {
     let sent = Arc::new(AtomicU64::new(from));
-    shared.sent.lock().unwrap_or_else(|e| e.into_inner()).push(sent.clone());
+    shared
+        .sent
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(sent.clone());
     let result = async {
         let mut reader = LogReader::open(&shared.log_path)?;
         let mut end = shared.end.subscribe();
@@ -268,7 +311,9 @@ fn stop(shared: &Arc<Shared>, force: bool, term_after_ms: u64, kill_after_ms: u6
     }
     match child.kind {
         SpawnKind::Pipe => {
-            let _ = child.stdin.send(StdinMsg::Close { tag: b"stop".to_vec() });
+            let _ = child.stdin.send(StdinMsg::Close {
+                tag: b"stop".to_vec(),
+            });
         }
         SpawnKind::Pty => {
             signals::kill_group(child.pid, signals::SIGHUP);
@@ -289,12 +334,24 @@ fn stop(shared: &Arc<Shared>, force: bool, term_after_ms: u64, kill_after_ms: u6
 }
 
 fn record_start(shared: &Shared, pid: u32, spec: &SpawnSpec) {
-    let start = StartRecord { pid, cols: spec.cols, rows: spec.rows };
-    shared.append(&Record::new(Channel::Start, vec![], serde_json::to_vec(&start).unwrap_or_default()));
+    let start = StartRecord {
+        pid,
+        cols: spec.cols,
+        rows: spec.rows,
+    };
+    shared.append(&Record::new(
+        Channel::Start,
+        vec![],
+        serde_json::to_vec(&start).unwrap_or_default(),
+    ));
 }
 
 fn exit_record(code: Option<i32>, signal: Option<String>) -> Record {
-    Record::new(Channel::Exit, vec![], serde_json::to_vec(&ExitRecord { code, signal }).unwrap_or_default())
+    Record::new(
+        Channel::Exit,
+        vec![],
+        serde_json::to_vec(&ExitRecord { code, signal }).unwrap_or_default(),
+    )
 }
 
 async fn finish(shared: Arc<Shared>, readers: Vec<JoinHandle<()>>, record: Record) -> ! {
@@ -307,7 +364,10 @@ async fn finish(shared: Arc<Shared>, readers: Vec<JoinHandle<()>>, record: Recor
 }
 
 fn spawn_pipe(shared: &Arc<Shared>, spec: &SpawnSpec) -> io::Result<()> {
-    let (program, args) = spec.argv.split_first().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "empty command"))?;
+    let (program, args) = spec
+        .argv
+        .split_first()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "empty command"))?;
     let mut command = tokio::process::Command::new(program);
     command
         .args(args)
@@ -324,24 +384,45 @@ fn spawn_pipe(shared: &Arc<Shared>, spec: &SpawnSpec) -> io::Result<()> {
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     let (tx, rx) = mpsc::unbounded_channel();
-    *shared.child.lock().unwrap_or_else(|e| e.into_inner()) =
-        Some(Arc::new(Child { pid, kind: SpawnKind::Pipe, stdin: tx, master: None, stopping: AtomicBool::new(false) }));
+    *shared.child.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(Child {
+        pid,
+        kind: SpawnKind::Pipe,
+        stdin: tx,
+        master: None,
+        stopping: AtomicBool::new(false),
+    }));
     if let Some(stdin) = stdin {
         tokio::spawn(pipe_stdin(shared.clone(), stdin, rx));
     }
     let mut readers = Vec::new();
     if let Some(stdout) = stdout {
-        readers.push(tokio::spawn(pump(shared.clone(), stdout, Channel::Stdout, spec.line_framing, spec.scrub.clone())));
+        readers.push(tokio::spawn(pump(
+            shared.clone(),
+            stdout,
+            Channel::Stdout,
+            spec.line_framing,
+            spec.scrub.clone(),
+        )));
     }
     if let Some(stderr) = stderr {
-        readers.push(tokio::spawn(pump(shared.clone(), stderr, Channel::Stderr, spec.line_framing, Vec::new())));
+        readers.push(tokio::spawn(pump(
+            shared.clone(),
+            stderr,
+            Channel::Stderr,
+            spec.line_framing,
+            Vec::new(),
+        )));
     }
     let shared = shared.clone();
     tokio::spawn(async move {
         let record = match child.wait().await {
             Ok(status) => exit_record(status.code(), status.signal().map(signals::name)),
             Err(error) => {
-                shared.append(&Record::new(Channel::Error, vec![], format!("waiting for the child failed: {error}").into_bytes()));
+                shared.append(&Record::new(
+                    Channel::Error,
+                    vec![],
+                    format!("waiting for the child failed: {error}").into_bytes(),
+                ));
                 exit_record(None, None)
             }
         };
@@ -350,7 +431,11 @@ fn spawn_pipe(shared: &Arc<Shared>, spec: &SpawnSpec) -> io::Result<()> {
     Ok(())
 }
 
-async fn pipe_stdin(shared: Arc<Shared>, mut stdin: tokio::process::ChildStdin, mut rx: mpsc::UnboundedReceiver<StdinMsg>) {
+async fn pipe_stdin(
+    shared: Arc<Shared>,
+    mut stdin: tokio::process::ChildStdin,
+    mut rx: mpsc::UnboundedReceiver<StdinMsg>,
+) {
     while let Some(message) = rx.recv().await {
         match message {
             StdinMsg::Write { tag, data } => {
@@ -369,7 +454,13 @@ async fn pipe_stdin(shared: Arc<Shared>, mut stdin: tokio::process::ChildStdin, 
 }
 
 /// Reads a pipe and logs what comes out, whole lines at a time when asked.
-async fn pump<R: AsyncRead + Unpin>(shared: Arc<Shared>, mut reader: R, channel: Channel, lines: bool, scrub: Vec<ScrubRule>) {
+async fn pump<R: AsyncRead + Unpin>(
+    shared: Arc<Shared>,
+    mut reader: R,
+    channel: Channel,
+    lines: bool,
+    scrub: Vec<ScrubRule>,
+) {
     let mut buffer = vec![0u8; 64 * 1024];
     let mut pending: Vec<u8> = Vec::new();
     loop {
@@ -387,19 +478,33 @@ async fn pump<R: AsyncRead + Unpin>(shared: Arc<Shared>, mut reader: R, channel:
         } else {
             chunk.to_vec()
         };
-        let ready = if scrub.is_empty() { ready } else { scrub_lines(&scrub, ready) };
+        let ready = if scrub.is_empty() {
+            ready
+        } else {
+            scrub_lines(&scrub, ready)
+        };
         shared.append(&Record::new(channel, vec![], ready));
     }
     if !pending.is_empty() {
-        let rest = if scrub.is_empty() { pending } else { scrub_lines(&scrub, pending) };
+        let rest = if scrub.is_empty() {
+            pending
+        } else {
+            scrub_lines(&scrub, pending)
+        };
         shared.append(&Record::new(channel, vec![], rest));
     }
 }
 
 /// Applies the scrub rules to every line of `data` that could be affected.
 pub fn scrub_lines(rules: &[ScrubRule], data: Vec<u8>) -> Vec<u8> {
-    let markers: Vec<Vec<u8>> = rules.iter().filter_map(|r| r.path.last().map(|last| format!("\"{last}\"").into_bytes())).collect();
-    if !markers.iter().any(|m| data.windows(m.len()).any(|w| w == m.as_slice())) {
+    let markers: Vec<Vec<u8>> = rules
+        .iter()
+        .filter_map(|r| r.path.last().map(|last| format!("\"{last}\"").into_bytes()))
+        .collect();
+    if !markers
+        .iter()
+        .any(|m| data.windows(m.len()).any(|w| w == m.as_slice()))
+    {
         return data;
     }
     let mut out = Vec::with_capacity(data.len());
@@ -414,7 +519,9 @@ fn scrub_line(rules: &[ScrubRule], line: &[u8]) -> Vec<u8> {
         Some(body) => (body, true),
         None => (line, false),
     };
-    let Ok(mut value) = serde_json::from_slice::<Value>(body) else { return line.to_vec() };
+    let Ok(mut value) = serde_json::from_slice::<Value>(body) else {
+        return line.to_vec();
+    };
     let mut changed = false;
     for rule in rules {
         let mut node = Some(&mut value);
@@ -441,15 +548,25 @@ fn spawn_pty(shared: &Arc<Shared>, spec: &SpawnSpec) -> io::Result<()> {
     if spec.argv.is_empty() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty command"));
     }
-    let size = PtySize { rows: spec.rows.max(1), cols: spec.cols.max(1), pixel_width: 0, pixel_height: 0 };
-    let pair = native_pty_system().openpty(size).map_err(io::Error::other)?;
+    let size = PtySize {
+        rows: spec.rows.max(1),
+        cols: spec.cols.max(1),
+        pixel_width: 0,
+        pixel_height: 0,
+    };
+    let pair = native_pty_system()
+        .openpty(size)
+        .map_err(io::Error::other)?;
     let mut command = CommandBuilder::from_argv(spec.argv.iter().map(OsString::from).collect());
     command.cwd(&spec.cwd);
     command.env("TERM", "xterm-256color");
     for (name, value) in &spec.env {
         command.env(name, value);
     }
-    let mut child = pair.slave.spawn_command(command).map_err(io::Error::other)?;
+    let mut child = pair
+        .slave
+        .spawn_command(command)
+        .map_err(io::Error::other)?;
     drop(pair.slave);
     let mut reader = pair.master.try_clone_reader().map_err(io::Error::other)?;
     let mut writer = pair.master.take_writer().map_err(io::Error::other)?;
@@ -457,16 +574,24 @@ fn spawn_pty(shared: &Arc<Shared>, spec: &SpawnSpec) -> io::Result<()> {
     record_start(shared, pid, spec);
     let master = Arc::new(Mutex::new(pair.master));
     let (input_tx, mut input_rx) = mpsc::unbounded_channel::<StdinMsg>();
-    *shared.child.lock().unwrap_or_else(|e| e.into_inner()) =
-        Some(Arc::new(Child { pid, kind: SpawnKind::Pty, stdin: input_tx, master: Some(master), stopping: AtomicBool::new(false) }));
+    *shared.child.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(Child {
+        pid,
+        kind: SpawnKind::Pty,
+        stdin: input_tx,
+        master: Some(master),
+        stopping: AtomicBool::new(false),
+    }));
 
     // the terminal's blocking ends run on threads; keystrokes are not logged
     std::thread::spawn(move || {
         while let Some(message) = input_rx.blocking_recv() {
-            if let StdinMsg::Write { data, .. } = message {
-                if writer.write_all(&data).and_then(|()| writer.flush()).is_err() {
-                    break;
-                }
+            if let StdinMsg::Write { data, .. } = message
+                && writer
+                    .write_all(&data)
+                    .and_then(|()| writer.flush())
+                    .is_err()
+            {
+                break;
             }
         }
     });
@@ -499,7 +624,9 @@ fn spawn_pty(shared: &Arc<Shared>, spec: &SpawnSpec) -> io::Result<()> {
     tokio::spawn(async move {
         let record = match done_rx.await {
             Ok(Ok(status)) => match status.signal() {
-                Some(description) => exit_record(None, Some(signals::from_description(description))),
+                Some(description) => {
+                    exit_record(None, Some(signals::from_description(description)))
+                }
                 None => exit_record(Some(status.exit_code() as i32), None),
             },
             _ => exit_record(None, None),

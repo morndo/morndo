@@ -15,7 +15,10 @@ struct Rig {
 
 impl Rig {
     fn new() -> Self {
-        Self { engine: ClaudeEngine::new(1), offset: 0 }
+        Self {
+            engine: ClaudeEngine::new(1),
+            offset: 0,
+        }
     }
     fn feed(&mut self, record: Record) -> Vec<Event> {
         let events = self.engine.feed(self.offset, &record, &Timestamp::now());
@@ -26,7 +29,11 @@ impl Rig {
         self.feed(Record::new(Channel::Stdout, vec![], format!("{frame}\n")))
     }
     fn inp(&mut self, tag: Tag, frame: Value) -> Vec<Event> {
-        self.feed(Record::new(Channel::Stdin, tag.encode(), format!("{frame}\n")))
+        self.feed(Record::new(
+            Channel::Stdin,
+            tag.encode(),
+            format!("{frame}\n"),
+        ))
     }
     fn handshake(&mut self) -> Vec<Event> {
         self.inp(Tag::Init, json!({"type": "control_request", "request_id": "init-1", "request": {"subtype": "initialize"}}));
@@ -36,7 +43,10 @@ impl Rig {
             "current_permission_mode": "default", "capabilities": ["cap_a"], "claude_code_version": "2.1.0-test"}}}))
     }
     fn user(&mut self, text: &str) -> Vec<Event> {
-        self.inp(Tag::User, json!({"type": "user", "message": {"role": "user", "content": text}}))
+        self.inp(
+            Tag::User,
+            json!({"type": "user", "message": {"role": "user", "content": text}}),
+        )
     }
 }
 
@@ -64,7 +74,16 @@ fn plan_frame(id: &str) -> Value {
 }
 
 fn action_of(events: &[Event]) -> PendingAction {
-    events.iter().find_map(|e| if let Event::ActionRequested { action } = e { Some(action.clone()) } else { None }).expect("an action.requested event")
+    events
+        .iter()
+        .find_map(|e| {
+            if let Event::ActionRequested { action } = e {
+                Some(action.clone())
+            } else {
+                None
+            }
+        })
+        .expect("an action.requested event")
 }
 
 fn wire(events: &[Event]) -> String {
@@ -81,11 +100,16 @@ fn the_handshake_keeps_the_plan_and_drops_the_account() {
             Event::ClaudeReady {
                 claude_code_version: Some("2.1.0-test".into()),
                 capabilities: vec!["cap_a".into()],
-                models: vec![ServerModel { value: "sonnet".into(), display_name: Some("Sonnet".into()) }],
+                models: vec![ServerModel {
+                    value: "sonnet".into(),
+                    display_name: Some("Sonnet".into())
+                }],
                 subscription_type: Some("Max Plan".into()),
                 permission_mode: Some("default".into()),
             },
-            Event::State { state: SessionState::Idle },
+            Event::State {
+                state: SessionState::Idle
+            },
         ]
     );
     let text = wire(&events);
@@ -97,8 +121,15 @@ fn a_plain_turn_becomes_items_and_a_result() {
     let mut rig = Rig::new();
     rig.handshake();
     let sent = rig.user("hello");
-    assert!(matches!(&sent[0], Event::ItemCompleted { item: Item::User { text, .. } } if text == "hello"));
-    assert_eq!(sent[1], Event::State { state: SessionState::Running });
+    assert!(
+        matches!(&sent[0], Event::ItemCompleted { item: Item::User { text, .. } } if text == "hello")
+    );
+    assert_eq!(
+        sent[1],
+        Event::State {
+            state: SessionState::Running
+        }
+    );
     let init = rig.out(json!({"type": "system", "subtype": "init", "model": "m-1", "permissionMode": "default", "claude_code_version": "2.1.0-test",
         "capabilities": ["cap_a"], "tools": ["Bash", "Write"], "mcp_servers": [{"name": "docs", "status": "connected"}]}));
     assert_eq!(
@@ -109,18 +140,47 @@ fn a_plain_turn_becomes_items_and_a_result() {
             claude_code_version: "2.1.0-test".into(),
             capabilities: vec!["cap_a".into()],
             tools: vec!["Bash".into(), "Write".into()],
-            mcp_servers: vec![McpServer { name: "docs".into(), status: "connected".into() }],
+            mcp_servers: vec![McpServer {
+                name: "docs".into(),
+                status: "connected".into()
+            }],
             subscription_type: Some("Max Plan".into()),
         }]
     );
-    assert_eq!(rig.out(json!({"type": "system", "subtype": "status", "status": "requesting"})), vec![Event::ClaudeStatus { status: "requesting".into() }]);
+    assert_eq!(
+        rig.out(json!({"type": "system", "subtype": "status", "status": "requesting"})),
+        vec![Event::ClaudeStatus {
+            status: "requesting".into()
+        }]
+    );
     assert!(rig.out(json!({"type": "stream_event", "event": {"type": "message_start", "message": {"id": "msg_1", "role": "assistant"}}})).is_empty());
     let started = rig.out(json!({"type": "stream_event", "event": {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}}));
-    assert_eq!(started, vec![Event::ItemStarted { item_id: "msg_1:0".into(), kind: ItemKind::Assistant }]);
+    assert_eq!(
+        started,
+        vec![Event::ItemStarted {
+            item_id: "msg_1:0".into(),
+            kind: ItemKind::Assistant
+        }]
+    );
     let delta = rig.out(json!({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Hel"}}}));
-    assert_eq!(delta, vec![Event::ItemDelta { item_id: "msg_1:0".into(), text: "Hel".into() }]);
+    assert_eq!(
+        delta,
+        vec![Event::ItemDelta {
+            item_id: "msg_1:0".into(),
+            text: "Hel".into()
+        }]
+    );
     let done = rig.out(json!({"type": "assistant", "message": {"id": "msg_1", "role": "assistant", "content": [{"type": "text", "text": "Hello"}]}}));
-    assert_eq!(done, vec![Event::ItemCompleted { item: Item::Assistant { item_id: "msg_1:0".into(), text: "Hello".into(), complete: true } }]);
+    assert_eq!(
+        done,
+        vec![Event::ItemCompleted {
+            item: Item::Assistant {
+                item_id: "msg_1:0".into(),
+                text: "Hello".into(),
+                complete: true
+            }
+        }]
+    );
     let result = rig.out(json!({"type": "result", "subtype": "success", "is_error": false, "result": "Hello", "total_cost_usd": 0.0123, "duration_ms": 1234,
         "num_turns": 1, "usage": {"output_tokens": 42}, "permission_denials": [], "terminal_reason": "completed"}));
     assert_eq!(
@@ -137,7 +197,9 @@ fn a_plain_turn_becomes_items_and_a_result() {
                 usage: json!({"output_tokens": 42}),
                 denials: vec![],
             },
-            Event::State { state: SessionState::Idle },
+            Event::State {
+                state: SessionState::Idle
+            },
         ]
     );
 }
@@ -148,14 +210,25 @@ fn one_block_per_assistant_frame_still_numbers_blocks_in_order() {
     rig.handshake();
     rig.user("go");
     let thinking = rig.out(json!({"type": "assistant", "message": {"id": "msg_9", "content": [{"type": "thinking", "thinking": "hmm", "signature": "x"}]}}));
-    assert!(matches!(&thinking[0], Event::ItemCompleted { item: Item::Thinking { item_id, text, .. } } if item_id == "msg_9:0" && text == "hmm"));
+    assert!(
+        matches!(&thinking[0], Event::ItemCompleted { item: Item::Thinking { item_id, text, .. } } if item_id == "msg_9:0" && text == "hmm")
+    );
     let tool = rig.out(json!({"type": "assistant", "message": {"id": "msg_9", "content": [{"type": "tool_use", "id": "toolu_7", "name": "Read", "input": {"file_path": "/work/a"}}]}}));
     assert_eq!(
         tool,
-        vec![Event::ItemCompleted { item: Item::ToolUse { item_id: "msg_9:1".into(), tool_name: "Read".into(), tool_use_id: "toolu_7".into(), input: json!({"file_path": "/work/a"}) } }]
+        vec![Event::ItemCompleted {
+            item: Item::ToolUse {
+                item_id: "msg_9:1".into(),
+                tool_name: "Read".into(),
+                tool_use_id: "toolu_7".into(),
+                input: json!({"file_path": "/work/a"})
+            }
+        }]
     );
     let other = rig.out(json!({"type": "assistant", "message": {"id": "msg_10", "content": [{"type": "text", "text": "ok"}]}}));
-    assert!(matches!(&other[0], Event::ItemCompleted { item: Item::Assistant { item_id, .. } } if item_id == "msg_10:0"));
+    assert!(
+        matches!(&other[0], Event::ItemCompleted { item: Item::Assistant { item_id, .. } } if item_id == "msg_10:0")
+    );
 }
 
 #[test]
@@ -163,11 +236,17 @@ fn tool_results_and_interrupt_notices_come_from_user_frames() {
     let mut rig = Rig::new();
     rig.handshake();
     let result = rig.out(json!({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_7", "content": "done", "is_error": false}]}}));
-    assert!(matches!(&result[0], Event::ItemCompleted { item: Item::ToolResult { tool_use_id, text, is_error, .. } } if tool_use_id == "toolu_7" && text == "done" && !is_error));
+    assert!(
+        matches!(&result[0], Event::ItemCompleted { item: Item::ToolResult { tool_use_id, text, is_error, .. } } if tool_use_id == "toolu_7" && text == "done" && !is_error)
+    );
     let blocks = rig.out(json!({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_8", "is_error": true, "content": [{"type": "text", "text": "a"}, {"type": "text", "text": "b"}]}]}}));
-    assert!(matches!(&blocks[0], Event::ItemCompleted { item: Item::ToolResult { text, is_error, .. } } if text == "a\nb" && *is_error));
+    assert!(
+        matches!(&blocks[0], Event::ItemCompleted { item: Item::ToolResult { text, is_error, .. } } if text == "a\nb" && *is_error)
+    );
     let notice = rig.out(json!({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "[Request interrupted by user]"}]}}));
-    assert!(matches!(&notice[0], Event::ItemCompleted { item: Item::Notice { text, .. } } if text == "[Request interrupted by user]"));
+    assert!(
+        matches!(&notice[0], Event::ItemCompleted { item: Item::Notice { text, .. } } if text == "[Request interrupted by user]")
+    );
 }
 
 #[test]
@@ -179,16 +258,35 @@ fn a_permission_request_is_a_pending_action_and_the_session_waits() {
     let action = action_of(&events);
     assert_eq!(action.action_id, "req-1");
     assert_eq!(action.kind, ActionKind::Permission);
-    assert_eq!((action.tool_name.as_str(), action.title.as_str(), action.tool_use_id.as_str()), ("Write", "Write", "toolu_1"));
+    assert_eq!(
+        (
+            action.tool_name.as_str(),
+            action.title.as_str(),
+            action.tool_use_id.as_str()
+        ),
+        ("Write", "Write", "toolu_1")
+    );
     assert_eq!(action.description.as_deref(), Some("notes/a.txt"));
-    assert_eq!(action.reason.as_deref(), Some("Writes a file"), "escape codes are stripped");
+    assert_eq!(
+        action.reason.as_deref(),
+        Some("Writes a file"),
+        "escape codes are stripped"
+    );
     assert_eq!(action.default_to_no, Some(true));
     assert_eq!(action.suppress_always_allow, Some(true));
     assert_eq!(action.suggestions.as_ref().map(Vec::len), Some(1));
     assert_eq!(action.input["content"], "x");
-    assert_eq!(events.last(), Some(&Event::State { state: SessionState::Waiting }));
+    assert_eq!(
+        events.last(),
+        Some(&Event::State {
+            state: SessionState::Waiting
+        })
+    );
     let second = rig.out(question_frame("req-2"));
-    assert!(!second.iter().any(|e| matches!(e, Event::State { .. })), "already waiting");
+    assert!(
+        !second.iter().any(|e| matches!(e, Event::State { .. })),
+        "already waiting"
+    );
 }
 
 #[test]
@@ -218,8 +316,20 @@ fn an_answer_the_runtime_wrote_resolves_the_action_for_everyone() {
         Tag::Answer { action_id: "req-1".into(), resolution: Resolution::Allowed, by: Some("mac".into()) },
         json!({"type": "control_response", "response": {"subtype": "success", "request_id": "req-1", "response": {"behavior": "allow"}}}),
     );
-    assert_eq!(events[0], Event::ActionResolved { action_id: "req-1".into(), resolution: Resolution::Allowed, by: Some("mac".into()) });
-    assert_eq!(events[1], Event::State { state: SessionState::Running });
+    assert_eq!(
+        events[0],
+        Event::ActionResolved {
+            action_id: "req-1".into(),
+            resolution: Resolution::Allowed,
+            by: Some("mac".into())
+        }
+    );
+    assert_eq!(
+        events[1],
+        Event::State {
+            state: SessionState::Running
+        }
+    );
 }
 
 #[test]
@@ -229,8 +339,18 @@ fn a_withdrawn_request_resolves_as_withdrawn_and_an_unknown_one_is_ignored() {
     rig.user("write");
     rig.out(permission_frame("req-1"));
     let events = rig.out(json!({"type": "control_cancel_request", "request_id": "req-1"}));
-    assert_eq!(events[0], Event::ActionResolved { action_id: "req-1".into(), resolution: Resolution::Withdrawn, by: None });
-    assert!(rig.out(json!({"type": "control_cancel_request", "request_id": "nope"})).is_empty());
+    assert_eq!(
+        events[0],
+        Event::ActionResolved {
+            action_id: "req-1".into(),
+            resolution: Resolution::Withdrawn,
+            by: None
+        }
+    );
+    assert!(
+        rig.out(json!({"type": "control_cancel_request", "request_id": "nope"}))
+            .is_empty()
+    );
 }
 
 #[test]
@@ -238,17 +358,33 @@ fn an_unsupported_control_request_is_noticed_and_answered_once() {
     let mut rig = Rig::new();
     rig.handshake();
     let events = rig.out(json!({"type": "control_request", "request_id": "req-9", "request": {"subtype": "elicitation", "message": "?"}}));
-    assert!(matches!(&events[0], Event::Notice { level: NoticeLevel::Warn, text } if text.contains("elicitation")));
+    assert!(
+        matches!(&events[0], Event::Notice { level: NoticeLevel::Warn, text } if text.contains("elicitation"))
+    );
     let owed = rig.engine.obligations();
-    assert_eq!(owed, vec![Obligation::ReplyUnsupported { request_id: "req-9".into(), subtype: "elicitation".into() }]);
+    assert_eq!(
+        owed,
+        vec![Obligation::ReplyUnsupported {
+            request_id: "req-9".into(),
+            subtype: "elicitation".into()
+        }]
+    );
     let (tag, line) = owed[0].line();
     let reply: Value = serde_json::from_str(line.trim()).unwrap();
     assert_eq!(reply["type"], "control_response");
     assert_eq!(reply["response"]["subtype"], "error");
     assert_eq!(reply["response"]["request_id"], "req-9");
-    assert!(reply["response"]["error"].as_str().unwrap().contains("elicitation"));
+    assert!(
+        reply["response"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("elicitation")
+    );
     rig.feed(Record::new(Channel::Stdin, tag.encode(), line));
-    assert!(rig.engine.obligations().is_empty(), "once written it is not owed again");
+    assert!(
+        rig.engine.obligations().is_empty(),
+        "once written it is not owed again"
+    );
 }
 
 #[test]
@@ -270,12 +406,26 @@ fn unknown_frames_lines_that_are_not_json_and_stderr_are_notices() {
     let mut rig = Rig::new();
     rig.handshake();
     let garbage = rig.feed(Record::new(Channel::Stdout, vec![], "this is not json\n"));
-    assert!(matches!(&garbage[0], Event::Notice { level: NoticeLevel::Warn, text } if text.contains("not JSON")));
+    assert!(
+        matches!(&garbage[0], Event::Notice { level: NoticeLevel::Warn, text } if text.contains("not JSON"))
+    );
     let unknown = rig.out(json!({"type": "something_new", "payload": 1}));
-    assert!(matches!(&unknown[0], Event::Notice { level: NoticeLevel::Warn, text } if text.contains("something_new")));
-    let stderr = rig.feed(Record::new(Channel::Stderr, vec![], "a warning on stderr\n"));
-    assert!(matches!(&stderr[0], Event::Notice { level: NoticeLevel::Info, text } if text.contains("a warning on stderr")));
-    assert!(rig.out(json!({"type": "system", "subtype": "hook_started"})).is_empty(), "known frames with no meaning for clients are quiet");
+    assert!(
+        matches!(&unknown[0], Event::Notice { level: NoticeLevel::Warn, text } if text.contains("something_new"))
+    );
+    let stderr = rig.feed(Record::new(
+        Channel::Stderr,
+        vec![],
+        "a warning on stderr\n",
+    ));
+    assert!(
+        matches!(&stderr[0], Event::Notice { level: NoticeLevel::Info, text } if text.contains("a warning on stderr"))
+    );
+    assert!(
+        rig.out(json!({"type": "system", "subtype": "hook_started"}))
+            .is_empty(),
+        "known frames with no meaning for clients are quiet"
+    );
 }
 
 #[test]
@@ -285,17 +435,35 @@ fn rate_limits_and_retries_are_events() {
     let limit = rig.out(json!({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed_warning", "resetsAt": 1796043600, "rateLimitType": "seven_day",
         "unifiedWindows": {"seven_day": {"utilization": 0.81, "resetsAt": 1796043600, "status": "allowed_warning"}}}}));
     match &limit[0] {
-        Event::ClaudeRateLimit { status, rate_limit_type, utilization, resets_at, windows } => {
+        Event::ClaudeRateLimit {
+            status,
+            rate_limit_type,
+            utilization,
+            resets_at,
+            windows,
+        } => {
             assert_eq!(status, "allowed_warning");
             assert_eq!(rate_limit_type.as_deref(), Some("seven_day"));
             assert_eq!(*utilization, Some(0.81));
-            assert_eq!(resets_at.as_ref().map(Timestamp::as_str), Some("2026-11-30T13:00:00Z"));
+            assert_eq!(
+                resets_at.as_ref().map(Timestamp::as_str),
+                Some("2026-11-30T13:00:00Z")
+            );
             assert_eq!(windows.len(), 1);
         }
         other => panic!("{other:?}"),
     }
     let retry = rig.out(json!({"type": "system", "subtype": "api_retry", "attempt": 1, "max_retries": 10, "retry_delay_ms": 500, "error_status": 529, "error": "overloaded"}));
-    assert_eq!(retry, vec![Event::ClaudeRetry { attempt: 1, max_retries: 10, delay_ms: 500, error_status: Some(529), error: Some("overloaded".into()) }]);
+    assert_eq!(
+        retry,
+        vec![Event::ClaudeRetry {
+            attempt: 1,
+            max_retries: 10,
+            delay_ms: 500,
+            error_status: Some(529),
+            error: Some("overloaded".into())
+        }]
+    );
 }
 
 #[test]
@@ -304,17 +472,43 @@ fn an_exit_cancels_open_actions_and_remembers_an_unfinished_turn() {
     rig.handshake();
     rig.user("ask");
     rig.out(question_frame("req-2"));
-    let exit = rig.feed(Record::new(Channel::Exit, vec![], r#"{"code":3,"signal":null}"#));
-    assert_eq!(exit[0], Event::ActionResolved { action_id: "req-2".into(), resolution: Resolution::Cancelled, by: None });
-    assert_eq!(exit[1], Event::Exited { code: Some(3), signal: None });
-    assert_eq!(exit[2], Event::State { state: SessionState::Exited });
+    let exit = rig.feed(Record::new(
+        Channel::Exit,
+        vec![],
+        r#"{"code":3,"signal":null}"#,
+    ));
+    assert_eq!(
+        exit[0],
+        Event::ActionResolved {
+            action_id: "req-2".into(),
+            resolution: Resolution::Cancelled,
+            by: None
+        }
+    );
+    assert_eq!(
+        exit[1],
+        Event::Exited {
+            code: Some(3),
+            signal: None
+        }
+    );
+    assert_eq!(
+        exit[2],
+        Event::State {
+            state: SessionState::Exited
+        }
+    );
     assert!(rig.engine.turn_interrupted());
 
     let mut clean = Rig::new();
     clean.handshake();
     clean.user("hi");
     clean.out(json!({"type": "result", "subtype": "success", "is_error": false, "total_cost_usd": 0.0, "duration_ms": 1, "num_turns": 1, "usage": {}, "permission_denials": []}));
-    clean.feed(Record::new(Channel::Exit, vec![], r#"{"code":0,"signal":null}"#));
+    clean.feed(Record::new(
+        Channel::Exit,
+        vec![],
+        r#"{"code":0,"signal":null}"#,
+    ));
     assert!(!clean.engine.turn_interrupted());
 }
 
@@ -327,10 +521,26 @@ fn a_checkpoint_carries_a_half_streamed_message_across_a_restart() {
     rig.out(json!({"type": "stream_event", "event": {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}}));
     let saved = serde_json::to_value(rig.engine.checkpoint()).unwrap();
     let mut revived = ClaudeEngine::restore(serde_json::from_value(saved).unwrap());
-    let record = Record::new(Channel::Stdout, vec![], format!("{}\n", json!({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "x"}}})));
+    let record = Record::new(
+        Channel::Stdout,
+        vec![],
+        format!(
+            "{}\n",
+            json!({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "x"}}})
+        ),
+    );
     let events = revived.feed(500, &record, &Timestamp::now());
-    assert_eq!(events, vec![Event::ItemDelta { item_id: "msg_5:0".into(), text: "x".into() }]);
-    assert!(revived.obligations().is_empty(), "the handshake is not owed again");
+    assert_eq!(
+        events,
+        vec![Event::ItemDelta {
+            item_id: "msg_5:0".into(),
+            text: "x".into()
+        }]
+    );
+    assert!(
+        revived.obligations().is_empty(),
+        "the handshake is not owed again"
+    );
 }
 
 #[test]
@@ -338,7 +548,11 @@ fn a_line_split_across_records_is_never_assumed() {
     // the keeper frames lines, so a record holds whole lines; two lines in one record are both handled
     let mut rig = Rig::new();
     rig.handshake();
-    let two = format!("{}\n{}\n", json!({"type": "system", "subtype": "status", "status": "a"}), json!({"type": "system", "subtype": "status", "status": "b"}));
+    let two = format!(
+        "{}\n{}\n",
+        json!({"type": "system", "subtype": "status", "status": "a"}),
+        json!({"type": "system", "subtype": "status", "status": "b"})
+    );
     let events = rig.feed(Record::new(Channel::Stdout, vec![], two));
     assert_eq!(events.len(), 2);
 }
@@ -356,9 +570,19 @@ fn response_of(mapped: &sessions::engine::answer::Mapped) -> Value {
 #[test]
 fn allow_sends_the_original_input_and_only_remembers_when_asked() {
     let mut frame = permission_frame("req-1");
-    frame["request"].as_object_mut().unwrap().remove("suppress_always_allow_rule");
+    frame["request"]
+        .as_object_mut()
+        .unwrap()
+        .remove("suppress_always_allow_rule");
     let action = pending(frame);
-    let plain = map_answer(&action, &Answer::Allow { updated_input: None, remember: None }).unwrap();
+    let plain = map_answer(
+        &action,
+        &Answer::Allow {
+            updated_input: None,
+            remember: None,
+        },
+    )
+    .unwrap();
     assert_eq!(plain.resolution, Resolution::Allowed);
     let line = response_of(&plain);
     assert_eq!(line["type"], "control_response");
@@ -366,52 +590,128 @@ fn allow_sends_the_original_input_and_only_remembers_when_asked() {
     assert_eq!(line["response"]["request_id"], "req-1");
     assert_eq!(line["response"]["response"]["behavior"], "allow");
     assert_eq!(line["response"]["response"]["updatedInput"], action.input);
-    assert!(line["response"]["response"].get("updatedPermissions").is_none());
-    let remembered = map_answer(&action, &Answer::Allow { updated_input: Some(json!({"content": "edited"})), remember: Some(true) }).unwrap();
+    assert!(
+        line["response"]["response"]
+            .get("updatedPermissions")
+            .is_none()
+    );
+    let remembered = map_answer(
+        &action,
+        &Answer::Allow {
+            updated_input: Some(json!({"content": "edited"})),
+            remember: Some(true),
+        },
+    )
+    .unwrap();
     let line = response_of(&remembered);
-    assert_eq!(line["response"]["response"]["updatedInput"], json!({"content": "edited"}));
-    assert_eq!(line["response"]["response"]["updatedPermissions"], json!(action.suggestions.clone().unwrap()));
+    assert_eq!(
+        line["response"]["response"]["updatedInput"],
+        json!({"content": "edited"})
+    );
+    assert_eq!(
+        line["response"]["response"]["updatedPermissions"],
+        json!(action.suggestions.clone().unwrap())
+    );
 }
 
 #[test]
 fn remember_is_refused_where_always_allow_is_suppressed() {
     let action = pending(permission_frame("req-1"));
-    let refused = map_answer(&action, &Answer::Allow { updated_input: None, remember: Some(true) });
+    let refused = map_answer(
+        &action,
+        &Answer::Allow {
+            updated_input: None,
+            remember: Some(true),
+        },
+    );
     assert!(matches!(refused, Err(AnswerError::DoesNotFit(_))));
 }
 
 #[test]
 fn deny_and_plan_answers_carry_the_persons_words() {
     let action = pending(permission_frame("req-1"));
-    let denied = map_answer(&action, &Answer::Deny { message: "Use drafts/ instead.".into() }).unwrap();
+    let denied = map_answer(
+        &action,
+        &Answer::Deny {
+            message: "Use drafts/ instead.".into(),
+        },
+    )
+    .unwrap();
     assert_eq!(denied.resolution, Resolution::Denied);
     let line = response_of(&denied);
-    assert_eq!(line["response"]["response"], json!({"behavior": "deny", "message": "Use drafts/ instead."}));
+    assert_eq!(
+        line["response"]["response"],
+        json!({"behavior": "deny", "message": "Use drafts/ instead."})
+    );
     let plan = pending(plan_frame("req-3"));
     let approved = map_answer(&plan, &Answer::ApprovePlan).unwrap();
     assert_eq!(approved.resolution, Resolution::Approved);
-    assert_eq!(response_of(&approved)["response"]["response"], json!({"behavior": "allow", "updatedInput": plan.input}));
-    let rejected = map_answer(&plan, &Answer::RejectPlan { feedback: "Add a test step.".into() }).unwrap();
+    assert_eq!(
+        response_of(&approved)["response"]["response"],
+        json!({"behavior": "allow", "updatedInput": plan.input})
+    );
+    let rejected = map_answer(
+        &plan,
+        &Answer::RejectPlan {
+            feedback: "Add a test step.".into(),
+        },
+    )
+    .unwrap();
     assert_eq!(rejected.resolution, Resolution::Rejected);
-    assert_eq!(response_of(&rejected)["response"]["response"], json!({"behavior": "deny", "message": "Add a test step."}));
+    assert_eq!(
+        response_of(&rejected)["response"]["response"],
+        json!({"behavior": "deny", "message": "Add a test step."})
+    );
 }
 
 #[test]
 fn question_answers_must_cover_every_question() {
     let action = pending(question_frame("req-2"));
     let mut answers = std::collections::BTreeMap::new();
-    answers.insert("Which name?".to_owned(), AnswerValue::One("my own name".into()));
-    assert!(matches!(map_answer(&action, &Answer::Answers { answers: answers.clone() }), Err(AnswerError::Invalid(_))), "one question is missing");
-    answers.insert("Which parts?".to_owned(), AnswerValue::Many(vec!["a".into(), "b".into()]));
-    let mapped = map_answer(&action, &Answer::Answers { answers: answers.clone() }).unwrap();
+    answers.insert(
+        "Which name?".to_owned(),
+        AnswerValue::One("my own name".into()),
+    );
+    assert!(
+        matches!(
+            map_answer(
+                &action,
+                &Answer::Answers {
+                    answers: answers.clone()
+                }
+            ),
+            Err(AnswerError::Invalid(_))
+        ),
+        "one question is missing"
+    );
+    answers.insert(
+        "Which parts?".to_owned(),
+        AnswerValue::Many(vec!["a".into(), "b".into()]),
+    );
+    let mapped = map_answer(
+        &action,
+        &Answer::Answers {
+            answers: answers.clone(),
+        },
+    )
+    .unwrap();
     assert_eq!(mapped.resolution, Resolution::Answered);
     let line = response_of(&mapped);
     let sent = &line["response"]["response"];
     assert_eq!(sent["behavior"], "allow");
-    assert_eq!(sent["updatedInput"]["answers"], json!({"Which name?": "my own name", "Which parts?": ["a", "b"]}));
+    assert_eq!(
+        sent["updatedInput"]["answers"],
+        json!({"Which name?": "my own name", "Which parts?": ["a", "b"]})
+    );
     assert_eq!(sent["updatedInput"]["questions"], action.input["questions"]);
     answers.insert("Not asked?".to_owned(), AnswerValue::One("x".into()));
-    assert!(matches!(map_answer(&action, &Answer::Answers { answers }), Err(AnswerError::Invalid(_))), "an answer to a question nobody asked");
+    assert!(
+        matches!(
+            map_answer(&action, &Answer::Answers { answers }),
+            Err(AnswerError::Invalid(_))
+        ),
+        "an answer to a question nobody asked"
+    );
 }
 
 #[test]
@@ -419,12 +719,57 @@ fn an_answer_of_the_wrong_kind_does_not_fit() {
     let permission = pending(permission_frame("req-1"));
     let question = pending(question_frame("req-2"));
     let plan = pending(plan_frame("req-3"));
-    assert!(matches!(map_answer(&permission, &Answer::ApprovePlan), Err(AnswerError::DoesNotFit(_))));
-    assert!(matches!(map_answer(&permission, &Answer::Answers { answers: Default::default() }), Err(AnswerError::DoesNotFit(_))));
-    assert!(matches!(map_answer(&question, &Answer::Allow { updated_input: None, remember: None }), Err(AnswerError::DoesNotFit(_))));
-    assert!(map_answer(&question, &Answer::Deny { message: "later".into() }).is_ok());
-    assert!(matches!(map_answer(&plan, &Answer::Deny { message: "no".into() }), Err(AnswerError::DoesNotFit(_))));
-    assert!(matches!(map_answer(&plan, &Answer::Allow { updated_input: None, remember: None }), Err(AnswerError::DoesNotFit(_))));
+    assert!(matches!(
+        map_answer(&permission, &Answer::ApprovePlan),
+        Err(AnswerError::DoesNotFit(_))
+    ));
+    assert!(matches!(
+        map_answer(
+            &permission,
+            &Answer::Answers {
+                answers: Default::default()
+            }
+        ),
+        Err(AnswerError::DoesNotFit(_))
+    ));
+    assert!(matches!(
+        map_answer(
+            &question,
+            &Answer::Allow {
+                updated_input: None,
+                remember: None
+            }
+        ),
+        Err(AnswerError::DoesNotFit(_))
+    ));
+    assert!(
+        map_answer(
+            &question,
+            &Answer::Deny {
+                message: "later".into()
+            }
+        )
+        .is_ok()
+    );
+    assert!(matches!(
+        map_answer(
+            &plan,
+            &Answer::Deny {
+                message: "no".into()
+            }
+        ),
+        Err(AnswerError::DoesNotFit(_))
+    ));
+    assert!(matches!(
+        map_answer(
+            &plan,
+            &Answer::Allow {
+                updated_input: None,
+                remember: None
+            }
+        ),
+        Err(AnswerError::DoesNotFit(_))
+    ));
 }
 
 fn base_info() -> SessionInfo {
@@ -444,7 +789,12 @@ fn base_info() -> SessionInfo {
 }
 
 fn envelope(seq: u64, event: Event) -> EventEnvelope {
-    EventEnvelope { session_id: "s1".into(), seq, at: Timestamp::now(), event }
+    EventEnvelope {
+        session_id: "s1".into(),
+        seq,
+        at: Timestamp::now(),
+        event,
+    }
 }
 
 #[test]
@@ -452,10 +802,23 @@ fn the_projection_folds_events_into_a_snapshot() {
     let mut projection = Projection::new(base_info());
     let events = vec![
         Event::Started { pid: 4242 },
-        Event::State { state: SessionState::Idle },
-        Event::ItemCompleted { item: Item::User { item_id: "user:1-0".into(), text: "hi".into() } },
-        Event::ItemStarted { item_id: "m:0".into(), kind: ItemKind::Assistant },
-        Event::ItemDelta { item_id: "m:0".into(), text: "Hel".into() },
+        Event::State {
+            state: SessionState::Idle,
+        },
+        Event::ItemCompleted {
+            item: Item::User {
+                item_id: "user:1-0".into(),
+                text: "hi".into(),
+            },
+        },
+        Event::ItemStarted {
+            item_id: "m:0".into(),
+            kind: ItemKind::Assistant,
+        },
+        Event::ItemDelta {
+            item_id: "m:0".into(),
+            text: "Hel".into(),
+        },
     ];
     for (i, event) in events.into_iter().enumerate() {
         projection.apply(&envelope(i as u64 + 1, event));
@@ -464,10 +827,37 @@ fn the_projection_folds_events_into_a_snapshot() {
     assert_eq!(mid.session.last_seq, 5);
     assert_eq!(mid.session.pid, Some(4242));
     assert_eq!(mid.items.len(), 2);
-    assert_eq!(mid.items[1], Item::Assistant { item_id: "m:0".into(), text: "Hel".into(), complete: false });
-    projection.apply(&envelope(6, Event::ItemCompleted { item: Item::Assistant { item_id: "m:0".into(), text: "Hello".into(), complete: true } }));
-    assert_eq!(projection.snapshot().items[1], Item::Assistant { item_id: "m:0".into(), text: "Hello".into(), complete: true });
-    assert_eq!(projection.snapshot().items.len(), 2, "a completed item replaces its streamed self");
+    assert_eq!(
+        mid.items[1],
+        Item::Assistant {
+            item_id: "m:0".into(),
+            text: "Hel".into(),
+            complete: false
+        }
+    );
+    projection.apply(&envelope(
+        6,
+        Event::ItemCompleted {
+            item: Item::Assistant {
+                item_id: "m:0".into(),
+                text: "Hello".into(),
+                complete: true,
+            },
+        },
+    ));
+    assert_eq!(
+        projection.snapshot().items[1],
+        Item::Assistant {
+            item_id: "m:0".into(),
+            text: "Hello".into(),
+            complete: true
+        }
+    );
+    assert_eq!(
+        projection.snapshot().items.len(),
+        2,
+        "a completed item replaces its streamed self"
+    );
 }
 
 #[test]
@@ -477,27 +867,85 @@ fn the_projection_tracks_open_actions_and_the_exit() {
     rig.handshake();
     let requested = rig.out(permission_frame("req-1"));
     let action = action_of(&requested);
-    projection.apply(&envelope(1, Event::ActionRequested { action: action.clone() }));
-    projection.apply(&envelope(2, Event::State { state: SessionState::Waiting }));
+    projection.apply(&envelope(
+        1,
+        Event::ActionRequested {
+            action: action.clone(),
+        },
+    ));
+    projection.apply(&envelope(
+        2,
+        Event::State {
+            state: SessionState::Waiting,
+        },
+    ));
     assert_eq!(projection.info().pending_actions, 1);
     assert_eq!(projection.snapshot().pending_actions, vec![action]);
-    projection.apply(&envelope(3, Event::ActionResolved { action_id: "req-1".into(), resolution: Resolution::Denied, by: None }));
+    projection.apply(&envelope(
+        3,
+        Event::ActionResolved {
+            action_id: "req-1".into(),
+            resolution: Resolution::Denied,
+            by: None,
+        },
+    ));
     assert_eq!(projection.info().pending_actions, 0);
-    projection.apply(&envelope(4, Event::Exited { code: None, signal: Some("SIGKILL".into()) }));
-    projection.apply(&envelope(5, Event::State { state: SessionState::Exited }));
+    projection.apply(&envelope(
+        4,
+        Event::Exited {
+            code: None,
+            signal: Some("SIGKILL".into()),
+        },
+    ));
+    projection.apply(&envelope(
+        5,
+        Event::State {
+            state: SessionState::Exited,
+        },
+    ));
     let info = projection.info();
     assert_eq!(info.state, SessionState::Exited);
-    assert_eq!(info.exit.as_ref().and_then(|e| e.signal.as_deref()), Some("SIGKILL"));
+    assert_eq!(
+        info.exit.as_ref().and_then(|e| e.signal.as_deref()),
+        Some("SIGKILL")
+    );
     assert_eq!(info.pid, None);
 }
 
 #[test]
 fn the_projection_follows_model_and_permission_mode() {
     let mut projection = Projection::new(base_info());
-    projection.apply(&envelope(1, Event::ClaudeInit {
-        model: "m-1".into(), permission_mode: "plan".into(), claude_code_version: "x".into(), capabilities: vec![], tools: vec![], mcp_servers: vec![], subscription_type: None,
-    }));
-    assert_eq!(projection.info().claude, Some(ClaudeInfo { model: Some("m-1".into()), permission_mode: Some("plan".into()) }));
-    projection.apply(&envelope(2, Event::ClaudeSettings { model: Some("m-2".into()), permission_mode: None }));
-    assert_eq!(projection.info().claude, Some(ClaudeInfo { model: Some("m-2".into()), permission_mode: Some("plan".into()) }));
+    projection.apply(&envelope(
+        1,
+        Event::ClaudeInit {
+            model: "m-1".into(),
+            permission_mode: "plan".into(),
+            claude_code_version: "x".into(),
+            capabilities: vec![],
+            tools: vec![],
+            mcp_servers: vec![],
+            subscription_type: None,
+        },
+    ));
+    assert_eq!(
+        projection.info().claude,
+        Some(ClaudeInfo {
+            model: Some("m-1".into()),
+            permission_mode: Some("plan".into())
+        })
+    );
+    projection.apply(&envelope(
+        2,
+        Event::ClaudeSettings {
+            model: Some("m-2".into()),
+            permission_mode: None,
+        },
+    ));
+    assert_eq!(
+        projection.info().claude,
+        Some(ClaudeInfo {
+            model: Some("m-2".into()),
+            permission_mode: Some("plan".into())
+        })
+    );
 }

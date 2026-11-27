@@ -3,8 +3,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::session::{SessionInfo, SessionState};
 pub use crate::event::McpServer;
+use crate::session::{SessionInfo, SessionState};
 
 /// The client's name and version.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

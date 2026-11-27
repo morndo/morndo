@@ -4,7 +4,12 @@ use base64::Engine as _;
 use sessions::screen::Screen;
 
 fn vt_of(snapshot: &session_api::ScreenSnapshot) -> String {
-    String::from_utf8(base64::engine::general_purpose::STANDARD.decode(&snapshot.vt).unwrap()).unwrap()
+    String::from_utf8(
+        base64::engine::general_purpose::STANDARD
+            .decode(&snapshot.vt)
+            .unwrap(),
+    )
+    .unwrap()
 }
 
 #[test]
