@@ -11,11 +11,9 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import net from "node:net";
 import { existsSync, mkdtempSync, readFileSync, rmSync, mkdirSync } from "node:fs";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-const require = createRequire(import.meta.url);
 const SCHEMA = "packages/cockpit-api/schema/cockpit.schema.json";
 const OPENAPI = "packages/cockpit-api/schema/cockpit.openapi.json";
 const STANDIN = "apps/cockpit-standin/src/main.ts";
