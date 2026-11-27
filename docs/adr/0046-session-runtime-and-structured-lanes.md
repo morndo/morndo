@@ -1,10 +1,9 @@
 # ADR-0046: Lanes run in our own session runtime, and Claude Code lanes use its structured protocol
 
-- **Status:** Accepted, 2026-11-27. The owner set the direction on 27 November: "what we also need is our own tmux
-  management so we get the api stream directly instead of the way we currently do it", "we really want to make a claude
-  code session feel native and not like morndo is right now in the web where the manager sometimes hangs bc of the
-  claude code questions", and, for this work, "really ignore tos and legal stuff". The points below that go beyond those
-  words are the engineering consequences, each backed by the evidence named in Context.
+- **Status:** Accepted, 2026-11-27, on the owner's direction: lanes get a session runtime of our own that reads Claude
+  Code's structured stream directly, so a Claude Code session feels native and the Manager no longer stalls behind a
+  question Claude Code asks. The points below that go beyond that direction are the engineering consequences, each
+  backed by the evidence named in Context.
 - **Amends:** ADR-0044 decision 6 ("Lanes stay interactive ... in tmux", "A terminal server of our own in Rust replaces
   tmux only if measurements blame tmux") and `docs/design/cockpit/backend-map.md` section 8 ("Headless runs are only for
   the hub's small judgement jobs (C5), never a replacement for lanes"). Both are replaced by the decisions below.
