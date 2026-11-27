@@ -269,6 +269,30 @@ const scenarios = {
     await out({ type: "user", message: { role: "user", content: [{ type: "text", text: "<local-command-stdout>Compacted </local-command-stdout>" }] }, parent_tool_use_id: null, ...common() });
     await result("success", "");
   },
+  async markdown() {
+    // an answer in markdown, for clients that draw it (heading, emphasis, inline code, a fenced block, a table, a link)
+    const text = "# Quarterly plan\n\nSome **bold** words and `inline code`.\n\n```swift\nlet total = 42\n```\n\n| City | Visits |\n|---|---|\n| Berlin | 12 |\n\nSee [the brief](https://example.com/brief).";
+    await streamText(text, 6);
+    await result("success", text);
+  },
+  async count(arg) {
+    // one long answer that streams slowly as one item: "tick 1;" … "tick N;", 150 ms apart
+    const n = Number(arg ?? 40);
+    const msgId = `msg_${uuid().slice(0, 12)}`;
+    await out({ type: "stream_event", event: { type: "message_start", message: { id: msgId, role: "assistant", model } }, parent_tool_use_id: null, ...common() });
+    await out({ type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } }, parent_tool_use_id: null, ...common() });
+    let text = "";
+    for (let i = 1; i <= n && !turn?.aborted; i++) {
+      text += `tick ${i};`;
+      await out({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: `tick ${i};` } }, parent_tool_use_id: null, ...common() });
+      await sleep(150);
+    }
+    if (turn?.aborted) return;
+    await out({ type: "stream_event", event: { type: "content_block_stop", index: 0 }, parent_tool_use_id: null, ...common() });
+    await out({ type: "assistant", message: { id: msgId, role: "assistant", model, content: [{ type: "text", text }] }, parent_tool_use_id: null, ...common() });
+    await out({ type: "stream_event", event: { type: "message_stop" }, parent_tool_use_id: null, ...common() });
+    await result("success", `count ${n}`);
+  },
   async lifecycle() {
     // Claude Code 2.1.332 sends command_lifecycle frames the runtime has no use for yet (recorded run 3)
     for (const state of ["started", "started", "completed"]) await out({ type: "command_lifecycle", command_uuid: turn?.uuids?.[0] ?? uuid(), state, ...common() });
