@@ -1414,6 +1414,13 @@
         {
           "description": "Something Claude Code said outside the conversation, such as \"[Request interrupted by user]\".",
           "properties": {
+            "by": {
+              "description": "For the CLI's interruption notice, the client name of the connection that interrupted; otherwise null.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "itemId": {
               "description": "The item's id.",
               "type": "string"
