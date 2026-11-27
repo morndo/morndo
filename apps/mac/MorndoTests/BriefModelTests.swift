@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import Morndo
 
@@ -54,17 +55,29 @@ import Testing
 
     @Test func overnightUndoThenRedo() async {
         let hub = MockHub.gtm()
-        hub.reply(Path.brief, "brief", "brief-o1-undone")
-        hub.replyToCommands("result-undo-o1")
+        hub.reply(Path.brief, "brief", "brief-o2-undone", "brief")
+        hub.replyToCommands("result-undo-o2", "result-redo-o2")
         let model = BriefModel(hub: hub)
         await model.load()
-        let first = model.view!.overnight[0]
-        #expect(first.undoable && !first.undone)
-        await model.undoOvernight("o1")
-        #expect(hub.sent.last as NSDictionary? == ["type": "agentAction.undo", "actionId": "o1"] as NSDictionary)
-        #expect(model.view!.overnight[0].undone)
-        await model.redoOvernight("o1")
+        let first = model.view!.overnight.first { $0.id == "o2" }!
+        #expect(model.canUndo(first) && !model.canRedo(first))
+        await model.undoOvernight("o2")
+        #expect(hub.sent.last as NSDictionary? == ["type": "agentAction.undo", "actionId": "o2"] as NSDictionary)
+        let undone = model.view!.overnight.first { $0.id == "o2" }!
+        #expect(undone.undone && model.canRedo(undone) && !model.canUndo(undone))
+        await model.redoOvernight("o2")
         #expect(hub.sent.last?["type"] as? String == "agentAction.redo")
+        #expect(model.view!.overnight.first { $0.id == "o2" }!.undone == false)
+    }
+
+    @Test func anUndoTheHubRefusesIsShownInWordsAndChangesNothing() async {
+        let hub = MockHub.gtm()
+        hub.failCommands(HubFailure.http(status: 409, problem: nil))
+        let model = BriefModel(hub: hub)
+        await model.load()
+        await model.undoOvernight("o1")
+        #expect(model.failure == "That can no longer be changed. Reload to see where it stands.")
+        #expect(model.view!.overnight.first { $0.id == "o1" }!.undone == false)
     }
 
     @Test func aRowSentOutsideOffersNoUndo() async {
