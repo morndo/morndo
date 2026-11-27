@@ -45,6 +45,21 @@ struct Standin {
         return (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
     }
 
+    /// A view together with the hub's clock, which the hub sends as the HTTP Date header.
+    func getWithClock(_ path: String, as viewer: String? = nil) async throws -> (body: [String: Any], hubNow: Date) {
+        var components = URLComponents(url: base.appending(path: "api/cockpit" + path), resolvingAgainstBaseURL: false)!
+        if let viewer { components.queryItems = [URLQueryItem(name: "as", value: viewer)] }
+        let (data, response) = try await URLSession.shared.data(from: components.url!)
+        let http = response as? HTTPURLResponse
+        guard http?.statusCode == 200 else { throw StandinError.http(http?.statusCode ?? 0, String(decoding: data, as: UTF8.self)) }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "GMT")
+        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+        guard let header = http?.value(forHTTPHeaderField: "Date"), let hubNow = formatter.date(from: header) else { throw StandinError.noURL("no Date header") }
+        return ((try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:], hubNow)
+    }
+
     @discardableResult
     func act(_ command: [String: Any], as viewer: String? = nil) async throws -> [String: Any] {
         var components = URLComponents(url: base.appending(path: "api/cockpit/actions"), resolvingAgainstBaseURL: false)!
