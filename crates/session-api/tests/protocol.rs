@@ -23,7 +23,7 @@ fn events_are_tagged_by_type_and_camel_cased() {
     let value = serde_json::to_value(&event).unwrap();
     assert_eq!(value["type"], "claude.rateLimit");
     assert_eq!(value["rateLimitType"], "seven_day");
-    assert_eq!(value["resetsAt"], "2026-11-30T13:00:00Z");
+    assert_eq!(value["resetsAt"], "2026-11-30T13:00:00.000Z");
 }
 
 #[test]
@@ -88,7 +88,7 @@ fn a_response_carries_a_result_or_an_error_never_both() {
 #[test]
 fn timestamps_are_rfc_3339_utc_with_milliseconds() {
     let at = Timestamp::from_unix(1_796_043_600.5).unwrap();
-    assert_eq!(at.as_str(), "2026-11-30T13:00:00.5Z");
+    assert_eq!(at.as_str(), "2026-11-30T13:00:00.500Z");
     assert!(at.is_valid());
     assert!(Timestamp::now().is_valid());
     assert!(Timestamp::from_unix(f64::NAN).is_none());
