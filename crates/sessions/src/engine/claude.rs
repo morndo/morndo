@@ -610,14 +610,14 @@ impl ClaudeEngine {
             }
             Some("status") => {
                 // the CLI reports a mode switch (a plan approved) with a bare status frame that carries only the mode
-                if let Some(mode) = frame["permissionMode"].as_str() {
-                    if self.cp.permission_mode.as_deref() != Some(mode) {
-                        self.cp.permission_mode = Some(mode.to_owned());
-                        events.push(Event::ClaudeSettings {
-                            model: None,
-                            permission_mode: Some(mode.to_owned()),
-                        });
-                    }
+                if let Some(mode) = frame["permissionMode"].as_str()
+                    && self.cp.permission_mode.as_deref() != Some(mode)
+                {
+                    self.cp.permission_mode = Some(mode.to_owned());
+                    events.push(Event::ClaudeSettings {
+                        model: None,
+                        permission_mode: Some(mode.to_owned()),
+                    });
                 }
                 if let Some(status) = frame["status"].as_str() {
                     events.push(Event::ClaudeStatus {
