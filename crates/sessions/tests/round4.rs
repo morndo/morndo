@@ -619,7 +619,7 @@ async fn a_client_that_half_closes_after_its_request_still_gets_the_answer() {
 async fn a_line_that_is_too_long_is_answered_before_the_connection_ends() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let daemon = Daemon::start();
-    let mut stream = tokio::net::UnixStream::connect(daemon.socket())
+    let stream = tokio::net::UnixStream::connect(daemon.socket())
         .await
         .unwrap();
     let writer = tokio::spawn({
