@@ -39,7 +39,14 @@ impl std::fmt::Display for CallError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             // an error can quote what the model wrote (a question's text): it is shown neutralised
-            CallError::Rpc(e) => write!(f, "{} (code {})", sanitize(&e.message), e.code),
+            // an error can quote words the model wrote (a question): shown quoted, so none of it can start a line
+            // that passes for the CLI's own
+            CallError::Rpc(e) => write!(
+                f,
+                "the daemon refused (code {}):\n{}",
+                e.code,
+                quote(&e.message)
+            ),
             CallError::Io(e) => write!(f, "connection failed: {}", sanitize(&e.to_string())),
         }
     }
@@ -150,13 +157,19 @@ pub fn sanitize(text: &str) -> String {
             '\u{7f}' => out.push('\u{2421}'),
             c if c.is_control() => out.push('\u{fffd}'),
             '\u{ad}'
+            | '\u{34f}'
             | '\u{61c}'
+            | '\u{115f}'
+            | '\u{1160}'
             | '\u{180e}'
             | '\u{200b}'..='\u{200f}'
-            | '\u{202a}'..='\u{202e}'
+            | '\u{2028}'..='\u{202e}'
             | '\u{2060}'..='\u{2064}'
             | '\u{2066}'..='\u{206f}'
-            | '\u{feff}' => out.push_str(&format!("\\u{{{:04x}}}", c as u32)),
+            | '\u{3164}'
+            | '\u{feff}'
+            | '\u{ffa0}'
+            | '\u{e0000}'..='\u{e007f}' => out.push_str(&format!("\\u{{{:04x}}}", c as u32)),
             c => out.push(c),
         }
     }
@@ -233,4 +246,25 @@ pub fn default_socket() -> std::path::PathBuf {
         )),
     };
     run.join("sessiond.sock")
+}
+
+/// The answers of a `:pick` line: `N=label` entries, where a label runs (spaces included) up to the next `M=` word.
+/// Repeat a number for several choices of a multi-select question. Returns `(question number, label)` pairs.
+pub fn parse_picks(rest: &str) -> Vec<(usize, String)> {
+    let mut picks: Vec<(usize, String)> = Vec::new();
+    for word in rest.split_whitespace() {
+        let starts_pick = word
+            .split_once('=')
+            .and_then(|(n, label)| Some((n.parse::<usize>().ok()?, label)));
+        match (starts_pick, picks.last_mut()) {
+            (Some((n, label)), _) => picks.push((n, label.to_owned())),
+            (None, Some((_, label))) => {
+                label.push(' ');
+                label.push_str(word);
+            }
+            (None, None) => {}
+        }
+    }
+    picks.retain(|(_, label)| !label.is_empty());
+    picks
 }

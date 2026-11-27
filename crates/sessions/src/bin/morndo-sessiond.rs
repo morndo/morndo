@@ -77,7 +77,7 @@ async fn run() -> std::process::ExitCode {
     match sessions::daemon::run(config).await {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("morndo-sessiond: {error:#}");
+            sessions::log!("morndo-sessiond: {error:#}");
             std::process::ExitCode::FAILURE
         }
     }

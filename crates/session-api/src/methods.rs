@@ -213,6 +213,24 @@ pub struct ResyncNotice {
     pub last_seq: u64,
 }
 
+/// `session.action` params.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ActionParams {
+    /// The session.
+    pub session_id: String,
+    /// The open action.
+    pub action_id: String,
+}
+
+/// `session.action` result.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ActionResult {
+    /// The open action, whole: nothing cut.
+    pub action: crate::action::PendingAction,
+}
+
 /// The state a session can be in once it no longer runs.
 pub fn is_final(state: SessionState) -> bool {
     matches!(state, SessionState::Exited | SessionState::Failed)

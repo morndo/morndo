@@ -511,3 +511,135 @@ async fn a_finished_queue_hands_over_what_it_holds_and_then_ends() {
     assert_eq!(lines, vec!["answer-1", "error: line too long"]);
     assert!(queue.pop_all().await.is_none());
 }
+
+#[test]
+fn a_daemon_whose_output_pipes_were_closed_still_stops_cleanly() {
+    // `eprintln!` panics when stderr is closed (exit 101, nothing readable); the daemon must not
+    let dir = std::path::PathBuf::from("/tmp").join(format!(
+        "mr4d-{}",
+        &uuid::Uuid::new_v4().simple().to_string()[..8]
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_morndo-sessiond"))
+        .arg("--data-dir")
+        .arg(dir.join("d"))
+        .arg("--run-dir")
+        .arg(dir.join("r"))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    for _ in 0..100 {
+        if dir.join("r/sessiond.sock").exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    drop(child.stdout.take());
+    drop(child.stderr.take());
+    let pid = rustix::process::Pid::from_raw(child.id() as i32).unwrap();
+    rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
+    let status = child.wait().unwrap();
+    assert_eq!(
+        status.code(),
+        Some(0),
+        "stopped by SIGTERM with its pipes closed: {status:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+struct Daemon {
+    child: std::process::Child,
+    dir: std::path::PathBuf,
+}
+
+impl Daemon {
+    fn start() -> Self {
+        let dir = std::path::PathBuf::from("/tmp").join(format!(
+            "mr4s-{}",
+            &uuid::Uuid::new_v4().simple().to_string()[..8]
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let child = std::process::Command::new(env!("CARGO_BIN_EXE_morndo-sessiond"))
+            .arg("--data-dir")
+            .arg(dir.join("d"))
+            .arg("--run-dir")
+            .arg(dir.join("r"))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        for _ in 0..100 {
+            if dir.join("r/sessiond.sock").exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Self { child, dir }
+    }
+    fn socket(&self) -> std::path::PathBuf {
+        self.dir.join("r/sessiond.sock")
+    }
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[tokio::test]
+async fn a_client_that_half_closes_after_its_request_still_gets_the_answer() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let daemon = Daemon::start();
+    let mut stream = tokio::net::UnixStream::connect(daemon.socket())
+        .await
+        .unwrap();
+    stream
+        .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"session.list\"}\n")
+        .await
+        .unwrap();
+    stream.shutdown().await.unwrap(); // done sending, like `printf ... | nc -U`
+    let mut reply = String::new();
+    tokio::time::timeout(Duration::from_secs(10), stream.read_to_string(&mut reply))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        reply.contains("\"id\":7") && reply.contains("\"sessions\""),
+        "{reply:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_line_that_is_too_long_is_answered_before_the_connection_ends() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let daemon = Daemon::start();
+    let mut stream = tokio::net::UnixStream::connect(daemon.socket())
+        .await
+        .unwrap();
+    let writer = tokio::spawn({
+        let (mut read, mut write) = stream.into_split();
+        async move {
+            let chunk = vec![b'x'; 1024 * 1024];
+            for _ in 0..18 {
+                if write.write_all(&chunk).await.is_err() {
+                    break;
+                }
+            }
+            let mut reply = String::new();
+            let _ = tokio::time::timeout(Duration::from_secs(10), read.read_to_string(&mut reply))
+                .await;
+            reply
+        }
+    });
+    let reply = tokio::time::timeout(Duration::from_secs(30), writer)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(reply.contains("too long"), "{reply:?}");
+}

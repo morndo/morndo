@@ -2,6 +2,16 @@
 //! holds the process and outlives the daemon, the engines that turn a process's output into events, and
 //! the client the command line uses.
 
+/// Writes a line to stderr and never panics: a daemon or a keeper whose stderr was closed (a parent that went
+/// away, a pipe that was shut) must go on, and `eprintln!` would kill it with a panic nobody can read.
+#[macro_export]
+macro_rules! log {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($arg)*);
+    }};
+}
+
 pub mod client;
 pub mod daemon;
 pub mod engine;

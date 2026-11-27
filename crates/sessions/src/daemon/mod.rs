@@ -75,11 +75,13 @@ impl Daemon {
             name: std::sync::Mutex::new("anonymous".to_owned()),
             subscribed: std::sync::Mutex::new(HashSet::new()),
             lanes: std::sync::Mutex::new(std::collections::HashMap::new()),
+            inflight: std::sync::atomic::AtomicUsize::new(0),
+            idle: tokio::sync::Notify::new(),
         })
     }
 
     pub(crate) async fn connection_closed(&self, conn: &rpc::Conn) {
-        conn.out.close();
+        conn.out.finish();
         conn.lanes.lock().unwrap_or_else(|e| e.into_inner()).clear();
         let subscribed: Vec<String> = conn
             .subscribed
@@ -103,6 +105,11 @@ impl Daemon {
             .get(id)
             .cloned()
             .ok_or_else(|| ErrorCode::UnknownSession.with(format!("there is no session {id}")))
+    }
+
+    /// Whether a session with this id exists.
+    pub async fn exists(&self, id: &str) -> bool {
+        self.sessions.read().await.contains_key(id)
     }
 
     /// Every session, oldest first.
@@ -259,6 +266,13 @@ fn absolute(path: &Path) -> anyhow::Result<PathBuf> {
 
 /// Runs the daemon until it is told to stop. Sessions and their keepers keep running when it does.
 pub async fn run(config: Config) -> anyhow::Result<()> {
+    // every refusal at start says what is wrong, before anything is created
+    let gateway_address = config
+        .ws
+        .as_deref()
+        .map(check_gateway_address)
+        .transpose()
+        .map_err(anyhow::Error::msg)?;
     let data_dir = absolute(&config.data_dir)?;
     let run_dir = absolute(&config.run_dir)?;
     private_dir(&data_dir)?;
@@ -304,8 +318,9 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     }
 
     let gateway = match (&config.ws, &config.token_file) {
-        (Some(address), Some(token_file)) => {
+        (Some(_), Some(token_file)) => {
             let token = read_token(token_file)?;
+            let address = gateway_address.ok_or_else(|| anyhow::anyhow!("no gateway address"))?;
             let tcp = TcpListener::bind(address)
                 .await
                 .with_context(|| format!("cannot listen on {address}"))?;
@@ -342,10 +357,13 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     }
     tokio::spawn(transport::serve_unix(daemon.clone(), listener));
 
-    println!(
-        "{}",
-        json!({"ready": true, "socket": socket_path, "ws": ws_address, "pid": std::process::id(), "version": crate::VERSION})
-    );
+    {
+        // a closed stdout must not end the daemon
+        use std::io::Write as _;
+        let ready = json!({"ready": true, "socket": socket_path, "ws": ws_address, "pid": std::process::id(), "version": crate::VERSION});
+        let _ = writeln!(std::io::stdout(), "{ready}");
+        let _ = std::io::stdout().flush();
+    }
 
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut int = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
@@ -353,7 +371,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         _ = term.recv() => {}
         _ = int.recv() => {}
     }
-    eprintln!("sessiond: stopping; sessions and their keepers keep running");
+    crate::log!("sessiond: stopping; sessions and their keepers keep running");
     let _ = std::fs::remove_file(&socket_path);
     drop(lock);
     Ok(())
@@ -406,9 +424,9 @@ impl Daemon {
                     self.sessions.write().await.insert(id, handle);
                 }
                 Ok((id, Err(error))) => {
-                    eprintln!("sessiond: cannot recover session {id}: {error:#}")
+                    crate::log!("sessiond: cannot recover session {id}: {error:#}")
                 }
-                Err(error) => eprintln!("sessiond: recovery task failed: {error}"),
+                Err(error) => crate::log!("sessiond: recovery task failed: {error}"),
             }
         }
     }
@@ -440,4 +458,18 @@ pub fn read_token(path: &Path) -> anyhow::Result<String> {
         );
     }
     Ok(token)
+}
+
+/// The gateway speaks plain `ws://` with a bearer token, so it listens on this machine only: any address that is
+/// not loopback is refused. Remote access belongs behind an authenticated, encrypted channel.
+pub fn check_gateway_address(address: &str) -> Result<std::net::SocketAddr, String> {
+    let parsed: std::net::SocketAddr = address.parse().map_err(|_| {
+        format!("--ws wants a loopback address and a port such as 127.0.0.1:7600, not {address:?}")
+    })?;
+    if !parsed.ip().is_loopback() {
+        return Err(format!(
+            "--ws {address}: the gateway listens on this machine only (a loopback address such as 127.0.0.1:7600), because it speaks plain ws:// with a bearer token; put an authenticated, encrypted channel in front of it for remote access"
+        ));
+    }
+    Ok(parsed)
 }
