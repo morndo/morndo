@@ -29,6 +29,11 @@ targets:
       - path: Morndo
         excludes:
           - Resources/Fonts/OFL-*.txt
+      # The brief's artworks, as the design ships them (960 px), for when the hub cannot serve the picture.
+      - path: ../../docs/design/cockpit/hero-art
+        includes:
+          - "*-960.webp"
+        buildPhase: resources
     dependencies:
       - package: MorndoCore
         product: MorndoCore
@@ -62,6 +67,7 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         TEST_HOST: $(BUILT_PRODUCTS_DIR)/Morndo.app/Contents/MacOS/Morndo
         BUNDLE_LOADER: $(TEST_HOST)
+        ENABLE_HARDENED_RUNTIME: NO
   MorndoUITests:
     type: bundle.ui-testing
     platform: macOS
@@ -74,6 +80,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.morndo.MorndoUITests
         GENERATE_INFOPLIST_FILE: YES
         TEST_TARGET_NAME: Morndo
+        # The ad-hoc signed runner loads the ad-hoc signed bundle; library validation would refuse it.
+        ENABLE_HARDENED_RUNTIME: NO
         # The locked UI tests await inside XCTAssertEqual, which Swift 6 mode refuses; Swift 5 mode accepts it.
         SWIFT_VERSION: "5.0"
         SWIFT_STRICT_CONCURRENCY: minimal

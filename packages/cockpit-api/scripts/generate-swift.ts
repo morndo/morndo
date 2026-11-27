@@ -99,6 +99,7 @@ function scalar(shape: Shape, where: string): string {
         case undefined: return "Int";
         default: throw new Error(`${where}: integer format ${shape.format}`);
       }
+    case undefined: throw new Error(`${where}: a property without a type`);
     default: throw new Error(`${where}: unsupported type ${JSON.stringify(shape.type)}`);
   }
 }
