@@ -4,8 +4,8 @@ import { loadFixtures } from "@morndo/cockpit-api";
 import type {
   AccessView, Actor, ApiError, Ask, Attachment, BriefView, Command, CommandResult, DailyLimit,
   DecisionQueueView, DecisionView, DraftsView, Event, Forecast, GoalChange, GuardrailChange, HistoryEntry, HistoryPage, LabelKind, LaneAct,
-  LaneView, MadeRecordView, ManagerView, MeasuredValue, MembersView, Message, MessageAudience, ModelId, ModelsView, OvernightAction, PullsView, Receipt,
-  RecentView, Report, SearchView, SettingsView, SidebarView, SkillsView, SpotCheck, Target, Theme, ThemePatch, ThreadView,
+  LaneSession, LaneView, MadeRecordView, ManagerView, MeasuredValue, MembersView, Message, MessageAudience, ModelId, ModelsView, OvernightAction, PullsView, Receipt,
+  RecentView, Report, SearchView, SessionEngine, SessionState, SettingsView, SidebarView, SkillsView, SpotCheck, Target, Theme, ThemePatch, ThreadView,
   TopicView, UsageView, WorkspaceView,
 } from "@morndo/cockpit-api";
 import { artwork } from "./artwork.ts";
@@ -63,6 +63,15 @@ type FileOptions = {
   authorize?: HistoryAction["authorize"];
 };
 type Preferences = Pick<SettingsView, "theme" | "chatMode" | "layout" | "briefsPerDay" | "interruptOnlyUrgent">;
+const SESSION_STANDING = {
+  starting: ["new", "Starting", "The session is starting."],
+  idle: ["idle", "Idle", "The session is ready for a message."],
+  running: ["ok", "Working", "The session is running."],
+  waiting: ["warn", "Waits for you", "An action in the session needs an answer."],
+  exited: ["done", "Exited", "The session has ended."],
+  failed: ["bad", "Failed", "The session could not start."],
+} as const satisfies Record<SessionState, readonly [LaneView["state"], string, string]>;
+
 type FileResult = { lane: LaneView; receipt: Receipt; message: Message; events: Event[] };
 
 function requireRecord<T>(record: T | undefined | null, kind: string): T {
@@ -264,9 +273,11 @@ export class World {
   private messageSerial = 0;
   private now = DEMO_AT;
   private readonly origin: () => string;
+  private readonly newLaneId: () => string;
 
-  constructor(module: Module, origin = () => "https://status.example.test") {
+  constructor(module: Module, origin = () => "https://status.example.test", newLaneId?: () => string) {
     this.origin = origin;
+    this.newLaneId = newLaneId ?? (() => `new-${++this.serial}`);
     this.module = module;
     this.routes = module === "dev" ? DEV_ROUTES : GTM_ROUTES;
     const files = loadFixtures(module);
@@ -354,6 +365,47 @@ export class World {
     const person = this.people.get(id);
     if (!person) throw new Problem("forbidden", "This reader is not part of the workspace.");
     return person;
+  }
+
+  /** Return the ask and effective engine for a newly filed lane. */
+  sessionWork(id: string, requested?: SessionEngine): { engine: SessionEngine; text: string } | undefined {
+    const lane = this.lanes.get(id);
+    if (!lane || this.removed.has(id) || lane.session) return undefined;
+    const engine = requested ?? (lane.lead.kind === "agent" ? "claude" : undefined);
+    const text = this.threads.get(`lane:${id}`)?.messages[0]?.text ?? lane.asked;
+    return engine ? { engine, text } : undefined;
+  }
+
+  /** A session is part of its lane's work, including the transcript and any pending actions. */
+  canUseLaneSession(laneId: string, sessionId: string, personId: string): boolean {
+    const lane = this.lanes.get(laneId);
+    const viewer = this.people.get(personId);
+    return Boolean(lane?.session?.sessionId === sessionId && !this.removed.has(laneId)
+      && viewer && viewer.membershipState !== "invited" && this.sharedLane(lane, viewer));
+  }
+
+  /** Update the lane from the runtime and announce an actual change to its readers. */
+  updateLaneSession(id: string, session: LaneSession | null): Event[] {
+    const lane = this.lanes.get(id);
+    if (!lane) return [];
+    if (!session) {
+      if (lane.session || lane.standing.headline === "No agent host is connected.") return [];
+      lane.standing = { headline: "No agent host is connected.", detail: lane.status };
+    } else {
+      if (lane.session?.sessionId === session.sessionId && lane.session.state === session.state) return [];
+      lane.session = session;
+      const [state, stateWord, detail] = SESSION_STANDING[session.state];
+      lane.state = state;
+      lane.stateWord = stateWord;
+      lane.status = detail;
+      lane.standing = { headline: stateWord, detail };
+      lane.waitsFor = session.state === "waiting" ? this.owner : null;
+      const final = session.state === "exited" || session.state === "failed";
+      lane.closedAt = final ? this.now : null;
+      lane.acts = lane.acts.filter(act => act.id !== "stop" && act.id !== "restart");
+      lane.acts.push({ id: final ? "restart" : "stop", label: final ? "Restart" : "Stop", tone: "quiet", personId: null, target: null });
+    }
+    return this.removed.has(id) ? [] : laneUpdate(id, lane.topicId);
   }
 
   get(path: string, query: URLSearchParams): Outcome {
@@ -653,6 +705,10 @@ export class World {
     const canDecide = decision && this.hasDecisionRight(decision, viewer);
     const standing = lane.standing;
     if (viewer.id !== this.owner.id) this.shareLaneCopy(lane);
+    if (lane.session?.state === "waiting" && this.sharedLane(lane, viewer)) {
+      lane.stateWord = "Waits for you";
+      lane.standing.headline = lane.stateWord;
+    }
     lane.leadName = labelFor(lane, viewer);
     if (decision && (decision.state === "approved" || decision.state === "declined")) {
       const actor = this.decisionAction(decision.id)?.row.actor ?? this.owner;
@@ -2365,14 +2421,14 @@ export class World {
     const assigned = proposedLead ?? (topic && leadFor(topic, text, this.routes)) ?? blankActor("Manager");
     const requester = viewer.id === this.owner.id ? "your" : `${viewer.shortName}'s`;
     const lead = { ...assigned, state: "new", word: "Leads", text: `Reading ${requester} ask`, engine: model?.name ?? assigned.engine ?? "Auto" } satisfies Actor;
-    const id = `new-${++this.serial}`;
+    const id = this.newLaneId();
     const chain = /\b(then|once|after|before)\b/i.test(text);
     const source = options.fromChat && topic ? `In the ${topic.name} chat` : `${viewer.id === this.owner.id ? "You" : viewer.name} to the Manager`;
     const note = topic ? `Filed under ${topic.name}. ${lead.name} leads.` : "The Manager keeps it until it knows where it belongs.";
     const status = topic ? `${lead.name} is reading ${requester} ask and will set what done means before starting.` : note;
     const askText = options.attachment ? `${text} (with ${options.attachment.name})` : text;
     const lane: LaneView = {
-      id, topicId, title: text, state: "new", stateWord: "Starting", lead, waitsFor: null,
+      id, topicId, title: text, session: null, state: "new", stateWord: "Starting", lead, waitsFor: null,
       openedAt: this.now, closedAt: null, next: null, nextAt: new Date(Date.parse(this.now) + 3600000).toISOString(),
       afterNext: null, afterNextAt: null, decisionId: null,
       short: null, ask: null, shortAfter: null, recommendation: null, yours: null, checks: [], delay: null,
@@ -2507,7 +2563,7 @@ export class World {
     if (lane.decisionId && actionId === "undo" && action) return this.setDecision(lane.decisionId, "open", viewer);
     if (lane.decisionId && actionId === "approve" && action) return this.setDecision(lane.decisionId, "approved", viewer);
     if (!action) throw new Problem("badRequest", "That choice is not available on this lane.");
-    if (action.target) return done([], id);
+    if (action.target || (lane.session && (actionId === "stop" || actionId === "restart"))) return done([], id);
     if (id === "webinar" && (actionId === "post-passing" || actionId === "one-more-round")) {
       return this.settleWebinar(lane, actionId, viewer);
     }

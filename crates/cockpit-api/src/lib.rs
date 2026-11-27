@@ -46,7 +46,8 @@ pub use error::{ApiError, ErrorCode, FieldError};
 pub use event::{Event, FeedEvent};
 pub use extras::MadeRecordView;
 pub use lane::{
-    AskedMeta, Handover, LaneAct, LaneState, LaneView, MadeItem, Standing, Step, StepKind, Thumb,
+    AskedMeta, Handover, LaneAct, LaneSession, LaneState, LaneView, MadeItem, SessionEngine,
+    SessionState, Standing, Step, StepKind, Thumb,
 };
 pub use manager::{Ask, ManagerLane, ManagerView, SharedResource};
 pub use present::Present;

@@ -1,4 +1,4 @@
-// Compare the current contract to the immutable baseline for its major version.
+// Compare the current contract to its immutable major baseline and, when supplied, the base revision.
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
@@ -137,21 +137,26 @@ function compareRoutes(released: OpenApi, current: OpenApi): string[] {
   return failures;
 }
 
-function checkBaseline(ref: string, path: string, current: URL): void {
-  const git = (args: string[]) => spawnSync("git", args, { encoding: "utf8" });
-  const revision = git(["rev-parse", "--verify", "--end-of-options", ref + "^{commit}"]);
+function baseRevision(ref: string): string {
+  const revision = spawnSync("git", ["rev-parse", "--verify", "--end-of-options", ref + "^{commit}"], { encoding: "utf8" });
   if (revision.status !== 0) throw new Error("Could not read baseline revision");
-  const tracked = git(["ls-tree", "--name-only", revision.stdout.trim(), "--", path]);
+  return revision.stdout.trim();
+}
+
+function fileAt(revision: string, path: string): string | undefined {
+  const tracked = spawnSync("git", ["ls-tree", "--name-only", revision, "--", path], { encoding: "utf8" });
   if (tracked.status !== 0) throw new Error("Could not inspect baseline revision");
-  // A baseline is released once the base revision (the PR's base, or the previous push) holds it; before that it may
-  // still be rewritten on its branch. A released baseline never changes within its major version.
-  const references = new Set(tracked.stdout.trim() ? [revision.stdout.trim()] : []);
-  const bytes = readFileSync(current, "utf8");
-  for (const version of references) {
-    const previous = git(["show", `${version}:${path}`]);
-    if (previous.status !== 0 || previous.stdout !== bytes) {
-      throw new Error(`${path} changed within its major version`);
-    }
+  if (!tracked.stdout.trim()) return undefined;
+  const file = spawnSync("git", ["show", `${revision}:${path}`], { encoding: "utf8" });
+  if (file.status !== 0) throw new Error(`Could not read ${path} at the baseline revision`);
+  return file.stdout;
+}
+
+function checkBaseline(revision: string, path: string, current: URL): void {
+  // A baseline is immutable once the base revision holds it.
+  const previous = fileAt(revision, path);
+  if (previous !== undefined && previous !== readFileSync(current, "utf8")) {
+    throw new Error(`${path} changed within its major version`);
   }
 }
 
@@ -255,22 +260,35 @@ try {
   const baselineUrl = new URL(`../schema/released/${major}.json`, import.meta.url);
   const baselineRoutes = new URL(`../schema/released/${major}.openapi.json`, import.meta.url);
   const ref = options.get("--base-ref");
-  if (ref) {
-    checkBaseline(ref, `packages/cockpit-api/schema/released/${major}.json`, baselineUrl);
-    checkBaseline(ref, `packages/cockpit-api/schema/released/${major}.openapi.json`, baselineRoutes);
+  const revision = ref ? baseRevision(ref) : undefined;
+  if (revision) {
+    checkBaseline(revision, `packages/cockpit-api/schema/released/${major}.json`, baselineUrl);
+    checkBaseline(revision, `packages/cockpit-api/schema/released/${major}.openapi.json`, baselineRoutes);
   }
+
   const baseline = read(baselineUrl);
-  const readRoutes = (path: string | URL) => JSON.parse(readFileSync(path, "utf8")) as OpenApi;
-  const releasedRoutes = readRoutes(baselineRoutes);
-  const issues = [
-    ...compare(baseline, current, releasedRoutes),
-    ...compareRoutes(releasedRoutes, readRoutes(options.get("--current-openapi") ?? new URL("../schema/cockpit.openapi.json", import.meta.url))),
-  ];
+  const routeDocument = options.get("--current-openapi") ?? new URL("../schema/cockpit.openapi.json", import.meta.url);
+  const currentRoutes = JSON.parse(readFileSync(routeDocument, "utf8")) as OpenApi;
+  const releasedRoutes = JSON.parse(readFileSync(baselineRoutes, "utf8")) as OpenApi;
+  const issues = [...compare(baseline, current, releasedRoutes), ...compareRoutes(releasedRoutes, currentRoutes)];
+  let comparedVersion = baseline["x-contract-version"];
+  if (revision) {
+    const previousSchema = fileAt(revision, "packages/cockpit-api/schema/cockpit.schema.json");
+    const previous = previousSchema ? JSON.parse(previousSchema) as Contract : undefined;
+    if (previous?.$id === current.$id) {
+      const previousOpenApi = fileAt(revision, "packages/cockpit-api/schema/cockpit.openapi.json");
+      if (!previousOpenApi) throw new Error("Missing cockpit.openapi.json at the baseline revision");
+      const previousRoutes = JSON.parse(previousOpenApi) as OpenApi;
+      issues.push(...compare(previous, current, previousRoutes), ...compareRoutes(previousRoutes, currentRoutes));
+      comparedVersion = previous["x-contract-version"];
+    }
+  }
+
   if (issues.length) {
-    console.error(issues.join("\n"));
+    console.error([...new Set(issues)].join("\n"));
     process.exitCode = 1;
   } else {
-    console.log(`Cockpit schema ${current["x-contract-version"]} is compatible with ${baseline["x-contract-version"]}.`);
+    console.log(`Cockpit schema ${current["x-contract-version"]} is compatible with ${comparedVersion}.`);
   }
 } catch (error) {
   console.error(error instanceof Error ? error.message : error);

@@ -1382,6 +1382,10 @@
               "default": null,
               "description": "Attachment for this record."
             },
+            "engine": {
+              "$ref": "#/$defs/SessionEngine",
+              "description": "Start the lane with this session engine when a host is connected."
+            },
             "leadId": {
               "anyOf": [
                 {
@@ -6446,6 +6450,34 @@
       "pattern": "^[a-z0-9][a-z0-9-]{0,199}$",
       "type": "string"
     },
+    "LaneSession": {
+      "description": "The session backing a lane, addressed through the cockpit session relay.",
+      "properties": {
+        "engine": {
+          "$ref": "#/$defs/SessionEngine",
+          "description": "Engine running the lane."
+        },
+        "host": {
+          "description": "Hub's identifier for the session host. The stand-in uses `local`.",
+          "type": "string"
+        },
+        "sessionId": {
+          "description": "Identifier used by the session protocol.",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/SessionState",
+          "description": "Current life-cycle state."
+        }
+      },
+      "required": [
+        "sessionId",
+        "engine",
+        "host",
+        "state"
+      ],
+      "type": "object"
+    },
     "LaneState": {
       "$comment": "cockpit-reader:enum",
       "description": "Lane state for the cockpit.",
@@ -6722,6 +6754,17 @@
           ],
           "description": "Schedule that filed the lane, or null when it was not filed by one."
         },
+        "session": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LaneSession"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Live session or retained session record, or null if the lane has no session."
+        },
         "short": {
           "anyOf": [
             {
@@ -6835,6 +6878,7 @@
         }
       },
       "required": [
+        "session",
         "afterNextAt",
         "nextAt",
         "attachment",
@@ -9938,6 +9982,58 @@
       ],
       "type": "object"
     },
+    "SessionEngine": {
+      "$comment": "cockpit-reader:enum",
+      "description": "Engine running the lane's session.",
+      "oneOf": [
+        {
+          "const": "claude",
+          "description": "Claude Code's structured conversation.",
+          "type": "string"
+        },
+        {
+          "const": "pty",
+          "description": "A program running in a pseudo-terminal.",
+          "type": "string"
+        }
+      ]
+    },
+    "SessionState": {
+      "$comment": "cockpit-reader:enum",
+      "description": "Life cycle of a lane's session.",
+      "oneOf": [
+        {
+          "const": "starting",
+          "description": "The process is starting.",
+          "type": "string"
+        },
+        {
+          "const": "idle",
+          "description": "Claude is between turns.",
+          "type": "string"
+        },
+        {
+          "const": "running",
+          "description": "A turn or terminal program is running.",
+          "type": "string"
+        },
+        {
+          "const": "waiting",
+          "description": "An action needs an answer.",
+          "type": "string"
+        },
+        {
+          "const": "exited",
+          "description": "The process has ended and its record remains available.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "The process failed to start.",
+          "type": "string"
+        }
+      ]
+    },
     "SettingsView": {
       "description": "Editable cockpit preferences and decision rights.",
       "properties": {
@@ -12594,5 +12690,5 @@
   },
   "$id": "urn:morndo:cockpit-api:1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "x-contract-version": "1.2.0"
+  "x-contract-version": "1.3.0"
 }

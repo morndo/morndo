@@ -8,6 +8,7 @@
   },
   "dependencies": {
     "@morndo/cockpit-api": "0.0.0",
+    "@morndo/session-api": "0.0.0",
     "ws": "^8.23.0"
   },
   "devDependencies": {

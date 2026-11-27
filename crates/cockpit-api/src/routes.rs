@@ -7,8 +7,8 @@ pub struct Route {
     pub method: &'static str,
     /// Path relative to the cockpit API prefix.
     pub path: &'static str,
-    /// Definition for the successful response.
-    pub response: &'static str,
+    /// Cockpit definition for the successful response, if it uses a cockpit wire type.
+    pub response: Option<&'static str>,
     /// Error statuses the operation may return.
     pub errors: &'static [u16],
     /// Path, query, and header parameters.
@@ -55,7 +55,7 @@ fn page() -> Vec<Value> {
 
 macro_rules! read {
     ($path:literal, $response:ident $(, $parameters:expr)*) => {
-        Route { method: "get", path: $path, response: stringify!($response), errors: READ, parameters: || vec![$($parameters),*] }
+        Route { method: "get", path: $path, response: Some(stringify!($response)), errors: READ, parameters: || vec![$($parameters),*] }
     }
 }
 
@@ -96,6 +96,13 @@ pub const ROUTES: &[Route] = &[
         ..read!("/topics/{id}/history", HistoryPage)
     },
     read!("/lanes/{id}", LaneView, id("LaneId")),
+    Route {
+        method: "get",
+        path: "/sessions",
+        response: None,
+        errors: READ,
+        parameters: Vec::new,
+    },
     read!("/manager", ManagerView),
     read!("/drafts", DraftsView),
     read!("/skills", SkillsView),
@@ -139,7 +146,7 @@ pub const ROUTES: &[Route] = &[
     Route {
         method: "post",
         path: "/uploads",
-        response: "Attachment",
+        response: Some("Attachment"),
         errors: WRITE,
         parameters: Vec::new,
     },
@@ -151,7 +158,7 @@ pub const ROUTES: &[Route] = &[
     Route {
         method: "post",
         path: "/actions",
-        response: "CommandResult",
+        response: Some("CommandResult"),
         errors: WRITE,
         parameters: || {
             vec![parameter(
@@ -178,10 +185,16 @@ pub fn openapi_paths() -> Value {
         let mut parameters = (route.parameters)();
         parameters.push(query("as", reference("PersonId")));
         let feed = route.path == "/feed";
+        let relay = route.path == "/sessions";
         let mut responses = json!({});
         if feed {
             responses["101"] = json!({
                 "description": "Upgraded to a WebSocket carrying sequenced cockpit events.",
+                "headers": response_headers(false)
+            });
+        } else if relay {
+            responses["101"] = json!({
+                "description": "Upgraded to the WebSocket session relay.",
                 "headers": response_headers(false)
             });
         } else if route.path == "/uploads/{id}" {
@@ -199,7 +212,7 @@ pub fn openapi_paths() -> Value {
         } else {
             responses["200"] = json!({
                 "description": "Successful cockpit response",
-                "content": {"application/json": {"schema": reference(route.response)}},
+                "content": {"application/json": {"schema": reference(route.response.expect("cockpit response definition"))}},
                 "headers": response_headers(false)
             });
         }
@@ -212,7 +225,11 @@ pub fn openapi_paths() -> Value {
         }
         let mut operation = json!({"parameters": parameters, "responses": responses});
         if feed {
-            operation["x-websocket-message"] = reference(route.response);
+            operation["x-websocket-message"] = reference("FeedFrame");
+        } else if relay {
+            operation["description"] = json!(
+                "Each WebSocket text frame carries one JSON-RPC 2.0 session protocol message. The hub checks access on every call and event. The workspace owner and people with full topic access or access to the lane's stage may read the session, answer and otherwise work it. Status-only viewers cannot read session contents. Session lifecycle changes go through cockpit commands. JSON-RPC error -32050 (forbidden) means the person may not do this or may not know the session. Error -32051 means no session host is connected."
+            );
         }
         if route.method == "post" {
             operation["requestBody"] = json!({
@@ -230,6 +247,11 @@ fn response_headers(allow: bool) -> Value {
         "cockpit-contract": {
             "required": true,
             "schema": {"type": "string", "pattern": "^1\\.[0-9]+\\.[0-9]+$"}
+        },
+        "Date": {
+            "required": true,
+            "description": "The hub's clock, as an HTTP date.",
+            "schema": {"type": "string"}
         }
     });
     if allow {

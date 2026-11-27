@@ -36,6 +36,15 @@ impl<T: JsonSchema> JsonSchema for Known<T> {
     }
 }
 
+/// An enum a command may omit. A supplied value must be known.
+pub(crate) fn optional_known<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de> + Serialize,
+{
+    Known::deserialize(deserializer).map(|Known(value)| Some(value))
+}
+
 pub(crate) fn text<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
     bounded_text::<D, 4000>(deserializer)
 }
