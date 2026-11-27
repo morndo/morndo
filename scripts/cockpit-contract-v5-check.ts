@@ -219,7 +219,7 @@ async function main() {
   // L4 a question waits for the owner, shows on the lane, is answered through the relay
   const ownerFeed = feed(hub.url); await ownerFeed.opened;
   const b = await fileLane(hub.url, "SCENARIO question");
-  await owner.call("session.subscribe", { sessionId: b.sid });
+  await owner.call("session.subscribe", { sessionId: b.sid, fromSeq: 1 });
   const ask = await owner.waitFor(() => owner.of(b.sid).find(e => e.event.type === "action.requested")?.event.action, 10000, "action").catch(() => undefined);
   ok(ask?.kind === "question", "L4 the session's question reaches the owner through the relay");
   let lb: any;
@@ -256,11 +256,14 @@ async function main() {
     ok(r.error?.code === -32050, `L5 a watcher gets -32050 for ${method} (${short(r)})`);
   }
   // rights hold for every call and every event: a person whose access is taken away stops hearing the session at once
+  await lea.waitFor(() => lea.of(c.sid).find(e => e.event.type === "turn.completed"), 8000, "lea's turn ends").catch(() => undefined);
   await act(hub.url, { type: "access.set", topicId: "content", personId: "lea-brandt", access: { kind: "view", stages: [] } });
+  await sleep(200);
   const leaHeard = lea.of(c.sid).length;
   await owner.call("session.subscribe", { sessionId: c.sid });
   await owner.call("session.send", { sessionId: c.sid, text: "SCENARIO hello" });
-  const ownerHeard = await owner.waitFor(() => owner.of(c.sid).some(e => e.event.type === "item.delta" && /Hello from the fake/.test(e.event.text ?? "")), 10000, "owner hears c").catch(() => false);
+  const deltas = (r: Relay, sid: string) => r.of(sid).filter(e => e.event.type === "item.delta").map(e => e.event.text ?? "").join("");
+  const ownerHeard = await owner.waitFor(() => deltas(owner, c.sid).includes("Hello from the fake"), 10000, "owner hears c").catch(() => false);
   await sleep(300);
   const leaGet = await lea.call("session.get", { sessionId: c.sid });
   ok(ownerHeard && lea.of(c.sid).length === leaHeard && leaGet.error?.code === -32050, `L5 once Lea is a watcher she hears nothing more of the session and gets -32050 (${lea.of(c.sid).length - leaHeard} new events, ${short(leaGet.error)})`);
