@@ -167,7 +167,7 @@ function feed(url: string, as?: string) {
 }
 // a JSON-RPC client of the relay
 class Relay {
-  ws: WebSocket; events: any[] = []; errors: any[] = []; private id = 1; private waiting = new Map<number, (m: any) => void>(); closed = false; closeCode = 0;
+  ws: WebSocket; events: any[] = []; raw: any[] = []; errors: any[] = []; private id = 1; private waiting = new Map<number, (m: any) => void>(); closed = false; closeCode = 0;
   opened: Promise<void>;
   constructor(url: string, as?: string) {
     this.ws = new WebSocket(url.replace("http", "ws") + BASE + "/sessions" + asOf(as));
@@ -175,6 +175,7 @@ class Relay {
     this.ws.onclose = e => { this.closed = true; this.closeCode = e.code; };
     this.ws.onmessage = m => {
       const j = JSON.parse(String(m.data));
+      this.raw.push(j);
       if (j.method === "session.event") this.events.push(j.params);
       else if (j.id !== undefined) { const w = this.waiting.get(j.id); this.waiting.delete(j.id); w?.(j); }
     };
@@ -316,6 +317,8 @@ async function main() {
   const ownerHeard = await owner.waitFor(() => deltas(owner, c.sid).includes("Hello from the fake"), 10000, "owner hears c").catch(() => false);
   await sleep(300);
   const leaGet = await lea.call("session.get", { sessionId: c.sid });
+  const unsubscribed = lea.raw.filter(m => m.method === "session.unsubscribed" && m.params?.sessionId === c.sid);
+  ok(unsubscribed.length === 1 && unsubscribed[0].params?.reason === "forbidden", `L5 a person who loses access is told once that the subscription ended (session.unsubscribed, reason forbidden) (${short(unsubscribed.map(m => m.params))})`);
   ok(ownerHeard && lea.of(c.sid).length === leaHeard && leaGet.error?.code === -32050, `L5 once Lea is a watcher she hears nothing more of the session and gets -32050 (${lea.of(c.sid).length - leaHeard} new events, ${short(leaGet.error)})`);
 
   // L6 the relay passes only what clients may do; lane lifecycle goes through the hub's commands
@@ -333,6 +336,15 @@ async function main() {
   ok(la?.session?.state === "exited", `L6 stopping the lane ends its session (${short(la?.session)})`);
   const sidebarNow = JSON.stringify((await get(hub.url, "/sidebar")).body ?? {});
   ok(sidebarNow.includes(a.laneId) && la?.state !== "done" && (la?.acts ?? []).some((x: any) => x.id === "restart"), `L6 a stopped lane stays in the sidebar, not done, and offers Restart (${short([la?.state, (la?.acts ?? []).map((x: any) => x.id)])})`);
+
+  const rsl = await fileLane(hub.url, "SCENARIO hello");
+  for (let i = 0; i < 50; i++) { const l = (await get(hub.url, `/lanes/${rsl.laneId}`)).body; if (l?.session?.state === "idle") break; await sleep(100); }
+  await act(hub.url, { type: "lane.act", laneId: rsl.laneId, act: "stop" });
+  for (let i = 0; i < 50; i++) { const l = (await get(hub.url, `/lanes/${rsl.laneId}`)).body; if (l?.session?.state === "exited") break; await sleep(100); }
+  const [restarted, stoppedAgain] = await Promise.all([act(hub.url, { type: "lane.act", laneId: rsl.laneId, act: "restart" }), act(hub.url, { type: "lane.act", laneId: rsl.laneId, act: "stop" })]);
+  let afterBoth: any;
+  for (let i = 0; i < 80; i++) { await sleep(100); afterBoth = await daemonCall(sd.socket, "session.get", { sessionId: rsl.sid }); if (["exited", "failed"].includes(afterBoth.result?.session?.state)) break; }
+  ok(restarted.status === 200 && stoppedAgain.status === 200 && ["exited", "failed"].includes(afterBoth.result?.session?.state), `L6 a Stop sent right behind a Restart is carried out, not dropped (${restarted.status}/${stoppedAgain.status}, ${short(afterBoth.result?.session?.state ?? afterBoth.error)})`);
 
   const u = await fileLane(hub.url, "SCENARIO slow");
   const undone = await act(hub.url, { type: "lane.undoFile", laneId: u.laneId });
@@ -413,6 +425,12 @@ async function main() {
   for (let i = 0; i < 60; i++) { lg = (await get(hub.url, `/lanes/${g.laneId}`)).body; if (lg?.session?.state === "idle") break; await sleep(250); }
   ok(lg?.session?.state === "idle", `L13 the hub keeps following the lane's session after the host restarted (${short(lg?.session?.state ?? null)})`);
   r13b.close();
+
+  const down = await standin(["--sessiond-socket", join(root, "no-such-daemon.sock"), "--session-cwd", cwd]);
+  const downRelay = new Relay(down.url); await downRelay.opened.catch(() => undefined);
+  const downInit = downRelay.closed ? { error: { code: `closed ${downRelay.closeCode}` } } : await downRelay.call("initialize", { protocolVersion: "1.0", client: { name: "x", version: "x" } });
+  ok(downInit.error?.code === -32051, `L10 with a session host configured but not running, initialize answers -32051 (no host), not a restart close (${short(downInit.error ?? downInit.result)})`);
+  downRelay.close();
 
   // L10 without a session daemon the hub still files the lane, with no session, and says so
   const bare = await standin([]);
