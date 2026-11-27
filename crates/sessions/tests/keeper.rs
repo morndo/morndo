@@ -536,3 +536,37 @@ async fn the_account_is_scrubbed_before_a_line_reaches_the_log() {
 
 #[allow(dead_code)]
 fn _paths(_: &Path) {}
+
+#[tokio::test]
+async fn a_keeper_whose_socket_was_deleted_ends_its_program_and_leaves() {
+    let mut keeper = Keeper::start("orphan");
+    let mut stream = keeper.connect().await;
+    FromKeeper::read_from(&mut stream).await.unwrap();
+    ToKeeper::Spawn(spec(&["/bin/sh", "-c", "sleep 60"], SpawnKind::Pipe))
+        .write_to(&mut stream)
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    drop(stream);
+    std::fs::remove_file(&keeper.socket).unwrap(); // the run directory was removed under it
+    let start = std::time::Instant::now();
+    loop {
+        if keeper.child.try_wait().unwrap().is_some() {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(15),
+            "the keeper stayed after its socket was deleted"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let mut reader = LogReader::open(&keeper.log()).unwrap();
+    let mut at = 0;
+    let mut last = None;
+    while let Some((record, next)) = reader.next(at).unwrap() {
+        at = next;
+        last = Some(record);
+    }
+    let exit: ExitRecord = serde_json::from_slice(&last.expect("records").data).unwrap();
+    assert_eq!(exit.signal.as_deref(), Some("SIGKILL"));
+}
