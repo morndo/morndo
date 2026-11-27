@@ -175,6 +175,8 @@ fn a_plain_turn_becomes_items_and_a_result() {
         done,
         vec![Event::ItemCompleted {
             item: Item::Assistant {
+                parent_tool_use_id: None,
+                truncated: false,
                 item_id: "msg_1:0".into(),
                 text: "Hello".into(),
                 complete: true
@@ -218,6 +220,8 @@ fn one_block_per_assistant_frame_still_numbers_blocks_in_order() {
         tool,
         vec![Event::ItemCompleted {
             item: Item::ToolUse {
+                parent_tool_use_id: None,
+                truncated: false,
                 item_id: "msg_9:1".into(),
                 tool_name: "Read".into(),
                 tool_use_id: "toolu_7".into(),
@@ -447,7 +451,7 @@ fn rate_limits_and_retries_are_events() {
             assert_eq!(*utilization, Some(0.81));
             assert_eq!(
                 resets_at.as_ref().map(Timestamp::as_str),
-                Some("2026-11-30T13:00:00Z")
+                Some("2026-11-30T13:00:00.000Z")
             );
             assert_eq!(windows.len(), 1);
         }
@@ -807,6 +811,8 @@ fn the_projection_folds_events_into_a_snapshot() {
         },
         Event::ItemCompleted {
             item: Item::User {
+                parent_tool_use_id: None,
+                truncated: false,
                 item_id: "user:1-0".into(),
                 text: "hi".into(),
             },
@@ -830,6 +836,8 @@ fn the_projection_folds_events_into_a_snapshot() {
     assert_eq!(
         mid.items[1],
         Item::Assistant {
+            parent_tool_use_id: None,
+            truncated: false,
             item_id: "m:0".into(),
             text: "Hel".into(),
             complete: false
@@ -839,6 +847,8 @@ fn the_projection_folds_events_into_a_snapshot() {
         6,
         Event::ItemCompleted {
             item: Item::Assistant {
+                parent_tool_use_id: None,
+                truncated: false,
                 item_id: "m:0".into(),
                 text: "Hello".into(),
                 complete: true,
@@ -848,6 +858,8 @@ fn the_projection_folds_events_into_a_snapshot() {
     assert_eq!(
         projection.snapshot().items[1],
         Item::Assistant {
+            parent_tool_use_id: None,
+            truncated: false,
             item_id: "m:0".into(),
             text: "Hello".into(),
             complete: true

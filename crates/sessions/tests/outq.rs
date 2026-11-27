@@ -44,7 +44,7 @@ async fn a_replay_waits_for_room_instead_of_overflowing() {
     }
     let waiting = {
         let queue = queue.clone();
-        tokio::spawn(async move { queue.push_wait(line(30)).await })
+        tokio::spawn(async move { queue.push_replay(line(30), 7, 100).await })
     };
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(
@@ -77,5 +77,5 @@ async fn closing_wakes_a_reader_and_a_waiting_pusher() {
             .unwrap()
             .is_none()
     );
-    assert!(!queue.push_wait(Arc::from("x")).await);
+    assert!(!queue.push_replay(Arc::from("x"), 7, 100).await);
 }
