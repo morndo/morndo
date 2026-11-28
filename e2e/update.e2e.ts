@@ -78,7 +78,7 @@ const dockerAnswers = docker(["version", "--format", "{{.Server.Version}}"], { t
 if (dockerAnswers.code !== 0) refuse(`docker does not answer (${dockerAnswers.err || "no server"}); this run needs it`);
 
 // A host whose AppArmor profile (docker-default) forbids the entrypoint's cgroup remount cannot boot the machine (Ubuntu
-// 26.04 on the develop server does: "cannot remount /sys/fs/cgroup writable", exit 77). E2E_APPARMOR_UNCONFINED=1 runs
+// 26.04 as a Docker host does: "cannot remount /sys/fs/cgroup writable", exit 77). E2E_APPARMOR_UNCONFINED=1 runs
 // this one container without that profile, nothing else relaxed (still no --privileged, no host mount, no host network).
 // Off unless asked for: a host that boots the machine under its default profile keeps it.
 const looseProfile = process.env.E2E_APPARMOR_UNCONFINED === "1" ? ["--security-opt", "apparmor=unconfined"] : [];

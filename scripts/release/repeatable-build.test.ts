@@ -5,7 +5,7 @@
 //
 // It is two full release builds (minutes each), so it runs only when asked:
 //   MORNDO_REPEATABLE_BUILD=1 npx vitest run --project=units scripts/release/repeatable-build.test.ts
-// The coordinator runs it on pcdev (Linux, 16 cores) in a scratch folder it removes. It needs the repository's HEAD
+// Run it on a Linux machine, in a scratch folder that is removed afterwards. It needs the repository's HEAD
 // committed (it archives HEAD, not the working tree).
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
