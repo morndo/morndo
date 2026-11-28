@@ -1,0 +1,127 @@
+import Foundation
+import Observation
+
+@MainActor @Observable
+final class BriefModel {
+    private let hub: any Hub
+    private(set) var view: Cockpit.BriefView?
+    enum ActionPlace: Equatable {
+        case decision(Cockpit.DecisionId)
+        case overnight(Cockpit.ActionId)
+    }
+
+    private(set) var readFailure: HubFailure?
+    private(set) var actionFailure: (place: ActionPlace, words: String)?
+    private(set) var acting = false
+    var failure: String? { actionFailure?.words ?? readFailure?.words(record: "brief") }
+    /// When this device's clock read when the brief was read, to carry the hub's `at` forward as time passes.
+    private var readAt = Date()
+
+    init(hub: any Hub) {
+        self.hub = hub
+    }
+
+    func load() async {
+        do {
+            view = try await hub.read(Cockpit.BriefView.self, "/brief")
+            readAt = Date()
+            readFailure = nil
+        } catch {
+            readFailure = (error as? HubFailure) ?? .unreachable("brief read failed")
+        }
+    }
+
+    var lede: String { view?.lede ?? "" }
+    var openCount: Int { Int(view?.openCount ?? 0) }
+
+    /// "4 open · about 10 minutes", or the all-clear.
+    var headline: String {
+        guard let view else { return "" }
+        return Self.headline(open: Int(view.openCount), minutes: Int(view.minutes))
+    }
+
+    static func headline(open: Int, minutes: Int) -> String {
+        guard open > 0 else { return "All decided. Nothing waits for you." }
+        return "\(open) open \u{B7} about \(minutes) minute\(minutes == 1 ? "" : "s")"
+    }
+
+    /// Approved or declined: the card shows the hub's done note and Undo.
+    func isSettled(_ decision: Cockpit.BriefDecision) -> Bool { decision.state == .approved || decision.state == .declined }
+
+    /// Past its due time with no answer: the card says it expired and offers nothing.
+    func isExpired(_ decision: Cockpit.BriefDecision) -> Bool { decision.state == .expired }
+
+    func dismissFailure() { actionFailure = nil }
+
+    func failure(at place: ActionPlace) -> String? {
+        guard actionFailure?.place == place else { return nil }
+        return actionFailure?.words
+    }
+
+    /// The note the card shows once it is settled: the hub's words for what happens now.
+    func doneNote(_ decision: Cockpit.BriefDecision) -> String { decision.doneNote }
+
+    func approve(_ id: Cockpit.DecisionId) async { await run(.decisionApprove(.init(decisionId: id)), at: .decision(id)) }
+    func undo(_ id: Cockpit.DecisionId) async { await run(.decisionUndo(.init(decisionId: id)), at: .decision(id)) }
+    func undoOvernight(_ id: Cockpit.ActionId) async { await run(.agentActionUndo(.init(actionId: id)), at: .overnight(id)) }
+    func redoOvernight(_ id: Cockpit.ActionId) async { await run(.agentActionRedo(.init(actionId: id)), at: .overnight(id)) }
+
+    /// A row can be undone while the hub says so, it has not been undone, and its window is still open by the hub's
+    /// clock (its Date header; until one came, the time the brief was written). One sent outside cannot.
+    func canUndo(_ row: Cockpit.OvernightAction) -> Bool {
+        canUndo(row, now: hubTime(at: Date()))
+    }
+
+    /// The same at a given hub time, so an offer can be withdrawn the moment its window closes.
+    func canUndo(_ row: Cockpit.OvernightAction, now: Date?) -> Bool {
+        guard row.undoable, !row.undone else { return false }
+        guard let until = row.undoUntilAt?.date else { return true }
+        guard let now else { return true }
+        return until > now
+    }
+
+    /// The hub's time when this device's clock reads `device`: by the hub's Date header; before one came, the time the
+    /// brief was written plus what has passed since it was read.
+    func hubTime(at device: Date) -> Date? {
+        if let now = hub.now(at: device) { return now }
+        return view?.at.date.map { $0.addingTimeInterval(device.timeIntervalSince(readAt)) }
+    }
+    func canRedo(_ row: Cockpit.OvernightAction) -> Bool { row.undone }
+
+    /// "€21 overnight · €117 of €220 this week", or nil when the hub sends no spend (a teammate's brief).
+    var spendLine: String? {
+        guard let spend = view?.spend else { return nil }
+        return "\(Money.text(spend.overnight)) overnight \u{B7} \(Money.text(spend.week)) of \(Money.text(spend.cap)) this week"
+    }
+
+    private func run(_ command: Cockpit.Command, at place: ActionPlace) async {
+        guard !acting else { return }
+        acting = true
+        defer { acting = false }
+        actionFailure = nil
+        do {
+            try await hub.send(command)
+        } catch {
+            actionFailure = (place, (error as? HubFailure)?.words() ?? "The hub cannot be reached.")
+        }
+        await load()
+    }
+}
+
+enum Money {
+    /// An amount in the currency's minor units (ISO 4217: JPY has none, EUR two, BHD three), as the person reads it:
+    /// whole when it is whole.
+    static func text(_ money: Cockpit.Money) -> String {
+        let formatter = NumberFormatter()
+        formatter.locale = Locale(identifier: "en_US")
+        formatter.numberStyle = .currency
+        formatter.currencyCode = money.currency
+        let digits = formatter.maximumFractionDigits
+        var unit: Int64 = 1
+        for _ in 0..<digits { unit *= 10 }
+        let amount = Decimal(money.amountMinor) / Decimal(unit)
+        let whole = money.amountMinor % unit == 0
+        let style = Decimal.FormatStyle.Currency(code: money.currency, locale: Locale(identifier: "en_US")).precision(.fractionLength(whole ? 0 : digits))
+        return amount.formatted(style)
+    }
+}

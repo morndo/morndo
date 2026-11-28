@@ -1,0 +1,93 @@
+# Morndo for Mac
+
+SwiftUI and AppKit over a Rust core reached through UniFFI ([ADR-0045](../../docs/adr/0045-mac-app-swiftui-over-rust-core.md)).
+The app draws the cockpit's shell, sidebar, brief, Decide and decision page, the ⌘K palette and the floating chat from the
+cockpit API; the hub (or `apps/cockpit-standin`) computes every view.
+
+## Build
+
+```sh
+apps/mac/scripts/build-core.sh                 # crates/morndo-core -> MorndoCore/MorndoCoreFFI.xcframework + Swift bindings
+cd apps/mac && xcodegen                        # writes Morndo.xcodeproj (ignored)
+xcodebuild build -project Morndo.xcodeproj -scheme Morndo -destination 'platform=macOS' -derivedDataPath <dir>
+xcodebuild test  -project Morndo.xcodeproj -scheme Morndo -only-testing:MorndoTests -destination 'platform=macOS' -derivedDataPath <dir>
+apps/mac/scripts/ui-test.sh <dir>              # the UI tests, against fresh stand-ins
+```
+
+Set `CARGO_TARGET_DIR` and `-derivedDataPath` outside the tree and delete them when done.
+
+SwiftTerm is pinned to 1.99.1, the newest release that builds with Xcode 26.2 (Swift 6.2.3): 1.99.2 to 1.99.4 do
+not compile there (`PowerlineRenderer.swift:386`). On first build, Xcode asks to trust `SwiftTermBuildInfoPlugin` for
+the pinned package revision; from the command line, pass `-skipPackagePluginValidation` to `xcodebuild` instead of
+trusting it for good.
+
+The lane UI suite also needs the session runtime. Build it with
+`CARGO_TARGET_DIR=<dir> cargo build --release --locked -p sessions` and set
+`MORNDO_SESSIONS_BIN=<dir>/release` when running `apps/mac/scripts/ui-test.sh`.
+
+## Generated files (committed, each with `--check`)
+
+| File | From | Command |
+|---|---|---|
+| `Morndo/Generated/CockpitAPI.swift` | `packages/cockpit-api/schema/cockpit.schema.json` | `node packages/cockpit-api/scripts/generate-swift.ts` |
+| `Morndo/Generated/SessionAPI.swift` | `crates/session-api/schema/session.schema.json` | `node packages/session-api/scripts/generate-swift.ts` |
+| `Morndo/Generated/Tokens.swift` | `docs/design/cockpit/src/shell.html` (`:root`) | `node apps/mac/scripts/tokens.ts` |
+| `Morndo/Resources/Icons.xcassets` | the design's icon sprite and `icons/` | `node apps/mac/scripts/icons.ts` |
+
+Run the generator tests with `node --test apps/mac/scripts/generators.test.ts apps/mac/scripts/session-generator.test.ts`.
+
+## Launch arguments
+
+`--hub-url`, `--hub-url-dev`, `--viewer <personId>`, `--window-size WxH`, `--reset-state` (forgets the window, the sidebar
+and the module; the hub addresses stay), `--defaults-suite <name>` (everything the app saves, the window frame included, goes
+to that defaults suite and never to the app's own domain; the UI tests pass `com.morndo.Morndo.ui-tests`) and
+`--open <place>`. Without a hub address the app asks for one (Hub Address, ⌘,). At launch, the app fits a restored frame
+inside a screen's current visible area.
+
+## Links
+
+`morndo://decision/<id>`, `morndo://lane/<id>`, `morndo://brief`, `morndo://decide`, and `dev/` or `gtm/` before the place
+for another module (`morndo://dev/decision/d1`); `--open` takes the same words without the scheme. A link that arrives
+before the hub has answered waits for it. A 403 or 404 closes the link with a notice. If the hub cannot answer a check,
+Morndo shows a message and retries a few times within 30 seconds. Open the link again after the retries end. Moving to
+another page or module discards a waiting link, as does waiting two minutes. A link into another module checks with
+that module's hub before switching.
+
+## Commands and the feed
+
+Each press gets a fresh idempotency key. The Rust core can retry an unanswered press with the same key. Morndo
+reads the views again after an unanswered command when the hub returns. A refusal stays beside its action until you
+dismiss it or act again.
+
+The Swift listener handles one feed signal at a time. The Rust core collapses a backlog into a request to read
+everything again. The hub address notice uses HTTP responses to distinguish a missing cockpit from a lost connection.
+
+## Session relay
+
+`SessionRelay` opens and initializes a viewer's connection to `/api/cockpit/sessions`. Use `call` with JSON
+parameters to send session methods. A successful call returns the JSON result. `SessionRelayError.Rpc` carries
+the server's code and message. Unanswered calls fail on disconnect so the caller can decide whether to retry.
+
+Apply timeline data in listener order. `onReset` carries a `SessionAPI.SubscribeResult` with the snapshot for
+one session. It covers both initial snapshots and recovery, so apply the snapshot once through that callback.
+After reconnecting, the core resumes each subscription from its next sequence. A gap, an explicit resync, or
+listener backlog triggers a snapshot for the affected session. Close 1013 triggers snapshots for all sessions on
+the connection. A revoked or failed restored subscription reports `session.unsubscribed`. Close the relay when
+changing viewers or leaving the hub.
+
+Open a lane from the sidebar. The conversation follows the newest item until you scroll up. Use **Show earlier**
+to load older items and **Jump to latest** to resume following. Return sends a message, Shift-Return inserts a line
+break, and ⌘. interrupts the current turn. If a send fails, its text stays in the composer for retry.
+
+New lanes can use Claude Code or a terminal. Claude Code questions and approvals stay above the composer while
+you work. Cut approval requests load their full input before allowing approval. Terminal lanes use SwiftTerm to
+draw the remote PTY's saved screen and forward its keyboard input and window size.
+
+Status-only readers have no lane rows, and links to lanes outside their access return to the shell with a quiet
+notice. If access is revoked while a lane is open, the app clears the lane and returns to the previous page.
+
+## Round 03 helpers for the UI tests
+
+`scripts/standin-proxy.mjs` (a controllable proxy in front of a stand-in: pause, resume, down, up, feed off) and
+`scripts/standin-clocked.mjs` (a stand-in whose demo clock starts at a chosen time) are started by
+`MorndoUITests/Round3Support.swift` and stopped when the test ends.

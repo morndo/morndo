@@ -2373,6 +2373,13 @@
             "null"
           ]
         },
+        "reason": {
+          "description": "Why the session is stopping. Written into its history before the process is asked to end.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "sessionId": {
           "description": "The session.",
           "type": "string"

@@ -1,0 +1,32 @@
+{
+ "items": [
+  {
+   "id": "d1",
+   "title": "Move €1,200 a week from LinkedIn to Google Search",
+   "state": "open",
+   "topicName": "Paid",
+   "target": {
+    "kind": "decision",
+    "id": "d1"
+   },
+   "goalChange": null,
+   "proposer": {
+    "id": "paid-manager",
+    "name": "Paid manager",
+    "shortName": "Paid manager",
+    "kind": "agent",
+    "avatar": "P",
+    "role": null,
+    "state": null,
+    "word": null,
+    "text": null,
+    "skill": null,
+    "engine": null,
+    "record": null
+   },
+   "canDecide": false
+  }
+ ],
+ "total": 1,
+ "open": 1
+}

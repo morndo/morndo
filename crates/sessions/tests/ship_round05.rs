@@ -264,8 +264,8 @@ fn the_login_environment_is_read_when_the_daemon_starts() {
         "initialize does not wait for the login shell"
     );
     assert!(
-        marker.exists(),
-        "the login shell is started when the daemon starts, before any session; stderr: {}",
+        wait_until(Duration::from_secs(3), || marker.exists()),
+        "the login shell is started in the background when the daemon starts; stderr: {}",
         fs::read_to_string(&daemon.stderr_log).unwrap_or_default()
     );
 }

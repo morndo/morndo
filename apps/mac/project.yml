@@ -1,0 +1,107 @@
+# The Morndo Mac app (ADR-0045). `xcodegen` in this folder writes Morndo.xcodeproj (ignored by git).
+# Build the core first: apps/mac/scripts/build-core.sh.
+name: Morndo
+options:
+  bundleIdPrefix: com.morndo
+  deploymentTarget:
+    macOS: "26.0"
+  createIntermediateGroups: true
+  generateEmptyDirectories: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    # No target declares App Intents.
+    LM_SKIP_METADATA_EXTRACTION: YES
+    MACOSX_DEPLOYMENT_TARGET: "26.0"
+    ENABLE_HARDENED_RUNTIME: YES
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGN_IDENTITY: "-"
+    DEVELOPMENT_TEAM: ""
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+packages:
+  MorndoCore:
+    path: MorndoCore
+  SwiftTerm:
+    url: https://github.com/migueldeicaza/SwiftTerm
+    exactVersion: 1.99.1
+targets:
+  Morndo:
+    type: application
+    platform: macOS
+    sources:
+      - path: Morndo
+      # The brief's artworks, as the design ships them (960 px), for when the hub cannot serve the picture.
+      - path: ../../docs/design/cockpit/hero-art
+        includes:
+          - "*-960.webp"
+        buildPhase: resources
+    dependencies:
+      - package: MorndoCore
+        product: MorndoCore
+      - package: SwiftTerm
+        product: SwiftTerm
+    info:
+      path: .build/Info.plist
+      properties:
+        CFBundleDisplayName: Morndo
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSMinimumSystemVersion: "26.0"
+        LSApplicationCategoryType: public.app-category.productivity
+        NSHumanReadableCopyright: Morndo
+        NSPrincipalClass: NSApplication
+        CFBundleURLTypes:
+          - CFBundleURLName: com.morndo.link
+            CFBundleURLSchemes:
+              - morndo
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.morndo.Morndo
+        PRODUCT_NAME: Morndo
+        ENABLE_APP_SANDBOX: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+        SWIFT_EMIT_LOC_STRINGS: NO
+  MorndoTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: MorndoTests
+    dependencies:
+      - target: Morndo
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.morndo.MorndoTests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Morndo.app/Contents/MacOS/Morndo
+        BUNDLE_LOADER: $(TEST_HOST)
+        ENABLE_HARDENED_RUNTIME: NO
+  MorndoUITests:
+    type: bundle.ui-testing
+    platform: macOS
+    sources:
+      - path: MorndoUITests
+    dependencies:
+      - target: Morndo
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.morndo.MorndoUITests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: Morndo
+        # The UI test runner is sandboxed and its children inherit that: the helpers that listen on a loopback port
+        # (the stand-in proxy and the clocked stand-in) need the entitlement to accept connections.
+        ENABLE_INCOMING_NETWORK_CONNECTIONS: YES
+        # The ad-hoc signed runner loads the ad-hoc signed bundle; library validation would refuse it.
+        ENABLE_HARDENED_RUNTIME: NO
+schemes:
+  Morndo:
+    build:
+      targets:
+        Morndo: all
+    test:
+      targets:
+        - MorndoTests
+        - MorndoUITests
+    run:
+      config: Debug

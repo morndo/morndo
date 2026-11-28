@@ -20,15 +20,16 @@
 // health probe compares), into a target folder inside the scratch (removed with it), and staged with
 // `stageRelease({ native })` the way `main.ts stage --native` does. The run needs a Rust toolchain on the host and builds
 // for the host's own platform, which is the machine's (linux-x64); the sets for the fleet and the adoption rehearsal
-// ship no runtime. The vm set also stages 0.0.9 without the runtime (no --native) and unpacks it at tree-before:
-// the scenario installs that Version first, and the update to 0.1.0 is what brings the sessions unit. 0.0.9 is
-// not a feed publish point, so feed-1 still offers 0.1.0.
+// ship no runtime. The vm set installs, before A, the newest release tag's own tree (`git describe --tags
+// --abbrev=0 origin/main`), built with that tag's release scripts and that tag's dependencies and stamped 0.0.9,
+// so the updater already on the machine applies the update to A. It is unpacked at tree-before and is not a feed
+// publish point, so feed-1 still offers 0.1.0.
 //
-// Two steps of the release workflow's build (release.yml) are not this build's to do: the units test run (build
-// QA, not part of the artifact) and `npm run build` (the web UI — the hub answers 503 per request for an unbuilt
-// UI and starts all the same; no door THIS run reads is a UI route). The fleet run (PR 6d) does read UI routes —
-// the pair page and /updates twice — so its set builds the web UI once, in the first copy, before the prune
-// removes vite, and ships the same built app in every one of its Releases.
+// The units test run (build QA, not part of the artifact) is not this build's to do. The web UI is. The updater
+// already on the machine judges that the hub's own pages still answer, and the released tag's hub does answer:
+// a Release without the built app fails that check and is rolled back. The vm set and the fleet set each build
+// the web UI once, in the first copy, before the prune removes vite, and ship that same built app in every
+// Release. The adoption rehearsal does not apply an update over a Version that serves the app, so it ships none.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, cpSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -50,6 +51,7 @@ import { makeOwnedScratch, nextMigration, ownerOf, ownerText } from "./checks.ts
 export const FEED_PORT = 8443;
 export const FEED_URL = `https://127.0.0.1:${FEED_PORT}/`;
 
+const VERSION_BEFORE = "0.0.9";                       // the released tag, stamped below A so its updater takes the update
 const VERSION_A = "0.1.0";
 const VERSION_B = "0.2.0";
 const VERSION_C = "0.3.0";
@@ -90,7 +92,13 @@ export function buildWorld(repo: string, set: WorldSet = "vm"): BuiltWorld {
   // A build that fails leaves nothing of itself behind (unless E2E_KEEP=1): the repository copy is large.
   try { return buildInto(repo, scratch, set); }
   catch (error) {
-    if (process.env.E2E_KEEP !== "1") rmSync(scratch, { recursive: true, force: true });
+    // The released tree's units and trust are mode 0555, so a plain remove stops on them and hides this error.
+    if (process.env.E2E_KEEP !== "1") {
+      try {
+        spawnSync("chmod", ["-R", "u+w", scratch]);
+        rmSync(scratch, { recursive: true, force: true });
+      } catch { /* the failure above is the one to report */ }
+    }
     throw error;
   }
 }
@@ -113,6 +121,68 @@ function buildRuntime(repo: string, scratch: string, version: string): string {
     chmodSync(join(out, name), 0o755);
   }
   return out;
+}
+
+// The Version the scenario installs before A: the newest release tag, built the way that tag's release
+// workflow builds it (npm ci, the web build, compile, prune, stage, pack — that tag's scripts, that tag's
+// dependencies), then stamped VERSION_BEFORE. This run's key set is written over the tag's keys.json before
+// stage, and the tag's signature file stays: the stage refuses a Key set that is not signed, and the installer
+// trusts the keys.json it reads. The tree is unpacked at tree-before and the build tree is removed.
+function stageReleasedBefore(p: { repo: string; scratch: string; bundle: string; nodeDir: string; keysBytes: Buffer }): void {
+  const described = spawnSync("git", ["describe", "--tags", "--abbrev=0", "origin/main"], { cwd: p.repo, encoding: "utf8" });
+  if (described.status !== 0) {
+    throw new Error(`git describe --tags --abbrev=0 origin/main failed (${described.status}): ${(described.stderr || described.stdout || "").slice(-2000)}`);
+  }
+  const tag = described.stdout.trim();
+  const src = join(p.scratch, "released-src");
+  mkdirSync(src, { recursive: true });
+  const tarPath = join(p.scratch, "released.tar");
+  runReleased("git", ["archive", "--format=tar", "-o", tarPath, tag], p.repo, 120_000);
+  runReleased("tar", ["-x", "-C", src, "-f", tarPath], p.repo, 120_000);
+  rmSync(tarPath, { force: true });
+  const halfHour = 30 * 60_000;
+  runReleased("npm", ["ci"], src, halfHour);
+  const sqliteScript = spawnSync(process.execPath, ["-e", "const s=require('./node_modules/better-sqlite3/package.json').scripts||{}; if(!s.install) process.exit(1)"], { cwd: src, encoding: "utf8" });
+  if (sqliteScript.status === 0) runReleased("npm", ["run", "install", "--prefix", "node_modules/better-sqlite3"], src, halfHour);
+  runReleased("npm", ["run", "build"], src, halfHour);
+  const compiled = join(p.scratch, "released-compiled");
+  runReleased(process.execPath, ["scripts/release/main.ts", "compile", "--repo", src, "--out", compiled], src, halfHour);
+  runReleased("npm", ["prune", "--omit=dev", "--ignore-scripts"], src, halfHour);
+  const trust = join(src, "trust");
+  chmodSync(trust, 0o755);
+  const keysPath = join(trust, "keys.json");
+  if (existsSync(keysPath)) chmodSync(keysPath, 0o644);
+  writeFileSync(keysPath, p.keysBytes);
+  const sig = join(trust, "keys.json.sig");
+  if (!existsSync(sig) || readFileSync(sig).length === 0) {
+    throw new Error(`${tag} ships no trust/keys.json.sig; its stage refuses a Key set that is not signed, and this run does not invent one`);
+  }
+  const stage = join(p.scratch, "released-stage");
+  runReleased(process.execPath, [
+    "scripts/release/main.ts", "stage", "--repo", src, "--node", p.nodeDir, "--dest", stage,
+    "--version", VERSION_BEFORE, "--commit", COMMIT, "--compiled", compiled,
+  ], src, halfHour);
+  const loaded = spawnSync(join(p.nodeDir, "bin", "node"), ["-e", "require('better-sqlite3')(':memory:').close()"], { cwd: join(stage, "app"), encoding: "utf8" });
+  if (loaded.status !== 0) {
+    throw new Error(`${tag} staged, and better-sqlite3 did not load from it: ${(loaded.stderr || loaded.stdout || "").slice(-2000)}`);
+  }
+  const archive = join(p.scratch, `archive-${VERSION_BEFORE}.tar.gz`);
+  const mtime = String(Math.floor(Date.now() / 1000));
+  runReleased(process.execPath, ["scripts/release/main.ts", "pack", "--root", stage, "--out", archive, "--mtime", mtime], src, halfHour);
+  const treeBefore = join(p.bundle, "tree-before");
+  mkdirSync(treeBefore, { recursive: true });
+  runReleased("tar", ["-xzf", archive, "-C", treeBefore], p.scratch, 120_000);
+  rmSync(src, { recursive: true, force: true });
+  rmSync(compiled, { recursive: true, force: true });
+  rmSync(stage, { recursive: true, force: true });
+}
+
+function runReleased(file: string, args: string[], cwd: string, timeoutMs: number): void {
+  const done = spawnSync(file, args, { cwd, encoding: "utf8", timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 });
+  if (done.status !== 0) {
+    const detail = (done.stderr || done.stdout || String(done.error ?? "")).slice(-4000);
+    throw new Error(`${file} ${args.join(" ")} failed (${done.status}) in ${cwd}: ${detail}`);
+  }
 }
 
 function buildInto(repo: string, scratch: string, set: WorldSet): BuiltWorld {
@@ -154,6 +224,10 @@ function buildInto(repo: string, scratch: string, set: WorldSet): BuiltWorld {
   writeFileSync(join(bundle, "tls", "server.pem"), ca.serverCert);
   writeFileSync(join(bundle, "tls", "server.key"), ca.serverKey);
 
+  // The predecessor first, and its build tree is removed inside the call, so the six copies below do not sit
+  // beside a second node_modules.
+  if (set === "vm") stageReleasedBefore({ repo, scratch, bundle, nodeDir, keysBytes });
+
   // One Release per Version: a scratch copy of the repository, edited for everything after A, compiled, pruned,
   // staged, trusted (trust/keys.json is the tree's own anchor, §10.1 — the stage leaves trust/ empty for the
   // pipeline's own signing step, so it is written here and the file list is made again around it), packed and
@@ -168,7 +242,6 @@ function buildInto(repo: string, scratch: string, set: WorldSet): BuiltWorld {
       { version: "0.4.0", edit: () => [additiveMigration(), dropAgentProtocol()] },
     ]
     : [
-      { version: "0.0.9", edit: () => [], native: false, feed: false },
       { version: VERSION_A, edit: () => [] },
       { version: VERSION_B, edit: () => [additiveMigration()] },
       { version: VERSION_C, edit: () => [additiveMigration(), breakingMigration(), plantedHubFailure()] },
@@ -177,15 +250,15 @@ function buildInto(repo: string, scratch: string, set: WorldSet): BuiltWorld {
       { version: VERSION_F, edit: () => [additiveMigration(), secondAdditiveMigration()] },
     ];
   const built: { version: string; archive: Buffer; manifestBytes: Buffer }[] = [];
-  // The fleet run's built web UI (see the header): built once in the first copy — the only moment every
-  // devDependency, vite among them, still stands there — harvested, and copied into each later copy. The build's
-  // own scratch (.svelte-kit, node_modules/.vite) leaves the copy again, so a Release ships the app and not the
-  // scaffolding that made it.
+  // The built web UI (see the header): built once in the first copy — the only moment every devDependency,
+  // vite among them, still stands there — harvested, and copied into each later copy. The build's own scratch
+  // (.svelte-kit, node_modules/.vite) leaves the copy again, so a Release ships the app and not the scaffolding
+  // that made it.
   let webBuild: string | null = null;
   for (const spec of releases) {
     const copy = copyRepo(repo, join(scratch, `repo-${spec.version}`));
     for (const edit of spec.edit()) edit(copy);
-    if (set === "fleet") {
+    if (set === "fleet" || set === "vm") {
       if (webBuild === null) {
         run("npm", ["run", "prepare", "-w", "@morndo/web"], copy);          // svelte-kit sync, with the dev tree still whole
         run("npm", ["run", "build", "-w", "@morndo/web"], copy);

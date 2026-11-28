@@ -6,7 +6,7 @@ import { chmodSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:f
 import { join } from "node:path";
 import {
   compareVersions, DEFAULT_CHANNEL, DEFAULT_MODE, parseVersion, TERMINAL_UPDATE_STATES,
-  type Channel,
+  type Channel, type UpdateService,
 } from "@morndo/domain";
 import { ARTIFACT_NAME } from "@morndo/protocol";
 import { DirsInstaller } from "../../src/adapters/installer-dirs.ts";
@@ -142,7 +142,9 @@ export class FakeInstaller implements Installer {
   sweep(): void { this.calls.push({ op: "sweep" }); this.real.sweep(); }
   has(version: string): boolean { return this.real.has(version); }
   shipsSessionRuntime(version: string): boolean { return this.real.shipsSessionRuntime(version); }
+  shipsService(version: string, service: UpdateService): boolean | null { return this.real.shipsService(version, service); }
   binLinks(): { name: string; problem: "missing" | "elsewhere" }[] { return []; }
+  linkLaunchers(_version: string): void {}
 
   async unpack(archive: string, version: string, o: { filesSha256: string; maxBytes: number }):
     Promise<{ ok: true } | { ok: false; reason: string }> {
@@ -253,6 +255,31 @@ export class FakeStore implements UpdateStore {
     this.committedList.push(version);
     this.committedBaselines.push(baseline);
     this.calls.push(`recordCommitted(${version})`);
+  }
+
+  committedVersions(): string[] { return [...this.committedList]; }
+
+  readonly #shipped = new Map<string, UpdateService[]>();
+  readonly #brought: UpdateService[] = [];
+
+  shippedServices(version: string): UpdateService[] | null {
+    const recorded = this.#shipped.get(version);
+    return recorded === undefined ? null : [...recorded];
+  }
+
+  recordShipped(version: string, services: readonly UpdateService[]): void {
+    this.#shipped.set(version, [...services]);
+  }
+
+  broughtServices(): UpdateService[] { return [...this.#brought]; }
+
+  recordBrought(service: UpdateService, _at: number): void {
+    if (!this.#brought.includes(service)) this.#brought.push(service);
+  }
+
+  clearBrought(service: UpdateService): void {
+    const at = this.#brought.indexOf(service);
+    if (at >= 0) this.#brought.splice(at, 1);
   }
 
   /** §6.7: the last commit's recorded baseline, as the SQLite store answers it. */

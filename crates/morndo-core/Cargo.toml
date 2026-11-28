@@ -1,0 +1,33 @@
+[package]
+name = "morndo-core"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The Mac app's hub client, live feed and session relay over UniFFI (ADR-0045)."
+
+[lib]
+name = "morndo_core"
+crate-type = ["lib", "staticlib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen"]
+
+[features]
+bindgen = ["uniffi/cli"]
+
+[dependencies]
+futures-util = "0.3"
+httpdate = "1"
+rand = "0.10"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "system-proxy"] }
+serde_json = { version = "1", features = ["raw_value"] }
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "time", "net", "sync", "macros"] }
+tokio-tungstenite = { version = "0.30", features = ["connect", "rustls-tls-native-roots"] }
+uniffi = "0.33"
+url = "2"
+uuid = { version = "1", features = ["v4"] }

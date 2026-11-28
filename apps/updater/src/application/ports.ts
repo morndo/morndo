@@ -88,8 +88,15 @@ export interface Installer {
   freeBytes(): number;
   /** Whether `<version>/bin/morndo-sessiond` is in the releases (or still staging). A Version without it has no sessions unit. */
   shipsSessionRuntime(version: string): boolean;
+  /** Whether `version`'s tree ships `service`. Null when that tree is gone, or (for hub, fleet and node) when it
+   *  has no units directory to read. The caller treats hub, fleet and node as shipped then — they always were —
+   *  and sessions as not, unless the store recorded the set. */
+  shipsService(version: string, service: UpdateService): boolean | null;
   /** bin/ names whose link in the link folder is missing or does not point at this install's current. Empty when this installer links nothing. */
   binLinks(): { name: string; problem: "missing" | "elsewhere" }[];
+  /** Links every name in `version`'s bin/ into the link folder, through `current`. An older updater's swap
+   *  does not do this for a name the Version adds, so the next run does, before that name is started. */
+  linkLaunchers(version: string): void;
 }
 
 export type TrustState = { keySet: KeySet | null; highestFeedSeq: { stable: number; latest: number } };
@@ -110,6 +117,9 @@ export type StoredUpdate = Update & {
   judgeBaseline: Record<string, string[]> | null;
   backupOf: string | null;
   attempt: string | null;
+  /** The services that were running before this update swapped. Null on a record that did not keep them: a
+   *  rollback then starts what is running now, plus a service the old Version ships that is no longer installed. */
+  wasRunning?: UpdateService[] | null;
 };
 // A step record that has ended (recentUpdates, for --status): when it ended, or null while it runs.
 export type UpdateHistory = StoredUpdate & { finishedAt: number | null };
@@ -143,6 +153,20 @@ export interface UpdateStore {
   /** The commit's own memory (RL2): highestCommitted only ever rises. The baseline is §6.7's — what passed at
    *  the commit is what the next boot apply holds the services to — null when none was judged. */
   recordCommitted(version: string, at: number, baseline: Record<string, string[]> | null): void;
+  /** Every Version this machine has committed, in no particular order. */
+  committedVersions(): string[];
+  /** The services recorded for `version` when it was committed, or null when this store never recorded them
+   *  (a commit from before that column: the caller reads the tree). */
+  shippedServices(version: string): UpdateService[] | null;
+  /** Replaces the recorded set for `version`. An empty set is a record, not "unknown". */
+  recordShipped(version: string, services: readonly UpdateService[]): void;
+  /** Services the updater itself enabled and started because they were new on this machine. */
+  broughtServices(): UpdateService[];
+  /** Records that the updater brought `service` up, so a later disable stays. */
+  recordBrought(service: UpdateService, at: number): void;
+  /** Forgets that record when the service is retired, so a later Version that ships it can bring it up again
+   *  only when no earlier committed Version shipped it. */
+  clearBrought(service: UpdateService): void;
   /** The last commit's recorded baseline (§6.7), or null: what a boot apply judges the services against. */
   commitBaseline(): Record<string, string[]> | null;
   /** A Version that failed here is never auto-installed again (RL7). */
@@ -233,6 +257,9 @@ export interface ServiceManager {
   foreignUnits(version: string, role?: { services: readonly UpdateService[] }, o?: { tree?: string }): Promise<string[]>;
   /** RL13: true when the tmux server sits inside the node agent's unit. */
   tmuxInAgentUnit(): Promise<boolean>;
+  /** Asks the session daemon to stop every session before its unit is removed. `answered` is false when the
+   *  daemon cannot be asked; `keepers` names processes still running that this manager will not stop. */
+  endSessions(): Promise<{ answered: boolean; keepers: string[] }>;
   /** §6.2's apply runs as its own unit, so a crash of whoever asked for it never interrupts the walk: start
    *  `morndo-update-apply@<version>.service` and return when the unit's own run has ended. `wait: false`
    *  (PR 6c's --detach, the hub's one command) returns at the start — systemd's --no-block — and the unit's

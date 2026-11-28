@@ -94,8 +94,12 @@ pub enum Cmd {
     Input { data: Vec<u8>, reply: Reply },
     /// Resize a terminal.
     Resize { cols: u16, rows: u16, reply: Reply },
-    /// Stop the process.
-    Stop { force: bool, reply: Reply },
+    /// Stop the process. `reason`, when set, is written into the session's history first.
+    Stop {
+        force: bool,
+        reason: Option<String>,
+        reply: Reply,
+    },
     /// Start an exited session again.
     Restart {
         env: Option<BTreeMap<String, String>>,
@@ -553,10 +557,10 @@ impl Actor {
         let run_dir = self.dir.run(run);
         let socket = launch::keeper_socket(&self.ctx.run_dir, &self.meta.short, run);
         let base = self.ctx.login.base().await;
-        let announce = super::login::search_dirs(&base);
-        let env = super::login::with_session(base, &self.env);
+        // Resolved on the login environment, before the session's own variables are applied.
+        // Those choose nothing the daemon executes, and the not-found error must not name them.
         let claude_bin = if self.meta.engine == Engine::Claude {
-            match super::login::find_agent(self.ctx.claude_bin.as_deref(), &env, &announce) {
+            match super::login::find_agent(self.ctx.claude_bin.as_deref(), &base) {
                 Ok(path) => path,
                 Err(message) => {
                     self.fail_start(&message);
@@ -566,6 +570,7 @@ impl Actor {
         } else {
             PathBuf::new()
         };
+        let env = super::login::with_session(base, &self.env);
         let resume_id = self
             .meta
             .params
@@ -1422,7 +1427,23 @@ impl Actor {
                     Ok(json!({}))
                 }));
             }
-            Cmd::Stop { force, reply } => {
+            Cmd::Stop {
+                force,
+                reason,
+                reply,
+            } => {
+                if let Some(text) = reason.filter(|text| !text.is_empty()) {
+                    self.commit(
+                        Pending {
+                            events: vec![Event::Notice {
+                                level: NoticeLevel::Warn,
+                                text,
+                            }],
+                            ..Pending::default()
+                        },
+                        false,
+                    );
+                }
                 let outcome = self.require_running().and_then(|()| {
                     let link = self
                         .link

@@ -33,7 +33,7 @@ pub struct Config {
     pub data_dir: PathBuf,
     /// Where sockets live.
     pub run_dir: PathBuf,
-    /// The Claude Code executable. Unset means it is looked up on the session's PATH.
+    /// The Claude Code executable. Unset means it is looked up on the login shell's PATH and the fallback folders.
     pub claude_bin: Option<PathBuf>,
     /// The login shell whose environment sessions start from. Unset means the passwd entry's shell.
     pub login_shell: Option<PathBuf>,
@@ -268,24 +268,25 @@ fn setup(message: impl Into<String>) -> anyhow::Error {
     SetupError(message.into()).into()
 }
 
-/// Creates `path` with mode 0700 when missing; refuses one that others can enter.
+/// Creates `path` with mode 0700 when missing; refuses one another user owns or that others can enter.
 fn private_dir(path: &Path) -> anyhow::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(path)
         .map_err(|e| setup(format!("cannot create {}: {e}", path.display())))?;
-    let mode = std::fs::metadata(path)
-        .map_err(|e| setup(format!("cannot read {}: {e}", path.display())))?
-        .permissions()
-        .mode()
-        & 0o777;
+    let meta = std::fs::metadata(path)
+        .map_err(|e| setup(format!("cannot read {}: {e}", path.display())))?;
+    let mode = meta.permissions().mode() & 0o777;
     if mode & 0o077 != 0 {
         return Err(setup(format!(
             "{} has mode {mode:o}: it must not be accessible to group or others (chmod 700 it)",
             path.display()
         )));
+    }
+    if meta.uid() != rustix::process::geteuid().as_raw() {
+        return Err(setup(format!("{} belongs to another user", path.display())));
     }
     Ok(())
 }
@@ -320,7 +321,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         .as_deref()
         .map(check_gateway_address)
         .transpose()
-        .map_err(anyhow::Error::msg)?;
+        .map_err(setup)?;
     let data_dir = absolute(&config.data_dir).map_err(|e| setup(format!("{e:#}")))?;
     let run_dir = absolute(&config.run_dir).map_err(|e| setup(format!("{e:#}")))?;
     private_dir(&data_dir)?;
@@ -380,11 +381,17 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
 
     let login = login::LoginEnv::new(login_shell);
     login.warm();
-    login.until_shell_spawned().await;
     let socket_path = config
         .socket
         .clone()
         .unwrap_or_else(|| run_dir.join("sessiond.sock"));
+    // A socket named outside the run directory is held to the same rule: the folder is this user's, and
+    // group and others cannot enter it. The socket is offered as soon as that check has passed.
+    if let Some(parent) = socket_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        private_dir(parent)?;
+    }
     let _ = std::fs::remove_file(&socket_path);
     let listener = UnixListener::bind(&socket_path)
         .with_context(|| format!("cannot listen on {}", socket_path.display()))?;
@@ -513,26 +520,37 @@ impl Daemon {
 /// token at least 16 characters.
 pub fn read_token(path: &Path) -> anyhow::Result<String> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    let metadata = std::fs::metadata(path)
-        .with_context(|| format!("cannot read the token file {}", path.display()))?;
+    let metadata = std::fs::metadata(path).map_err(|e| {
+        setup(format!(
+            "cannot read the token file {}: {e}",
+            path.display()
+        ))
+    })?;
     let mode = metadata.permissions().mode() & 0o777;
     if mode & 0o077 != 0 {
-        bail!(
+        return Err(setup(format!(
             "the token file {} has mode {mode:o}: it must not be readable by group or others (chmod 600 it)",
             path.display()
-        );
+        )));
     }
     if metadata.uid() != rustix::process::geteuid().as_raw() {
-        bail!("the token file {} belongs to another user", path.display());
+        return Err(setup(format!(
+            "the token file {} belongs to another user",
+            path.display()
+        )));
     }
-    let token = std::fs::read_to_string(path)
-        .with_context(|| format!("cannot read the token file {}", path.display()))?;
+    let token = std::fs::read_to_string(path).map_err(|e| {
+        setup(format!(
+            "cannot read the token file {}: {e}",
+            path.display()
+        ))
+    })?;
     let token = token.trim().to_owned();
     if token.len() < 16 {
-        bail!(
+        return Err(setup(format!(
             "the gateway token in {} is too short: use at least 16 characters",
             path.display()
-        );
+        )));
     }
     Ok(token)
 }
