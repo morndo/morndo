@@ -5,7 +5,7 @@ enum LaneSignal: Sendable {
     case state(HubConnection)
     case snapshot(String, SessionAPI.SessionSnapshot)
     case event(SessionAPI.EventEnvelope)
-    case removed(String)
+    case removed(sessionID: String, reason: String)
     case unreadable
 }
 
@@ -42,6 +42,11 @@ struct CoreLaneRelay: LaneRelay {
             let params: Params
         }
 
+        private struct Unsubscribed: Decodable {
+            let sessionId: String
+            let reason: String
+        }
+
         private let receive: @MainActor @Sendable (LaneSignal) -> Void
         init(_ receive: @escaping @MainActor @Sendable (LaneSignal) -> Void) { self.receive = receive }
 
@@ -63,8 +68,8 @@ struct CoreLaneRelay: LaneRelay {
                     deliver(.event(event.params))
                 } else { deliver(.unreadable) }
             case "session.unsubscribed":
-                if let notice = try? decoder.decode(Envelope<SessionAPI.SessionParams>.self, from: frame) {
-                    deliver(.removed(notice.params.sessionId))
+                if let notice = try? decoder.decode(Envelope<Unsubscribed>.self, from: frame) {
+                    deliver(.removed(sessionID: notice.params.sessionId, reason: notice.params.reason))
                 }
             default: break
             }

@@ -82,6 +82,9 @@ New lanes can use Claude Code or a terminal. Claude Code questions and approvals
 you work. Cut approval requests load their full input before allowing approval. Terminal lanes use SwiftTerm to
 draw the remote PTY's saved screen and forward its keyboard input and window size.
 
+Status-only readers have no lane rows, and links to lanes outside their access return to the shell with a quiet
+notice. If access is revoked while a lane is open, the app clears the lane and returns to the previous page.
+
 ## Round 03 helpers for the UI tests
 
 `scripts/standin-proxy.mjs` (a controllable proxy in front of a stand-in: pause, resume, down, up, feed off) and
