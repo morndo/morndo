@@ -4,7 +4,7 @@
 // Sleeper and the Clock, so the machine's walls are the only walls there are.
 import {
   DATABASES, HEALTH_DEADLINE_MS, PROBATION_MS, advance, beginStep, formatVersion, holdsWrites, judgeHealth,
-  judgeProbation, mayRestore, parseVersion, rollbackRestores, safeToApply,
+  judgeProbation, mayRestore, parseVersion, rollbackRestores, safeToApply, servicesForVersion,
   type BackupRecord, type DatabaseName, type HealthReport, type MigrationStep, type SafePointReport, type SafeWait,
   type Update, type UpdateMark, type UpdateService, type UpdateState, type Version, type Window,
 } from "@morndo/domain";
@@ -38,6 +38,22 @@ export type ApplyDeps = {
 
 // §6.2's walls: the drain's patience, the polls, §6.4's health deadline and probation.
 export type ApplyTiming = { drainMs: number; pollMs: number; healthMs: number; probationMs: number; holdAckMs: number };
+
+// The services this Version runs on a machine that already has `installed`: sessions comes or goes with bin/morndo-sessiond.
+export function servicesFor(installer: Installer, version: string, installed: readonly UpdateService[]): UpdateService[] {
+  return [...servicesForVersion(installed, installer.shipsSessionRuntime(version))];
+}
+
+// Render `wanted`, retire a unit this Version does not run, and enable a unit that is new without starting it.
+export async function placeUnits(deps: ApplyDeps, version: string, installed: readonly UpdateService[], wanted: readonly UpdateService[]): Promise<void> {
+  await deps.services.renderUnits(version, { services: wanted });
+  for (const s of installed) {
+    if (!wanted.includes(s)) await deps.services.retire(s);
+  }
+  const added = wanted.filter(s => !installed.includes(s));
+  if (added.length > 0) await deps.services.enable(added.map(s => `morndo-${s}.service`), { now: false });
+}
+
 export const timingOf = (t?: Partial<ApplyTiming>): ApplyTiming => ({
   drainMs: t?.drainMs ?? 30_000,            // §6.2 step 3's patience with work in flight
   pollMs: t?.pollMs ?? 1_000,
@@ -408,7 +424,10 @@ export async function runRollback(ctx: StepCtx, o: {
       const dropped = deps.revocations.droppedBy(backupOf, db, backText);
       if (dropped.length > 0) return await failed(revocationsDropped(db, dropped, blameText, o.cause));
     }
-    await stopServices(deps, o.running);
+    const installed = [...deps.services.services()];
+    const backSet = servicesFor(deps.installer, backText, installed);
+    const stopping = [...new Set([...o.running, ...installed])];
+    await stopServices(deps, stopping);
     // Again now that nothing runs: a revoke that landed between the check above and the stop lives only in the
     // database the restore would replace. Then the target's services start again and the rollback fails loudly.
     for (const db of restores) {
@@ -420,7 +439,7 @@ export async function runRollback(ctx: StepCtx, o: {
     }
     // The pair goes back as it was recorded (§6.5 step 2): the units, then the links — current first, then
     // previous, so a crash in between leaves both links on the known-good Version.
-    await deps.services.renderUnits(backText, { services: o.running });
+    await placeUnits(deps, backText, installed, backSet);
     deps.installer.swapBack({
       current: backText,
       // The pair as it stood before the attempt being undone: for an update, what preUpdate recorded (no
@@ -430,9 +449,9 @@ export async function runRollback(ctx: StepCtx, o: {
         : ctx.u.preUpdate.previous === null ? null : formatVersion(ctx.u.preUpdate.previous),
     });
     for (const db of restores) deps.backup.restore(backupOf, db);
-    await startServices(deps, o.running);
-    const baseline = o.baseline ?? await baselineNow(deps, o.running);
-    const healthy = await waitHealthy(ctx, o.running, { baseline, target: parseVersion(backText)! });
+    await startServices(deps, backSet);
+    const baseline = o.baseline ?? await baselineNow(deps, backSet);
+    const healthy = await waitHealthy(ctx, backSet, { baseline, target: parseVersion(backText)! });
     if (!healthy.ok) return await failed(`${backText} did not come back healthy: ${healthy.reason}`);
     // Whole again: the hold comes off, the Version is bad here forever (RL7), the Alert says what happened.
     deps.hold.clear();
@@ -464,9 +483,15 @@ export async function runRollback(ctx: StepCtx, o: {
 // starts (review of 2026-10-21). Then the hold comes off, the services start on the old Version, and the attempt ends.
 export async function abandonAttempt(ctx: StepCtx, running: readonly UpdateService[]): Promise<void> {
   const { deps } = ctx;
-  if (ctx.u.mark === "swapping") await deps.services.renderUnits(formatVersion(ctx.u.preUpdate.current), { services: running });
+  let start = [...running];
+  if (ctx.u.mark === "swapping") {
+    const old = formatVersion(ctx.u.preUpdate.current);
+    const installed = [...new Set([...deps.services.services(), ...running])];
+    start = servicesFor(deps.installer, old, installed);
+    await placeUnits(deps, old, installed, start);
+  }
   deps.hold.clear();
-  await startServices(deps, running);
+  await startServices(deps, start);
   finish(ctx, "abandoned");
 }
 

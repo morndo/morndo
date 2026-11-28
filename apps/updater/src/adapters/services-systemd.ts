@@ -6,7 +6,7 @@
 // (systemd.kill(5), systemd 255, the design's U18). The cgroup root and /proc are constructor options so a test
 // walks a fake tree, not this machine's.
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { UPDATE_SCOPE_SERVICES, type UpdateService } from "@morndo/domain";
@@ -170,8 +170,27 @@ export class SystemdServices implements ServiceManager {
     await this.checked(["--user", ...(o?.wait === false ? ["--no-block"] : []), "start", `morndo-update-apply@${version}.service`]);
   }
 
-  async enable(units: readonly string[]): Promise<void> {
-    if (units.length > 0) await this.checked(["--user", "enable", "--now", ...units]);
+  async enable(units: readonly string[], o?: { now?: boolean }): Promise<void> {
+    if (units.length === 0) return;
+    await this.checked(["--user", "enable", ...(o?.now === false ? [] : ["--now"]), ...units]);
+  }
+
+  async retire(s: UpdateService): Promise<void> {
+    const name = unit(s);
+    await this.run("systemctl", ["--user", "stop", name]);
+    await this.run("systemctl", ["--user", "disable", name]);
+    rmSync(join(this.units, name), { force: true });
+    rmSync(join(this.units, `${name}.d`), { recursive: true, force: true });
+    if (s === "sessions") {
+      const listed = await this.run("systemctl", ["--user", "list-units", "morndo-keeper-*", "--all", "--no-legend", "--plain"]);
+      if (listed.code === 0) {
+        for (const line of listed.stdout.split("\n")) {
+          const unitName = line.trim().split(/\s+/)[0] ?? "";
+          if (unitName.startsWith("morndo-keeper-")) await this.run("systemctl", ["--user", "stop", unitName]);
+        }
+      }
+    }
+    await this.checked(["--user", "daemon-reload"]);
   }
 
   async lingerEnabled(): Promise<boolean> {

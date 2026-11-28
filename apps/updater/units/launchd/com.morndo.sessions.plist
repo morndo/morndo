@@ -22,5 +22,9 @@
   <integer>10</integer>
   <key>RunAtLoad</key>
   <true/>
+  <key>StandardOutPath</key>
+  <string>@HOME@/Library/Logs/Morndo/sessions.log</string>
+  <key>StandardErrorPath</key>
+  <string>@HOME@/Library/Logs/Morndo/sessions.log</string>
 </dict>
 </plist>

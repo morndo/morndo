@@ -1,7 +1,7 @@
 // S10: an update brings the session runtime onto a machine that does not have its unit yet, when the
 // target Version ships morndo-sessiond. S11: a Version that does not ship it is not asked for health or a
 // safe point, and a rollback removes the unit.
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";

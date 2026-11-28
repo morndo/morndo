@@ -141,6 +141,8 @@ export class FakeInstaller implements Installer {
   shippedKeySet(): Uint8Array | null { return this.shipped; }
   sweep(): void { this.calls.push({ op: "sweep" }); this.real.sweep(); }
   has(version: string): boolean { return this.real.has(version); }
+  shipsSessionRuntime(version: string): boolean { return this.real.shipsSessionRuntime(version); }
+  binLinks(): { name: string; problem: "missing" | "elsewhere" }[] { return []; }
 
   async unpack(archive: string, version: string, o: { filesSha256: string; maxBytes: number }):
     Promise<{ ok: true } | { ok: false; reason: string }> {

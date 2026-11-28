@@ -93,7 +93,7 @@ It needs `gh` 2.51.0 or newer: the `attestation` command came in 2.49.0 ([releas
 
 ### Update
 
-A machine checks the feed in the background, stages a verified Version, and applies it at a safe point. The default mode is `apply`. The default channel is `stable`. A window never blocks an update you ask for with `morndo update`.
+A machine checks the feed in the background, stages a verified Version, and applies it at a safe point. The update brings the services that Version ships for the machine's role, including the session runtime when the archive contains `morndo-sessiond`; a rollback to a Version that does not ship it removes that service. The default mode is `apply`. The default channel is `stable`. A window never blocks an update you ask for with `morndo update`.
 
 Checks the feed, shows what would change, and asks before applying.
 

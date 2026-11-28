@@ -461,6 +461,23 @@ export function nodeMayApply(p: { rollout: Rollout; node: string; controlPlane: 
 export const UPDATE_SCOPE_SERVICES = ["hub", "fleet", "node", "sessions"] as const;
 export type UpdateService = (typeof UPDATE_SCOPE_SERVICES)[number];
 
+// What `morndo install` writes for a role. Sessions is among them only when the tree ships morndo-sessiond.
+export function servicesForInstall(role: "control-plane" | "node", shipsSessionRuntime: boolean): UpdateService[] {
+  const base: UpdateService[] = role === "control-plane" ? ["hub", "fleet", "node"] : ["node"];
+  return shipsSessionRuntime ? [...base, "sessions"] : base;
+}
+
+// What an update runs on a machine that already has `installed`. Sessions is added when this Version ships the
+// runtime and the machine is a node or the control plane, and removed when this Version does not ship it.
+// A machine with no Morndo service stays empty: there is no role to attach the runtime to.
+export function servicesForVersion(installed: readonly UpdateService[], shipsSessionRuntime: boolean): UpdateService[] {
+  const role = installed.some(s => s === "hub" || s === "fleet" || s === "node" || s === "sessions");
+  const keep = new Set<UpdateService>(installed);
+  if (shipsSessionRuntime && role) keep.add("sessions");
+  else keep.delete("sessions");
+  return UPDATE_SCOPE_SERVICES.filter(s => keep.has(s));
+}
+
 // An Update stops, swaps and starts only Morndo's own services. Anything else a step names — a lane, tmux, another
 // program — is outside the scope and refused, before it runs.
 export function updateTouches(services: readonly string[]): Result<UpdateService[], { outside: string }> {

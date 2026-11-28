@@ -5,7 +5,7 @@
 // SSH-signature verifier, node:crypto's one door (§4.7); this adapter adds no crypto of its own.
 import { execFile } from "node:child_process";
 import { chmodSync, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statfsSync, symlinkSync, writeFileSync, type Dirent } from "node:fs";
-import { dirname, join, relative, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { parseVersion } from "@morndo/domain";
 import { FileListSchema } from "@morndo/protocol";
 import type { Installer, Layout, TreeFinding } from "../application/ports.ts";
@@ -14,6 +14,29 @@ import { SshSigVerifier } from "./verifier-sshsig.ts";
 
 // What the self-test runs: the staged launcher, no shell, and PATH the only thing it inherits.
 export type Run = (cmd: string, args: string[], timeoutMs: number) => Promise<{ code: number; stdout: string }>;
+
+// A native executable is a regular file that can be run and does not start with a shell shebang. Launchers are scripts.
+function nativeExecutable(path: string): boolean {
+  let st: ReturnType<typeof lstatSync>;
+  try { st = lstatSync(path); } catch { return false; }
+  if (!st.isFile() || (st.mode & 0o111) === 0) return false;
+  const head = readFileSync(path).subarray(0, 2);
+  return !(head.length >= 2 && head[0] === 0x23 && head[1] === 0x21);
+}
+
+function pointsAtReleases(resolved: string, releases: string): boolean {
+  if (resolved.split(sep).includes("morndo-releases")) return true;
+  const rel = relative(releases, resolved);
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+// A link we may re-point: it dangles, or it points into this releases directory or another morndo-releases folder.
+function repointLink(link: string, releases: string): boolean {
+  let raw = "";
+  try { raw = readlinkSync(link); } catch { return true; }
+  if (raw.split(/[/\\]/).includes("morndo-releases")) return true;
+  try { return pointsAtReleases(realpathSync(link), releases); } catch { return true; }
+}
 
 const execFileRun: Run = (cmd, args, timeoutMs) =>
   new Promise(resolve => {
@@ -140,14 +163,56 @@ export class DirsInstaller implements Installer {
   }
 
   async selftest(version: string): Promise<{ ok: true } | { ok: false; reason: string }> {
-    const done = await this.run(join(this.staging(version), "bin", "morndo"), ["--version"], 20_000);
-    if (done.code !== 0) return { ok: false, reason: `bin/morndo --version exited ${done.code}` };
-    // The Version, or the Version and its build stamp (`+<commit>`, service-kit's buildLabel, which a released tree
-    // prints because it carries app/build.json): build metadata is not part of the Version (SemVer 2.0.0 §10).
-    const printed = done.stdout.trim();
-    const stamp = printed.startsWith(`${version}+`) ? printed.slice(version.length + 1) : null;
-    const ours = printed === version || (stamp !== null && /^[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*$/.test(stamp));
-    return ours ? { ok: true } : { ok: false, reason: `bin/morndo --version printed ${JSON.stringify(printed)}, not ${version}` };
+    const bin = join(this.staging(version), "bin");
+    const names = ["morndo"];
+    let listed: string[] = [];
+    try { listed = readdirSync(bin); } catch { listed = []; }
+    for (const name of listed) {
+      if (name !== "morndo" && nativeExecutable(join(bin, name))) names.push(name);
+    }
+    for (const name of names) {
+      const done = await this.run(join(bin, name), ["--version"], 20_000);
+      if (done.code !== 0) return { ok: false, reason: `bin/${name} --version exited ${done.code}` };
+      // The Version, or the Version and its build stamp (`+<commit>`, service-kit's buildLabel, which a released tree
+      // prints because it carries app/build.json): build metadata is not part of the Version (SemVer 2.0.0 §10).
+      const printed = done.stdout.trim();
+      const stamp = printed.startsWith(`${version}+`) ? printed.slice(version.length + 1) : null;
+      const ours = printed === version || (stamp !== null && /^[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*$/.test(stamp));
+      if (!ours) return { ok: false, reason: `bin/${name} --version printed ${JSON.stringify(printed)}, not ${version}` };
+    }
+    return { ok: true };
+  }
+
+  shipsSessionRuntime(version: string): boolean {
+    return existsSync(join(this.releases, version, "bin", "morndo-sessiond"))
+      || existsSync(join(this.staging(version), "bin", "morndo-sessiond"));
+  }
+
+  binLinks(): { name: string; problem: "missing" | "elsewhere" }[] {
+    if (this.binDir === null) return [];
+    const current = this.layout().current;
+    if (current === null) return [];
+    let names: string[];
+    try { names = readdirSync(join(this.releases, current, "bin")); } catch { return []; }
+    const out: { name: string; problem: "missing" | "elsewhere" }[] = [];
+    for (const name of names) {
+      const link = join(this.binDir, name);
+      const wanted = relative(this.binDir, join(this.releases, "current", "bin", name));
+      let st: ReturnType<typeof lstatSync> | null = null;
+      try { st = lstatSync(link); } catch { st = null; }
+      if (st === null || !st.isSymbolicLink()) {
+        out.push({ name, problem: st === null ? "missing" : "elsewhere" });
+        continue;
+      }
+      let raw = "";
+      try { raw = readlinkSync(link); } catch { out.push({ name, problem: "missing" }); continue; }
+      if (raw === wanted) continue;
+      let resolved: string | null = null;
+      try { resolved = realpathSync(link); } catch { resolved = null; }
+      if (resolved === null) { out.push({ name, problem: "missing" }); continue; }
+      if (!pointsAtReleases(resolved, this.releases)) out.push({ name, problem: "elsewhere" });
+    }
+    return out;
   }
 
   promote(version: string, record: { manifestSha256: string; filesSha256: string; at: number }): void {
@@ -194,10 +259,10 @@ export class DirsInstaller implements Installer {
     this.linkBins(pair.current);
   }
 
-  // Ship slice S5: every name in the new Version's bin/ has its link in the link folder, through `current`, so a name a
-  // later Version adds (the session runtime's executables) is reachable after the update that brings it. Only links are
-  // ours: a name that is missing gets one, a link that points elsewhere is pointed back, a file that is not a link is a
-  // person's own and stays. The swap itself is already done, so a name that cannot be linked never undoes it.
+  // Every name in the new Version's bin/ has its link in the link folder, through `current`, so a name a later Version
+  // adds is reachable after the update that brings it. A missing name gets a link. A link that points into a releases
+  // folder, or that points nowhere, is pointed back. A person's own symlink, and a file that is not a link, stay.
+  // The swap itself is already done, so a name that cannot be linked never undoes it.
   private linkBins(version: string): void {
     if (this.binDir === null) return;
     let names: string[];
@@ -211,6 +276,7 @@ export class DirsInstaller implements Installer {
         try { st = lstatSync(link); } catch { st = null; }
         if (st !== null && !st.isSymbolicLink()) continue;
         if (st !== null && readlinkSync(link) === target) continue;
+        if (st !== null && !repointLink(link, this.releases)) continue;
         rmSync(link, { force: true });
         symlinkSync(target, link);
       } catch { /* the swap stands; the doctor's reading of the links is where a failure shows */ }

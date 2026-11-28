@@ -6,7 +6,7 @@
 // false here on purpose: launchd stops a job's processes, not a control group, so the tmux server an agent
 // started does not ride along with the job's death — the hazard RL13 guards on systemd has no macOS counterpart.
 import { execFile, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { UPDATE_SCOPE_SERVICES, type UpdateService } from "@morndo/domain";
 import type { ServiceManager } from "../application/ports.ts";
@@ -109,6 +109,9 @@ export class LaunchdServices implements ServiceManager {
     // daemon-reload follows — launchd has none; a start bootstraps whatever plist it finds here. A role, when
     // given, narrows the service plists to that role's — `morndo install`'s rendering for the role asked for.
     // Each plist gets Morndo's mark as its second line, the first comment after the XML declaration.
+    const logs = join(this.home, "Library/Logs/Morndo");
+    mkdirSync(logs, { recursive: true });
+    chmodSync(logs, 0o700);
     const from = join(this.releases, version, "units", "launchd");
     const shipped = this.shipped(from, role);
     if (shipped.length === 0) throw new Error(`${from}: a Version ships no launchd templates`);
@@ -165,15 +168,25 @@ export class LaunchdServices implements ServiceManager {
     }
   }
 
-  async enable(units: readonly string[]): Promise<void> {
+  async enable(units: readonly string[], o?: { now?: boolean }): Promise<void> {
     // The unit names come in systemd's vocabulary (the install names one list for both managers); each maps to
     // the plist launchd knows, the ones with no counterpart skip, and each plist is bootstrapped — which starts
-    // the job too, the `--now` half of enable.
+    // the job too, the `--now` half of enable. `now: false` only enables, and the apply's start bootstraps.
     for (const name of units) {
       const plist = plistOfUnit(name);
       if (plist === null) continue;
+      if (o?.now === false) {
+        await this.checked(["enable", `${this.domainTarget}/${plist.replace(/\.plist$/, "")}`]);
+        continue;
+      }
       await this.checked(["bootstrap", this.domainTarget, join(this.agentsDir, plist)]);
     }
+  }
+
+  async retire(s: UpdateService): Promise<void> {
+    await this.run("launchctl", ["bootout", this.target(s)]);
+    await this.run("launchctl", ["disable", this.target(s)]);
+    rmSync(join(this.agentsDir, `${label(s)}.plist`), { force: true });
   }
 
   async lingerEnabled(): Promise<boolean> {

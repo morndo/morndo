@@ -7,7 +7,7 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import {
-  compareVersions, formatVersion, parseVersion, rollbackRestores, DEFAULT_SOAK_MINUTES,
+  compareVersions, formatVersion, parseVersion, rollbackRestores, servicesForInstall, DEFAULT_SOAK_MINUTES,
   type Channel, type Platform, type ProtocolRange, type UpdateService, type Version, type Window,
 } from "@morndo/domain";
 import { ATTEMPT_ID, KeySetSchema, ManifestSchema, UpdateStatusSchema } from "@morndo/protocol";
@@ -1201,7 +1201,7 @@ export async function runUpdater(
     }
     // The unit files, checked before anything is written too: a unit of one of our names that Morndo did not
     // write is someone's own, and only --force replaces it — kept beside it as <name>.before-morndo.
-    const roleServices: readonly UpdateService[] = parsed.role === "control-plane" ? ["hub", "fleet", "node", "sessions"] : ["node", "sessions"];
+    const roleServices = servicesForInstall(parsed.role, existsSync(join(tree, "bin", "morndo-sessiond")));
     const foreign = await m.foreignUnits(versionText, { services: roleServices }, { tree });   // not installed yet: the tree's own units
     if (foreign.length > 0 && !parsed.force) {
       io.err(`${foreign.join(", ")}: not written by Morndo; move ${foreign.length === 1 ? "it" : "them"} away, or run with --force to keep ${foreign.length === 1 ? "it" : "them"} as <name>.before-morndo; nothing was installed\n`);
@@ -1240,10 +1240,11 @@ export async function runUpdater(
     }
     const UPDATE_UNITS = ["morndo-update.timer", "morndo-update-boot.service", "morndo-update-recover.service", "morndo-update-recover.timer"] as const;
     const joined = existsSync(join(home, ".config/morndo-node/config.json"));
-    // The session runtime needs no join: it starts with the machine, whatever the role.
+    // The session runtime needs no join: it starts with the machine, on a role whose tree ships it.
+    const sessions: readonly UpdateService[] = roleServices.includes("sessions") ? ["sessions"] : [];
     const startable: readonly UpdateService[] = parsed.role === "control-plane"
-      ? ["hub", "fleet", ...(joined ? (["node"] as const) : []), "sessions"]
-      : [...(joined ? (["node"] as const) : []), "sessions"];
+      ? ["hub", "fleet", ...(joined ? (["node"] as const) : []), ...sessions]
+      : [...(joined ? (["node"] as const) : []), ...sessions];
     await m.enable([...UPDATE_UNITS, ...startable.map(s => `morndo-${s}.service`)]);
     io.out(`Morndo ${versionText} installed (${parsed.role}, channel ${parsed.channel}).\n`);
     // §10.3's last step: the Feed read and verified, so its word is on record from the first minute. Only that: no

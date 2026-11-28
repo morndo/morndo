@@ -86,6 +86,10 @@ export interface Installer {
   installRecord(version: string): { manifestSha256: string | null } | null;
   /** Free bytes on the file system holding the releases directory. */
   freeBytes(): number;
+  /** Whether `<version>/bin/morndo-sessiond` is in the releases (or still staging). A Version without it has no sessions unit. */
+  shipsSessionRuntime(version: string): boolean;
+  /** bin/ names whose link in the link folder is missing or does not point at this install's current. Empty when this installer links nothing. */
+  binLinks(): { name: string; problem: "missing" | "elsewhere" }[];
 }
 
 export type TrustState = { keySet: KeySet | null; highestFeedSeq: { stable: number; latest: number } };
@@ -210,7 +214,7 @@ export interface Clock { now(): number }
 
 // The machine's services (§4.6 ServiceManager). The adapters are systemd and launchd; tests fake it.
 export interface ServiceManager {
-  /** The Morndo services this machine runs, of hub, fleet, node. */
+  /** The Morndo services this machine has a unit for, of hub, fleet, node and sessions. */
   services(): UpdateService[];
   stop(s: UpdateService): Promise<void>;
   start(s: UpdateService): Promise<void>;
@@ -232,8 +236,11 @@ export interface ServiceManager {
    *  own record, not this caller, tells how the walk ended. */
   runApply(version: string, o?: { wait?: boolean }): Promise<void>;
   /** `morndo install`'s last act: enable and start the update timers, the boot and recovery units, and the
-   *  role's own services (systemd enable --now; launchd bootstraps the plists). */
-  enable(units: readonly string[]): Promise<void>;
+   *  role's own services (systemd enable --now; launchd bootstraps the plists). `now: false` enables without
+   *  starting, so an update can bring a new unit and still start the set in its own order. */
+  enable(units: readonly string[], o?: { now?: boolean }): Promise<void>;
+  /** Stop, disable and remove one unit. For sessions, also end every morndo-keeper-* unit. A missing unit is not an error. */
+  retire(s: UpdateService): Promise<void>;
   /** Whether the user's services keep running after logout (systemd linger): `morndo install` refuses without it. */
   lingerEnabled(): Promise<boolean>;
 }

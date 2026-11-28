@@ -115,6 +115,8 @@ export class TapedInstaller implements Installer {
   shippedKeySet(): Uint8Array | null { return this.real.shippedKeySet(); }
   sweep(): void { this.real.sweep(); }
   has(version: string): boolean { return this.real.has(version); }
+  shipsSessionRuntime(version: string): boolean { return this.real.shipsSessionRuntime(version); }
+  binLinks(): { name: string; problem: "missing" | "elsewhere" }[] { return this.real.binLinks(); }
   async unpack(archive: string, version: string, o: { filesSha256: string; maxBytes: number }) { return this.real.unpack(archive, version, o); }
   async selftest(version: string) { return this.real.selftest(version); }
   promote(version: string, record: { manifestSha256: string; filesSha256: string; at: number }): void { this.real.promote(version, record); }
@@ -218,10 +220,16 @@ export class FakeServices implements ServiceManager {
     if (this.runApplyScript !== null) await this.runApplyScript(version);
   }
 
-  async enable(units: readonly string[]): Promise<void> {
+  async enable(units: readonly string[], _o?: { now?: boolean }): Promise<void> {
     this.calls.push({ op: "enable" });
     this.enables.push([...units]);
     this.tape.push(`enable:${units.join(",")}`);
+  }
+
+  async retire(s: UpdateService): Promise<void> {
+    this.die.check("retire");
+    this.tape.push(`retire:${s}`);
+    this.running = this.running.filter(name => name !== s);
   }
 
   async lingerEnabled(): Promise<boolean> {
