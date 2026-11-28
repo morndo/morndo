@@ -14,7 +14,7 @@
 // can take: a row fleet.db refuses (busy past its timeout, or full) is logged with what it would have said, and never
 // takes the outcome's place (B6 V21; OWASP Logging Cheat Sheet: "Ensure failures in the logging processes/systems do
 // not prevent the application from otherwise running", read 2026-10-07).
-import { CAP_SESSIONS, KEYED_OPS, LIMITS, NODE_NAME, OP_ARGS, parseBody, parseWorkerId, type OpName, type OpResult } from "@morndo/protocol";
+import { CAP_SESSIONS, KEYED_OPS, LIMITS, NODE_NAME, OP_ARGS, parseBody, parseWorkerId, sessionTitle, type OpName, type OpResult } from "@morndo/protocol";
 import type { Audit } from "../adapters/audit.ts";
 import type { Logger } from "../adapters/log.ts";
 import type { Connections } from "./connections.ts";
@@ -107,8 +107,8 @@ export class Router {
       a.expect = { server: parseWorkerId(workerId)?.server ?? "", window: lane };
     }
     if (KEYED_OPS.has(op) && o.key === undefined) return refuse(failed("bad_args", `${op} needs a key, so a retry can never act twice`), node);
-    // session.item is a read, so it is not keyed. Callers that always send a key still get the item; the key is not a done key.
-    if (!KEYED_OPS.has(op) && o.key !== undefined && op !== "session.item") return refuse(failed("bad_args", `${op} takes no key`), node);
+    // session.item and session.action are reads. A key on either is ignored, so a caller that always sends one still gets the answer.
+    if (!KEYED_OPS.has(op) && o.key !== undefined && op !== "session.item" && op !== "session.action") return refuse(failed("bad_args", `${op} takes no key`), node);
     // The op's own arguments, with the worker and expectation filled in, against the schema the agent decodes them with
     // (spec 5.3): what doesn't fit is refused here and never sent; what fits is sent as checked, so a field OP_ARGS
     // doesn't know never reaches the node.
@@ -116,6 +116,10 @@ export class Router {
     if (checked === null) return refuse(failed("bad_args", `arguments that don't fit ${op}`), node);
     const timeoutMs = Math.min(o.timeoutMs ?? DEFAULT_TIMEOUT_OF[op] ?? DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS);
     if (op.startsWith("session.")) {
+      const person = checked.as;
+      if (person !== null && typeof person === "object" && (person as { personId?: unknown }).personId === "morndo-node") {
+        return refuse(failed("bad_args", "morndo-node is the agent's session link, not a person"), node);
+      }
       const status = this.#connections.status(node);
       if (status !== "online") return refuse(failed("node_offline", `node ${node} is ${status}`), node);
       const caps = this.#connections.capsOf(node);
@@ -123,7 +127,7 @@ export class Router {
     }
     const send = () => this.#connections.request(node, op, checked, { timeoutMs, ...(o.key === undefined ? {} : { key: o.key }) });
     if (op === "session.create" && typeof checked.title === "string") {
-      const name = checked.title;
+      const name = sessionTitle(checked.title);
       const taken = this.#lanes.get(name);
       if (taken) return refuse(failed("name_taken", `a lane named ${JSON.stringify(taken.name)} is registered on node ${taken.node}`), node);
       if (this.#reserved(name)) return refuse(failed("name_taken", `a lane named ${JSON.stringify(name)} is being started`), node);

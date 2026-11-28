@@ -204,7 +204,7 @@ export type OpArgs = {
   "signin.code": z.output<typeof SignInCodeArgs>;
   "signin.status": z.output<typeof SignInIdArgs>;
   "signin.cancel": z.output<typeof SignInIdArgs>;
-  "session.create": { as: { personId: string }; title: string; cwd: string; engine: "claude" | "pty"; account?: string; model?: string; effort?: string; permissionMode?: string; prompt?: string };
+  "session.create": { as: { personId: string }; title: string; cwd: string; engine: "claude" | "pty"; account?: string; model?: string; effort?: string; permissionMode?: string; prompt?: string; cols?: number; rows?: number };
   "session.list": { as: { personId: string } };
   "session.get": { as: { personId: string }; sessionId: string };
   "session.send": { as: { personId: string }; sessionId: string; text: string };
@@ -291,8 +291,9 @@ export const KEYED_OPS: ReadonlySet<OpName> = new Set<OpName>([
   // must never hold its ciphertext (ADR-0039).
   "signin.start",
   // Session lanes (ADR-0046). input and resize are unkeyed, like keystrokes: a retry would write twice.
+  // session.action is a read: a retry asks again and gets the whole action, input included.
   "session.create", "session.send", "session.answer", "session.interrupt", "session.stop", "session.restart",
-  "session.remove", "session.setModel", "session.setPermissionMode", "session.action",
+  "session.remove", "session.setModel", "session.setPermissionMode",
 ]);
 // A fresh passkey. Narrowing (off, a lower budget, a deny) is not in this set. update.apply moves a whole node to
 // another Version, so it takes one too (updates §5.4).
@@ -507,6 +508,13 @@ export const OP_NAMES = [
 const person = () => z.object({ personId: z.string().check(z.regex(/^[a-z0-9][a-z0-9-]{0,63}$/)) });
 const sessionEngine = () => z.enum(["claude", "pty"]);
 const sessionWord = () => z.string().check(z.minLength(1), z.maxLength(128));
+// A session title on the inventory and in the lane registry: control characters become spaces, the ends are trimmed,
+// and what remains is at most the window-name length. Empty becomes "session", so one title cannot sink the frame.
+export function sessionTitle(title: string): string {
+  const cleaned = title.replace(/\p{Cc}/gu, " ").trim();
+  const cut = Array.from(cleaned).slice(0, 200).join("");
+  return cut.length > 0 ? cut : "session";
+}
 // session.send is bounded by the frame, not by maxMessageText: 600_000 characters still parses, and the fleet
 // refuses the frame as too_large.
 const sessionText = () => z.string().check(z.minLength(1), z.maxLength(1_000_000));
@@ -584,6 +592,8 @@ export const OP_ARGS = {
     as: person(), title: windowName(), cwd: absolutePath(), engine: sessionEngine(),
     account: z.exactOptional(account()), model: z.exactOptional(sessionWord()), effort: z.exactOptional(sessionWord()),
     permissionMode: z.exactOptional(sessionWord()), prompt: z.exactOptional(sessionText()),
+    cols: z.exactOptional(z.int().check(z.gte(1), z.lte(1000))),
+    rows: z.exactOptional(z.int().check(z.gte(1), z.lte(1000))),
   }),
   "session.list": z.object({ as: person() }),
   "session.get": z.object({ as: person(), sessionId: sessionId() }),

@@ -348,7 +348,7 @@ jobs:
 
       - name: Session lanes against the built daemon
         env:
-          MORNDO_SESSIONS_BIN: target/release
+          MORNDO_SESSIONS_BIN: ${{ github.workspace }}/target/release
         run: npx vitest run --project sessiond
 
       - run: node scripts/sessions-check.ts --bin target/release --times
