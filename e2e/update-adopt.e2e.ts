@@ -28,6 +28,8 @@ const CONTAINER = `morndo-c6-adopt-e2e-${randomBytes(4).toString("hex")}`;
 const PUBLISHED = parsePublished(process.argv.slice(2));
 const SIGNER_ID = "release@morndo.github.io";                     // install.sh's own identity and namespace
 const OWNER = ownerText(ownerOf(process.pid));                    // this run, as its container's label names it
+// A host whose AppArmor profile forbids the entrypoint's cgroup remount cannot boot the machine. Off unless asked for.
+const looseProfile = process.env.E2E_APPARMOR_UNCONFINED === "1" ? ["--security-opt", "apparmor=unconfined"] : [];
 
 function docker(args: string[], o: { timeoutMs?: number } = {}): { code: number; out: string; err: string } {
   const done = spawnSync("docker", args, { encoding: "utf8", timeout: o.timeoutMs ?? 300_000, maxBuffer: 64 * 1024 * 1024 });
@@ -158,7 +160,7 @@ try {
 
   const startedRun = docker([
     "run", "-d", "--name", CONTAINER, "--label", `${LABEL}=1`, "--label", `${OWNER_LABEL}=${OWNER}`,
-    "--cap-add", "SYS_ADMIN", "--cap-drop", "AUDIT_WRITE", "--cgroupns=private",
+    "--cap-add", "SYS_ADMIN", "--cap-drop", "AUDIT_WRITE", "--cgroupns=private", ...looseProfile,
     "-e", "container=docker", "--tmpfs", "/run", "--tmpfs", "/run/lock", "--tmpfs", "/tmp",
     IMAGE,
   ]);
