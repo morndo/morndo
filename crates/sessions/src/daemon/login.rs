@@ -42,6 +42,8 @@ pub(super) struct LoginEnv {
     shell: Option<PathBuf>,
     cache: Mutex<Option<Cache>>,
     logged_fallback: AtomicBool,
+    /// One shell read at a time, shared by the start-up read and the first session.
+    flight: tokio::sync::Mutex<()>,
 }
 
 impl std::fmt::Debug for LoginEnv {
@@ -58,11 +60,25 @@ impl LoginEnv {
             shell,
             cache: Mutex::new(None),
             logged_fallback: AtomicBool::new(false),
+            flight: tokio::sync::Mutex::new(()),
         })
+    }
+
+    /// Starts the login-shell read when the daemon starts, on its own thread so the process is
+    /// created even while this runtime is still binding its socket. The daemon answers while it runs.
+    pub(super) fn warm(self: &Arc<Self>) {
+        let login = Arc::clone(self);
+        let handle = tokio::runtime::Handle::current();
+        std::thread::spawn(move || {
+            handle.block_on(async move {
+                let _ = login.base().await;
+            });
+        });
     }
 
     /// The base environment for a session, before the session's own variables. Reused for ten minutes.
     pub(super) async fn base(&self) -> BTreeMap<String, String> {
+        let _flight = self.flight.lock().await;
         let daemon = daemon_env();
         if let Some(ready) = self.cached(&daemon) {
             return ready;
@@ -116,10 +132,31 @@ pub(super) fn with_session(
     base
 }
 
-/// `claude` on `env`'s PATH, or `explicit` when `--claude-bin` named one. The error lists directories, never values.
+/// Directories a missing CLI may be named by: the login shell's PATH, then the fallback folders.
+/// A directory that appears only in a session's own PATH is not among them.
+pub(super) fn search_dirs(base: &BTreeMap<String, String>) -> Vec<String> {
+    let mut dirs = Vec::new();
+    if let Some(path) = base.get("PATH") {
+        for dir in path.split(':').filter(|dir| !dir.is_empty()) {
+            if !dirs.iter().any(|have: &String| have == dir) {
+                dirs.push(dir.to_owned());
+            }
+        }
+    }
+    for dir in usual_dirs(base.get("HOME").map(String::as_str)) {
+        if !dirs.iter().any(|have| have == &dir) {
+            dirs.push(dir);
+        }
+    }
+    dirs
+}
+
+/// `claude` on `env`'s PATH, or `explicit` when `--claude-bin` named one. The error lists `announce`
+/// (the login shell's folders and the fallbacks), never a directory that exists only on the session's PATH.
 pub(super) fn find_agent(
     explicit: Option<&Path>,
     env: &BTreeMap<String, String>,
+    announce: &[String],
 ) -> Result<PathBuf, String> {
     if let Some(path) = explicit {
         return Ok(path.to_path_buf());
@@ -133,10 +170,15 @@ pub(super) fn find_agent(
             return Ok(candidate);
         }
     }
-    let where_ = if looked.is_empty() {
+    let named: &[String] = if announce.is_empty() {
+        &looked
+    } else {
+        announce
+    };
+    let where_ = if named.is_empty() {
         "(no PATH)".to_owned()
     } else {
-        looked.join(", ")
+        named.join(", ")
     };
     Err(format!(
         "the agent CLI claude was not found; looked in {where_}"

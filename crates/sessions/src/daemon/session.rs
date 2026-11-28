@@ -553,9 +553,10 @@ impl Actor {
         let run_dir = self.dir.run(run);
         let socket = launch::keeper_socket(&self.ctx.run_dir, &self.meta.short, run);
         let base = self.ctx.login.base().await;
+        let announce = super::login::search_dirs(&base);
         let env = super::login::with_session(base, &self.env);
         let claude_bin = if self.meta.engine == Engine::Claude {
-            match super::login::find_agent(self.ctx.claude_bin.as_deref(), &env) {
+            match super::login::find_agent(self.ctx.claude_bin.as_deref(), &env, &announce) {
                 Ok(path) => path,
                 Err(message) => {
                     self.fail_start(&message);
