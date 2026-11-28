@@ -50,8 +50,7 @@ final class Round3Tests: XCTestCase {
         waitExists(app.el("brief.decision.d2.approve"))
         try await Standin(base: standin).act(["type": "decision.decline", "decisionId": "d2"])  // another client got there first
         app.el("brief.decision.d2.approve").click()
-        waitExists(app.el("brief.failure"), timeout: 10)
-        XCTAssertFalse(app.el("brief.failure").label.isEmpty, "the refusal is said in words")
+        waitText(app.el("brief.failure"), contains: "settled", timeout: 10)  // the hub's own words: "The decision is already settled."
         waitExists(app.el("brief.decision.d2.done"), timeout: 10)
     }
 
@@ -65,7 +64,7 @@ final class Round3Tests: XCTestCase {
         waitExists(app.el("decision.approve"))
         try await Standin(base: standin).act(["type": "decision.decline", "decisionId": "d3"])
         app.el("decision.approve").click()
-        waitExists(app.el("decision.failure"), timeout: 10)
+        waitText(app.el("decision.failure"), contains: "settled", timeout: 10)
         waitText(app.el("decision.state"), contains: "Declined", timeout: 10)
     }
 

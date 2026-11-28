@@ -168,6 +168,7 @@ struct FailureLine: View {
         HStack(spacing: 10) {
             Dot(color: Palette.warn)
             Text(words).font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.text2).fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier(id)
             Spacer(minLength: 8)
             Button("Dismiss", action: dismiss)
                 .buttonStyle(PillButtonStyle(kind: .quiet, small: true))
@@ -177,7 +178,6 @@ struct FailureLine: View {
         .padding(.vertical, 8)
         .background(Palette.surface)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(words)
-        .accessibilityIdentifier(id)
+        .accessibilityIdentifier("\(id).line")
     }
 }
