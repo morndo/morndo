@@ -173,11 +173,13 @@ export class DirsInstaller implements Installer {
     for (const name of names) {
       const done = await this.run(join(bin, name), ["--version"], 20_000);
       if (done.code !== 0) return { ok: false, reason: `bin/${name} --version exited ${done.code}` };
-      // The Version, or the Version and its build stamp (`+<commit>`, service-kit's buildLabel, which a released tree
-      // prints because it carries app/build.json): build metadata is not part of the Version (SemVer 2.0.0 §10).
+      // The launcher prints the Version alone. A native binary prints its name and then the Version
+      // (`morndo-keeper 0.1.0`), so the Version is that line's last word. A build stamp (`+<commit>`,
+      // service-kit's buildLabel) is not part of the Version (SemVer 2.0.0 §10).
       const printed = done.stdout.trim();
-      const stamp = printed.startsWith(`${version}+`) ? printed.slice(version.length + 1) : null;
-      const ours = printed === version || (stamp !== null && /^[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*$/.test(stamp));
+      const word = name === "morndo" ? printed : (printed.split(/\s+/).findLast(part => part !== "") ?? "");
+      const stamp = word.startsWith(`${version}+`) ? word.slice(version.length + 1) : null;
+      const ours = word === version || (stamp !== null && /^[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*$/.test(stamp));
       if (!ours) return { ok: false, reason: `bin/${name} --version printed ${JSON.stringify(printed)}, not ${version}` };
     }
     return { ok: true };
