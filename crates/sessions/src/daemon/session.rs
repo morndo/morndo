@@ -12,8 +12,8 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use session_api::{
     AnswerParams, ClaudeInfo, CreateParams, Engine, ErrorCode, ErrorObject, Event, EventEnvelope,
-    Item, NoticeLevel, RequestId, Response, SessionInfo, SessionState, SubscribeMode, SubscribeResult,
-    Timestamp,
+    Item, NoticeLevel, RequestId, Response, SessionInfo, SessionState, SubscribeMode,
+    SubscribeResult, Timestamp,
 };
 use tokio::io::AsyncWriteExt;
 use tokio::net::UnixStream;
@@ -745,7 +745,10 @@ impl Actor {
         // no keeper answers: what its log holds is all there will be
         self.catch_up_from_file();
         if !matches!(self.state(), SessionState::Exited | SessionState::Failed) {
-            self.synthetic_end("the process's keeper is gone and left no exit record", false);
+            self.synthetic_end(
+                "the process's keeper is gone and left no exit record",
+                false,
+            );
         }
     }
 
@@ -1050,7 +1053,10 @@ impl Actor {
         self.link = None;
         self.catch_up_from_file();
         if !self.is_final() {
-            self.synthetic_end("the process's keeper went away without an exit record", false);
+            self.synthetic_end(
+                "the process's keeper went away without an exit record",
+                false,
+            );
         }
         self.ended();
     }
