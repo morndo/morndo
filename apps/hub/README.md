@@ -49,6 +49,24 @@ Scan the QR with the phone's camera. The app shows the hub identity: compare it 
 | `MORNDO_CONTROL_PLANE_NODE` | unset | The fleet node name of the node agent that runs beside the hub, on the control plane's own machine. The Updates page shows that machine once, as "This machine", instead of again as a node with a rollback hint. Not `MORNDO_ENGINE_NODE`: that names where the engine lanes run, which can be another machine. If that node is offline, rolled back or above the control plane, the "This machine" row says so. Trimmed and lower-cased (node names are `a-z0-9-`); a name the fleet does not list is warned once in the log. Unset: every node keeps its own row. |
 | `MORNDO_ENGINES` | none (no Engines page) | The engine layer's CLI, `engine-layer/bin/engines` (ADR-0013). The Engines page reads and writes the per-role provider settings only through it; its own `ENGINES_CONFIG` and `ENGINES_STATE` pass through. |
 
+## Cockpit
+
+The Mac app reads these routes. They answer from this hub's own records: the office name, the time zone setting, the lane roster, and how many asks are open. A caller is the device cookie, the same session as `/api`. A later device bearer joins that check. Errors are the cockpit contract's ApiError. `?as=` is refused: the hub has one principal. A route this hub does not serve yet is 404.
+
+| Method | Path | What |
+|---|---|---|
+| GET | `/api/cockpit/workspace` | office name, time zone, the dev module, the owner |
+| GET | `/api/cockpit/sidebar` | one lane per roster lane |
+| GET | `/api/cockpit/lanes/{id}` | that lane; a tmux lane has no session |
+| GET | `/api/cockpit/brief` | how many asks wait; no decisions |
+| GET | `/api/cockpit/decisions` | an empty queue |
+| GET | `/api/cockpit/decisions/{id}` | 404 |
+| GET | `/api/cockpit/models` | an empty list |
+| GET | `/api/cockpit/skills` | an empty list |
+| GET | `/api/cockpit/threads/{id}` | 404 until the Manager's record |
+| WS | `/api/cockpit/feed?after=` | a reset, then a lane change when the roster changes one the sidebar shows |
+| POST | `/api/cockpit/actions` | refused, and nothing is done |
+
 ## Desktop app (ADR-0006)
 
 From 900px wide the app is a Slack-style client: the manager as a direct message, one channel per agent (sections Working and Idle), Activity for everything that needs you, a Screen tab and side panel for the live terminal, and a composer that types into the agent. Sending needs Face ID or Touch ID from the last 10 minutes; the hub pastes only when no menu is open and the agent's input line is empty, and audits each send by length and hash. Shortcuts: Ctrl+K search, Alt+↑/↓ next agent.
