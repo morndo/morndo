@@ -78,6 +78,8 @@ export type InProcessHub = {
 // as the projector would flag them.
 export async function startInProcessHub(o: {
   limits?: Limits; heartbeatMs?: number; now?: () => number; observation?: ObservationService;
+  // `officeName`: MORNDO_OFFICE_NAME for this hub. Absent, or null: unset, so the hub uses the host name.
+  officeName?: string | null;
   profiles?: () => ReadonlyMap<string, AccountProfile>;
   // S3 (plan 4.5 item 4): where a lane runs, as main.ts reads it from the fleet's lane list (a test's own).
   laneNode?: (lane: string) => string | null;
@@ -116,7 +118,7 @@ export async function startInProcessHub(o: {
   // No identity required, so callers can differ by header; the gate itself is tested elsewhere.
   const config: Config = {
     dataDir: dir, port: 0, origin: ORIGIN, rpId: "hub.example.test", rpName: "Morndo",
-    requireProxyIdentity: false, principalLogin: null, tmuxSocket: null, tmuxSession: null, claudeDir: null, webDir: web, officeName: null, pollMs: 1000, quietAfterMs: 1000,
+    requireProxyIdentity: false, principalLogin: null, tmuxSocket: null, tmuxSession: null, claudeDir: null, webDir: web, officeName: o.officeName ?? null, pollMs: 1000, quietAfterMs: 1000,
     managerWindow: "manager", ledgerPath: null, poolUsageFile: null, paneLock: null, vnc: null, filesDir: join(dir, "files"), inboxDir: join(dir, "inbox"),
     ...(o.readingsGate ? { usageReadingsGate: o.readingsGate } : {}),
   };
