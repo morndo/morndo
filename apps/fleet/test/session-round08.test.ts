@@ -152,7 +152,7 @@ describe("a node that reconnects without sessions", () => {
   it("ends the subscription on the fleet and sends the node nothing", () => {
     const sent: Record<string, unknown>[] = [];
     let speaks = true;
-    const lanes = new SessionLanes((_node, m) => { sent.push(m as unknown as Record<string, unknown>); return true; }, undefined, () => speaks);
+    const lanes = new SessionLanes((_node, m) => { sent.push(m as unknown as Record<string, unknown>); return true; }, () => speaks);
     const a = socket();
     lanes.client(a.ws as never, { t: "sub", node: "pc", sessionId: SID });
     speaks = false;

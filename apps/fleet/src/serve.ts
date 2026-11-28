@@ -28,7 +28,6 @@ import { StickyLanesStore } from "./adapters/sticky-lanes-store.ts";
 import { StoreSeqsStore } from "./adapters/store-seqs.ts";
 import { RolloutsStore } from "./adapters/rollouts-store.ts";
 import { startAgentEndpoint } from "./adapters/agent-endpoint.ts";
-import { stuckSocket } from "./adapters/socket-pause.ts";
 import { Connections } from "./application/connections.ts";
 import { SessionLanes } from "./application/session-lanes.ts";
 import { Deliveries } from "./application/deliveries.ts";
@@ -198,7 +197,6 @@ export async function startFleet(config: FleetConfig, o: FleetOptions = {}): Pro
   events.subscribe(e => { if (e.t === "delivery") laneEventsPush.delivery(e.body as Delivery); });
   const sessionLanes = new SessionLanes(
     (node, m) => connections.sendTo(node, m),
-    ws => stuckSocket(ws),
     node => connections.capsOf(node).includes(CAP_SESSIONS),
   );
   const router = new Router({ connections, lanes, audit, log });

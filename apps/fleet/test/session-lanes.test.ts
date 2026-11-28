@@ -1,6 +1,7 @@
 // Session lanes at the fleet (ADR-0046, D3, D4, D6–D8). The scripted agent is a peer of today's fleet, so a frame
 // the fleet does not know closes the socket at once. These tests fail on that, or on POST /v1/op answering
 // `unknown op`, before any wait of their own.
+import type { Socket } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -275,33 +276,36 @@ describe("the session subscription socket", () => {
       sub = frames(agent).find(m => m.t === "session.sub");
       if (!sub) await delay(20);
     }
-    // The paused client does not read. The other one does, and that drain is what earns the next grant.
-    slow.ws.pause();
+    // Stop the slow client at the TCP socket. ws.pause() would only set this process's isPaused flag, which
+    // production never sees; the fleet has to notice the bytes it cannot write.
+    const paused = (slow.ws as WebSocket & { _socket?: Socket })._socket;
+    if (!paused) throw new Error("the session socket has no underlying socket");
+    paused.pause();
     const pad = "z".repeat(64 * 1024);
     const granted = () => frames(agent).filter(m => m.t === "session.credit").reduce((n, m) => n + Number(m.n ?? 0), 0);
+    const evs = (sock: { received: Record<string, unknown>[] }) => sock.received.filter(m => m.t === "ev");
     let budget = Number(sub?.credit ?? 0);
     let seq = 0;
+    const target = 160;
     const until = Date.now() + 12000;
-    while (Date.now() < until && !slow.received.some(m => m.t === "end" && m.reason === "resync")) {
+    while (Date.now() < until && seq < target) {
       if (seq >= budget) {
-        const drain = Date.now() + 1000;
-        while (Date.now() < drain && fast.received.filter(m => m.t === "ev").length < seq && !slow.received.some(m => m.t === "end")) await delay(5);
         const have = granted();
-        const wait = Date.now() + 1000;
-        while (Date.now() < wait && granted() === have && !slow.received.some(m => m.t === "end")) await delay(5);
+        while (Date.now() < until && (evs(fast).length < seq || granted() === have)) await delay(10);
         if (granted() === have) break;
         budget += granted() - have;
       }
       seq += 1;
       agent.send({ v: 1, t: "ev.session", subId: sub?.subId, seq, event: { type: "note", text: pad } });
-      if (seq > 200) break;
     }
+    await delay(250);
+    paused.resume();
+    const saw = Date.now() + 2000;
+    while (Date.now() < saw && !slow.received.some(m => m.t === "end" && m.reason === "resync")) await delay(20);
     expect(slow.received.filter(m => m.t === "end")).toEqual([expect.objectContaining({ t: "end", reason: "resync" })]);
-    const after = fast.received.filter(m => m.t === "ev").length;
-    agent.send({ v: 1, t: "ev.session", subId: sub?.subId, seq: seq + 1, event: { type: "state", state: "idle" } });
-    const more = Date.now() + 1000;
-    while (Date.now() < more && fast.received.filter(m => m.t === "ev").length <= after) await delay(20);
-    expect(fast.received.filter(m => m.t === "ev").length).toBeGreaterThan(after);
+    const caught = Date.now() + 2000;
+    while (Date.now() < caught && evs(fast).length < seq) await delay(20);
+    expect(evs(fast).map(m => m.seq)).toEqual(Array.from({ length: seq }, (_, i) => i + 1));
     expect(frames(agent).some(m => m.t === "session.credit")).toBe(true);
     fast.close();
     slow.close();

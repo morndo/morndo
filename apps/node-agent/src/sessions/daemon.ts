@@ -5,7 +5,7 @@ import { accessSync, constants, existsSync, lstatSync, realpathSync, statSync, w
 import { createConnection, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { deniedBy, denyConfigFromEnv, denyRoots, resolvedRoots } from "@morndo/node-ops";
-import { formatSessionLaneId, OP_RESULTS, parseBody, sessionTitle, type AgentMessage, type FleetMessage, type OpArgs, type OpResult, type SessionSummary } from "@morndo/protocol";
+import { formatSessionLaneId, LIMITS, OP_RESULTS, parseBody, sessionTitle, type AgentMessage, type FleetMessage, type OpArgs, type OpResult, type SessionSummary } from "@morndo/protocol";
 import type { Spool } from "../relay/spool.ts";
 import { effect, fail, ok, read, type OpTable, type Outcome } from "../ops/executor.ts";
 
@@ -256,7 +256,8 @@ class Link {
   }
 }
 
-type LiveSub = { subId: string; sessionId: string; credit: number; lastSent: number; active: boolean; queue: { seq: number; event: Record<string, unknown> }[]; replaying: boolean; replayUntil: number };
+type Queued = { seq: number; event: Record<string, unknown>; bytes: number };
+type LiveSub = { subId: string; sessionId: string; credit: number; lastSent: number; active: boolean; queue: Queued[]; queuedBytes: number; replaying: boolean; replayUntil: number };
 
 export type SessionDaemonOptions = { node: string; home: string; stateDir: string; sessiond?: string; log: { warn(m: string, e?: unknown): void } };
 
@@ -413,7 +414,7 @@ export class SessionDaemon {
         this.#subs.delete(id);
       }
       const sub: LiveSub = {
-        subId: msg.subId, sessionId: msg.sessionId, credit: msg.credit, lastSent: (msg.fromSeq ?? 1) - 1, active: true, queue: [],
+        subId: msg.subId, sessionId: msg.sessionId, credit: msg.credit, lastSent: (msg.fromSeq ?? 1) - 1, active: true, queue: [], queuedBytes: 0,
         replaying: msg.fromSeq !== undefined, replayUntil: 0,
       };
       this.#subs.set(msg.subId, sub);
@@ -647,13 +648,16 @@ export class SessionDaemon {
     if (!this.#replay(sessionId, seq)) this.#lane(sessionId, seq, event);
     for (const sub of this.#subs.values()) {
       if (sub.sessionId !== sessionId || !sub.active || seq <= sub.lastSent) continue;
-      if (sub.queue.length >= 2000) {
+      const bytes = Buffer.byteLength(JSON.stringify(event));
+      if (sub.queue.length >= 2000 || sub.queuedBytes + bytes > LIMITS.eventsBufferBytes) {
         sub.queue = [];
+        sub.queuedBytes = 0;
         sub.active = false;
         this.#emit({ v: 1, t: "ev.session.end", subId: sub.subId, reason: "resync" });
         continue;
       }
-      sub.queue.push({ seq, event });
+      sub.queue.push({ seq, event, bytes });
+      sub.queuedBytes += bytes;
       this.#flush(sub);
     }
   }
@@ -662,9 +666,14 @@ export class SessionDaemon {
     sub.queue.sort((a, b) => a.seq - b.seq);
     while (sub.credit > 0 && sub.queue.length > 0) {
       const next = sub.queue[0];
-      if (!next || next.seq <= sub.lastSent) { sub.queue.shift(); continue; }
+      if (!next || next.seq <= sub.lastSent) {
+        const dropped = sub.queue.shift();
+        if (dropped) sub.queuedBytes -= dropped.bytes;
+        continue;
+      }
       if (sub.lastSent > 0 && next.seq !== sub.lastSent + 1) break;
       sub.queue.shift();
+      sub.queuedBytes -= next.bytes;
       sub.credit -= 1;
       sub.lastSent = next.seq;
       this.#emit({ v: 1, t: "ev.session", subId: sub.subId, seq: next.seq, event: next.event });

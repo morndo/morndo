@@ -58,7 +58,7 @@ describe("session.sub", () => {
 
   it("does not send a session.sub for a bad id, a fractional fromSeq, or a node that did not name sessions", () => {
     const sent: Record<string, unknown>[] = [];
-    const lanes = new SessionLanes((_node, m) => { sent.push(m as unknown as Record<string, unknown>); return true; }, undefined, node => node === "pc");
+    const lanes = new SessionLanes((_node, m) => { sent.push(m as unknown as Record<string, unknown>); return true; }, node => node === "pc");
     const a = socket();
     expect(lanes.client(a.ws as never, { t: "sub", node: "pc", sessionId: "a b" })).toBe(false);
     expect(lanes.client(a.ws as never, { t: "sub", node: "a\nb", sessionId: "c" })).toBe(false);
