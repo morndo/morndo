@@ -1,0 +1,43 @@
+{
+ "ok": true,
+ "events": [
+  {
+   "type": "brief.changed",
+   "seq": 2,
+   "at": "2026-11-16T07:45:02.825Z"
+  },
+  {
+   "type": "lane.changed",
+   "laneId": "brand-list",
+   "seq": 3,
+   "at": "2026-11-16T07:45:02.825Z"
+  },
+  {
+   "type": "lane.changed",
+   "laneId": "contact-data",
+   "seq": 4,
+   "at": "2026-11-16T07:45:02.825Z"
+  },
+  {
+   "type": "lane.changed",
+   "laneId": "outreach-wave-2",
+   "seq": 5,
+   "at": "2026-11-16T07:45:02.825Z"
+  },
+  {
+   "type": "topic.changed",
+   "topicId": "partnerships",
+   "seq": 6,
+   "at": "2026-11-16T07:45:02.825Z"
+  },
+  {
+   "type": "agentAction.changed",
+   "actionId": "o2",
+   "seq": 7,
+   "at": "2026-11-16T07:45:02.825Z"
+  }
+ ],
+ "laneId": "brand-list",
+ "message": null,
+ "receipt": null
+}

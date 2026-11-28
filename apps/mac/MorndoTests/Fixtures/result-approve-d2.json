@@ -1,0 +1,44 @@
+{
+ "ok": true,
+ "events": [
+  {
+   "type": "decision.changed",
+   "decisionId": "d2",
+   "state": "approved",
+   "seq": 2,
+   "at": "2026-11-16T07:50:11.704Z"
+  },
+  {
+   "type": "topic.changed",
+   "topicId": "outbound",
+   "seq": 3,
+   "at": "2026-11-16T07:50:11.704Z"
+  },
+  {
+   "type": "brief.changed",
+   "seq": 4,
+   "at": "2026-11-16T07:50:11.704Z"
+  },
+  {
+   "type": "lane.changed",
+   "laneId": "sequence-b",
+   "seq": 5,
+   "at": "2026-11-16T07:50:11.704Z"
+  },
+  {
+   "type": "thread.changed",
+   "threadId": "decision:d2",
+   "seq": 6,
+   "at": "2026-11-16T07:50:11.704Z"
+  },
+  {
+   "type": "thread.changed",
+   "threadId": "topic:outbound",
+   "seq": 7,
+   "at": "2026-11-16T07:50:11.704Z"
+  }
+ ],
+ "laneId": null,
+ "message": null,
+ "receipt": null
+}

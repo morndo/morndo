@@ -1,0 +1,49 @@
+import CoreGraphics
+import Foundation
+
+/// What the app was started with (the UI tests use every one of these).
+struct LaunchOptions: Equatable {
+    /// The go-to-market module's hub (`--hub-url`).
+    var hubURL: URL?
+    /// The development module's hub (`--hub-url-dev`).
+    var hubURLDev: URL?
+    /// Read and act as this person (`--viewer`).
+    var viewer: String?
+    /// The window's content size (`--window-size 1440x900`).
+    var windowSize: CGSize?
+    /// Start without saved window, sidebar or chat state (`--reset-state`).
+    var resetState: Bool
+    /// A place to open once the hub has answered (`--open decision/d1`): see `LinkPlace`.
+    var open: String? = nil
+
+    /// A value that is missing or does not make sense is ignored, not fatal.
+    static func parse(_ arguments: [String]) -> LaunchOptions {
+        func value(_ name: String) -> String? {
+            guard let index = arguments.firstIndex(of: name), arguments.indices.contains(index + 1) else { return nil }
+            let next = arguments[index + 1]
+            return next.hasPrefix("--") ? nil : next
+        }
+        func url(_ name: String) -> URL? {
+            guard let text = value(name), let url = URL(string: text), ["http", "https"].contains(url.scheme), url.host != nil else { return nil }
+            return url
+        }
+        var size: CGSize?
+        if let text = value("--window-size") {
+            let parts = text.split(separator: "x").compactMap { Double($0) }
+            if parts.count == 2, parts[0] > 0, parts[1] > 0 { size = CGSize(width: parts[0], height: parts[1]) }
+        }
+        return LaunchOptions(hubURL: url("--hub-url"), hubURLDev: url("--hub-url-dev"), viewer: value("--viewer"), windowSize: size, resetState: arguments.contains("--reset-state"), open: value("--open"))
+    }
+}
+
+/// The sidebar's width: between 224 and 380 points, 236 to start, moved 12 at a time by the arrow keys.
+enum SidebarWidth {
+    static let minimum = 224.0
+    static let maximum = 380.0
+    static let standard = 236.0
+    static let step = 12.0
+
+    static func clamp(_ width: Double) -> Double {
+        min(maximum, max(minimum, width))
+    }
+}
