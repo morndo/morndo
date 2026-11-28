@@ -51,7 +51,7 @@ server.on("upgrade", (req, socket, head) => {
   whenOpen(() => {
     if (state.down || state.feedOff) { socket.destroy(); return; }
     const upstream = net.connect(Number(target.port), target.hostname, () => {
-      const lines = [`${req.method} ${req.url} HTTP/1.1`, ...Object.entries({ ...req.headers, host: target.host }).map(([k, v]) => `${k}: ${v}`), "", ""];
+      const lines = [`${req.method} ${req.url} HTTP/1.1`, ...Object.entries({ ...req.headers, host: target.host }).map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(", ") : String(v)}`), "", ""];
       upstream.write(lines.join("\r\n"));
       if (head.length) upstream.write(head);
       socket.pipe(upstream);
