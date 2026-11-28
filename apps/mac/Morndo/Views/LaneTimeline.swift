@@ -128,10 +128,11 @@ private struct TimelineNode: View {
             } else {
                 VStack(alignment: .leading, spacing: 8) {
                     let target = LaneApproval.target(in: call.input).map { LaneApproval.label($0) }
-                    Text(verbatim: [LaneApproval.label(call.toolName), target].compactMap { $0 }.joined(separator: " • "))
+                    let title = [LaneApproval.label(call.toolName), target].compactMap { $0 }.joined(separator: " • ")
+                    Text(verbatim: title)
                         .font(Fonts.sans(13, weight: 650))
                         .lineLimit(2)
-                        .accessibilityIdentifier(identifier)
+                        .landmark(identifier, label: title)
                     toolContent(call)
                 }
                 .padding(11)
@@ -152,20 +153,19 @@ private struct TimelineNode: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(verbatim: entry.text)
                     .foregroundStyle(result.isError ? Palette.bad : Palette.text2)
-                    .accessibilityLabel(result.isError ? "Tool error: \(entry.text)" : entry.text)
-                    .accessibilityIdentifier(identifier)
                 showAll
             }
+            .landmark(identifier, label: result.isError ? "Tool error: \(entry.text)" : entry.text)
         case .notice, .user:
             VStack(alignment: .leading, spacing: 4) {
                 Text(verbatim: entry.text)
                     .foregroundStyle(entry.kind == .notice ? Palette.muted : Palette.text)
-                    .accessibilityIdentifier(identifier)
                 showAll
             }
             .padding(entry.kind == .user ? 10 : 0)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(entry.kind == .user ? Palette.selected : .clear, in: RoundedRectangle(cornerRadius: 8))
+            .landmark(identifier, label: entry.text)
         }
     }
 

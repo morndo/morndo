@@ -95,7 +95,7 @@ struct LaneActionCard: View {
             ForEach(Array(pending.enumerated()), id: \.offset) { index, question in
                 VStack(alignment: .leading, spacing: 5) {
                     let title = LaneApproval.label(question.question)
-                    Text(verbatim: title).fontWeight(.semibold).accessibilityIdentifier("lane.question.\(index)")
+                    Text(verbatim: title).fontWeight(.semibold).landmark("lane.question.\(index)", label: title)
                     if let options = question.options, !options.isEmpty {
                         HStack(spacing: 6) {
                             ForEach(Array(options.enumerated()), id: \.offset) { choice, option in

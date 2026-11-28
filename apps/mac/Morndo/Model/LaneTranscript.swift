@@ -78,6 +78,12 @@ struct LaneTranscript {
         case .notice(let notice):
             noticeNumber += 1
             insert(Entry(id: "notice-\(at.rawValue)-\(noticeNumber)", kind: .notice, text: notice.text))
+        case .turnCompleted(let done):
+            // The turn's final text, when the conversation does not already show those words.
+            let text = done.result?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !text.isEmpty, !items.contains(where: { $0.text == text }) else { break }
+            noticeNumber += 1
+            insert(Entry(id: "turn-\(at.rawValue)-\(noticeNumber)", kind: .notice, text: text))
         default: break
         }
     }
