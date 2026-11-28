@@ -51,7 +51,9 @@ Scan the QR with the phone's camera. The app shows the hub identity: compare it 
 
 ## Cockpit
 
-The Mac app reads these routes. They answer from this hub's own records: the office name, the time zone setting, the lane roster, and how many asks are open. A caller is the device cookie, the same session as `/api`. A read with `x-morndo-background: 1` does not keep that session awake. A cookie write must send this hub's Origin. A later device bearer joins the caller check. Errors are the cockpit contract's ApiError. `?as=` is refused: the hub has one principal. A route this hub does not serve yet is 404.
+The Mac app reads these routes. They answer from this hub's own records: the office name, the time zone setting, the lane roster, and how many asks are open. A caller is the device cookie, the same session as `/api`, or the Mac's device token (`Authorization: Bearer`). A bearer does not fall back to a cookie, and it does not need this hub's Origin. A cookie write still does. A read with `x-morndo-background: 1` does not keep either session awake. Errors are the cockpit contract's ApiError (`unauthorized` when the caller is signed out, revoked, or expired; `step_up_required` when a command needs a fresh passkey). `?as=` is refused: the hub has one principal. A route this hub does not serve yet is 404.
+
+The Mac signs in through the system sheet at `GET /pair/app` (an S256 PKCE challenge, user verification every time). `POST /api/pair/app/verify` redirects to `morndo://auth` with a one-time code. `POST /api/cockpit/auth/token` exchanges it for the device token; that response is the only place the token appears. The app is its own device (`kind: "app"`), bound to the passkey that approved it. Revoking it ends the session and closes its cockpit sockets. A command past the step-up window is refused until `POST /step-up/app`.
 
 | Method | Path | What |
 |---|---|---|

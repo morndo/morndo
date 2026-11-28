@@ -495,33 +495,42 @@ export class Store {
   }
 
   saveEndpoint(e: Endpoint) {
-    this.db.prepare(`INSERT INTO endpoints (id, name, credential_id, public_key, counter, transports, paired_at, paired_with, last_seen_at, revoked_at)
-      VALUES (@id, @name, @credentialId, @publicKey, @counter, @transports, @pairedAt, @pairedWith, @lastSeenAt, @revokedAt)
+    // An app reuses the phone's passkey. credential_id stays unique for the phone login looks up, so the app row
+    // keeps that passkey id in approved_credential_id and a distinct credential_id of its own.
+    const app = e.kind === "app";
+    this.db.prepare(`INSERT INTO endpoints (id, name, credential_id, public_key, counter, transports, paired_at, paired_with, last_seen_at, revoked_at, kind, approved_credential_id)
+      VALUES (@id, @name, @credentialId, @publicKey, @counter, @transports, @pairedAt, @pairedWith, @lastSeenAt, @revokedAt, @kind, @approved)
       ON CONFLICT(id) DO UPDATE SET name = excluded.name, counter = excluded.counter,
-        last_seen_at = excluded.last_seen_at, revoked_at = excluded.revoked_at`)
+        last_seen_at = excluded.last_seen_at, revoked_at = excluded.revoked_at,
+        kind = excluded.kind, approved_credential_id = excluded.approved_credential_id`)
       .run({
-        id: e.id, name: e.name, credentialId: e.credential.id, publicKey: Buffer.from(e.credential.publicKey),
+        id: e.id, name: e.name, credentialId: app ? `app:${e.id}` : e.credential.id, publicKey: Buffer.from(e.credential.publicKey),
         counter: e.credential.counter, transports: JSON.stringify(e.credential.transports),
         pairedAt: e.pairedAt, pairedWith: e.pairedWith, lastSeenAt: e.lastSeenAt, revokedAt: e.revokedAt,
+        kind: app ? "app" : "phone", approved: app ? e.credential.id : null,
       });
   }
   #endpoint(r: Row): Endpoint {
-    return {
+    const approved = r.approved_credential_id;
+    const app = r.kind === "app" && typeof approved === "string" && approved !== "";
+    const endpoint: Endpoint = {
       id: endpointId(r.id as string), name: r.name as string,
       credential: {
-        id: r.credential_id as string, publicKey: new Uint8Array(r.public_key as Buffer),
+        id: app ? approved : r.credential_id as string, publicKey: new Uint8Array(r.public_key as Buffer),
         counter: r.counter as number, transports: JSON.parse(r.transports as string) as string[],
       },
       pairedAt: r.paired_at as number, pairedWith: pairingTokenId(r.paired_with as string),
       lastSeenAt: (r.last_seen_at as number | null) ?? null, revokedAt: (r.revoked_at as number | null) ?? null,
     };
+    if (app) endpoint.kind = "app";
+    return endpoint;
   }
   endpoint(id: string): Endpoint | null {
     const r = this.db.prepare("SELECT * FROM endpoints WHERE id = ?").get(id) as Row | undefined;
     return r ? this.#endpoint(r) : null;
   }
   endpointByCredential(credentialId: string): Endpoint | null {
-    const r = this.db.prepare("SELECT * FROM endpoints WHERE credential_id = ?").get(credentialId) as Row | undefined;
+    const r = this.db.prepare("SELECT * FROM endpoints WHERE credential_id = ? ORDER BY CASE kind WHEN 'app' THEN 1 ELSE 0 END").get(credentialId) as Row | undefined;
     return r ? this.#endpoint(r) : null;
   }
   endpoints(): Endpoint[] {

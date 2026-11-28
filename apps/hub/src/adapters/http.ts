@@ -3,6 +3,7 @@
 // CSP with hashes of the app's inline scripts, small bodies, rate limits on the passkey endpoints.
 import { createHash, randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import type { AuthenticationResponseJSON } from "@simplewebauthn/server";
 import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
 import { extname, join, normalize, sep } from "node:path";
 import { hostname } from "node:os";
@@ -12,7 +13,8 @@ import { Flight, HoldWatch, productStamp } from "@morndo/service-kit";
 import { catchUp } from "../application/catchup.ts";
 import { chats, digest } from "../application/chats.ts";
 import { CockpitFeed, COCKPIT_PING_MS, COCKPIT_SOCKETS_PER_DEVICE, offerCockpitFrame, sidebarWorkerIds } from "../application/cockpit-feed.ts";
-import { cockpitErrorCode } from "../application/cockpit.ts";
+import { appCallback, appSignInPage, appSignInQuery } from "../application/app-signin.ts";
+import { COCKPIT_CONTRACT_VERSION, cockpitErrorCode, cockpitProblem } from "../application/cockpit.ts";
 import { handleCockpit, writeCockpitError } from "./cockpit-routes.ts";
 import type { PresenceService } from "../application/presence-service.ts";
 import type { Config } from "../config.ts";
@@ -297,9 +299,20 @@ export function startHttp(p: {
   // A check the app makes on its own (a poll, not the principal acting) says so, and doesn't keep the Session from
   // going idle (AC5; review M3).
   const auth = (req: IncomingMessage) => access.authenticate(cookieValue(req, COOKIE), req.headers["x-morndo-background"] !== "1");
-  // The cockpit caller. Today this is the device cookie, the same session check as /api, including a background
-  // read that must not keep the session awake. H3's device bearer joins this function and takes that same check.
-  const cockpitCaller = (req: IncomingMessage) => access.authenticate(cookieValue(req, COOKIE), req.headers["x-morndo-background"] !== "1");
+  // A bearer is the Mac app's device token. Present, it is the only credential: a bad one does not fall back to a
+  // cookie. Absent, the device cookie is the caller. A background read does not keep either session awake.
+  const presentedBearer = (req: IncomingMessage): string | undefined => {
+    const header = req.headers.authorization;
+    if (header === undefined) return undefined;
+    const raw = Array.isArray(header) ? header[0] ?? "" : header;
+    return /^Bearer\s+(\S+)\s*$/i.exec(raw)?.[1] ?? "";
+  };
+  const cockpitCaller = (req: IncomingMessage) => {
+    const use = req.headers["x-morndo-background"] !== "1";
+    const bearer = presentedBearer(req);
+    if (bearer !== undefined) return bearer ? access.authenticate(bearer, use) : null;
+    return access.authenticate(cookieValue(req, COOKIE), use);
+  };
   // A session gets the full check. So does a request that never passed a proxy and whose socket is loopback.
   // A missing identity header is not loopback: a tagged device or a public request gets ready only (design section 6.4).
   function health(req: IncomingMessage, res: ServerResponse) {
@@ -332,8 +345,57 @@ export function startHttp(p: {
   };
 
   const deviceView = (a: Authenticated | null) => (e: ReturnType<AccessService["devices"]>[number]) => ({
-    id: e.id, name: e.name, pairedAt: e.pairedAt, lastSeenAt: e.lastSeenAt, revokedAt: e.revokedAt, current: a?.endpoint.id === e.id,
+    id: e.id, name: e.name, kind: e.kind === "app" ? "app" : "phone",
+    pairedAt: e.pairedAt, lastSeenAt: e.lastSeenAt, revokedAt: e.revokedAt, current: a?.endpoint.id === e.id,
   });
+
+  // The one-time code is exchanged here and nowhere else. The token is written into this response and into no log.
+  // A refusal spends the same bucket a guessed agent token spends.
+  const exchangeAppToken = async (req: IncomingMessage, res: ServerResponse) => {
+    let traded: Awaited<ReturnType<AccessService["exchangeAppCode"]>> = { ok: false };
+    try {
+      const body = await readJson(req);
+      const code = typeof body.code === "string" ? body.code : "";
+      const codeVerifier = typeof body.codeVerifier === "string" ? body.codeVerifier : "";
+      const deviceName = typeof body.deviceName === "string" ? body.deviceName : "";
+      traded = access.exchangeAppCode({ code, codeVerifier, deviceName });
+    } catch (error) {
+      if (!(error instanceof HttpError) || (error.status !== 400 && error.status !== 413 && error.status !== 415)) throw error;
+    }
+    if (traded.ok) {
+      const body = JSON.stringify({ token: traded.token, endpointId: traded.endpointId, policy: traded.policy });
+      res.writeHead(200, {
+        ...secureHeaders(), "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store",
+        "cockpit-contract": COCKPIT_CONTRACT_VERSION,
+      });
+      res.end(body);
+      return;
+    }
+    const taken = buckets.agentRefusals.take(callerOf(req));
+    if (!taken.ok) throw new HttpError(429, "rate_limited", { "Retry-After": String(taken.retryAfterSeconds) });
+    writeCockpitError(res, secureHeaders(), 400, "badRequest", "The sign-in code was refused.");
+  };
+  const appPairPage = (req: IncomingMessage, res: ServerResponse) => {
+    const query = appSignInQuery(new URL(req.url ?? "/", "http://hub").searchParams);
+    if (!query) {
+      res.writeHead(400, { ...secureHeaders(), "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
+      res.end(req.method === "HEAD" ? undefined : "The sign-in link needs an S256 code challenge.");
+      return;
+    }
+    res.writeHead(200, {
+      ...secureHeaders(), "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store",
+      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    });
+    res.end(req.method === "HEAD" ? undefined : appSignInPage(query.device));
+  };
+  const appStepUp = async (req: IncomingMessage, res: ServerResponse) => {
+    if (!originOk(req)) throw new HttpError(403, "origin not allowed");
+    const endpoint = new URL(req.url ?? "/", "http://hub").searchParams.get("endpoint") ?? "";
+    const body = await readJson(req);
+    if (!await access.stepUpApp(endpoint, body as unknown as AuthenticationResponseJSON)) throw new HttpError(400, "bad_request");
+    res.writeHead(204, { ...secureHeaders(), "Cache-Control": "no-store" });
+    res.end();
+  };
 
   // ADR-0015: the agents' side of the board. No cookie, no Origin, no proxy identity: a bearer token issued from the
   // console is the whole identity (agent-access.ts), and a worker token says which lane it acts as (X-Morndo-Lane).
@@ -573,9 +635,11 @@ export function startHttp(p: {
     // Reads stay ahead of the Origin rule: the Mac app sends no Origin. A cookie write is checked inside
     // handleCockpit. Errors here are ApiError, so they never fall through to the web's `{error}` body.
     if (path === "/api/cockpit" || path.startsWith("/api/cockpit/")) {
+      if (path === "/api/cockpit/auth/token" && method === "POST") return exchangeAppToken(req, res);
       return handleCockpit(req, res, path, {
         caller: () => cockpitCaller(req),
-        originOk: originOk(req),
+        originOk: presentedBearer(req) !== undefined || originOk(req),
+        policy: () => access.policy(),
         officeName: config.officeName,
         timeZone: () => p.store.setting<unknown>("time_zone"),
         now: clock,
@@ -638,6 +702,19 @@ export function startHttp(p: {
       const r = await access.pairVerify(body.flowId, body.response as never);
       if ("refused" in r) return json(res, 400, { error: r.refused });
       return json(res, 200, { endpoint: { id: r.endpoint.id, name: r.endpoint.name }, fingerprint: identity.fingerprint }, { "Set-Cookie": setCookie(r.cookieSecret) }, path);
+    }
+    if (path === "/api/pair/app/options" && method === "GET") {
+      if (!appSignInQuery(new URL(req.url ?? "/", "http://hub").searchParams)) throw new HttpError(400, "bad_request");
+      return json(res, 200, await access.appPairOptions(), {}, path);
+    }
+    if (path === "/api/pair/app/verify" && method === "POST") {
+      const query = appSignInQuery(new URL(req.url ?? "/", "http://hub").searchParams);
+      if (!query) throw new HttpError(400, "bad_request");
+      const issued = await access.issueAppCode({ challenge: query.challenge, response: await readJson(req) as unknown as AuthenticationResponseJSON });
+      if ("refused" in issued) throw new HttpError(400, "bad_request");
+      res.writeHead(302, { ...secureHeaders(), Location: appCallback(issued.code, query.state), "Cache-Control": "no-store" });
+      res.end();
+      return;
     }
     if (path === "/api/login/options" && method === "POST") return json(res, 200, await access.loginOptions(), {}, path);
     if (path === "/api/login/verify" && method === "POST") {
@@ -1059,6 +1136,8 @@ export function startHttp(p: {
         try { return await api(req, res, path); }
         finally { end?.(); }
       }
+      if (path === "/pair/app" && (req.method === "GET" || req.method === "HEAD")) return appPairPage(req, res);
+      if (path === "/step-up/app" && req.method === "POST") return await appStepUp(req, res);
       if (req.method !== "GET" && req.method !== "HEAD") throw new HttpError(405, "method not allowed");
       await staticFile(req, res, path);
     } catch (e) {
@@ -1115,11 +1194,17 @@ export function startHttp(p: {
     if (url.pathname === "/api/terminal" || url.pathname === "/api/desktop") return upgradeRemote(req, socket, head, url, deny);
     if (url.pathname === "/api/cockpit/feed") {
       if (!proxyOk(req)) return deny(403, "Forbidden");
-      const cookie = cookieValue(req, COOKIE) ?? "";
-      const who = cockpitCaller(req);
-      if (!who) return deny(401, "Unauthorized");
+      const bearer = presentedBearer(req);
+      const use = req.headers["x-morndo-background"] !== "1";
+      const secret = bearer !== undefined ? bearer : (cookieValue(req, COOKIE) ?? "");
+      const who = bearer !== undefined ? (bearer ? access.authenticate(bearer, use) : null) : access.authenticate(cookieValue(req, COOKIE), use);
+      if (!who) {
+        const problem = JSON.stringify(cockpitProblem(401, "unauthorized", "Sign in again to open the cockpit."));
+        socket.end(`HTTP/1.1 401 Unauthorized\r\ncontent-type: application/json\r\ncontent-length: ${Buffer.byteLength(problem)}\r\nconnection: close\r\n\r\n${problem}`);
+        return;
+      }
       if (url.searchParams.has("as")) return deny(400, "Bad Request");
-      if (req.headers.origin !== undefined && req.headers.origin !== config.origin) return deny(403, "Forbidden");
+      if (bearer === undefined && req.headers.origin !== undefined && req.headers.origin !== config.origin) return deny(403, "Forbidden");
       let open = 0;
       for (const conn of cockpitConns) if (conn.endpointId === who.endpoint.id) open += 1;
       if (open >= COCKPIT_SOCKETS_PER_DEVICE) return deny(429, "Too Many Requests");
@@ -1130,7 +1215,7 @@ export function startHttp(p: {
         const conn: CockpitConn = { ws, endpointId: who.endpoint.id, alive: true, stop: () => {} };
         const every = setInterval(() => {
           if (ws.readyState !== ws.OPEN) return;
-          if (!access.authenticate(cookie, false)) { ws.close(4401, "session ended"); return; }
+          if (!access.authenticate(secret, false)) { ws.close(4401, "session ended"); return; }
           if (!conn.alive) { ws.terminate(); return; }
           conn.alive = false;
           ws.ping();

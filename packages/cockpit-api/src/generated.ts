@@ -916,7 +916,7 @@ export type StepKind = "ok" | "now" | "todo";
  */
 export type DraftId = string;
 /**
- * Stable application code for a failed request.
+ * Stable application code for a failed request. 1.4.0 adds unauthorized (signed out, revoked, or the device token expired) and step_up_required (the command needs a fresh passkey). Both are reader-fallback values: a reader that does not know one keeps the response.
  *
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
  * via the `definition` "ErrorCode".
@@ -933,7 +933,9 @@ export type ErrorCode =
   | "methodNotAllowed"
   | "internal"
   | "idempotencyKeyReused"
-  | "rateLimited";
+  | "rateLimited"
+  | "unauthorized"
+  | "step_up_required";
 /**
  * A change notification delivered to cockpit readers.
  *
@@ -2291,7 +2293,9 @@ export interface ApiError {
     | "methodNotAllowed"
     | "internal"
     | "idempotencyKeyReused"
-    | "rateLimited";
+    | "rateLimited"
+    | "unauthorized"
+    | "step_up_required";
   /**
    * Explanation specific to this request.
    */

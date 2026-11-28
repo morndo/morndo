@@ -1420,7 +1420,7 @@ extension Cockpit {
         var items: [Draft]
     }
 
-    /// Stable application code for a failed request.
+    /// Stable application code for a failed request. 1.4.0 adds unauthorized (signed out, revoked, or the device token expired) and step_up_required (the command needs a fresh passkey). Both are reader-fallback values: a reader that does not know one keeps the response.
     enum ErrorCode: Codable, Hashable, Sendable {
         case badRequest
         case notFound
@@ -1434,6 +1434,8 @@ extension Cockpit {
         case `internal`
         case idempotencyKeyReused
         case rateLimited
+        case unauthorized
+        case stepUpRequired
         /// A value a newer hub sends that this reader does not know.
         case unknown(String)
 
@@ -1452,6 +1454,8 @@ extension Cockpit {
             case "internal": self = .`internal`
             case "idempotencyKeyReused": self = .idempotencyKeyReused
             case "rateLimited": self = .rateLimited
+            case "unauthorized": self = .unauthorized
+            case "step_up_required": self = .stepUpRequired
             default: self = .unknown(value)
             }
         }
@@ -1471,6 +1475,8 @@ extension Cockpit {
             case .`internal`: try container.encode("internal")
             case .idempotencyKeyReused: try container.encode("idempotencyKeyReused")
             case .rateLimited: try container.encode("rateLimited")
+            case .unauthorized: try container.encode("unauthorized")
+            case .stepUpRequired: try container.encode("step_up_required")
             case .unknown(let value): try container.encode(value)
             }
         }
