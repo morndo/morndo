@@ -12,6 +12,8 @@ const ci = readFileSync(join(root, ".github/workflows/ci.yml"), "utf8");
 void test("CI checks the Swift generators", () => {
   for (const command of [
     "packages/cockpit-api/scripts/generate-swift.ts --check",
+    "packages/session-api/scripts/generate-swift.ts --check",
+    "node --test apps/mac/scripts/session-generator.test.ts",
     "apps/mac/scripts/tokens.ts --check",
     "apps/mac/scripts/icons.ts --check",
     "node --test apps/mac/scripts/generators.test.ts",

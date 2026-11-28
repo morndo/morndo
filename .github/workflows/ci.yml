@@ -295,6 +295,8 @@ jobs:
       # The Mac app's generated Swift (ADR-0045: the generated Swift is checked in CI like generated.ts), and the checks
       # of its generators.
       - run: node packages/cockpit-api/scripts/generate-swift.ts --check
+      - run: node packages/session-api/scripts/generate-swift.ts --check
+      - run: node --test apps/mac/scripts/session-generator.test.ts
       - run: node apps/mac/scripts/tokens.ts --check
       - run: node apps/mac/scripts/icons.ts --check
       - run: node --test apps/mac/scripts/generators.test.ts
@@ -392,6 +394,16 @@ jobs:
       - run: xcodegen generate
         working-directory: apps/mac
 
+      - name: Prepare lane runtimes
+        run: |
+          CARGO_TARGET_DIR="$RUNNER_TEMP/session-runtime" cargo build --release --locked -p sessions
+          # SwiftTerm 1.99.1 has one build plugin. Approve that exact revision (its tag's commit) for this runner.
+          swiftpm_security="$HOME/Library/org.swift.swiftpm/security"
+          mkdir -p "$swiftpm_security"
+          cat > "$swiftpm_security/plugins.json" <<'JSON'
+          [{"packageIdentity":"swiftterm","targetName":"SwiftTermBuildInfoPlugin","fingerprint":"2f573f73af5e768d90847dce20c97fa9535d7164"}]
+          JSON
+
       - name: Build the app (no warnings in the app target)
         working-directory: apps/mac
         run: |
@@ -403,6 +415,8 @@ jobs:
         run: xcodebuild test -project Morndo.xcodeproj -scheme Morndo -destination 'platform=macOS' -derivedDataPath "$RUNNER_TEMP/dd" -only-testing:MorndoTests
 
       - name: UI tests (automation mode on)
+        env:
+          MORNDO_SESSIONS_BIN: ${{ runner.temp }}/session-runtime/release
         run: |
           sudo automationmodetool enable-automationmode-without-authentication
           apps/mac/scripts/ui-test.sh "$RUNNER_TEMP/dd"

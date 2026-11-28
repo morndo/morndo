@@ -45,6 +45,12 @@ final class AppModel {
     private(set) var chat: ChatModel
     private(set) var palette: PaletteModel
     private(set) var decision: DecisionModel?
+    private(set) var lane: LaneModel?
+    var newLaneOpen = false
+    private(set) var newLaneText = ""
+    /// Set when Start files a lane, so the sheet's dismissal can put the keyboard in that lane's composer.
+    private var armComposerOnSheetClose = false
+    private var composerClaim = 0
     private(set) var workspace: Cockpit.WorkspaceView?
     private(set) var connection: HubConnection = .connected
     private(set) var chatOpen = false
@@ -88,6 +94,8 @@ final class AppModel {
     private var actionRecovery: Task<Void, Never>?
     private var history: [Page] = [.brief]
     private var cursor = 0
+    /// A send that failed, kept per lane until it is sent or dismissed.
+    private var keptDrafts: [Cockpit.LaneId: LaneDraft] = [:]
     private var toastTask: Task<Void, Never>?
 
     init(
@@ -128,6 +136,9 @@ final class AppModel {
     var savedDevAddress: String { url(for: .dev)?.absoluteString ?? "" }
 
     private func connect(_ module: Module) {
+        lane?.close()
+        lane = nil
+        newLaneOpen = false
         subscription?.cancel()
         subscription = nil
         hub.actionKeys.observeUnreachable(nil)
@@ -273,7 +284,11 @@ final class AppModel {
         guard !views.isEmpty else { return }
         let session = self.session
         var tasks: [Task<Void, Never>] = []
-        if views.contains(.sidebar) { tasks.append(request(.sidebar) { await self.sidebar.load() }) }
+        if views.contains(.sidebar) { tasks.append(request(.sidebar) {
+            async let sidebar: Void = self.sidebar.load()
+            await self.lane?.load()
+            await sidebar
+        }) }
         if views.contains(.brief) { tasks.append(request(.brief) { await self.brief.load() }) }
         if views.contains(.queue), page == .decide { tasks.append(request(.queue) { await self.queue.load() }) }
         if views.contains(.decision), decision != nil { tasks.append(request(.decision) { await self.decision?.load() }) }
@@ -491,9 +506,18 @@ final class AppModel {
     func goForward() { if canGoForward { cursor += 1; show(history[cursor]) } }
 
     private func show(_ next: Page) {
+        rememberDraft()
         dismissLinkNotice()
         page = next
         closeOverlays()
+        lane?.close()
+        if case .lane(let id) = next {
+            let opened = LaneModel(hub: hub, id: id) { [weak self] in self?.laneUnavailable($0) }
+            if let kept = keptDrafts[id] { opened.draft = kept }
+            lane = opened
+        } else {
+            lane = nil
+        }
         if case .decision(let id) = next {
             if decision?.id != id { decision = DecisionModel(hub: hub, id: id) }
         } else {
@@ -501,9 +525,28 @@ final class AppModel {
         }
     }
 
+    private func laneUnavailable(_ unavailable: LaneModel) {
+        guard lane === unavailable else { return }
+        let denied = Page.lane(unavailable.id)
+        let previous = history[..<cursor].filter { $0 != denied }
+        let upcoming = history.dropFirst(cursor + 1).filter { $0 != denied }
+        history = (previous.isEmpty ? [.brief] : previous) + upcoming
+        cursor = max(0, previous.count - 1)
+        show(history[cursor])
+        linkNotice = Self.cannotOpen
+        Task { await refresh(.sidebar) }
+    }
+
+    private func rememberDraft() {
+        guard let lane else { return }
+        if lane.draft.failed { keptDrafts[lane.id] = lane.draft }
+        else { keptDrafts[lane.id] = nil }
+    }
+
     private func closeOverlays() {
         chatOpen = false
         paletteOpen = false
+        newLaneOpen = false
     }
 
     /// A pin: a page, a skill macro (opens New lane with the skill filled in), or a link.
@@ -567,6 +610,11 @@ final class AppModel {
 
     /// Return in the palette.
     func runPalette() async {
+        let rows = palette.visibleRows
+        if !rows.indices.contains(palette.selection) || rows[palette.selection].action == .newLane {
+            openNewLane(text: palette.query)
+            return
+        }
         let outcome = await palette.run()
         switch outcome {
         case .filed, .ranSkill:
@@ -576,6 +624,56 @@ final class AppModel {
         case .pickedEngine, .needsWords, .failed, .busy:
             break
         }
+    }
+
+    func openNewLane(text: String = "") {
+        armComposerOnSheetClose = false
+        paletteOpen = false
+        newLaneText = text
+        newLaneOpen = true
+    }
+
+    /// The new-lane sheet finished closing. When Start filed the lane, the keyboard belongs in its composer.
+    func composerAfterSheet() {
+        guard armComposerOnSheetClose else { return }
+        armComposerOnSheetClose = false
+        scheduleComposerFocus()
+    }
+
+    func fileLane(text: String, topic: Cockpit.TopicId?, engine: Cockpit.SessionEngine) async throws {
+        let current = session
+        let result = try await hub.send(.laneFile(.init(engine: engine, model: palette.engine, text: text, topicId: topic)))
+        guard current == session else { return }
+        guard let id = result?.laneId else { throw HubFailure.undecodable("lane.file") }
+        navigate(to: .lane(id))
+        armComposerOnSheetClose = true
+        scheduleComposerFocus()
+        await refresh([.sidebar, .brief])
+    }
+
+    private func scheduleComposerFocus() {
+        composerClaim += 1
+        let claim = composerClaim
+        let laneID = lane?.id
+        lane?.armComposer()
+        Task { [weak self] in
+            for delay in [0.05, 0.25] {
+                try? await Task.sleep(for: .seconds(delay))
+                guard let self, self.composerClaim == claim, self.lane?.id == laneID else { return }
+                self.lane?.armComposer()
+            }
+        }
+    }
+
+    /// A lane needs this reader when the hub marks it `warn`. The sidebar word is not that mark: one hub says
+    /// "Waits for you" and another says "needs you".
+    static func needsYou(_ lane: Cockpit.SidebarLane) -> Bool {
+        lane.state == .warn
+    }
+
+    var waitingLanes: [Cockpit.SidebarLane] {
+        guard let tree = sidebar.view else { return [] }
+        return (tree.managerLanes + tree.groups.flatMap(\.lanes)).filter(Self.needsYou)
     }
 
     func show(toast text: String) {

@@ -90,7 +90,7 @@ struct SidebarPane: View {
                 laneRow(lane, in: nil)
                     .padding(.leading, 14)
             }
-            SidebarRow(id: "sidebar.newLane", icon: "plus", name: "New lane", trailing: "\u{2318}K", muted: true) { model.openPalette() }
+            SidebarRow(id: "sidebar.newLane", icon: "plus", name: "New lane", trailing: "\u{2318}K", muted: true) { model.openNewLane() }
             ForEach(model.sidebar.view?.groups ?? [], id: \.id) { group in
                 groupRow(group)
                 if model.sidebar.isExpanded(group.id) {

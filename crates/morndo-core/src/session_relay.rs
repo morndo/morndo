@@ -1,0 +1,549 @@
+//! Viewer-side JSON-RPC for the cockpit's session relay.
+
+mod delivery;
+mod wire;
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use serde_json::{json, value::RawValue};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
+use tokio::time::{Instant, MissedTickBehavior};
+use tokio_tungstenite::tungstenite::{Message, protocol::frame::coding::CloseCode};
+use url::Url;
+
+use crate::client::Config;
+use crate::{Backoff, ConnectionState, HubError, runtime};
+
+use delivery::{Delivery, Outbox};
+use wire::{Fields, Wire};
+
+const PATH: &str = "/api/cockpit/sessions";
+const CALL_BOUND: usize = 64;
+const CALL_BYTES: usize = 32 * 1024 * 1024;
+// The daemon admits up to 256 sessions per connection.
+const SUBSCRIPTION_BOUND: usize = 256;
+const OFFLINE_AFTER: u32 = 3;
+const SILENCE: Duration = Duration::from_secs(60);
+const PING_INTERVAL: Duration = Duration::from_secs(25);
+const SUBSCRIBE: &str = "session.subscribe";
+const UNSUBSCRIBE: &str = "session.unsubscribe";
+
+type Reply = Result<Vec<u8>, SessionRelayError>;
+
+#[derive(Clone, Debug, thiserror::Error, uniffi::Error)]
+pub enum SessionRelayError {
+    #[error("JSON-RPC error {code}: {message}")]
+    Rpc { code: i32, message: String },
+    #[error("The session relay is disconnected")]
+    Disconnected,
+    #[error("The session relay is busy")]
+    Busy,
+    #[error("Invalid JSON parameters: {message}")]
+    InvalidParams { message: String },
+    #[error("Invalid session relay response")]
+    InvalidResponse,
+}
+
+/// Callbacks run in order on a dedicated delivery thread.
+#[uniffi::export(with_foreign)]
+pub trait SessionRelayListener: Send + Sync {
+    /// The server notification as UTF-8 JSON. A resync signal is handled via `on_reset`.
+    fn on_notification(&self, frame: Vec<u8>);
+    /// Replace this session with the snapshot in the `session.subscribe` result, then apply subsequent events.
+    /// Initial snapshot subscriptions also arrive here so they share the same ordering as subsequent events.
+    fn on_reset(&self, session_id: String, result_json: Vec<u8>);
+    fn on_state(&self, state: ConnectionState);
+}
+
+struct Call {
+    method: String,
+    quoted_method: String,
+    params: Box<RawValue>,
+    reply: oneshot::Sender<Reply>,
+    _permit: OwnedSemaphorePermit,
+}
+
+/// One viewer's connection to the hub's session relay. Dropping it stops reconnects and subscriptions.
+#[derive(uniffi::Object)]
+pub struct SessionRelay {
+    calls: mpsc::Sender<Call>,
+    call_bytes: Arc<Semaphore>,
+    stopped: Arc<AtomicBool>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl SessionRelay {
+    /// As `new`, with a caller-supplied backoff.
+    pub fn with_backoff(
+        base_url: String,
+        viewer: Option<String>,
+        listener: Arc<dyn SessionRelayListener>,
+        backoff: Backoff,
+    ) -> Result<Arc<Self>, HubError> {
+        let url = Config::new(&base_url, viewer, backoff)?.websocket_url(PATH)?;
+        let (calls, rx) = mpsc::channel(CALL_BOUND);
+        let stopped = Arc::new(AtomicBool::new(false));
+        let driver = Driver {
+            outbox: Outbox::spawn(listener, stopped.clone()),
+            calls: rx,
+            subscriptions: BTreeMap::new(),
+            state: None,
+        };
+        let task = runtime().spawn(driver.run(url, backoff));
+        Ok(Arc::new(Self {
+            calls,
+            call_bytes: Arc::new(Semaphore::new(CALL_BYTES)),
+            stopped,
+            task,
+        }))
+    }
+}
+
+#[uniffi::export]
+impl SessionRelay {
+    #[uniffi::constructor]
+    pub fn new(
+        base_url: String,
+        viewer: Option<String>,
+        listener: Arc<dyn SessionRelayListener>,
+    ) -> Result<Arc<Self>, HubError> {
+        Self::with_backoff(base_url, viewer, listener, Backoff::default())
+    }
+
+    /// Send one JSON-RPC request. The result is UTF-8 JSON, including `null` for a null result.
+    /// A disconnect fails unanswered calls. Only subscriptions are restored automatically.
+    pub async fn call(&self, method: String, params: Vec<u8>) -> Reply {
+        if self.stopped.load(Ordering::Acquire) {
+            return Err(SessionRelayError::Disconnected);
+        }
+        let quoted_method = serde_json::to_string(&method).expect("JSON string");
+        // The envelope and even a 20-digit id fit in the additional 64 bytes.
+        let size = params
+            .len()
+            .max(2)
+            .saturating_add(quoted_method.len())
+            .saturating_add(64);
+        if size > wire::REQUEST_LIMIT {
+            return Err(SessionRelayError::InvalidParams {
+                message: "the request exceeds the relay limit".into(),
+            });
+        }
+        let permit = self
+            .call_bytes
+            .clone()
+            .try_acquire_many_owned(size as u32)
+            .map_err(|_| SessionRelayError::Busy)?;
+        let params = if params.is_empty() {
+            b"{}"
+        } else {
+            params.as_slice()
+        };
+        let params =
+            serde_json::from_slice(params).map_err(|error| SessionRelayError::InvalidParams {
+                message: error.to_string(),
+            })?;
+        let (reply, rx) = oneshot::channel();
+        self.calls
+            .try_send(Call {
+                method,
+                quoted_method,
+                params,
+                reply,
+                _permit: permit,
+            })
+            .map_err(|error| match error {
+                mpsc::error::TrySendError::Full(_) => SessionRelayError::Busy,
+                mpsc::error::TrySendError::Closed(_) => SessionRelayError::Disconnected,
+            })?;
+        rx.await.unwrap_or(Err(SessionRelayError::Disconnected))
+    }
+
+    /// Stop the connection and discard deliveries still waiting for the listener.
+    pub fn close(&self) {
+        self.stopped.store(true, Ordering::Release);
+        self.task.abort();
+    }
+}
+
+impl Drop for SessionRelay {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Cursor {
+    Snapshot,
+    /// The first sequence number the listener has not been queued to receive.
+    Replay(u64),
+}
+
+enum Subscription {
+    Active(u64),
+    Restore(Cursor),
+    Pending { id: u64, fallback: Option<Cursor> },
+}
+
+impl Subscription {
+    /// The cursor of a previously confirmed subscription, if any.
+    fn confirmed(&self) -> Option<Cursor> {
+        match self {
+            Self::Active(next) => Some(Cursor::Replay(*next)),
+            Self::Restore(cursor) => Some(*cursor),
+            Self::Pending { fallback, .. } => *fallback,
+        }
+    }
+}
+
+struct Driver {
+    outbox: Outbox,
+    calls: mpsc::Receiver<Call>,
+    subscriptions: BTreeMap<String, Subscription>,
+    state: Option<ConnectionState>,
+}
+
+impl Driver {
+    async fn state(&mut self, state: ConnectionState) {
+        if self.state != Some(state) {
+            self.state = Some(state);
+            self.outbox.send(Delivery::State(state)).await;
+        }
+    }
+
+    async fn run(mut self, url: Url, backoff: Backoff) {
+        self.state(ConnectionState::Reconnecting).await;
+        let mut failures = 0u32;
+        loop {
+            let error = match wire::connect(&url).await {
+                Ok(socket) => {
+                    let started = Instant::now();
+                    self.state(ConnectionState::Connected).await;
+                    let error = self
+                        .read_loop(&mut Wire::new(socket))
+                        .await
+                        .err()
+                        .unwrap_or(SessionRelayError::Disconnected);
+                    // A socket that repeatedly closes just after initialize still backs off.
+                    if started.elapsed() >= PING_INTERVAL {
+                        failures = 0;
+                    }
+                    error
+                }
+                Err(error) => error,
+            };
+            self.subscriptions.retain(|_, subscription| {
+                if let Some(cursor) = subscription.confirmed() {
+                    *subscription = Subscription::Restore(cursor);
+                    true
+                } else {
+                    false
+                }
+            });
+            failures = failures.saturating_add(1);
+            self.state(if failures >= OFFLINE_AFTER {
+                ConnectionState::Offline
+            } else {
+                ConnectionState::Reconnecting
+            })
+            .await;
+            let retry = tokio::time::sleep(backoff.delay(failures - 1));
+            tokio::pin!(retry);
+            loop {
+                tokio::select! {
+                    _ = &mut retry => break,
+                    call = self.calls.recv() => {
+                        let Some(call) = call else { return };
+                        if call.method == UNSUBSCRIBE
+                            && let Ok(params) = Fields::parse(call.params.get())
+                            && let Some(id) = params.text("sessionId")
+                        {
+                            self.subscriptions.remove(&id);
+                        }
+                        let _ = call.reply.send(Err(error.clone()));
+                    }
+                }
+            }
+        }
+    }
+
+    async fn read_loop(&mut self, wire: &mut Wire) -> Result<(), SessionRelayError> {
+        let mut last_input = Instant::now();
+        let mut ping = last_input + PING_INTERVAL;
+        let mut clock = tokio::time::interval(Duration::from_secs(1));
+        clock.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        loop {
+            if wire.has_room()
+                && let Some((id, cursor)) =
+                    self.subscriptions.iter().find_map(|(id, sub)| match sub {
+                        Subscription::Restore(cursor) => Some((id.clone(), *cursor)),
+                        _ => None,
+                    })
+            {
+                let mut params = json!({"sessionId": id});
+                if let Cursor::Replay(from) = cursor {
+                    params["fromSeq"] = json!(from);
+                }
+                self.subscribe(wire, id, cursor, &params.to_string(), None)
+                    .await?;
+            }
+            tokio::select! {
+                input = wire.receive() => {
+                    last_input = Instant::now();
+                    match input? {
+                        Message::Text(text) => self.frame(wire, text.as_str()).await?,
+                        Message::Close(close) => {
+                            if close.is_some_and(|frame| frame.code == CloseCode::Again) {
+                                for sub in self.subscriptions.values_mut() {
+                                    if sub.confirmed().is_some() {
+                                        *sub = Subscription::Restore(Cursor::Snapshot);
+                                    }
+                                }
+                            }
+                            return Ok(());
+                        }
+                        Message::Ping(_) => wire.flush().await?,
+                        _ => {}
+                    }
+                }
+                call = self.calls.recv() => {
+                    let Some(call) = call else { return Ok(()) };
+                    self.send_call(wire, call).await?;
+                }
+                _ = clock.tick() => {
+                    if wire.expired() || last_input.elapsed() >= SILENCE {
+                        return Err(SessionRelayError::Disconnected);
+                    }
+                    if Instant::now() >= ping {
+                        wire.send(Message::Ping(Vec::new().into())).await?;
+                        ping = Instant::now() + PING_INTERVAL;
+                    }
+                }
+            }
+        }
+    }
+
+    async fn send_call(&mut self, wire: &mut Wire, call: Call) -> Result<(), SessionRelayError> {
+        if call.reply.is_closed() {
+            return Ok(());
+        }
+        if !wire.has_room() {
+            let _ = call.reply.send(Err(SessionRelayError::Busy));
+            return Ok(());
+        }
+        if matches!(call.method.as_str(), SUBSCRIBE | UNSUBSCRIBE)
+            && let Ok(params) = Fields::parse(call.params.get())
+            && let Some(id) = params.text("sessionId").filter(|id| !id.is_empty())
+        {
+            match call.method.as_str() {
+                SUBSCRIBE => {
+                    if matches!(
+                        self.subscriptions.get(&id),
+                        Some(Subscription::Pending { .. })
+                    ) || (!self.subscriptions.contains_key(&id)
+                        && self.subscriptions.len() >= SUBSCRIPTION_BOUND)
+                    {
+                        let _ = call.reply.send(Err(SessionRelayError::Busy));
+                        return Ok(());
+                    }
+                    return self
+                        .subscribe(
+                            wire,
+                            id,
+                            params
+                                .number("fromSeq")
+                                .map_or(Cursor::Snapshot, |n| Cursor::Replay(n.max(1))),
+                            call.params.get(),
+                            Some(call.reply),
+                        )
+                        .await;
+                }
+                UNSUBSCRIBE => {
+                    self.subscriptions.remove(&id);
+                }
+                _ => {}
+            }
+        }
+        wire.request(
+            &call.quoted_method,
+            call.params.get(),
+            Some(call.reply),
+            None,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn subscribe(
+        &mut self,
+        wire: &mut Wire,
+        session_id: String,
+        next: Cursor,
+        params: &str,
+        reply: Option<oneshot::Sender<Reply>>,
+    ) -> Result<(), SessionRelayError> {
+        let fallback = self
+            .subscriptions
+            .get(&session_id)
+            .and_then(Subscription::confirmed);
+        let id = wire
+            .request(
+                r#""session.subscribe""#,
+                params,
+                reply,
+                Some((session_id.clone(), next)),
+            )
+            .await?;
+        self.subscriptions
+            .insert(session_id, Subscription::Pending { id, fallback });
+        Ok(())
+    }
+
+    async fn frame(&mut self, wire: &mut Wire, frame: &str) -> Result<(), SessionRelayError> {
+        let value = Fields::parse(frame)?;
+        if value.text("jsonrpc").as_deref() != Some("2.0") {
+            return Err(SessionRelayError::InvalidResponse);
+        }
+        if let Some(method) = value.text("method") {
+            self.notice(&method, value.raw("params"), frame.as_bytes())
+                .await;
+        } else if let Some(id) = value.number("id")
+            && let Some(pending) = wire.pending.remove(&id)
+        {
+            let mut result = value.result();
+            if let Some((session, cursor)) = pending.subscription
+                && matches!(self.subscriptions.get(&session), Some(Subscription::Pending { id: current, .. }) if *current == id)
+            {
+                let recovery = self
+                    .subscribed(session, cursor, &result, pending.reply.is_none())
+                    .await;
+                if let Err(error) = recovery {
+                    if pending.reply.is_none() {
+                        return Err(error);
+                    }
+                    result = Err(error);
+                }
+            }
+            if let Some(reply) = pending.reply {
+                let _ = reply.send(result.map(|value| value.as_bytes().to_vec()));
+            }
+        }
+        Ok(())
+    }
+
+    async fn subscribed(
+        &mut self,
+        session: String,
+        requested: Cursor,
+        result: &Result<&str, SessionRelayError>,
+        restoring: bool,
+    ) -> Result<(), SessionRelayError> {
+        let value = match result {
+            Ok(value) => value,
+            Err(error) => {
+                if restoring
+                    && matches!(
+                        error,
+                        SessionRelayError::Rpc { code: -32051, .. }
+                            | SessionRelayError::InvalidResponse
+                    )
+                {
+                    return Err(error.clone());
+                }
+                self.subscriptions.remove(&session);
+                if restoring && let SessionRelayError::Rpc { code, message } = error {
+                    let reason = if *code == -32050 {
+                        "forbidden"
+                    } else {
+                        "subscribeFailed"
+                    };
+                    let notice = json!({"jsonrpc":"2.0","method":"session.unsubscribed","params":{
+                        "sessionId":session,"reason":reason,"error":{"code":code,"message":message}
+                    }});
+                    self.outbox
+                        .send(Delivery::Notice(notice.to_string().into_bytes()))
+                        .await;
+                }
+                return Ok(());
+            }
+        };
+        let fields = Fields::parse(value).ok();
+        let mode = fields.as_ref().and_then(|fields| fields.text("mode"));
+        let next = fields
+            .as_ref()
+            .and_then(|fields| fields.number("nextSeq"))
+            .filter(|n| *n > 0);
+        let snapshot = fields.as_ref().and_then(|fields| fields.raw("snapshot"));
+        match (mode.as_deref(), next) {
+            (Some("snapshot"), Some(next))
+                if snapshot.is_some_and(|snapshot| snapshot.starts_with('{')) =>
+            {
+                self.outbox
+                    .send(Delivery::Reset(session.clone(), value.as_bytes().to_vec()))
+                    .await;
+                self.subscriptions
+                    .insert(session, Subscription::Active(next));
+            }
+            (Some("replay"), Some(next)) if matches!(requested, Cursor::Replay(from) if from == next) =>
+            {
+                self.subscriptions
+                    .insert(session, Subscription::Active(next));
+            }
+            (Some("replay"), _) if restoring && matches!(requested, Cursor::Replay(_)) => {
+                self.subscriptions
+                    .insert(session, Subscription::Restore(Cursor::Snapshot));
+            }
+            _ if restoring => return Err(SessionRelayError::InvalidResponse),
+            _ => {
+                self.subscriptions.remove(&session);
+                return Err(SessionRelayError::InvalidResponse);
+            }
+        }
+        Ok(())
+    }
+
+    async fn notice(&mut self, method: &str, params: Option<&str>, frame: &[u8]) {
+        let params = params.and_then(|params| Fields::parse(params).ok());
+        let session = params.as_ref().and_then(|params| params.text("sessionId"));
+        match method {
+            "session.event" => {
+                let Some(sub) = session
+                    .as_deref()
+                    .and_then(|id| self.subscriptions.get_mut(id))
+                else {
+                    return;
+                };
+                let Subscription::Active(next) = *sub else {
+                    return;
+                };
+                match params.and_then(|params| params.number("seq")) {
+                    Some(seq) if seq < next => {}
+                    Some(seq) if seq == next && self.outbox.event(frame) => {
+                        *sub = seq.checked_add(1).map_or(
+                            Subscription::Restore(Cursor::Snapshot),
+                            Subscription::Active,
+                        );
+                    }
+                    _ => *sub = Subscription::Restore(Cursor::Snapshot),
+                }
+            }
+            "session.resync" => {
+                if let Some(sub @ Subscription::Active(_)) = session
+                    .as_deref()
+                    .and_then(|id| self.subscriptions.get_mut(id))
+                {
+                    *sub = Subscription::Restore(Cursor::Snapshot);
+                }
+            }
+            "session.unsubscribed" => {
+                if let Some(id) = session {
+                    self.subscriptions.remove(&id);
+                }
+                self.outbox.send(Delivery::Notice(frame.to_vec())).await;
+            }
+            _ => self.outbox.send(Delivery::Notice(frame.to_vec())).await,
+        }
+    }
+}

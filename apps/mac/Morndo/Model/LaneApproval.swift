@@ -1,0 +1,114 @@
+import Foundation
+
+enum LaneApproval {
+    /// Keep untrusted labels on one logical line and make invisible characters explicit.
+    static func label(_ value: String) -> String {
+        var result = ""
+        for scalar in value.unicodeScalars {
+            switch scalar {
+            case "\n": result += "\\n"
+            case "\r": result += "\\r"
+            case "\t": result += "\\t"
+            default:
+                let category = scalar.properties.generalCategory
+                if scalar.properties.isDefaultIgnorableCodePoint || category == .control ||
+                    category == .format || category == .lineSeparator || category == .paragraphSeparator {
+                    result += "\\u{\(String(scalar.value, radix: 16, uppercase: true))}"
+                } else {
+                    result.unicodeScalars.append(scalar)
+                }
+            }
+        }
+        return result
+    }
+
+    static func target(in input: SessionAPI.JSONValue, keys: [String] = ["command", "file_path", "path", "url", "pattern"]) -> String? {
+        guard case .object(let fields) = input else { return nil }
+        for key in keys {
+            if case .string(let value) = fields[key], !value.isEmpty { return value }
+        }
+        return nil
+    }
+
+    static func json(_ value: SessionAPI.JSONValue) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        guard let data = try? encoder.encode(value) else { return "" }
+        // Keep encoder-created indentation. Model-owned newlines are escaped by JSONEncoder.
+        return String(decoding: data, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: false)
+            .map { label(String($0)) }.joined(separator: "\n")
+    }
+
+    static func fullRequest(_ action: SessionAPI.PendingAction, whole: SessionAPI.PendingAction?) -> SessionAPI.PendingAction? {
+        guard action.truncated == true else { return action }
+        guard let whole, whole.actionId == action.actionId, whole.kind == action.kind, whole.truncated != true,
+              let hash = action.inputSha256, !hash.isEmpty, whole.inputSha256 == hash else { return nil }
+        return whole
+    }
+
+    static func fingerprint(for action: SessionAPI.PendingAction, whole: SessionAPI.PendingAction?) -> String? {
+        fullRequest(action, whole: whole)?.inputSha256
+    }
+}
+
+struct LaneQuestionDraft {
+    private(set) var selections: [Int: Set<Int>] = [:]
+    var other: [Int: String] = [:]
+
+    mutating func toggle(_ choice: Int, at question: Int, multiple: Bool) {
+        if multiple {
+            if selections[question, default: []].remove(choice) == nil {
+                selections[question, default: []].insert(choice)
+            }
+        } else {
+            other[question] = nil
+            selections[question] = [choice]
+        }
+    }
+
+    func answers(for questions: [SessionAPI.Question]) -> [String: SessionAPI.AnswerValue]? {
+        guard !questions.isEmpty else { return nil }
+        var answers: [String: SessionAPI.AnswerValue] = [:]
+        for (index, question) in questions.enumerated() {
+            guard answers[question.question] == nil else { return nil }
+            let typed = other[index, default: ""].trimmingCharacters(in: .whitespacesAndNewlines)
+            let options = (question.options ?? []).enumerated().filter { selections[index, default: []].contains($0.offset) }.map(\.element.label)
+            if question.multiSelect == true, !options.isEmpty || !typed.isEmpty {
+                answers[question.question] = .choices(options + (typed.isEmpty ? [] : [typed]))
+            } else if !typed.isEmpty {
+                answers[question.question] = .text(typed)
+            } else if let first = options.first {
+                answers[question.question] = .text(first)
+            } else {
+                return nil
+            }
+        }
+        return answers
+    }
+}
+
+struct LaneDraft {
+    var text = ""
+    private(set) var sending = false
+    private(set) var failed = false
+
+    mutating func begin() -> String? {
+        guard !sending, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        sending = true
+        failed = false
+        return text
+    }
+
+    mutating func finish(_ sent: String?, succeeded: Bool) {
+        guard sending, let sent else { return }
+        if succeeded && text == sent { text = "" }
+        sending = false
+        failed = !succeeded
+    }
+
+    mutating func dismiss() {
+        guard !sending else { return }
+        text = ""
+        failed = false
+    }
+}
