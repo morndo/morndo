@@ -45,7 +45,7 @@ final class LaneModel {
     private(set) var older = false
     private(set) var paging = false
     private(set) var screen: SessionAPI.ScreenSnapshot?
-    private(set) var queued = false
+    var queued: Bool { LaneQueue.showsNote(items: transcript.items, state: state) }
     private(set) var failure: String?
     private(set) var lifecyclePending = false
     /// Bumped after Start so the composer takes the keyboard once it is on screen.
@@ -153,7 +153,6 @@ final class LaneModel {
         actionFailures = []
         answering = []
         older = false
-        queued = false
         screen = nil
         terminalPending.removeAll()
         terminalInput.removeAll()
@@ -205,13 +204,12 @@ final class LaneModel {
                 actions.contains { $0.actionId == actionID && LaneApproval.fullRequest($0, whole: request) == request }
             }
             older = snapshot.olderItems == true
-            if state != .running { queued = false }
             screen = snapshot.screen
             terminalPending.removeAll()
             terminalSink?(.reset(screen))
         case .event(let frame) where attached && frame.sessionId == view?.session?.sessionId && frame.seq > sequence:
             sequence = frame.seq
-            apply(frame)
+            apply(frame.event, at: frame.at, sessionId: frame.sessionId)
         case .removed(let id, let reason) where view?.session?.sessionId == id:
             if reason == "forbidden" {
                 invalidateAccess()
@@ -229,28 +227,15 @@ final class LaneModel {
         }
     }
 
-    private func apply(_ frame: SessionAPI.EventEnvelope) {
-        transcript.apply(frame.event, at: frame.at)
-        switch frame.event {
+    func apply(_ event: SessionAPI.Event, at: SessionAPI.Timestamp = "2026-01-01T00:00:00.000Z", sessionId: String = "") {
+        transcript.apply(event, at: at)
+        switch event {
         case .state(let update):
             state = update.state
-            if update.state == .idle || ending { queued = false }
         case .exited:
             if !ending { state = .exited }
-            queued = false
         case .turnCompleted:
             turn += 1
-            queued = false
-            // A turn that ends with a request still open has cancelled it. The process does not always send a cancel frame.
-            if !actions.isEmpty {
-                for action in actions {
-                    noteResolved(id: action.actionId, words: "Request cancelled.")
-                    wholeActions[action.actionId] = nil
-                    actionFailures.remove(action.actionId)
-                    answering.remove(action.actionId)
-                }
-                actions = []
-            }
         case .actionRequested(let request):
             if let index = actions.firstIndex(where: { $0.actionId == request.action.actionId }) {
                 actions[index] = request.action
@@ -275,8 +260,7 @@ final class LaneModel {
                 else if terminalPending.count + bytes.count <= 1024 * 1024 { terminalPending.append(bytes) }
                 else {
                     attached = false
-                    let session = frame.sessionId
-                    Task { await subscribe(session) }
+                    Task { await subscribe(sessionId) }
                 }
             }
         default: break
@@ -372,12 +356,9 @@ final class LaneModel {
     func send() async {
         guard canType, let session = view?.session?.sessionId, let relay, let text = draft.begin() else { return }
         if isOffline { draft.finish(text, succeeded: false); return }
-        let sentDuringTurn = state == .running
-        let turn = self.turn
         do {
             _ = try await relay.call("session.send", SessionAPI.SendParams(sessionId: session, text: text))
             draft.finish(text, succeeded: true)
-            if sentDuringTurn, self.turn == turn, state == .running { queued = true }
         } catch { draft.finish(text, succeeded: false) }
     }
 

@@ -323,13 +323,7 @@ impl ClaudeEngine {
                         code: None,
                         signal: None,
                     });
-                for id in std::mem::take(&mut self.cp.open) {
-                    events.push(Event::ActionResolved {
-                        action_id: id,
-                        resolution: Resolution::Cancelled,
-                        by: None,
-                    });
-                }
+                self.cancel_open(&mut events);
                 self.cp.interrupted = self.cp.running || self.cp.aborted;
                 self.cp.running = false;
                 self.cp.outstanding = 0;
@@ -418,6 +412,8 @@ impl ClaudeEngine {
             }
             Tag::Interrupt { by } => {
                 self.cp.interrupted_by = by.clone();
+                // A stop ends the turn. A request still open is cancelled here, so the hub is not left waiting.
+                self.cancel_open(events);
                 events.push(Event::Interrupted { by });
             }
             Tag::Answer {
@@ -904,6 +900,8 @@ impl ClaudeEngine {
     }
 
     fn result(&mut self, frame: &Value, events: &mut Vec<Event>) {
+        // The turn is over. A request still open was not answered, so it is cancelled with the result.
+        self.cancel_open(events);
         let subtype = frame["subtype"].as_str().unwrap_or("unknown").to_owned();
         if let Some((item_id, trigger)) = self.cp.compaction.take() {
             events.push(Event::ItemCompleted {
@@ -958,6 +956,17 @@ impl ClaudeEngine {
         }
         self.cp.aborted = frame["terminal_reason"] == "aborted_tools";
         self.cp.current_message = None;
+    }
+
+    /// Resolves every request still open as cancelled. A later cancel for the same id finds nothing open.
+    fn cancel_open(&mut self, events: &mut Vec<Event>) {
+        for id in std::mem::take(&mut self.cp.open) {
+            events.push(Event::ActionResolved {
+                action_id: id,
+                resolution: Resolution::Cancelled,
+                by: None,
+            });
+        }
     }
 
     fn control_request(&mut self, frame: &Value, now: &Timestamp, events: &mut Vec<Event>) {

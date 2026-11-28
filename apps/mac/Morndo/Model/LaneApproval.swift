@@ -105,4 +105,10 @@ struct LaneDraft {
         sending = false
         failed = !succeeded
     }
+
+    mutating func dismiss() {
+        guard !sending else { return }
+        text = ""
+        failed = false
+    }
 }

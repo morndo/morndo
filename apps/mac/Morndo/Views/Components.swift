@@ -77,6 +77,17 @@ struct Dot: View {
 
 /// Switches off the rubber band of the scroll view this sits in: the frame and the sidebar never move, and a page does
 /// not bounce either (docs/design/cockpit/README.md, "The window").
+@MainActor
+enum ScrollBounce {
+    static func pin(_ scroll: NSScrollView) {
+        scroll.verticalScrollElasticity = .none
+        scroll.horizontalScrollElasticity = .none
+        scroll.hasHorizontalScroller = false
+        scroll.verticalScroller?.setAccessibilityElement(false)
+        scroll.verticalScroller?.setAccessibilityChildren([])
+    }
+}
+
 struct NoBounce: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
         let view = ProbeView()
@@ -91,13 +102,9 @@ struct NoBounce: NSViewRepresentable {
             var parent = superview
             while let current = parent {
                 if let scroll = current as? NSScrollView {
-                    scroll.verticalScrollElasticity = .none
-                    scroll.horizontalScrollElasticity = .none
-                    scroll.hasHorizontalScroller = false
                     // The bar's own parts (page buttons) are not controls a person presses; they are not buttons to
                     // assistive tools either, so none shows up as an unnamed button.
-                    scroll.verticalScroller?.setAccessibilityElement(false)
-                    scroll.verticalScroller?.setAccessibilityChildren([])
+                    ScrollBounce.pin(scroll)
                     return
                 }
                 parent = current.superview
