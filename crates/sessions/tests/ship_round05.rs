@@ -1,8 +1,8 @@
 //! S12, S15, S16 and S17, through the daemon binary.
 //!
 //! `MORNDO_SESSIOND_SOCKET` is the socket file. The login environment is first read when the daemon
-//! starts, and the socket is offered without waiting for that read. A missing agent CLI names the
-//! directories the lookup searched. A run directory others can enter exits 78.
+//! starts. A missing agent CLI names the login shell's folders and the fallback folders, never a
+//! session's own PATH. A run directory others can enter exits 78.
 
 use std::fs::{self, File};
 use std::io::{BufRead, Read, Write};
@@ -271,7 +271,7 @@ fn the_login_environment_is_read_when_the_daemon_starts() {
 }
 
 #[test]
-fn a_missing_cli_names_the_path_it_searched() {
+fn a_missing_cli_does_not_name_a_sessions_own_path() {
     let root = scratch("looked");
     let _cleanup = Cleanup(root.clone());
     private(&root.join("d"));
@@ -316,12 +316,12 @@ fn a_missing_cli_names_the_path_it_searched() {
         "the session never said where it looked: {text}"
     );
     assert!(
-        text.contains("s16-canary"),
-        "the error names the PATH the session runs with: {text}"
+        !text.contains("s16-canary"),
+        "a session's own PATH is not named in the error: {text}"
     );
     assert!(
-        !text.contains(".local/bin"),
-        "a folder that was not searched is not named: {text}"
+        text.contains(".local/bin"),
+        "the error names a fallback folder: {text}"
     );
 }
 
