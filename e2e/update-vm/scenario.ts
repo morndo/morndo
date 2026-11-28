@@ -163,6 +163,32 @@ function fleetVersion(): Promise<string | null> {
   });
 }
 
+// The fleet's own list of joined nodes, as the updater's skew gate reads it (apps/updater/src/adapters/fleet-socket.ts):
+// each node's name and the agent protocols it has said (none yet: an empty list), or null when the fleet does not answer.
+function fleetNodes(): Promise<{ name: string; proto: number[] }[] | null> {
+  return new Promise(resolve => {
+    const req = httpRequest({ socketPath: join(HOME, ".local/state/morndo-fleet/fleet.sock"), path: "/v1/nodes", method: "GET", timeout: 3000 },
+      res => {
+        const parts: Buffer[] = [];
+        res.on("data", c => parts.push(c));
+        res.on("end", () => {
+          try {
+            const rows = JSON.parse(Buffer.concat(parts).toString()) as unknown;
+            if (res.statusCode !== 200 || !Array.isArray(rows)) { resolve(null); return; }
+            resolve(rows.flatMap((row: unknown) => {
+              const { name, proto } = (typeof row === "object" && row !== null ? row : {}) as { name?: unknown; proto?: unknown };
+              if (typeof name !== "string") return [];
+              return [{ name, proto: Array.isArray(proto) ? proto.filter((p: unknown): p is number => typeof p === "number") : [] }];
+            }));
+          } catch { resolve(null); }
+        });
+      });
+    req.on("timeout", () => { req.destroy(); resolve(null); });
+    req.on("error", () => resolve(null));
+    req.end();
+  });
+}
+
 function nodeVersion(): string | null {
   try {
     const doc = JSON.parse(readFileSync(join(HOME, ".local/state/morndo-node/status.json"), "utf8")) as { version?: unknown; state?: unknown };
@@ -559,13 +585,17 @@ async function main(): Promise<number> {
 
   // ---- 4: the update to B, the additive release, through feed-2.
   pointFeedAt("feed-2");
-  // Step 3's second kill is timed by a 50 ms poll of the record: with no database to back up, `backing_up` passes in less
-  // than that, and the kill can land at `swapping` or later, where `update recover` rightly commits B (the check there
-  // accepts "killed at or after"). Then B is already the committed Version and there is nothing left to update to.
+  // Step 3's second kill is timed by a 50 ms poll of the record: with little to back up, `backing_up` can pass before the
+  // poll sees it, and a kill at `swapping` or later is one `update recover` rightly finishes by committing B (step 3
+  // counts it "killed at or after"). Then B is already the committed Version: `update --yes` still runs, and must say
+  // it is up to date and change nothing; otherwise it is the update to B.
   const bAlready = linkName("current") === VERSION_B && lastRecord()?.target === VERSION_B && lastRecord()?.state === "committed";
-  const toB = bAlready ? { code: 0, out: `Committed ${VERSION_B}.`, err: "" } : command("4-update", MORNDO, ["update", "--yes"], { timeoutMs: 15 * 60_000 });
-  check("4-committed", toB.code === 0 && (toB.out + toB.err).includes(`Committed ${VERSION_B}.`),
-    `update --yes exited ${toB.code}: ${firstLines(toB)}`);
+  const toB = command("4-update", MORNDO, ["update", "--yes"], { timeoutMs: 15 * 60_000 });
+  const toBWords = toB.out + toB.err;
+  check("4-committed", toB.code === 0 && (bAlready
+    ? toBWords.includes(`Up to date: ${VERSION_B}`) && linkName("current") === VERSION_B
+    : toBWords.includes(`Committed ${VERSION_B}.`)),
+    `${bAlready ? `${VERSION_B} was already committed by step 3's recovery; ` : ""}update --yes exited ${toB.code}: ${firstLines(toB)}`);
   if (failed) { journals("4-update"); return finish(server); }
 
   const links4 = linkName("current") === VERSION_B && linkName("previous") === VERSION_A && linkName("good") === VERSION_B;
@@ -687,9 +717,10 @@ async function main(): Promise<number> {
   check("8-node-2-joined", joined8.code === 0 && joined8.out.includes("Joined the fleet"), `the second node joins from ${HOME2}: ${firstLines(joined8, 2)}`);
   if (failed) { journals("8-setup"); return finish(server); }
   // RL11 (packages/domain skew, fc9db2a9): a joined node whose agent protocol is unknown holds the control plane, so a
-  // node that never ran would refuse this update before it starts. The second node's agent runs once, long enough to say
-  // its protocol to the fleet, and is stopped again: it stays offline, as the story wants it, but no longer unknown.
-  // Its hook relay needs a port of its own: the first agent holds 8787 (the agent says so and exits otherwise).
+  // node that never ran would refuse this update before it starts. The second node's agent runs until the fleet knows
+  // its protocol (the same `/v1/nodes` answer the updater's skew gate reads) and is stopped again: it stays offline, as
+  // the story wants it, but no longer unknown. Its hook relay needs a port of its own: the first agent holds 8787 (the
+  // agent says so and exits otherwise).
   const config2 = join(HOME2, ".config/morndo-node/config.json");
   try { writeFileSync(config2, `${JSON.stringify({ ...(JSON.parse(readFileSync(config2, "utf8")) as Record<string, unknown>), relayPort: 8788 })}\n`, { mode: 0o600 }); }
   catch { /* the check below says what the agent said */ }
@@ -698,12 +729,20 @@ async function main(): Promise<number> {
   agent2.stdout!.on("data", (c: Buffer) => { agent2Word += c; });
   agent2.stderr!.on("data", (c: Buffer) => { agent2Word += c; });
   const agent2Gone = new Promise<void>(resolve => { agent2.once("exit", () => resolve()); agent2.once("error", () => resolve()); });
-  await sleep(15_000);
+  let proto2: number[] | null = null;
+  const until2 = Date.now() + 60_000;
+  while (proto2 === null && Date.now() < until2) {
+    const said = (await fleetNodes())?.find(n => n.name === NODE2_NAME)?.proto ?? [];
+    if (said.length > 0) proto2 = said;
+    else await sleep(500);
+  }
   agent2.kill("SIGTERM");
   await Promise.race([agent2Gone, sleep(20_000)]);
   agent2.kill("SIGKILL");
   writeFileSync(join(EVIDENCE, "8-agent-2.txt"), agent2Word);
-  check("8-node-2-said-its-protocol", true, `the second node's agent ran for 15 s from ${HOME2} and was stopped; it said: ${agent2Word.split("\n").slice(-4).join(" | ").slice(0, 300)}`);
+  check("8-node-2-said-its-protocol", proto2 !== null,
+    `the fleet's /v1/nodes names ${NODE2_NAME} with protocol ${JSON.stringify(proto2)} after its agent ran from ${HOME2}; it said: ${agent2Word.split("\n").slice(-4).join(" | ").slice(0, 300)}`);
+  if (failed) { journals("8-setup"); return finish(server); }
 
   pointFeedAt("feed-5");
   const schema8 = sqlite(HUB_DB, "PRAGMA user_version");
