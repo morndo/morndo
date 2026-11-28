@@ -269,20 +269,38 @@ describe("the session subscription socket", () => {
     const slow = await openSessions(fleet.config.socketPath);
     fast.send({ t: "sub", node: "pc", sessionId: SID });
     slow.send({ t: "sub", node: "pc", sessionId: SID });
+    const joined = Date.now() + 2000;
+    let sub: Record<string, unknown> | undefined;
+    while (Date.now() < joined && !sub) {
+      sub = frames(agent).find(m => m.t === "session.sub");
+      if (!sub) await delay(20);
+    }
+    // The paused client does not read. The other one does, and that drain is what earns the next grant.
     slow.ws.pause();
     const pad = "z".repeat(64 * 1024);
+    const granted = () => frames(agent).filter(m => m.t === "session.credit").reduce((n, m) => n + Number(m.n ?? 0), 0);
+    let budget = Number(sub?.credit ?? 0);
     let seq = 0;
-    const until = Date.now() + 5000;
+    const until = Date.now() + 12000;
     while (Date.now() < until && !slow.received.some(m => m.t === "end" && m.reason === "resync")) {
+      if (seq >= budget) {
+        const drain = Date.now() + 1000;
+        while (Date.now() < drain && fast.received.filter(m => m.t === "ev").length < seq && !slow.received.some(m => m.t === "end")) await delay(5);
+        const have = granted();
+        const wait = Date.now() + 1000;
+        while (Date.now() < wait && granted() === have && !slow.received.some(m => m.t === "end")) await delay(5);
+        if (granted() === have) break;
+        budget += granted() - have;
+      }
       seq += 1;
-      const sub = frames(agent).find(m => m.t === "session.sub");
-      agent.send({ v: 1, t: "ev.session", subId: sub?.subId ?? "sub", seq, event: { type: "note", text: pad } });
+      agent.send({ v: 1, t: "ev.session", subId: sub?.subId, seq, event: { type: "note", text: pad } });
       if (seq > 200) break;
     }
-    expect(slow.received).toEqual(expect.arrayContaining([expect.objectContaining({ t: "end", reason: "resync" })]));
+    expect(slow.received.filter(m => m.t === "end")).toEqual([expect.objectContaining({ t: "end", reason: "resync" })]);
     const after = fast.received.filter(m => m.t === "ev").length;
-    agent.send({ v: 1, t: "ev.session", subId: frames(agent).find(m => m.t === "session.sub")?.subId, seq: seq + 1, event: { type: "state", state: "idle" } });
-    await delay(200);
+    agent.send({ v: 1, t: "ev.session", subId: sub?.subId, seq: seq + 1, event: { type: "state", state: "idle" } });
+    const more = Date.now() + 1000;
+    while (Date.now() < more && fast.received.filter(m => m.t === "ev").length <= after) await delay(20);
     expect(fast.received.filter(m => m.t === "ev").length).toBeGreaterThan(after);
     expect(frames(agent).some(m => m.t === "session.credit")).toBe(true);
     fast.close();
@@ -333,9 +351,13 @@ describe("the session subscription socket", () => {
     }
     const credit = Number(sub?.credit);
     expect(credit).toBeGreaterThan(0);
-    for (let seq = 1; seq <= credit + 1; seq++) {
-      agent.send({ v: 1, t: "ev.session", subId: sub?.subId, seq, event: { type: "state", state: "idle" } });
+    // The client is not given a turn to read, and each event is too big for the socket to absorb, so nothing
+    // drains and the grant on session.sub is the only one the node holds.
+    const pad = "z".repeat(96 * 1024);
+    for (let seq = 1; seq <= credit; seq++) {
+      agent.send({ v: 1, t: "ev.session", subId: sub?.subId, seq, event: { type: "note", text: pad } });
     }
+    agent.send({ v: 1, t: "ev.session", subId: sub?.subId, seq: credit + 1, event: { type: "state", state: "idle" } });
     expect((await agent.closed).code).toBe(1008);
     sock.close();
   });
