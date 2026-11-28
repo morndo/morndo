@@ -449,6 +449,7 @@ async fn dispatch(
             handle
                 .call(|reply| Cmd::Stop {
                     force: p.force.unwrap_or(false),
+                    reason: p.reason.filter(|text| !text.is_empty()),
                     reply,
                 })
                 .await

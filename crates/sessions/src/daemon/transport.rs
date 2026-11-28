@@ -1,5 +1,6 @@
 //! The Unix socket and the WebSocket gateway.
 
+use std::os::fd::AsRawFd;
 use std::sync::Arc;
 
 use futures_util::{SinkExt, StreamExt};
@@ -16,12 +17,58 @@ use super::rpc::{Conn, submit};
 /// The longest request line or frame accepted.
 const MAX_LINE: usize = 16 * 1024 * 1024;
 
-/// Accepts connections on the Unix socket.
+/// A connection is accepted only from the daemon's own user.
+pub(crate) fn peer_allowed(peer: u32, ours: u32) -> bool {
+    peer == ours
+}
+
+fn peer_uid(stream: &UnixStream) -> std::io::Result<u32> {
+    #[cfg(target_os = "linux")]
+    {
+        let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
+        let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+        // SAFETY: cred is a ucred we own, and len is its size. getsockopt writes the peer's credentials.
+        let rc = unsafe {
+            libc::getsockopt(
+                stream.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                &mut cred as *mut libc::ucred as *mut libc::c_void,
+                &mut len,
+            )
+        };
+        if rc != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        return Ok(cred.uid);
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let mut uid: libc::uid_t = 0;
+        let mut gid: libc::gid_t = 0;
+        // SAFETY: uid and gid are locals. getpeereid writes the peer's credentials into them.
+        let rc = unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) };
+        if rc != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(uid)
+    }
+}
+
+/// Accepts connections on the Unix socket. A connection from anyone but this user is dropped.
 pub async fn serve_unix(daemon: Arc<Daemon>, listener: UnixListener) {
     loop {
         match listener.accept().await {
             Ok((stream, _)) => {
-                tokio::spawn(unix_connection(daemon.clone(), stream));
+                let ours = rustix::process::geteuid().as_raw();
+                match peer_uid(&stream) {
+                    Ok(uid) if peer_allowed(uid, ours) => {
+                        tokio::spawn(unix_connection(daemon.clone(), stream));
+                    }
+                    _ => {
+                        crate::log!("sessiond: refused a connection that is not this user's");
+                    }
+                }
             }
             Err(error) => {
                 crate::log!("sessiond: accept failed: {error}");
@@ -468,3 +515,14 @@ async fn ws_connection(
 
 #[allow(dead_code)]
 fn _conn(_: &Conn) {}
+
+#[cfg(test)]
+mod tests {
+    use super::peer_allowed;
+
+    #[test]
+    fn only_the_daemons_own_user_is_accepted() {
+        assert!(peer_allowed(4, 4));
+        assert!(!peer_allowed(4, 5));
+    }
+}
