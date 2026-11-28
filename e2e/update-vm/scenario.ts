@@ -658,14 +658,14 @@ async function main(): Promise<number> {
 
   // ---- 5: the rollback to A. The typed word on stdin meets the shipped binary's own guard first — a program
   // wired without a terminal cannot ask in — and the rollback then goes through with its explicit --yes.
-  // A session is still running, so a manual rollback waits for --force. A still ships the runtime, so the
-  // session is not ended; the next check is that the same processes are still there.
+  // A still ships the runtime, so a running session does not make this wait for --force, and the session
+  // is still there afterwards.
   const typedWord = command("5-ask-guard", MORNDO, ["update", "--rollback"], { input: "rollback\n", timeoutMs: 60_000 });
   check("5-ask-guard", typedWord.code === 64 && (typedWord.err + typedWord.out).includes("needs --yes, or a terminal to ask in"),
     `without --yes the shipped binary refuses the ask (exit ${typedWord.code}), the typed word on stdin cannot reach it`);
-  const back = command("5-rollback", MORNDO, ["update", "--rollback", "--yes", "--force"], { timeoutMs: 15 * 60_000 });
+  const back = command("5-rollback", MORNDO, ["update", "--rollback", "--yes"], { timeoutMs: 15 * 60_000 });
   check("5-rolled-back", back.code === 1 && (back.out + back.err).includes(`Rolled back to ${VERSION_A}.`),
-    `update --rollback --yes --force exited ${back.code}: ${firstLines(back)}`);
+    `update --rollback --yes exited ${back.code}: ${firstLines(back)}`);
   if (failed) { journals("5-rollback"); return finish(server); }
 
   check("5-links", linkName("current") === VERSION_A, `current=${linkName("current")}`);

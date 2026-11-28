@@ -67,7 +67,7 @@ const USAGE = `usage: morndo-update update [--yes] [--now] [--detach] [--staged 
        morndo-update update --to <version> --check [--json]   stage exactly <version>; apply nothing
        morndo-update update --check [--json]        check the channel feed, verify, and stage what passes
        morndo-update update --status [--json]       what this machine believes, the last updates included
-       morndo-update update --rollback [--yes] [--detach] [--force] [--typed rollback]   back to the previous Version (a restore asks for the typed word; --typed carries it under --yes; --force ends live sessions)
+       morndo-update update --rollback [--yes] [--detach] [--force] [--typed rollback]   back to the previous Version (a restore asks for the typed word; --typed carries it under --yes; --force continues a rollback that would end live sessions)
        morndo-update update --rollback --preview --json   what a rollback would drop, as JSON; writes and starts nothing
        morndo-update update apply --version <v> [--attempt <id>]   one apply, as the apply unit runs it
        morndo-update update tick | boot | recover   the timer's, the boot unit's and the recovery unit's commands
@@ -994,9 +994,10 @@ export async function runUpdater(
           return EXIT_OK;
         }
       }
-      // A machine with no session runtime has no socket to ask, and a rollback has nothing there to end.
-      // A socket the operator named, or one that is there, is asked: no answer, or live sessions, waits for --force.
-      if (!parsed.force) {
+      // A rollback that retires the runtime ends every session. With sessions running, or a daemon that
+      // does not answer, that waits for --force. A version that still ships the runtime keeps them, so
+      // the rollback goes ahead, the same way an update does.
+      if (!parsed.force && !installer.shipsSessionRuntime(layout.previous)) {
         const named = env.MORNDO_SESSIOND_SOCKET !== undefined && env.MORNDO_SESSIOND_SOCKET !== "";
         const socket = sessionsSocket(env, process.platform, typeof process.getuid === "function" ? process.getuid() : 0);
         if (named || existsSync(socket)) {
