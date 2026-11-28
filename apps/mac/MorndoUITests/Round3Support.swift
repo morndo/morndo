@@ -27,24 +27,37 @@ final class Helper {
     }
 
     init(script: String, arguments: [String]) throws {
-        process.executableURL = URL(fileURLWithPath: Helper.node)
+        let node = Helper.node
+        process.executableURL = URL(fileURLWithPath: node)
         process.arguments = [Helper.root.appending(path: "apps/mac/scripts/\(script)").path] + arguments
+        // A clean environment: the test runner's own carries DYLD_* variables that inject the test framework into every
+        // process it starts, and node is not a test host.
+        process.environment = ["PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin", "HOME": NSHomeDirectory()]
         let out = Pipe()
+        let err = Pipe()
         process.standardOutput = out
-        process.standardError = FileHandle.nullDevice
+        process.standardError = err
         try process.run()
-        var line = Data()
+        // The first stdout line that is JSON (the stand-in also prints a "listening" line of its own).
+        var text = ""
         let deadline = Date().addingTimeInterval(20)
-        while Date() < deadline {
-            let byte = out.fileHandleForReading.availableData
-            if byte.isEmpty { Thread.sleep(forTimeInterval: 0.05); continue }
-            line.append(byte)
-            if line.contains(UInt8(ascii: "\n")) { break }
+        var found: URL?
+        while Date() < deadline, found == nil {
+            let data = out.fileHandleForReading.availableData
+            if data.isEmpty {
+                if !process.isRunning { break }
+                Thread.sleep(forTimeInterval: 0.05)
+                continue
+            }
+            text += String(decoding: data, as: UTF8.self)
+            for line in text.split(separator: "\n") where line.hasPrefix("{") {
+                if let body = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any], let value = body["url"] as? String, let url = URL(string: value) { found = url }
+            }
         }
-        let body = (try? JSONSerialization.jsonObject(with: line) as? [String: Any]) ?? [:]
-        guard let text = body["url"] as? String, let url = URL(string: text) else {
+        guard let url = found else {
+            let why = String(decoding: err.fileHandleForReading.availableData, as: UTF8.self)
             process.terminate()
-            throw StandinError.noURL(String(decoding: line, as: UTF8.self))
+            throw StandinError.noURL("node=\(node) script=\(script) stdout=\(text.prefix(200)) stderr=\(why.prefix(300))")
         }
         self.url = url
     }
