@@ -28,5 +28,21 @@ Generator tests: `node --test apps/mac/scripts/generators.test.ts`.
 
 ## Launch arguments
 
-`--hub-url`, `--hub-url-dev`, `--viewer <personId>`, `--window-size WxH`, `--reset-state`. Without a hub address the app asks
-for one (Settings, ⌘,).
+`--hub-url`, `--hub-url-dev`, `--viewer <personId>`, `--window-size WxH`, `--reset-state` (forgets the window, the sidebar
+and the module; the hub addresses stay), `--defaults-suite <name>` (everything the app saves, the window frame included, goes
+to that defaults suite and never to the app's own domain; the UI tests pass `com.morndo.Morndo.ui-tests`) and
+`--open <place>`. Without a hub address the app asks for one (Hub Address, ⌘,).
+
+## Links
+
+`morndo://decision/<id>`, `morndo://lane/<id>`, `morndo://brief`, `morndo://decide`, and `dev/` or `gtm/` before the place
+for another module (`morndo://dev/decision/d1`); `--open` takes the same words without the scheme. A link that arrives
+before the hub has answered waits for it. Only a 403 or 404 means the viewer may not open a place (a quiet notice, nothing
+opens); a hub that cannot be reached keeps the link and opens it when the hub answers. A link into another module asks that
+module's hub first and switches only when it allows the place.
+
+## Round 03 helpers for the UI tests
+
+`scripts/standin-proxy.mjs` (a controllable proxy in front of a stand-in: pause, resume, down, up, feed off) and
+`scripts/standin-clocked.mjs` (a stand-in whose demo clock starts at a chosen time) are started by
+`MorndoUITests/Round3Support.swift` and stopped when the test ends.

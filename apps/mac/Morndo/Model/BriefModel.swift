@@ -6,6 +6,8 @@ final class BriefModel {
     private let hub: any Hub
     private(set) var view: Cockpit.BriefView?
     private(set) var failure: String?
+    /// When this device's clock read when the brief was read, to carry the hub's `at` forward as time passes.
+    private var readAt = Date()
 
     init(hub: any Hub) {
         self.hub = hub
@@ -14,6 +16,7 @@ final class BriefModel {
     func load() async {
         do {
             view = try await hub.read(Cockpit.BriefView.self, "/brief")
+            readAt = Date()
             failure = nil
         } catch {
             failure = (error as? HubFailure)?.words(record: "brief") ?? "The hub cannot be reached."
@@ -34,7 +37,13 @@ final class BriefModel {
         return "\(open) open \u{B7} about \(minutes) minute\(minutes == 1 ? "" : "s")"
     }
 
-    func isSettled(_ decision: Cockpit.BriefDecision) -> Bool { decision.state != .open }
+    /// Approved or declined: the card shows the hub's done note and Undo.
+    func isSettled(_ decision: Cockpit.BriefDecision) -> Bool { decision.state == .approved || decision.state == .declined }
+
+    /// Past its due time with no answer: the card says it expired and offers nothing.
+    func isExpired(_ decision: Cockpit.BriefDecision) -> Bool { decision.state == .expired }
+
+    func dismissFailure() { failure = nil }
 
     /// The note the card shows once it is settled: the hub's words for what happens now.
     func doneNote(_ decision: Cockpit.BriefDecision) -> String { decision.doneNote }
@@ -47,10 +56,22 @@ final class BriefModel {
     /// A row can be undone while the hub says so, it has not been undone, and its window is still open by the hub's
     /// clock (its Date header; until one came, the time the brief was written). One sent outside cannot.
     func canUndo(_ row: Cockpit.OvernightAction) -> Bool {
+        canUndo(row, now: hubTime(at: Date()))
+    }
+
+    /// The same at a given hub time, so an offer can be withdrawn the moment its window closes.
+    func canUndo(_ row: Cockpit.OvernightAction, now: Date?) -> Bool {
         guard row.undoable, !row.undone else { return false }
         guard let until = row.undoUntilAt?.date else { return true }
-        guard let now = hub.hubNow ?? view?.at.date else { return true }
+        guard let now else { return true }
         return until > now
+    }
+
+    /// The hub's time when this device's clock reads `device`: by the hub's Date header; before one came, the time the
+    /// brief was written plus what has passed since it was read.
+    func hubTime(at device: Date) -> Date? {
+        if let now = hub.now(at: device) { return now }
+        return view?.at.date.map { $0.addingTimeInterval(device.timeIntervalSince(readAt)) }
     }
     func canRedo(_ row: Cockpit.OvernightAction) -> Bool { row.undone }
 
@@ -65,7 +86,10 @@ final class BriefModel {
             try await hub.send(command)
             failure = nil
         } catch {
-            failure = (error as? HubFailure)?.words() ?? "The hub cannot be reached."
+            // Said where the person is, and the page shows what the hub holds.
+            let words = (error as? HubFailure)?.words() ?? "The hub cannot be reached."
+            await load()
+            failure = words
             return
         }
         await load()
@@ -73,10 +97,19 @@ final class BriefModel {
 }
 
 enum Money {
-    /// An amount in minor units, as the person reads it: whole when it is whole.
+    /// An amount in the currency's minor units (ISO 4217: JPY has none, EUR two, BHD three), as the person reads it:
+    /// whole when it is whole.
     static func text(_ money: Cockpit.Money) -> String {
-        let amount = Decimal(money.amountMinor) / 100
-        let style = Decimal.FormatStyle.Currency(code: money.currency, locale: Locale(identifier: "en_US")).precision(.fractionLength(0...2))
+        let formatter = NumberFormatter()
+        formatter.locale = Locale(identifier: "en_US")
+        formatter.numberStyle = .currency
+        formatter.currencyCode = money.currency
+        let digits = formatter.maximumFractionDigits
+        var unit: Int64 = 1
+        for _ in 0..<digits { unit *= 10 }
+        let amount = Decimal(money.amountMinor) / Decimal(unit)
+        let whole = money.amountMinor % unit == 0
+        let style = Decimal.FormatStyle.Currency(code: money.currency, locale: Locale(identifier: "en_US")).precision(.fractionLength(whole ? 0 : digits))
         return amount.formatted(style)
     }
 }

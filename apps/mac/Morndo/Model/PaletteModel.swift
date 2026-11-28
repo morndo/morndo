@@ -31,6 +31,8 @@ struct PaletteRow: Identifiable, Equatable, Sendable {
 
 enum PaletteOutcome: Equatable, Sendable {
     case filed, ranSkill, pickedEngine, needsWords, failed
+    /// A second Return while the first is still with the hub.
+    case busy
 }
 
 @MainActor @Observable
@@ -103,7 +105,12 @@ final class PaletteModel {
     }
 
     /// Return: runs the selected row. Words that match no row are an ask for a new lane.
+    private var running = false
+
     func run() async -> PaletteOutcome {
+        guard !running else { return .busy }
+        running = true
+        defer { running = false }
         let visible = visibleRows
         guard visible.indices.contains(selection) else { return await fileLane() }
         switch visible[selection].action {

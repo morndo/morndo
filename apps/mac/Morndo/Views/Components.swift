@@ -157,3 +157,27 @@ private struct OptionalLabel: ViewModifier {
         if let label { content.accessibilityLabel(label) } else { content }
     }
 }
+
+/// A refused or failed command, said in words where the person is, with a way to dismiss it.
+struct FailureLine: View {
+    let words: String
+    let id: String
+    let dismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Dot(color: Palette.warn)
+            Text(words).font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.text2).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            Button("Dismiss", action: dismiss)
+                .buttonStyle(PillButtonStyle(kind: .quiet, small: true))
+                .accessibilityIdentifier("\(id).dismiss")
+        }
+        .padding(.horizontal, Tokens.Space.sp4)
+        .padding(.vertical, 8)
+        .background(Palette.surface)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(words)
+        .accessibilityIdentifier(id)
+    }
+}

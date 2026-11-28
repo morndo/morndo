@@ -63,13 +63,24 @@ final class KeyMonitor {
 struct PagePane: View {
     @Bindable var model: AppModel
 
+    private func noticeAction(for notice: AppModel.Notice) -> (String, () -> Void) {
+        switch notice {
+        case .noCockpit, .cannotReach: ("Hub address", { model.addressSheetOpen = true })
+        case .reconnecting, .unreachable: ("Try again", { Task { await model.retry() } })
+        }
+    }
+
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
             VStack(spacing: 0) {
                 Toolbar(model: model)
                 Rectangle().fill(Palette.line).frame(height: 1)
                 if let notice = model.notice {
-                    NoticeBar(words: notice.words, tone: notice == .unreachable ? Palette.bad : Palette.warn, action: ("Try again", { Task { await model.retry() } }))
+                    NoticeBar(
+                        words: notice.words,
+                        tone: notice == .reconnecting ? Palette.warn : Palette.bad,
+                        action: noticeAction(for: notice)
+                    )
                 } else if let linkNotice = model.linkNotice {
                     NoticeBar(words: linkNotice, tone: Palette.muted, action: ("Dismiss", { model.dismissLinkNotice() }))
                 }

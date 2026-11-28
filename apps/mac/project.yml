@@ -27,8 +27,6 @@ targets:
     platform: macOS
     sources:
       - path: Morndo
-        excludes:
-          - Resources/Fonts/OFL-*.txt
       # The brief's artworks, as the design ships them (960 px), for when the hub cannot serve the picture.
       - path: ../../docs/design/cockpit/hero-art
         includes:

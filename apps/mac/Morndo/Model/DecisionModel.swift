@@ -50,6 +50,19 @@ final class DecisionModel {
         }
     }
 
+    func dismissFailure() { failure = nil }
+
+    /// A next step's "By when", judged by the hub's now: "Done 09:10", "Today, 17:00", "Tomorrow", "Wednesday", "20 Nov",
+    /// "Overdue", or "After your answer" when it has no time yet.
+    func dueWords(_ step: Cockpit.NextStep, now: Date) -> String {
+        if let done = step.doneAt { return "Done \(Clock.hourMinute(done) ?? "")" }
+        guard let due = step.dueAt else { return "After your answer" }
+        return Clock.dueWords(due, now: now)
+    }
+
+    /// The hub's now as this device's clock reads `device`.
+    func hubNow(at device: Date) -> Date { hub.now(at: device) ?? device }
+
     var title: String { view?.title ?? "" }
     var approveLabel: String { view?.approveLabel ?? "Approve" }
     var canDecide: Bool { view?.canDecide ?? false }
@@ -99,7 +112,9 @@ final class DecisionModel {
             try await hub.send(command)
             failure = nil
         } catch {
-            failure = (error as? HubFailure)?.words(record: "decision") ?? "The hub cannot be reached."
+            let words = (error as? HubFailure)?.words(record: "decision") ?? "The hub cannot be reached."
+            await load()
+            failure = words
             return
         }
         await load()

@@ -66,6 +66,40 @@ enum Clock {
         }
     }
 
+    /// The offset a timestamp is written in, in seconds ("+01:00" is 3600, "Z" is 0).
+    static func offset(_ timestamp: Cockpit.Timestamp) -> Int {
+        let text = timestamp.rawValue
+        guard let sign = text.lastIndex(where: { $0 == "+" || $0 == "-" }), text.distance(from: text.startIndex, to: sign) > 10 else { return 0 }
+        let parts = text[text.index(after: sign)...].split(separator: ":").compactMap { Int($0) }
+        guard parts.count == 2 else { return 0 }
+        return (text[sign] == "-" ? -1 : 1) * (parts[0] * 3600 + parts[1] * 60)
+    }
+
+    /// A due time in words, judged against the hub's `now` and the clock the due time is written on:
+    /// "Today, 17:00", "Tomorrow", "Wednesday", "20 Nov", or "Overdue" once it has passed.
+    static func dueWords(_ due: Cockpit.Timestamp, now: Date) -> String {
+        guard let d = wall(due), let moment = due.date else { return "" }
+        if moment < now { return "Overdue" }
+        var zoned = Calendar(identifier: .gregorian)
+        zoned.timeZone = TimeZone(secondsFromGMT: offset(due)) ?? .gmt
+        let today = zoned.dateComponents([.year, .month, .day], from: now)
+        let n = Wall(year: today.year ?? 0, month: today.month ?? 0, day: today.day ?? 0, hour: 0, minute: 0)
+        let days = calendar.dateComponents([.day], from: date(n), to: date(d)).day ?? 0
+        switch days {
+        case 0: return "Today, \(hourMinute(due) ?? "")"
+        case 1: return "Tomorrow"
+        case 2...6: return weekday(d)
+        default: return "\(d.day) \(months[d.month - 1])"
+        }
+    }
+
+    /// The same for the brief's decision cards: "Due today, 14:00", "Due tomorrow", "Due Wednesday", "Due 20 Nov".
+    static func due(_ due: Cockpit.Timestamp, nowDate: Date) -> String {
+        let words = dueWords(due, now: nowDate)
+        if words == "Overdue" { return words }
+        return "Due " + (words.hasPrefix("Today") || words == "Tomorrow" ? words.prefix(1).lowercased() + words.dropFirst() : words)
+    }
+
     /// "Stuck since 09:12"
     static func since(_ timestamp: Cockpit.Timestamp) -> String { hourMinute(timestamp).map { "since \($0)" } ?? "" }
 
