@@ -85,12 +85,13 @@ describe.skipIf(process.platform !== "linux")("prune keeps a Version while a kee
   const started: ChildProcess[] = [];
   afterEach(() => { for (const child of started.splice(0)) child.kill("SIGKILL"); });
 
-  // A stand-in keeper: a copy of `sleep` named morndo-keeper, run through the `current` link the way a daemon does.
+  // A stand-in keeper: a copy of this test's own Node named morndo-keeper, run through the `current` link the way a
+  // daemon does, so the process's executable is that copy in the Version's folder. Not a copy of `sleep`: where the
+  // coreutils are one multicall program (uutils, as on Ubuntu 26.04), a copy under another name exits at once.
   const runKeeperFrom = (m: ReturnType<typeof machine>, version: string): ChildProcess => {
-    const real = realpathSync(["/usr/bin/sleep", "/bin/sleep"].find(p => existsSync(p)) ?? "/usr/bin/sleep");
     mkdirSync(join(m.releases, version, "bin"), { recursive: true });
-    copyFileSync(real, join(m.releases, version, "bin", "morndo-keeper"));
-    const child = spawn(join(m.releases, "current/bin/morndo-keeper"), ["60"], { stdio: "ignore" });
+    copyFileSync(realpathSync(process.execPath), join(m.releases, version, "bin", "morndo-keeper"));
+    const child = spawn(join(m.releases, "current/bin/morndo-keeper"), ["-e", "setTimeout(() => {}, 60_000)"], { stdio: "ignore" });
     started.push(child);
     return child;
   };

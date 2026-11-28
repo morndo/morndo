@@ -120,7 +120,8 @@ fn a_build_with_morndo_version_reports_it_from_every_binary_and_from_the_socket(
             "{name} --version said {line:?}"
         );
     }
-    let (initialize, ready) = reported(&debug.join("morndo-sessiond"), &debug.join("morndo-keeper"));
+    let (initialize, ready) =
+        reported(&debug.join("morndo-sessiond"), &debug.join("morndo-keeper"));
     assert_eq!(initialize, "7.3.1-ship", "initialize's server.version");
     assert_eq!(ready, "7.3.1-ship", "the ready line's version");
 }
