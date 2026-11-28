@@ -80,6 +80,8 @@ export async function reconcileShipped(p: {
 }): Promise<void> {
   const current = p.installer.layout().current;
   if (current === null) return;
+  // An older updater's swap links only the names it knew. The unit starts %h/.local/bin/<name>.
+  p.installer.linkLaunchers(current);
   const installed = p.services.services();
   const shipped = servicesFor(p.installer, current, installed);
   const active = await p.services.active();

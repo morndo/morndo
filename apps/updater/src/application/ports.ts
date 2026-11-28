@@ -94,6 +94,9 @@ export interface Installer {
   shipsService(version: string, service: UpdateService): boolean | null;
   /** bin/ names whose link in the link folder is missing or does not point at this install's current. Empty when this installer links nothing. */
   binLinks(): { name: string; problem: "missing" | "elsewhere" }[];
+  /** Links every name in `version`'s bin/ into the link folder, through `current`. An older updater's swap
+   *  does not do this for a name the Version adds, so the next run does, before that name is started. */
+  linkLaunchers(version: string): void;
 }
 
 export type TrustState = { keySet: KeySet | null; highestFeedSeq: { stable: number; latest: number } };

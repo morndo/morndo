@@ -144,6 +144,7 @@ export class FakeInstaller implements Installer {
   shipsSessionRuntime(version: string): boolean { return this.real.shipsSessionRuntime(version); }
   shipsService(version: string, service: UpdateService): boolean | null { return this.real.shipsService(version, service); }
   binLinks(): { name: string; problem: "missing" | "elsewhere" }[] { return []; }
+  linkLaunchers(_version: string): void {}
 
   async unpack(archive: string, version: string, o: { filesSha256: string; maxBytes: number }):
     Promise<{ ok: true } | { ok: false; reason: string }> {

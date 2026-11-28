@@ -274,6 +274,10 @@ export class DirsInstaller implements Installer {
     this.linkBins(pair.current);
   }
 
+  linkLaunchers(version: string): void {
+    this.linkBins(version);
+  }
+
   // Every name in the new Version's bin/ has its link in the link folder, through `current`, so a name a later Version
   // adds is reachable after the update that brings it. A missing name gets a link. A link that points into a releases
   // folder, or that points nowhere, is pointed back. A person's own symlink, and a file that is not a link, stay.

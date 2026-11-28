@@ -118,6 +118,7 @@ export class TapedInstaller implements Installer {
   shipsSessionRuntime(version: string): boolean { return this.real.shipsSessionRuntime(version); }
   shipsService(version: string, service: UpdateService): boolean | null { return this.real.shipsService(version, service); }
   binLinks(): { name: string; problem: "missing" | "elsewhere" }[] { return this.real.binLinks(); }
+  linkLaunchers(version: string): void { this.real.linkLaunchers(version); }
   async unpack(archive: string, version: string, o: { filesSha256: string; maxBytes: number }) { return this.real.unpack(archive, version, o); }
   async selftest(version: string) { return this.real.selftest(version); }
   promote(version: string, record: { manifestSha256: string; filesSha256: string; at: number }): void { this.real.promote(version, record); }
