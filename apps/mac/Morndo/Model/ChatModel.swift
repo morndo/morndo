@@ -62,8 +62,13 @@ final class ChatModel {
         }.map(\.element)
     }
 
+    /// True from Send until the hub has answered: a second press in between is the same press.
+    private(set) var sending = false
+
     func send() async {
-        guard canSend, let place else { return }
+        guard canSend, !sending, let place else { return }
+        sending = true
+        defer { sending = false }
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
             try await hub.send(.messageSend(.init(model: engine, page: place.page, text: text, threadId: place.threadId)))

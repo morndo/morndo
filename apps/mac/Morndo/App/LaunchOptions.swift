@@ -15,6 +15,9 @@ struct LaunchOptions: Equatable {
     var resetState: Bool
     /// A place to open once the hub has answered (`--open decision/d1`): see `LinkPlace`.
     var open: String? = nil
+    /// Keep everything the app saves in this defaults suite, window frames included, never in the app's own domain
+    /// (`--defaults-suite <name>`): a UI run on a person's Mac does not touch their settings.
+    var defaultsSuite: String? = nil
 
     /// A value that is missing or does not make sense is ignored, not fatal.
     static func parse(_ arguments: [String]) -> LaunchOptions {
@@ -32,7 +35,7 @@ struct LaunchOptions: Equatable {
             let parts = text.split(separator: "x").compactMap { Double($0) }
             if parts.count == 2, parts[0] > 0, parts[1] > 0 { size = CGSize(width: parts[0], height: parts[1]) }
         }
-        return LaunchOptions(hubURL: url("--hub-url"), hubURLDev: url("--hub-url-dev"), viewer: value("--viewer"), windowSize: size, resetState: arguments.contains("--reset-state"), open: value("--open"))
+        return LaunchOptions(hubURL: url("--hub-url"), hubURLDev: url("--hub-url-dev"), viewer: value("--viewer"), windowSize: size, resetState: arguments.contains("--reset-state"), open: value("--open"), defaultsSuite: value("--defaults-suite"))
     }
 }
 

@@ -292,6 +292,14 @@ jobs:
       - run: node scripts/cockpit-contract-check.ts
       - run: node packages/session-api/scripts/generate.ts --check
 
+      # The Mac app's generated Swift (ADR-0045: the generated Swift is checked in CI like generated.ts), and the checks
+      # of its generators.
+      - run: node packages/cockpit-api/scripts/generate-swift.ts --check
+      - run: node apps/mac/scripts/tokens.ts --check
+      - run: node apps/mac/scripts/icons.ts --check
+      - run: node --test apps/mac/scripts/generators.test.ts
+      - run: node --test apps/mac/scripts/ci.test.ts
+
       - name: Check compatibility and released baselines
         env:
           COCKPIT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
@@ -347,3 +355,51 @@ jobs:
 
       - run: node scripts/sessions-check.ts --bin target/release --times
       - run: node scripts/cockpit-contract-v5-check.ts --sessions-bin target/release
+
+  mac:
+    # The Mac app (ADR-0045): the core for Apple silicon, the app with no warnings, the unit tests and the locked UI
+    # suite against stand-ins started from the repository. Automation mode is switched on for the UI tests.
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: package.json # engines.node
+          cache: npm
+
+      - run: npm ci
+
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            ~/.cargo/git/db
+            apps/mac/.build/cargo
+          key: mac-rust-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+
+      - run: brew install xcodegen
+
+      - run: apps/mac/scripts/build-core.sh
+
+      - run: xcodegen generate
+        working-directory: apps/mac
+
+      - name: Build the app (no warnings in the app target)
+        working-directory: apps/mac
+        run: |
+          xcodebuild build -project Morndo.xcodeproj -scheme Morndo -destination 'platform=macOS' -derivedDataPath "$RUNNER_TEMP/dd" | tee "$RUNNER_TEMP/build.log"
+          if grep -E 'apps/mac/Morndo/.*warning:' "$RUNNER_TEMP/build.log"; then echo "warnings in the app target"; exit 1; fi
+
+      - name: Unit tests
+        working-directory: apps/mac
+        run: xcodebuild test -project Morndo.xcodeproj -scheme Morndo -destination 'platform=macOS' -derivedDataPath "$RUNNER_TEMP/dd" -only-testing:MorndoTests
+
+      - name: UI tests (automation mode on)
+        run: |
+          sudo automationmodetool enable-automationmode-without-authentication
+          apps/mac/scripts/ui-test.sh "$RUNNER_TEMP/dd"

@@ -11,7 +11,13 @@ struct BriefPage: View {
     var body: some View {
         Group {
             if let view = brief.view {
-                sheet(view)
+                VStack(spacing: 0) {
+                    // A command the hub refused or that failed: said here, and the brief below is what the hub holds.
+                    if let failure = brief.failure {
+                        FailureLine(words: failure, id: "brief.failure") { brief.dismissFailure() }
+                    }
+                    sheet(view)
+                }
             } else if let failure = brief.failure {
                 Prose(text: failure).padding(36).accessibilityIdentifier("brief.failure")
             } else {
@@ -333,6 +339,7 @@ private struct DecisionCard: View {
     let now: Cockpit.Timestamp
 
     private var settled: Bool { model.brief.isSettled(decision) }
+    private var expired: Bool { model.brief.isExpired(decision) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
@@ -342,7 +349,9 @@ private struct DecisionCard: View {
                     Text("\u{B7}").foregroundStyle(Palette.muted)
                     HStack(spacing: 6) {
                         Dot(color: Palette.warn)
-                        Text(Clock.due(decision.dueAt, now: now))
+                        TimelineView(.periodic(from: .now, by: 30)) { context in
+                            Text(Clock.due(decision.dueAt, nowDate: model.brief.hubTime(at: context.date) ?? context.date))
+                        }
                     }
                     Text("\u{B7}").foregroundStyle(Palette.muted)
                     Text(decision.whyYours)
@@ -354,8 +363,18 @@ private struct DecisionCard: View {
                     .accessibilityIdentifier("brief.decision.\(decision.id).title")
                 Text(decision.context).style(Styles.prose).fixedSize(horizontal: false, vertical: true)
             }
-            .opacity(settled ? 0.5 : 1)
-            if settled {
+            .opacity(settled || expired ? 0.5 : 1)
+            if expired {
+                HStack(spacing: 8) {
+                    IconView(name: "moon", size: 16).foregroundStyle(Palette.muted)
+                    Text("Expired. It was due \(Clock.hourMinute(decision.dueAt) ?? "") and nobody decided.")
+                        .font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.text2)
+                        .accessibilityIdentifier("brief.decision.\(decision.id).expired")
+                    Button("Open brief") { model.navigate(to: .decision(decision.id)) }
+                        .buttonStyle(PillButtonStyle(kind: .quiet, small: true))
+                        .accessibilityIdentifier("brief.decision.\(decision.id).open")
+                }
+            } else if settled {
                 HStack(spacing: 8) {
                     IconView(name: "check", size: 16).foregroundStyle(Palette.ok)
                     Text(model.brief.doneNote(decision))
@@ -401,14 +420,17 @@ private struct OvernightRow: View {
                 .foregroundStyle(row.undone ? Palette.muted : Palette.prose)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
-            if model.brief.canUndo(row) {
-                Button("Undo") { Task { await model.brief.undoOvernight(row.id) } }
-                    .buttonStyle(PillButtonStyle(kind: .quiet, small: true))
-                    .accessibilityIdentifier("brief.overnight.\(row.id).undo")
-            } else if model.brief.canRedo(row) {
-                Button("Redo") { Task { await model.brief.redoOvernight(row.id) } }
-                    .buttonStyle(PillButtonStyle(kind: .quiet, small: true))
-                    .accessibilityIdentifier("brief.overnight.\(row.id).redo")
+            // Judged by the hub's clock as time passes: the offer goes when its window closes, without a click.
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                if model.brief.canUndo(row, now: model.brief.hubTime(at: context.date)) {
+                    Button("Undo") { Task { await model.brief.undoOvernight(row.id) } }
+                        .buttonStyle(PillButtonStyle(kind: .quiet, small: true))
+                        .accessibilityIdentifier("brief.overnight.\(row.id).undo")
+                } else if model.brief.canRedo(row) {
+                    Button("Redo") { Task { await model.brief.redoOvernight(row.id) } }
+                        .buttonStyle(PillButtonStyle(kind: .quiet, small: true))
+                        .accessibilityIdentifier("brief.overnight.\(row.id).redo")
+                }
             }
             Text(Clock.hourMinute(row.at) ?? "")
                 .font(Fonts.sans(Tokens.FontSize.fsXs)).foregroundStyle(Palette.muted)

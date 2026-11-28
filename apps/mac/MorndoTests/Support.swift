@@ -38,6 +38,8 @@ final class MockHub: Hub, @unchecked Sendable {
     private var inFlight: [String: Int] = [:]
     private(set) var maxInFlight: [String: Int] = [:]
     private(set) var sentKeys: [String] = []
+    let actionKeys = ActionKeys()
+    var retries: Bool { true }
     /// What the hub's clock reads against the device's; nil until set.
     var clockOffset: TimeInterval?
 
@@ -76,10 +78,6 @@ final class MockHub: Hub, @unchecked Sendable {
             if queue.count > 1 { queue.removeFirst(); replies[path] = queue }
             return try first.get()
         }
-    }
-
-    func act(_ command: Data) async throws -> Data {
-        try await act(command, key: "")
     }
 
     /// A command with the idempotency key its action carries.

@@ -226,7 +226,7 @@ struct DecisionPage: View {
         case .nextSteps:
             VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
                 SectionLabel(number: number, title: "Next steps")
-                StepsTable(steps: view.nextSteps, now: view.dueAt)
+                StepsTable(decision: decision, steps: view.nextSteps)
             }
             .landmark("decision.section.nextSteps", label: "Next steps")
         }
@@ -350,10 +350,15 @@ private struct ScenarioCard: View {
 }
 
 private struct StepsTable: View {
+    let decision: DecisionModel
     let steps: [Cockpit.NextStep]
-    let now: Cockpit.Timestamp
 
     var body: some View {
+        // The words follow the hub's clock as time passes.
+        TimelineView(.periodic(from: .now, by: 30)) { context in table(now: decision.hubNow(at: context.date)) }
+    }
+
+    private func table(now: Date) -> some View {
         VStack(spacing: 0) {
             HStack {
                 head("Step").frame(maxWidth: .infinity, alignment: .leading)
@@ -368,7 +373,7 @@ private struct StepsTable: View {
                         .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
                     Text(step.who).font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.text2)
                         .frame(width: 130, alignment: .leading)
-                    Text(when(step)).font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.text2)
+                    Text(decision.dueWords(step, now: now)).font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.text2)
                         .frame(width: 130, alignment: .leading)
                 }
                 .padding(.horizontal, 16).padding(.vertical, 11)
@@ -383,15 +388,6 @@ private struct StepsTable: View {
         Text(text).font(Fonts.sans(Tokens.FontSize.fsXs, weight: 500)).foregroundStyle(Palette.muted)
     }
 
-    private func when(_ step: Cockpit.NextStep) -> String {
-        if let done = step.doneAt { return "Done \(Clock.hourMinute(done) ?? "")" }
-        guard let due = step.dueAt else { return "After your answer" }
-        return Clock.due(due, now: now).replacingOccurrences(of: "Due ", with: "").capitalizedFirst
-    }
-}
-
-private extension String {
-    var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() }
 }
 
 /// The bar under a decision: its buttons, or who decides, or its state with Undo.
@@ -401,6 +397,21 @@ struct DecisionBar: View {
 
     var body: some View {
         if let view = decision.view {
+            VStack(spacing: 8) {
+                // A command the hub refused or that failed: said at the bar, and the page is what the hub holds.
+                if let failure = decision.failure {
+                    FailureLine(words: failure, id: "decision.failure") { decision.dismissFailure() }
+                        .clipShape(RoundedRectangle(cornerRadius: Tokens.Radius.rLg))
+                        .frame(maxWidth: 832)
+                        .padding(.horizontal, 36)
+                }
+                bar(view)
+            }
+        }
+    }
+
+    private func bar(_ view: Cockpit.DecisionView) -> some View {
+        Group {
             HStack(spacing: 16) {
                 Text(note(view))
                     .font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.muted)

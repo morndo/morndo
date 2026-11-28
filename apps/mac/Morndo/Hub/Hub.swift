@@ -52,18 +52,28 @@ protocol Hub: Sendable {
     /// Reads a view. `path` is relative to the cockpit API ("/brief", "/decisions/d1").
     func get(_ path: String) async throws -> Data
     /// Sends a command as JSON and returns the hub's reply.
-    func act(_ command: Data) async throws -> Data
+    /// Sends a command as JSON with the idempotency key its action carries, and returns the hub's reply.
+    func act(_ command: Data, key: String) async throws -> Data
     /// Follows the feed until the subscription is cancelled; the first state is reported at once.
     func subscribe(_ onSignal: @escaping @Sendable (FeedSignal) -> Void) -> any FeedSubscription
     func close()
     /// The hub's clock minus this device's, in seconds, from the Date header of its latest answer; nil before one came.
     /// Undo windows and due times are judged by the hub's clock, never by the device's alone.
     var clockOffset: TimeInterval? { get }
+    /// The keys of the actions this hub was sent (see `ActionKeys`).
+    var actionKeys: ActionKeys { get }
+    /// Whether something retries this hub by itself (its feed reconnects); false for the stand-in of a missing address.
+    var retries: Bool { get }
 }
 
 extension Hub {
     /// The hub's time now, when an answer has told us how its clock runs.
     var hubNow: Date? { clockOffset.map { Date().addingTimeInterval($0) } }
+
+    /// The hub's time when this device's clock reads `device`.
+    func now(at device: Date) -> Date? { clockOffset.map { device.addingTimeInterval($0) } }
+
+    var retries: Bool { true }
 
     func read<T: Decodable & Sendable>(_ type: T.Type, _ path: String) async throws -> T {
         let data = try await get(path)
@@ -78,7 +88,20 @@ extension Hub {
     /// (a newer hub): the command was done either way, so that is not an error.
     @discardableResult
     func send(_ command: Cockpit.Command) async throws -> Cockpit.CommandResult? {
-        let reply = try await act(JSONEncoder().encode(command))
+        let data = try JSONEncoder().encode(command)
+        // One press is one action and keeps one key through its retries: after a failure that left it unknown whether the
+        // hub ran the command (it could not be reached, or did not answer), the same command is sent with the same key.
+        let key = actionKeys.key(for: data)
+        let reply: Data
+        do {
+            reply = try await act(data, key: key)
+        } catch HubFailure.unreachable(let why) {
+            throw HubFailure.unreachable(why)
+        } catch {
+            actionKeys.finish(data)
+            throw error
+        }
+        actionKeys.finish(data)
         return try? JSONDecoder().decode(Cockpit.CommandResult.self, from: reply)
     }
 }
@@ -92,10 +115,12 @@ struct HubEndpoint: Equatable, Sendable {
 /// What stands in for a hub when none is set: every call fails as unreachable.
 struct OfflineHub: Hub {
     func get(_ path: String) async throws -> Data { throw HubFailure.unreachable("no hub address") }
-    func act(_ command: Data) async throws -> Data { throw HubFailure.unreachable("no hub address") }
+    func act(_ command: Data, key: String) async throws -> Data { throw HubFailure.unreachable("no hub address") }
     func subscribe(_ onSignal: @escaping @Sendable (FeedSignal) -> Void) -> any FeedSubscription { NoSubscription() }
     func close() {}
     var clockOffset: TimeInterval? { nil }
+    var actionKeys: ActionKeys { ActionKeys() }
+    var retries: Bool { false }
 }
 
 struct NoSubscription: FeedSubscription {

@@ -18,6 +18,16 @@ struct SidebarPane: View {
                 .scrollIndicators(.never)
                 .padding(.horizontal, -4)
                 Spacer(minLength: 0)
+                if let failure = model.sidebar.failure {
+                    // A command that failed (unpin): said here, and the tree is what the hub holds.
+                    Button { model.sidebar.dismissFailure() } label: {
+                        Text(failure).font(Fonts.sans(Tokens.FontSize.fsSm)).foregroundStyle(Palette.coolText2)
+                            .multilineTextAlignment(.leading).padding(.horizontal, 8)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(failure)
+                    .accessibilityIdentifier("sidebar.failure")
+                }
                 AccountRow(model: model)
             } else {
                 Spacer(minLength: 0)

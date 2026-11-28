@@ -27,9 +27,11 @@ final class CoreHub: Hub, @unchecked Sendable {
         }
     }
 
-    func act(_ command: Data) async throws -> Data {
+    let actionKeys = ActionKeys()
+
+    func act(_ command: Data, key: String) async throws -> Data {
         do {
-            return try await client.act(commandJson: command)
+            return try await client.actKeyed(commandJson: command, idempotencyKey: key)
         } catch {
             throw Self.failure(error)
         }

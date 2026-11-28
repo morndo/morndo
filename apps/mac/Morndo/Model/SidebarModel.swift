@@ -20,6 +20,8 @@ final class SidebarModel {
     private let hub: any Hub
     private(set) var view: Cockpit.SidebarView?
     private(set) var failure: String?
+    /// What the last read or command failed with, for telling "no cockpit here" from "cannot be reached".
+    private(set) var failureCause: HubFailure?
     private var expanded: Set<Cockpit.TopicId> = []
     private var known: Set<Cockpit.TopicId> = []
 
@@ -36,8 +38,10 @@ final class SidebarModel {
         do {
             adopt(try await hub.read(Cockpit.SidebarView.self, "/sidebar"))
             failure = nil
+            failureCause = nil
         } catch {
             failure = (error as? HubFailure)?.words() ?? "The hub cannot be reached."
+            failureCause = error as? HubFailure
         }
     }
 
@@ -55,6 +59,8 @@ final class SidebarModel {
         guard let view else { return [] }
         return Array(view.pins.prefix(min(12, max(0, Int(view.pinLimit)))))
     }
+
+    func dismissFailure() { failure = nil }
 
     func isExpanded(_ id: Cockpit.TopicId) -> Bool { expanded.contains(id) }
 
@@ -99,7 +105,9 @@ final class SidebarModel {
             try await hub.send(.pinRemove(.init(pinId: id)))
             await load()
         } catch {
-            failure = (error as? HubFailure)?.words() ?? "The hub cannot be reached."
+            let words = (error as? HubFailure)?.words() ?? "The hub cannot be reached."
+            await load()
+            failure = words
         }
     }
 }
