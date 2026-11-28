@@ -370,6 +370,16 @@ export function judgeHealth(p: { baseline: Record<string, string[]>; after: Heal
     if (at === null || !equalVersions(at, p.target)) return err({ service, check: "wrong_version" });
     for (const check of checks) if (report.checks[check] !== true) return err({ service, check });
   }
+  // A service the target adds has no baseline. It still has to answer at the target's version, and every
+  // check it reports has to pass: an added daemon that answers as another version, or not at all, is a rollback.
+  for (const report of p.after) {
+    if (Object.hasOwn(p.baseline, report.service)) continue;
+    const at = parseVersion(report.version);
+    if (at === null || !equalVersions(at, p.target)) return err({ service: report.service, check: "wrong_version" });
+    for (const [check, passed] of Object.entries(report.checks)) {
+      if (passed !== true) return err({ service: report.service, check });
+    }
+  }
   return ok(true);
 }
 export function judgeProbation(p: { upMs: number; restarts: number }): Result<true, "not_up" | "restarted"> {

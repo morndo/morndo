@@ -6,7 +6,7 @@
 import { execFile } from "node:child_process";
 import { chmodSync, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statfsSync, symlinkSync, writeFileSync, type Dirent } from "node:fs";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
-import { parseVersion } from "@morndo/domain";
+import { parseVersion, type UpdateService } from "@morndo/domain";
 import { FileListSchema } from "@morndo/protocol";
 import type { Installer, Layout, TreeFinding } from "../application/ports.ts";
 import { extractTar, TarRefused, type TarEntry } from "./tar-read.ts";
@@ -188,6 +188,19 @@ export class DirsInstaller implements Installer {
   shipsSessionRuntime(version: string): boolean {
     return existsSync(join(this.releases, version, "bin", "morndo-sessiond"))
       || existsSync(join(this.staging(version), "bin", "morndo-sessiond"));
+  }
+
+  shipsService(version: string, service: UpdateService): boolean | null {
+    const released = join(this.releases, version);
+    const staged = this.staging(version);
+    const root = existsSync(released) ? released : existsSync(staged) ? staged : null;
+    if (root === null) return null;
+    if (service === "sessions") return existsSync(join(root, "bin", "morndo-sessiond"));
+    // A tree with no units directory is not a full release (a test fixture). Hub, fleet and node cannot be
+    // told apart from one, so the caller treats them as shipped. A real release always has the directory.
+    const units = join(root, "units");
+    if (!existsSync(units)) return null;
+    return existsSync(join(units, `morndo-${service}.service`));
   }
 
   binLinks(): { name: string; problem: "missing" | "elsewhere" }[] {

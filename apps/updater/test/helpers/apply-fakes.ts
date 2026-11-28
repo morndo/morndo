@@ -116,6 +116,7 @@ export class TapedInstaller implements Installer {
   sweep(): void { this.real.sweep(); }
   has(version: string): boolean { return this.real.has(version); }
   shipsSessionRuntime(version: string): boolean { return this.real.shipsSessionRuntime(version); }
+  shipsService(version: string, service: UpdateService): boolean | null { return this.real.shipsService(version, service); }
   binLinks(): { name: string; problem: "missing" | "elsewhere" }[] { return this.real.binLinks(); }
   async unpack(archive: string, version: string, o: { filesSha256: string; maxBytes: number }) { return this.real.unpack(archive, version, o); }
   async selftest(version: string) { return this.real.selftest(version); }
@@ -226,6 +227,11 @@ export class FakeServices implements ServiceManager {
     this.tape.push(`runApply:${version}`);
     if (o?.wait === false) return;                         // --detach: the unit, not this process, walks the steps
     if (this.runApplyScript !== null) await this.runApplyScript(version);
+  }
+
+  async endSessions(): Promise<{ answered: boolean; keepers: string[] }> {
+    this.tape.push("end-sessions");
+    return { answered: true, keepers: [] };
   }
 
   async enable(units: readonly string[], _o?: { now?: boolean }): Promise<void> {
