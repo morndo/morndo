@@ -40,7 +40,7 @@ fn peer_uid(stream: &UnixStream) -> std::io::Result<u32> {
         if rc != 0 {
             return Err(std::io::Error::last_os_error());
         }
-        return Ok(cred.uid);
+        Ok(cred.uid)
     }
     #[cfg(not(target_os = "linux"))]
     {
