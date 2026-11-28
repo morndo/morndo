@@ -249,7 +249,7 @@ Every Morndo launchd job logs to `~/Library/Logs/Morndo/<service>.log` (`Standar
 2. **Download.** The Artifact for this platform, at most the Manifest's size, with a timeout. Free space must cover the download, the unpacked tree and every database that will migrate, with a margin; otherwise the Update is deferred with an Alert.
 3. **Verify** (RL1, in the order of section 10.2).
 4. **Unpack** into `.staging-<version>`, check every file against the signed list, and refuse anything extra, any path outside the directory, any link pointing outside, and any device file. Modes are masked; no setuid bit survives.
-5. **Self-test** with the staged runtime: every entry point loads, the native module opens a database in memory, and each program prints the staged Version. Every native executable in `bin/` (a regular file that can be run and does not start with a shell shebang) is run with `--version` and must print that Version; the launcher scripts are not in that extra loop.
+5. **Self-test** with the staged runtime: every entry point loads, the native module opens a database in memory, and each program prints the staged Version. Every native executable in `bin/` (a regular file that can be run and does not start with a shell shebang) is run with `--version` and must print that Version, alone or after its own name; the launcher scripts are not in that extra loop.
 6. **Promote**: rename `.staging-<version>` to `<version>` and make it read-only. UpdateStaged.
 
 ### 6.2 Apply (at a safe point)

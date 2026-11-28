@@ -43,4 +43,18 @@ describe("the self-test of a staged Version (S13)", () => {
     if (!tested.ok) expect(tested.reason).toMatch(/morndo-sessiond/);
     expect(seen.some(cmd => cmd.endsWith(`${sep}morndo-sessiond`) || cmd.endsWith("/morndo-sessiond"))).toBe(true);
   });
+
+  it("accepts a native executable that prints its name and then the Version", async () => {
+    const built = buildRelease(TREE());
+    const archive = join(scratch, "named.tar.gz");
+    writeFileSync(archive, built.gz);
+    const run: Run = async (cmd) => {
+      const name = cmd.split(sep).pop();
+      if (name === "morndo-sessiond") return { code: 0, stdout: `morndo-sessiond ${VERSION}\n` };
+      return { code: 0, stdout: `${VERSION}\n` };
+    };
+    const installer = new DirsInstaller({ releases: join(scratch, "releases-named"), run });
+    expect(await installer.unpack(archive, VERSION, { filesSha256: built.filesSha256, maxBytes: 1 << 20 })).toEqual({ ok: true });
+    expect(await installer.selftest(VERSION)).toEqual({ ok: true });
+  });
 });
