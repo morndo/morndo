@@ -3,13 +3,24 @@ import { afterEach, describe, expect, it } from "vitest";
 import { STEP_UP_CHOICES } from "@morndo/domain";
 import type { Passkeys } from "../src/adapters/passkeys.ts";
 import {
-  DEVICE, CODE_TTL_MS, assertion, deviceList, devices, exchange, fileCommand, getPairPage, issuedCode, pairQuery, pairVerify,
-  phoneEndpoint, problemCode, sessionForToken, stringField, verifierPair,
+  DEVICE, CODE_TTL_MS, deviceList, devices, exchange, fileCommand, issuedCode, pairOptions, pairQuery, pairVerify,
+  phoneEndpoint, problemCode, sessionForToken, stepUp, stringField, verifierPair,
 } from "./helpers/app-auth.ts";
-import { ORIGIN, startInProcessHub, type InProcessHub } from "./inprocess-hub.ts";
+import { startInProcessHub, type InProcessHub } from "./inprocess-hub.ts";
 
 let close: (() => Promise<void>) | null = null;
 afterEach(async () => { await close?.(); close = null; });
+
+function signedChallenge(response: unknown): string | null {
+  const raw = (response as { response?: { clientDataJSON?: string } }).response?.clientDataJSON;
+  if (typeof raw !== "string" || raw.length === 0) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(raw, "base64url").toString("utf8")) as { challenge?: unknown };
+    return typeof parsed.challenge === "string" ? parsed.challenge : null;
+  } catch {
+    return null;
+  }
+}
 
 function passkeysOf(): Passkeys {
   let n = 0;
@@ -17,7 +28,10 @@ function passkeysOf(): Passkeys {
     registrationOptions: async () => ({ challenge: `reg-${++n}` }) as never,
     verifyRegistration: async () => ({ credential: { id: `cred-${++n}`, publicKey: new Uint8Array([1]), counter: 1, transports: [] }, userVerified: true }),
     authenticationOptions: async () => ({ challenge: `auth-${++n}` }) as never,
-    verifyAuthentication: async (response: unknown) => ({ userVerified: (response as { uv?: boolean }).uv !== false, newCounter: ++n }),
+    verifyAuthentication: async (response: unknown, expected: string) => {
+      if (signedChallenge(response) !== expected) return null;
+      return { userVerified: (response as { uv?: boolean }).uv !== false, newCounter: ++n };
+    },
   } as Passkeys;
 }
 
@@ -31,10 +45,12 @@ describe("app sign-in edges", () => {
   it("refuses a challenge whose method is missing", async () => {
     const hub = await started();
     const { challenge } = verifierPair();
-    const page = await getPairPage(hub, pairQuery({ state: "state-north-annex", challenge }));
+    const page = await pairOptions(hub, pairQuery({ state: "state-north-annex", challenge }));
     await hub.cookie();
     const known = verifierPair();
-    const refused = await pairVerify(hub, pairQuery({ state: "state-north-annex", challenge: known.challenge, method: "S256" }), assertion("cred-never-issued"));
+    const query = pairQuery({ state: "state-north-annex", challenge: known.challenge, method: "S256" });
+    const options = await pairOptions(hub, query);
+    const refused = await pairVerify(hub, { flowId: stringField(options.json, "flowId") ?? "", response: { id: "cred-never-issued" } });
     expect({ page: page.status, status: refused.status, location: refused.location }).toEqual({ page: 400, status: 400, location: null });
   });
 
@@ -73,15 +89,10 @@ describe("app sign-in edges", () => {
     const issued = await issuedCode(hub, phone?.credential.id ?? "missing", "state-north-annex");
     const traded = await exchange(hub, { code: issued.code, codeVerifier: issued.verifier, deviceName: DEVICE });
     const token = stringField(traded.json, "token") ?? "";
-    const endpointId = stringField(traded.json, "endpointId") ?? "";
     const command = await fileCommand(hub, { authorization: `Bearer ${token}`, origin: "https://elsewhere.example.test" });
     now += STEP_UP_CHOICES["1h"];
     const before = sessionForToken(hub, token)?.verifiedAt ?? 0;
-    const stepped = await fetch(`${hub.base}/step-up/app?endpoint=${encodeURIComponent(endpointId)}`, {
-      method: "POST", redirect: "manual",
-      headers: { origin: ORIGIN, "content-type": "application/json" },
-      body: JSON.stringify(assertion(phone?.credential.id ?? "missing", false)),
-    });
+    const stepped = await stepUp(hub, token, phone?.credential.id ?? "missing", false);
     const after = sessionForToken(hub, token)?.verifiedAt ?? 0;
     expect({
       command: { status: command.status, code: problemCode(command.json) },

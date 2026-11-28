@@ -53,11 +53,13 @@ stop an agent's outward actions. The backend is the bottleneck, so this ADR fixe
    it while a handover read-back does not match. Agents' MCP tools may read. V1 ships every tool the mockups name: Gmail
    / Google Workspace for drafts, HubSpot, Google and LinkedIn ads, LinkedIn posting, Supabase (read), an image model,
    Seedance; for development GitHub, Sentry and one deploy target, still to be chosen.
-8. **The Mac app signs in through the system web authentication sheet.** The sheet opens the hub's `/pair/app` page,
-   which asks for a passkey with user verification every time (a cookie never skips it), then redirects to
-   `morndo://auth` with a one-time code. The app exchanges that code for a device-bound session token kept in the
-   Keychain. Pairing by QR code from a device that is already signed in remains the other way. Step-up rules stay as
-   for the web: a command past the window needs a fresh passkey, which the hub takes at `/step-up/app`.
+8. **The Mac app signs in through the system web authentication sheet.** The sheet opens the web app's `/pair/app`
+   page, which asks for a passkey with user verification every time (a cookie never skips it). The hub issues one
+   challenge for that request. The page opens `morndo://auth` itself from the verify route's JSON, carrying a one-time
+   code. The app exchanges that code for a device-bound session token kept in the Keychain. Pairing by QR code from a
+   device that is already signed in remains the other way. Step-up rules stay as for the web: a command past the window
+   needs a fresh passkey. The app asks `POST /api/cockpit/auth/step-up`, and the web app's `/step-up/app` page runs that
+   challenge for the session that asked.
 9. **Rust types are the source of the API.** The protocol is defined in Rust; the TypeScript types and the hub's runtime
    checks are generated from it, so the web, the hub and the Mac app cannot disagree. The generator is chosen in the
    contract work, against its official documentation.

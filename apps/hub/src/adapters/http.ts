@@ -13,7 +13,7 @@ import { Flight, HoldWatch, productStamp } from "@morndo/service-kit";
 import { catchUp } from "../application/catchup.ts";
 import { chats, digest } from "../application/chats.ts";
 import { CockpitFeed, COCKPIT_PING_MS, COCKPIT_SOCKETS_PER_DEVICE, offerCockpitFrame, sidebarWorkerIds } from "../application/cockpit-feed.ts";
-import { appCallback, appSignInPage, appSignInQuery } from "../application/app-signin.ts";
+import { appSignInQuery } from "../application/app-signin.ts";
 import { COCKPIT_CONTRACT_VERSION, cockpitErrorCode, cockpitProblem } from "../application/cockpit.ts";
 import { handleCockpit, writeCockpitError } from "./cockpit-routes.ts";
 import type { PresenceService } from "../application/presence-service.ts";
@@ -346,6 +346,7 @@ export function startHttp(p: {
 
   const deviceView = (a: Authenticated | null) => (e: ReturnType<AccessService["devices"]>[number]) => ({
     id: e.id, name: e.name, kind: e.kind === "app" ? "app" : "phone",
+    approvedBy: e.kind === "app" ? (p.store.endpointByCredential(e.credential.id)?.name ?? null) : null,
     pairedAt: e.pairedAt, lastSeenAt: e.lastSeenAt, revokedAt: e.revokedAt, current: a?.endpoint.id === e.id,
   });
 
@@ -373,28 +374,42 @@ export function startHttp(p: {
     }
     const taken = buckets.agentRefusals.take(callerOf(req));
     if (!taken.ok) throw new HttpError(429, "rate_limited", { "Retry-After": String(taken.retryAfterSeconds) });
-    writeCockpitError(res, secureHeaders(), 400, "badRequest", "The sign-in code was refused.");
-  };
-  const appPairPage = (req: IncomingMessage, res: ServerResponse) => {
-    const query = appSignInQuery(new URL(req.url ?? "/", "http://hub").searchParams);
-    if (!query) {
-      res.writeHead(400, { ...secureHeaders(), "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
-      res.end(req.method === "HEAD" ? undefined : "The sign-in link needs an S256 code challenge.");
+    if (traded.reason === "too_many_endpoints") {
+      writeCockpitError(res, secureHeaders(), 409, "limitReached", "Six devices are paired already. Revoke one first under Devices.");
       return;
     }
-    res.writeHead(200, {
-      ...secureHeaders(), "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store",
-      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-    });
-    res.end(req.method === "HEAD" ? undefined : appSignInPage(query.device));
+    writeCockpitError(res, secureHeaders(), 400, "badRequest", "The sign-in code was refused.");
   };
-  const appStepUp = async (req: IncomingMessage, res: ServerResponse) => {
-    if (!originOk(req)) throw new HttpError(403, "origin not allowed");
-    const endpoint = new URL(req.url ?? "/", "http://hub").searchParams.get("endpoint") ?? "";
-    const body = await readJson(req);
-    if (!await access.stepUpApp(endpoint, body as unknown as AuthenticationResponseJSON)) throw new HttpError(400, "bad_request");
-    res.writeHead(204, { ...secureHeaders(), "Cache-Control": "no-store" });
-    res.end();
+  // The page opens the callback itself. A fetch cannot follow a redirect to a custom scheme, and the code must not
+  // pass through the response redactor.
+  const writeCallback = (res: ServerResponse, callback: string) => {
+    res.writeHead(200, { ...secureHeaders(), "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+    res.end(JSON.stringify({ callback }));
+  };
+  const startAppStepUp = async (req: IncomingMessage, res: ServerResponse) => {
+    const caller = cockpitCaller(req);
+    if (!caller) {
+      writeCockpitError(res, secureHeaders(), 401, "unauthorized", "Sign in again.");
+      return;
+    }
+    let state = "";
+    try {
+      const body = await readJson(req);
+      state = typeof body.state === "string" ? body.state : "";
+    } catch (error) {
+      if (!(error instanceof HttpError) || (error.status !== 400 && error.status !== 413 && error.status !== 415)) throw error;
+    }
+    const started = await access.startAppStepUp(caller, state);
+    if ("refused" in started) {
+      writeCockpitError(res, secureHeaders(), 400, "badRequest", "The step-up could not start.");
+      return;
+    }
+    const url = `${config.origin}/step-up/app?${new URLSearchParams({ flow: started.flowId, state }).toString()}`;
+    res.writeHead(200, {
+      ...secureHeaders(), "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store",
+      "cockpit-contract": COCKPIT_CONTRACT_VERSION,
+    });
+    res.end(JSON.stringify({ url }));
   };
 
   // ADR-0015: the agents' side of the board. No cookie, no Origin, no proxy identity: a bearer token issued from the
@@ -636,6 +651,7 @@ export function startHttp(p: {
     // handleCockpit. Errors here are ApiError, so they never fall through to the web's `{error}` body.
     if (path === "/api/cockpit" || path.startsWith("/api/cockpit/")) {
       if (path === "/api/cockpit/auth/token" && method === "POST") return exchangeAppToken(req, res);
+      if (path === "/api/cockpit/auth/step-up" && method === "POST") return startAppStepUp(req, res);
       return handleCockpit(req, res, path, {
         caller: () => cockpitCaller(req),
         originOk: presentedBearer(req) !== undefined || originOk(req),
@@ -704,16 +720,30 @@ export function startHttp(p: {
       return json(res, 200, { endpoint: { id: r.endpoint.id, name: r.endpoint.name }, fingerprint: identity.fingerprint }, { "Set-Cookie": setCookie(r.cookieSecret) }, path);
     }
     if (path === "/api/pair/app/options" && method === "GET") {
-      if (!appSignInQuery(new URL(req.url ?? "/", "http://hub").searchParams)) throw new HttpError(400, "bad_request");
-      return json(res, 200, await access.appPairOptions(), {}, path);
-    }
-    if (path === "/api/pair/app/verify" && method === "POST") {
       const query = appSignInQuery(new URL(req.url ?? "/", "http://hub").searchParams);
       if (!query) throw new HttpError(400, "bad_request");
-      const issued = await access.issueAppCode({ challenge: query.challenge, response: await readJson(req) as unknown as AuthenticationResponseJSON });
-      if ("refused" in issued) throw new HttpError(400, "bad_request");
-      res.writeHead(302, { ...secureHeaders(), Location: appCallback(issued.code, query.state), "Cache-Control": "no-store" });
-      res.end();
+      const offered = await access.appPairOptions(query);
+      return "refused" in offered ? json(res, 400, { error: offered.refused }, {}, path) : json(res, 200, offered, {}, path);
+    }
+    if (path === "/api/pair/app/verify" && method === "POST") {
+      const body = await readJson(req);
+      const flowId = typeof body.flowId === "string" ? body.flowId : "";
+      const issued = await access.issueAppCode({ flowId, response: body.response as unknown as AuthenticationResponseJSON });
+      if ("refused" in issued) return json(res, 400, { error: issued.refused }, {}, path);
+      writeCallback(res, issued.callback);
+      return;
+    }
+    if (path === "/api/pair/app/step-up/options" && method === "GET") {
+      const flow = new URL(req.url ?? "/", "http://hub").searchParams.get("flow") ?? "";
+      const offered = access.appStepUpOptions(flow);
+      return "refused" in offered ? json(res, 400, { error: offered.refused }, {}, path) : json(res, 200, offered, {}, path);
+    }
+    if (path === "/api/pair/app/step-up/verify" && method === "POST") {
+      const body = await readJson(req);
+      const flow = typeof body.flow === "string" ? body.flow : "";
+      const verified = await access.verifyAppStepUp(flow, body.response as unknown as AuthenticationResponseJSON);
+      if ("refused" in verified) return json(res, 400, { error: verified.refused }, {}, path);
+      writeCallback(res, verified.callback);
       return;
     }
     if (path === "/api/login/options" && method === "POST") return json(res, 200, await access.loginOptions(), {}, path);
@@ -1136,8 +1166,6 @@ export function startHttp(p: {
         try { return await api(req, res, path); }
         finally { end?.(); }
       }
-      if (path === "/pair/app" && (req.method === "GET" || req.method === "HEAD")) return appPairPage(req, res);
-      if (path === "/step-up/app" && req.method === "POST") return await appStepUp(req, res);
       if (req.method !== "GET" && req.method !== "HEAD") throw new HttpError(405, "method not allowed");
       await staticFile(req, res, path);
     } catch (e) {

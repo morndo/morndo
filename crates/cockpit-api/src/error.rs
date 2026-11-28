@@ -1,7 +1,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// Stable application code for a failed request.
+/// Stable application code for a failed request. 1.4.0 adds unauthorized (signed out, revoked, or the device token expired) and step_up_required (the command needs a fresh passkey). Both are reader-fallback values: a reader that does not know one keeps the response.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(extend("$comment" = "cockpit-reader:enum"))]
@@ -18,6 +18,9 @@ pub enum ErrorCode {
     Internal,
     IdempotencyKeyReused,
     RateLimited,
+    Unauthorized,
+    #[serde(rename = "step_up_required")]
+    StepUpRequired,
     #[serde(other)]
     #[schemars(skip)]
     Unknown,

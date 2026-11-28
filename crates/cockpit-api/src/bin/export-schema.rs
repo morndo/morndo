@@ -116,6 +116,11 @@ fn export() -> Value {
         Report,
         SpotCheck,
         ApiError,
+        cockpit_api::auth::AppTokenRequest,
+        cockpit_api::auth::AppToken,
+        cockpit_api::auth::SessionPolicy,
+        cockpit_api::auth::AppStepUpRequest,
+        cockpit_api::auth::AppStepUp,
     );
     let defs = generator.take_definitions(true);
     for response in routes::ROUTES.iter().filter_map(|route| route.response) {

@@ -272,6 +272,38 @@ extension Cockpit {
         var title: String
     }
 
+    /// The sheet's step-up page for the session that asked.
+    struct AppStepUp: Codable, Hashable, Sendable {
+        /// `<hub>/step-up/app?flow=<id>&state=<the app's state>`.
+        var url: String
+    }
+
+    /// The app's state, echoed on the step-up page and in its callback.
+    struct AppStepUpRequest: Codable, Hashable, Sendable {
+        /// State the app sent with the step-up.
+        var state: String
+    }
+
+    /// The device token, the app endpoint it belongs to, and the hub's access policy.
+    struct AppToken: Codable, Hashable, Sendable {
+        /// The app endpoint this token signs in.
+        var endpointId: String
+        /// The hub's access policy.
+        var policy: SessionPolicy
+        /// Device token. It is shown in this response and nowhere else.
+        var token: String
+    }
+
+    /// The one-time code from the sign-in sheet, its PKCE verifier, and the Mac's name.
+    struct AppTokenRequest: Codable, Hashable, Sendable {
+        /// One-time code from the sign-in sheet.
+        var code: String
+        /// PKCE verifier for that code.
+        var codeVerifier: String
+        /// Name of the Mac.
+        var deviceName: String
+    }
+
     /// Artwork for the cockpit.
     struct Artwork: Codable, Hashable, Sendable {
         /// Alt for this record.
@@ -4956,6 +4988,14 @@ extension Cockpit {
             case .unknown(let value): try container.encode(value)
             }
         }
+    }
+
+    /// How long a sign-in lasts, and how fresh a passkey check must be before a command.
+    struct SessionPolicy: Codable, Hashable, Sendable {
+        /// How long a sign-in lasts.
+        var stay: String
+        /// How fresh a passkey check must be before a command.
+        var stepUp: String
     }
 
     /// Life cycle of a lane's session.

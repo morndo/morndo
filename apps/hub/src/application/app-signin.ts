@@ -1,5 +1,5 @@
-// The Mac app's sign-in page (H3.2). The sheet opens /pair/app with a PKCE challenge. The hub asks for a
-// passkey every time, then redirects to morndo://auth with a one-time code. The code itself lives in AccessService.
+// The Mac app's sign-in (H3.2). The web app serves /pair/app. The hub issues one WebAuthn challenge for that
+// page's PKCE request, then the page opens morndo://auth itself from the verify route's JSON.
 
 export const APP_CODE_TTL_MS = 60_000;
 
@@ -21,18 +21,6 @@ export function appCallback(code: string, state: string): string {
   return `morndo://auth?${new URLSearchParams({ code, state }).toString()}`;
 }
 
-export function appSignInPage(device: string): string {
-  const name = device.replace(/[&<>"']/g, (ch) => {
-    if (ch === "&") return "&amp;";
-    if (ch === "<") return "&lt;";
-    if (ch === ">") return "&gt;";
-    if (ch === "\"") return "&quot;";
-    return "&#39;";
-  });
-  return `<!doctype html>
-<html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sign in Morndo for Mac</title></head>
-<body><p>Sign in Morndo for Mac on ${name}?</p></body>
-</html>
-`;
+export function appStepUpCallback(state: string): string {
+  return `morndo://step-up?${new URLSearchParams({ state }).toString()}`;
 }

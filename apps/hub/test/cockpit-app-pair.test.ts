@@ -1,8 +1,9 @@
 // The app pairing page (H3.2). A passkey with user verification, every time. A cookie never skips it.
+import { Buffer } from "node:buffer";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Passkeys } from "../src/adapters/passkeys.ts";
 import {
-  DEVICE, assertion, callbackOf, field, getPairPage, issuedCode, pairOptions, pairQuery, pairVerify, phoneEndpoint, verifierPair,
+  DEVICE, assertion, callbackOf, field, getPairPage, issuedCode, pairOptions, pairQuery, pairVerify, phoneEndpoint, stringField, verifierPair,
 } from "./helpers/app-auth.ts";
 import { startInProcessHub, type InProcessHub } from "./inprocess-hub.ts";
 
@@ -15,13 +16,27 @@ async function hub(passkeys?: Passkeys): Promise<InProcessHub> {
   return started;
 }
 
+function signedChallenge(response: unknown): string | null {
+  const raw = (response as { response?: { clientDataJSON?: string } }).response?.clientDataJSON;
+  if (typeof raw !== "string" || raw.length === 0) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(raw, "base64url").toString("utf8")) as { challenge?: unknown };
+    return typeof parsed.challenge === "string" ? parsed.challenge : null;
+  } catch {
+    return null;
+  }
+}
+
 function passkeysOf(userVerified: (response: unknown) => boolean): Passkeys {
   let n = 0;
   return {
     registrationOptions: async () => ({ challenge: `reg-${++n}` }) as never,
     verifyRegistration: async () => ({ credential: { id: `cred-${++n}`, publicKey: new Uint8Array([1]), counter: 1, transports: [] }, userVerified: true }),
     authenticationOptions: async () => ({ challenge: `auth-${++n}` }) as never,
-    verifyAuthentication: async (response: unknown) => ({ userVerified: userVerified(response), newCounter: ++n }),
+    verifyAuthentication: async (response: unknown, expected: string) => {
+      if (signedChallenge(response) !== expected) return null;
+      return { userVerified: userVerified(response), newCounter: ++n };
+    },
   } as Passkeys;
 }
 
@@ -36,12 +51,12 @@ describe("the app pairing page", () => {
     expect({
       status: page.status,
       location: page.location,
-      question: page.text.includes(`Sign in Morndo for Mac on ${DEVICE}?`),
-      userVerification: field(options.json, "userVerification"),
-    }, "a signed-in cookie still asks for a user-verified passkey").toEqual({
+      hubPage: page.text.includes(`Sign in Morndo for Mac on ${DEVICE}?`),
+      userVerification: field(field(options.json, "options"), "userVerification"),
+    }, "a signed-in cookie still gets a user-verified passkey challenge, and the hub does not serve the page").toEqual({
       status: 200,
       location: null,
-      question: true,
+      hubPage: false,
       userVerification: "required",
     });
   });
@@ -56,7 +71,7 @@ describe("the app pairing page", () => {
       location: issued.location,
       state: callback.state,
       bytes: callback.bytes,
-    }, "the passkey redirects to morndo://auth with the caller's state and a 32-byte code").toEqual({
+    }, "the verify answer is the morndo://auth callback, with the caller's state and a 32-byte code").toEqual({
       location: expect.stringMatching(/^morndo:\/\/auth\?/),
       state,
       bytes: 32,
@@ -65,15 +80,15 @@ describe("the app pairing page", () => {
 
   it("refuses a /pair/app request that has no code challenge", async () => {
     const started = await hub();
-    const page = await getPairPage(started, pairQuery({ state: "state-north-annex" }));
-    expect(page.status, "a page request without a challenge is refused").toBe(400);
+    const options = await pairOptions(started, pairQuery({ state: "state-north-annex" }));
+    expect(options.status, "options without a challenge are refused").toBe(400);
   });
 
   it("refuses a /pair/app request whose challenge method is not S256", async () => {
     const started = await hub();
     const { challenge } = verifierPair();
-    const page = await getPairPage(started, pairQuery({ state: "state-north-annex", challenge, method: "plain" }));
-    expect(page.status, "a challenge method other than S256 is refused").toBe(400);
+    const options = await pairOptions(started, pairQuery({ state: "state-north-annex", challenge, method: "plain" }));
+    expect(options.status, "a challenge method other than S256 is refused").toBe(400);
   });
 
   it("refuses the passkey when user verification did not succeed", async () => {
@@ -82,9 +97,13 @@ describe("the app pairing page", () => {
     const { challenge } = verifierPair();
     const query = pairQuery({ state: "state-north-annex", challenge, method: "S256" });
     const options = await pairOptions(started, query, await started.cookie());
-    const refused = await pairVerify(started, query, assertion(phone?.credential.id ?? "cred-missing", false));
+    const webauthn = stringField(field(options.json, "options"), "challenge") ?? "";
+    const refused = await pairVerify(started, {
+      flowId: stringField(options.json, "flowId") ?? "",
+      response: assertion(phone?.credential.id ?? "cred-missing", false, webauthn),
+    });
     expect({
-      userVerification: field(options.json, "userVerification"),
+      userVerification: field(field(options.json, "options"), "userVerification"),
       status: refused.status,
       location: refused.location,
     }, "a passkey that was not user-verified is refused and issues no code").toEqual({

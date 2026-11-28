@@ -1,10 +1,11 @@
-// The Mac app's sign-in, as the hub's routes will serve it.
-// GET /pair/app asks for a passkey. GET /api/pair/app/options is that ceremony (userVerification required).
-// POST /api/pair/app/verify redirects to morndo://auth?code&state. The code is 32 bytes, one use, 60 seconds,
-// bound to the S256 challenge and to the passkey that approved it.
+// The Mac app's sign-in, as the hub's routes serve it.
+// The web app serves /pair/app. GET /api/pair/app/options creates one challenge (userVerification required).
+// POST /api/pair/app/verify {flowId, response} answers {callback} for morndo://auth?code&state. The code is 32
+// bytes, one use, 60 seconds, bound to the S256 challenge and to the passkey that approved it.
 // POST /api/cockpit/auth/token {code, codeVerifier, deviceName} answers {token, endpointId, policy}.
 // The token is the session secret. A bearer presents it on /api/cockpit and on /api/cockpit/feed.
-// POST /step-up/app?endpoint= steps that app session up. The devices list kinds the app as "app".
+// POST /api/cockpit/auth/step-up starts a step-up for that session. The page posts {flow, response} and opens
+// morndo://step-up?state. The devices list kinds the app as "app" and names the phone that approved it.
 import { createHash, randomBytes } from "node:crypto";
 import { WebSocket } from "ws";
 import { hashSecret } from "../../src/application/access-service.ts";
@@ -32,10 +33,15 @@ export function pairQuery(p: { state: string; challenge?: string; method?: strin
   return q.toString();
 }
 
-export function assertion(id: string, userVerified = true): unknown {
+export function assertion(id: string, userVerified = true, challenge = ""): unknown {
   return {
     id, rawId: id, type: "public-key",
-    response: { clientDataJSON: "", authenticatorData: "", signature: "", userHandle: "" },
+    response: {
+      clientDataJSON: challenge.length > 0
+        ? Buffer.from(JSON.stringify({ type: "webauthn.get", challenge, origin: ORIGIN })).toString("base64url")
+        : "",
+      authenticatorData: "", signature: "", userHandle: "",
+    },
     clientExtensionResults: {},
     uv: userVerified,
   };
@@ -87,8 +93,8 @@ export async function pairOptions(hub: InProcessHub, query: string, cookie?: str
   return read(await fetch(`${hub.base}/api/pair/app/options?${query}`, { redirect: "manual", headers: cookieHeader(cookie) }));
 }
 
-export async function pairVerify(hub: InProcessHub, query: string, body: unknown): Promise<Read> {
-  return read(await fetch(`${hub.base}/api/pair/app/verify?${query}`, {
+export async function pairVerify(hub: InProcessHub, body: { flowId: string; response: unknown }): Promise<Read> {
+  return read(await fetch(`${hub.base}/api/pair/app/verify`, {
     method: "POST", redirect: "manual",
     headers: { origin: ORIGIN, "content-type": "application/json" },
     body: JSON.stringify(body),
@@ -108,12 +114,16 @@ export type Issued = { state: string; verifier: string; code: string; location: 
 export async function issuedCode(hub: InProcessHub, credentialId: string, state: string): Promise<Issued> {
   const { verifier, challenge } = verifierPair();
   const query = pairQuery({ state, challenge, method: "S256" });
-  const verify = await pairVerify(hub, query, assertion(credentialId));
+  const options = await pairOptions(hub, query);
+  const flowId = stringField(options.json, "flowId") ?? "";
+  const webauthn = stringField(field(options.json, "options"), "challenge") ?? "";
+  const verify = await pairVerify(hub, { flowId, response: assertion(credentialId, true, webauthn) });
+  const callback = stringField(verify.json, "callback");
   let code = "";
-  if (verify.location) {
-    try { code = new URL(verify.location).searchParams.get("code") ?? ""; } catch { code = ""; }
+  if (callback) {
+    try { code = new URL(callback).searchParams.get("code") ?? ""; } catch { code = ""; }
   }
-  return { state, verifier, code, location: verify.location, verify };
+  return { state, verifier, code, location: callback, verify };
 }
 
 export function phoneEndpoint(hub: InProcessHub, secret: string) {
@@ -145,7 +155,7 @@ export async function devices(hub: InProcessHub, cookie: string): Promise<Read> 
   return read(await fetch(`${hub.base}/api/devices`, { redirect: "manual", headers: cookieHeader(cookie) }));
 }
 
-export type DeviceRow = { id: string; name: string; kind: string | null };
+export type DeviceRow = { id: string; name: string; kind: string | null; approvedBy: string | null };
 
 export function deviceList(json: unknown): DeviceRow[] {
   if (!Array.isArray(json)) return [];
@@ -156,6 +166,7 @@ export function deviceList(json: unknown): DeviceRow[] {
       id: typeof row.id === "string" ? row.id : "",
       name: typeof row.name === "string" ? row.name : "",
       kind: typeof row.kind === "string" ? row.kind : null,
+      approvedBy: typeof row.approvedBy === "string" ? row.approvedBy : null,
     }];
   });
 }
@@ -167,11 +178,16 @@ export async function revokeDevice(hub: InProcessHub, cookie: string, id: string
   }));
 }
 
-export async function stepUp(hub: InProcessHub, endpointId: string, credentialId: string): Promise<Read> {
-  return read(await fetch(`${hub.base}/step-up/app?endpoint=${encodeURIComponent(endpointId)}`, {
+export async function stepUp(hub: InProcessHub, token: string, credentialId: string, userVerified = true): Promise<Read> {
+  const started = await cockpit(hub, "/api/cockpit/auth/step-up", { authorization: `Bearer ${token}` }, "POST", { state: "state-north-annex" });
+  const page = stringField(started.json, "url");
+  const flow = page ? new URL(page).searchParams.get("flow") ?? "" : "";
+  const options = await read(await fetch(`${hub.base}/api/pair/app/step-up/options?flow=${encodeURIComponent(flow)}`, { headers: { origin: ORIGIN } }));
+  const webauthn = stringField(field(options.json, "options"), "challenge") ?? "";
+  return read(await fetch(`${hub.base}/api/pair/app/step-up/verify`, {
     method: "POST", redirect: "manual",
     headers: { origin: ORIGIN, "content-type": "application/json" },
-    body: JSON.stringify(assertion(credentialId)),
+    body: JSON.stringify({ flow, response: assertion(credentialId, userVerified, webauthn) }),
   }));
 }
 
