@@ -4,8 +4,8 @@
 // (RL1 file_list: every file against the signed list, nothing extra, no path outside). Digests come from the
 // SSH-signature verifier, node:crypto's one door (§4.7); this adapter adds no crypto of its own.
 import { execFile } from "node:child_process";
-import { chmodSync, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statfsSync, symlinkSync, writeFileSync, type Dirent } from "node:fs";
-import { dirname, join } from "node:path";
+import { chmodSync, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statfsSync, symlinkSync, writeFileSync, type Dirent } from "node:fs";
+import { dirname, join, relative, sep } from "node:path";
 import { parseVersion } from "@morndo/domain";
 import { FileListSchema } from "@morndo/protocol";
 import type { Installer, Layout, TreeFinding } from "../application/ports.ts";
@@ -28,11 +28,15 @@ const isoUtc = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "
 
 export class DirsInstaller implements Installer {
   private readonly releases: string;
+  private readonly binDir: string | null;
   private readonly run: Run;
   private readonly hashes = new SshSigVerifier();
 
-  constructor(o: { releases: string; run?: Run }) {
+  /** `binDir` is where the launcher links live (~/.local/bin): a swap links every bin/ name of the Version it makes
+   *  current there, through `current`. Without it nothing is linked (a checkout's, a test's installer). */
+  constructor(o: { releases: string; binDir?: string; run?: Run }) {
     this.releases = o.releases;
+    this.binDir = o.binDir ?? null;
     this.run = o.run ?? execFileRun;
   }
 
@@ -187,6 +191,49 @@ export class DirsInstaller implements Installer {
     if (pair.previous === null) rmSync(join(this.releases, "previous"), { force: true });
     else this.relink("previous", pair.previous);
     this.relink("current", pair.current);
+    this.linkBins(pair.current);
+  }
+
+  // Ship slice S5: every name in the new Version's bin/ has its link in the link folder, through `current`, so a name a
+  // later Version adds (the session runtime's executables) is reachable after the update that brings it. Only links are
+  // ours: a name that is missing gets one, a link that points elsewhere is pointed back, a file that is not a link is a
+  // person's own and stays. The swap itself is already done, so a name that cannot be linked never undoes it.
+  private linkBins(version: string): void {
+    if (this.binDir === null) return;
+    let names: string[];
+    try { names = readdirSync(join(this.releases, version, "bin")); } catch { return; }
+    try { mkdirSync(this.binDir, { recursive: true }); } catch { return; }
+    for (const name of names) {
+      const link = join(this.binDir, name);
+      const target = relative(this.binDir, join(this.releases, "current", "bin", name));
+      try {
+        let st: ReturnType<typeof lstatSync> | null = null;
+        try { st = lstatSync(link); } catch { st = null; }
+        if (st !== null && !st.isSymbolicLink()) continue;
+        if (st !== null && readlinkSync(link) === target) continue;
+        rmSync(link, { force: true });
+        symlinkSync(target, link);
+      } catch { /* the swap stands; the doctor's reading of the links is where a failure shows */ }
+    }
+  }
+
+  // Versions a running keeper was started from (S7): a keeper's executable lies in <releases>/<version>/bin. Linux reads
+  // /proc/<pid>/exe; where there is no /proc nothing is found, and prune is as it was.
+  private keepersRunFrom(): Set<string> {
+    const found = new Set<string>();
+    let root: string;
+    try { root = realpathSync(this.releases); } catch { return found; }
+    let pids: string[];
+    try { pids = readdirSync("/proc").filter(n => /^\d+$/.test(n)); } catch { return found; }
+    for (const pid of pids) {
+      let exe: string;
+      try { exe = readlinkSync(`/proc/${pid}/exe`); } catch { continue; }
+      const rel = relative(root, exe);
+      const parts = rel.split(sep);
+      if (rel.startsWith("..") || parts.length !== 3 || parts[1] !== "bin" || parts[2] !== "morndo-keeper") continue;
+      found.add(parts[0]!);
+    }
+    return found;
   }
 
   // §6.5 step 2, the rollback's own order: `current` first, then `previous`, so a crash between the two renames
@@ -206,7 +253,7 @@ export class DirsInstaller implements Installer {
   // runs it, previous and good are the rollback and the recovery floor (§5). Not a Version's name, not ours.
   prune(keep: readonly string[]): void {
     const links = this.layout();
-    const held = new Set([links.current, links.previous, links.good]);
+    const held = new Set([links.current, links.previous, links.good, ...this.keepersRunFrom()]);
     let entries: Dirent[];
     try { entries = readdirSync(this.releases, { withFileTypes: true }); }
     catch (error) {

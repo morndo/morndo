@@ -12,7 +12,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use session_api::{
     AnswerParams, ClaudeInfo, CreateParams, Engine, ErrorCode, ErrorObject, Event, EventEnvelope,
-    NoticeLevel, RequestId, Response, SessionInfo, SessionState, SubscribeMode, SubscribeResult,
+    Item, NoticeLevel, RequestId, Response, SessionInfo, SessionState, SubscribeMode, SubscribeResult,
     Timestamp,
 };
 use tokio::io::AsyncWriteExt;
@@ -405,6 +405,9 @@ fn private_dir(path: &std::path::Path) -> std::io::Result<()> {
         .create(path)
 }
 
+/// The start of the error for a keeper whose protocol this daemon cannot adopt.
+const INCOMPATIBLE: &str = "incompatible";
+
 /// Brings a session back from its directory after a daemon restart.
 pub async fn recover(ctx: Arc<Context>, dir: SessionDir) -> anyhow::Result<SessionHandle> {
     let meta = meta::read(&dir)?;
@@ -602,9 +605,19 @@ impl Actor {
                 .await
                 .map_err(|_| "the keeper did not say hello".to_owned())?
                 .map_err(|e| format!("the keeper's hello was unreadable: {e}"))?;
-        let Some(FromKeeper::Hello { spawned, .. }) = hello else {
+        let Some(FromKeeper::Hello {
+            spawned, version, ..
+        }) = hello
+        else {
             return Err("the keeper hung up".into());
         };
+        if !crate::keeper::proto::compatible(&version) {
+            return Err(format!(
+                "{INCOMPATIBLE} keeper protocol {version}: this daemon ({}) speaks keeper protocol {}",
+                crate::VERSION,
+                crate::keeper::proto::KEEPER_PROTOCOL
+            ));
+        }
         match (spec, spawned) {
             (Some(spec), false) => ToKeeper::Spawn(spec)
                 .write_to(&mut stream)
@@ -704,6 +717,21 @@ impl Actor {
         loop {
             match self.connect_existing(&socket).await {
                 Ok(()) => return,
+                // A keeper of another protocol (started by another Version) cannot be adopted, and asking again will not
+                // change what it says: the session ends here, says why, and a restart is the way on.
+                Err(message) if message.starts_with(INCOMPATIBLE) => {
+                    crate::log!("sessiond: session {}: {message}", self.meta.session_id);
+                    self.catch_up_from_file();
+                    if !matches!(self.state(), SessionState::Exited | SessionState::Failed) {
+                        self.synthetic_end(
+                            &format!(
+                                "the session's keeper is incompatible with this daemon ({message}); restart the session to go on"
+                            ),
+                            true,
+                        );
+                    }
+                    return;
+                }
                 Err(message) if tries >= 2 || !socket.exists() => {
                     crate::log!("sessiond: session {}: {message}", self.meta.session_id);
                     break;
@@ -717,7 +745,7 @@ impl Actor {
         // no keeper answers: what its log holds is all there will be
         self.catch_up_from_file();
         if !matches!(self.state(), SessionState::Exited | SessionState::Failed) {
-            self.synthetic_end("the process's keeper is gone and left no exit record");
+            self.synthetic_end("the process's keeper is gone and left no exit record", false);
         }
     }
 
@@ -728,7 +756,7 @@ impl Actor {
 
     /// Ends the session for a keeper that cannot say how its process ended: as failed when the process never
     /// started, otherwise as exited with no code. The records made up here take no room in the keeper's log.
-    fn synthetic_end(&mut self, why: &str) {
+    fn synthetic_end(&mut self, why: &str, in_history: bool) {
         let started = match &self.eng {
             Eng::Claude(e) => e.checkpoint().started,
             Eng::Pty(e) => e.checkpoint().started,
@@ -749,6 +777,18 @@ impl Actor {
                 level: NoticeLevel::Error,
                 text: why.to_owned(),
             });
+            if in_history {
+                // a note in the conversation too, where a person reading it will find why the session ended
+                pending.events.push(Event::ItemCompleted {
+                    item: Item::Notice {
+                        item_id: format!("keeper:{}", self.cursor.run),
+                        text: why.to_owned(),
+                        by: None,
+                        parent_tool_use_id: None,
+                        truncated: false,
+                    },
+                });
+            }
         }
         self.absorb(before.offset, &record, &mut pending, false);
         self.cursor = before;
@@ -1010,7 +1050,7 @@ impl Actor {
         self.link = None;
         self.catch_up_from_file();
         if !self.is_final() {
-            self.synthetic_end("the process's keeper went away without an exit record");
+            self.synthetic_end("the process's keeper went away without an exit record", false);
         }
         self.ended();
     }

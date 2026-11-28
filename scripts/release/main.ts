@@ -42,7 +42,7 @@ function main(argv: string[]): void {
   const { values, positionals } = parseArgs({
     args: rest,
     options: {
-      repo: { type: "string" }, node: { type: "string" }, dest: { type: "string" }, version: { type: "string" }, compiled: { type: "string" },
+      repo: { type: "string" }, node: { type: "string" }, dest: { type: "string" }, version: { type: "string" }, compiled: { type: "string" }, native: { type: "string" },
       root: { type: "string" }, out: { type: "string" }, mtime: { type: "string" },
       commit: { type: "string" }, "published-at": { type: "string" }, repository: { type: "string" },
       artifact: { type: "string", multiple: true }, files: { type: "string", multiple: true },
@@ -63,6 +63,7 @@ function main(argv: string[]): void {
       stageRelease({
         repo: flag(values, "repo"), nodeDir: flag(values, "node"), dest: flag(values, "dest"), version: flag(values, "version"), commit: flag(values, "commit"),
         ...(typeof values.compiled === "string" ? { compiled: values.compiled } : {}),
+        ...(typeof values.native === "string" ? { native: values.native } : {}),
       });
       return;
     case "pack": {

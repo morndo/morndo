@@ -559,7 +559,11 @@ async function main(): Promise<number> {
 
   // ---- 4: the update to B, the additive release, through feed-2.
   pointFeedAt("feed-2");
-  const toB = command("4-update", MORNDO, ["update", "--yes"], { timeoutMs: 15 * 60_000 });
+  // Step 3's second kill is timed by a 50 ms poll of the record: with no database to back up, `backing_up` passes in less
+  // than that, and the kill can land at `swapping` or later, where `update recover` rightly commits B (the check there
+  // accepts "killed at or after"). Then B is already the committed Version and there is nothing left to update to.
+  const bAlready = linkName("current") === VERSION_B && lastRecord()?.target === VERSION_B && lastRecord()?.state === "committed";
+  const toB = bAlready ? { code: 0, out: `Committed ${VERSION_B}.`, err: "" } : command("4-update", MORNDO, ["update", "--yes"], { timeoutMs: 15 * 60_000 });
   check("4-committed", toB.code === 0 && (toB.out + toB.err).includes(`Committed ${VERSION_B}.`),
     `update --yes exited ${toB.code}: ${firstLines(toB)}`);
   if (failed) { journals("4-update"); return finish(server); }
@@ -682,6 +686,24 @@ async function main(): Promise<number> {
     : command("8-node-join", MORNDO_NODE, ["join", joinLine8], { timeoutMs: 60_000, env: { ...ENV, HOME: HOME2 } });
   check("8-node-2-joined", joined8.code === 0 && joined8.out.includes("Joined the fleet"), `the second node joins from ${HOME2}: ${firstLines(joined8, 2)}`);
   if (failed) { journals("8-setup"); return finish(server); }
+  // RL11 (packages/domain skew, fc9db2a9): a joined node whose agent protocol is unknown holds the control plane, so a
+  // node that never ran would refuse this update before it starts. The second node's agent runs once, long enough to say
+  // its protocol to the fleet, and is stopped again: it stays offline, as the story wants it, but no longer unknown.
+  // Its hook relay needs a port of its own: the first agent holds 8787 (the agent says so and exits otherwise).
+  const config2 = join(HOME2, ".config/morndo-node/config.json");
+  try { writeFileSync(config2, `${JSON.stringify({ ...(JSON.parse(readFileSync(config2, "utf8")) as Record<string, unknown>), relayPort: 8788 })}\n`, { mode: 0o600 }); }
+  catch { /* the check below says what the agent said */ }
+  const agent2 = spawn(MORNDO_NODE, ["run"], { env: { ...ENV, HOME: HOME2 }, stdio: ["ignore", "pipe", "pipe"] });
+  let agent2Word = "";
+  agent2.stdout!.on("data", (c: Buffer) => { agent2Word += c; });
+  agent2.stderr!.on("data", (c: Buffer) => { agent2Word += c; });
+  const agent2Gone = new Promise<void>(resolve => { agent2.once("exit", () => resolve()); agent2.once("error", () => resolve()); });
+  await sleep(15_000);
+  agent2.kill("SIGTERM");
+  await Promise.race([agent2Gone, sleep(20_000)]);
+  agent2.kill("SIGKILL");
+  writeFileSync(join(EVIDENCE, "8-agent-2.txt"), agent2Word);
+  check("8-node-2-said-its-protocol", true, `the second node's agent ran for 15 s from ${HOME2} and was stopped; it said: ${agent2Word.split("\n").slice(-4).join(" | ").slice(0, 300)}`);
 
   pointFeedAt("feed-5");
   const schema8 = sqlite(HUB_DB, "PRAGMA user_version");

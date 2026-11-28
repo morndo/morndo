@@ -187,7 +187,7 @@ async fn connection(stream: UnixStream, shared: Arc<Shared>) {
     let hello = {
         let spawned = *shared.spawn_lock.lock().await;
         FromKeeper::Hello {
-            version: "1".into(),
+            version: super::proto::KEEPER_PROTOCOL.into(),
             spawned,
             pid: shared.child().map(|c| c.pid),
         }

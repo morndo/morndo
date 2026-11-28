@@ -108,8 +108,9 @@ export const planOf = (migrations: Record<DatabaseName, MigrationStep> | null): 
 // ---- the services, in the one order each way (§6.2 steps 4 and 7)
 
 // The hub stops first and starts last: nothing that depends on it half-shuts-down twice.
-const STOP_ORDER: readonly UpdateService[] = ["hub", "node", "fleet"];
-const START_ORDER: readonly UpdateService[] = ["fleet", "node", "hub"];
+// The session runtime stops after the node agent that talks to it and starts before it (S4); its keepers stay up.
+const STOP_ORDER: readonly UpdateService[] = ["hub", "node", "sessions", "fleet"];
+const START_ORDER: readonly UpdateService[] = ["fleet", "sessions", "node", "hub"];
 const ordered = (running: readonly UpdateService[], order: readonly UpdateService[]): UpdateService[] =>
   order.filter(s => running.includes(s));
 

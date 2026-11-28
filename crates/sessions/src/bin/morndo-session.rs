@@ -23,7 +23,7 @@ enum EngineArg {
 
 /// Talks to a running morndo-sessiond over its Unix socket.
 #[derive(Parser)]
-#[command(name = "morndo-session", version)]
+#[command(name = "morndo-session", version = sessions::VERSION)]
 struct Cli {
     /// The daemon's socket (default: $MORNDO_SESSIOND_SOCKET, or sessiond.sock in the default run directory).
     #[arg(long, global = true)]

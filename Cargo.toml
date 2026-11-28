@@ -7,3 +7,9 @@ edition = "2024"
 rust-version = "1.100"
 license = "MIT"
 publish = false
+
+# The release's binaries (ship slice S3): no symbols and no debug information, so the same source gives the same bytes
+# (scripts/release/build-native.sh adds the path remapping).
+[profile.release]
+strip = "symbols"
+debug = false

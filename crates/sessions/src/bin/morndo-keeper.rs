@@ -9,7 +9,7 @@ use clap::Parser;
 
 /// Holds a session's child process, logs its output and serves a socket for the daemon.
 #[derive(Parser)]
-#[command(name = "morndo-keeper", version)]
+#[command(name = "morndo-keeper", version = sessions::VERSION)]
 struct Args {
     /// The directory of the log.
     #[arg(long)]

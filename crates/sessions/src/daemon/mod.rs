@@ -265,6 +265,24 @@ fn absolute(path: &Path) -> anyhow::Result<PathBuf> {
 }
 
 /// Runs the daemon until it is told to stop. Sessions and their keepers keep running when it does.
+/// The keeper executable when none is named. A release folder keeps every Version in `<releases>/<version>/` and the one
+/// that runs behind the link `<releases>/current`; a daemon running from `<releases>/<version>/bin` starts its keepers
+/// through `<releases>/current/bin/morndo-keeper`, so a keeper is never tied to a Version's folder (an update moves
+/// `current`, and the Version it leaves can be removed once its keepers have ended). Anywhere else (a build folder), the
+/// keeper next to the daemon.
+fn default_keeper_bin() -> anyhow::Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    let beside = exe.with_file_name("morndo-keeper");
+    let releases = exe.parent().and_then(Path::parent).and_then(Path::parent);
+    if let Some(releases) = releases {
+        let current = releases.join("current/bin/morndo-keeper");
+        if current.is_file() {
+            return Ok(current);
+        }
+    }
+    Ok(beside)
+}
+
 pub async fn run(config: Config) -> anyhow::Result<()> {
     // every refusal at start says what is wrong, before anything is created
     let gateway_address = config
@@ -280,7 +298,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     launch::check_run_dir(&run_dir).map_err(anyhow::Error::msg)?;
     let keeper_bin = match &config.keeper_bin {
         Some(path) => absolute(path)?,
-        None => std::env::current_exe()?.with_file_name("morndo-keeper"),
+        None => default_keeper_bin()?,
     };
     let claude_bin = match &config.claude_bin {
         Some(path) if path.components().count() > 1 => absolute(path)?,

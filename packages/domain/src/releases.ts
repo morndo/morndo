@@ -457,7 +457,8 @@ export function nodeMayApply(p: { rollout: Rollout; node: string; controlPlane: 
 
 // ---- Scope (RL13): Morndo updates only itself, and grants nothing
 
-export const UPDATE_SCOPE_SERVICES = ["hub", "fleet", "node"] as const;
+// The session runtime (morndo-sessiond) is the fourth: lanes live in it, and its keepers outlive an Update.
+export const UPDATE_SCOPE_SERVICES = ["hub", "fleet", "node", "sessions"] as const;
 export type UpdateService = (typeof UPDATE_SCOPE_SERVICES)[number];
 
 // An Update stops, swaps and starts only Morndo's own services. Anything else a step names — a lane, tmux, another

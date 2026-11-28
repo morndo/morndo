@@ -40,7 +40,7 @@ import { SqliteRevocations } from "./adapters/revocations-sqlite.ts";
 import { SqliteSchemas } from "./adapters/schema-sqlite.ts";
 import { StateFileWriter } from "./adapters/state-file.ts";
 import { SystemdServices, systemdUserManager } from "./adapters/services-systemd.ts";
-import { databasePaths, updaterPaths } from "./adapters/paths.ts";
+import { databasePaths, sessionsSocket, updaterPaths } from "./adapters/paths.ts";
 import { openUpdateStore, SqliteUpdateStore, UpdateDbFromFuture } from "./adapters/store-sqlite.ts";
 import { SshSigVerifier, randomAttemptId } from "./adapters/verifier-sshsig.ts";
 
@@ -475,7 +475,7 @@ export async function runUpdater(
     return EXIT_CONFIG;
   }
   try {
-    const installer = new DirsInstaller({ releases: paths.releases });
+    const installer = new DirsInstaller({ releases: paths.releases, binDir: join(home, ".local/bin") });
     const verifier = new SshSigVerifier();
     const dbPaths = databasePaths(home, env);
 
@@ -495,6 +495,7 @@ export async function runUpdater(
       hubUrl: `http://127.0.0.1:${env.MORNDO_PORT ?? 8790}`,
       fleetSocket: env.MORNDO_FLEET_SOCKET || join(home, ".local/state/morndo-fleet/fleet.sock"),
       nodeStatus: join(home, ".local/state/morndo-node/status.json"),
+      sessionsSocket: sessionsSocket(env, process.platform, typeof process.getuid === "function" ? process.getuid() : 0),
       ownerPath: {
         ...(env.MORNDO_ORIGIN !== undefined ? { origin: env.MORNDO_ORIGIN } : {}),
         managerLane: true,
@@ -1200,7 +1201,7 @@ export async function runUpdater(
     }
     // The unit files, checked before anything is written too: a unit of one of our names that Morndo did not
     // write is someone's own, and only --force replaces it — kept beside it as <name>.before-morndo.
-    const roleServices: readonly UpdateService[] = parsed.role === "control-plane" ? ["hub", "fleet", "node"] : ["node"];
+    const roleServices: readonly UpdateService[] = parsed.role === "control-plane" ? ["hub", "fleet", "node", "sessions"] : ["node", "sessions"];
     const foreign = await m.foreignUnits(versionText, { services: roleServices }, { tree });   // not installed yet: the tree's own units
     if (foreign.length > 0 && !parsed.force) {
       io.err(`${foreign.join(", ")}: not written by Morndo; move ${foreign.length === 1 ? "it" : "them"} away, or run with --force to keep ${foreign.length === 1 ? "it" : "them"} as <name>.before-morndo; nothing was installed\n`);
@@ -1239,9 +1240,10 @@ export async function runUpdater(
     }
     const UPDATE_UNITS = ["morndo-update.timer", "morndo-update-boot.service", "morndo-update-recover.service", "morndo-update-recover.timer"] as const;
     const joined = existsSync(join(home, ".config/morndo-node/config.json"));
+    // The session runtime needs no join: it starts with the machine, whatever the role.
     const startable: readonly UpdateService[] = parsed.role === "control-plane"
-      ? ["hub", "fleet", ...(joined ? (["node"] as const) : [])]
-      : joined ? (["node"] as const) : [];
+      ? ["hub", "fleet", ...(joined ? (["node"] as const) : []), "sessions"]
+      : [...(joined ? (["node"] as const) : []), "sessions"];
     await m.enable([...UPDATE_UNITS, ...startable.map(s => `morndo-${s}.service`)]);
     io.out(`Morndo ${versionText} installed (${parsed.role}, channel ${parsed.channel}).\n`);
     // §10.3's last step: the Feed read and verified, so its word is on record from the first minute. Only that: no
