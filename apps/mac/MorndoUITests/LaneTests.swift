@@ -179,18 +179,46 @@ final class LaneTests: XCTestCase {
         relay.close()
     }
 
-    /// Someone who sees a topic's status only does not see a lane's session.
-    @MainActor func testWatcherSeesStatusOnly() async throws {
+    /// Someone who sees a topic's status only sees no lane at all (the design's "No lanes, no chat"): no row in the
+    /// sidebar, and a link to the lane opens nothing and says so quietly, as a link to a forbidden decision does.
+    /// A guard: it holds before the lane views exist and must keep holding once they do.
+    @MainActor func testWatcherSeesNoLane() async throws {
         let gtm = try await Pool.fresh("gtm", sessions: true)
         let hub = Standin(base: gtm)
         try await hub.act(["type": "access.set", "topicId": "content", "personId": "tom-ahrens", "access": ["kind": "view", "stages": []]])
         let laneId = try await fileLane(hub, "SCENARIO hello")
-        let app = launchApp(gtm: gtm, viewer: "tom-ahrens")
+        let app = launchApp(gtm: gtm, viewer: "tom-ahrens", open: "lane/\(laneId)")
+        waitExists(app.el("shell.notice"), timeout: 10)
+        XCTAssertFalse(app.el("lane.page").exists, "no lane page for a status-only reader")
+        XCTAssertTrue(app.all(prefix: "lane.item.").isEmpty, "no conversation for a status-only reader")
+        XCTAssertFalse(app.el("lane.composer").exists, "no composer for a status-only reader")
+        XCTAssertFalse(app.el("lane.terminal").exists, "no terminal for a status-only reader")
+        waitExists(app.el("sidebar.group.content"))
+        app.el("sidebar.group.content").click()
+        XCTAssertFalse(app.el("sidebar.lane.\(laneId)").waitForExistence(timeout: 3), "no sidebar row for a status-only reader")
+    }
+
+    /// Someone who loses access while the lane is open loses its conversation and its composer at once, and is told:
+    /// the relay checks access on every event and ends the subscription (`session.unsubscribed`, reason forbidden).
+    @MainActor func testAccessLostWhileOpen() async throws {
+        let gtm = try await Pool.fresh("gtm", sessions: true)
+        let hub = Standin(base: gtm)
+        try await hub.act(["type": "access.set", "topicId": "content", "personId": "lea-brandt", "access": ["kind": "all", "stages": []]])
+        let laneId = try await fileLane(hub, "SCENARIO hello")
+        let app = launchApp(gtm: gtm, viewer: "lea-brandt")
         openLane(app, laneId)
-        waitExists(app.el("lane.statusOnly"))
-        XCTAssertTrue(app.all(prefix: "lane.item.").isEmpty, "no conversation for a watcher")
-        XCTAssertFalse(app.el("lane.composer").exists, "no composer for a watcher")
-        XCTAssertFalse(app.el("lane.terminal").exists, "no terminal for a watcher")
+        waitConversation(app, contains: "Hello from the fake.")
+        XCTAssertFalse(app.el("shell.notice").exists, "precondition: no notice while Lea may read the lane")
+        try await hub.act(["type": "access.set", "topicId": "content", "personId": "lea-brandt", "access": ["kind": "view", "stages": []]])
+        // The relay judges access on every event; the owner's next message makes one.
+        let owner = try await RelayClient.connect(gtm, as: "mara-lind")
+        let lane = try await hub.get("/lanes/\(laneId)")
+        let sessionId = (lane["session"] as? [String: Any])?["sessionId"] as? String ?? ""
+        _ = try await owner.call("session.send", ["sessionId": sessionId, "text": "One more line, please."])
+        waitExists(app.el("shell.notice"), timeout: 10)
+        XCTAssertTrue(app.all(prefix: "lane.item.").isEmpty, "the conversation is gone once access is lost")
+        XCTAssertFalse(app.el("lane.composer").exists, "no composer once access is lost")
+        owner.close()
     }
 
     /// The reason for all of this: while Claude waits on a permission, the composer stays free, and a message sent
