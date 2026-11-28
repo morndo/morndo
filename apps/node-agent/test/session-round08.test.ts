@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { setTimeout as delay } from "node:timers/promises";
-import type { AgentMessage, OpArgs } from "@morndo/protocol";
+import { LIMITS, type AgentMessage, type OpArgs } from "@morndo/protocol";
 import { ALL_OPS } from "../src/config.ts";
 import { openAgentDb, type AgentDb } from "../src/db/open.ts";
 import { DoneKeys } from "../src/ops/done-keys.ts";
@@ -352,5 +352,35 @@ describe("session.action is a read", () => {
     expect(first.ok && first.result).toMatchObject({ action: { input: { cmd: "ls notes" } } });
     expect(calls).toBe(2);
     expect(doneKeys.status("hub:act").state).toBe("unknown");
+  });
+});
+
+describe("a subscription with no credit left", () => {
+  it("ends with resync once the held events pass the buffer, before the count does", async () => {
+    const emitted: AgentMessage[] = [];
+    const rig = await scripted(call => {
+      if (call.method === "session.subscribe") reply(call.socket, call.id, { mode: "snapshot", snapshot: { session: summary({ lastSeq: 0 }) } });
+      else reply(call.socket, call.id, { ok: true });
+    });
+    stops.push(() => rig.close());
+    const daemon = daemonAt(rig.path);
+    daemon.attach({ spool: { append: () => ({ ok: true, seq: 1 }) }, kick: () => {}, emit: m => { emitted.push(m); }, pulse: () => {}, now: () => 1 });
+    daemon.watch();
+    await until(() => daemon.health()?.state === "up");
+    await daemon.onFleet({ v: 1, t: "session.sub", subId: "sub-1", sessionId: SID, credit: 0 });
+    const sock = rig.named("morndo-node");
+    if (!sock) throw new Error("no node link");
+    const pad = "z".repeat(1024 * 1024);
+    let seq = 0;
+    while (seq < 20 && !emitted.some(m => m.t === "ev.session.end")) {
+      seq += 1;
+      notify(sock, "session.event", { sessionId: SID, seq, event: { type: "note", text: pad } });
+      await delay(10);
+    }
+    expect(emitted).toContainEqual(expect.objectContaining({ t: "ev.session.end", subId: "sub-1", reason: "resync" }));
+    expect(seq).toBeLessThan(2000);
+    expect(emitted.filter(m => m.t === "ev.session")).toEqual([]);
+    const one = Buffer.byteLength(JSON.stringify({ type: "note", text: pad }));
+    expect(one * seq).toBeGreaterThan(LIMITS.eventsBufferBytes);
   });
 });

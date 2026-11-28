@@ -1,6 +1,8 @@
 // One node subscription per session, fanned out to every client of WS /v1/sessions (ADR-0046). Credit is granted
-// as clients take events. A client that falls more than eventsBufferBytes behind is ended with resync; the others
-// keep the subscription. A reconnect of the node subscribes again from the last seq delivered to a client, plus one.
+// when a client of that subscription has drained: the ones that keep up set the pace. A client that falls more
+// than eventsBufferBytes behind is ended with resync; the others keep the subscription. The replay ring is the
+// last 2000 events and at most eventsBufferBytes, and a joiner is served from it only when that cache has no gap.
+// A reconnect of the node subscribes again from the last seq delivered to a client, plus one.
 import { randomBytes } from "node:crypto";
 import type { WebSocket } from "ws";
 import { isNodeName, LIMITS, type FleetMessage } from "@morndo/protocol";
@@ -15,10 +17,10 @@ export type SessionClientMsg =
   | { t: "end"; node: string; sessionId: string; reason: string };
 
 type Client = { ws: WebSocket; node: string; sessionId: string; lastSent: number; watching: boolean };
-type Held = { seq: number; event: unknown };
+type Held = { seq: number; event: unknown; bytes: number };
 type NodeSub = {
   node: string; sessionId: string; subId: string; credit: number; lastDelivered: number; clients: Set<Client>;
-  held: boolean; snapshot?: unknown; snapSeq: number; events: Held[];
+  held: boolean; snapshot?: unknown; snapSeq: number; events: Held[]; bytes: number; gapped: boolean; refreshing: boolean;
 };
 
 export class SessionLanes {
@@ -27,12 +29,10 @@ export class SessionLanes {
   #send: (node: string, m: FleetMessage) => boolean;
   #grantTimers = new Set<ReturnType<typeof setTimeout>>();
 
-  #stuck: (ws: WebSocket) => boolean;
   #sessions: (node: string) => boolean;
 
-  constructor(send: (node: string, m: FleetMessage) => boolean, stuck?: (ws: WebSocket) => boolean, sessions?: (node: string) => boolean) {
+  constructor(send: (node: string, m: FleetMessage) => boolean, sessions?: (node: string) => boolean) {
     this.#send = send;
-    this.#stuck = stuck ?? (ws => ws.isPaused);
     this.#sessions = sessions ?? (() => true);
   }
 
@@ -67,7 +67,7 @@ export class SessionLanes {
     if (!sub) {
       sub = {
         node: msg.node, sessionId: msg.sessionId, subId: randomBytes(8).toString("hex"), credit: GRANT, lastDelivered: seen,
-        clients: new Set(), held: false, snapSeq: 0, events: [],
+        clients: new Set(), held: false, snapSeq: 0, events: [], bytes: 0, gapped: false, refreshing: false,
       };
       this.#subs.set(key, sub);
       this.#bySub.set(sub.subId, sub);
@@ -138,6 +138,9 @@ export class SessionLanes {
       if (floor > sub.lastDelivered) sub.lastDelivered = floor;
       sub.snapshot = msg.snapshot;
       sub.snapSeq = floor;
+      while (sub.events.length > 0 && sub.events[0]!.seq <= floor) sub.bytes -= sub.events.shift()!.bytes;
+      sub.gapped = sub.events.length > 0 && sub.events[0]!.seq !== floor + 1;
+      sub.refreshing = false;
       this.#fan(sub, { t: "snapshot", node: sub.node, sessionId: sub.sessionId, snapshot: msg.snapshot });
       return "ok";
     }
@@ -148,8 +151,7 @@ export class SessionLanes {
     if (sub.credit <= 0) return "close";
     sub.credit -= 1;
     sub.lastDelivered = seq;
-    sub.events.push({ seq, event: msg.event });
-    if (sub.events.length > 2000) sub.events.shift();
+    this.#remember(sub, seq, msg.event);
     this.#fan(sub, { t: "ev", node: sub.node, sessionId: sub.sessionId, seq, event: msg.event });
     if (sub.clients.size === 0) { this.#drop(sub); return "ok"; }
     if (sub.credit === 0) this.#grant(sub);
@@ -160,9 +162,8 @@ export class SessionLanes {
     return client.ws.bufferedAmount > LIMITS.eventsBufferBytes;
   }
 
-  // A paused socket will not read. End it on this turn, which is the only turn a burst that never waits can see.
-  // A socket that is still reading can sit over the limit until this turn returns to the event loop; check it then,
-  // and end it only if it is still over.
+  // A socket can sit over the limit until this turn returns to the event loop. Notice it after the write, and end
+  // it on the check a moment later only if it is still over.
   #end(sub: NodeSub, client: Client): void {
     this.#write(client.ws, { t: "end", node: sub.node, sessionId: sub.sessionId, reason: "resync" });
     sub.clients.delete(client);
@@ -184,48 +185,117 @@ export class SessionLanes {
     for (const client of [...sub.clients]) {
       if (client.ws.readyState !== client.ws.OPEN) { sub.clients.delete(client); continue; }
       if (msg.t === "ev" && msg.seq <= client.lastSent) continue;
-      const stuck = this.#stuck(client.ws);
-      if (stuck && this.#over(client)) { this.#end(sub, client); continue; }
       this.#write(client.ws, msg);
       if (msg.t === "ev") client.lastSent = msg.seq;
-      if (stuck && this.#over(client)) this.#end(sub, client);
-      else if (!stuck && this.#over(client)) this.#watch(sub, client);
+      else if (msg.t === "snapshot") client.lastSent = Math.max(client.lastSent, sub.snapSeq);
+      if (this.#over(client)) this.#watch(sub, client);
     }
   }
 
-  // A joiner with no fromSeq gets the snapshot as it stands and every event after it. A joiner that names a fromSeq
-  // is replayed from there. Both happen before the client is added, so the next live event is not also a replay.
-  #catchUp(ws: WebSocket, sub: NodeSub, client: Client, fromSeq: number): void {
+  #frameBytes(sub: NodeSub, seq: number, event: unknown): number {
+    return Buffer.byteLength(JSON.stringify({ t: "ev", node: sub.node, sessionId: sub.sessionId, seq, event }));
+  }
+
+  // The ring is what a joiner can be shown without asking the node. Dropping the front, or an event that cannot
+  // fit, leaves a gap: the next joiner has to be caught up from a new snapshot, not from this cache.
+  #remember(sub: NodeSub, seq: number, event: unknown): void {
+    const bytes = this.#frameBytes(sub, seq, event);
+    if (bytes > LIMITS.eventsBufferBytes) { sub.gapped = true; return; }
+    if (sub.events.length > 0 && seq !== sub.events[sub.events.length - 1]!.seq + 1) sub.gapped = true;
+    if (sub.events.length === 0 && sub.snapshot !== undefined && seq !== sub.snapSeq + 1) sub.gapped = true;
+    sub.events.push({ seq, event, bytes });
+    sub.bytes += bytes;
+    while (sub.events.length > 2000 || sub.bytes > LIMITS.eventsBufferBytes) {
+      const dropped = sub.events.shift();
+      if (!dropped) break;
+      sub.bytes -= dropped.bytes;
+      sub.gapped = true;
+    }
+  }
+
+  #contiguous(events: Held[]): boolean {
+    for (let i = 1; i < events.length; i++) if (events[i]!.seq !== events[i - 1]!.seq + 1) return false;
+    return true;
+  }
+
+  // The cache covers a joiner when replaying it would not skip a seq and would not start past the snapshot.
+  #covers(sub: NodeSub, fromSeq: number): boolean {
+    if (sub.gapped || sub.refreshing || !this.#contiguous(sub.events)) return false;
     if (fromSeq > 0) {
-      client.lastSent = fromSeq - 1;
+      if (sub.events.length === 0) return fromSeq > sub.lastDelivered;
+      const first = sub.events[0]!.seq;
+      const last = sub.events[sub.events.length - 1]!.seq;
+      if (fromSeq > last) return true;
+      return first <= fromSeq;
+    }
+    if (sub.snapshot === undefined) return sub.events.length === 0;
+    if (sub.events.length === 0) return true;
+    return sub.events[0]!.seq === sub.snapSeq + 1;
+  }
+
+  #replay(sub: NodeSub, fromSeq: number): SessionClientMsg[] {
+    const out: SessionClientMsg[] = [];
+    if (fromSeq > 0) {
       for (const ev of sub.events) {
         if (ev.seq < fromSeq) continue;
-        this.#write(ws, { t: "ev", node: sub.node, sessionId: sub.sessionId, seq: ev.seq, event: ev.event });
-        client.lastSent = ev.seq;
+        out.push({ t: "ev", node: sub.node, sessionId: sub.sessionId, seq: ev.seq, event: ev.event });
       }
+      return out;
+    }
+    if (sub.snapshot !== undefined) out.push({ t: "snapshot", node: sub.node, sessionId: sub.sessionId, snapshot: sub.snapshot });
+    for (const ev of sub.events) {
+      if (ev.seq <= (sub.snapshot !== undefined ? sub.snapSeq : 0)) continue;
+      out.push({ t: "ev", node: sub.node, sessionId: sub.sessionId, seq: ev.seq, event: ev.event });
+    }
+    return out;
+  }
+
+  // A fresh subscription, with no fromSeq, so the node's snapshot is the current one and every client receives it.
+  #refresh(sub: NodeSub): void {
+    sub.refreshing = true;
+    sub.gapped = true;
+    sub.events = [];
+    sub.bytes = 0;
+    sub.snapshot = undefined;
+    this.#bySub.delete(sub.subId);
+    sub.subId = randomBytes(8).toString("hex");
+    sub.credit = GRANT;
+    this.#bySub.set(sub.subId, sub);
+    this.#send(sub.node, { v: 1, t: "session.sub", subId: sub.subId, sessionId: sub.sessionId, credit: GRANT });
+  }
+
+  // A joiner is written before it is added, so the next live event is not also a replay. The cache is used only
+  // when it has no gap and the write fits in the buffer; otherwise the node is asked for a current snapshot.
+  #catchUp(ws: WebSocket, sub: NodeSub, client: Client, fromSeq: number): void {
+    if (!this.#covers(sub, fromSeq)) {
+      if (!sub.refreshing) this.#refresh(sub);
       return;
     }
-    if (sub.snapshot !== undefined) {
-      this.#write(ws, { t: "snapshot", node: sub.node, sessionId: sub.sessionId, snapshot: sub.snapshot });
-      client.lastSent = sub.snapSeq;
+    const frames = this.#replay(sub, fromSeq);
+    let bytes = ws.bufferedAmount;
+    for (const msg of frames) bytes += Buffer.byteLength(JSON.stringify(msg));
+    if (bytes > LIMITS.eventsBufferBytes) {
+      if (!sub.refreshing) this.#refresh(sub);
+      return;
     }
-    for (const ev of sub.events) {
-      if (ev.seq <= client.lastSent) continue;
-      this.#write(ws, { t: "ev", node: sub.node, sessionId: sub.sessionId, seq: ev.seq, event: ev.event });
-      client.lastSent = ev.seq;
+    if (fromSeq > 0) client.lastSent = fromSeq - 1;
+    for (const msg of frames) {
+      this.#write(ws, msg);
+      if (msg.t === "ev") client.lastSent = msg.seq;
+      else if (msg.t === "snapshot") client.lastSent = Math.max(client.lastSent, sub.snapSeq);
     }
   }
 
-  // Credit that has been spent is handed back once every client that is still reading has drained. A client that
-  // is buffering and still reading is falling behind, so it does not earn the node another grant. A paused socket
-  // is not that reader: it does not hold the grant back, and the buffer limit ends it.
+  // One open client with nothing left in its buffer is enough. The clients that keep up set the pace; a client
+  // that is still buffering keeps its own bytes and does not stop the grant.
   #grant(sub: NodeSub): void {
     if (this.#behind(sub)) { this.#refill(sub); return; }
     this.#give(sub);
   }
 
   #behind(sub: NodeSub): boolean {
-    return [...sub.clients].some(c => c.ws.readyState === c.ws.OPEN && !this.#stuck(c.ws) && c.ws.bufferedAmount > 0);
+    const open = [...sub.clients].filter(c => c.ws.readyState === c.ws.OPEN);
+    return open.length > 0 && open.every(c => c.ws.bufferedAmount > 0);
   }
 
   #give(sub: NodeSub): void {
