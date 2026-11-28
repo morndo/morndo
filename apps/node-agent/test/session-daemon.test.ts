@@ -184,14 +184,14 @@ describe("the agent and the session daemon", () => {
     await wait(200);
     const events = w.fleet.received.slice(before).map(r => r.msg).filter(m => m.t === "ev.session");
     expect(events).toHaveLength(2);
-    expect(w.daemon.calls.some(c => c.method === "session.unsubscribe")).toBe(true);
+    // D6 (amended in round 07): zero credit holds events back in the node; the daemon feed, which also carries the
+    // lane events, stays open, and the held events follow in order when credit returns.
+    expect(w.daemon.calls.some(c => c.method === "session.unsubscribe"), "zero credit ended the daemon feed").toBe(false);
     const last = Number(events[1]?.seq);
     w.fleet.send({ t: "session.credit", subId: "sub-1", n: 2 });
     await wait(200);
     const more = w.fleet.received.map(r => r.msg).filter(m => m.t === "ev.session");
     expect(more.map(m => m.seq)).toEqual([1, 2, last + 1, last + 2]);
-    const resub = w.daemon.calls.filter(c => c.method === "session.subscribe" && c.params.fromSeq !== undefined);
-    expect(resub.at(-1)?.params.fromSeq).toBe(last + 1);
   });
 
   it("carries a 3 MB item as ordered part frames when the welcome named parts", async () => {
@@ -255,7 +255,13 @@ describe("the agent and the session daemon", () => {
     const hooksBefore = w.fleet.received.length;
     const socket = w.daemon.socketPath;
     await w.daemon.close();
-    const down = await latestHealth(w.fleet);
+    // The down health comes when the node sees its socket close, a moment after close() resolves.
+    let down = await latestHealth(w.fleet);
+    const downBy = Date.now() + 3000;
+    while (Date.now() < downBy && (sessiondOf(down) as { state?: string } | undefined)?.state !== "down") {
+      await wait(40);
+      down = [...w.fleet.received].reverse().find(r => r.msg.t === "ev.health")?.msg ?? down;
+    }
     expect(sessiondOf(down), JSON.stringify(down.health)).toEqual(expect.objectContaining({ state: "down" }));
     const end = w.fleet.received.map(r => r.msg).find(m => m.t === "ev.session.end");
     expect(end).toMatchObject({ subId: "sub-1", reason: "daemon_restart" });
@@ -265,7 +271,12 @@ describe("the agent and the session daemon", () => {
     const { startFakeSessiond } = await import("./fake-sessiond.ts");
     const again = await startFakeSessiond(socket);
     stops.push(() => again.close());
-    const up = await latestHealth(w.fleet);
+    let up = await latestHealth(w.fleet);
+    const upBy = Date.now() + 3000;
+    while (Date.now() < upBy && (sessiondOf(up) as { state?: string } | undefined)?.state !== "up") {
+      await wait(40);
+      up = [...w.fleet.received].reverse().find(r => r.msg.t === "ev.health")?.msg ?? up;
+    }
     expect(sessiondOf(up)).toEqual(expect.objectContaining({ state: "up" }));
   });
 });
