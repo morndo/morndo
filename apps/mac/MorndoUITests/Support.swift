@@ -8,6 +8,8 @@
 //   --viewer <personId>        read and act as that person (the stand-in's ?as=); omitted for the owner
 //   --window-size 1440x900     the window's content size
 //   --reset-state              start without saved window, sidebar or chat state
+//   --defaults-suite <name>    keep everything the app saves in that suite, window frames included, never in the app's
+//                              own domain: a UI run on a person's Mac never touches their settings (A23)
 //   --open <place>             open a place at launch, as a morndo:// link would: decision/<id>, lane/<id>, brief, decide
 
 import Foundation
@@ -79,7 +81,7 @@ struct Standin {
 @MainActor
 func launchApp(gtm: URL, dev: URL? = nil, viewer: String? = nil, open place: String? = nil) -> XCUIApplication {
     let app = XCUIApplication()
-    var args = ["--hub-url", gtm.absoluteString, "--window-size", "1440x900", "--reset-state"]
+    var args = ["--hub-url", gtm.absoluteString, "--window-size", "1440x900", "--reset-state", "--defaults-suite", "com.morndo.Morndo.ui-tests"]
     if let dev { args += ["--hub-url-dev", dev.absoluteString] }
     if let viewer { args += ["--viewer", viewer] }
     if let place { args += ["--open", place] }
