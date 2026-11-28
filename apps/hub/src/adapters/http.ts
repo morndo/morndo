@@ -11,6 +11,9 @@ import { CONVERSATION_CAP, LONGEST_SESSION_MS, STAY_CHOICES, STEP_UP_CHOICES, fo
 import { Flight, HoldWatch, productStamp } from "@morndo/service-kit";
 import { catchUp } from "../application/catchup.ts";
 import { chats, digest } from "../application/chats.ts";
+import { CockpitFeed, COCKPIT_PING_MS, sidebarWorkerIds } from "../application/cockpit-feed.ts";
+import { handleCockpit } from "./cockpit-routes.ts";
+import { validate } from "@morndo/cockpit-api";
 import type { PresenceService } from "../application/presence-service.ts";
 import type { Config } from "../config.ts";
 import type { HubIdentity } from "./identity.ts";
@@ -266,6 +269,9 @@ export function startHttp(p: {
   const refusesWhenHeld = (method: string, path: string) => {
     if (method === "GET" || method === "HEAD" || method === "OPTIONS") return false;
     if (path.endsWith("/revoke") || path.endsWith("/narrow")) return false;
+    // Cockpit answers are ApiError. This slice's commands do nothing, so the hold must not answer them
+    // with the web's `{error}` body. A later slice that carries a command out refuses it while held.
+    if (path === "/api/cockpit" || path.startsWith("/api/cockpit/")) return false;
     if (path === "/api/login/options" || path === "/api/login/verify" || path === "/api/logout") return false;
     if (path.startsWith("/api/stepup/") || path.startsWith("/api/identity")) return false;
     return true;
@@ -291,6 +297,9 @@ export function startHttp(p: {
   // A check the app makes on its own (a poll, not the principal acting) says so, and doesn't keep the Session from
   // going idle (AC5; review M3).
   const auth = (req: IncomingMessage) => access.authenticate(cookieValue(req, COOKIE), req.headers["x-morndo-background"] !== "1");
+  // The cockpit caller. Today this is the device cookie, the same session check as /api.
+  // H3's device bearer joins this function and takes that same check.
+  const cockpitCaller = (req: IncomingMessage) => access.authenticate(cookieValue(req, COOKIE));
   // A session gets the full check. So does a request that never passed a proxy and whose socket is loopback.
   // A missing identity header is not loopback: a tagged device or a public request gets ready only (design section 6.4).
   function health(req: IncomingMessage, res: ServerResponse) {
@@ -561,6 +570,19 @@ export function startHttp(p: {
   async function api(req: IncomingMessage, res: ServerResponse, path: string) {
     const method = req.method ?? "GET";
     if (path.startsWith("/api/agent/")) return agentApi(req, res, path);
+    // Before the Origin rule: the Mac app sends no Origin. Errors here are ApiError, written by handleCockpit,
+    // so they never fall through to the web's `{error}` body.
+    if (path === "/api/cockpit" || path.startsWith("/api/cockpit/")) {
+      return handleCockpit(req, res, path, {
+        signedIn: cockpitCaller(req) !== null,
+        officeName: config.officeName,
+        timeZone: () => p.store.setting<unknown>("time_zone"),
+        now: clock,
+        lanes: () => observation.snapshot().workers,
+        asks: () => escalations.board().items,
+        headers: secureHeaders(),
+      });
+    }
     if (method !== "GET" && method !== "HEAD" && !originOk(req)) throw new HttpError(403, "origin not allowed");
 
     if (path === "/api/identity" && method === "GET") {
@@ -1048,6 +1070,36 @@ export function startHttp(p: {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 });
   type Conn = { id: string; ws: WebSocket; auth: Authenticated; cookie: string; watching: string | null; alive: boolean };
   const conns = new Set<Conn>();
+  // Beside /api/feed. No Origin check: the Mac app sends none. A ping on connect, then one every 30s.
+  const cockpitFeed = new CockpitFeed(clock);
+  type CockpitConn = { ws: WebSocket; endpointId: string; stop: () => void };
+  const cockpitConns = new Set<CockpitConn>();
+  const stopCockpitRoster = observation.subscribe({
+    events: (events) => {
+      try {
+        const ids = sidebarWorkerIds(events);
+        if (ids.length === 0) return;
+        for (const event of cockpitFeed.publish(ids)) {
+          const parsed = validate("FeedEvent", event);
+          if (!parsed.ok) {
+            log.error(`cockpit feed event did not match the contract: ${parsed.errors.join("; ")}`);
+            continue;
+          }
+          const text = JSON.stringify(redactFeed(parsed.value));
+          for (const conn of cockpitConns) {
+            if (conn.ws.readyState !== conn.ws.OPEN) continue;
+            try { conn.ws.send(text); } catch { /* the socket is going away */ }
+          }
+        }
+      } catch (error) {
+        log.error("cockpit feed failed", error);
+      }
+    },
+    screen: () => {},
+    messages: () => {},
+    history: () => {},
+    watching: () => null,
+  });
 
   server.on("upgrade", (req, socket, head) => {
     const deny = (code: number, text: string) => { socket.write(`HTTP/1.1 ${code} ${text}\r\n\r\n`); socket.destroy(); };
@@ -1056,6 +1108,32 @@ export function startHttp(p: {
     try { url = new URL(req.url ?? "/", "http://hub"); } catch { return deny(400, "Bad Request"); }   // e.g. "//[": a throw here would end the hub
     if ((url.pathname === "/api/terminal" || url.pathname === "/api/desktop") && heldNow()) return deny(503, "Service Unavailable");
     if (url.pathname === "/api/terminal" || url.pathname === "/api/desktop") return upgradeRemote(req, socket, head, url, deny);
+    if (url.pathname === "/api/cockpit/feed") {
+      if (!proxyOk(req)) return deny(403, "Forbidden");
+      const cookie = cookieValue(req, COOKIE) ?? "";
+      const who = cockpitCaller(req);
+      if (!who) return deny(401, "Unauthorized");
+      if (url.searchParams.has("as")) return deny(400, "Bad Request");
+      const raw = url.searchParams.get("after");
+      const after = raw !== null && /^\d+$/.test(raw) ? Number(raw) : Number.NaN;
+      return wss.handleUpgrade(req, socket, head, ws => {
+        const every = setInterval(() => {
+          if (ws.readyState !== ws.OPEN) return;
+          if (!access.authenticate(cookie, false)) { ws.close(4401, "session ended"); return; }
+          ws.ping();
+        }, COCKPIT_PING_MS);
+        every.unref();
+        const conn: CockpitConn = { ws, endpointId: who.endpoint.id, stop: () => clearInterval(every) };
+        cockpitConns.add(conn);
+        const drop = () => { conn.stop(); cockpitConns.delete(conn); };
+        ws.on("close", drop);
+        ws.on("error", () => ws.terminate());
+        ws.ping();
+        const resumed = cockpitFeed.resume(after);
+        if (resumed === "reset") ws.send(JSON.stringify({ type: "feed.reset" }));
+        else for (const event of resumed) if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(redactFeed(event)));
+      });
+    }
     if (url.pathname !== "/api/feed") return deny(404, "Not Found");
     if (!proxyOk(req) || !originOk(req)) return deny(403, "Forbidden");
     const cookie = cookieValue(req, COOKIE) ?? "";
@@ -1336,6 +1414,7 @@ export function startHttp(p: {
   access.onLinked(e => { for (const c of conns) if (c.ws.readyState === c.ws.OPEN) c.ws.send(JSON.stringify(redactFeed({ t: "linked", ...e }))); });
   access.onRevoked(id => {
     for (const c of conns) if (c.auth.endpoint.id === id) c.ws.close(4401, "device revoked");
+    for (const c of cockpitConns) if (c.endpointId === id) c.ws.close(4401, "device revoked");
     for (const c of remoteConns) holds(c, false);           // AC4: its terminal and desktop connections end too
   });
 
@@ -1351,8 +1430,11 @@ export function startHttp(p: {
     idle: (timeoutMs = 10_000) => { draining = true; return flight.idle(timeoutMs); },
     close: () => new Promise<void>(resolve => {
       watch.stop();
+      stopCockpitRoster();
       clearInterval(sweep); clearInterval(remoteSweep);
       for (const c of conns) c.ws.terminate();
+      for (const c of cockpitConns) { c.stop(); c.ws.terminate(); }
+      cockpitConns.clear();
       for (const c of remoteConns) c.ws.terminate();
       wss.close(); remoteWss.close(); server.close(() => resolve());
       // close() alone waits for a connection that hasn't sent its request yet (a browser's preconnect) until Node's
