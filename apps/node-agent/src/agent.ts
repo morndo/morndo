@@ -50,6 +50,7 @@ import { openJobRuntime, type JobRuntime } from "./ops/job-runtime.ts";
 import { nodeOpener } from "./ops/node-files.ts";
 import { createOpsRuntime } from "./ops/runtime.ts";
 import { readUpdateHealth, updateStateFile, updaterInstalled, type CommandRunner } from "./ops/update-ops.ts";
+import { partDataSlices } from "./part-frames.ts";
 import { agentPaths } from "./paths.ts";
 import { dropAgentTokenEnv, readBoardToken } from "./relay/board-token.ts";
 import { notLiveFromHub } from "./relay/board-view.ts";
@@ -166,14 +167,7 @@ export async function startAgent(o: AgentOptions): Promise<RunningAgent> {
       return send({ v: 1, t: "res", id: m.id, invVersion: m.invVersion, store: m.store, ...(m.storeSeq === undefined ? {} : { storeSeq: m.storeSeq }), ok: false, error: { code: "too_large", executed: ERROR_EXECUTED.too_large, message: "the answer is over 512 KiB" } }, lane);
     }
     const id = "id" in m && typeof m.id === "string" ? m.id : "subId" in m && typeof m.subId === "string" ? m.subId : "part";
-    const chunks: string[] = [];
-    let at = 0;
-    while (at < json.length) {
-      let data = json.slice(at, at + (LIMITS.maxMessageBytes - 256));
-      while (data.length > 1 && Buffer.byteLength(JSON.stringify({ v: 1, t: "part", id, n: chunks.length, of: 99, data })) > LIMITS.maxMessageBytes) data = data.slice(0, data.length - 64);
-      chunks.push(data);
-      at += data.length;
-    }
+    const chunks = partDataSlices(json, id, LIMITS.maxMessageBytes);
     let sent = false;
     for (let n = 0; n < chunks.length; n++) sent = send({ v: 1, t: "part", id, n, of: chunks.length, data: chunks[n] as string }, lane) || sent;
     return sent;

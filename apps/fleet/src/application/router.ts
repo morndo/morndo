@@ -116,6 +116,8 @@ export class Router {
     if (checked === null) return refuse(failed("bad_args", `arguments that don't fit ${op}`), node);
     const timeoutMs = Math.min(o.timeoutMs ?? DEFAULT_TIMEOUT_OF[op] ?? DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS);
     if (op.startsWith("session.")) {
+      const status = this.#connections.status(node);
+      if (status !== "online") return refuse(failed("node_offline", `node ${node} is ${status}`), node);
       const caps = this.#connections.capsOf(node);
       if (!caps.includes(CAP_SESSIONS) || !caps.includes(op)) return refuse(failed("unknown_op", `this node has no op ${JSON.stringify(op)}`), node);
     }

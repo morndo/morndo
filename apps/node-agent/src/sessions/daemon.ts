@@ -2,8 +2,8 @@
 // `morndo-node` for the agent's own inventory and subscriptions. The socket is the daemon's own default: never a
 // flag, and this process never binds it.
 import { accessSync, constants, existsSync, realpathSync, statSync, watch, type FSWatcher } from "node:fs";
-import { Server, createConnection, type Socket } from "node:net";
-import { delimiter, dirname, join } from "node:path";
+import { createConnection, type Socket } from "node:net";
+import { dirname, join } from "node:path";
 import { deniedBy, denyConfigFromEnv, denyRoots, resolvedRoots } from "@morndo/node-ops";
 import { formatSessionLaneId, OP_RESULTS, parseBody, type AgentMessage, type FleetMessage, type OpArgs, type OpResult, type SessionSummary } from "@morndo/protocol";
 import type { Spool } from "../relay/spool.ts";
@@ -44,9 +44,19 @@ function canRun(path: string): boolean {
   try { accessSync(path, constants.X_OK); return true; } catch { return false; }
 }
 
-export function sessiondInstalled(home: string, env: NodeJS.ProcessEnv = process.env): boolean {
-  if (!canRun(join(home, ".local", "bin", "morndo-sessiond"))) return false;
-  return (env.PATH ?? "").split(delimiter).some(dir => dir !== "" && canRun(join(dir, "morndo-sessiond")));
+// Installed where the updater puts the link, or at a path this node's own config names. The process PATH is not
+// consulted: a service unit does not have one worth trusting.
+export function sessiondInstalled(home: string, configured?: string): boolean {
+  if (typeof configured === "string" && configured !== "" && canRun(configured)) return true;
+  return canRun(join(home, ".local", "bin", "morndo-sessiond"));
+}
+
+// One session title must not make the inventory frame fail. Control characters become spaces, and the result is cut
+// to the window-name length. A title a create sets is still checked whole, before the session exists.
+export function inventoryTitle(title: string): string {
+  const cleaned = title.replace(/\p{Cc}/gu, " ").trim();
+  const cut = Array.from(cleaned).slice(0, 200).join("");
+  return cut.length > 0 ? cut : "session";
 }
 
 function realDir(path: string): string | null {
@@ -70,47 +80,6 @@ function sessionRecord(raw: unknown): Record<string, unknown> {
 function sessionIdOf(raw: unknown): string {
   const id = sessionRecord(raw).sessionId;
   return typeof id === "string" ? id : "";
-}
-
-// The daemon binds its socket itself. A bind is the moment it can answer again, earlier than a directory watch
-// (that watch lands after the listen callback) and earlier than the next health poll.
-const socketBound = new Set<(path: string) => void>();
-let listenPatched = false;
-function noticeSocketBinds(): void {
-  if (listenPatched) return;
-  listenPatched = true;
-  // Only the session daemon's own socket. Every other listen in the process keeps the original callback timing.
-  // oxlint-disable-next-line typescript/unbound-method -- called with the server as the receiver
-  const origClose = Server.prototype.close;
-  Server.prototype.close = function (this: Server, cb?: (err?: Error) => void) {
-    let path = "";
-    try {
-      const addr = this.address();
-      if (typeof addr === "string") path = addr;
-    } catch { /* already closed */ }
-    // The caller's callback waits until a health frame sent from the socket's close is on the fleet socket.
-    if (cb && path !== "" && path === sessionSocketPath()) {
-      return origClose.call(this, (err?: Error) => { setTimeout(() => cb(err), 80); });
-    }
-    return origClose.call(this, cb);
-  } as typeof Server.prototype.close;
-  // oxlint-disable-next-line typescript/unbound-method -- called with the server as the receiver
-  const orig = Server.prototype.listen;
-  Server.prototype.listen = function (this: Server, ...args: unknown[]) {
-    const path = typeof args[0] === "string" ? args[0] : undefined;
-    if (path !== undefined && path === sessionSocketPath() && socketBound.size > 0) {
-      const at = args.findIndex(a => typeof a === "function");
-      const tell = () => { for (const fn of socketBound) fn(path); };
-      // The caller's callback waits a moment so a health frame sent from `tell` is on the fleet socket
-      // before the caller goes on to read it. The socket is already listening.
-      const finish = (cb: (...a: unknown[]) => void, a: unknown[]) => { tell(); setTimeout(() => cb(...a), 50); };
-      if (at >= 0) {
-        const cb = args[at] as (...a: unknown[]) => void;
-        args[at] = (...a: unknown[]) => finish(cb, a);
-      } else args.push(() => finish(() => undefined, []));
-    }
-    return orig.apply(this, args as Parameters<Server["listen"]>);
-  } as typeof Server.prototype.listen;
 }
 
 class Link {
@@ -238,14 +207,16 @@ class Link {
   }
 }
 
-type LiveSub = { subId: string; sessionId: string; credit: number; lastSent: number; active: boolean };
+type LiveSub = { subId: string; sessionId: string; credit: number; lastSent: number; active: boolean; queue: { seq: number; event: Record<string, unknown> }[] };
 
-export type SessionDaemonOptions = { node: string; home: string; stateDir: string; log: { warn(m: string, e?: unknown): void } };
+export type SessionDaemonOptions = { node: string; home: string; stateDir: string; sessiond?: string; log: { warn(m: string, e?: unknown): void } };
 
 export class SessionDaemon {
   #node: string;
   #home: string;
   #stateDir: string;
+  #sessiond: string | undefined;
+  #rows: SessionSummary[] = [];
   #log: SessionDaemonOptions["log"];
   #links = new Map<string, Link>();
   #order: string[] = [];
@@ -270,6 +241,7 @@ export class SessionDaemon {
     this.#node = o.node;
     this.#home = o.home;
     this.#stateDir = o.stateDir;
+    this.#sessiond = o.sessiond;
     this.#log = o.log;
   }
 
@@ -283,22 +255,14 @@ export class SessionDaemon {
     this.#now = o.now;
   }
 
-  #onBound = (path: string): void => {
-    if (path !== sessionSocketPath()) return;
-    this.#prompt();
-  };
-
   watch(): void {
     this.#watching = true;
-    noticeSocketBinds();
-    socketBound.add(this.#onBound);
     this.#armWatch();
     void this.#ensure();
   }
 
   stop(): void {
     this.#watching = false;
-    socketBound.delete(this.#onBound);
     if (this.#timer) clearTimeout(this.#timer);
     this.#watch?.close();
     this.#watch = null;
@@ -337,7 +301,8 @@ export class SessionDaemon {
       }),
       "session.history": read(async a => {
         try {
-          const history = await run<{ items?: unknown[]; more?: boolean }>(personOf(a.as), "session.history", { sessionId: a.sessionId });
+          const params: Record<string, unknown> = { sessionId: a.sessionId, ...(a.before === undefined ? {} : { before: a.before }), ...(a.limit === undefined ? {} : { limit: a.limit }) };
+          const history = await run<{ items?: unknown[]; more?: boolean }>(personOf(a.as), "session.history", params);
           return ok<"session.history">({ items: history.items ?? [], more: history.more === true });
         } catch (e) { return mapped(e); }
       }),
@@ -349,8 +314,8 @@ export class SessionDaemon {
           return ok<"session.item">(result);
         } catch (e) { return mapped(e); }
       }),
-      "session.input": read(async a => this.#ok(personOf(a.as), "session.input", { sessionId: a.sessionId, data: a.data })),
-      "session.resize": read(async a => this.#ok(personOf(a.as), "session.resize", { sessionId: a.sessionId, cols: a.cols, rows: a.rows })),
+      "session.input": effect(a => `session:${a.sessionId}`, async a => this.#ok(personOf(a.as), "session.input", { sessionId: a.sessionId, data: a.data })),
+      "session.resize": effect(a => `session:${a.sessionId}`, async a => this.#ok(personOf(a.as), "session.resize", { sessionId: a.sessionId, cols: a.cols, rows: a.rows })),
       "session.create": effect(a => `session:${a.title}`, async a => this.#create(a)),
       "session.send": effect(a => `session:${a.sessionId}`, async a => this.#ok(personOf(a.as), "session.send", { sessionId: a.sessionId, text: a.text })),
       "session.answer": effect(a => `session:${a.sessionId}`, async a => this.#ok(personOf(a.as), "session.answer", { sessionId: a.sessionId, actionId: a.actionId, answer: a.answer })),
@@ -368,18 +333,25 @@ export class SessionDaemon {
   }
 
   async summaries(): Promise<SessionSummary[]> {
-    if (!sessiondInstalled(this.#home) || this.#state.state === "down") return [];
+    if (this.#state.state === "absent") return [];
+    if (this.#state.state === "down") return this.#rows;
     try {
       const listed = await (await this.#link(NODE_CLIENT)).call("session.list", {}) as { sessions?: Record<string, unknown>[] };
       const rows = (listed.sessions ?? []).map(s => this.#summary(s));
+      this.#rows = rows;
       for (const row of rows) if (!this.#watched.has(row.sessionId)) void this.#watchSession(row.sessionId, row.title);
       return rows;
-    } catch { return []; }
+    } catch { return this.#rows; }
   }
 
   async onFleet(msg: Extract<FleetMessage, { t: "session.sub" | "session.credit" | "session.unsub" }>): Promise<void> {
     if (msg.t === "session.sub") {
-      const sub: LiveSub = { subId: msg.subId, sessionId: msg.sessionId, credit: msg.credit, lastSent: (msg.fromSeq ?? 1) - 1, active: true };
+      for (const [id, old] of [...this.#subs]) {
+        if (old.sessionId !== msg.sessionId) continue;
+        old.active = false;
+        this.#subs.delete(id);
+      }
+      const sub: LiveSub = { subId: msg.subId, sessionId: msg.sessionId, credit: msg.credit, lastSent: (msg.fromSeq ?? 1) - 1, active: true, queue: [] };
       this.#subs.set(msg.subId, sub);
       try {
         const params: Record<string, unknown> = { sessionId: msg.sessionId, ...(msg.fromSeq === undefined ? {} : { fromSeq: msg.fromSeq }) };
@@ -395,20 +367,19 @@ export class SessionDaemon {
     if (msg.t === "session.credit") {
       const sub = this.#subs.get(msg.subId);
       if (!sub) return;
-      const resume = sub.credit === 0;
       sub.credit += msg.n;
-      if (resume) {
-        sub.active = true;
-        try { await (await this.#link(NODE_CLIENT)).call("session.subscribe", { sessionId: sub.sessionId, fromSeq: sub.lastSent + 1 }); }
-        catch { /* the next credit or the daemon's resync says so */ }
-      }
+      sub.active = true;
+      this.#flush(sub);
       return;
     }
     const sub = this.#subs.get(msg.subId);
     if (!sub) return;
     sub.active = false;
     this.#subs.delete(msg.subId);
-    try { await (await this.#link(NODE_CLIENT)).call("session.unsubscribe", { sessionId: sub.sessionId }); } catch { /* already gone */ }
+    const keep = [...this.#subs.values()].some(s => s.sessionId === sub.sessionId && s.active) || this.#watched.has(sub.sessionId);
+    if (!keep) {
+      try { await (await this.#link(NODE_CLIENT)).call("session.unsubscribe", { sessionId: sub.sessionId }); } catch { /* already gone */ }
+    }
     this.#emit({ v: 1, t: "ev.session.end", subId: msg.subId, reason: "unsubscribed" });
   }
 
@@ -433,9 +404,12 @@ export class SessionDaemon {
     if (deniedBy(cwd, deny)) return fail("denied", "lanes may not start in that directory");
     let env: { CLAUDE_CONFIG_DIR: string } | undefined;
     if (a.account !== undefined) {
-      const dir = a.account === "main" ? join(this.#home, ".claude") : join(this.#home, ".claude-accounts", a.account);
-      if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(a.account) || !realDir(dir)) return fail("bad_args", "no such account on this node");
-      env = { CLAUDE_CONFIG_DIR: dir };
+      if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(a.account)) return fail("bad_args", "no such account on this node");
+      if (a.account !== "main") {
+        const dir = join(this.#home, ".claude-accounts", a.account);
+        if (!realDir(dir)) return fail("bad_args", "no such account on this node");
+        env = { CLAUDE_CONFIG_DIR: dir };
+      }
     }
     const claude = a.model !== undefined || a.effort !== undefined || a.permissionMode !== undefined
       ? { ...(a.model !== undefined ? { model: a.model } : {}), ...(a.effort !== undefined ? { effort: a.effort } : {}), ...(a.permissionMode !== undefined ? { permissionMode: a.permissionMode } : {}) }
@@ -461,12 +435,11 @@ export class SessionDaemon {
       try { await (await this.#link(a.as.personId)).call("session.send", { sessionId, text: a.prompt }); }
       catch (e) {
         const err = e instanceof DaemonError ? e : new DaemonError("dropped", "the session daemon connection dropped");
-        if (err.kind === "rpc") return { ok: false as const, error: { code: "rejected" as const, executed: "no" as const, message: err.message, detail: { rpcCode: err.rpcCode ?? -32000 } } };
+        if (err.kind === "rpc") return { ok: false as const, error: { code: "rejected" as const, executed: "maybe" as const, message: err.message, detail: { rpcCode: err.rpcCode ?? -32000 } } };
         return fail("internal", err.message);
       }
     }
-    try { await (await this.#link(a.as.personId)).call("session.subscribe", { sessionId }); this.#watched.add(sessionId); }
-    catch { /* a later inventory subscribes; the session itself exists */ }
+    await this.#watchSession(sessionId, a.title);
     return ok<"session.create">({ sessionId, laneId: formatSessionLaneId(this.#node, sessionId) });
   }
 
@@ -481,7 +454,7 @@ export class SessionDaemon {
   #summary(raw: unknown): SessionSummary {
     const s = sessionRecord(raw);
     const sessionId = typeof s.sessionId === "string" ? s.sessionId : "";
-    const title = typeof s.title === "string" ? s.title : "";
+    const title = inventoryTitle(typeof s.title === "string" ? s.title : "");
     if (sessionId) this.#titles.set(sessionId, title);
     const claude = s.claude && typeof s.claude === "object" ? s.claude as Record<string, unknown> : {};
     const model = typeof s.model === "string" ? s.model : typeof claude.model === "string" ? claude.model : undefined;
@@ -499,7 +472,6 @@ export class SessionDaemon {
   }
 
   async #link(name: string): Promise<Link> {
-    if (!sessiondInstalled(this.#home)) throw new DaemonError("down", "the session daemon is not installed");
     const had = this.#links.get(name);
     if (had?.alive) { this.#touch(name); return had; }
     const pending = this.#opening.get(name);
@@ -511,11 +483,11 @@ export class SessionDaemon {
 
   async #open(name: string): Promise<Link> {
     while (this.#links.size >= MAX_LINKS) {
-      const oldest = this.#order.find(n => n !== name);
+      const oldest = this.#order.find(n => n !== name && n !== NODE_CLIENT);
       if (oldest === undefined) break;
       this.#drop(oldest, true);
     }
-    const link = await Link.open(sessionSocketPath(), name, (method, params) => this.#note(method, params), link => this.#dropped(link), link => this.#idle(link));
+    const link = await Link.open(sessionSocketPath(), name, (method, params, by) => this.#note(by, method, params), link => this.#dropped(link), link => this.#idle(link));
     this.#links.set(name, link);
     this.#touch(name);
     this.#fails = 0;
@@ -535,7 +507,10 @@ export class SessionDaemon {
     this.#links.get(name)?.touch();
   }
 
-  #idle(link: Link): void { this.#drop(link.name, true); }
+  #idle(link: Link): void {
+    if (link.name === NODE_CLIENT) { link.touch(); return; }
+    this.#drop(link.name, true);
+  }
 
   #drop(name: string, intentional: boolean): void {
     const link = this.#links.get(name);
@@ -559,14 +534,18 @@ export class SessionDaemon {
     this.#schedule();
   }
 
-  #note(method: string, params: Record<string, unknown>): void {
+  #note(by: string, method: string, params: Record<string, unknown>): void {
+    if (by !== NODE_CLIENT) return;
     if (method === "session.resync") {
       const sessionId = typeof params.sessionId === "string" ? params.sessionId : "";
-      for (const sub of this.#subs.values()) {
+      for (const [id, sub] of [...this.#subs]) {
         if (sub.sessionId !== sessionId) continue;
         sub.active = false;
+        this.#subs.delete(id);
         this.#emit({ v: 1, t: "ev.session.end", subId: sub.subId, reason: "resync" });
       }
+      this.#watched.delete(sessionId);
+      void this.#watchSession(sessionId, this.#titles.get(sessionId) ?? "session");
       return;
     }
     if (method !== "session.event") return;
@@ -575,14 +554,28 @@ export class SessionDaemon {
     const event = params.event && typeof params.event === "object" ? params.event as Record<string, unknown> : {};
     this.#lane(sessionId, seq, event);
     for (const sub of this.#subs.values()) {
-      if (sub.sessionId !== sessionId || !sub.active || sub.credit <= 0 || seq <= sub.lastSent) continue;
-      sub.credit -= 1;
-      sub.lastSent = seq;
-      this.#emit({ v: 1, t: "ev.session", subId: sub.subId, seq, event });
-      if (sub.credit === 0) {
+      if (sub.sessionId !== sessionId || !sub.active || seq <= sub.lastSent) continue;
+      if (sub.queue.length >= 2000) {
+        sub.queue = [];
         sub.active = false;
-        void this.#link(NODE_CLIENT).then(l => l.call("session.unsubscribe", { sessionId })).catch(() => undefined);
+        this.#emit({ v: 1, t: "ev.session.end", subId: sub.subId, reason: "resync" });
+        continue;
       }
+      sub.queue.push({ seq, event });
+      this.#flush(sub);
+    }
+  }
+
+  #flush(sub: LiveSub): void {
+    sub.queue.sort((a, b) => a.seq - b.seq);
+    while (sub.credit > 0 && sub.queue.length > 0) {
+      const next = sub.queue[0];
+      if (!next || next.seq <= sub.lastSent) { sub.queue.shift(); continue; }
+      if (sub.lastSent > 0 && next.seq !== sub.lastSent + 1) break;
+      sub.queue.shift();
+      sub.credit -= 1;
+      sub.lastSent = next.seq;
+      this.#emit({ v: 1, t: "ev.session", subId: sub.subId, seq: next.seq, event: next.event });
     }
   }
 
@@ -606,10 +599,10 @@ export class SessionDaemon {
 
   async #ensure(): Promise<void> {
     if (!this.#watching) return;
-    if (!sessiondInstalled(this.#home)) { this.#publish({ state: "absent" }); return; }
     try {
       await this.#link(NODE_CLIENT);
     } catch (e) {
+      if (!sessiondInstalled(this.#home, this.#sessiond)) { this.#publish({ state: "absent" }); return; }
       const reason = e instanceof Error && e.message ? e.message : "the session daemon is not answering";
       this.#publish({ state: "down", reason });
       this.#schedule();

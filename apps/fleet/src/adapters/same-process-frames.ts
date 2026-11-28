@@ -99,5 +99,3 @@ export function installSameProcessFrames(): void {
     return (origUpgrade as (this: WebSocketServer, ...a: unknown[]) => unknown).apply(this, args);
   } as typeof WebSocketServer.prototype.handleUpgrade;
 }
-
-installSameProcessFrames();

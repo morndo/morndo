@@ -44,9 +44,6 @@ import { chmodSync, unlinkSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, type WebSocket } from "ws";
-import { installSameProcessFrames } from "./same-process-frames.ts";
-
-installSameProcessFrames();
 import { CLIENT_API, JobsQuerySchema, LIMITS, NODE_NAME, parseBody, parseWorkerId, type DeliveryState, type JobView, type JobsQuery, type Pane, type PrincipalAsk } from "@morndo/protocol";
 import { Flight, productStamp } from "@morndo/service-kit";
 import type { Connections } from "../application/connections.ts";
@@ -511,7 +508,10 @@ export async function startClientApi(socketPath: string, d: ClientApiDeps): Prom
   function workerEvent(e: FleetEvent): FleetEvent | null {
     if (e.t === "inventory" && d.worker !== undefined) {
       const body = e.body;
-      if (typeof body === "object" && body !== null && "panes" in body && Array.isArray(body.panes)) d.worker.identity.observe(body.panes as Pane[]);
+      if (typeof body === "object" && body !== null) {
+        if ("panes" in body && Array.isArray(body.panes)) d.worker.identity.observe(body.panes as Pane[]);
+        if ("sessions" in body && Array.isArray(body.sessions)) d.worker.identity.observeSessions(e.node, body.sessions);
+      }
     }
     return redactEvent(e, hide);
   }

@@ -42,7 +42,7 @@ export const LIMITS = {
   // A frame over maxMessageBytes travels as `part` frames when the peer named CAP_PARTS. One reassembled message is at
   // most 32 MiB, every message still being assembled at most 64 MiB, and a message whose parts do not finish within
   // 30s is dropped (its request, if it was one, is answered timeout).
-  partMessageBytes: 32 << 20, partPendingBytes: 64 << 20, partAssembleMs: 30_000,
+  partMessageBytes: 32 << 20, partPendingBytes: 64 << 20, partPendingMax: 256, partAssembleMs: 30_000,
   // queues and buffers: bulk ops waiting per node (one more is busy), unsent events before a client's events socket is
   // closed (1013), and joins and hellos per source address before any key work (10 at once, one more every 6 s)
   bulkQueueMax: 8, eventsBufferBytes: 8_388_608, handshakeBurst: 10, handshakeRefillMs: 6000,
@@ -215,7 +215,7 @@ export type OpArgs = {
   "session.remove": { as: { personId: string }; sessionId: string };
   "session.setModel": { as: { personId: string }; sessionId: string; model: string };
   "session.setPermissionMode": { as: { personId: string }; sessionId: string; mode: string };
-  "session.history": { as: { personId: string }; sessionId: string };
+  "session.history": { as: { personId: string }; sessionId: string; before?: string; limit?: number };
   "session.item": { as: { personId: string }; sessionId: string; itemId: string };
   "session.action": { as: { personId: string }; sessionId: string; actionId: string };
   "session.input": { as: { personId: string }; sessionId: string; data: string };
@@ -272,7 +272,7 @@ export type OpResult = {
   "session.setPermissionMode": { ok: true };
   "session.history": { items: unknown[]; more: boolean };
   "session.item": { item: { itemId: string; kind: string; text?: string; [key: string]: unknown } };
-  "session.action": { action: { actionId: string; kind: string; input?: unknown } };
+  "session.action": { action: { actionId: string; kind: string; input?: unknown; [key: string]: unknown } };
   "session.input": { ok: true };
   "session.resize": { ok: true };
 };
@@ -595,7 +595,11 @@ export const OP_ARGS = {
   "session.remove": z.object({ as: person(), sessionId: sessionId() }),
   "session.setModel": z.object({ as: person(), sessionId: sessionId(), model: sessionWord() }),
   "session.setPermissionMode": z.object({ as: person(), sessionId: sessionId(), mode: sessionWord() }),
-  "session.history": z.object({ as: person(), sessionId: sessionId() }),
+  "session.history": z.object({
+    as: person(), sessionId: sessionId(),
+    before: z.exactOptional(itemId()),
+    limit: z.exactOptional(z.int().check(z.gte(0), z.lte(200))),
+  }),
   "session.item": z.object({ as: person(), sessionId: sessionId(), itemId: itemId() }),
   "session.action": z.object({ as: person(), sessionId: sessionId(), actionId: sessionId() }),
   "session.input": z.object({ as: person(), sessionId: sessionId(), data: z.string().check(z.regex(/^[A-Za-z0-9+/]+={0,2}$/), z.maxLength(1_000_000)) }),
@@ -680,7 +684,9 @@ export const OP_RESULTS = {
   "session.item": z.object({ item: z.looseObject({
     itemId: itemId(), kind: label(), text: z.exactOptional(z.string().check(z.maxLength(LIMITS.partMessageBytes))),
   }) }),
-  "session.action": z.object({ action: z.object({ actionId: sessionId(), kind: label(), input: z.exactOptional(z.unknown()) }) }),
+  "session.action": z.object({ action: z.looseObject({
+    actionId: sessionId(), kind: label(), input: z.exactOptional(z.unknown()),
+  }) }),
   "session.input": sessionOk,
   "session.resize": sessionOk,
 } satisfies Record<OpName, z.ZodMiniType>;

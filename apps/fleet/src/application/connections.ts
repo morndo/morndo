@@ -42,7 +42,7 @@ type Live = Admission & {
   epoch: number; missed: number; stale: boolean; nextReq: number; pingAt: number | null; rttMs: number | null;
   clockAlerted: boolean; refusedAlerted: Set<string>; pongWaiters: Set<(answered: boolean) => void>;
 };
-type Latest = { inventory: { panes: Pane[]; invVersion: number } | null; health: Health | null };
+type Latest = { inventory: { panes: Pane[]; invVersion: number; sessions?: unknown } | null; health: Health | null };
 type Queued = { op: OpName; args: unknown; o: { key?: string; timeoutMs: number }; at: number; resolve(o: Outcome): void; timer: ReturnType<typeof setTimeout> };
 type BulkQueue = { running: boolean; waiting: Queued[] };
 
@@ -353,7 +353,7 @@ export class Connections {
   }
 
   inventory(node: string, panes: Pane[], invVersion: number, sessions?: unknown): void {
-    this.#latestOf(node).inventory = { panes, invVersion };
+    this.#latestOf(node).inventory = { panes, invVersion, ...(sessions === undefined ? {} : { sessions }) };
     this.#events.emit({ t: "inventory", node, body: { panes, invVersion, ...(sessions === undefined ? {} : { sessions }) } });
   }
 

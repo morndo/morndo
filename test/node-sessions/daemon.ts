@@ -4,7 +4,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { createConnection } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { delimiter, dirname, join } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { cleanEnv, ROOT } from "../fleet-harness.ts";
 import { sessionsBin } from "./bin.ts";
 
@@ -43,7 +43,7 @@ export function installSessiondLink(home: string): string {
   mkdirSync(dir, { recursive: true });
   const dest = join(dir, "morndo-sessiond");
   rmSync(dest, { force: true });
-  symlinkSync(join(sessionsBin(), "morndo-sessiond"), dest);
+  symlinkSync(resolve(join(sessionsBin(), "morndo-sessiond")), dest);
   return dir;
 }
 

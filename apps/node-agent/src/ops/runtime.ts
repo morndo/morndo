@@ -91,7 +91,10 @@ export function createOpsRuntime(o: RuntimeOptions): OpsRuntime {
   const tmux = tmuxAdapter({ socket: config.policy.tmuxSocket, session: config.policy.session });
   const deliveries = new DeliveryStore(o.db, now, config.node, o.walSync);
   const panes = agentPaneView({ inventory, tmux });
-  const sessiond = new SessionDaemon({ node: config.node, home: config.home, stateDir: paths.stateDir, log: o.log });
+  const sessiond = new SessionDaemon({
+    node: config.node, home: config.home, stateDir: paths.stateDir, log: o.log,
+    ...(config.policy.sessiond !== undefined ? { sessiond: config.policy.sessiond } : {}),
+  });
   const ops = buildOps({
     config, paths, db: o.db, doneKeys, inventory, inbox, registry, now, tmux, panes, sessiond,
     deliverer: () => deliverer, send: req => executor.handle(req),
