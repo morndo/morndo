@@ -52,6 +52,10 @@ export function compilePackage(repo: string, dir: string, dest: string, config: 
 function copyReferenced(dir: string, dest: string, pkgText: string): void {
   const assets = join(dir, "assets");
   if (existsSync(assets)) cpSync(assets, join(dest, "assets"), { recursive: true });
+  // src/*.js reads ../schema. The compiled file sits in the same place, so the directory has to come along
+  // or the import dies with ENOENT before the package can answer anything.
+  const schema = join(dir, "schema");
+  if (existsSync(schema) && statSync(schema).isDirectory()) cpSync(schema, join(dest, "schema"), { recursive: true });
   for (const target of exportTargets(pkgText)) {
     if (target === "./package.json" || /\.(tsx?|jsx?|mjs|cjs)$/.test(target)) continue;
     const rel = target.replace(/^\.\//, "");
