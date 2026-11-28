@@ -129,7 +129,15 @@ async fn systemctl(args: &[&str]) -> bool {
         .is_ok_and(|result| result.is_ok_and(|status| status.success()))
 }
 
-/// Sends the frozen Stop, with the same gentle timings as a session stop, and waits at most 10 seconds
+/// How long a daemon waits for an incompatible keeper to end after the frozen Stop (S7.2), before the systemd fallback.
+const INCOMPATIBLE_STOP_BOUND: Duration = Duration::from_secs(10);
+/// The Stop it sends: stdin closed at once, SIGTERM after 3 s, SIGKILL 2 s after that. A real keeper lingers up to about
+/// 3 s for its subscribers once its child has ended, so it is gone well inside the bound, and the agent CLI gets its
+/// SIGTERM (time to finish writing its conversation) before any fallback.
+const INCOMPATIBLE_TERM_AFTER_MS: u64 = 3_000;
+const INCOMPATIBLE_KILL_AFTER_MS: u64 = 2_000;
+
+/// Sends the frozen Stop, with the timings above, and waits at most `INCOMPATIBLE_STOP_BOUND`
 /// for the keeper to end: this connection closes and the socket no longer accepts. Nothing else is
 /// written. The pid in the hello is never used. With systemd, a keeper still answering after the bound
 /// is ended through the unit name this daemon derives: its processes are killed, then the unit is stopped.
@@ -146,12 +154,12 @@ pub(super) async fn stop_incompatible_keeper(
         .unwrap_or_else(|| "keeper".to_owned());
     let stop = ToKeeper::Stop {
         force: false,
-        term_after_ms: 10_000,
-        kill_after_ms: 5_000,
+        term_after_ms: INCOMPATIBLE_TERM_AFTER_MS,
+        kill_after_ms: INCOMPATIBLE_KILL_AFTER_MS,
     };
     let _ = stop.write_to(&mut stream).await;
     let watched = socket.to_path_buf();
-    let ended = tokio::time::timeout(Duration::from_secs(10), async move {
+    let ended = tokio::time::timeout(INCOMPATIBLE_STOP_BOUND, async move {
         let drain = async {
             let _ = tokio::io::copy(&mut stream, &mut tokio::io::sink()).await;
         };
