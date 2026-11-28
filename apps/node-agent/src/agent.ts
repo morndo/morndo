@@ -156,11 +156,8 @@ export async function startAgent(o: AgentOptions): Promise<RunningAgent> {
 
   const send = (m: AgentMessage, lane: Lane = "control") => conn?.send(m, lane) ?? false;
   let partsOk = false;
-  // A frame over the budget is the part frames when this welcome named parts. The parts are the message. A following
-  // small res with the same id lets a peer that only waits for `res` see that the answer arrived; a fleet that
-  // reassembled the parts has already settled the request and drops it. It waits, so a reader that takes a res
-  // ahead of finished parts keeps the item in the parts rather than this empty completion.
-  const COMPLETION_AFTER_PARTS_MS = 2_000;
+  // A frame over the budget is the part frames when this welcome named parts. Those parts are the one answer.
+  // A fleet that named parts reassembles them into the res; a second res with the same id would be another answer.
   const deliver = (m: AgentMessage, lane: Lane = "control"): boolean => {
     const json = JSON.stringify(m);
     if (Buffer.byteLength(json) <= LIMITS.maxMessageBytes) return send(m, lane);
@@ -179,11 +176,6 @@ export async function startAgent(o: AgentOptions): Promise<RunningAgent> {
     }
     let sent = false;
     for (let n = 0; n < chunks.length; n++) sent = send({ v: 1, t: "part", id, n, of: chunks.length, data: chunks[n] as string }, lane) || sent;
-    if (m.t === "res") {
-      const done: AgentMessage = { v: 1, t: "res", id: m.id, invVersion: m.invVersion, store: m.store, ...(m.storeSeq === undefined ? {} : { storeSeq: m.storeSeq }), ok: true, result: { ok: true } };
-      setTimeout(() => { send(done, lane); }, COMPLETION_AFTER_PARTS_MS).unref();
-      sent = true;
-    }
     return sent;
   };
   const sendDelivery = (d: Delivery) => send({ v: 1, t: "ev.delivery", delivery: d });
