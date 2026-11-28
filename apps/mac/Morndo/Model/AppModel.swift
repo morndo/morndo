@@ -48,6 +48,9 @@ final class AppModel {
     private(set) var lane: LaneModel?
     var newLaneOpen = false
     private(set) var newLaneText = ""
+    /// Set when Start files a lane, so the sheet's dismissal can put the keyboard in that lane's composer.
+    private var armComposerOnSheetClose = false
+    private var composerClaim = 0
     private(set) var workspace: Cockpit.WorkspaceView?
     private(set) var connection: HubConnection = .connected
     private(set) var chatOpen = false
@@ -613,9 +616,17 @@ final class AppModel {
     }
 
     func openNewLane(text: String = "") {
+        armComposerOnSheetClose = false
         paletteOpen = false
         newLaneText = text
         newLaneOpen = true
+    }
+
+    /// The new-lane sheet finished closing. When Start filed the lane, the keyboard belongs in its composer.
+    func composerAfterSheet() {
+        guard armComposerOnSheetClose else { return }
+        armComposerOnSheetClose = false
+        scheduleComposerFocus()
     }
 
     func fileLane(text: String, topic: Cockpit.TopicId?, engine: Cockpit.SessionEngine) async throws {
@@ -624,7 +635,23 @@ final class AppModel {
         guard current == session else { return }
         guard let id = result?.laneId else { throw HubFailure.undecodable("lane.file") }
         navigate(to: .lane(id))
+        armComposerOnSheetClose = true
+        scheduleComposerFocus()
         await refresh([.sidebar, .brief])
+    }
+
+    private func scheduleComposerFocus() {
+        composerClaim += 1
+        let claim = composerClaim
+        let laneID = lane?.id
+        lane?.armComposer()
+        Task { [weak self] in
+            for delay in [0.05, 0.25] {
+                try? await Task.sleep(for: .seconds(delay))
+                guard let self, self.composerClaim == claim, self.lane?.id == laneID else { return }
+                self.lane?.armComposer()
+            }
+        }
     }
 
     var waitingLanes: [Cockpit.SidebarLane] {

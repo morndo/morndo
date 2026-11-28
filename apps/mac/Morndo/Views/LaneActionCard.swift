@@ -189,11 +189,28 @@ private struct DefaultApprovalButton: ViewModifier {
     }
 }
 
-private struct ApprovalInput: NSViewRepresentable {
-    let text: String
+@MainActor
+enum RequestText {
+    static var paragraph: NSParagraphStyle {
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byCharWrapping
+        return style
+    }
 
-    func makeNSView(context: Context) -> NSScrollView {
+    static func makeScrollView() -> NSScrollView {
         let editor = NSTextView()
+        configure(editor)
+        editor.setAccessibilityLabel("Whole tool input")
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = false
+        scroll.autohidesScrollers = true
+        scroll.drawsBackground = false
+        scroll.documentView = editor
+        return scroll
+    }
+
+    static func configure(_ editor: NSTextView) {
         editor.isEditable = false
         editor.isSelectable = true
         editor.isRichText = false
@@ -202,22 +219,49 @@ private struct ApprovalInput: NSViewRepresentable {
         editor.textColor = NSColor(Palette.text)
         editor.textContainerInset = NSSize(width: 6, height: 4)
         editor.isVerticallyResizable = true
-        editor.isHorizontallyResizable = true
-        editor.textContainer?.containerSize = NSSize(width: 10_000_000, height: CGFloat.greatestFiniteMagnitude)
-        editor.textContainer?.widthTracksTextView = false
-        editor.setAccessibilityLabel("Whole tool input")
-        let scroll = NSScrollView()
-        scroll.hasVerticalScroller = true
-        scroll.hasHorizontalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.drawsBackground = false
-        scroll.documentView = editor
-        return scroll
+        editor.isHorizontallyResizable = false
+        editor.autoresizingMask = [.width]
+        editor.minSize = .zero
+        editor.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        editor.textContainer?.widthTracksTextView = true
+        editor.textContainer?.lineBreakMode = .byCharWrapping
+        editor.textContainer?.lineFragmentPadding = 2
+        editor.defaultParagraphStyle = paragraph
+        fit(editor)
+    }
+
+    static func show(_ text: String, in editor: NSTextView) {
+        fit(editor)
+        let font = editor.font ?? .monospacedSystemFont(ofSize: 11, weight: .regular)
+        let color = editor.textColor ?? NSColor.labelColor
+        editor.textStorage?.setAttributedString(NSAttributedString(string: text, attributes: [
+            .font: font,
+            .foregroundColor: color,
+            .paragraphStyle: paragraph,
+        ]))
+    }
+
+    static func fit(_ editor: NSTextView) {
+        let scrolled = editor.enclosingScrollView?.contentSize.width ?? 0
+        let width = scrolled > 1 ? scrolled : editor.frame.width
+        guard width > 1 else { return }
+        if abs(editor.frame.width - width) > 0.5 { editor.frame.size.width = width }
+        editor.textContainer?.containerSize = NSSize(width: width, height: CGFloat.greatestFiniteMagnitude)
+    }
+}
+
+private struct ApprovalInput: NSViewRepresentable {
+    let text: String
+
+    func makeNSView(context: Context) -> NSScrollView {
+        RequestText.makeScrollView()
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
-        guard let editor = scroll.documentView as? NSTextView, editor.string != text else { return }
-        editor.string = text
+        guard let editor = scroll.documentView as? NSTextView else { return }
+        RequestText.fit(editor)
+        guard editor.string != text else { return }
+        RequestText.show(text, in: editor)
         editor.scrollToBeginningOfDocument(nil)
     }
 }

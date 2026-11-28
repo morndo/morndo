@@ -1,5 +1,17 @@
 import SwiftUI
 
+enum TimelineFollow {
+    /// Pin the end when new lines arrive, and when a card below the timeline covers the end the reader was following.
+    static func pinToEnd(followsEnd: Bool, userScrolling: Bool, contentChanged: Bool, uncovered: Bool) -> Bool {
+        followsEnd && !userScrolling && (contentChanged || uncovered)
+    }
+
+    /// A card under the timeline shrinks the visible area by more than a scroll animation's point or two.
+    static func uncoveredByCard(contentChanged: Bool, previousVisible: CGFloat, nextVisible: CGFloat, remaining: CGFloat) -> Bool {
+        !contentChanged && previousVisible - nextVisible > 20 && remaining > 28
+    }
+}
+
 struct LaneTimeline: View {
     let lane: LaneModel
     @State private var position = ScrollPosition()
@@ -11,9 +23,10 @@ struct LaneTimeline: View {
         let height: CGFloat
         let offset: CGFloat
         let remaining: CGFloat
+        let visible: CGFloat
     }
 
-    @State private var viewport = Viewport(height: 0, offset: 0, remaining: 0)
+    @State private var viewport = Viewport(height: 0, offset: 0, remaining: 0, visible: 0)
 
     var body: some View {
         let tree = ConversationTree(lane.transcript.items)
@@ -50,14 +63,21 @@ struct LaneTimeline: View {
         .onScrollGeometryChange(for: Viewport.self) { geometry in
             Viewport(height: geometry.contentSize.height,
                      offset: geometry.contentOffset.y + geometry.contentInsets.top,
-                     remaining: geometry.contentSize.height - geometry.visibleRect.maxY)
+                     remaining: geometry.contentSize.height - geometry.visibleRect.maxY,
+                     visible: geometry.visibleRect.height)
         } action: { previous, next in
             viewport = next
             if userScrolling { followsEnd = next.remaining < 28 }
-            if !lane.paging, let anchor, next.height != anchor.height {
+            let contentChanged = previous.height != next.height
+            let uncovered = TimelineFollow.uncoveredByCard(contentChanged: contentChanged,
+                                                            previousVisible: previous.visible,
+                                                            nextVisible: next.visible,
+                                                            remaining: next.remaining)
+            if !lane.paging, let anchor, contentChanged {
                 position.scrollTo(y: max(0, anchor.offset + next.height - anchor.height))
                 self.anchor = nil
-            } else if followsEnd, !userScrolling, previous.height != next.height {
+            } else if TimelineFollow.pinToEnd(followsEnd: followsEnd, userScrolling: userScrolling,
+                                              contentChanged: contentChanged, uncovered: uncovered) {
                 position.scrollTo(edge: .bottom)
             }
         }
@@ -165,7 +185,7 @@ private struct TimelineNode: View {
             .padding(entry.kind == .user ? 10 : 0)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(entry.kind == .user ? Palette.selected : .clear, in: RoundedRectangle(cornerRadius: 8))
-            .landmark(identifier, label: entry.text)
+            .landmark(entry.marker ?? identifier, label: entry.text)
         }
     }
 

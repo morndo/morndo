@@ -11,6 +11,8 @@ struct LaneTranscript {
         var text: String
         var parent: String? = nil
         var truncated = false
+        /// Set on the latest resolved request, so that line carries `lane.action.resolvedBy` and older ones do not.
+        var marker: String? = nil
 
         init(id: String, kind: Kind, text: String, parent: String? = nil, truncated: Bool? = nil) {
             self.id = id
@@ -42,9 +44,29 @@ struct LaneTranscript {
         }
     }
 
+    static let outcomeMarker = "lane.action.resolvedBy"
+
     private(set) var items: [Entry] = []
     private var indices: [String: Int] = [:]
     private var noticeNumber = 0
+
+    /// The resolution belongs to the conversation. The marker stays on the latest one only.
+    mutating func recordOutcome(_ words: String, marker: String) {
+        let trimmed = words.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        for index in items.indices { items[index].marker = nil }
+        noticeNumber += 1
+        var entry = Entry(id: "outcome-\(noticeNumber)", kind: .notice, text: trimmed)
+        entry.marker = marker
+        insert(entry)
+    }
+
+    /// A fresh snapshot drops these lines; put the ones this session already recorded back at the end.
+    mutating func restoreOutcomes(_ lines: [String], marker: String) {
+        items.removeAll { $0.id.hasPrefix("outcome-") }
+        indices = Dictionary(uniqueKeysWithValues: items.enumerated().map { ($0.element.id, $0.offset) })
+        for line in lines { recordOutcome(line, marker: marker) }
+    }
 
     mutating func replace(with items: [SessionAPI.Item]) {
         self.items.removeAll(keepingCapacity: true)

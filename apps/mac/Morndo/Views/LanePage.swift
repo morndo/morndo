@@ -22,9 +22,13 @@ struct LanePage: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     LaneTimeline(lane: lane)
-                        .frame(maxHeight: .infinity)
-                    actions
-                    composer
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .safeAreaInset(edge: .bottom, spacing: 0) {
+                            VStack(spacing: 0) {
+                                actions
+                                composer
+                            }
+                        }
                 }
             } else {
                 ProgressView().controlSize(.small)
@@ -86,13 +90,6 @@ struct LanePage: View {
             .frame(maxHeight: 335)
             .background(Palette.bg)
         }
-        if let last = lane.resolved.last {
-            Text(verbatim: last.words)
-                .font(Fonts.sans(11)).foregroundStyle(Palette.muted)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 22).padding(.bottom, 6)
-                .accessibilityIdentifier("lane.action.resolvedBy")
-        }
     }
 
     private var actionStack: some View {
@@ -106,7 +103,9 @@ struct LanePage: View {
 
     private var composer: some View {
         VStack(alignment: .leading, spacing: 7) {
-            LaneComposer(text: $lane.draft.text, enabled: lane.canType) { Task { await lane.send() } }
+            LaneComposer(text: $lane.draft.text, enabled: lane.canType, focusNonce: lane.composerFocusNonce) {
+                Task { await lane.send() }
+            }
                 .frame(height: 48)
             HStack {
                 if lane.draft.failed {
@@ -141,6 +140,7 @@ struct LanePage: View {
 private struct LaneComposer: NSViewRepresentable {
     @Binding var text: String
     var enabled: Bool
+    var focusNonce: Int
     var send: () -> Void
 
     func makeNSView(context: Context) -> NSScrollView {
@@ -180,12 +180,17 @@ private struct LaneComposer: NSViewRepresentable {
         editor.isEditable = enabled
         editor.setAccessibilityEnabled(enabled)
         editor.send = send
+        if focusNonce != 0, focusNonce != context.coordinator.appliedNonce, editor.window != nil {
+            context.coordinator.appliedNonce = focusNonce
+            FirstResponder.claim(editor)
+        }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(owner: self) }
 
     final class Coordinator: NSObject, NSTextViewDelegate {
         var owner: LaneComposer
+        var appliedNonce = 0
         init(owner: LaneComposer) { self.owner = owner }
 
         func textDidChange(_ notification: Notification) {
