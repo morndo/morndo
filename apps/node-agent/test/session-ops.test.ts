@@ -200,7 +200,9 @@ describe("session ops against the daemon", () => {
     expect(sent.map(c => c.params.text)).toEqual(["remember the note"]);
   });
 
-  it("uses the main account's Claude home as CLAUDE_CONFIG_DIR", async () => {
+  // D2 (amended in round 07): `main` runs with no CLAUDE_CONFIG_DIR, Claude Code's own default home; setting it to
+  // ~/.claude signs the CLI out on macOS.
+  it("runs the main account with no CLAUDE_CONFIG_DIR", async () => {
     const { home, h, work, daemon } = await world();
     const main = join(home, ".claude");
     mkdirSync(main, { recursive: true });
@@ -208,7 +210,7 @@ describe("session ops against the daemon", () => {
     expect(reply.ok, shown(reply)).toBe(true);
     if (!reply.ok) return;
     const created = daemon.calls.find(c => c.method === "session.create");
-    expect((created?.params.env as { CLAUDE_CONFIG_DIR?: string } | undefined)?.CLAUDE_CONFIG_DIR).toBe(main);
+    expect((created?.params.env as { CLAUDE_CONFIG_DIR?: string } | undefined)?.CLAUDE_CONFIG_DIR).toBeUndefined();
   });
 
   it("creates one session and sends the prompt once when the same key is retried", async () => {
