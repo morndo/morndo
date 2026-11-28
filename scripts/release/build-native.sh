@@ -12,7 +12,7 @@
 set -eu
 
 out=${1:?usage: build-native.sh <outdir>}
-: "${VERSION:?VERSION is the Release's Version}"
+: "${VERSION:?VERSION is the Version of the Release}"
 
 here=$(pwd -P)
 cargo_home=${CARGO_HOME:-$HOME/.cargo}
