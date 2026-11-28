@@ -10,6 +10,9 @@ final class Helper {
     let url: URL
 
     private static var node: String {
+        // The node ui-test.sh runs the pool on (TEST_RUNNER_MORNDO_NODE), so a machine with an older one elsewhere
+        // (a CI runner's Homebrew) cannot change what the helpers run on; the fixed places only stand in without it.
+        if let given = ProcessInfo.processInfo.environment["MORNDO_NODE"], FileManager.default.isExecutableFile(atPath: given) { return given }
         for candidate in ["/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/node"] where FileManager.default.isExecutableFile(atPath: candidate) { return candidate }
         let shell = Process()
         shell.executableURL = URL(fileURLWithPath: "/bin/zsh")

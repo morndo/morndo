@@ -17,5 +17,6 @@ while [ $i -lt 50 ]; do
 done
 [ -n "$POOL" ] || { echo "the stand-in pool did not start" >&2; exit 1; }
 cd "$ROOT/apps/mac"
-TEST_RUNNER_MORNDO_STANDIN_POOL="$POOL" xcodebuild test -project Morndo.xcodeproj -scheme Morndo \
+# The node the pool runs on is the one the tests' helpers use too (the runner gets no PATH of its own).
+TEST_RUNNER_MORNDO_STANDIN_POOL="$POOL" TEST_RUNNER_MORNDO_NODE="$(command -v node)" xcodebuild test -project Morndo.xcodeproj -scheme Morndo \
   -destination 'platform=macOS' -derivedDataPath "$DERIVED" "$@"
