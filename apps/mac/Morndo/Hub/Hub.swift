@@ -68,6 +68,8 @@ protocol Hub: Sendable {
     var feedUpgradeStatus: Int? { get }
     /// Reads the place a link names within the link check's per-attempt timeout.
     func checkLink(_ path: String) async throws
+    func getLane(_ id: Cockpit.LaneId) async throws -> Data
+    func openLaneRelay(_ receive: @escaping @MainActor @Sendable (LaneSignal) -> Void) -> (any LaneRelay)?
     /// Makes a fresh key for a press and reports when its reply was lost.
     var actionKeys: ActionKeys { get }
     /// Whether something retries this hub by itself (its feed reconnects); false for the stand-in of a missing address.
@@ -85,6 +87,10 @@ extension Hub {
     var feedUpgradeStatus: Int? { nil }
 
     func checkLink(_ path: String) async throws { _ = try await get(path) }
+
+    func getLane(_ id: Cockpit.LaneId) async throws -> Data { try await get("/lanes/\(id)") }
+
+    func openLaneRelay(_ receive: @escaping @MainActor @Sendable (LaneSignal) -> Void) -> (any LaneRelay)? { nil }
 
     func read<T: Decodable & Sendable>(_ type: T.Type, _ path: String) async throws -> T {
         let data = try await get(path)

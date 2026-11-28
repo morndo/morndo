@@ -41,6 +41,7 @@ struct RootView: View {
         .ignoresSafeArea()
         .animation(.easeOut(duration: Tokens.Duration.tMove), value: model.sidebarVisible)
         .sheet(isPresented: $model.addressSheetOpen) { AddressSheet(model: model) }
+        .sheet(isPresented: $model.newLaneOpen) { NewLaneSheet(model: model) }
         .onAppear { keys.install(model) }
     }
 }
@@ -54,6 +55,12 @@ final class KeyMonitor {
         guard monitor == nil else { return }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             if event.keyCode == 53, model.escape() { return nil }
+            if !model.paletteOpen, !model.newLaneOpen, !model.addressSheetOpen,
+               event.charactersIgnoringModifiers == ".", event.modifierFlags.contains(.command),
+               let lane = model.lane, lane.canInterrupt {
+                Task { await lane.interrupt() }
+                return nil
+            }
             return event
         }
     }
@@ -75,7 +82,10 @@ struct PagePane: View {
             VStack(spacing: 0) {
                 Toolbar(model: model)
                 Rectangle().fill(Palette.line).frame(height: 1)
-                if let notice = model.notice {
+                if let lane = model.lane, lane.isOffline || model.connection == .offline || model.connection == .reconnecting {
+                    NoticeBar(words: "Offline. Reconnecting to the session…", tone: Palette.warn,
+                              action: ("Try again", { Task { await lane.load() } }), id: "shell.offline")
+                } else if let notice = model.notice {
                     NoticeBar(
                         words: notice.words,
                         tone: notice == .reconnecting ? Palette.warn : Palette.bad,
@@ -88,22 +98,11 @@ struct PagePane: View {
                     NoticeBar(words: words, tone: Palette.warn, action: ("Dismiss", { model.dismissLinkNotice() }),
                               id: "shell.link-check", actionID: "notice.link-check.dismiss")
                 }
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        PageContent(model: model)
-                            .frame(maxWidth: .infinity)
-                            .background(NoBounce())
-                    }
-                    .scrollIndicators(.automatic)
-                    .onChange(of: model.brief.actionFailure?.place) { _, place in
-                        if model.page == .brief, place != nil { proxy.scrollTo(BriefFailureLine.scrollID) }
-                    }
-                    .safeAreaInset(edge: .bottom, spacing: 0) {
-                        if case .decision = model.page, let decision = model.decision { DecisionBar(model: model, decision: decision) }
-                    }
-                    .accessibilityIdentifier("shell.content")
+                if let lane = model.lane {
+                    LanePage(lane: lane).id(lane.id)
+                } else {
+                    otherPage
                 }
-                .id(model.page)
             }
             .background(Palette.bg)
             if model.chatOpen {
@@ -119,6 +118,25 @@ struct PagePane: View {
         }
         .animation(.easeOut(duration: Tokens.Duration.tMove), value: model.chatOpen)
         .clipped()
+    }
+
+    private var otherPage: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                PageContent(model: model)
+                    .frame(maxWidth: .infinity)
+                    .background(NoBounce())
+            }
+            .scrollIndicators(.automatic)
+            .onChange(of: model.brief.actionFailure?.place) { _, place in
+                if model.page == .brief, place != nil { proxy.scrollTo(BriefFailureLine.scrollID) }
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if case .decision = model.page, let decision = model.decision { DecisionBar(model: model, decision: decision) }
+            }
+            .accessibilityIdentifier("shell.content")
+        }
+        .id(model.page)
     }
 }
 

@@ -5,8 +5,10 @@ import MorndoCore
 
 final class CoreHub: Hub, @unchecked Sendable {
     private let client: HubClient
+    private let endpoint: HubEndpoint
 
     init(endpoint: HubEndpoint) throws {
+        self.endpoint = endpoint
         do {
             client = try HubClient(baseUrl: endpoint.url.absoluteString, viewer: endpoint.viewer)
         } catch {
@@ -33,6 +35,18 @@ final class CoreHub: Hub, @unchecked Sendable {
         } catch {
             throw Self.failure(error)
         }
+    }
+
+    func getLane(_ id: Cockpit.LaneId) async throws -> Data {
+        do {
+            return try await client.getWithTimeout(path: "/api/cockpit/lanes/\(id)", timeoutMillis: 4_000)
+        } catch {
+            throw Self.failure(error)
+        }
+    }
+
+    func openLaneRelay(_ receive: @escaping @MainActor @Sendable (LaneSignal) -> Void) -> (any LaneRelay)? {
+        try? CoreLaneRelay(endpoint: endpoint, receive: receive)
     }
 
     var feedUpgradeStatus: Int? { client.feedUpgradeStatus().map(Int.init) }

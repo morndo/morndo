@@ -16,6 +16,14 @@ apps/mac/scripts/ui-test.sh <dir>              # the UI tests, against fresh sta
 
 Set `CARGO_TARGET_DIR` and `-derivedDataPath` outside the tree and delete them when done.
 
+SwiftTerm is pinned to 1.99.4. Build with Xcode 26.6, which the macOS CI runner uses. Xcode 26.2's compiler fails
+to build this release's Powerline renderer. On first build, Xcode asks to trust `SwiftTermBuildInfoPlugin` for the
+pinned package revision.
+
+The lane UI suite also needs the session runtime. Build it with
+`CARGO_TARGET_DIR=<dir> cargo build --release --locked -p sessions` and set
+`MORNDO_SESSIONS_BIN=<dir>/release` when running `apps/mac/scripts/ui-test.sh`.
+
 ## Generated files (committed, each with `--check`)
 
 | File | From | Command |
@@ -65,6 +73,14 @@ After reconnecting, the core resumes each subscription from its next sequence. A
 listener backlog triggers a snapshot for the affected session. Close 1013 triggers snapshots for all sessions on
 the connection. A revoked or failed restored subscription reports `session.unsubscribed`. Close the relay when
 changing viewers or leaving the hub.
+
+Open a lane from the sidebar. The conversation follows the newest item until you scroll up. Use **Show earlier**
+to load older items and **Jump to latest** to resume following. Return sends a message, Shift-Return inserts a line
+break, and ⌘. interrupts the current turn. If a send fails, its text stays in the composer for retry.
+
+New lanes can use Claude Code or a terminal. Claude Code questions and approvals stay above the composer while
+you work. Cut approval requests load their full input before allowing approval. Terminal lanes use SwiftTerm to
+draw the remote PTY's saved screen and forward its keyboard input and window size.
 
 ## Round 03 helpers for the UI tests
 
