@@ -25,7 +25,7 @@ packages:
     path: MorndoCore
   SwiftTerm:
     url: https://github.com/migueldeicaza/SwiftTerm
-    exactVersion: 1.99.4
+    exactVersion: 1.99.1
 targets:
   Morndo:
     type: application

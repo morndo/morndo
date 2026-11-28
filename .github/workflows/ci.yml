@@ -395,11 +395,11 @@ jobs:
       - name: Prepare lane runtimes
         run: |
           CARGO_TARGET_DIR="$RUNNER_TEMP/session-runtime" cargo build --release --locked -p sessions
-          # SwiftTerm 1.99.4 has one build plugin. Approve that exact revision for this runner.
+          # SwiftTerm 1.99.1 has one build plugin. Approve that exact revision (its tag's commit) for this runner.
           swiftpm_security="$HOME/Library/org.swift.swiftpm/security"
           mkdir -p "$swiftpm_security"
           cat > "$swiftpm_security/plugins.json" <<'JSON'
-          [{"packageIdentity":"swiftterm","targetName":"SwiftTermBuildInfoPlugin","fingerprint":"b30669619244453a66b14a6b10ec859e3016d6fd"}]
+          [{"packageIdentity":"swiftterm","targetName":"SwiftTermBuildInfoPlugin","fingerprint":"2f573f73af5e768d90847dce20c97fa9535d7164"}]
           JSON
 
       - name: Build the app (no warnings in the app target)

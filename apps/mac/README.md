@@ -16,9 +16,10 @@ apps/mac/scripts/ui-test.sh <dir>              # the UI tests, against fresh sta
 
 Set `CARGO_TARGET_DIR` and `-derivedDataPath` outside the tree and delete them when done.
 
-SwiftTerm is pinned to 1.99.4. Build with Xcode 26.6, which the macOS CI runner uses. Xcode 26.2's compiler fails
-to build this release's Powerline renderer. On first build, Xcode asks to trust `SwiftTermBuildInfoPlugin` for the
-pinned package revision.
+SwiftTerm is pinned to 1.99.1, the newest release that builds with Xcode 26.2 (Swift 6.2.3): 1.99.2 to 1.99.4 do
+not compile there (`PowerlineRenderer.swift:386`). On first build, Xcode asks to trust `SwiftTermBuildInfoPlugin` for
+the pinned package revision; from the command line, pass `-skipPackagePluginValidation` to `xcodebuild` instead of
+trusting it for good.
 
 The lane UI suite also needs the session runtime. Build it with
 `CARGO_TARGET_DIR=<dir> cargo build --release --locked -p sessions` and set
