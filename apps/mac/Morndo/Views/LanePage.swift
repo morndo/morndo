@@ -11,14 +11,11 @@ struct LanePage: View {
             if let detail = lane.failure {
                 FailureLine(words: detail, id: "lane.failure") { lane.dismissFailure() }
             }
-            if lane.denied || (lane.view != nil && lane.view?.session == nil) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(lane.stateWord).font(Fonts.sans(15, weight: 650))
-                    if let detail = lane.view?.standing.detail { Text(verbatim: detail).foregroundStyle(Palette.muted) }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .padding(26)
-                .landmark("lane.statusOnly", label: lane.stateWord)
+            if let view = lane.view, view.session == nil {
+                Text(verbatim: view.standing.detail)
+                    .foregroundStyle(Palette.muted)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .padding(26)
             } else if lane.attached {
                 if lane.terminal {
                     LaneTerminal(lane: lane)

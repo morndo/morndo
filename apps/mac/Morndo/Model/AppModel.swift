@@ -505,13 +505,28 @@ final class AppModel {
         page = next
         closeOverlays()
         lane?.close()
-        if case .lane(let id) = next { lane = LaneModel(hub: hub, id: id) }
-        else { lane = nil }
+        if case .lane(let id) = next {
+            lane = LaneModel(hub: hub, id: id) { [weak self] in self?.laneUnavailable($0) }
+        } else {
+            lane = nil
+        }
         if case .decision(let id) = next {
             if decision?.id != id { decision = DecisionModel(hub: hub, id: id) }
         } else {
             decision = nil
         }
+    }
+
+    private func laneUnavailable(_ unavailable: LaneModel) {
+        guard lane === unavailable else { return }
+        let denied = Page.lane(unavailable.id)
+        let previous = history[..<cursor].filter { $0 != denied }
+        let upcoming = history.dropFirst(cursor + 1).filter { $0 != denied }
+        history = (previous.isEmpty ? [.brief] : previous) + upcoming
+        cursor = max(0, previous.count - 1)
+        show(history[cursor])
+        linkNotice = Self.cannotOpen
+        Task { await refresh(.sidebar) }
     }
 
     private func closeOverlays() {

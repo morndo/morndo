@@ -16,6 +16,7 @@ final class LaneModel {
 
     let id: Cockpit.LaneId
     private let hub: any Hub
+    private let onUnavailable: @MainActor (LaneModel) -> Void
     private var relay: (any LaneRelay)?
     private var generation = UUID()
     private var closed = false
@@ -33,7 +34,6 @@ final class LaneModel {
     private(set) var state: SessionAPI.SessionState?
     private(set) var relayState: HubConnection = .reconnecting
     private(set) var hubOffline = false
-    private(set) var denied = false
     private(set) var attached = false
     private(set) var transcript = LaneTranscript()
     private(set) var actions: [SessionAPI.PendingAction] = []
@@ -50,9 +50,10 @@ final class LaneModel {
     private(set) var lifecyclePending = false
     var draft = LaneDraft()
 
-    init(hub: any Hub, id: Cockpit.LaneId) {
+    init(hub: any Hub, id: Cockpit.LaneId, onUnavailable: @escaping @MainActor (LaneModel) -> Void = { _ in }) {
         self.hub = hub
         self.id = id
+        self.onUnavailable = onUnavailable
     }
 
     var isOffline: Bool { hubOffline || relayState == .offline || (relayOpened && relayState == .reconnecting) }
@@ -96,7 +97,6 @@ final class LaneModel {
             hubOffline = false
             if incoming.session?.sessionId != view?.session?.sessionId {
                 disconnect()
-                denied = false
             }
             view = incoming
             if let session = incoming.session?.sessionId {
@@ -109,17 +109,24 @@ final class LaneModel {
             guard !closed, !Task.isCancelled else { return }
             hubOffline = false
             if case HubFailure.http(let code, _) = error, code == 403 || code == 404 {
-                disconnect()
-                view = nil
-                denied = code == 403
+                invalidateAccess()
+                return
             }
             if view == nil { failure = (error as? HubFailure)?.words(record: "lane") ?? "The lane could not be read." }
         }
     }
 
     func close() {
+        guard !closed else { return }
         closed = true
         disconnect()
+    }
+
+    private func invalidateAccess() {
+        view = nil
+        draft = LaneDraft()
+        close()
+        onUnavailable(self)
     }
 
     private func disconnect() {
@@ -166,10 +173,7 @@ final class LaneModel {
         do {
             _ = try await relay.call("session.subscribe", SessionAPI.SubscribeParams(sessionId: session))
         } catch SessionRelayError.Rpc(let code, _) where code == -32050 {
-            if self.generation == generation {
-                clearSession()
-                denied = true
-            }
+            if self.generation == generation { invalidateAccess() }
         } catch {
             // The next healthy lane read or relay connection retries the subscription.
         }
@@ -188,7 +192,6 @@ final class LaneModel {
             }
         case .snapshot(let id, let snapshot) where view?.session?.sessionId == id && snapshot.session.sessionId == id:
             attached = true
-            denied = false
             sequence = snapshot.session.lastSeq
             state = snapshot.session.state
             transcript.replace(with: snapshot.items)
@@ -204,10 +207,14 @@ final class LaneModel {
         case .event(let frame) where attached && frame.sessionId == view?.session?.sessionId && frame.seq > sequence:
             sequence = frame.seq
             apply(frame)
-        case .removed(let id) where view?.session?.sessionId == id:
-            clearSession()
-            resolved = []
-            denied = true
+        case .removed(let id, let reason) where view?.session?.sessionId == id:
+            if reason == "forbidden" {
+                invalidateAccess()
+            } else {
+                clearSession()
+                resolved = []
+                failure = "The session could not be restored."
+            }
         case .unreadable:
             failure = "The session sent an update this app could not read."
             guard let session = view?.session?.sessionId else { return }
