@@ -6,12 +6,13 @@
 // (systemd.kill(5), systemd 255, the design's U18). The cgroup root and /proc are constructor options so a test
 // walks a fake tree, not this machine's.
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { UPDATE_SCOPE_SERVICES, type UpdateService } from "@morndo/domain";
 import type { ServiceManager } from "../application/ports.ts";
-import { updaterPaths } from "./paths.ts";
+import { sessionsSocket as sessionSocketPath, updaterPaths } from "./paths.ts";
+import { stopSessions } from "./session-client.ts";
 import { foreignIn, placeUnits, type UnitDir } from "./unit-files.ts";
 
 // One program, one argument list, no shell (execFile): what a test scripts, what systemctl answers.
@@ -43,14 +44,15 @@ const isUnitFile = (name: string): boolean => name.endsWith(".service") || name.
 // The setup before the updater (§10.3, adopted once): a service unit of one of our names whose command runs that
 // service's own program — its source entry point from a checkout, or its launcher. A unit of our name running anything
 // else is someone else's, and only `morndo install --force` replaces it.
-const PROGRAM: Record<UpdateService, { entry: string; launcher: string }> = {
+// The session runtime has no setup before the updater, so none of its units is a legacy one.
+const PROGRAM: Record<Exclude<UpdateService, "sessions">, { entry: string; launcher: string }> = {
   hub: { entry: "apps/hub/src/main.ts", launcher: "morndo" },
   fleet: { entry: "apps/fleet/src/main.ts", launcher: "morndo-fleet" },
   node: { entry: "apps/node-agent/src/main.ts", launcher: "morndo-node" },
 };
 export const legacyService = (name: string, command: string): boolean => {
   const s = UPDATE_SCOPE_SERVICES.find(x => unit(x) === name || `com.morndo.${x}.plist` === name);
-  if (s === undefined) return false;
+  if (s === undefined || s === "sessions") return false;
   const p = PROGRAM[s];
   return command.includes(p.entry) || new RegExp(`/${p.launcher}(\\s|<|$)`, "m").test(command);
 };
@@ -74,22 +76,47 @@ export class SystemdServices implements ServiceManager {
   // NRestarts as read right after this adapter's own start of each service: restarts() counts from here,
   // whatever systemd's lifetime counter holds (§6.2 step 9 judges "since our start").
   private readonly restartsAtStart = new Map<UpdateService, number>();
+  private readonly sessionsSocket: string;
 
-  constructor(o: { home: string; units: string; run?: Run; user?: string; cgroupRoot?: string; procRoot?: string }) {
+  constructor(o: { home: string; units: string; run?: Run; user?: string; cgroupRoot?: string; procRoot?: string; sessionsSocket?: string }) {
     this.units = o.units;
     this.releases = updaterPaths(o.home).releases;
     this.run = o.run ?? execFileRun;
     this.user = o.user ?? (process.env.USER ?? homedir().split("/").pop() ?? "morndo");
     this.cgroupRoot = o.cgroupRoot ?? "/sys/fs/cgroup";
     this.procRoot = o.procRoot ?? "/proc";
+    this.sessionsSocket = o.sessionsSocket ?? sessionSocketPath(
+      process.env, process.platform, typeof process.getuid === "function" ? process.getuid() : 0,
+    );
   }
 
   services(): UpdateService[] {
     return UPDATE_SCOPE_SERVICES.filter(s => existsSync(join(this.units, unit(s))));
   }
 
+  async active(): Promise<UpdateService[]> {
+    const out: UpdateService[] = [];
+    for (const s of this.services()) {
+      const done = await this.run("systemctl", ["--user", "is-active", unit(s)]);
+      const state = done.stdout.trim();
+      if (state === "active" || state === "activating") out.push(s);
+    }
+    return out;
+  }
+
   async stop(s: UpdateService): Promise<void> {
-    await this.checked(["--user", "stop", unit(s)]);
+    const args = ["--user", "stop", unit(s)];
+    const out = await this.run("systemctl", args);
+    if (out.code === 0) return;
+    // systemctl stop of a unit that is not loaded exits 5. It is already stopped.
+    if (out.code === 5 && /not loaded/i.test(out.stderr)) return;
+    throw new Error(`systemctl ${args.join(" ")}: ${out.stderr.trim() !== "" ? out.stderr.trim() : `exit ${out.code}`}`);
+  }
+
+  async endSessions(): Promise<{ answered: boolean; keepers: string[] }> {
+    // Keeper units that are still up after this are stopped by retire, which lists morndo-keeper-*.
+    const ended = await stopSessions(this.sessionsSocket, 10_000);
+    return { answered: ended.answered, keepers: [] };
   }
 
   async start(s: UpdateService): Promise<void> {
@@ -169,8 +196,27 @@ export class SystemdServices implements ServiceManager {
     await this.checked(["--user", ...(o?.wait === false ? ["--no-block"] : []), "start", `morndo-update-apply@${version}.service`]);
   }
 
-  async enable(units: readonly string[]): Promise<void> {
-    if (units.length > 0) await this.checked(["--user", "enable", "--now", ...units]);
+  async enable(units: readonly string[], o?: { now?: boolean }): Promise<void> {
+    if (units.length === 0) return;
+    await this.checked(["--user", "enable", ...(o?.now === false ? [] : ["--now"]), ...units]);
+  }
+
+  async retire(s: UpdateService): Promise<void> {
+    const name = unit(s);
+    await this.run("systemctl", ["--user", "stop", name]);
+    await this.run("systemctl", ["--user", "disable", name]);
+    rmSync(join(this.units, name), { force: true });
+    rmSync(join(this.units, `${name}.d`), { recursive: true, force: true });
+    if (s === "sessions") {
+      const listed = await this.run("systemctl", ["--user", "list-units", "morndo-keeper-*", "--all", "--no-legend", "--plain"]);
+      if (listed.code === 0) {
+        for (const line of listed.stdout.split("\n")) {
+          const unitName = line.trim().split(/\s+/)[0] ?? "";
+          if (unitName.startsWith("morndo-keeper-")) await this.run("systemctl", ["--user", "stop", unitName]);
+        }
+      }
+    }
+    await this.checked(["--user", "daemon-reload"]);
   }
 
   async lingerEnabled(): Promise<boolean> {

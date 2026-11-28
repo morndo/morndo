@@ -22,7 +22,11 @@ export class HoldFileWriter implements HoldWriter {
   }
 
   write(h: { services: UpdateService[]; reason: "drain" | "probation"; version: string; since: number }): void {
-    const doc = { services: h.services, reason: h.reason, version: h.version, since: isoUtc(h.since) };
+    // The session runtime reads no hold (it has no writes to hold: its lanes outlive an update), so it is not named; a
+    // machine that runs nothing else has no hold to write.
+    const services = h.services.filter(s => s !== "sessions");
+    if (services.length === 0) { this.clear(); return; }
+    const doc = { services, reason: h.reason, version: h.version, since: isoUtc(h.since) };
     if (parseBody(HoldFile, doc) === null) {
       throw new Error(`hold.json: not the shape the services read (${JSON.stringify(doc)})`);
     }

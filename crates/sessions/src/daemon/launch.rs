@@ -4,10 +4,12 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::Duration;
 
 use session_api::{ClaudeOptions, CreateParams, Engine};
+use tokio::net::UnixStream;
 
-use crate::keeper::proto::{ScrubRule, SpawnKind, SpawnSpec};
+use crate::keeper::proto::{ScrubRule, SpawnKind, SpawnSpec, ToKeeper};
 
 /// How a keeper is detached from the daemon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,8 +27,10 @@ pub struct Context {
     pub data_dir: PathBuf,
     /// Where sockets live.
     pub run_dir: PathBuf,
-    /// The Claude Code executable.
-    pub claude_bin: PathBuf,
+    /// The Claude Code executable, when `--claude-bin` named one. Otherwise it is looked up on the login shell's PATH and the fallback folders.
+    pub claude_bin: Option<PathBuf>,
+    /// The person's login environment, resolved as sessions start.
+    pub(super) login: std::sync::Arc<super::login::LoginEnv>,
     /// The keeper executable.
     pub keeper_bin: PathBuf,
     /// How keepers are detached.
@@ -55,6 +59,129 @@ pub fn check_run_dir(run_dir: &Path) -> Result<(), String> {
 /// A keeper's socket path.
 pub fn keeper_socket(run_dir: &Path, short: &str, run: u32) -> PathBuf {
     run_dir.join(format!("k-{short}-{run}.sock"))
+}
+
+/// The transient user unit a keeper is, derived here and nowhere from the keeper's own word.
+pub(super) fn keeper_unit(short: &str, run: u32) -> String {
+    format!("morndo-keeper-{short}-{run}.service")
+}
+
+/// Whether something is still accepting connections on a keeper's socket. A timeout, a full backlog or any
+/// other uncertain result counts as yes, so a second CLI is not started beside one that may still be there.
+pub(super) async fn keeper_socket_accepts(socket: &Path) -> bool {
+    if !socket.exists() {
+        return false;
+    }
+    let result =
+        tokio::time::timeout(Duration::from_millis(100), UnixStream::connect(socket)).await;
+    !matches!(
+        result,
+        Ok(Err(error))
+            if error.kind() == io::ErrorKind::NotFound
+                || error.kind() == io::ErrorKind::ConnectionRefused
+    )
+}
+
+/// The socket file's name when a restart must wait. After any previous run, whatever the keeper's protocol,
+/// a restart waits up to 5 seconds for that socket to stop accepting. One that stops accepting within the
+/// wait lets the restart through. One that is still accepting at the deadline is the old keeper, and a
+/// second CLI must not start beside it. Nothing is written.
+pub(super) async fn old_keeper_blocking_restart(socket: &Path) -> Option<String> {
+    let name = socket
+        .file_name()
+        .map(|file| file.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "keeper".to_owned());
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if !keeper_socket_accepts(socket).await {
+            return None;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Some(name);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+async fn systemctl(args: &[&str]) -> bool {
+    let mut command = tokio::process::Command::new("systemctl");
+    command
+        .arg("--user")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    tokio::time::timeout(Duration::from_secs(3), command.status())
+        .await
+        .is_ok_and(|result| result.is_ok_and(|status| status.success()))
+}
+
+/// How long a daemon waits for an incompatible keeper to end after the frozen Stop (S7.2), before the systemd fallback.
+const INCOMPATIBLE_STOP_BOUND: Duration = Duration::from_secs(10);
+/// The Stop it sends: stdin closed at once, SIGTERM after 3 s, SIGKILL 2 s after that. A real keeper lingers up to about
+/// 3 s for its subscribers once its child has ended, so it is gone well inside the bound, and the agent CLI gets its
+/// SIGTERM (time to finish writing its conversation) before any fallback.
+const INCOMPATIBLE_TERM_AFTER_MS: u64 = 3_000;
+const INCOMPATIBLE_KILL_AFTER_MS: u64 = 2_000;
+
+/// Sends the frozen Stop, with the timings above, and waits at most `INCOMPATIBLE_STOP_BOUND`
+/// for the keeper to end: this connection closes and the socket no longer accepts. Nothing else is
+/// written. The pid in the hello is never used. With systemd, a keeper still answering after the bound
+/// is ended through the unit name this daemon derives: its processes are killed, then the unit is stopped.
+pub(super) async fn stop_incompatible_keeper(
+    mut stream: UnixStream,
+    socket: &Path,
+    launch: KeeperLaunch,
+    short: &str,
+    run: u32,
+) -> String {
+    let keeper = socket
+        .file_name()
+        .map(|file| file.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "keeper".to_owned());
+    let stop = ToKeeper::Stop {
+        force: false,
+        term_after_ms: INCOMPATIBLE_TERM_AFTER_MS,
+        kill_after_ms: INCOMPATIBLE_KILL_AFTER_MS,
+    };
+    let _ = stop.write_to(&mut stream).await;
+    let watched = socket.to_path_buf();
+    let ended = tokio::time::timeout(INCOMPATIBLE_STOP_BOUND, async move {
+        let drain = async {
+            let _ = tokio::io::copy(&mut stream, &mut tokio::io::sink()).await;
+        };
+        let gone = async {
+            loop {
+                if !keeper_socket_accepts(&watched).await {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        tokio::join!(drain, gone);
+    })
+    .await
+    .is_ok();
+    if ended {
+        return format!("keeper {keeper} stopped");
+    }
+    if launch == KeeperLaunch::Systemd {
+        let unit = keeper_unit(short, run);
+        let killed = systemctl(&["kill", "--kill-who=all", "--signal=SIGKILL", &unit]).await;
+        let stopped = systemctl(&["stop", &unit]).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while keeper_socket_accepts(socket).await && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        if (killed || stopped) && !keeper_socket_accepts(socket).await {
+            return format!("systemd ended keeper unit {unit} and its processes");
+        }
+        return format!(
+            "keeper {keeper} did not stop within 10 seconds and systemd could not end unit {unit}"
+        );
+    }
+    format!("keeper {keeper} did not stop within 10 seconds")
 }
 
 /// Refuses option values that could pass for flags of their own: a tool rule or a directory that starts with a dash.
@@ -150,18 +277,19 @@ const ACCOUNT_KEYS: [&str; 7] = [
     "organization_name",
 ];
 
-/// What the keeper runs for a session. `env` is the daemon's environment with the session's added.
+/// What the keeper runs for a session. `env` is the person's environment with the session's variables added.
+/// `claude_bin` is the agent CLI; a terminal session does not use it.
 pub fn spawn_spec(
-    ctx: &Context,
     params: &CreateParams,
     session_id: &str,
     resume: bool,
+    claude_bin: &Path,
     env: BTreeMap<String, String>,
 ) -> SpawnSpec {
     match params.engine {
         Engine::Claude => {
             let options = params.claude.clone().unwrap_or_default();
-            let mut argv = vec![ctx.claude_bin.to_string_lossy().into_owned()];
+            let mut argv = vec![claude_bin.to_string_lossy().into_owned()];
             argv.extend(claude_args(session_id, resume, &options));
             SpawnSpec {
                 kind: SpawnKind::Pipe,
@@ -216,7 +344,7 @@ pub async fn launch_keeper(
             let mut command = tokio::process::Command::new("systemd-run");
             command
                 .args(["--user", "--collect", "--quiet"])
-                .arg(format!("--unit=morndo-keeper-{short}-{run}"))
+                .arg(format!("--unit={}", keeper_unit(short, run)))
                 .arg("--description=Morndo session keeper")
                 .arg(format!(
                     "--property=StandardError=append:{}",
@@ -242,3 +370,7 @@ pub async fn launch_keeper(
     });
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "restart_wait.rs"]
+mod restart_wait;

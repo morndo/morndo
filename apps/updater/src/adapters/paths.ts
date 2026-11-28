@@ -52,3 +52,19 @@ export function databasePaths(home: string, env: NodeJS.ProcessEnv): DatabasePat
     connections: join(or(env.MORNDO_CONNECTIONS_HOME, join(home, ".config/morndo-connections")), "connections.db"),
   };
 }
+
+// Where the session runtime's socket is (ship slice S6): the runtime's own default (crates/sessions/src/client.rs
+// default_socket), so the probe and the daemon agree without a flag. MORNDO_SESSIOND_SOCKET names it outright; else
+// sessiond.sock in a private per-user folder: $XDG_RUNTIME_DIR on Linux, the per-user $TMPDIR on macOS, and
+// /tmp/morndo-<uid> otherwise. A variable that is set but empty is not set.
+export function sessionsSocket(env: NodeJS.ProcessEnv, platform: NodeJS.Platform, uid: number): string {
+  const set = (name: string): string | undefined => (typeof env[name] === "string" && env[name] !== "" ? env[name] : undefined);
+  const explicit = set("MORNDO_SESSIOND_SOCKET");
+  if (explicit !== undefined) return explicit;
+  const strip = (dir: string): string => dir.replace(/\/+$/, "");
+  const xdg = set("XDG_RUNTIME_DIR");
+  if (xdg !== undefined) return `${strip(xdg)}/morndo-sessions/sessiond.sock`;
+  const tmp = set("TMPDIR");
+  if (platform === "darwin" && tmp !== undefined) return `${strip(tmp)}/morndo-sessions/sessiond.sock`;
+  return `/tmp/morndo-${uid}/sessiond.sock`;
+}

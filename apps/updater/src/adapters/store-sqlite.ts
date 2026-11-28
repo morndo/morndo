@@ -9,8 +9,8 @@ import Database from "better-sqlite3";
 import { chmodSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import {
-  compareVersions, formatVersion, parseVersion, TERMINAL_UPDATE_STATES,
-  type Channel, type KeySet, type Update, type Version,
+  compareVersions, formatVersion, parseVersion, TERMINAL_UPDATE_STATES, UPDATE_SCOPE_SERVICES,
+  type Channel, type KeySet, type Update, type UpdateService, type Version,
 } from "@morndo/domain";
 import { errno, migrate as runMigrations, openPrivateDb, type Migration } from "@morndo/service-kit";
 import type { AlertKind, CheckRecord, StagedRecord, StoredUpdate, TrustState, UpdateHistory, UpdateStore } from "../application/ports.ts";
@@ -141,6 +141,18 @@ export const MIGRATIONS: readonly Migration[] = [
       db.exec("CREATE TABLE rollout_jitter (version TEXT PRIMARY KEY, until INTEGER NOT NULL)");
     },
   },
+  {
+    version: 8,
+    name: "which services a committed Version shipped, and which the updater brought up",
+    compat: "additive",
+    // A service that is new on this machine is enabled once. The brought row is that once: a later disable stays.
+    // The shipped rows survive a prune, so a removed tree cannot make an old service look new.
+    up: db => {
+      db.exec(`CREATE TABLE version_seen (version TEXT PRIMARY KEY);
+        CREATE TABLE version_shipped (version TEXT NOT NULL, service TEXT NOT NULL, PRIMARY KEY (version, service));
+        CREATE TABLE brought_service (service TEXT PRIMARY KEY, at INTEGER NOT NULL)`);
+    },
+  },
 ];
 
 export class UpdateDbFromFuture extends Error {
@@ -172,6 +184,7 @@ const updateText = (u: StoredUpdate): string => JSON.stringify({
   id: u.id, kind: u.kind, target: u.target, preUpdate: u.preUpdate, state: u.state, mark: u.mark,
   backups: u.backups, migrations: u.migrations, doneMarks: u.doneMarks,
   judgeBaseline: u.judgeBaseline ?? null, backupOf: u.backupOf ?? null, attempt: u.attempt ?? null,
+  wasRunning: u.wasRunning ?? null,
 });
 
 // A Version as it comes back from JSON, re-parsed through the domain, so a row some other build wrote cannot
@@ -230,7 +243,21 @@ const storedUpdate = (row: UpdateRow): StoredUpdate => {
     judgeBaseline: readBaseline(parsed.judgeBaseline, `update ${row.id}: baseline`),
     backupOf: parsed.backupOf === undefined || parsed.backupOf === null ? null : parsed.backupOf,
     attempt: parsed.attempt === undefined || parsed.attempt === null ? null : parsed.attempt,
+    wasRunning: readServices(parsed.wasRunning),
   };
+};
+
+// The services that were running before a swap. A record from before the field, or a value that is not that
+// list, reads as none: the rollback then uses its fallback rather than inventing a set.
+const readServices = (value: unknown): UpdateService[] | null => {
+  if (value === null || value === undefined) return null;
+  if (!Array.isArray(value)) return null;
+  const out: UpdateService[] = [];
+  for (const name of value) {
+    if (typeof name !== "string" || !(UPDATE_SCOPE_SERVICES as readonly string[]).includes(name)) return null;
+    out.push(name as UpdateService);
+  }
+  return out;
 };
 
 // The baseline is a service-to-checks table (§6.4); anything else on a record is a wiring bug, named loudly.
@@ -284,6 +311,15 @@ export class SqliteUpdateStore implements UpdateStore {
   readonly #manifestOf: Database.Statement;
   readonly #writeCommitted: Database.Statement;
   readonly #lastCommitted: Database.Statement;
+  readonly #seenVersion: Database.Statement;
+  readonly #shippedOf: Database.Statement;
+  readonly #clearShipped: Database.Statement;
+  readonly #writeSeen: Database.Statement;
+  readonly #writeShipped: Database.Statement;
+  readonly #recordShippedTx: (version: string, services: readonly UpdateService[]) => void;
+  readonly #brought: Database.Statement;
+  readonly #writeBrought: Database.Statement;
+  readonly #clearBrought: Database.Statement;
   readonly #writeBad: Database.Statement;
   readonly #writeUpdate: Database.Statement;
   readonly #readUpdate: Database.Statement;
@@ -339,6 +375,19 @@ export class SqliteUpdateStore implements UpdateStore {
     this.#writeCommitted = this.#db.prepare(`INSERT INTO committed (version, at, baseline) VALUES (?, ?, ?)
       ON CONFLICT(version) DO UPDATE SET at = excluded.at, baseline = excluded.baseline`);
     this.#lastCommitted = this.#db.prepare("SELECT baseline FROM committed ORDER BY at DESC, rowid DESC LIMIT 1");
+    this.#seenVersion = this.#db.prepare("SELECT version FROM version_seen WHERE version = ?");
+    this.#shippedOf = this.#db.prepare("SELECT service FROM version_shipped WHERE version = ? ORDER BY service");
+    this.#clearShipped = this.#db.prepare("DELETE FROM version_shipped WHERE version = ?");
+    this.#writeSeen = this.#db.prepare("INSERT INTO version_seen (version) VALUES (?) ON CONFLICT(version) DO NOTHING");
+    this.#writeShipped = this.#db.prepare("INSERT INTO version_shipped (version, service) VALUES (?, ?)");
+    this.#recordShippedTx = this.#db.transaction((version: string, services: readonly UpdateService[]) => {
+      this.#clearShipped.run(version);
+      this.#writeSeen.run(version);
+      for (const service of services) this.#writeShipped.run(version, service);
+    });
+    this.#brought = this.#db.prepare("SELECT service FROM brought_service ORDER BY service");
+    this.#writeBrought = this.#db.prepare("INSERT INTO brought_service (service, at) VALUES (?, ?) ON CONFLICT(service) DO UPDATE SET at = excluded.at");
+    this.#clearBrought = this.#db.prepare("DELETE FROM brought_service WHERE service = ?");
     this.#writeBad = this.#db.prepare("INSERT INTO bad (version, at) VALUES (?, ?) ON CONFLICT(version) DO UPDATE SET at = excluded.at");
     this.#writeUpdate = this.#db.prepare(`INSERT INTO updates (id, format, record, state, started_at, finished_at)
       VALUES (?, ?, ?, ?, ?, NULL)
@@ -459,6 +508,39 @@ export class SqliteUpdateStore implements UpdateStore {
 
   recordCommitted(version: string, at: number, baseline: Record<string, string[]> | null): void {
     this.#writeCommitted.run(version, at, baseline === null ? null : JSON.stringify(baseline));
+  }
+
+  committedVersions(): string[] {
+    return (this.#committed.all() as { version: string }[]).map(row => row.version);
+  }
+
+  shippedServices(version: string): UpdateService[] | null {
+    if (this.#seenVersion.get(version) === undefined) return null;
+    const out: UpdateService[] = [];
+    for (const row of this.#shippedOf.all(version) as { service: string }[]) {
+      if ((UPDATE_SCOPE_SERVICES as readonly string[]).includes(row.service)) out.push(row.service as UpdateService);
+    }
+    return out;
+  }
+
+  recordShipped(version: string, services: readonly UpdateService[]): void {
+    this.#recordShippedTx(version, services);
+  }
+
+  broughtServices(): UpdateService[] {
+    const out: UpdateService[] = [];
+    for (const row of this.#brought.all() as { service: string }[]) {
+      if ((UPDATE_SCOPE_SERVICES as readonly string[]).includes(row.service)) out.push(row.service as UpdateService);
+    }
+    return out;
+  }
+
+  recordBrought(service: UpdateService, at: number): void {
+    this.#writeBrought.run(service, at);
+  }
+
+  clearBrought(service: UpdateService): void {
+    this.#clearBrought.run(service);
   }
 
   // §6.7: the newest commit's recorded baseline, or null (nothing committed, or a row from before the column).

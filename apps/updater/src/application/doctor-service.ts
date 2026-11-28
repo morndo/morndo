@@ -52,6 +52,12 @@ export async function doctor(p: { installer: Installer; store: UpdateStore; cloc
       findings.push({ area: "layout", detail: `${name} ${version} is linked but not installed` });
     }
   }
+  for (const link of p.installer.binLinks()) {
+    findings.push({
+      area: "layout",
+      detail: link.problem === "missing" ? `${link.name}: the link is missing` : `${link.name}: the link points elsewhere`,
+    });
+  }
 
   const trust = p.store.trust();
   if (trust.keySet === null) {

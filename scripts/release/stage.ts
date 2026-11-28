@@ -13,7 +13,7 @@ import { thirdPartyNotice } from "./notice.ts";
 const SKIP_DIR = new Set(["test", "e2e", ".cache"]);
 const APP_TOP = ["package.json", "package-lock.json", "apps", "packages", "node_modules"];
 
-export function stageRelease(p: { repo: string; nodeDir: string; dest: string; version: string; commit: string; compiled?: string }): void {
+export function stageRelease(p: { repo: string; nodeDir: string; dest: string; version: string; commit: string; compiled?: string; native?: string }): void {
   refuseEscapingLinks(p.repo);
   mkdirSync(p.dest, { recursive: true });
   const files: TreeFile[] = [];
@@ -28,6 +28,12 @@ export function stageRelease(p: { repo: string; nodeDir: string; dest: string; v
   files.push(...walkCopied(p.nodeDir, "node", rel => rel.startsWith("node/bin/") ? "0555" : "0444", realpathSync(p.nodeDir), undefined, null));
   for (const [name, entry] of Object.entries(launchersFrom(p.repo))) {
     files.push({ path: `bin/${name}`, bytes: Buffer.from(launcherSource(entry)), mode: "0555" });
+  }
+  if (p.native !== undefined) {
+    for (const [name, bytes] of Object.entries(nativeExecutables(p.native))) {
+      if (files.some(f => f.path === `bin/${name}`)) throw new Error(`native executable ${name} has the name of a launcher`);
+      files.push({ path: `bin/${name}`, bytes, mode: "0555" });
+    }
   }
   // The build stamp (packages/service-kit/src/version.ts, BUILD_STAMP) every service reads at start: the Release's Version and the commit it was built from.
   files.push({ path: "app/build.json", bytes: Buffer.from(`${JSON.stringify({ version: p.version, commit: p.commit })}\n`), mode: "0444" });
@@ -66,6 +72,22 @@ export function stageRelease(p: { repo: string; nodeDir: string; dest: string; v
     else if ("link" in file) symlinkSync(file.link, dest);
     else writeFileSync(dest, file.bytes, { mode: file.mode === "0555" ? 0o555 : 0o444 });
   }
+}
+
+// The native executables a build left in one directory (ship slice S2): regular files with an execute bit, by name.
+// Anything else in it (a dependency file, a folder) is not shipped; a link is refused, since what ships is the file the
+// build made; a directory with no executable is an error, so a build that produced nothing cannot ship an empty runtime.
+function nativeExecutables(dir: string): Record<string, Buffer> {
+  const out: Record<string, Buffer> = {};
+  for (const name of readdirSync(dir).sort()) {
+    const abs = join(dir, name);
+    const st = lstatSync(abs);
+    if (st.isSymbolicLink()) throw new Error(`native executable ${name} is a symlink`);
+    if (!st.isFile() || (st.mode & 0o111) === 0) continue;
+    out[name] = readFileSync(abs);
+  }
+  if (Object.keys(out).length === 0) throw new Error(`no native executable in ${dir}`);
+  return out;
 }
 
 // The pack step's walk of a staged tree (design §9.3): every file, link and empty directory it holds,
