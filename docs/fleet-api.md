@@ -938,7 +938,7 @@ Each change to a Run is a `run` event on `/v1/events` (§9), `{ t: "run", node, 
 | `session.setModel` | `{ as, sessionId, model }` | `{ ok: true }` | yes |
 | `session.setPermissionMode` | `{ as, sessionId, mode }` | `{ ok: true }` | yes |
 | `session.history` | `{ as, sessionId }` | `{ items, more }`. An item over 64 KiB is cut and marked truncated | none |
-| `session.item` | `{ as, sessionId, itemId }` | `{ item }` whole, including text a history page cut. `itemId` is the daemon's own name (it may contain `:`): a non-empty string of at most 256 characters with no control characters | none |
+| `session.item` | `{ as, sessionId, itemId }` | `{ item }` whole, including text a history page cut, and every other field the daemon sent (a `toolUse`'s `input`, `toolName` and `toolUseId`; a `toolResult`'s `text` and `isError`). `itemId` is the daemon's own name (it may contain `:`): a non-empty string of at most 256 characters with no control characters. `kind` is at most 200 characters | none |
 | `session.action` | `{ as, sessionId, actionId }` | `{ action: { actionId, kind, input? } }` | yes |
 | `session.input` | `{ as, sessionId, data }` base64 | `{ ok: true }` | none |
 | `session.resize` | `{ as, sessionId, cols, rows }` | `{ ok: true }` | none |
