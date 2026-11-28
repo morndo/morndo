@@ -239,6 +239,10 @@ describe("session lanes across the fleet", () => {
     expect(created.ok, JSON.stringify(created)).toBe(true);
     if (!created.ok || !daemon) return;
     const sessionId = String((created.result as { sessionId?: string }).sessionId);
+    // A person presses Stop on a turn they see running: wait until the scripted count has started.
+    const runningBy = Date.now() + 5_000;
+    while (Date.now() < runningBy && (await sessionState(sessionId)) !== "running") await new Promise(r => setTimeout(r, 50));
+    expect(await sessionState(sessionId), "the count turn never started").toBe("running");
     const interrupted = await op("session.interrupt", { as: ADA, sessionId }, "hub:count-stop");
     expect(interrupted.ok, JSON.stringify(interrupted)).toBe(true);
     const ended = await untilTurnEnds(daemon.socketPath, sessionId, () => sessionState(sessionId));
