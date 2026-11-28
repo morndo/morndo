@@ -77,7 +77,8 @@ export type InProcessHub = {
 // `orphans`: the to do tasks the board frame flags as waiting for a lane the fleet no longer lists (B2; default none),
 // as the projector would flag them.
 export async function startInProcessHub(o: {
-  limits?: Limits; heartbeatMs?: number; now?: () => number; observation?: ObservationService;
+  limits?: Limits; heartbeatMs?: number; cockpitPingMs?: number; now?: () => number; observation?: ObservationService;
+  requireProxyIdentity?: boolean; principalLogin?: string | null; managerWindow?: string;
   // `officeName`: MORNDO_OFFICE_NAME for this hub. Absent, or null: unset, so the hub uses the host name.
   officeName?: string | null;
   profiles?: () => ReadonlyMap<string, AccountProfile>;
@@ -118,8 +119,8 @@ export async function startInProcessHub(o: {
   // No identity required, so callers can differ by header; the gate itself is tested elsewhere.
   const config: Config = {
     dataDir: dir, port: 0, origin: ORIGIN, rpId: "hub.example.test", rpName: "Morndo",
-    requireProxyIdentity: false, principalLogin: null, tmuxSocket: null, tmuxSession: null, claudeDir: null, webDir: web, officeName: o.officeName ?? null, pollMs: 1000, quietAfterMs: 1000,
-    managerWindow: "manager", ledgerPath: null, poolUsageFile: null, paneLock: null, vnc: null, filesDir: join(dir, "files"), inboxDir: join(dir, "inbox"),
+    requireProxyIdentity: o.requireProxyIdentity ?? false, principalLogin: o.principalLogin ?? null, tmuxSocket: null, tmuxSession: null, claudeDir: null, webDir: web, officeName: o.officeName ?? null, pollMs: 1000, quietAfterMs: 1000,
+    managerWindow: o.managerWindow ?? "manager", ledgerPath: null, poolUsageFile: null, paneLock: null, vnc: null, filesDir: join(dir, "files"), inboxDir: join(dir, "inbox"),
     ...(o.readingsGate ? { usageReadingsGate: o.readingsGate } : {}),
   };
   let n = 0;
@@ -205,7 +206,7 @@ export async function startInProcessHub(o: {
     }) : null,
     transcription,
     signin: o.signin ?? null,
-    ...(o.limits ? { limits: o.limits } : {}), ...(o.heartbeatMs ? { heartbeatMs: o.heartbeatMs } : {}), ...(o.now ? { now: o.now } : {}),
+    ...(o.limits ? { limits: o.limits } : {}), ...(o.heartbeatMs ? { heartbeatMs: o.heartbeatMs } : {}), ...(o.cockpitPingMs !== undefined ? { cockpitPingMs: o.cockpitPingMs } : {}), ...(o.now ? { now: o.now } : {}),
   });
   await http.ready;
   const base = `http://127.0.0.1:${(http.server.address() as AddressInfo).port}`;

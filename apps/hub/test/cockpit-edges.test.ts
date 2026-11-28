@@ -6,7 +6,7 @@ import type { SidebarView, WorkspaceView } from "@morndo/cockpit-api";
 import { cockpitLaneId } from "../src/application/cockpit.ts";
 import { ObservationService } from "../src/application/observation-service.ts";
 import { expectApiError, expectContract, openFeed, readCockpit, signedCookie, startRosterHub } from "./helpers/cockpit.ts";
-import { startInProcessHub, type InProcessHub } from "./inprocess-hub.ts";
+import { ORIGIN, startInProcessHub, type InProcessHub } from "./inprocess-hub.ts";
 
 let close: (() => Promise<void>) | null = null;
 afterEach(async () => { await close?.(); close = null; });
@@ -30,8 +30,8 @@ describe("cockpit edges", () => {
     close = () => started.close();
     const cookie = await signedCookie(started);
     const got = await readCockpit(started, "/api/cockpit/workspace", cookie, { method: "POST" });
-    expect(got.status).toBe(405);
-    expectApiError(405, got.body);
+    expect(got.status).toBe(403);
+    expectApiError(403, got.body);
   });
 
   it("reads a blank time zone as UTC", async () => {
@@ -123,7 +123,7 @@ describe("cockpit edges", () => {
     const before = auditCount(started);
     const got = await readCockpit(started, "/api/cockpit/actions", cookie, {
       method: "POST",
-      headers: { "content-type": "application/json", "idempotency-key": "cmd-empty" },
+      headers: { origin: ORIGIN, "content-type": "application/json", "idempotency-key": "cmd-empty" },
       body: "{}",
     });
     expect(got.status).toBe(400);

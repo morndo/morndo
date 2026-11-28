@@ -51,12 +51,12 @@ Scan the QR with the phone's camera. The app shows the hub identity: compare it 
 
 ## Cockpit
 
-The Mac app reads these routes. They answer from this hub's own records: the office name, the time zone setting, the lane roster, and how many asks are open. A caller is the device cookie, the same session as `/api`. A later device bearer joins that check. Errors are the cockpit contract's ApiError. `?as=` is refused: the hub has one principal. A route this hub does not serve yet is 404.
+The Mac app reads these routes. They answer from this hub's own records: the office name, the time zone setting, the lane roster, and how many asks are open. A caller is the device cookie, the same session as `/api`. A read with `x-morndo-background: 1` does not keep that session awake. A cookie write must send this hub's Origin. A later device bearer joins the caller check. Errors are the cockpit contract's ApiError. `?as=` is refused: the hub has one principal. A route this hub does not serve yet is 404.
 
 | Method | Path | What |
 |---|---|---|
 | GET | `/api/cockpit/workspace` | office name, time zone, the dev module, the owner |
-| GET | `/api/cockpit/sidebar` | one lane per roster lane |
+| GET | `/api/cockpit/sidebar` | one lane per roster lane, except the manager's own window |
 | GET | `/api/cockpit/lanes/{id}` | that lane; a tmux lane has no session |
 | GET | `/api/cockpit/brief` | how many asks wait; no decisions |
 | GET | `/api/cockpit/decisions` | an empty queue |

@@ -1,8 +1,13 @@
 // The cockpit feed's sequence. One event per lane the sidebar shows, not one per roster event.
+import { randomUUID } from "node:crypto";
 import type { FeedBody } from "@morndo/domain";
 import { cockpitLaneId } from "./cockpit.ts";
 
 export const COCKPIT_PING_MS = 30_000;
+// One Mac feed, a reconnect that overlaps it, and a little room.
+export const COCKPIT_SOCKETS_PER_DEVICE = 4;
+// The stand-in closes a client this far behind. 1013 asks it to reconnect and resume.
+export const COCKPIT_BUFFER_BYTES = 1024 * 1024;
 
 const LOG_CAP = 200;
 
@@ -46,17 +51,23 @@ function workerIdOf(body: FeedBody): string | null {
 }
 
 export class CockpitFeed {
+  readonly epoch: string;
   #seq = 0;
   #log: CockpitLaneEvent[] = [];
   readonly #now: () => number;
 
-  constructor(now: () => number) {
+  constructor(now: () => number, epoch = randomUUID()) {
     this.#now = now;
+    this.epoch = epoch;
   }
 
-  // "reset" when `after` is not a cursor this process can continue. An empty list means the caller is
-  // already caught up, including a fresh feed asked for 0.
-  resume(after: number): "reset" | CockpitLaneEvent[] {
+  // A cursor resumes only inside this process. A number from another process, or from the future, is a reset.
+  // after 0 on a feed that has published nothing yet has no event to confuse with another process.
+  resume(after: number, epoch?: string | null): "reset" | CockpitLaneEvent[] {
+    if (epoch !== this.epoch) {
+      if (this.#seq === 0 && after === 0) return [];
+      return "reset";
+    }
     if (!Number.isSafeInteger(after) || after < 0 || after > this.#seq) return "reset";
     if (after === this.#seq) return [];
     const rest = this.#log.filter(event => event.seq > after);
@@ -86,4 +97,22 @@ export class CockpitFeed {
     if (this.#log.length > LOG_CAP) this.#log.splice(0, this.#log.length - LOG_CAP);
     return published;
   }
+}
+
+type CockpitSender = {
+  bufferedAmount: number;
+  readyState: number;
+  OPEN: number;
+  send(data: string): void;
+  close(code: number, reason?: string): void;
+};
+
+// A client that is not reading keeps frames in the socket. Past the bound it is closed so it can reconnect.
+export function offerCockpitFrame(ws: CockpitSender, text: string, bound = COCKPIT_BUFFER_BYTES): void {
+  if (ws.readyState !== ws.OPEN) return;
+  if (ws.bufferedAmount > bound) {
+    ws.close(1013, "Reconnect to resume");
+    return;
+  }
+  ws.send(text);
 }

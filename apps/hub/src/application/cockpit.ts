@@ -1,10 +1,12 @@
 // Cockpit views from the hub's own records. The router only chooses a route and sends what these return.
 import { createHash } from "node:crypto";
 import type { RosterEntry } from "@morndo/domain";
-import { contractVersion } from "@morndo/cockpit-api";
 import type {
   ApiError, BriefView, DecisionQueueView, ErrorCode, LaneState, LaneView, ModelsView, SidebarView, SkillsView, WorkspaceView,
 } from "@morndo/cockpit-api";
+
+// The schema's x-contract-version. The cockpit tests compare an answer with the package. This process does not read the schema file.
+export const COCKPIT_CONTRACT_VERSION = "1.3.0";
 
 const ID_MAX = 200;
 const HASH_HEX = 8;
@@ -30,7 +32,8 @@ export function stateWord(lane: { offline: boolean; needsYou: boolean; state: "a
 
 export function laneState(lane: { offline: boolean; needsYou: boolean; state: "active" | "quiet" }): LaneState {
   if (lane.offline) return "parked";
-  if (lane.needsYou) return "next";
+  // "warn" is the waiting mark the Mac app draws. "next" is "Up next", which that mark is not.
+  if (lane.needsYou) return "warn";
   if (lane.state === "active") return "ok";
   return "idle";
 }
@@ -73,6 +76,16 @@ const TITLES: Record<ErrorCode, string> = {
   rateLimited: "Too many requests",
 };
 
+export function cockpitErrorCode(status: number): ErrorCode {
+  if (status === 400) return "badRequest";
+  if (status === 404) return "notFound";
+  if (status === 405) return "methodNotAllowed";
+  if (status === 409) return "conflict";
+  if (status === 429) return "rateLimited";
+  if (status === 401 || status === 403) return "forbidden";
+  return "internal";
+}
+
 export function cockpitProblem(status: number, code: ErrorCode, detail: string): ApiError {
   return {
     type: `urn:morndo:cockpit:problem:${code}`,
@@ -106,7 +119,7 @@ const INK = { id: "ink" as const, name: "Ink", strength: 0, glass: null, effecti
 
 export function workspaceView(input: { officeName: string; timezone: string }): WorkspaceView {
   return {
-    contractVersion,
+    contractVersion: COCKPIT_CONTRACT_VERSION,
     chatMode: "floating",
     timezone: input.timezone,
     layout: { sidebarWidth: 280, chatWidth: 400 },
@@ -117,14 +130,15 @@ export function workspaceView(input: { officeName: string; timezone: string }): 
   };
 }
 
-export function sidebarView(lanes: readonly RosterEntry[]): SidebarView {
+// The manager has its own row. Its tmux window is not another lane under that row.
+export function sidebarView(lanes: readonly RosterEntry[], managerWindow = "manager"): SidebarView {
   return {
     kindWord: "dev",
     pinLimit: 0,
     groups: [],
     pins: [],
     pinnable: [],
-    managerLanes: lanes.map(lane => ({
+    managerLanes: lanes.filter(lane => lane.name !== managerWindow).map(lane => ({
       id: cockpitLaneId(lane.id),
       title: lane.name,
       state: laneState(lane),

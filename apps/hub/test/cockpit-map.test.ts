@@ -75,8 +75,9 @@ describe("cockpit feed mapping", () => {
     expect(again).toHaveLength(1);
     expect(again[0]?.seq).toBe(2);
     expect((again[0]?.seq ?? 0) > (first[0]?.seq ?? 0)).toBe(true);
-    expect(feed.resume(1)).toEqual(again);
-    expect(feed.resume(2)).toEqual([]);
+    expect(feed.resume(1, feed.epoch)).toEqual(again);
+    expect(feed.resume(2, feed.epoch)).toEqual([]);
+    expect(feed.resume(1)).toBe("reset");
   });
 });
 
