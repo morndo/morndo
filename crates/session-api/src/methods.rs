@@ -146,6 +146,9 @@ pub struct StopParams {
     /// Kill the process at once instead of asking it to finish.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub force: Option<bool>,
+    /// Why the session is stopping. Written into its history before the process is asked to end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// `session.restart` params.

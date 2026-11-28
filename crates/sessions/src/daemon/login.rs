@@ -42,8 +42,6 @@ pub(super) struct LoginEnv {
     shell: Option<PathBuf>,
     cache: Mutex<Option<Cache>>,
     logged_fallback: AtomicBool,
-    /// Set once the start-up read has spawned the shell, or the spawn has failed.
-    started: AtomicBool,
     /// One shell read at a time, shared by the start-up read and the first session.
     flight: tokio::sync::Mutex<()>,
 }
@@ -62,7 +60,6 @@ impl LoginEnv {
             shell,
             cache: Mutex::new(None),
             logged_fallback: AtomicBool::new(false),
-            started: AtomicBool::new(false),
             flight: tokio::sync::Mutex::new(()),
         })
     }
@@ -79,18 +76,6 @@ impl LoginEnv {
         });
     }
 
-    /// Resolves once the start-up read has spawned the shell (or the spawn has failed), then gives
-    /// that process a moment to run its first command. Does not wait for the shell to finish.
-    pub(super) async fn until_shell_spawned(&self) {
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while !self.started.load(Ordering::SeqCst) && Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        // Spawn has returned. The shell's first command is still being scheduled; this covers that,
-        // and stays inside the time a caller waits for the socket.
-        tokio::time::sleep(Duration::from_millis(750)).await;
-    }
-
     /// The base environment for a session, before the session's own variables. Reused for ten minutes.
     pub(super) async fn base(&self) -> BTreeMap<String, String> {
         let _flight = self.flight.lock().await;
@@ -98,7 +83,7 @@ impl LoginEnv {
         if let Some(ready) = self.cached(&daemon) {
             return ready;
         }
-        let shell = match read_shell(self.shell.as_deref(), &self.started).await {
+        let shell = match read_shell(self.shell.as_deref()).await {
             Ok(env) => Some(env),
             Err(why) => {
                 self.note_fallback(&why);
@@ -147,31 +132,11 @@ pub(super) fn with_session(
     base
 }
 
-/// Directories a missing CLI may be named by: the login shell's PATH, then the fallback folders.
-/// A directory that appears only in a session's own PATH is not among them.
-pub(super) fn search_dirs(base: &BTreeMap<String, String>) -> Vec<String> {
-    let mut dirs = Vec::new();
-    if let Some(path) = base.get("PATH") {
-        for dir in path.split(':').filter(|dir| !dir.is_empty()) {
-            if !dirs.iter().any(|have: &String| have == dir) {
-                dirs.push(dir.to_owned());
-            }
-        }
-    }
-    for dir in usual_dirs(base.get("HOME").map(String::as_str)) {
-        if !dirs.iter().any(|have| have == &dir) {
-            dirs.push(dir);
-        }
-    }
-    dirs
-}
-
-/// `claude` on `env`'s PATH, or `explicit` when `--claude-bin` named one. The error lists `announce`
-/// (the login shell's folders and the fallbacks), never a directory that exists only on the session's PATH.
+/// `claude` on `env`'s PATH, or `explicit` when `--claude-bin` named one. The error names the
+/// directories that were searched, which are `env`'s PATH, and no directory that was not searched.
 pub(super) fn find_agent(
     explicit: Option<&Path>,
     env: &BTreeMap<String, String>,
-    announce: &[String],
 ) -> Result<PathBuf, String> {
     if let Some(path) = explicit {
         return Ok(path.to_path_buf());
@@ -185,15 +150,10 @@ pub(super) fn find_agent(
             return Ok(candidate);
         }
     }
-    let named: &[String] = if announce.is_empty() {
-        &looked
-    } else {
-        announce
-    };
-    let where_ = if named.is_empty() {
+    let where_ = if looked.is_empty() {
         "(no PATH)".to_owned()
     } else {
-        named.join(", ")
+        looked.join(", ")
     };
     Err(format!(
         "the agent CLI claude was not found; looked in {where_}"
@@ -360,17 +320,11 @@ fn passwd_shell() -> Option<PathBuf> {
     Some(PathBuf::from(text))
 }
 
-async fn read_shell(
-    override_shell: Option<&Path>,
-    started: &AtomicBool,
-) -> Result<BTreeMap<String, String>, String> {
+async fn read_shell(override_shell: Option<&Path>) -> Result<BTreeMap<String, String>, String> {
     let shell = chosen_shell(override_shell);
     let null = match std::fs::File::open("/dev/null") {
         Ok(file) => file,
-        Err(_) => {
-            started.store(true, Ordering::SeqCst);
-            return Err("it could not be started".to_owned());
-        }
+        Err(_) => return Err("it could not be started".to_owned()),
     };
     let mut command = tokio::process::Command::new(&shell);
     command
@@ -389,12 +343,8 @@ async fn read_shell(
     }
     let mut child = match command.spawn() {
         Ok(child) => child,
-        Err(_) => {
-            started.store(true, Ordering::SeqCst);
-            return Err("it could not be started".to_owned());
-        }
+        Err(_) => return Err("it could not be started".to_owned()),
     };
-    started.store(true, Ordering::SeqCst);
     let pid = child.id();
     let mut stdout = child
         .stdout

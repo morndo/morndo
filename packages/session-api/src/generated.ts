@@ -2597,6 +2597,10 @@ export interface StopParams {
    */
   force?: boolean | null;
   /**
+   * Why the session is stopping. Written into its history before the process is asked to end.
+   */
+  reason?: string | null;
+  /**
    * The session.
    */
   sessionId: string;
