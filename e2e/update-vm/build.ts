@@ -166,8 +166,6 @@ function stageReleasedBefore(p: { repo: string; scratch: string; bundle: string;
   const treeBefore = join(p.bundle, "tree-before");
   mkdirSync(treeBefore, { recursive: true });
   runReleased("tar", ["-xzf", archive, "-C", treeBefore], p.scratch, 120_000);
-  // The packed tree's units and trust are mode 0555. The scratch has to be removable when the run ends.
-  runReleased("chmod", ["-R", "u+w", treeBefore], p.scratch, 120_000);
   rmSync(src, { recursive: true, force: true });
   rmSync(compiled, { recursive: true, force: true });
   rmSync(stage, { recursive: true, force: true });
