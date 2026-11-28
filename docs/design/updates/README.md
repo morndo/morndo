@@ -269,7 +269,7 @@ Every Morndo launchd job logs to `~/Library/Logs/Morndo/<service>.log` (`Standar
 
 A rollback (section 6.5) replaces steps 9 and 10 when step 8 or 9 fails.
 
-Every run (a tick, an apply, the boot apply) first makes what runs match what the current Version ships for this machine, unless updates are switched off or the mode is off. A service that is new here is rendered when its unit is missing, then enabled and started once. An update judges every service it starts. A rollback starts the services the old Version had running and judges that set. Stopping a service that is not loaded counts as stopped.
+Every run (a tick, an apply, the boot apply) first makes what runs match what the current Version ships for this machine, unless updates are switched off or the mode is off. A launcher the Version adds is linked into `~/.local/bin` on that run, including when an older updater did the swap and did not link it. A service that is new here is rendered when its unit is missing, then enabled and started once. An update judges every service it starts. A rollback starts the services the old Version had running and judges that set. Stopping a service that is not loaded counts as stopped.
 
 ### 6.3 Safe point, per service
 
