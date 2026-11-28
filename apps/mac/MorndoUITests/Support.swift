@@ -23,13 +23,28 @@ enum Pool {
         return url
     }
 
-    static func fresh(_ module: String = "gtm") async throws -> URL {
-        var request = URLRequest(url: url.appending(path: "fresh").appending(queryItems: [URLQueryItem(name: "module", value: module)]))
+    /// A fresh stand-in; with `sessions` it is connected to a session daemon whose agent CLI is the scripted one
+    /// (scripts/fixtures/fake-claude.mjs), so lanes filed with an engine run in live sessions.
+    static func fresh(_ module: String = "gtm", sessions: Bool = false) async throws -> URL {
+        var items = [URLQueryItem(name: "module", value: module)]
+        if sessions { items.append(URLQueryItem(name: "sessions", value: "1")) }
+        var request = URLRequest(url: url.appending(path: "fresh").appending(queryItems: items))
         request.httpMethod = "POST"
         let (data, _) = try await URLSession.shared.data(for: request)
         let body = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         guard let value = body?["url"] as? String, let standin = URL(string: value) else { throw StandinError.noURL(String(decoding: data, as: UTF8.self)) }
         return standin
+    }
+
+    /// Freezes a stand-in for some seconds (SIGSTOP, then SIGCONT), as a hub does that stops answering.
+    static func pause(_ standin: URL, seconds: Int) async throws {
+        var request = URLRequest(url: url.appending(path: "pause").appending(queryItems: [
+            URLQueryItem(name: "url", value: standin.absoluteString.hasSuffix("/") ? String(standin.absoluteString.dropLast()) : standin.absoluteString),
+            URLQueryItem(name: "seconds", value: String(seconds)),
+        ]))
+        request.httpMethod = "POST"
+        let (_, response) = try await URLSession.shared.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw StandinError.http((response as? HTTPURLResponse)?.statusCode ?? 0, "pause refused") }
     }
 }
 

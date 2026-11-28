@@ -16,15 +16,25 @@ apps/mac/scripts/ui-test.sh <dir>              # the UI tests, against fresh sta
 
 Set `CARGO_TARGET_DIR` and `-derivedDataPath` outside the tree and delete them when done.
 
+SwiftTerm is pinned to 1.99.1, the newest release that builds with Xcode 26.2 (Swift 6.2.3): 1.99.2 to 1.99.4 do
+not compile there (`PowerlineRenderer.swift:386`). On first build, Xcode asks to trust `SwiftTermBuildInfoPlugin` for
+the pinned package revision; from the command line, pass `-skipPackagePluginValidation` to `xcodebuild` instead of
+trusting it for good.
+
+The lane UI suite also needs the session runtime. Build it with
+`CARGO_TARGET_DIR=<dir> cargo build --release --locked -p sessions` and set
+`MORNDO_SESSIONS_BIN=<dir>/release` when running `apps/mac/scripts/ui-test.sh`.
+
 ## Generated files (committed, each with `--check`)
 
 | File | From | Command |
 |---|---|---|
 | `Morndo/Generated/CockpitAPI.swift` | `packages/cockpit-api/schema/cockpit.schema.json` | `node packages/cockpit-api/scripts/generate-swift.ts` |
+| `Morndo/Generated/SessionAPI.swift` | `crates/session-api/schema/session.schema.json` | `node packages/session-api/scripts/generate-swift.ts` |
 | `Morndo/Generated/Tokens.swift` | `docs/design/cockpit/src/shell.html` (`:root`) | `node apps/mac/scripts/tokens.ts` |
 | `Morndo/Resources/Icons.xcassets` | the design's icon sprite and `icons/` | `node apps/mac/scripts/icons.ts` |
 
-Generator tests: `node --test apps/mac/scripts/generators.test.ts`.
+Run the generator tests with `node --test apps/mac/scripts/generators.test.ts apps/mac/scripts/session-generator.test.ts`.
 
 ## Launch arguments
 
@@ -51,6 +61,30 @@ dismiss it or act again.
 
 The Swift listener handles one feed signal at a time. The Rust core collapses a backlog into a request to read
 everything again. The hub address notice uses HTTP responses to distinguish a missing cockpit from a lost connection.
+
+## Session relay
+
+`SessionRelay` opens and initializes a viewer's connection to `/api/cockpit/sessions`. Use `call` with JSON
+parameters to send session methods. A successful call returns the JSON result. `SessionRelayError.Rpc` carries
+the server's code and message. Unanswered calls fail on disconnect so the caller can decide whether to retry.
+
+Apply timeline data in listener order. `onReset` carries a `SessionAPI.SubscribeResult` with the snapshot for
+one session. It covers both initial snapshots and recovery, so apply the snapshot once through that callback.
+After reconnecting, the core resumes each subscription from its next sequence. A gap, an explicit resync, or
+listener backlog triggers a snapshot for the affected session. Close 1013 triggers snapshots for all sessions on
+the connection. A revoked or failed restored subscription reports `session.unsubscribed`. Close the relay when
+changing viewers or leaving the hub.
+
+Open a lane from the sidebar. The conversation follows the newest item until you scroll up. Use **Show earlier**
+to load older items and **Jump to latest** to resume following. Return sends a message, Shift-Return inserts a line
+break, and ⌘. interrupts the current turn. If a send fails, its text stays in the composer for retry.
+
+New lanes can use Claude Code or a terminal. Claude Code questions and approvals stay above the composer while
+you work. Cut approval requests load their full input before allowing approval. Terminal lanes use SwiftTerm to
+draw the remote PTY's saved screen and forward its keyboard input and window size.
+
+Status-only readers have no lane rows, and links to lanes outside their access return to the shell with a quiet
+notice. If access is revoked while a lane is open, the app clears the lane and returns to the previous page.
 
 ## Round 03 helpers for the UI tests
 

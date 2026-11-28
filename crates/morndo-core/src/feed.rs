@@ -10,14 +10,14 @@ use url::Url;
 
 use crate::client::{Config, FEED_PATH};
 
-/// Where the feed's connection stands.
+/// Where a live hub connection stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum ConnectionState {
-    /// The feed is open.
+    /// The connection is ready.
     Connected,
-    /// The feed was lost or not yet open; the core is trying again.
+    /// The connection is opening or the core is trying again after a drop.
     Reconnecting,
-    /// Several upgrades in a row did not open the feed; the core keeps trying.
+    /// Several attempts failed and the core keeps trying.
     Offline,
 }
 
@@ -137,9 +137,7 @@ impl Reporter {
 
 /// The feed's URL: `ws` or `wss`, the viewer, and where to resume.
 fn feed_url(config: &Config, after: Option<u64>) -> Option<Url> {
-    let mut url = config.url(FEED_PATH).ok()?;
-    let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
-    url.set_scheme(scheme).ok()?;
+    let mut url = config.websocket_url(FEED_PATH).ok()?;
     if let Some(after) = after {
         url.query_pairs_mut()
             .append_pair("after", &after.to_string());

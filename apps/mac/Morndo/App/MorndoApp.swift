@@ -4,6 +4,7 @@ import SwiftUI
 @main
 struct MorndoApp: App {
     @State private var model: AppModel
+    @State private var attention: LaneAttention
     private let options: LaunchOptions
     private let store: DefaultsStore
     /// Under the unit tests the app is only a host: it draws nothing and reaches for no hub. (A UI test launches the app
@@ -28,7 +29,11 @@ struct MorndoApp: App {
         if hosting { NSApplication.shared.setActivationPolicy(.prohibited) }
         let store = DefaultsStore(suiteName: options.defaultsSuite)
         self.store = store
-        _model = State(initialValue: AppModel(options: options, store: store, makeHub: CoreHub.make))
+        let model = AppModel(options: options, store: store, makeHub: CoreHub.make)
+        let attention = LaneAttention()
+        attention.prepare(model)
+        _model = State(initialValue: model)
+        _attention = State(initialValue: attention)
     }
 
     var body: some Scene {
@@ -41,6 +46,7 @@ struct MorndoApp: App {
                     .background(WindowConfigurator(size: options.windowSize, store: store, restore: !options.resetState))
                     .preferredColorScheme(.dark)
                     .onOpenURL { url in Task { await model.open(url: url) } }
+                    .onChange(of: model.waitingLanes, initial: true) { _, _ in attention.update(model) }
                     .task {
                         await model.start()
                         #if DEBUG
