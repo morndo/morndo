@@ -236,6 +236,16 @@ final class LaneModel {
         case .turnCompleted:
             turn += 1
             queued = false
+            // A turn that ends with a request still open has cancelled it. The process does not always send a cancel frame.
+            if !actions.isEmpty {
+                for action in actions {
+                    resolved.append(Resolution(id: action.actionId, words: "Request cancelled."))
+                    wholeActions[action.actionId] = nil
+                    actionFailures.remove(action.actionId)
+                    answering.remove(action.actionId)
+                }
+                actions = []
+            }
         case .actionRequested(let request):
             if let index = actions.firstIndex(where: { $0.actionId == request.action.actionId }) {
                 actions[index] = request.action

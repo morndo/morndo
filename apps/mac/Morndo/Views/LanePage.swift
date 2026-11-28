@@ -49,7 +49,7 @@ struct LanePage: View {
                             .accessibilityIdentifier("lane.engine")
                     }
                     Dot(color: lane.state == .waiting ? Palette.warn : Palette.muted)
-                    Text(lane.stateWord).accessibilityIdentifier("lane.state")
+                    Text(lane.stateWord).landmark("lane.state", label: lane.stateWord)
                 }
                 .font(Fonts.sans(12, weight: 500)).foregroundStyle(Palette.muted)
             }

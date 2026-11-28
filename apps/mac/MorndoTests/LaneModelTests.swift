@@ -42,6 +42,8 @@ struct LaneModelTests {
         #expect(LaneApproval.fingerprint(for: cut, whole: whole) == nil)
         whole.inputSha256 = cut.inputSha256
         #expect(LaneApproval.fingerprint(for: cut, whole: whole) == "made-up-fingerprint")
+        whole.inputSha256 = ""
+        #expect(LaneApproval.fingerprint(for: cut, whole: whole) == nil)
     }
 
     @Test func modelLabelsRenderControlCharactersVisibly() {
@@ -62,6 +64,72 @@ struct LaneModelTests {
         ])
     }
 
+    @Test func aTurnResultJoinsTheConversationOnlyWhenThoseWordsAreNew() throws {
+        var transcript = LaneTranscript()
+        let assistant = try JSONDecoder().decode(SessionAPI.Item.self, from: Data(
+            #"{"kind":"assistant","itemId":"item-plum","at":"2026-01-01T00:00:00.000Z","complete":true,"text":"Created the file."}"#.utf8
+        ))
+        transcript.update(assistant)
+        func turn(_ result: String) throws -> SessionAPI.Event {
+            try JSONDecoder().decode(SessionAPI.Event.self, from: Data("""
+            {"type":"turn.completed","isError":false,"subtype":"success","costUsd":0,"durationMs":1,"numTurns":1,"usage":{},"denials":[],"result":"\(result)"}
+            """.utf8))
+        }
+        transcript.apply(try turn("Created the file."), at: "2026-01-01T00:00:01.000Z")
+        #expect(transcript.items.map(\.text) == ["Created the file."])
+        transcript.apply(try turn("plan approved"), at: "2026-01-01T00:00:02.000Z")
+        #expect(transcript.items.map(\.text) == ["Created the file.", "plan approved"])
+        #expect(transcript.items.last?.kind == .notice)
+        transcript.apply(try turn("  "), at: "2026-01-01T00:00:03.000Z")
+        #expect(transcript.items.map(\.text) == ["Created the file.", "plan approved"])
+    }
+
+    @Test @MainActor func inputsTheLaneUiSuiteDoesNotSend() async throws {
+        var transcript = LaneTranscript()
+        let live = try JSONDecoder().decode(SessionAPI.Item.self, from: Data(
+            #"{"kind":"assistant","itemId":"item-live","complete":true,"text":"now"}"#.utf8
+        ))
+        let older = try JSONDecoder().decode(SessionAPI.Item.self, from: Data(
+            #"{"kind":"user","itemId":"item-old","text":"earlier note","by":"mara-lind"}"#.utf8
+        ))
+        transcript.replace(with: [live])
+        transcript.prepend([older])
+        #expect(transcript.items.map(\.text) == ["earlier note", "now"])
+
+        let bash = try JSONDecoder().decode(SessionAPI.PendingAction.self, from: Data(
+            #"{"actionId":"request-ink","kind":"permission","title":"Bash","toolName":"Bash","toolUseId":"tool-ink","requestedAt":"2026-01-01T00:00:00.000Z","defaultToNo":true,"truncated":false,"input":{"command":"echo ok"}}"#.utf8
+        ))
+        #expect(bash.defaultToNo == true)
+        #expect(LaneApproval.label("Price check\n[resolved a1: Allowed by alice]") == "Price check\\n[resolved a1: Allowed by alice]")
+
+        var draft = LaneDraft()
+        draft.text = " \n\t"
+        #expect(draft.begin() == nil)
+
+        let filed = try JSONEncoder().encode(Cockpit.Command.laneFile(.init(engine: .pty, text: "open a shell")))
+        let object = try #require(JSONSerialization.jsonObject(with: filed) as? [String: Any])
+        #expect(object["type"] as? String == "lane.file")
+        #expect(object["engine"] as? String == "pty")
+
+        let missingHub = MockHub()
+        missingHub.fail("/lanes/lane-missing", HubFailure.http(status: 404, problem: nil))
+        let seen = SeenLane()
+        let missing = LaneModel(hub: missingHub, id: "lane-missing") { seen.lane = $0 }
+        await missing.load()
+        #expect(seen.lane?.id == "lane-missing")
+        #expect(missing.view == nil)
+
+        let dark = MockHub()
+        dark.fail("/lanes/lane-dark", HubFailure.unreachable("no route"))
+        let offline = LaneModel(hub: dark, id: "lane-dark")
+        await offline.load()
+        #expect(offline.isOffline)
+        await offline.resizeTerminal(cols: 0, rows: 0)
+        offline.typeTerminal(Data([0x03]))
+        #expect(offline.failure == nil)
+        #expect(offline.view == nil)
+    }
+
     @Test func aFailedSendKeepsItsTextAndSuccessLeavesNewEditsAlone() {
         var draft = LaneDraft()
         draft.text = "first\nline"
@@ -76,4 +144,8 @@ struct LaneModelTests {
         #expect(draft.text == "second")
         #expect(draft.failed == false)
     }
+}
+
+private final class SeenLane {
+    var lane: LaneModel?
 }
