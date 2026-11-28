@@ -31,6 +31,7 @@ impl Relay {
         format!("http://{}/example", self.0.local_addr().unwrap())
     }
 
+    #[allow(clippy::result_large_err)] // The upgrade callback uses Tungstenite's error response type.
     async fn accept(&self) -> Socket {
         let (tcp, _) = timeout(LIMIT, self.0.accept())
             .await
@@ -134,7 +135,11 @@ impl Socket {
 fn snapshot(session: &str, next: u64) -> Value {
     json!({
         "mode":"snapshot","nextSeq":next,"snapshot":{
-            "session":{"id":session,"engine":"claude","state":"running","createdAt":"2026-01-01T00:00:00Z"},
+            "session":{
+                "sessionId":session,"engine":"claude","state":"running",
+                "createdAt":"2026-01-01T00:00:00.000Z","title":"Example task",
+                "cwd":"/example/task","lastSeq":next - 1,"pendingActions":0
+            },
             "items":[],"olderItems":false,"pendingActions":[]
         }
     })
