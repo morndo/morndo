@@ -4,14 +4,54 @@
 import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { joinedConfig, runAgent } from "../../apps/node-agent/test/agent-harness.ts";
 import { startFakeFleet, type FakeFleet, type Msg } from "../../apps/node-agent/test/fake-fleet.ts";
 import { sessionsBin } from "./bin.ts";
-import { claudeConfigDirs, claudeWrapper, nextSessionEvent, pathWithSessiond, startRealSessiond, type LiveDaemon } from "./daemon.ts";
+import { claudeConfigDirs, claudeWrapper, nextSessionEvent, pathWithSessiond, startRealSessiond, untilTurnEnds, type LiveDaemon } from "./daemon.ts";
 
 const ADA = "ada-lane";
 const AS = { personId: ADA };
+const BIG = 3 * 1024 * 1024;
+
+type HistItem = { itemId?: string; kind?: string; text?: string; truncated?: boolean; input?: unknown };
+
+function visibleBytes(item: HistItem): number {
+  if (typeof item.text === "string") return Buffer.byteLength(item.text);
+  if (typeof item.input === "string") return Buffer.byteLength(item.input);
+  if (item.input !== undefined) return Buffer.byteLength(JSON.stringify(item.input));
+  return 0;
+}
+
+function payload(item: unknown): string {
+  let best = "";
+  const walk = (value: unknown) => {
+    if (typeof value === "string") { if (value.length > best.length) best = value; return; }
+    if (Array.isArray(value)) { for (const entry of value) walk(entry); return; }
+    if (value && typeof value === "object") for (const entry of Object.values(value)) walk(entry);
+  };
+  walk(item);
+  return best;
+}
+
+function allY(text: string): boolean {
+  if (text.length !== BIG) return false;
+  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) !== 121) return false;
+  return true;
+}
+
+// `part` frames are slices of one JSON message. `n` is the 0-based index and `of` is how many there are.
+function reassemble(msgs: Msg[], id: string): Msg | null {
+  const parts = msgs.filter(m => m.t === "part" && m.id === id);
+  if (parts.length === 0) return null;
+  const of = Number(parts[0]?.of);
+  if (!Number.isInteger(of) || of < 1 || parts.length < of) return null;
+  const ordered = [...parts].sort((a, b) => Number(a.n) - Number(b.n));
+  for (let i = 0; i < of; i++) if (Number(ordered[i]?.n) !== i) return null;
+  const text = ordered.slice(0, of).map(p => typeof p.data === "string" ? p.data : "").join("");
+  return JSON.parse(text) as Msg;
+}
 
 describe("MORNDO_SESSIONS_BIN", () => {
   it("fails with a clear message when MORNDO_SESSIONS_BIN is unset", () => {
@@ -60,6 +100,9 @@ describe("a node agent against morndo-sessiond", () => {
     process.env.MORNDO_SESSIOND_SOCKET = daemon.socketPath;
     fleet = await startFakeFleet();
     fleet.script.autoAck = true;
+    // The welcome is sent once, when the agent joins. The 3 MB item is over a frame, so this fleet names `parts`
+    // and that test reassembles the frames itself.
+    if (typeof fleet.script.welcome === "object") Object.assign(fleet.script.welcome, { caps: ["parts"] });
     const config = await joinedConfig(home, fleet, `s${randomBytes(3).toString("hex")}`);
     const running = await runAgent(config, { healthMs: 100, pollMs: 100 });
     stopAgent = () => running.agent.stop();
@@ -96,6 +139,19 @@ describe("a node agent against morndo-sessiond", () => {
     expect(again.ok, JSON.stringify(again)).toBe(true);
     if (again.ok) expect(again.result).toEqual(created.result);
     expect(claudeConfigDirs(daemon.logDir)).toEqual([join(home, ".claude-accounts", "ada")]);
+    const sessionId = String((created.result as { sessionId?: string }).sessionId);
+    const deadline = Date.now() + 5_000;
+    let users: string[] = [];
+    while (Date.now() < deadline) {
+      const history = await ask("session.history", { as: AS, sessionId });
+      expect(history.ok, JSON.stringify({ t: history.t, ok: history.ok, error: history.error })).toBe(true);
+      if (!history.ok) return;
+      const items = (history.result as { items?: HistItem[] } | undefined)?.items ?? [];
+      users = items.filter(item => item.kind === "user").map(item => item.text ?? "");
+      if (users.length > 0) break;
+      await delay(50);
+    }
+    expect(users).toEqual(["remember the note"]);
   });
 
   it("answers a permission as the person who was asked", async () => {
@@ -121,9 +177,17 @@ describe("a node agent against morndo-sessiond", () => {
     }, "hub:count");
     expect(created.ok, JSON.stringify(created)).toBe(true);
     if (!created.ok) return;
+    if (!daemon) return;
     const sessionId = String((created.result as { sessionId?: string }).sessionId);
     const interrupted = await ask("session.interrupt", { as: AS, sessionId }, "hub:count-stop");
     expect(interrupted.ok, JSON.stringify(interrupted)).toBe(true);
+    const ended = await untilTurnEnds(daemon.socketPath, sessionId, async () => {
+      const got = await ask("session.get", { as: AS, sessionId });
+      if (!got.ok || !got.result || typeof got.result !== "object") return undefined;
+      const state = (got.result as { state?: unknown }).state;
+      return typeof state === "string" ? state : undefined;
+    });
+    expect(ended, "the turn was still running 5s after session.interrupt").toBe(true);
   });
 
   it("returns a 3 MB item whole while history stays cut", async () => {
@@ -133,19 +197,45 @@ describe("a node agent against morndo-sessiond", () => {
     }, "hub:big");
     expect(created.ok, JSON.stringify(created)).toBe(true);
     if (!created.ok) return;
+    if (!fleet) return;
     const sessionId = String((created.result as { sessionId?: string }).sessionId);
-    const history = await ask("session.history", { as: AS, sessionId });
-    expect(history.ok, JSON.stringify({ t: history.t, ok: history.ok, error: history.error })).toBe(true);
-    if (!history.ok) return;
-    const items = (history.result as { items?: { itemId?: string; text?: string; truncated?: boolean }[] }).items ?? [];
-    const cut = items.find(item => item.truncated === true || (item.text?.length ?? 0) > 60_000);
-    expect(cut?.itemId).toEqual(expect.any(String));
-    expect((cut?.text?.length ?? 0)).toBeLessThanOrEqual(65_536);
-    const whole = await ask("session.item", { as: AS, sessionId, itemId: cut?.itemId }, "hub:big-item");
-    expect(whole.ok, JSON.stringify({ t: whole.t, ok: whole.ok, error: whole.error })).toBe(true);
-    if (!whole.ok) return;
-    const text = (whole.result as { item?: { text?: string } }).item?.text ?? "";
-    expect(text.length).toBe(3 * 1024 * 1024);
+    const deadline = Date.now() + 10_000;
+    let cut: HistItem | undefined;
+    while (Date.now() < deadline && !cut) {
+      const history = await ask("session.history", { as: AS, sessionId });
+      expect(history.ok, JSON.stringify({ t: history.t, ok: history.ok, error: history.error })).toBe(true);
+      if (!history.ok) return;
+      const items = (history.result as { items?: HistItem[] } | undefined)?.items ?? [];
+      cut = items.find(item => item.truncated === true && typeof item.itemId === "string");
+      if (!cut) await delay(50);
+    }
+    if (!cut) throw new Error("history has no truncated item");
+    expect(visibleBytes(cut)).toBeLessThanOrEqual(65_536);
+    const from = fleet.received.length;
+    const closesBefore = fleet.closes.length;
+    const id = `r${++n}`;
+    fleet.send({ t: "req", id, op: "session.item", args: { as: AS, sessionId, itemId: cut.itemId }, timeoutMs: 20_000, key: "hub:big-item" });
+    const until = Date.now() + 15_000;
+    let assembled: Msg | null = null;
+    while (Date.now() < until && !assembled) {
+      if (fleet.closes.length > closesBefore) throw new Error(`the fleet closed ${fleet.closes[fleet.closes.length - 1]?.code} before the item's parts finished`);
+      const msgs = fleet.received.slice(from).map(r => r.msg);
+      const direct = msgs.find(m => m.t === "res" && m.id === id);
+      if (direct) {
+        expect(direct.ok, JSON.stringify({ t: direct.t, ok: direct.ok, error: direct.error })).toBe(true);
+        assembled = direct;
+        break;
+      }
+      assembled = reassemble(msgs, id);
+      if (!assembled) await delay(40);
+    }
+    expect(assembled, "session.item did not come back as part frames").not.toBeNull();
+    if (!assembled) return;
+    const result = assembled.result;
+    const item = result && typeof result === "object" && "item" in result ? (result as { item: unknown }).item : assembled.item;
+    const text = payload(item);
+    expect(text.length).toBe(BIG);
+    expect(allY(text)).toBe(true);
   });
 
   it("writes and resizes a pty session", async () => {
