@@ -11,9 +11,9 @@ import { CONVERSATION_CAP, LONGEST_SESSION_MS, STAY_CHOICES, STEP_UP_CHOICES, fo
 import { Flight, HoldWatch, productStamp } from "@morndo/service-kit";
 import { catchUp } from "../application/catchup.ts";
 import { chats, digest } from "../application/chats.ts";
-import { CockpitFeed, COCKPIT_PING_MS, sidebarWorkerIds } from "../application/cockpit-feed.ts";
-import { handleCockpit } from "./cockpit-routes.ts";
-import { validate } from "@morndo/cockpit-api";
+import { CockpitFeed, COCKPIT_PING_MS, COCKPIT_SOCKETS_PER_DEVICE, offerCockpitFrame, sidebarWorkerIds } from "../application/cockpit-feed.ts";
+import { cockpitErrorCode } from "../application/cockpit.ts";
+import { handleCockpit, writeCockpitError } from "./cockpit-routes.ts";
 import type { PresenceService } from "../application/presence-service.ts";
 import type { Config } from "../config.ts";
 import type { HubIdentity } from "./identity.ts";
@@ -216,7 +216,7 @@ export function healthDetail(opts: { remoteAddress: string | undefined; proxyLog
 
 export function startHttp(p: {
   config: Config; identity: HubIdentity; access: AccessService; observation: ObservationService; steering: SteeringService; escalations: EscalationService;
-  remote: RemoteService; store: Store; files?: Files | null; inbox?: Inbox | null; limits?: Limits; now?: () => number; heartbeatMs?: number;
+  remote: RemoteService; store: Store; files?: Files | null; inbox?: Inbox | null; limits?: Limits; now?: () => number; heartbeatMs?: number; cockpitPingMs?: number;
   reading?: ReadingService | null;
   updates?: { schema?: number; holdPath?: string; now?: () => number };
   presence?: PresenceService | null;                                        // ADR-0011: his last activity per device
@@ -297,9 +297,9 @@ export function startHttp(p: {
   // A check the app makes on its own (a poll, not the principal acting) says so, and doesn't keep the Session from
   // going idle (AC5; review M3).
   const auth = (req: IncomingMessage) => access.authenticate(cookieValue(req, COOKIE), req.headers["x-morndo-background"] !== "1");
-  // The cockpit caller. Today this is the device cookie, the same session check as /api.
-  // H3's device bearer joins this function and takes that same check.
-  const cockpitCaller = (req: IncomingMessage) => access.authenticate(cookieValue(req, COOKIE));
+  // The cockpit caller. Today this is the device cookie, the same session check as /api, including a background
+  // read that must not keep the session awake. H3's device bearer joins this function and takes that same check.
+  const cockpitCaller = (req: IncomingMessage) => access.authenticate(cookieValue(req, COOKIE), req.headers["x-morndo-background"] !== "1");
   // A session gets the full check. So does a request that never passed a proxy and whose socket is loopback.
   // A missing identity header is not loopback: a tagged device or a public request gets ready only (design section 6.4).
   function health(req: IncomingMessage, res: ServerResponse) {
@@ -570,15 +570,17 @@ export function startHttp(p: {
   async function api(req: IncomingMessage, res: ServerResponse, path: string) {
     const method = req.method ?? "GET";
     if (path.startsWith("/api/agent/")) return agentApi(req, res, path);
-    // Before the Origin rule: the Mac app sends no Origin. Errors here are ApiError, written by handleCockpit,
-    // so they never fall through to the web's `{error}` body.
+    // Reads stay ahead of the Origin rule: the Mac app sends no Origin. A cookie write is checked inside
+    // handleCockpit. Errors here are ApiError, so they never fall through to the web's `{error}` body.
     if (path === "/api/cockpit" || path.startsWith("/api/cockpit/")) {
       return handleCockpit(req, res, path, {
-        signedIn: cockpitCaller(req) !== null,
+        caller: () => cockpitCaller(req),
+        originOk: originOk(req),
         officeName: config.officeName,
         timeZone: () => p.store.setting<unknown>("time_zone"),
         now: clock,
         lanes: () => observation.snapshot().workers,
+        managerWindow: config.managerWindow,
         asks: () => escalations.board().items,
         headers: secureHeaders(),
       });
@@ -1043,8 +1045,9 @@ export function startHttp(p: {
   // Every request is handled to the end here (its own catch), so the promise is dropped on purpose.
   const server = createServer((req, res) => void handle(req, res));
   async function handle(req: IncomingMessage, res: ServerResponse) {
+    let path = "";
     try {
-      const path = new URL(req.url ?? "/", "http://hub").pathname;
+      path = new URL(req.url ?? "/", "http://hub").pathname;
       if (path === "/api/health" && (req.method === "GET" || req.method === "HEAD")) return health(req, res);
       // The agents' routes carry their own identity (a bearer token), and a lane on another node reaches the hub through
       // the proxy as a tagged device, with no identity header (ADR-0012 decision 4).
@@ -1061,6 +1064,11 @@ export function startHttp(p: {
     } catch (e) {
       const status = e instanceof HttpError ? e.status : 500;
       if (status === 500) log.error(`${req.method ?? "?"} request failed`, e);            // no URL: it may be what failed to parse
+      if (!res.headersSent && (path === "/api/cockpit" || path.startsWith("/api/cockpit/"))) {
+        const detail = status === 500 ? "The cockpit could not finish the request." : (e instanceof Error ? e.message : "The cockpit could not finish the request.");
+        writeCockpitError(res, secureHeaders(), status, cockpitErrorCode(status), detail);
+        return;
+      }
       if (!res.headersSent) json(res, status, { error: status === 500 ? "internal error" : (e as Error).message }, e instanceof HttpError ? e.headers : {});
       else res.end();
     }
@@ -1070,9 +1078,12 @@ export function startHttp(p: {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 });
   type Conn = { id: string; ws: WebSocket; auth: Authenticated; cookie: string; watching: string | null; alive: boolean };
   const conns = new Set<Conn>();
-  // Beside /api/feed. No Origin check: the Mac app sends none. A ping on connect, then one every 30s.
+  // Beside /api/feed. A missing Origin is allowed: the Mac app sends none, and a browser always sends one on a
+  // WebSocket, so a page on another origin is still refused. A ping on connect, then one every 30s. A socket that
+  // misses the previous ping is terminated, the same way /api/feed is.
   const cockpitFeed = new CockpitFeed(clock);
-  type CockpitConn = { ws: WebSocket; endpointId: string; stop: () => void };
+  const cockpitPingMs = p.cockpitPingMs ?? COCKPIT_PING_MS;
+  type CockpitConn = { ws: WebSocket; endpointId: string; alive: boolean; stop: () => void };
   const cockpitConns = new Set<CockpitConn>();
   const stopCockpitRoster = observation.subscribe({
     events: (events) => {
@@ -1080,15 +1091,9 @@ export function startHttp(p: {
         const ids = sidebarWorkerIds(events);
         if (ids.length === 0) return;
         for (const event of cockpitFeed.publish(ids)) {
-          const parsed = validate("FeedEvent", event);
-          if (!parsed.ok) {
-            log.error(`cockpit feed event did not match the contract: ${parsed.errors.join("; ")}`);
-            continue;
-          }
-          const text = JSON.stringify(redactFeed(parsed.value));
+          const text = JSON.stringify(redactFeed(event));
           for (const conn of cockpitConns) {
-            if (conn.ws.readyState !== conn.ws.OPEN) continue;
-            try { conn.ws.send(text); } catch { /* the socket is going away */ }
+            try { offerCockpitFrame(conn.ws, text); } catch { /* the socket is going away */ }
           }
         }
       } catch (error) {
@@ -1114,24 +1119,35 @@ export function startHttp(p: {
       const who = cockpitCaller(req);
       if (!who) return deny(401, "Unauthorized");
       if (url.searchParams.has("as")) return deny(400, "Bad Request");
+      if (req.headers.origin !== undefined && req.headers.origin !== config.origin) return deny(403, "Forbidden");
+      let open = 0;
+      for (const conn of cockpitConns) if (conn.endpointId === who.endpoint.id) open += 1;
+      if (open >= COCKPIT_SOCKETS_PER_DEVICE) return deny(429, "Too Many Requests");
       const raw = url.searchParams.get("after");
       const after = raw !== null && /^\d+$/.test(raw) ? Number(raw) : Number.NaN;
+      const epoch = url.searchParams.get("epoch");
       return wss.handleUpgrade(req, socket, head, ws => {
+        const conn: CockpitConn = { ws, endpointId: who.endpoint.id, alive: true, stop: () => {} };
         const every = setInterval(() => {
           if (ws.readyState !== ws.OPEN) return;
           if (!access.authenticate(cookie, false)) { ws.close(4401, "session ended"); return; }
+          if (!conn.alive) { ws.terminate(); return; }
+          conn.alive = false;
           ws.ping();
-        }, COCKPIT_PING_MS);
+        }, cockpitPingMs);
         every.unref();
-        const conn: CockpitConn = { ws, endpointId: who.endpoint.id, stop: () => clearInterval(every) };
+        conn.stop = () => clearInterval(every);
         cockpitConns.add(conn);
         const drop = () => { conn.stop(); cockpitConns.delete(conn); };
+        ws.on("pong", () => { conn.alive = true; });
         ws.on("close", drop);
         ws.on("error", () => ws.terminate());
         ws.ping();
-        const resumed = cockpitFeed.resume(after);
-        if (resumed === "reset") ws.send(JSON.stringify({ type: "feed.reset" }));
-        else for (const event of resumed) if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(redactFeed(event)));
+        try {
+          const resumed = cockpitFeed.resume(after, epoch);
+          if (resumed === "reset") offerCockpitFrame(ws, JSON.stringify({ type: "feed.reset" }));
+          else for (const event of resumed) offerCockpitFrame(ws, JSON.stringify(redactFeed(event)));
+        } catch { /* the socket is going away */ }
       });
     }
     if (url.pathname !== "/api/feed") return deny(404, "Not Found");

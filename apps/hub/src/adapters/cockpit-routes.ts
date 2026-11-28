@@ -1,38 +1,43 @@
-// HTTP for /api/cockpit/. The views are built in application/cockpit.ts. This file matches the path,
-// refuses what the hub does not do, and checks the answer against the contract before sending it.
+// HTTP for /api/cockpit/. The views are built in application/cockpit.ts. This file matches the path
+// and refuses what the hub does not do. The cockpit tests check the answer against the contract.
 import { hostname } from "node:os";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { RosterEntry } from "@morndo/domain";
-import { contractVersion, validate } from "@morndo/cockpit-api";
 import type { ErrorCode } from "@morndo/cockpit-api";
 import {
-  briefView, cockpitLaneId, cockpitProblem, decisionsView, laneView, modelsView, officeNameOf, openAskCount, sidebarView, skillsView,
+  COCKPIT_CONTRACT_VERSION, briefView, cockpitLaneId, cockpitProblem, decisionsView, laneView, modelsView, officeNameOf, openAskCount, sidebarView, skillsView,
   timeZoneOf, workspaceView,
 } from "../application/cockpit.ts";
 import { log } from "./log.ts";
 import { redactFeed } from "./view-redact.ts";
 
 export type CockpitHttp = {
-  signedIn: boolean;
+  caller: () => unknown;
+  originOk: boolean;
   officeName: string | null;
   timeZone: () => unknown;
   now: () => number;
   lanes: () => readonly RosterEntry[];
+  managerWindow: string;
   asks: () => readonly { status: string }[];
   headers: Record<string, string>;
 };
 
 export function handleCockpit(req: IncomingMessage, res: ServerResponse, path: string, http: CockpitHttp): void {
   try {
-    serve(req, res, path, http);
+    serve(req, res, path, http, http.caller() !== null);
   } catch (error) {
     log.error("cockpit request failed", error);
     if (!res.headersSent) refuse(res, http.headers, 500, "internal", "The cockpit could not finish the request.");
   }
 }
 
-function serve(req: IncomingMessage, res: ServerResponse, path: string, http: CockpitHttp): void {
-  if (!http.signedIn) {
+export function writeCockpitError(res: ServerResponse, headers: Record<string, string>, status: number, code: ErrorCode, detail: string): void {
+  refuse(res, headers, status, code, detail);
+}
+
+function serve(req: IncomingMessage, res: ServerResponse, path: string, http: CockpitHttp, signedIn: boolean): void {
+  if (!signedIn) {
     refuse(res, http.headers, 401, "forbidden", "Sign in again to open the cockpit.");
     return;
   }
@@ -42,6 +47,12 @@ function serve(req: IncomingMessage, res: ServerResponse, path: string, http: Co
     return;
   }
   const method = req.method ?? "GET";
+  // A cookie is an ambient credential. A browser write from another origin must not ride it. GET stays open:
+  // the Mac app sends no Origin, and /api checks Origin on a state change.
+  if (method !== "GET" && method !== "HEAD" && !http.originOk) {
+    refuse(res, http.headers, 403, "forbidden", "This request's Origin is not the hub.");
+    return;
+  }
   const parts = segmentsOf(path);
   if (parts === null) {
     refuse(res, http.headers, 404, "notFound", "No such cockpit route.");
@@ -60,27 +71,27 @@ function one(
   const read = method === "GET" || method === "HEAD";
   if (head === "workspace") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for the workspace.");
-    return send(res, http.headers, 200, workspaceView({ officeName: office, timezone: zone }), "WorkspaceView");
+    return send(res, http.headers, 200, workspaceView({ officeName: office, timezone: zone }));
   }
   if (head === "sidebar") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for the sidebar.");
-    return send(res, http.headers, 200, sidebarView(http.lanes()), "SidebarView");
+    return send(res, http.headers, 200, sidebarView(http.lanes(), http.managerWindow));
   }
   if (head === "brief") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for the brief.");
-    return send(res, http.headers, 200, briefView(openAskCount(http.asks()), http.now()), "BriefView");
+    return send(res, http.headers, 200, briefView(openAskCount(http.asks()), http.now()));
   }
   if (head === "decisions") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for decisions.");
-    return send(res, http.headers, 200, decisionsView(), "DecisionQueueView");
+    return send(res, http.headers, 200, decisionsView());
   }
   if (head === "models") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for models.");
-    return send(res, http.headers, 200, modelsView(), "ModelsView");
+    return send(res, http.headers, 200, modelsView());
   }
   if (head === "skills") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for skills.");
-    return send(res, http.headers, 200, skillsView(), "SkillsView");
+    return send(res, http.headers, 200, skillsView());
   }
   if (head === "actions") {
     if (method !== "POST") return refuse(res, http.headers, 405, "methodNotAllowed", "Use POST for a command.");
@@ -97,7 +108,7 @@ function two(res: ServerResponse, http: CockpitHttp, method: string, head: strin
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for a lane.");
     const lane = http.lanes().find(entry => cockpitLaneId(entry.id) === id);
     if (!lane) return refuse(res, http.headers, 404, "notFound", "No lane with that id.");
-    return send(res, http.headers, 200, laneView(lane, office), "LaneView");
+    return send(res, http.headers, 200, laneView(lane, office));
   }
   if (head === "decisions") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for a decision.");
@@ -124,14 +135,8 @@ function segmentsOf(path: string): string[] | null {
   return decoded;
 }
 
-function send(res: ServerResponse, headers: Record<string, string>, status: number, body: unknown, definition: string): void {
-  const parsed = validate(definition, body);
-  if (!parsed.ok) {
-    log.error(`cockpit ${definition} did not match the contract: ${parsed.errors.join("; ")}`);
-    refuse(res, headers, 500, "internal", "The cockpit could not finish the request.");
-    return;
-  }
-  write(res, headers, status, parsed.value);
+function send(res: ServerResponse, headers: Record<string, string>, status: number, body: unknown): void {
+  write(res, headers, status, body);
 }
 
 function refuse(res: ServerResponse, headers: Record<string, string>, status: number, code: ErrorCode, detail: string): void {
@@ -143,7 +148,7 @@ function write(res: ServerResponse, headers: Record<string, string>, status: num
     ...headers,
     "Content-Type": status >= 400 ? "application/problem+json; charset=utf-8" : "application/json; charset=utf-8",
     "Cache-Control": "no-store",
-    "cockpit-contract": contractVersion,
+    "cockpit-contract": COCKPIT_CONTRACT_VERSION,
   });
   res.end(JSON.stringify(redactFeed(body)));
 }
