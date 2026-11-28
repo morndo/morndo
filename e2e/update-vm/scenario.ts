@@ -402,7 +402,7 @@ async function main(): Promise<number> {
 
   // The session runtime finds the agent CLI the way the person's own terminal does: on the PATH of their interactive
   // login shell (S4.1), never only on the user manager's. On a real node Claude Code's installer puts `claude` in a
-  // folder many shells add in their rc file alone (a develop server's ~/.bashrc does), and a unit of the user manager
+  // folder many shells add in their rc file alone (a node's ~/.bashrc often does), and a unit of the user manager
   // does not find it there. So here the scripted CLI (scripts/fixtures/fake-claude.mjs: answers `echo: <text>`, no
   // network, under the bundle's own Node) is a shell stub in a folder only ~/.bashrc puts on the PATH, after the
   // skeleton's guard for interactive shells; the user manager's environment is left as it is.
