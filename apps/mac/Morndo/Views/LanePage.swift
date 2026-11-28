@@ -85,7 +85,7 @@ struct LanePage: View {
         if !lane.actions.isEmpty {
             ViewThatFits(in: .vertical) {
                 actionStack.fixedSize(horizontal: false, vertical: true)
-                ScrollView { actionStack }
+                ScrollView { actionStack.background(NoBounce()) }
             }
             .frame(maxHeight: 335)
             .background(Palette.bg)
@@ -114,6 +114,9 @@ struct LanePage: View {
                         .buttonStyle(PillButtonStyle(kind: .quiet, small: true))
                         .disabled(!lane.canType || lane.isOffline)
                         .accessibilityIdentifier("lane.retry")
+                    Button("Dismiss") { lane.draft.dismiss() }
+                        .buttonStyle(PillButtonStyle(kind: .quiet, small: true))
+                        .accessibilityIdentifier("lane.draft.dismiss")
                 } else if lane.queued {
                     Text("Queued for the next turn").foregroundStyle(Palette.muted)
                         .accessibilityIdentifier("lane.queued")

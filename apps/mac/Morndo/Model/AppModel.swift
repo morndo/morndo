@@ -94,6 +94,8 @@ final class AppModel {
     private var actionRecovery: Task<Void, Never>?
     private var history: [Page] = [.brief]
     private var cursor = 0
+    /// A send that failed, kept per lane until it is sent or dismissed.
+    private var keptDrafts: [Cockpit.LaneId: LaneDraft] = [:]
     private var toastTask: Task<Void, Never>?
 
     init(
@@ -504,12 +506,15 @@ final class AppModel {
     func goForward() { if canGoForward { cursor += 1; show(history[cursor]) } }
 
     private func show(_ next: Page) {
+        rememberDraft()
         dismissLinkNotice()
         page = next
         closeOverlays()
         lane?.close()
         if case .lane(let id) = next {
-            lane = LaneModel(hub: hub, id: id) { [weak self] in self?.laneUnavailable($0) }
+            let opened = LaneModel(hub: hub, id: id) { [weak self] in self?.laneUnavailable($0) }
+            if let kept = keptDrafts[id] { opened.draft = kept }
+            lane = opened
         } else {
             lane = nil
         }
@@ -530,6 +535,12 @@ final class AppModel {
         show(history[cursor])
         linkNotice = Self.cannotOpen
         Task { await refresh(.sidebar) }
+    }
+
+    private func rememberDraft() {
+        guard let lane else { return }
+        if lane.draft.failed { keptDrafts[lane.id] = lane.draft }
+        else { keptDrafts[lane.id] = nil }
     }
 
     private func closeOverlays() {
@@ -654,9 +665,15 @@ final class AppModel {
         }
     }
 
+    /// A lane needs this reader when the hub marks it `warn`. The sidebar word is not that mark: one hub says
+    /// "Waits for you" and another says "needs you".
+    static func needsYou(_ lane: Cockpit.SidebarLane) -> Bool {
+        lane.state == .warn
+    }
+
     var waitingLanes: [Cockpit.SidebarLane] {
         guard let tree = sidebar.view else { return [] }
-        return (tree.managerLanes + tree.groups.flatMap(\.lanes)).filter { $0.stateWord == "Waits for you" }
+        return (tree.managerLanes + tree.groups.flatMap(\.lanes)).filter(Self.needsYou)
     }
 
     func show(toast text: String) {

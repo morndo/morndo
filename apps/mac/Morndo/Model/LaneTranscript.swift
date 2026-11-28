@@ -11,21 +11,24 @@ struct LaneTranscript {
         var text: String
         var parent: String? = nil
         var truncated = false
+        /// The client that sent a user message. A subagent's prompt has none.
+        var by: String? = nil
         /// Set on the latest resolved request, so that line carries `lane.action.resolvedBy` and older ones do not.
         var marker: String? = nil
 
-        init(id: String, kind: Kind, text: String, parent: String? = nil, truncated: Bool? = nil) {
+        init(id: String, kind: Kind, text: String, parent: String? = nil, truncated: Bool? = nil, by: String? = nil) {
             self.id = id
             self.kind = kind
             self.text = text
             self.parent = parent
             self.truncated = truncated == true
+            self.by = by
         }
 
         init?(_ item: SessionAPI.Item) {
             switch item {
             case .user(let value):
-                self.init(id: value.itemId, kind: .user, text: value.text, parent: value.parentToolUseId, truncated: value.truncated)
+                self.init(id: value.itemId, kind: .user, text: value.text, parent: value.parentToolUseId, truncated: value.truncated, by: value.by)
             case .assistant(let value):
                 self.init(id: value.itemId, kind: .assistant, text: value.text, parent: value.parentToolUseId, truncated: value.truncated)
             case .thinking(let value):

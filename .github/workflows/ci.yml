@@ -295,6 +295,8 @@ jobs:
       # The Mac app's generated Swift (ADR-0045: the generated Swift is checked in CI like generated.ts), and the checks
       # of its generators.
       - run: node packages/cockpit-api/scripts/generate-swift.ts --check
+      - run: node packages/session-api/scripts/generate-swift.ts --check
+      - run: node --test apps/mac/scripts/session-generator.test.ts
       - run: node apps/mac/scripts/tokens.ts --check
       - run: node apps/mac/scripts/icons.ts --check
       - run: node --test apps/mac/scripts/generators.test.ts

@@ -53,6 +53,7 @@ struct LaneTimeline: View {
             .padding(.horizontal, 26).padding(.vertical, 18)
             .frame(maxWidth: 850, alignment: .leading)
             .frame(maxWidth: .infinity)
+            .background(NoBounce())
         }
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .scrollPosition($position)

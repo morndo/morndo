@@ -64,6 +64,12 @@ struct LaneActionCard: View {
                         .foregroundStyle(Palette.muted).lineLimit(2)
                 }
             }
+            if let grant = LaneGrant.explain(request?.suggestions), request?.suppressAlwaysAllow != true {
+                Text(verbatim: grant)
+                    .foregroundStyle(Palette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("lane.action.grant")
+            }
             HStack {
                 Button("Deny") { edit() }
                     .buttonStyle(PillButtonStyle(kind: .quiet, small: true))
@@ -133,14 +139,15 @@ struct LaneActionCard: View {
     private var planCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let plan = request?.plan {
-                let source = plan.components(separatedBy: "\n").map(LaneApproval.label).joined(separator: "\n")
-                let markdown = LaneMarkdown(source: source)
+                let source = ApprovalText.plain(plan.components(separatedBy: "\n").map(LaneApproval.label).joined(separator: "\n"))
                 ViewThatFits(in: .vertical) {
-                    markdown
-                    ScrollView { markdown }
+                    Text(verbatim: source).frame(maxWidth: .infinity, alignment: .leading)
+                    ScrollView {
+                        Text(verbatim: source).frame(maxWidth: .infinity, alignment: .leading).background(NoBounce())
+                    }
                 }
                 .frame(maxHeight: 150)
-                .landmark("lane.plan", label: markdown.plainText)
+                .landmark("lane.plan", label: source)
             }
             HStack {
                 Button("Reject") { edit() }
