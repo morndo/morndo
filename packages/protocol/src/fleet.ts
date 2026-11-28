@@ -271,7 +271,7 @@ export type OpResult = {
   "session.setModel": { ok: true };
   "session.setPermissionMode": { ok: true };
   "session.history": { items: unknown[]; more: boolean };
-  "session.item": { item: { itemId: string; kind: string; text?: string } };
+  "session.item": { item: { itemId: string; kind: string; text?: string; [key: string]: unknown } };
   "session.action": { action: { actionId: string; kind: string; input?: unknown } };
   "session.input": { ok: true };
   "session.resize": { ok: true };
@@ -677,7 +677,9 @@ export const OP_RESULTS = {
   "session.setModel": sessionOk,
   "session.setPermissionMode": sessionOk,
   "session.history": z.object({ items: z.array(z.unknown()), more: z.boolean() }),
-  "session.item": z.object({ item: z.object({ itemId: itemId(), kind: label(), text: z.exactOptional(z.string().check(z.maxLength(LIMITS.partMessageBytes))) }) }),
+  "session.item": z.object({ item: z.looseObject({
+    itemId: itemId(), kind: label(), text: z.exactOptional(z.string().check(z.maxLength(LIMITS.partMessageBytes))),
+  }) }),
   "session.action": z.object({ action: z.object({ actionId: sessionId(), kind: label(), input: z.exactOptional(z.unknown()) }) }),
   "session.input": sessionOk,
   "session.resize": sessionOk,

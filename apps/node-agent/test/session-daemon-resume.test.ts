@@ -111,4 +111,65 @@ describe("the session daemon coming back", () => {
     expect(seen.at(-1)).toBe("up");
     expect(Date.now() - answered).toBeLessThan(1000);
   });
+
+  it("reports up within a second once a present socket starts accepting, after refusals", async () => {
+    const random = Math.random;
+    Math.random = () => 0.999;
+    const dir = mkdtempSync(join("/tmp", "sdr-"));
+    stops.push(() => rmSync(dir, { recursive: true, force: true }));
+    const home = join(dir, "h");
+    const bin = join(home, ".local", "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "morndo-sessiond"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const sock = join(dir, "s.sock");
+    setEnv("PATH", `${bin}${delimiter}${process.env.PATH ?? ""}`);
+    setEnv("MORNDO_SESSIOND_SOCKET", sock);
+    const seen: string[] = [];
+    const daemon = new SessionDaemon({ node: "pc", home, stateDir: join(dir, "state"), log: { warn() {} } });
+    stops.push(() => daemon.stop());
+    daemon.attach({
+      spool: { append: () => ({ ok: true as const, seq: 1 }) },
+      kick() {}, emit() {}, now: () => 0,
+      pulse: () => { const health = daemon.health(); if (health) seen.push(health.state); },
+    });
+    let accept = false;
+    let connects = 0;
+    const conns: Socket[] = [];
+    const server = createServer(socket => {
+      connects += 1;
+      conns.push(socket);
+      if (!accept) { socket.destroy(); return; }
+      let buf = "";
+      socket.on("data", chunk => {
+        buf += chunk.toString("utf8");
+        let nl = buf.indexOf("\n");
+        while (nl >= 0) {
+          const line = buf.slice(0, nl);
+          buf = buf.slice(nl + 1);
+          const msg = JSON.parse(line) as { id?: number; method?: string };
+          if (msg.method === "initialize" && typeof msg.id === "number") {
+            socket.write(`${JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "1.3.0", server: { name: "probe", version: "9.9.9-test" } } })}\n`);
+          }
+          nl = buf.indexOf("\n");
+        }
+      });
+    });
+    stops.push(() => { for (const c of conns) c.destroy(); server.close(); });
+    try {
+      await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(sock, () => resolve()); });
+      daemon.watch();
+      const third = Date.now() + 8_000;
+      while (Date.now() < third && connects < 3) await new Promise(r => setTimeout(r, 20));
+      expect(connects).toBeGreaterThanOrEqual(3);
+      await new Promise(r => setTimeout(r, 50));
+      accept = true;
+      const flipped = Date.now();
+      const end = flipped + 1_500;
+      while (Date.now() < end && seen.at(-1) !== "up") await new Promise(r => setTimeout(r, 20));
+      expect(seen.at(-1)).toBe("up");
+      expect(Date.now() - flipped).toBeLessThan(1_500);
+    } finally {
+      Math.random = random;
+    }
+  });
 });

@@ -5,7 +5,7 @@ import { accessSync, constants, existsSync, realpathSync, statSync, watch, type 
 import { Server, createConnection, type Socket } from "node:net";
 import { delimiter, dirname, join } from "node:path";
 import { deniedBy, denyConfigFromEnv, denyRoots, resolvedRoots } from "@morndo/node-ops";
-import { formatSessionLaneId, type AgentMessage, type FleetMessage, type OpArgs, type OpResult, type SessionSummary } from "@morndo/protocol";
+import { formatSessionLaneId, OP_RESULTS, parseBody, type AgentMessage, type FleetMessage, type OpArgs, type OpResult, type SessionSummary } from "@morndo/protocol";
 import type { Spool } from "../relay/spool.ts";
 import { effect, fail, ok, read, type OpTable, type Outcome } from "../ops/executor.ts";
 
@@ -14,6 +14,8 @@ const NODE_CLIENT = "morndo-node";
 const IDLE_MS = 10 * 60 * 1000;
 const MAX_LINKS = 32;
 const RETRY_CEILING_MS = 30_000;
+// While the socket file is there, a refused dial is the daemon still starting, not a long outage. Try again shortly.
+const PRESENT_RETRY_MS = 200;
 
 export type SessiondHealth = { state: "up"; version: string } | { state: "down"; reason: string } | { state: "absent" };
 
@@ -340,8 +342,12 @@ export class SessionDaemon {
         } catch (e) { return mapped(e); }
       }),
       "session.item": read(async a => {
-        try { return ok<"session.item">(await run<OpResult["session.item"]>(personOf(a.as), "session.item", { sessionId: a.sessionId, itemId: a.itemId })); }
-        catch (e) { return mapped(e); }
+        try {
+          const raw = await run(personOf(a.as), "session.item", { sessionId: a.sessionId, itemId: a.itemId });
+          const result = parseBody(OP_RESULTS["session.item"], raw);
+          if (!result) return fail("internal", "the session daemon's item does not fit session.item");
+          return ok<"session.item">(result);
+        } catch (e) { return mapped(e); }
       }),
       "session.input": read(async a => this.#ok(personOf(a.as), "session.input", { sessionId: a.sessionId, data: a.data })),
       "session.resize": read(async a => this.#ok(personOf(a.as), "session.resize", { sessionId: a.sessionId, cols: a.cols, rows: a.rows })),
@@ -512,9 +518,13 @@ export class SessionDaemon {
     const link = await Link.open(sessionSocketPath(), name, (method, params) => this.#note(method, params), link => this.#dropped(link), link => this.#idle(link));
     this.#links.set(name, link);
     this.#touch(name);
-    if (name === NODE_CLIENT) {
-      this.#fails = 0;
+    this.#fails = 0;
+    if (this.#timer) { clearTimeout(this.#timer); this.#timer = null; }
+    if (name === NODE_CLIENT) this.#publish({ state: "up", version: link.version });
+    else if (this.#state.state !== "up") {
+      // A person's call got through while the node's own link was still backing off. Say so, and subscribe now.
       this.#publish({ state: "up", version: link.version });
+      void this.#ensure();
     }
     return link;
   }
@@ -616,10 +626,14 @@ export class SessionDaemon {
   #schedule(): void {
     if (!this.#watching) return;
     if (this.#timer) clearTimeout(this.#timer);
-    const ceiling = Math.min(RETRY_CEILING_MS, 1000 * 2 ** this.#fails);
-    this.#fails = Math.min(this.#fails + 1, 15);
-    // Full jitter: a draw from 0 up to a ceiling that starts at 1s and doubles to 30s.
-    const wait = Math.floor(Math.random() * ceiling);
+    // The socket is back: the next dial is soon, not after the outage backoff. A missing socket keeps that backoff.
+    let wait: number;
+    if (existsSync(sessionSocketPath())) wait = PRESENT_RETRY_MS;
+    else {
+      const ceiling = Math.min(RETRY_CEILING_MS, 1000 * 2 ** this.#fails);
+      this.#fails = Math.min(this.#fails + 1, 15);
+      wait = Math.floor(Math.random() * ceiling);
+    }
     this.#timer = setTimeout(() => { this.#timer = null; void this.#ensure(); }, wait);
   }
 
