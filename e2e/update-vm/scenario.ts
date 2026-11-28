@@ -11,6 +11,12 @@
 // and its rollback restores around them; a full disk under 0.4.0's Backup abandons before the swap; a kill
 // after the swap at `starting`, recovered whole; and nothing left behind.
 //
+// The session story (ship slice S8) runs inside it: A is installed with the session runtime; a session starts through
+// the daemon's socket with the scripted agent CLI (scripts/fixtures/fake-claude.mjs, no network); the update to B and
+// the rollback to A must leave the session's keeper and the CLI behind it running as the same processes, the new daemon
+// adopts them, the events continue at the next sequence number, and a message sent afterwards is answered; at the end
+// the session is stopped and nothing of it is left running.
+//
 // Not here (§13): a hard power loss — docker kill is not one, that stays manual QA; the hub's `uncertain`
 // answer to a Command retried across a restore (apps/hub/test/steering-store-stamp.test.ts holds it); a second
 // machine (PR 6).
@@ -22,12 +28,16 @@
 // Constants that mirror product code (named here so this file stands alone in the container): the unit mark is
 // apps/updater/src/adapters/services-systemd.ts's UNIT_MARK; the paths are design §5's.
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { get as httpsGet } from "node:https";
 import { request as httpRequest } from "node:http";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
-import { recoverUnitRan, saysDiskFull } from "./checks.ts";
+import { recoverUnitRan, saysDiskFull, seqsContinue, startsFromCurrent } from "./checks.ts";
+import {
+  sendAndWatch as sendAndWatchAt, sessionFacts as sessionFactsAt, sessionsRpc as sessionsRpcAt, sessionsVersion as sessionsVersionAt,
+  waitSession as waitSessionAt,
+} from "./session-story.ts";
 
 const HOME = homedir();
 const E2E = join(HOME, "e2e");
@@ -45,7 +55,12 @@ const HUB_DB = join(HOME, ".local/share/morndo/morndo.db");
 const FLEET_DB = join(HOME, ".local/share/morndo-fleet/fleet.db");
 const NODE_DB = join(HOME, ".local/state/morndo-node/agent.db");
 const UNIT_DIR = join(HOME, ".config/systemd/user");
-const SERVICE_UNITS = ["morndo-hub.service", "morndo-fleet.service", "morndo-node.service"];
+const SERVICE_UNITS = ["morndo-hub.service", "morndo-fleet.service", "morndo-node.service", "morndo-sessions.service"];
+// The session runtime's socket (crates/sessions/src/client.rs default_socket: XDG_RUNTIME_DIR, then morndo-sessions/),
+// the scripted agent CLI's stand-in on the daemon's PATH, and the session story's working folder.
+const SESSIONS_SOCKET = join(process.env.XDG_RUNTIME_DIR ?? "/run/user/1000", "morndo-sessions", "sessiond.sock");
+const FAKE_BIN = join(E2E, "bin");
+const SESSION_CWD = join(E2E, "work");
 // services-systemd.ts's UNIT_MARK: the first line of every unit file a render writes.
 const UNIT_MARK = "# Morndo's own unit: every update rewrites it. Put changes in a drop-in (<unit>.d/*.conf).";
 const VERSION_A = "0.1.0";
@@ -155,20 +170,50 @@ function nodeVersion(): string | null {
   } catch { return null; }
 }
 
-async function waitHealthy(which: "hub" | "fleet" | "node", atVersion: string, timeoutMs: number): Promise<boolean> {
-  const probe = which === "hub" ? hubVersion : which === "fleet" ? fleetVersion : async () => nodeVersion();
+// The session runtime as the updater's probe reads it (S6): `initialize` on the socket (session-story.ts).
+const sessionsVersion = (): Promise<string | null> => sessionsVersionAt(SESSIONS_SOCKET);
+const sessionsRpc = (method: string | null, params: Record<string, unknown> = {}, timeoutMs = 10_000) => sessionsRpcAt(SESSIONS_SOCKET, method, params, timeoutMs);
+
+async function waitHealthy(which: "hub" | "fleet" | "node" | "sessions", atVersion: string, timeoutMs: number): Promise<boolean> {
+  const probe = which === "hub" ? hubVersion : which === "fleet" ? fleetVersion : which === "sessions" ? sessionsVersion : async () => nodeVersion();
   const answer = await waitUntil(which, timeoutMs, probe);
   return answer === atVersion;
 }
 
-// A whole story of services at a version: all three units active, all three answering with that version.
+// A whole story of services at a version: all four units active, all four answering with that version (the session
+// runtime over its socket, S6).
 async function servicesAt(step: string, version: string): Promise<void> {
   const units = await waitUnits(SERVICE_UNITS, 90_000);
   const healthy = units === null ? false
-    : (await waitHealthy("hub", version, 90_000)) && (await waitHealthy("fleet", version, 90_000)) && (await waitHealthy("node", version, 90_000));
-  check(step, healthy, units === null ? "units not active" : healthy ? `all three services healthy at ${version}` : `a service is not healthy at ${version}`);
+    : (await waitHealthy("hub", version, 90_000)) && (await waitHealthy("fleet", version, 90_000)) && (await waitHealthy("node", version, 90_000))
+      && (await waitHealthy("sessions", version, 90_000));
+  check(step, healthy, units === null ? "units not active" : healthy ? `all four services healthy at ${version}` : `a service is not healthy at ${version}`);
 }
 
+// ---- the session story's own doors (S8): one short connection per call, the scripted agent CLI behind the session.
+const alive = (pid: number | null): boolean => {
+  if (pid === null) return false;
+  try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
+};
+const keeperUnits = (): string[] =>
+  run("systemctl", ["--user", "list-units", "morndo-keeper-*", "--all", "--no-legend", "--plain"]).out.split("\n")
+    .filter(l => l.trim() !== "" && /\bactive\b/.test(l)).map(l => l.trim().split(/\s+/)[0]!);
+const mainPidOf = (unit: string): number | null => {
+  const n = Number(run("systemctl", ["--user", "show", "-p", "MainPID", "--value", unit]).out.trim());
+  return Number.isInteger(n) && n > 0 ? n : null;
+};
+const procText = (pid: number, file: string): string => { try { return readFileSync(`/proc/${pid}/${file}`, "utf8"); } catch { return ""; } };
+const fakeCliRunning = (): number[] => {
+  const pids: number[] = [];
+  for (const name of readdirSync("/proc")) {
+    if (/^\d+$/.test(name) && procText(Number(name), "cmdline").includes("fake-claude.mjs")) pids.push(Number(name));
+  }
+  return pids;
+};
+
+const sessionFacts = (sid: string) => sessionFactsAt(SESSIONS_SOCKET, sid);
+const waitSession = (sid: string, state: string, timeoutMs: number) => waitSessionAt(SESSIONS_SOCKET, sid, state, timeoutMs);
+const sendAndWatch = (sid: string, text: string, fromSeq: number) => sendAndWatchAt(SESSIONS_SOCKET, sid, text, fromSeq);
 const linkName = (name: "current" | "previous" | "good"): string | null => {
   try { return basename(readlinkSync(join(RELEASES, name))); } catch { return null; }
 };
@@ -287,7 +332,7 @@ async function machineWhole(o: { versionA: string; versionV: string }): Promise<
   const units = await waitUnits(SERVICE_UNITS, 120_000);
   let healthy = units !== null;
   if (units === null) parts.push("units not active");
-  for (const which of ["hub", "fleet", "node"] as const) {
+  for (const which of ["hub", "fleet", "node", "sessions"] as const) {
     if (!healthy) break;
     if (await waitHealthy(which, current!, 120_000)) parts.push(`${which} healthy at ${current}`);
     else { healthy = false; parts.push(`${which} NOT healthy at ${current}`); }
@@ -329,6 +374,18 @@ async function main(): Promise<number> {
   check("0-environment", managerEnv.out.includes("MORNDO_UPDATE_FEED=") && managerEnv.out.includes("NODE_EXTRA_CA_CERTS="),
     "the user manager carries MORNDO_UPDATE_FEED and NODE_EXTRA_CA_CERTS");
 
+  // The session runtime starts the agent CLI by the name `claude`, on the PATH its service inherits from the user
+  // manager. Here that name is the scripted CLI (scripts/fixtures/fake-claude.mjs: answers `echo: <text>`, no network),
+  // run under the bundle's own Node: a shell stub in a folder of the bundle, put first on the manager's PATH.
+  mkdirSync(FAKE_BIN, { recursive: true });
+  mkdirSync(SESSION_CWD, { recursive: true });
+  writeFileSync(join(FAKE_BIN, "claude"), `#!/bin/sh\nFAKE_CLAUDE_LOG=${join(E2E, "fake-claude-log")} exec ${join(E2E, "tree-a/node/bin/node")} ${join(E2E, "fake-claude.mjs")} "$@"\n`, { mode: 0o755 });
+  const managerPath = managerEnv.out.split("\n").find(l => l.startsWith("PATH="))?.slice(5) ?? "/usr/local/bin:/usr/bin:/bin";
+  run("systemctl", ["--user", "set-environment", `PATH=${FAKE_BIN}:${managerPath}`]);
+  check("0-scripted-cli", existsSync(join(FAKE_BIN, "claude")) && existsSync(join(E2E, "fake-claude.mjs"))
+    && run("systemctl", ["--user", "show-environment"]).out.includes(`PATH=${FAKE_BIN}:`),
+    "the scripted agent CLI is `claude` on the user manager's PATH (and so on the session runtime's)");
+
   pointFeedAt("feed-1");
   const server = await serveFeed();
   const selfProbe = await httpsStatus(`${FEED_URL}keys/1.json`, readFileSync(join(E2E, "tls/ca.pem"), "utf8"));
@@ -363,6 +420,46 @@ async function main(): Promise<number> {
   run("systemctl", ["--user", "start", "morndo-node.service"]);
   await servicesAt("1-services-healthy", VERSION_A);
   if (failed) { journals("1-services"); return finish(server); }
+
+  // ---- 1s: the session story begins (S8). A session through the daemon's socket with the scripted CLI behind it: its
+  // keeper is a transient user unit of its own, started through the `current` link (S7), not part of the service.
+  check("1s-sessions-unit", unitActive("morndo-sessions.service") && (await sessionsVersion()) === VERSION_A,
+    `morndo-sessions.service is active and its socket answers initialize with ${VERSION_A} (it says ${await sessionsVersion()})`);
+  const created = await sessionsRpc("session.create", { engine: "claude", cwd: SESSION_CWD });
+  const sid = (created.answer?.result?.session as { sessionId?: string } | undefined)?.sessionId ?? null;
+  check("1s-session-created", sid !== null, `session.create answered ${JSON.stringify(created.answer?.error ?? created.answer?.result ?? "nothing").slice(0, 200)}`);
+  if (failed || sid === null) { journals("1s-create"); return finish(server); }
+  const hello = await sendAndWatch(sid, "hello", 1);
+  const facts1 = await sessionFacts(sid);
+  check("1s-session-answers", hello.answered && facts1?.state === "idle" && facts1.pid !== null,
+    `the scripted CLI answered "hello" (${hello.answered}); the session is ${facts1?.state}, its CLI is pid ${facts1?.pid}, last seq ${facts1?.lastSeq}`);
+  const keepers1 = keeperUnits();
+  const keeperUnit = keepers1[0] ?? null;
+  const keeperPid = keeperUnit === null ? null : mainPidOf(keeperUnit);
+  const keeperCgroup = keeperPid === null ? "" : procText(keeperPid, "cgroup");
+  check("1s-keeper-own-unit", keepers1.length === 1 && keeperPid !== null && keeperCgroup.includes(keeperUnit!)
+    && !keeperCgroup.includes("morndo-sessions.service") && startsFromCurrent(procText(keeperPid, "cmdline"), RELEASES, "morndo-keeper"),
+    `keeper units: ${keepers1.join(", ") || "none"}; its program ${JSON.stringify(keeperPid === null ? "" : procText(keeperPid, "cmdline").split("\0")[0])} (wanted ${RELEASES}/current/bin/morndo-keeper); its cgroup ${JSON.stringify(keeperCgroup.trim().slice(-120))}`);
+  if (failed || facts1 === null || facts1.pid === null) { journals("1s-session"); return finish(server); }
+  let session = { sid, cliPid: facts1.pid, keeperUnit: keeperUnit!, keeperPid: keeperPid!, lastSeq: facts1.lastSeq };
+  // The same session, after a stop of the service or an update: its processes are the very ones it had, the daemon
+  // (a new one, or the same restarted) knows the session, the events go on from the next number, a message is answered.
+  const sessionStillMine = async (step: string, version: string, word: string): Promise<void> => {
+    const facts = await sessionFacts(session.sid);
+    check(`${step}-session-adopted`, facts !== null && facts.state === "idle" && facts.pid === session.cliPid
+      && (await sessionsVersion()) === version && facts.lastSeq >= session.lastSeq,
+      `the daemon at ${version} lists the session as ${facts?.state} with CLI pid ${facts?.pid} (was ${session.cliPid}), last seq ${facts?.lastSeq} (was ${session.lastSeq})`);
+    check(`${step}-processes-stayed`, alive(session.cliPid) && alive(session.keeperPid) && keeperUnits().includes(session.keeperUnit)
+      && mainPidOf(session.keeperUnit) === session.keeperPid,
+      `the CLI (pid ${session.cliPid}) and the keeper unit ${session.keeperUnit} (pid ${session.keeperPid}) are the same processes and still run`);
+    const before = facts?.lastSeq ?? session.lastSeq;
+    const seen = await sendAndWatch(session.sid, word, before + 1);
+    const verdict = seqsContinue(before, seen.seqs);
+    check(`${step}-events-continue`, verdict.ok, verdict.detail);
+    check(`${step}-message-answered`, seen.answered, `"${word}" sent after ${step === "11s" ? "everything" : "the change"} was answered by the scripted CLI: ${seen.answered}`);
+    const after = await sessionFacts(session.sid);
+    if (after !== null) session = { ...session, lastSeq: after.lastSeq };
+  };
   const schemaA = Number(sqlite(HUB_DB, "PRAGMA user_version"));   // the hub at A has made its database; B's migration is the next
 
   const links1 = linkName("current") === VERSION_A && linkName("good") === VERSION_A;
@@ -480,6 +577,10 @@ async function main(): Promise<number> {
     `--status --json's newest update: ${JSON.stringify(latest4)}`);
   check("4-clean", !existsSync(join(UPDATE_STATE, "applying")) && !existsSync(join(UPDATE_STATE, "hold.json")),
     "the applying marker and the hold are gone");
+  // The update stopped the session service and started it again at B: the keeper (and the CLI) did not go with it.
+  check("4s-runtime-linked", (() => { try { return realpathSync(join(HOME, ".local/bin/morndo-sessiond")) === realpathSync(join(RELEASES, VERSION_B, "bin/morndo-sessiond")); } catch { return false; } })(),
+    "~/.local/bin/morndo-sessiond resolves to B's own binary through current");
+  await sessionStillMine("4s", VERSION_B, "after the update");
   if (failed) { journals("4-end"); return finish(server); }
 
   // ---- 5: the rollback to A. The typed word on stdin meets the shipped binary's own guard first — a program
@@ -496,6 +597,7 @@ async function main(): Promise<number> {
   await servicesAt("5-services-healthy", VERSION_A);
   const markerStays = sqlite(HUB_DB, "SELECT count(*) FROM sqlite_master WHERE name = 'e2e_b_marker'");
   check("5-nothing-restored", markerStays === "1", `B's additive table is still there (rows=${markerStays}): nothing was restored`);
+  await sessionStillMine("5s", VERSION_A, "after the rollback");
   if (failed) { journals("5-end"); return finish(server); }
 
   // ---- 6: the failed update to C, the breaking release whose hub will not come healthy, through feed-3. The
@@ -671,6 +773,18 @@ async function main(): Promise<number> {
   // state — the crash's own residue, an operator's reset-failed clears it — so that word is typed first, and
   // what the check then demands is the machine's own cleanliness: no apply unit active or failed, no applying
   // marker, no hold.
+  // The session outlived every update, kill and rollback of the story; now it is stopped, and nothing of it is left.
+  await sessionStillMine("11s", linkName("current") ?? VERSION_A, "after everything");
+  const stopped = await sessionsRpc("session.stop", { sessionId: session.sid });
+  const exited = stopped.answer?.error === undefined ? await waitSession(session.sid, "exited", 30_000) : null;
+  await sessionsRpc("session.remove", { sessionId: session.sid });
+  let gone = false;
+  for (let tries = 0; tries < 30 && !gone; tries += 1) {
+    gone = keeperUnits().length === 0 && !alive(session.cliPid) && !alive(session.keeperPid) && fakeCliRunning().length === 0;
+    if (!gone) await sleep(1000);
+  }
+  check("11s-nothing-left-running", exited !== null && gone,
+    `the session ${exited === null ? "did not stop" : "stopped"}; keeper units: ${keeperUnits().join(", ") || "none"}; the CLI (pid ${session.cliPid}) ${alive(session.cliPid) ? "still runs" : "is gone"}; the keeper (pid ${session.keeperPid}) ${alive(session.keeperPid) ? "still runs" : "is gone"}; scripted CLIs left: ${fakeCliRunning().join(",") || "none"}`);
   run("systemctl", ["--user", "reset-failed", "morndo-update-apply@*"]);
   const applyUnits = run("systemctl", ["--user", "list-units", "morndo-update-apply@*", "--all", "--no-legend", "--plain"]);
   const leftBehind = applyUnits.out.split("\n").filter(l => l !== "" && /\b(active|failed)\b/.test(l));

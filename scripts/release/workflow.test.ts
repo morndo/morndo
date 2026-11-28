@@ -114,7 +114,8 @@ describe("release pipeline files", () => {
     // T-355: the prune must not run a workspace's lifecycle scripts: apps/web's prepare is `svelte-kit sync`, and by then
     // svelte-kit is pruned (exit 127). No runtime dependency has an install script (ADR-0005).
     expect(build).toMatch(/npm prune --omit=dev --ignore-scripts\s*$/m);
-    expect(build).toContain('"$RUNNER_TEMP"/stage/bin/*');
+    // (The launcher check over stage/bin/* is pinned by behaviour in "the release builds and ships the session runtime"
+    // below: it must skip the native executables, so the glob itself is no longer the contract.)
     expect(build).toContain("better-sqlite3");
     expect(build).toContain("contents: read");
   });
@@ -838,5 +839,104 @@ describe("production constants the release bench overrides", () => {
     const check = readFileSync("scripts/release/check-signing-feed.sh", "utf8");
     expect(check).toContain("PROMOTE_MIN_AGE=${PROMOTE_MIN_AGE:-604800}");
     expect(check).toContain("== 1209600");
+  });
+});
+
+// Ship slice S1, S2, S3: the three legs build the session runtime natively, stage it into bin/ and check it.
+describe("the release builds and ships the session runtime", () => {
+  const release = readFileSync(".github/workflows/release.yml", "utf8");
+  const build = job(release, "build");
+  const NATIVE = ["morndo-sessiond", "morndo-keeper", "morndo-session"];
+
+  it("installs the Rust toolchain rust-toolchain.toml names, before the build, and names no toolchain of its own", () => {
+    expect(build).toMatch(/rustup toolchain install(?:[ \t]+--[^\n]*)?\n/);        // no channel word: the file decides
+    expect(build.indexOf("rustup toolchain install")).toBeLessThan(build.indexOf("scripts/release/build-native.sh"));
+    expect(build).not.toMatch(/rustup (?:toolchain install|default|override set)[ \t]+(?:stable|beta|nightly|\d)/);
+    expect(readFileSync("rust-toolchain.toml", "utf8")).toMatch(/channel = "\d+\.\d+\.\d+"/);
+  });
+
+  it("builds on each leg through scripts/release/build-native.sh into one directory that stage --native reads", () => {
+    const built = /sh scripts\/release\/build-native\.sh ("?\$RUNNER_TEMP\/[\w-]+"?)/.exec(build);
+    expect(built, "the build step calls build-native.sh with an output directory").not.toBeNull();
+    const staged = /main\.ts stage [^\n]*--native ("?\$RUNNER_TEMP\/[\w-]+"?)/.exec(build);
+    expect(staged, "stage is given --native").not.toBeNull();
+    expect(staged![1]!.replaceAll('"', "")).toBe(built![1]!.replaceAll('"', ""));
+    expect(build.indexOf("build-native.sh")).toBeLessThan(build.indexOf("main.ts stage"));
+    expect(build).toMatch(/VERSION/);                                                 // Morndo's version reaches the build
+    expect(build).toMatch(/build-native\.sh[^\n]*\n/);
+  });
+
+  it("the build script builds `-p sessions --release --locked`, bakes MORNDO_VERSION, remaps the workspace and cargo home, and fixes the time", () => {
+    const script = readFileSync("scripts/release/build-native.sh", "utf8");
+    expect(script).toMatch(/cargo build\b[^\n]*--release[^\n]*--locked[^\n]*-p sessions|cargo build\b[^\n]*--locked[^\n]*--release[^\n]*-p sessions|cargo build\b[^\n]*-p sessions[^\n]*--release[^\n]*--locked/);
+    expect(script).toMatch(/MORNDO_VERSION=.*\$\{?VERSION/);
+    expect(script.match(/--remap-path-prefix/g)?.length ?? 0).toBeGreaterThanOrEqual(2);
+    expect(script).toContain("CARGO_HOME");
+    expect(script).toContain("SOURCE_DATE_EPOCH");
+    for (const name of NATIVE) expect(script, name).toContain(name);
+  });
+
+  it("[profile.release] strips symbols and drops debug information, so the same source gives the same bytes", () => {
+    const cargo = readFileSync("Cargo.toml", "utf8");
+    const section = /\[profile\.release\]\n([\s\S]*?)(?:\n\[|$)/.exec(cargo);
+    expect(section, "Cargo.toml has a [profile.release] table").not.toBeNull();
+    expect(section![1]).toMatch(/^strip\s*=\s*(true|"symbols"|"debuginfo")\s*$/m);
+    expect(section![1]).toMatch(/^debug\s*=\s*(false|0)\s*$/m);
+  });
+
+  it("runs each native executable with --version and checks it names the Version being released", () => {
+    for (const name of NATIVE) {
+      const loop = new RegExp(`for \\w+ in [^\\n]*\\b${name}\\b[^\\n]*; do\\n([\\s\\S]*?)\\n\\s*done`).exec(build);
+      expect(loop, `a loop over ${name}`).not.toBeNull();
+      expect(loop![1]).toContain("--version");
+      expect(loop![1], `${name}'s output is compared with $VERSION`).toMatch(/\$\{?VERSION\b/);
+    }
+  });
+
+  // The launcher check reads each bin/ file for its `exec` line: a native executable has none. Run the check's own
+  // loop over a staged tree with native files in bin/: it passes, and still fails for a launcher that names nothing.
+  const loopText = (): string => {
+    const found = /(for launcher in [\s\S]*?\n\s*done)\n/.exec(build);
+    if (!found) throw new Error("no `for launcher in` loop in the build job");
+    return found[1]!;
+  };
+  const runLoop = (stage: string): { status: number | null; stderr: string } => {
+    const run = spawnSync("bash", ["-c", `set -euo pipefail\n${loopText()}`], { env: { PATH: process.env.PATH ?? "", RUNNER_TEMP: stage.replace(/\/stage$/, "") }, encoding: "utf8" });
+    return { status: run.status, stderr: run.stderr };
+  };
+  const stageWith = (natives: boolean, launcherEntry: "app/ok.js" | "app/missing.js"): string => {
+    const root = mkdtempSync(join(tmpdir(), "morndo-launch-"));
+    scratch.push(root);
+    const stage = join(root, "stage");
+    mkdirSync(join(stage, "bin"), { recursive: true });
+    mkdirSync(join(stage, "app"), { recursive: true });
+    writeFileSync(join(stage, "app/ok.js"), "\n");
+    const launcher = ["#!/bin/sh", "set -eu", 'here=$(CDPATH= cd -- "$(dirname -- "$(realpath "$0")")" && pwd)', `exec "$here/../node/bin/node" "$here/../${launcherEntry}" "$@"`, ""].join("\n");
+    writeFileSync(join(stage, "bin/morndo"), launcher, { mode: 0o555 });
+    if (natives) {
+      for (const name of NATIVE) writeFileSync(join(stage, "bin", name), Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x00, 0xff, 0x80, 0x00]), { mode: 0o555 });
+    }
+    return stage;
+  };
+
+  it("the launcher check skips the native executables and still checks every launcher", () => {
+    expect(runLoop(stageWith(false, "app/ok.js")).status, "launchers alone").toBe(0);
+    const withNative = runLoop(stageWith(true, "app/ok.js"));
+    expect(withNative.status, `a staged tree with native executables in bin/: ${withNative.stderr}`).toBe(0);
+    expect(runLoop(stageWith(true, "app/missing.js")).status, "a launcher naming a file that is not staged still fails").not.toBe(0);
+  });
+});
+
+// Ship slice S9: the platform that ships is built and checked by CI too.
+describe("CI builds and checks the session runtime on both Linux architectures", () => {
+  const ci = readFileSync(".github/workflows/ci.yml", "utf8");
+  it("the sessions job's matrix includes ubuntu-24.04-arm beside ubuntu-24.04 and macos-15", () => {
+    const sessions = job(ci, "sessions");
+    const matrix = /runner:\s*\[([^\]]*)\]/.exec(sessions);
+    expect(matrix, "the sessions job has a runner list").not.toBeNull();
+    const runners = matrix![1]!.split(",").map(r => r.trim());
+    expect(runners).toEqual(expect.arrayContaining(["ubuntu-24.04", "ubuntu-24.04-arm", "macos-15"]));
+    expect(sessions).toContain("cargo build --locked --release -p sessions");
+    expect(sessions).toContain("node scripts/sessions-check.ts --bin target/release");
   });
 });

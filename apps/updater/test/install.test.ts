@@ -40,9 +40,12 @@ const makeTree = (n: number): { tree: string; keys: ReturnType<typeof makeKeys> 
     { path: "app/run.sh", mode: "0555", bytes: Buffer.from(`#!/bin/sh\necho ${VERSION}\n`) },
     { path: "bin/morndo", mode: "0555", link: "../app/run.sh" },
     { path: "bin/morndo-update", mode: "0555", link: "../app/run.sh" },
+    // the session runtime's native executable: a file of its own in bin/, not a launcher (ship slice S2)
+    { path: "bin/morndo-sessiond", mode: "0555", bytes: Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x00, 0xff, 0x80, 0x00]) },
     { path: "units/morndo-hub.service", mode: "0444", bytes: Buffer.from("[Unit]\nDescription=the hub\n") },
     { path: "units/morndo-fleet.service", mode: "0444", bytes: Buffer.from("[Unit]\nDescription=the fleet\n") },
     { path: "units/morndo-node.service", mode: "0444", bytes: Buffer.from("[Unit]\nDescription=the agent\n") },
+    { path: "units/morndo-sessions.service", mode: "0444", bytes: Buffer.from("[Unit]\nDescription=the session runtime\n") },
     { path: "trust/keys.json", mode: "0444", bytes: keySet.bytes },
   ];
   const list = listFiles(files);
@@ -153,6 +156,7 @@ describe("`morndo install --role control-plane` (§10.3)", () => {
     // The launchers, linked through `current` so an update moves them too.
     expect(readlinkSync(join(w.home, ".local/bin/morndo"))).toBe("../share/morndo-releases/current/bin/morndo");
     expect(readlinkSync(join(w.home, ".local/bin/morndo-update"))).toBe("../share/morndo-releases/current/bin/morndo-update");
+    expect(readlinkSync(join(w.home, ".local/bin/morndo-sessiond"))).toBe("../share/morndo-releases/current/bin/morndo-sessiond");   // a native file in bin/ is linked like a launcher (S5)
     // The store's first words: this Version committed, the tree's key set trusted.
     const store = openUpdateStore({ db: w.paths.db, lock: w.paths.lock });
     expect(store.highestCommitted()).toBe(VERSION);
@@ -161,9 +165,10 @@ describe("`morndo install --role control-plane` (§10.3)", () => {
     // The settings, written once with the channel and never again (§11.6).
     expect(JSON.parse(readFileSync(w.paths.config, "utf8"))).toEqual({ channel: "stable" });
     // The units for the role, and everything enabled at once.
-    expect(w.services.tape).toContain(`renderUnits:${VERSION} (hub,fleet,node)`);
-    expect(w.services.enables[0]).toEqual([...UPDATE_UNITS, "morndo-hub.service", "morndo-fleet.service", "morndo-node.service"]);
-    for (const s of ["hub", "fleet", "node"]) expect(r.out).toMatch(new RegExp(`${s}: healthy at ${VERSION}`));
+    // the session runtime is a fourth service on the control plane (S4)
+    expect(w.services.tape).toContain(`renderUnits:${VERSION} (hub,fleet,node,sessions)`);
+    expect(w.services.enables[0]).toEqual([...UPDATE_UNITS, "morndo-hub.service", "morndo-fleet.service", "morndo-node.service", "morndo-sessions.service"]);
+    for (const s of ["hub", "fleet", "node", "sessions"]) expect(r.out).toMatch(new RegExp(`${s}: healthy at ${VERSION}`));
   });
 
   it("leaves the signed file list in the installed Version (T-486)", async () => {
@@ -290,7 +295,7 @@ describe("`morndo install --role control-plane` (§10.3)", () => {
     expect(existsSync(join(w.paths.releases, "current"))).toBe(false);          // and nothing installed
     const forced = await w.run(["install", "--role", "control-plane", "--force"]);
     expect(forced.code, forced.err).toBe(0);
-    expect(w.services.tape).toContain(`renderUnits:${VERSION} (hub,fleet,node) replacing foreign`);
+    expect(w.services.tape).toContain(`renderUnits:${VERSION} (hub,fleet,node,sessions) replacing foreign`);
     // the first install's check reads the tree being installed: its Version is not in the releases yet
     expect(w.services.foreignFrom).toEqual([w.tree, w.tree]);
     expect(forced.out).toMatch(/kept the unit Morndo replaced as \/srv\/example-user\/.*morndo-hub\.service\.before-morndo/);
@@ -311,12 +316,13 @@ describe("`morndo install --role control-plane` (§10.3)", () => {
 });
 
 describe("`morndo install --role node` (§10.3)", () => {
-  it("on a node that has not joined, installs and enables the update units only, and says how to join", async () => {
+  it("on a node that has not joined, installs and enables the update units and the session runtime, and says how to join", async () => {
     const w = world();                                // no ~/.config/morndo-node/config.json
     const r = await w.run(["install", "--role", "node"]);
     expect(r.code, r.err).toBe(0);
-    expect(w.services.tape).toContain(`renderUnits:${VERSION} (node)`);
-    expect(w.services.enables[0]).toEqual([...UPDATE_UNITS]);   // the agent's unit waits for the join
+    expect(w.services.tape).toContain(`renderUnits:${VERSION} (node,sessions)`);
+    // the agent's unit waits for the join; the session runtime needs no join and starts with the machine (S4)
+    expect(w.services.enables[0]).toEqual([...UPDATE_UNITS, "morndo-sessions.service"]);
     expect(r.out).toMatch(/morndo-node join <code>, then systemctl --user start morndo-node/);
     expect(readlinkSync(join(w.paths.releases, "current"))).toBe(VERSION);
   });
@@ -325,7 +331,8 @@ describe("`morndo install --role node` (§10.3)", () => {
     const w = world({ joined: true });
     const r = await w.run(["install", "--role", "node"]);
     expect(r.code, r.err).toBe(0);
-    expect(w.services.enables[0]).toEqual([...UPDATE_UNITS, "morndo-node.service"]);
+    expect(w.services.enables[0]).toEqual([...UPDATE_UNITS, "morndo-node.service", "morndo-sessions.service"]);
     expect(r.out).toMatch(new RegExp(`node: healthy at ${VERSION}`));
+    expect(r.out).toMatch(new RegExp(`sessions: healthy at ${VERSION}`));
   });
 });

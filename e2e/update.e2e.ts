@@ -7,7 +7,8 @@
 // host side builds the six Releases (e2e/update-vm/build.ts), builds the machine, copies the bundle in, runs the
 // scenario under the unpacked A tree's own Node, and copies the evidence out. Nothing of this run touches the
 // host's own Morndo, and nothing is left behind: the container is removed in the finally block and the run
-// asserts no container with its label remains.
+// asserts no container with its label remains. The session story rides in it (e2e/update-vm/scenario.ts, S8): a
+// session on the scripted agent CLI that must outlive the update to B and the rollback to A, its keeper a unit of its own.
 //
 // The rules the run holds itself to (PR 5d): every container and image carries the label morndo-c2-e2e; no host
 // mounts, no host network, no published ports — files move by docker cp only; no other container, image or
@@ -65,11 +66,22 @@ function refuse(reason: string): never {
 const outDir = process.env.E2E_OUT ?? mkdtempSync(join(tmpdir(), "morndo-update-e2e-out-"));
 mkdirSync(outDir, { recursive: true });
 
+// The session runtime is built from this repository for the throwaway machine (e2e/update-vm/build.ts): a Rust toolchain
+// must answer here, or the run says so before it spends minutes on the six Releases.
+const cargoAnswers = spawnSync("cargo", ["--version"], { encoding: "utf8", timeout: 30_000 });
+if (cargoAnswers.status !== 0) refuse("cargo does not answer; the session runtime in the Releases is built from this repository");
+
 if (process.platform !== "linux" || process.arch !== "x64") {
   refuse(`the throwaway machine is linux-x64; this host is ${process.platform}-${process.arch}`);
 }
 const dockerAnswers = docker(["version", "--format", "{{.Server.Version}}"], { timeoutMs: 30_000 });
 if (dockerAnswers.code !== 0) refuse(`docker does not answer (${dockerAnswers.err || "no server"}); this run needs it`);
+
+// A host whose AppArmor profile (docker-default) forbids the entrypoint's cgroup remount cannot boot the machine (Ubuntu
+// 26.04 on the develop server does: "cannot remount /sys/fs/cgroup writable", exit 77). E2E_APPARMOR_UNCONFINED=1 runs
+// this one container without that profile, nothing else relaxed (still no --privileged, no host mount, no host network).
+// Off unless asked for: a host that boots the machine under its default profile keeps it.
+const looseProfile = process.env.E2E_APPARMOR_UNCONFINED === "1" ? ["--security-opt", "apparmor=unconfined"] : [];
 
 const started = Date.now();
 let scratch: string | null = null;
@@ -125,6 +137,8 @@ try {
   copyFileSync(scenario, join(world.bundle, "scenario.ts"));
   copyFileSync(join(ROOT, "e2e/update-vm/feed-server.ts"), join(world.bundle, "feed-server.ts"));   // its feed host
   copyFileSync(join(ROOT, "e2e/update-vm/checks.ts"), join(world.bundle, "checks.ts"));             // its judgements
+  copyFileSync(join(ROOT, "scripts/fixtures/fake-claude.mjs"), join(world.bundle, "fake-claude.mjs"));   // the session story's scripted agent CLI
+  copyFileSync(join(ROOT, "e2e/update-vm/session-story.ts"), join(world.bundle, "session-story.ts"));  // its doors to the session runtime
 
   // ---- the machine itself, and the bundle into it.
   process.stdout.write(`building the machine…\n`);
@@ -135,7 +149,7 @@ try {
   // the Backup that lands on it cannot fit. A tmpfs is not a host mount (nothing of the host is in it).
   const startedRun = docker([
     "run", "-d", "--name", CONTAINER, "--label", `${LABEL}=1`, "--label", `${OWNER_LABEL}=${OWNER}`,
-    "--cap-add", "SYS_ADMIN", "--cap-drop", "AUDIT_WRITE", "--cgroupns=private",
+    "--cap-add", "SYS_ADMIN", "--cap-drop", "AUDIT_WRITE", "--cgroupns=private", ...looseProfile,
     "-e", "container=docker", "--tmpfs", "/run", "--tmpfs", "/run/lock", "--tmpfs", "/tmp",
     "--tmpfs", "/mnt/tiny:size=64k,uid=1000,gid=1000,mode=0700", IMAGE,
   ]);

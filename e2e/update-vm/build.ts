@@ -14,6 +14,14 @@
 // certificate lives in memory or in the scratch, never in the repository, and every name is made up
 // (feed.example.invalid nowhere needed: the feed's host is the container's own 127.0.0.1).
 //
+// The "vm" set's trees also carry the session runtime (ship slice S1, S2, S8): each Version's `morndo-sessiond`,
+// `morndo-keeper` and `morndo-session` are built here from this repository with `cargo build --release --locked -p
+// sessions`, MORNDO_VERSION set to that Version (so the daemon reports the Version it ships in, which the updater's
+// health probe compares), into a target folder inside the scratch (removed with it), and staged with
+// `stageRelease({ native })` the way `main.ts stage --native` does. The run needs a Rust toolchain on the host and builds
+// for the host's own platform, which is the machine's (linux-x64); the sets for the fleet and the adoption rehearsal
+// ship no runtime.
+//
 // Two steps of the release workflow's build (release.yml) are not this build's to do: the units test run (build
 // QA, not part of the artifact) and `npm run build` (the web UI — the hub answers 503 per request for an unbuilt
 // UI and starts all the same; no door THIS run reads is a UI route). The fleet run (PR 6d) does read UI routes —
@@ -21,7 +29,7 @@
 // removes vite, and ships the same built app in every one of its Releases.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { KeySetSchema } from "@morndo/protocol";
@@ -83,6 +91,26 @@ export function buildWorld(repo: string, set: WorldSet = "vm"): BuiltWorld {
     if (process.env.E2E_KEEP !== "1") rmSync(scratch, { recursive: true, force: true });
     throw error;
   }
+}
+
+const RUNTIME_BINS = ["morndo-sessiond", "morndo-keeper", "morndo-session"] as const;
+
+// One Version's runtime: built with that Version baked in, copied out (a later build overwrites the target folder's
+// executables), and returned as the folder `stageRelease({ native })` reads.
+function buildRuntime(repo: string, scratch: string, version: string): string {
+  const target = join(scratch, "cargo-target");
+  const built = spawnSync("cargo", ["build", "--release", "--locked", "-p", "sessions"], {
+    cwd: repo, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: 30 * 60_000,
+    env: { ...process.env, CARGO_TARGET_DIR: target, MORNDO_VERSION: version },
+  });
+  if (built.status !== 0) throw new Error(`cargo build -p sessions failed for ${version} (${built.status}): ${(built.stderr || built.stdout || String(built.error ?? "")).slice(-2000)}`);
+  const out = join(scratch, `native-${version}`);
+  mkdirSync(out, { recursive: true });
+  for (const name of RUNTIME_BINS) {
+    copyFileSync(join(target, "release", name), join(out, name));
+    chmodSync(join(out, name), 0o755);
+  }
+  return out;
 }
 
 function buildInto(repo: string, scratch: string, set: WorldSet): BuiltWorld {
@@ -176,6 +204,7 @@ function buildInto(repo: string, scratch: string, set: WorldSet): BuiltWorld {
     try {
       stageRelease({
         repo: copy, nodeDir, dest: stage, version: spec.version, commit: COMMIT, compiled: join(scratch, `compiled-${spec.version}`),
+        ...(set === "vm" ? { native: buildRuntime(repo, scratch, spec.version) } : {}),
       });
     } catch (error) {
       // The stage's own rule is "no link resolves outside the tree" (stage.ts:84); say which links broke it.

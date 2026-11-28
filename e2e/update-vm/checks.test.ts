@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { makeOwnedScratch, nextMigration, ownerAlive, ownerOf, ownerText, parseOwner, recoverUnitRan, saysDiskFull, SCRATCH_NAME, sweepContainers, sweepScratch } from "./checks.ts";
+import { makeOwnedScratch, nextMigration, ownerAlive, ownerOf, ownerText, parseOwner, recoverUnitRan, saysDiskFull, SCRATCH_NAME, seqsContinue, startsFromCurrent, sweepContainers, sweepScratch } from "./checks.ts";
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -153,5 +153,26 @@ describe("saysDiskFull", () => {
     expect(saysDiskFull("Not applied: hub: the backup did not pass its check (hub: ENOSPC: no space left on device)")).toBe(true);
     expect(saysDiskFull("Not applied: hub: the backup did not pass its check (hub: quick_check answered \"corrupt\")")).toBe(false);
     expect(saysDiskFull("Not applied: the staged manifest changed since it was recorded. The old Version runs.")).toBe(false);
+  });
+});
+
+describe("seqsContinue (S8)", () => {
+  it("is ok only when the events after the update start at the next number and rise by one", () => {
+    expect(seqsContinue(12, [13, 14, 15])).toMatchObject({ ok: true });
+    expect(seqsContinue(12, [])).toMatchObject({ ok: false });                  // nothing seen is no evidence
+    expect(seqsContinue(12, [14, 15])).toMatchObject({ ok: false });            // a gap
+    expect(seqsContinue(12, [12, 13])).toMatchObject({ ok: false });            // a repeat (the record began again)
+    expect(seqsContinue(12, [1, 2, 3])).toMatchObject({ ok: false });           // a record that started over
+    expect(seqsContinue(12, [13, 14, 14])).toMatchObject({ ok: false });
+  });
+});
+
+describe("startsFromCurrent (S7)", () => {
+  const releases = "/srv/example/.local/share/morndo-releases";
+  it("is true for the current link's program, false for a Version's own folder or another program", () => {
+    expect(startsFromCurrent(`${releases}/current/bin/morndo-keeper\0--dir\0/x\0`, releases, "morndo-keeper")).toBe(true);
+    expect(startsFromCurrent(`${releases}/0.1.0/bin/morndo-keeper\0--dir\0/x\0`, releases, "morndo-keeper")).toBe(false);
+    expect(startsFromCurrent(`${releases}/current/bin/morndo-sessiond\0`, releases, "morndo-keeper")).toBe(false);
+    expect(startsFromCurrent("", releases, "morndo-keeper")).toBe(false);
   });
 });
