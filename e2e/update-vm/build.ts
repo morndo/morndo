@@ -25,11 +25,11 @@
 // so the updater already on the machine applies the update to A. It is unpacked at tree-before and is not a feed
 // publish point, so feed-1 still offers 0.1.0.
 //
-// Two steps of the release workflow's build (release.yml) are not this build's to do: the units test run (build
-// QA, not part of the artifact) and `npm run build` (the web UI — the hub answers 503 per request for an unbuilt
-// UI and starts all the same; no door THIS run reads is a UI route). The fleet run (PR 6d) does read UI routes —
-// the pair page and /updates twice — so its set builds the web UI once, in the first copy, before the prune
-// removes vite, and ships the same built app in every one of its Releases.
+// The units test run (build QA, not part of the artifact) is not this build's to do. The web UI is. The updater
+// already on the machine judges that the hub's own pages still answer, and the released tag's hub does answer:
+// a Release without the built app fails that check and is rolled back. The vm set and the fleet set each build
+// the web UI once, in the first copy, before the prune removes vite, and ship that same built app in every
+// Release. The adoption rehearsal does not apply an update over a Version that serves the app, so it ships none.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, cpSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -166,6 +166,8 @@ function stageReleasedBefore(p: { repo: string; scratch: string; bundle: string;
   const treeBefore = join(p.bundle, "tree-before");
   mkdirSync(treeBefore, { recursive: true });
   runReleased("tar", ["-xzf", archive, "-C", treeBefore], p.scratch, 120_000);
+  // The packed tree's units and trust are mode 0555. The scratch has to be removable when the run ends.
+  runReleased("chmod", ["-R", "u+w", treeBefore], p.scratch, 120_000);
   rmSync(src, { recursive: true, force: true });
   rmSync(compiled, { recursive: true, force: true });
   rmSync(stage, { recursive: true, force: true });
@@ -244,15 +246,15 @@ function buildInto(repo: string, scratch: string, set: WorldSet): BuiltWorld {
       { version: VERSION_F, edit: () => [additiveMigration(), secondAdditiveMigration()] },
     ];
   const built: { version: string; archive: Buffer; manifestBytes: Buffer }[] = [];
-  // The fleet run's built web UI (see the header): built once in the first copy — the only moment every
-  // devDependency, vite among them, still stands there — harvested, and copied into each later copy. The build's
-  // own scratch (.svelte-kit, node_modules/.vite) leaves the copy again, so a Release ships the app and not the
-  // scaffolding that made it.
+  // The built web UI (see the header): built once in the first copy — the only moment every devDependency,
+  // vite among them, still stands there — harvested, and copied into each later copy. The build's own scratch
+  // (.svelte-kit, node_modules/.vite) leaves the copy again, so a Release ships the app and not the scaffolding
+  // that made it.
   let webBuild: string | null = null;
   for (const spec of releases) {
     const copy = copyRepo(repo, join(scratch, `repo-${spec.version}`));
     for (const edit of spec.edit()) edit(copy);
-    if (set === "fleet") {
+    if (set === "fleet" || set === "vm") {
       if (webBuild === null) {
         run("npm", ["run", "prepare", "-w", "@morndo/web"], copy);          // svelte-kit sync, with the dev tree still whole
         run("npm", ["run", "build", "-w", "@morndo/web"], copy);
