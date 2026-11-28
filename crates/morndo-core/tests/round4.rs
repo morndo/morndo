@@ -29,6 +29,16 @@ async fn request(stream: &mut TcpStream) -> String {
     }
 }
 
+// The value of a request's idempotency-key header, exactly as it was sent.
+fn key_of(headers: &str) -> Option<String> {
+    headers.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.trim()
+            .eq_ignore_ascii_case("idempotency-key")
+            .then(|| value.trim().to_owned())
+    })
+}
+
 async fn answer(stream: &mut TcpStream, status: u16) {
     stream
         .write_all(
@@ -84,13 +94,16 @@ async fn a_transport_retry_of_a_press_carries_the_identical_key() {
         let (mut second, _) = server.accept().await.unwrap();
         let second_headers = request(&mut second).await;
         answer(&mut second, 204).await;
-        for request in [first_headers, second_headers] {
-            assert!(
-                request
-                    .to_ascii_lowercase()
-                    .contains("idempotency-key: example-press")
-            );
-        }
+        let keys = [key_of(&first_headers), key_of(&second_headers)];
+        assert_eq!(
+            keys[0].as_deref(),
+            Some("example-press"),
+            "the first attempt carries the press's key, exactly"
+        );
+        assert_eq!(
+            keys[0], keys[1],
+            "the transport's retry carries the identical key"
+        );
     });
     let reply = client
         .act_keyed(b"{}".to_vec(), "example-press".into())
