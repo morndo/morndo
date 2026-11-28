@@ -20,7 +20,9 @@
 // health probe compares), into a target folder inside the scratch (removed with it), and staged with
 // `stageRelease({ native })` the way `main.ts stage --native` does. The run needs a Rust toolchain on the host and builds
 // for the host's own platform, which is the machine's (linux-x64); the sets for the fleet and the adoption rehearsal
-// ship no runtime.
+// ship no runtime. The vm set also stages 0.0.9 without the runtime (no --native) and unpacks it at tree-before:
+// the scenario installs that Version first, and the update to 0.1.0 is what brings the sessions unit. 0.0.9 is
+// not a feed publish point, so feed-1 still offers 0.1.0.
 //
 // Two steps of the release workflow's build (release.yml) are not this build's to do: the units test run (build
 // QA, not part of the artifact) and `npm run build` (the web UI — the hub answers 503 per request for an unbuilt
@@ -156,7 +158,7 @@ function buildInto(repo: string, scratch: string, set: WorldSet): BuiltWorld {
   // staged, trusted (trust/keys.json is the tree's own anchor, §10.1 — the stage leaves trust/ empty for the
   // pipeline's own signing step, so it is written here and the file list is made again around it), packed and
   // signed.
-  const releases: readonly { version: string; edit: () => readonly ((copy: string) => void)[] }[] = set === "adopt"
+  const releases: readonly { version: string; edit: () => readonly ((copy: string) => void)[]; native?: boolean; feed?: boolean }[] = set === "adopt"
     ? [{ version: VERSION_A, edit: () => [] }]
     : set === "fleet"
     ? [
@@ -166,6 +168,7 @@ function buildInto(repo: string, scratch: string, set: WorldSet): BuiltWorld {
       { version: "0.4.0", edit: () => [additiveMigration(), dropAgentProtocol()] },
     ]
     : [
+      { version: "0.0.9", edit: () => [], native: false, feed: false },
       { version: VERSION_A, edit: () => [] },
       { version: VERSION_B, edit: () => [additiveMigration()] },
       { version: VERSION_C, edit: () => [additiveMigration(), breakingMigration(), plantedHubFailure()] },
@@ -204,7 +207,7 @@ function buildInto(repo: string, scratch: string, set: WorldSet): BuiltWorld {
     try {
       stageRelease({
         repo: copy, nodeDir, dest: stage, version: spec.version, commit: COMMIT, compiled: join(scratch, `compiled-${spec.version}`),
-        ...(set === "vm" ? { native: buildRuntime(repo, scratch, spec.version) } : {}),
+        ...(spec.native !== false && set === "vm" ? { native: buildRuntime(repo, scratch, spec.version) } : {}),
       });
     } catch (error) {
       // The stage's own rule is "no link resolves outside the tree" (stage.ts:84); say which links broke it.
@@ -224,6 +227,14 @@ function buildInto(repo: string, scratch: string, set: WorldSet): BuiltWorld {
     writeFileSync(join(stage, "files.json"), listed.json, { mode: 0o444 });
     const archive = packTree(walk(stage), mtime);
     writeFileSync(join(scratch, `archive-${spec.version}.tar.gz`), archive);
+    if (spec.feed === false) {
+      // Installed by the scenario before A, and never offered on a feed, so the publish points stay A through F.
+      const treeBefore = join(bundle, "tree-before");
+      mkdirSync(treeBefore, { recursive: true });
+      const extracted = spawnSync("tar", ["-xzf", join(scratch, `archive-${spec.version}.tar.gz`), "-C", treeBefore], { encoding: "utf8" });
+      if (extracted.status !== 0) throw new Error(`unpacking ${spec.version} failed: ${extracted.stderr}`);
+      continue;
+    }
     const manifestPath = join(scratch, `manifest-${spec.version}.json`);
     run(process.execPath, [
       "scripts/release/main.ts", "manifest", "--version", spec.version, "--commit", COMMIT,
