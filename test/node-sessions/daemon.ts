@@ -2,6 +2,7 @@
 // (MORNDO_SESSIOND_SOCKET); nothing here binds the default socket. The child is killed on stop and on process exit.
 import { type ChildProcess, spawn } from "node:child_process";
 import { createConnection } from "node:net";
+import { setTimeout as delay } from "node:timers/promises";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { cleanEnv, ROOT } from "../fleet-harness.ts";
@@ -67,13 +68,16 @@ export function claudeConfigDirs(logDir: string): (string | null)[] {
 
 // The first session event of `type` on a fresh subscription, replayed from seq 1 so an action that opened
 // before this socket connected is still visible. `by` on action.resolved is the daemon client name.
-export function nextSessionEvent(socketPath: string, sessionId: string, type: string, ms = 10_000): Promise<Record<string, unknown>> {
+export function nextSessionEvent(socketPath: string, sessionId: string, type: string, ms = 10_000, signal?: AbortSignal): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) { reject(new Error("aborted")); return; }
     const sock = createConnection(socketPath);
     let buf = "";
     let subscribed = false;
     const timer = setTimeout(() => { sock.destroy(); reject(new Error(`morndo-sessiond sent no ${type}`)); }, ms);
-    const done = (fn: () => void) => { clearTimeout(timer); sock.destroy(); fn(); };
+    const onAbort = () => { clearTimeout(timer); sock.destroy(); reject(new Error("aborted")); };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    const done = (fn: () => void) => { signal?.removeEventListener("abort", onAbort); clearTimeout(timer); sock.destroy(); fn(); };
     sock.on("data", chunk => {
       buf += chunk.toString("utf8");
       let nl = buf.indexOf("\n");
@@ -100,6 +104,37 @@ export function nextSessionEvent(socketPath: string, sessionId: string, type: st
     sock.on("connect", () => {
       sock.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: PROTOCOL, client: { name: "watcher", version: "test" } } })}\n`);
     });
+  });
+}
+
+// True once the session is idle or its turn.completed event arrives, and false when `ms` passes first.
+// `SCENARIO count 150` runs for about 22 s, so a turn that ends inside this window was interrupted.
+export function untilTurnEnds(
+  socketPath: string,
+  sessionId: string,
+  readState: () => Promise<string | undefined>,
+  ms = 5_000,
+): Promise<boolean> {
+  return new Promise(resolve => {
+    const ac = new AbortController();
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      ac.abort();
+      resolve(ok);
+    };
+    timer = setTimeout(() => finish(false), ms);
+    nextSessionEvent(socketPath, sessionId, "turn.completed", ms, ac.signal).then(() => finish(true), () => {});
+    void (async () => {
+      while (!settled) {
+        const state = await readState().catch(() => undefined);
+        if (state === "idle") { finish(true); return; }
+        await delay(100);
+      }
+    })();
   });
 }
 
