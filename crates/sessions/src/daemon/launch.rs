@@ -27,7 +27,7 @@ pub struct Context {
     pub data_dir: PathBuf,
     /// Where sockets live.
     pub run_dir: PathBuf,
-    /// The Claude Code executable, when `--claude-bin` named one. Otherwise it is looked up on the session's PATH.
+    /// The Claude Code executable, when `--claude-bin` named one. Otherwise it is looked up on the login shell's PATH and the fallback folders.
     pub claude_bin: Option<PathBuf>,
     /// The person's login environment, resolved as sessions start.
     pub(super) login: std::sync::Arc<super::login::LoginEnv>,

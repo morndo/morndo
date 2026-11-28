@@ -148,8 +148,8 @@ fn the_not_found_error_names_only_the_folders_the_lookup_searched() {
         "the session never said where it looked: {text}"
     );
     assert!(
-        !text.contains(".local/bin"),
-        "the error names a folder the lookup did not search: {text}"
+        text.contains(".local/bin"),
+        "the error names a fallback folder the lookup searched: {text}"
     );
     assert!(
         text.contains("/usr/bin") && text.contains("/bin"),
