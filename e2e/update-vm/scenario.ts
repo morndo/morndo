@@ -28,7 +28,7 @@
 // Constants that mirror product code (named here so this file stands alone in the container): the unit mark is
 // apps/updater/src/adapters/services-systemd.ts's UNIT_MARK; the paths are design §5's.
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { get as httpsGet } from "node:https";
 import { request as httpRequest } from "node:http";
 import { homedir } from "node:os";
@@ -400,17 +400,24 @@ async function main(): Promise<number> {
   check("0-environment", managerEnv.out.includes("MORNDO_UPDATE_FEED=") && managerEnv.out.includes("NODE_EXTRA_CA_CERTS="),
     "the user manager carries MORNDO_UPDATE_FEED and NODE_EXTRA_CA_CERTS");
 
-  // The session runtime starts the agent CLI by the name `claude`, on the PATH its service inherits from the user
-  // manager. Here that name is the scripted CLI (scripts/fixtures/fake-claude.mjs: answers `echo: <text>`, no network),
-  // run under the bundle's own Node: a shell stub in a folder of the bundle, put first on the manager's PATH.
+  // The session runtime finds the agent CLI the way the person's own terminal does: on the PATH of their interactive
+  // login shell (S4.1), never only on the user manager's. On a real node Claude Code's installer puts `claude` in a
+  // folder many shells add in their rc file alone (a develop server's ~/.bashrc does), and a unit of the user manager
+  // does not find it there. So here the scripted CLI (scripts/fixtures/fake-claude.mjs: answers `echo: <text>`, no
+  // network, under the bundle's own Node) is a shell stub in a folder only ~/.bashrc puts on the PATH, after the
+  // skeleton's guard for interactive shells; the user manager's environment is left as it is.
   mkdirSync(FAKE_BIN, { recursive: true });
   mkdirSync(SESSION_CWD, { recursive: true });
   writeFileSync(join(FAKE_BIN, "claude"), `#!/bin/sh\nFAKE_CLAUDE_LOG=${join(E2E, "fake-claude-log")} exec ${join(E2E, "tree-a/node/bin/node")} ${join(E2E, "fake-claude.mjs")} "$@"\n`, { mode: 0o755 });
-  const managerPath = managerEnv.out.split("\n").find(l => l.startsWith("PATH="))?.slice(5) ?? "/usr/local/bin:/usr/bin:/bin";
-  run("systemctl", ["--user", "set-environment", `PATH=${FAKE_BIN}:${managerPath}`]);
-  check("0-scripted-cli", existsSync(join(FAKE_BIN, "claude")) && existsSync(join(E2E, "fake-claude.mjs"))
-    && run("systemctl", ["--user", "show-environment"]).out.includes(`PATH=${FAKE_BIN}:`),
-    "the scripted agent CLI is `claude` on the user manager's PATH (and so on the session runtime's)");
+  for (const rc of [".profile", ".bashrc"]) {
+    if (!existsSync(join(HOME, rc)) && existsSync(join("/etc/skel", rc))) copyFileSync(join("/etc/skel", rc), join(HOME, rc));
+  }
+  appendFileSync(join(HOME, ".bashrc"), `\n# e2e: the scripted agent CLI, on the interactive shell's PATH only\nexport PATH="${FAKE_BIN}:$PATH"\n`);
+  const unitSees = run("systemd-run", ["--user", "--wait", "--pipe", "--quiet", "--collect", "--", "sh", "-c", "command -v claude || true"]).out.trim();
+  const shellSees = run("bash", ["-l", "-i", "-c", "command -v claude"]).out.trim().split("\n").pop() ?? "";
+  check("0-scripted-cli", existsSync(join(E2E, "fake-claude.mjs")) && shellSees === join(FAKE_BIN, "claude") && unitSees === ""
+    && !run("systemctl", ["--user", "show-environment"]).out.includes(FAKE_BIN),
+    `the scripted agent CLI is \`claude\` on the interactive login shell's PATH only (it finds ${JSON.stringify(shellSees)}); a unit of the user manager finds ${unitSees === "" ? "no claude" : JSON.stringify(unitSees)}`);
 
   pointFeedAt("feed-1");
   const server = await serveFeed();
