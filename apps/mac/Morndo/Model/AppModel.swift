@@ -45,6 +45,9 @@ final class AppModel {
     private(set) var chat: ChatModel
     private(set) var palette: PaletteModel
     private(set) var decision: DecisionModel?
+    private(set) var lane: LaneModel?
+    var newLaneOpen = false
+    private(set) var newLaneText = ""
     private(set) var workspace: Cockpit.WorkspaceView?
     private(set) var connection: HubConnection = .connected
     private(set) var chatOpen = false
@@ -128,6 +131,9 @@ final class AppModel {
     var savedDevAddress: String { url(for: .dev)?.absoluteString ?? "" }
 
     private func connect(_ module: Module) {
+        lane?.close()
+        lane = nil
+        newLaneOpen = false
         subscription?.cancel()
         subscription = nil
         hub.actionKeys.observeUnreachable(nil)
@@ -273,7 +279,11 @@ final class AppModel {
         guard !views.isEmpty else { return }
         let session = self.session
         var tasks: [Task<Void, Never>] = []
-        if views.contains(.sidebar) { tasks.append(request(.sidebar) { await self.sidebar.load() }) }
+        if views.contains(.sidebar) { tasks.append(request(.sidebar) {
+            async let sidebar: Void = self.sidebar.load()
+            await self.lane?.load()
+            await sidebar
+        }) }
         if views.contains(.brief) { tasks.append(request(.brief) { await self.brief.load() }) }
         if views.contains(.queue), page == .decide { tasks.append(request(.queue) { await self.queue.load() }) }
         if views.contains(.decision), decision != nil { tasks.append(request(.decision) { await self.decision?.load() }) }
@@ -494,6 +504,9 @@ final class AppModel {
         dismissLinkNotice()
         page = next
         closeOverlays()
+        lane?.close()
+        if case .lane(let id) = next { lane = LaneModel(hub: hub, id: id) }
+        else { lane = nil }
         if case .decision(let id) = next {
             if decision?.id != id { decision = DecisionModel(hub: hub, id: id) }
         } else {
@@ -504,6 +517,7 @@ final class AppModel {
     private func closeOverlays() {
         chatOpen = false
         paletteOpen = false
+        newLaneOpen = false
     }
 
     /// A pin: a page, a skill macro (opens New lane with the skill filled in), or a link.
@@ -567,6 +581,11 @@ final class AppModel {
 
     /// Return in the palette.
     func runPalette() async {
+        let rows = palette.visibleRows
+        if !rows.indices.contains(palette.selection) || rows[palette.selection].action == .newLane {
+            openNewLane(text: palette.query)
+            return
+        }
         let outcome = await palette.run()
         switch outcome {
         case .filed, .ranSkill:
@@ -576,6 +595,26 @@ final class AppModel {
         case .pickedEngine, .needsWords, .failed, .busy:
             break
         }
+    }
+
+    func openNewLane(text: String = "") {
+        paletteOpen = false
+        newLaneText = text
+        newLaneOpen = true
+    }
+
+    func fileLane(text: String, topic: Cockpit.TopicId?, engine: Cockpit.SessionEngine) async throws {
+        let current = session
+        let result = try await hub.send(.laneFile(.init(engine: engine, model: palette.engine, text: text, topicId: topic)))
+        guard current == session else { return }
+        guard let id = result?.laneId else { throw HubFailure.undecodable("lane.file") }
+        navigate(to: .lane(id))
+        await refresh([.sidebar, .brief])
+    }
+
+    var waitingLanes: [Cockpit.SidebarLane] {
+        guard let tree = sidebar.view else { return [] }
+        return (tree.managerLanes + tree.groups.flatMap(\.lanes)).filter { $0.stateWord == "Waits for you" }
     }
 
     func show(toast text: String) {

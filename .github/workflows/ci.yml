@@ -392,6 +392,16 @@ jobs:
       - run: xcodegen generate
         working-directory: apps/mac
 
+      - name: Prepare lane runtimes
+        run: |
+          CARGO_TARGET_DIR="$RUNNER_TEMP/session-runtime" cargo build --release --locked -p sessions
+          # SwiftTerm 1.99.4 has one build plugin. Approve that exact revision for this runner.
+          swiftpm_security="$HOME/Library/org.swift.swiftpm/security"
+          mkdir -p "$swiftpm_security"
+          cat > "$swiftpm_security/plugins.json" <<'JSON'
+          [{"packageIdentity":"swiftterm","targetName":"SwiftTermBuildInfoPlugin","fingerprint":"b30669619244453a66b14a6b10ec859e3016d6fd"}]
+          JSON
+
       - name: Build the app (no warnings in the app target)
         working-directory: apps/mac
         run: |
@@ -403,6 +413,8 @@ jobs:
         run: xcodebuild test -project Morndo.xcodeproj -scheme Morndo -destination 'platform=macOS' -derivedDataPath "$RUNNER_TEMP/dd" -only-testing:MorndoTests
 
       - name: UI tests (automation mode on)
+        env:
+          MORNDO_SESSIONS_BIN: ${{ runner.temp }}/session-runtime/release
         run: |
           sudo automationmodetool enable-automationmode-without-authentication
           apps/mac/scripts/ui-test.sh "$RUNNER_TEMP/dd"
