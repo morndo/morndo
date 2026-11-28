@@ -435,6 +435,8 @@ const nodeName = () => z.string().check(z.regex(NODE_NAME));
 const workerId = () => z.string().check(z.regex(WORKER_ID));
 // A Claude Code session ID names a transcript file on the node (`<id>.jsonl`): no dot, no slash, so never a path.
 const sessionId = () => z.string().check(z.regex(/^[A-Za-z0-9_-]{1,128}$/));
+// An item id is the daemon's own name (`msg_…:1`, `result:toolu_…`, `user:1-109646`), not a session id.
+const itemId = () => z.string().check(z.regex(/^[^\p{Cc}]{1,256}$/u));
 const absolutePath = () => z.string().check(z.maxLength(4096), z.refine(p => p.startsWith("/") && !p.includes("\0"), "an absolute path"));
 // A token an agent hands out (a relay file's ref, an upload's id): URL-safe, never a path.
 const token = () => z.string().check(z.regex(/^[A-Za-z0-9_-]{1,64}$/));
@@ -594,7 +596,7 @@ export const OP_ARGS = {
   "session.setModel": z.object({ as: person(), sessionId: sessionId(), model: sessionWord() }),
   "session.setPermissionMode": z.object({ as: person(), sessionId: sessionId(), mode: sessionWord() }),
   "session.history": z.object({ as: person(), sessionId: sessionId() }),
-  "session.item": z.object({ as: person(), sessionId: sessionId(), itemId: sessionId() }),
+  "session.item": z.object({ as: person(), sessionId: sessionId(), itemId: itemId() }),
   "session.action": z.object({ as: person(), sessionId: sessionId(), actionId: sessionId() }),
   "session.input": z.object({ as: person(), sessionId: sessionId(), data: z.string().check(z.regex(/^[A-Za-z0-9+/]+={0,2}$/), z.maxLength(1_000_000)) }),
   "session.resize": z.object({ as: person(), sessionId: sessionId(), cols: z.int().check(z.gte(1), z.lte(1000)), rows: z.int().check(z.gte(1), z.lte(1000)) }),
@@ -675,7 +677,7 @@ export const OP_RESULTS = {
   "session.setModel": sessionOk,
   "session.setPermissionMode": sessionOk,
   "session.history": z.object({ items: z.array(z.unknown()), more: z.boolean() }),
-  "session.item": z.object({ item: z.object({ itemId: sessionId(), kind: label(), text: z.exactOptional(z.string().check(z.maxLength(LIMITS.partMessageBytes))) }) }),
+  "session.item": z.object({ item: z.object({ itemId: itemId(), kind: label(), text: z.exactOptional(z.string().check(z.maxLength(LIMITS.partMessageBytes))) }) }),
   "session.action": z.object({ action: z.object({ actionId: sessionId(), kind: label(), input: z.exactOptional(z.unknown()) }) }),
   "session.input": sessionOk,
   "session.resize": sessionOk,

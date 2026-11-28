@@ -250,7 +250,6 @@ export class SessionDaemon {
   #opening = new Map<string, Promise<Link>>();
   #state: SessiondHealth = { state: "absent" };
   #known = false;
-  #version = "";
   #watching = false;
   #fails = 0;
   #timer: ReturnType<typeof setTimeout> | null = null;
@@ -283,9 +282,8 @@ export class SessionDaemon {
   }
 
   #onBound = (path: string): void => {
-    if (path !== sessionSocketPath() || this.#state.state !== "down" || !this.#version) return;
-    this.#publish({ state: "up", version: this.#version });
-    void this.#ensure();
+    if (path !== sessionSocketPath()) return;
+    this.#prompt();
   };
 
   watch(): void {
@@ -515,7 +513,6 @@ export class SessionDaemon {
     this.#links.set(name, link);
     this.#touch(name);
     if (name === NODE_CLIENT) {
-      this.#version = link.version;
       this.#fails = 0;
       this.#publish({ state: "up", version: link.version });
     }
@@ -609,6 +606,13 @@ export class SessionDaemon {
     }
   }
 
+  // The socket appearing is not the daemon answering. Dial now; "up" is published only after initialize.
+  #prompt(): void {
+    if (!this.#watching || this.#state.state === "up") return;
+    if (this.#timer) { clearTimeout(this.#timer); this.#timer = null; }
+    void this.#ensure();
+  }
+
   #schedule(): void {
     if (!this.#watching) return;
     if (this.#timer) clearTimeout(this.#timer);
@@ -634,8 +638,7 @@ export class SessionDaemon {
       this.#watch?.close();
       this.#watch = watch(dir, () => {
         if (!existsSync(path)) return;
-        if (this.#state.state === "down" && this.#version) this.#publish({ state: "up", version: this.#version });
-        void this.#ensure();
+        this.#prompt();
       });
     } catch (e) { this.#log.warn("could not watch the session daemon socket directory", e); }
   }
