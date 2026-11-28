@@ -4,7 +4,8 @@
 // e2e/update-vm/build.ts, and the two must agree — through a directory link it repoints at feed-1 … feed-6, so
 // the machine's MORNDO_UPDATE_FEED never changes while the story moves on.
 //
-// The story: install A; the first update this machine ever sees, killed at `stopping`, for the recovery timer to
+// The story: install the released updater, join, and let it update to A; A's first tick brings the session
+// runtime up; the first update this machine's own updater sees is killed at `stopping`, for the recovery timer to
 // finish on its own; two kills before the swap (draining, backing_up), each answered by `update recover`; B
 // commits; a rollback to A; C breaks the hub and rolls back; 0.3.1's migration throws inside the hub and rolls
 // back leaving the databases untouched; 0.3.2 dies in probation, its revocations typed while it stands there,
@@ -426,9 +427,10 @@ async function main(): Promise<number> {
   check("0-feed-server", selfProbe === 200, `the feed answers on ${FEED_URL}keys/1.json (HTTP ${selfProbe})`);
   if (failed) return finish(server);
 
-  // ---- 0b, then 1: install a Version that does not ship the runtime, then update to A. The A tree stays unpacked
-  // for this scenario's own Node (the host extracts it, as install.sh does). The update to A is what renders,
-  // enables and starts morndo-sessions.service; the rest of the story continues from A.
+  // ---- 0b, then 1: install the released updater (stamped VERSION_BEFORE; it does not ship the runtime), join
+  // the node — that updater's safe point includes a rendered node unit — and let it apply the update to A.
+  // It renders morndo-sessions.service and does not start it. A's updater, at the first tick, brings the unit
+  // up. The session story starts only after that. The A tree stays unpacked for this scenario's own Node.
   const tree = join(E2E, "tree-a");
   if (!existsSync(join(tree, "bin", "morndo"))) {
     check("1-install", false, `the unpacked A tree is not at ${tree}`);
@@ -448,25 +450,39 @@ async function main(): Promise<number> {
     `a Version without the runtime installs no sessions unit (the unit file is ${existsSync(sessionsUnit) ? "present" : "absent"})`);
   if (failed) { journals("0b-install"); return finish(server); }
 
+  check("0b-fleet-up", await waitHealthy("fleet", VERSION_BEFORE, 90_000), `the fleet answers its health at ${VERSION_BEFORE} before the join`);
+  if (failed) { journals("0b-fleet"); return finish(server); }
+  const added = command("0b-node-add", MORNDO_FLEET, ["node", "add", NODE_NAME]);
+  const joinLine = added.out.split("\n").find(l => l.startsWith("morndo-join:1:")) ?? "";
+  const joined = joinLine === "" ? { code: 1, out: "", err: `no join string in: ${added.out}` }
+    : command("0b-node-join", MORNDO_NODE, ["join", joinLine], { timeoutMs: 60_000 });
+  check("0b-node-joined", joined.code === 0 && joined.out.includes("Joined the fleet"),
+    `node add/join on ${VERSION_BEFORE}: ${firstLines(joined)}`);
+  if (failed) { journals("0b-join"); return finish(server); }
+  run("systemctl", ["--user", "start", "morndo-node.service"]);
+  check("0b-node-up", await waitHealthy("node", VERSION_BEFORE, 90_000), `the node answers at ${VERSION_BEFORE} before the update`);
+  if (failed) { journals("0b-node"); return finish(server); }
+
   const toA = command("1-install", MORNDO, ["update", "--yes"], { timeoutMs: 15 * 60_000 });
   check("1-install", toA.code === 0 && toA.out.includes(`Committed ${VERSION_A}.`),
     `the update to ${VERSION_A} exited ${toA.code}: ${firstLines(toA)}`);
-  const enabled = run("systemctl", ["--user", "is-enabled", "morndo-sessions.service"]);
-  check("1-sessions-brought", existsSync(sessionsUnit) && enabled.code === 0 && unitActive("morndo-sessions.service") && (await sessionsVersion()) === VERSION_A,
-    `morndo-sessions.service after the update to ${VERSION_A}: unit file ${existsSync(sessionsUnit)}, is-enabled exited ${enabled.code} (${(enabled.out || enabled.err).trim()}), active ${unitActive("morndo-sessions.service")}, socket ${await sessionsVersion()}`);
+  const left = run("systemctl", ["--user", "is-enabled", "morndo-sessions.service"]);
+  check("1-sessions-not-started", existsSync(sessionsUnit) && left.code !== 0 && !unitActive("morndo-sessions.service"),
+    `the released updater left morndo-sessions.service unstarted: unit file ${existsSync(sessionsUnit)}, is-enabled exited ${left.code} (${(left.out || left.err).trim()}), active ${unitActive("morndo-sessions.service")}`);
   if (failed) { journals("1-install"); return finish(server); }
 
-  // install waits for health only on a joined machine: the fleet the join dials may still be starting
-  check("1-fleet-up", await waitHealthy("fleet", VERSION_A, 90_000), "the fleet answers its health at 0.1.0 before the join");
+  const tick = command("1-first-tick", "systemctl", ["--user", "start", "morndo-update.service"], { timeoutMs: 180_000 });
+  const enabled = run("systemctl", ["--user", "is-enabled", "morndo-sessions.service"]);
+  check("1-sessions-brought", tick.code === 0 && existsSync(sessionsUnit) && enabled.code === 0 && unitActive("morndo-sessions.service") && (await sessionsVersion()) === VERSION_A,
+    `A's first tick (exit ${tick.code}) brings morndo-sessions.service up: unit file ${existsSync(sessionsUnit)}, is-enabled exited ${enabled.code} (${(enabled.out || enabled.err).trim()}), active ${unitActive("morndo-sessions.service")}, socket ${await sessionsVersion()}; ${firstLines(tick)}`);
+  if (failed) { journals("1-tick-sessions"); return finish(server); }
+
+  check("1-fleet-up", await waitHealthy("fleet", VERSION_A, 90_000), "the fleet answers its health at 0.1.0");
   if (failed) { journals("1-fleet"); return finish(server); }
-  const added = command("1-node-add", MORNDO_FLEET, ["node", "add", NODE_NAME]);
-  const joinLine = added.out.split("\n").find(l => l.startsWith("morndo-join:1:")) ?? "";
-  const joined = joinLine === "" ? { code: 1, out: "", err: `no join string in: ${added.out}` }
-    : command("1-node-join", MORNDO_NODE, ["join", joinLine], { timeoutMs: 60_000 });
-  check("1-node-joined", joined.code === 0 && joined.out.includes("Joined the fleet"),
-    `node add/join: ${firstLines(joined)}`);
+  const nodeConfig = join(HOME, ".config/morndo-node/config.json");
+  check("1-node-joined", existsSync(nodeConfig) && await waitHealthy("node", VERSION_A, 90_000),
+    `the node joined before the update is online at ${VERSION_A} (status ${nodeVersion() ?? "none"})`);
   if (failed) { journals("1-join"); return finish(server); }
-  run("systemctl", ["--user", "start", "morndo-node.service"]);
   await servicesAt("1-services-healthy", VERSION_A);
   if (failed) { journals("1-services"); return finish(server); }
 
