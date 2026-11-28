@@ -25,7 +25,7 @@ const server = http.createServer((req, res) => {
     const name = url.pathname.slice("/__ctl/".length);
     if (name === "pause") state.paused = true;
     else if (name === "resume") { state.paused = false; release(); }
-    else if (name === "down") { state.down = true; for (const s of sockets) s.destroy(); }
+    else if (name === "down") { state.down = true; res.on("finish", () => { for (const s of sockets) s.destroy(); }); }
     else if (name === "up") state.down = false;
     else if (name === "feedoff") state.feedOff = true;
     else if (name === "feedon") state.feedOff = false;
