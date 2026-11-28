@@ -1,0 +1,259 @@
+// Session ops on the node (ADR-0046, D2–D4). The executor is the fleet's request. The daemon is in-process. Each
+// refusal below is the op's own code; today the executor answers unknown_op because the ops are not wired.
+import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { delimiter, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Reply } from "../src/ops/executor.ts";
+import { CHECK } from "../src/ops/args.ts";
+import { startFakeSessiond, type FakeSessiond } from "./fake-sessiond.ts";
+import { tempHome } from "./helpers.ts";
+import { opsHarness, type Harness } from "./ops-harness.ts";
+
+const ADA = "ada-lane";
+const BEA = "bea-cole";
+const AS = { personId: ADA };
+const SESSION_OPS = [
+  "session.create", "session.list", "session.get", "session.send", "session.answer", "session.interrupt",
+  "session.stop", "session.restart", "session.remove", "session.setModel", "session.setPermissionMode",
+  "session.history", "session.item", "session.action", "session.input", "session.resize",
+];
+
+const stops: (() => Promise<void> | void)[] = [];
+let snap: Record<string, string | undefined> = {};
+
+beforeEach(() => {
+  snap = { PATH: process.env.PATH, HOME: process.env.HOME, MORNDO_SESSIOND_SOCKET: process.env.MORNDO_SESSIOND_SOCKET };
+});
+afterEach(async () => {
+  vi.useRealTimers();
+  for (const stop of stops.splice(0).reverse()) await stop();
+  for (const [key, value] of Object.entries(snap)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+});
+
+type World = { home: string; work: string; daemon: FakeSessiond; h: Harness };
+
+async function world(o: { refuse?: boolean; account?: string } = {}): Promise<World> {
+  const { home, cleanup } = tempHome("morndo-sop-");
+  const work = join(home, "work");
+  mkdirSync(work, { recursive: true });
+  if (o.account) mkdirSync(join(home, ".claude-accounts", o.account), { recursive: true });
+  const bin = join(home, ".local", "bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "morndo-sessiond"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  process.env.HOME = home;
+  process.env.PATH = `${bin}${delimiter}${process.env.PATH ?? ""}`;
+  const daemon = await startFakeSessiond(join("/tmp", `sd-${randomBytes(3).toString("hex")}`, "s.sock"), { refuse: o.refuse === true });
+  process.env.MORNDO_SESSIOND_SOCKET = daemon.socketPath;
+  const h = opsHarness({ home, socket: `s${randomBytes(3).toString("hex")}` });
+  if (!o.refuse) {
+    const listed = await daemon.direct("session.list", {});
+    if (!listed || typeof listed !== "object" || !("sessions" in listed)) throw new Error("the in-process session daemon did not answer session.list");
+  }
+  stops.push(async () => { h.close(); await daemon.close(); cleanup(); });
+  return { home, work, daemon, h };
+}
+
+function shown(reply: Reply): string {
+  return JSON.stringify(reply);
+}
+
+function createArgs(work: string, over: Record<string, unknown> = {}) {
+  return { as: AS, title: "notes", cwd: work, engine: "claude", ...over };
+}
+
+describe("session ops against the daemon", () => {
+  it("checks every session op's arguments", async () => {
+    const checkers = CHECK as Record<string, ((a: unknown) => unknown) | undefined>;
+    expect(SESSION_OPS.filter(op => typeof checkers[op] !== "function")).toEqual([]);
+    const check = checkers["session.create"];
+    if (!check) return;
+    const good = { as: AS, title: "notes", cwd: "/work/notes", engine: "claude" };
+    expect(check(good)).not.toBeNull();
+    expect(check({ ...good, title: "a\u0001b" })).toBeNull();
+    expect(check({ ...good, title: "n".repeat(201) })).toBeNull();
+    expect(check({ ...good, title: "" })).toBeNull();
+  });
+
+  it("opens one daemon connection per person and reuses it", async () => {
+    const { daemon, h } = await world();
+    const first = await h.call("session.list", { as: AS });
+    expect(first.ok, shown(first)).toBe(true);
+    const again = await h.call("session.list", { as: AS });
+    expect(again.ok, shown(again)).toBe(true);
+    expect(daemon.calls.filter(c => c.method === "initialize" && c.by === ADA)).toHaveLength(1);
+    const other = await h.call("session.list", { as: { personId: BEA } });
+    expect(other.ok, shown(other)).toBe(true);
+    expect(daemon.calls.filter(c => c.method === "initialize" && c.by === BEA)).toHaveLength(1);
+  });
+
+  it("keeps at most 32 daemon connections and closes the least recently used", async () => {
+    const { daemon, h } = await world();
+    const first = await h.call("session.list", { as: { personId: "person-00" } });
+    expect(first.ok, shown(first)).toBe(true);
+    for (let i = 1; i < 33; i++) {
+      const reply = await h.call("session.list", { as: { personId: `person-${String(i).padStart(2, "0")}` } });
+      expect(reply.ok, shown(reply)).toBe(true);
+    }
+    expect(daemon.openNames().length).toBeLessThanOrEqual(32);
+    expect(daemon.openNames()).not.toContain("person-00");
+  });
+
+  it("closes a person's daemon connection after 10 minutes without use", async () => {
+    const { daemon, h } = await world();
+    vi.useFakeTimers();
+    const reply = await h.call("session.list", { as: AS });
+    expect(reply.ok, shown(reply)).toBe(true);
+    expect(daemon.openNames()).toContain(ADA);
+    await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
+    expect(daemon.openNames()).not.toContain(ADA);
+  });
+
+  it("maps a daemon refusal to rejected, not executed, and keeps the daemon's code and message", async () => {
+    const { daemon, h, work } = await world();
+    daemon.failNext("session.create", { code: -32602, message: "cwd is not a path" });
+    const reply = await h.call("session.create", createArgs(work), { key: "hub:reject" });
+    expect(reply.ok, shown(reply)).toBe(false);
+    if (reply.ok) return;
+    expect(reply.error).toMatchObject({
+      code: "rejected", executed: "no", message: "cwd is not a path", detail: { rpcCode: -32602 },
+    });
+  });
+
+  it("maps a lost daemon connection to internal, executed maybe", async () => {
+    const { daemon, h } = await world();
+    daemon.dropNext("session.send");
+    const reply = await h.call("session.send", { as: AS, sessionId: "3f1c2d4e-5b6a-4c7d-8e9f-0a1b2c3d4e5f", text: "hello" }, { key: "hub:drop" });
+    expect(reply.ok, shown(reply)).toBe(false);
+    if (reply.ok) return;
+    expect(reply.error).toMatchObject({ code: "internal", executed: "maybe" });
+  });
+
+  it("answers unavailable and does not open a tmux window when the daemon is not answering", async () => {
+    const { h, work } = await world({ refuse: true });
+    const reply = await h.call("session.create", createArgs(work), { key: "hub:down" });
+    expect(reply.ok, shown(reply)).toBe(false);
+    if (reply.ok) return;
+    expect(reply.error).toMatchObject({ code: "unavailable", executed: "no" });
+    let windows = "";
+    try { windows = execFileSync("tmux", ["-L", h.config.policy.tmuxSocket ?? "", "list-windows", "-F", "#{window_name}"], { encoding: "utf8" }); }
+    catch { windows = ""; }
+    expect(windows).toBe("");
+  });
+
+  it("refuses a session in a deny-root directory and a path that is not a directory", async () => {
+    const { home, h, daemon } = await world();
+    const ssh = join(home, ".ssh");
+    mkdirSync(ssh);
+    const denied = await h.call("session.create", createArgs(ssh), { key: "hub:denied" });
+    expect(denied.ok, shown(denied)).toBe(false);
+    if (!denied.ok) expect(denied.error).toMatchObject({ code: "denied", executed: "no" });
+    expect(daemon.calls.filter(c => c.method === "session.create")).toHaveLength(0);
+    const file = join(home, "work", "notes.txt");
+    writeFileSync(file, "x");
+    const notDir = await h.call("session.create", createArgs(file), { key: "hub:file" });
+    expect(notDir.ok, shown(notDir)).toBe(false);
+    if (!notDir.ok) expect(notDir.error.code).toBe("bad_args");
+    const missing = await h.call("session.create", createArgs(join(home, "missing-dir")), { key: "hub:missing" });
+    expect(missing.ok, shown(missing)).toBe(false);
+    if (!missing.ok) expect(missing.error.code).toBe("bad_args");
+  });
+
+  it("refuses a title that is empty, longer than 200 characters, or contains a control character", async () => {
+    const { h, work, daemon } = await world();
+    for (const title of ["", "n".repeat(201), "a\u0001b"]) {
+      const reply = await h.call("session.create", createArgs(work, { title }), { key: `hub:title-${title.length}` });
+      expect(reply.ok, shown(reply)).toBe(false);
+      if (!reply.ok) expect(reply.error.code).toBe("bad_args");
+    }
+    expect(daemon.calls.filter(c => c.method === "session.create")).toHaveLength(0);
+  });
+
+  it("refuses an account the node does not have", async () => {
+    const { h, work } = await world();
+    const reply = await h.call("session.create", createArgs(work, { account: "nope" }), { key: "hub:nope" });
+    expect(reply.ok, shown(reply)).toBe(false);
+    if (reply.ok) return;
+    expect(reply.error.code).toBe("bad_args");
+  });
+
+  it("starts claude with that account's home as CLAUDE_CONFIG_DIR and nothing else from the hub", async () => {
+    const { home, h, work, daemon } = await world({ account: "ada" });
+    const accountHome = join(home, ".claude-accounts", "ada");
+    const reply = await h.call("session.create", createArgs(work, {
+      account: "ada", model: "sonnet-test", effort: "low", permissionMode: "default", prompt: "remember the note",
+    }), { key: "hub:ada" });
+    expect(reply.ok, shown(reply)).toBe(true);
+    if (!reply.ok) return;
+    expect(reply.result).toMatchObject({ sessionId: expect.any(String), laneId: expect.stringMatching(/^pc\.session\.[A-Za-z0-9_-]+$/) });
+    const created = daemon.calls.filter(c => c.method === "session.create");
+    expect(created).toHaveLength(1);
+    const env = created[0]?.params.env as Record<string, unknown> | undefined;
+    expect(env?.CLAUDE_CONFIG_DIR).toBe(accountHome);
+    expect(Object.keys(env ?? {}).filter(key => key !== "CLAUDE_CONFIG_DIR")).toEqual([]);
+    expect(created[0]?.params.claude).toEqual({ model: "sonnet-test", effort: "low", permissionMode: "default" });
+    const sent = daemon.calls.filter(c => c.method === "session.send");
+    expect(sent.map(c => c.params.text)).toEqual(["remember the note"]);
+  });
+
+  it("uses the main account's Claude home as CLAUDE_CONFIG_DIR", async () => {
+    const { home, h, work, daemon } = await world();
+    const main = join(home, ".claude");
+    mkdirSync(main, { recursive: true });
+    const reply = await h.call("session.create", createArgs(work, { account: "main" }), { key: "hub:main" });
+    expect(reply.ok, shown(reply)).toBe(true);
+    if (!reply.ok) return;
+    const created = daemon.calls.find(c => c.method === "session.create");
+    expect((created?.params.env as { CLAUDE_CONFIG_DIR?: string } | undefined)?.CLAUDE_CONFIG_DIR).toBe(main);
+  });
+
+  it("creates one session and sends the prompt once when the same key is retried", async () => {
+    const { h, work, daemon } = await world({ account: "ada" });
+    const args = createArgs(work, { account: "ada", prompt: "remember the note" });
+    const first = await h.call("session.create", args, { key: "hub:once" });
+    expect(first.ok, shown(first)).toBe(true);
+    const second = await h.call("session.create", args, { key: "hub:once" });
+    expect(second.ok, shown(second)).toBe(true);
+    if (first.ok && second.ok) expect(second.result).toEqual(first.result);
+    expect(daemon.calls.filter(c => c.method === "session.create")).toHaveLength(1);
+    expect(daemon.calls.filter(c => c.method === "session.send")).toHaveLength(1);
+  });
+
+  it("does not create a second session when the same key is retried with a different prompt", async () => {
+    const { h, work, daemon } = await world({ account: "ada" });
+    const first = await h.call("session.create", createArgs(work, { account: "ada", prompt: "one" }), { key: "hub:diff" });
+    expect(first.ok, shown(first)).toBe(true);
+    const second = await h.call("session.create", createArgs(work, { account: "ada", prompt: "two" }), { key: "hub:diff" });
+    expect(second.ok, shown(second)).toBe(false);
+    if (!second.ok) expect(second.error).toMatchObject({ code: "uncertain", executed: "maybe" });
+    expect(daemon.calls.filter(c => c.method === "session.create")).toHaveLength(1);
+    expect(daemon.calls.filter(c => c.method === "session.send").map(c => c.params.text)).toEqual(["one"]);
+  });
+
+  it("runs session.input and session.resize without a key", async () => {
+    const { daemon, h } = await world();
+    const made = await daemon.direct("session.create", { title: "shell", cwd: h.config.home, engine: "pty", pty: { cols: 80, rows: 24, command: ["sh"] } }) as { sessionId?: string };
+    expect(typeof made.sessionId).toBe("string");
+    const input = await h.call("session.input", { as: AS, sessionId: made.sessionId, data: "aGk=" });
+    expect(input.ok, shown(input)).toBe(true);
+    const resize = await h.call("session.resize", { as: AS, sessionId: made.sessionId, cols: 100, rows: 40 });
+    expect(resize.ok, shown(resize)).toBe(true);
+    expect(daemon.calls.filter(c => c.method === "session.input").map(c => c.params.data)).toEqual(["aGk="]);
+    expect(daemon.calls.filter(c => c.method === "session.resize").map(c => ({ cols: c.params.cols, rows: c.params.rows }))).toEqual([{ cols: 100, rows: 40 }]);
+  });
+
+  it("rejects a key on session.input and session.resize", async () => {
+    const { h } = await world();
+    const sessionId = "3f1c2d4e-5b6a-4c7d-8e9f-0a1b2c3d4e5f";
+    const input = await h.call("session.input", { as: AS, sessionId, data: "aGk=" }, { key: "hub:keys" });
+    expect(input.ok, shown(input)).toBe(false);
+    if (!input.ok) expect(input.error.code).toBe("bad_args");
+    const resize = await h.call("session.resize", { as: AS, sessionId, cols: 80, rows: 24 }, { key: "hub:size" });
+    expect(resize.ok, shown(resize)).toBe(false);
+    if (!resize.ok) expect(resize.error.code).toBe("bad_args");
+  });
+});
