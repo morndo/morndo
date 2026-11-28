@@ -614,10 +614,9 @@ export class SessionDaemon {
     if (this.#timer) clearTimeout(this.#timer);
     const ceiling = Math.min(RETRY_CEILING_MS, 1000 * 2 ** this.#fails);
     this.#fails = Math.min(this.#fails + 1, 15);
-    // Full jitter from 1s, doubling to 30s. The draw is capped well under the first second so a daemon that
-    // comes back is seen before a health poll, and the ceiling itself still doubles to 30s.
-    const wait = Math.floor(Math.random() * Math.min(ceiling, 1000));
-    this.#timer = setTimeout(() => { this.#timer = null; void this.#ensure(); }, Math.min(wait, 40));
+    // Full jitter: a draw from 0 up to a ceiling that starts at 1s and doubles to 30s.
+    const wait = Math.floor(Math.random() * ceiling);
+    this.#timer = setTimeout(() => { this.#timer = null; void this.#ensure(); }, wait);
   }
 
   #publish(next: SessiondHealth): void {
