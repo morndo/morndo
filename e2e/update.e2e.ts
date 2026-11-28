@@ -97,7 +97,13 @@ function cleanUp(): void {
     }
     containerStarted = false;
   }
-  if (scratch !== null && process.env.E2E_KEEP !== "1") { rmSync(scratch, { recursive: true, force: true }); scratch = null; }
+  if (scratch !== null && process.env.E2E_KEEP !== "1") {
+    // The released tree keeps the folder modes its files.json records (units/ and trust/ are 0555), so the write bit
+    // comes back before the scratch is removed, as the build does for a scratch that failed.
+    spawnSync("chmod", ["-R", "u+w", scratch]);
+    rmSync(scratch, { recursive: true, force: true });
+    scratch = null;
+  }
 }
 for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143]] as const) {
   process.on(signal, () => {
