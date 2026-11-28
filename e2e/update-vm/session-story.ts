@@ -4,7 +4,7 @@
 import { createConnection } from "node:net";
 
 // What the updater's probe reads (S6): `initialize` on the socket, the version the daemon says.
-export type Rpc = { result?: Record<string, any>; error?: { code?: number; message?: string } };   // eslint-disable-line @typescript-eslint/no-explicit-any
+export type Rpc = { result?: Record<string, any>; error?: { code?: number; message?: string } };
 export function sessionsRpc(socketPath: string, method: string | null, params: Record<string, unknown> = {}, timeoutMs = 10_000): Promise<{ init: Rpc | null; answer: Rpc | null }> {
   return new Promise(resolve => {
     let init: Rpc | null = null, settled = false, buffered = "";
