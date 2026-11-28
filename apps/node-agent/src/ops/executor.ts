@@ -63,15 +63,10 @@ export type ExecutorDeps = {
   afterEffect?: (key: string) => void;
 };
 
-// A replay answers with what was stored. session.action's stored copy keeps the action's identity and drops `input`:
-// the tool command is the request, and a repeat does not need it sitting in the database for a week.
-export function storedOutcome(op: OpName, result: unknown): unknown {
-  if (op !== "session.action" || result === null || typeof result !== "object") return result;
-  const action = (result as { action?: unknown }).action;
-  if (action === null || typeof action !== "object" || Array.isArray(action)) return result;
-  const rest = { ...(action as Record<string, unknown>) };
-  delete rest.input;
-  return { ...(result as Record<string, unknown>), action: rest };
+// A replay answers with what was stored. session.action is a read, so nothing is stored for it: a retry runs it
+// again and the answer still holds `input`.
+export function storedOutcome(_op: OpName, result: unknown): unknown {
+  return result;
 }
 
 export class OpExecutor {
@@ -101,8 +96,8 @@ export class OpExecutor {
     if (args === null) return fail("bad_args", `arguments that don't fit ${op}`);
     const keyed = KEYED_OPS.has(op);
     if (keyed && !validKey(req.key)) return fail("bad_args", `${op} needs a key`);
-    // session.item is a read. A key on it is ignored, the same way the fleet ignores one, so a caller that always sends a key still gets the item.
-    if (!keyed && req.key !== undefined && op !== "session.item") return fail("bad_args", `${op} takes no key`);
+    // session.item and session.action are reads. A key on either is ignored, so a caller that always sends a key still gets the answer.
+    if (!keyed && req.key !== undefined && op !== "session.item" && op !== "session.action") return fail("bad_args", `${op} takes no key`);
     if (entry.kind === "read") return entry.run(args);
     return this.#effect(op, entry, args, keyed ? req.key : undefined, deadline);
   }

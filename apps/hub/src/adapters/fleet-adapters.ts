@@ -198,6 +198,9 @@ export function fleetPorts(client: FleetClient, o: { files: LocalFileStore | nul
       for (const n of nodes) if (n.status === "online" && !view.has(n.name)) behind.add(n.name);
       for (const l of lanes) {
         if (l.workerId === null || view.status(l.node) !== "online") continue;
+        // A session lane is not a pane. Its worker id never matches an inventory row, and asking again every poll
+        // is what made the roster re-read a node whose only new lane was a session.
+        if (parseWorkerId(l.workerId) === null) continue;
         if (view.pane(l.workerId)?.window !== l.name) behind.add(l.node);
       }
       for (const p of view.all()) {

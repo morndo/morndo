@@ -59,7 +59,6 @@ export const EFFECT_FIELDS: { readonly [O in OpName]?: readonly string[] } = {
   "session.remove": ["sessionId"],
   "session.setModel": ["sessionId", "model"],
   "session.setPermissionMode": ["sessionId", "mode"],
-  "session.action": ["sessionId", "actionId"],
 };
 
 export const argsHash = (op: string, args: unknown): string => {

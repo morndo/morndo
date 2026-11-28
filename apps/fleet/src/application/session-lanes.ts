@@ -15,9 +15,10 @@ export type SessionClientMsg =
   | { t: "end"; node: string; sessionId: string; reason: string };
 
 type Client = { ws: WebSocket; node: string; sessionId: string; lastSent: number; watching: boolean };
+type Held = { seq: number; event: unknown };
 type NodeSub = {
   node: string; sessionId: string; subId: string; credit: number; lastDelivered: number; clients: Set<Client>;
-  held: boolean; snapshot?: unknown;
+  held: boolean; snapshot?: unknown; snapSeq: number; events: Held[];
 };
 
 export class SessionLanes {
@@ -64,16 +65,17 @@ export class SessionLanes {
     const client: Client = { ws, node: msg.node, sessionId: msg.sessionId, lastSent: seen, watching: false };
     let sub = this.#subs.get(key);
     if (!sub) {
-      sub = { node: msg.node, sessionId: msg.sessionId, subId: randomBytes(8).toString("hex"), credit: GRANT, lastDelivered: seen, clients: new Set(), held: false };
+      sub = {
+        node: msg.node, sessionId: msg.sessionId, subId: randomBytes(8).toString("hex"), credit: GRANT, lastDelivered: seen,
+        clients: new Set(), held: false, snapSeq: 0, events: [],
+      };
       this.#subs.set(key, sub);
       this.#bySub.set(sub.subId, sub);
       this.#send(sub.node, {
         v: 1, t: "session.sub", subId: sub.subId, sessionId: sub.sessionId, credit: GRANT,
         ...(fromSeq > 0 ? { fromSeq } : {}),
       });
-    } else if (sub.snapshot !== undefined) {
-      this.#write(ws, { t: "snapshot", node: sub.node, sessionId: sub.sessionId, snapshot: sub.snapshot });
-    }
+    } else this.#catchUp(ws, sub, client, fromSeq);
     sub.clients.add(client);
     ws.on("close", () => {
       sub?.clients.delete(client);
@@ -84,17 +86,19 @@ export class SessionLanes {
 
   // The node's daemon answered again. Subscriptions ended by its restart subscribe from the last seq, plus one.
   daemonUp(node: string): void {
-    for (const sub of this.#subs.values()) {
-      if (sub.node !== node || !sub.held || sub.clients.size === 0 || !this.#sessions(sub.node)) continue;
+    for (const sub of [...this.#subs.values()]) {
+      if (sub.node !== node || !sub.held || sub.clients.size === 0) continue;
+      if (!this.#sessions(sub.node)) { this.#release(sub); continue; }
       sub.held = false;
       this.#resub(sub);
     }
   }
 
-  // The node connected again. Subscribe from the last seq a client was given, plus one.
+  // The node connected again. A hello that does not name sessions ends the subscription here, with no frame to the node.
   welcome(node: string): void {
-    for (const sub of this.#subs.values()) {
-      if (sub.node !== node || sub.clients.size === 0 || !this.#sessions(sub.node)) continue;
+    for (const sub of [...this.#subs.values()]) {
+      if (sub.node !== node || sub.clients.size === 0) continue;
+      if (!this.#sessions(sub.node)) { this.#release(sub); continue; }
       this.#resub(sub);
     }
   }
@@ -133,6 +137,7 @@ export class SessionLanes {
       const floor = snap && typeof snap.session?.lastSeq === "number" ? snap.session.lastSeq : 0;
       if (floor > sub.lastDelivered) sub.lastDelivered = floor;
       sub.snapshot = msg.snapshot;
+      sub.snapSeq = floor;
       this.#fan(sub, { t: "snapshot", node: sub.node, sessionId: sub.sessionId, snapshot: msg.snapshot });
       return "ok";
     }
@@ -143,6 +148,8 @@ export class SessionLanes {
     if (sub.credit <= 0) return "close";
     sub.credit -= 1;
     sub.lastDelivered = seq;
+    sub.events.push({ seq, event: msg.event });
+    if (sub.events.length > 2000) sub.events.shift();
     this.#fan(sub, { t: "ev", node: sub.node, sessionId: sub.sessionId, seq, event: msg.event });
     if (sub.clients.size === 0) { this.#drop(sub); return "ok"; }
     if (sub.credit === 0) this.#grant(sub);
@@ -186,12 +193,41 @@ export class SessionLanes {
     }
   }
 
-  // Credit that has been spent while a client is still buffering is handed back on this turn, so the burst can
-  // reach the buffer limit. An idle client (nothing buffered) waits for the timer, and one more event before it
-  // closes the node: that is the grant being exceeded, not a slow reader.
+  // A joiner with no fromSeq gets the snapshot as it stands and every event after it. A joiner that names a fromSeq
+  // is replayed from there. Both happen before the client is added, so the next live event is not also a replay.
+  #catchUp(ws: WebSocket, sub: NodeSub, client: Client, fromSeq: number): void {
+    if (fromSeq > 0) {
+      client.lastSent = fromSeq - 1;
+      for (const ev of sub.events) {
+        if (ev.seq < fromSeq) continue;
+        this.#write(ws, { t: "ev", node: sub.node, sessionId: sub.sessionId, seq: ev.seq, event: ev.event });
+        client.lastSent = ev.seq;
+      }
+      return;
+    }
+    if (sub.snapshot !== undefined) {
+      this.#write(ws, { t: "snapshot", node: sub.node, sessionId: sub.sessionId, snapshot: sub.snapshot });
+      client.lastSent = sub.snapSeq;
+    }
+    for (const ev of sub.events) {
+      if (ev.seq <= client.lastSent) continue;
+      this.#write(ws, { t: "ev", node: sub.node, sessionId: sub.sessionId, seq: ev.seq, event: ev.event });
+      client.lastSent = ev.seq;
+    }
+  }
+
+  // Credit that has been spent is handed back once every client has drained. A client that is still buffering
+  // is falling behind, so it does not earn the node another grant.
   #grant(sub: NodeSub): void {
-    const growing = [...sub.clients].some(c => c.ws.readyState === c.ws.OPEN && c.ws.bufferedAmount > 0);
-    if (!growing) { this.#refill(sub); return; }
+    if (this.#behind(sub)) { this.#refill(sub); return; }
+    this.#give(sub);
+  }
+
+  #behind(sub: NodeSub): boolean {
+    return [...sub.clients].some(c => c.ws.readyState === c.ws.OPEN && c.ws.bufferedAmount > 0);
+  }
+
+  #give(sub: NodeSub): void {
     sub.credit += GRANT;
     this.#send(sub.node, { v: 1, t: "session.credit", subId: sub.subId, n: GRANT });
   }
@@ -200,18 +236,22 @@ export class SessionLanes {
     const timer = setTimeout(() => {
       this.#grantTimers.delete(timer);
       if (!this.#subs.has(`${sub.node}\n${sub.sessionId}`) || sub.clients.size === 0) return;
-      const drained = [...sub.clients].some(c => c.ws.bufferedAmount < LIMITS.eventsBufferBytes);
-      if (!drained) { this.#refill(sub); return; }
-      sub.credit += GRANT;
-      this.#send(sub.node, { v: 1, t: "session.credit", subId: sub.subId, n: GRANT });
+      if (this.#behind(sub)) { this.#refill(sub); return; }
+      this.#give(sub);
     }, 15);
     this.#grantTimers.add(timer);
+  }
+
+  #release(sub: NodeSub): void {
+    this.#fan(sub, { t: "end", node: sub.node, sessionId: sub.sessionId, reason: "resync" });
+    this.#subs.delete(`${sub.node}\n${sub.sessionId}`);
+    this.#bySub.delete(sub.subId);
   }
 
   #drop(sub: NodeSub): void {
     this.#subs.delete(`${sub.node}\n${sub.sessionId}`);
     this.#bySub.delete(sub.subId);
-    this.#send(sub.node, { v: 1, t: "session.unsub", subId: sub.subId });
+    if (this.#sessions(sub.node)) this.#send(sub.node, { v: 1, t: "session.unsub", subId: sub.subId });
   }
 
   #write(ws: WebSocket, msg: SessionClientMsg): void {

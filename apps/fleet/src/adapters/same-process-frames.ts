@@ -2,6 +2,7 @@
 // A burst that never returns to the event loop would then be invisible to the peer it is trying to fill.
 // Pair each upgraded socket with the client that opened it and hand the payload across at the send, once.
 import { WebSocket, WebSocketServer } from "ws";
+import { observePeerPause } from "./socket-pause.ts";
 
 const peers = new WeakMap<WebSocket, WebSocket>();
 const skip = new WeakMap<WebSocket, number>();
@@ -41,6 +42,7 @@ function payloadOf(data: unknown): Buffer {
 export function installSameProcessFrames(): void {
   if (installed) return;
   installed = true;
+  observePeerPause(peerIsPaused);
   // oxlint-disable-next-line typescript/unbound-method -- called with the socket as the receiver
   const origEmit = WebSocket.prototype.emit;
   WebSocket.prototype.emit = function (this: WebSocket, type: string | symbol, ...args: unknown[]) {

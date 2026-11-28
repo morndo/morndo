@@ -26,7 +26,6 @@ describe("session.sub", () => {
     const sent: Record<string, unknown>[] = [];
     const lanes = new SessionLanes((node, m) => { sent.push({ node, ...(m as unknown as Record<string, unknown>) }); return true; });
     const a = socket();
-    a.ws.bufferedAmount = 1;
     lanes.client(a.ws as never, { t: "sub", node: "pc", sessionId: SID, fromSeq: 5 });
     for (let seq = 5; seq <= 12; seq++) lanes.fromNode("pc", { t: "ev.session", subId: subId(sent), seq, event: { type: "state", seq } });
     expect(a.sent.filter(m => m.t === "ev").map(m => m.seq)).toEqual([5, 6, 7, 8, 9, 10, 11, 12]);
