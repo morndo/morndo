@@ -13,8 +13,8 @@ const LANE = `pc.session.${SID}`;
 const STORE = "6b4e1a20-7c3d-4f5a-9b8e-1d2c3b4a5960";
 const AS = { personId: "ada-lane" };
 
-// Side effects carry a key. Reads do not. input and resize are side effects with no key, like keystrokes: a retry
-// would type twice, so they are never retried.
+// Side effects carry a key, except session.input and session.resize: a retry would write twice, so they are never
+// retried. session.action is a read, so it sits with the reads and a retry asks for the action again.
 const SESSION_OPS = [
   "session.create", "session.list", "session.get", "session.send", "session.answer", "session.interrupt",
   "session.stop", "session.restart", "session.remove", "session.setModel", "session.setPermissionMode",
@@ -22,9 +22,9 @@ const SESSION_OPS = [
 ] as const;
 const KEYED_SESSION_OPS = [
   "session.create", "session.send", "session.answer", "session.interrupt", "session.stop", "session.restart",
-  "session.remove", "session.setModel", "session.setPermissionMode", "session.action",
+  "session.remove", "session.setModel", "session.setPermissionMode",
 ] as const;
-const UNKEYED_SESSION_OPS = ["session.list", "session.get", "session.history", "session.item", "session.input", "session.resize"] as const;
+const UNKEYED_SESSION_OPS = ["session.list", "session.get", "session.history", "session.item", "session.action", "session.input", "session.resize"] as const;
 
 const summary = {
   sessionId: SID, laneId: LANE, title: "notes", engine: "claude", cwd: "/work/notes", state: "idle",

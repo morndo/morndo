@@ -216,15 +216,16 @@ export class SessionLanes {
     }
   }
 
-  // Credit that has been spent is handed back once every client has drained. A client that is still buffering
-  // is falling behind, so it does not earn the node another grant.
+  // Credit that has been spent is handed back once every client that is still reading has drained. A client that
+  // is buffering and still reading is falling behind, so it does not earn the node another grant. A paused socket
+  // is not that reader: it does not hold the grant back, and the buffer limit ends it.
   #grant(sub: NodeSub): void {
     if (this.#behind(sub)) { this.#refill(sub); return; }
     this.#give(sub);
   }
 
   #behind(sub: NodeSub): boolean {
-    return [...sub.clients].some(c => c.ws.readyState === c.ws.OPEN && c.ws.bufferedAmount > 0);
+    return [...sub.clients].some(c => c.ws.readyState === c.ws.OPEN && !this.#stuck(c.ws) && c.ws.bufferedAmount > 0);
   }
 
   #give(sub: NodeSub): void {

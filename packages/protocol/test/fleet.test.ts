@@ -59,7 +59,7 @@ describe("errors and keys", () => {
     expect([...KEYED_OPS].sort()).toEqual([
       "connections.narrow", "connections.priority", "connections.revoke", "connections.role",
       "file.put", "job.notice", "lane.start", "lane.stop", "memory.sync", "pane.send",
-      "session.action", "session.answer", "session.create", "session.interrupt", "session.remove", "session.restart",
+      "session.answer", "session.create", "session.interrupt", "session.remove", "session.restart",
       "session.send", "session.setModel", "session.setPermissionMode", "session.stop",
       "signin.start", "update.apply", "worktree.add",
     ]);
