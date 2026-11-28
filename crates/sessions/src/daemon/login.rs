@@ -507,6 +507,50 @@ mod tests {
     }
 
     #[test]
+    fn a_claude_on_the_sessions_path_is_not_run() {
+        let root = std::env::temp_dir().join(format!(
+            "m09lookup-{}",
+            &uuid::Uuid::new_v4().simple().to_string()[..8]
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("session-only")).unwrap();
+        std::fs::create_dir_all(root.join("login-path")).unwrap();
+        let cli = root.join("session-only").join("claude");
+        std::fs::write(&cli, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut base = BTreeMap::new();
+        base.insert("PATH".into(), root.join("login-path").display().to_string());
+        base.insert("HOME".into(), root.display().to_string());
+        let mut session = BTreeMap::new();
+        session.insert(
+            "PATH".into(),
+            root.join("session-only").display().to_string(),
+        );
+        let merged = with_session(base.clone(), &session);
+        assert_eq!(
+            merged.get("PATH").map(String::as_str),
+            Some(root.join("session-only").to_str().unwrap())
+        );
+        // The lookup is given the login environment, not the map the session's variables overwrote.
+        let found = find_agent(None, &base);
+        assert!(
+            !found.as_ref().ok().is_some_and(|path| path == &cli),
+            "a session's PATH must not choose the CLI the daemon runs"
+        );
+        if let Err(message) = found {
+            assert!(
+                !message.contains("session-only"),
+                "a session's PATH is not named in the error: {message}"
+            );
+            assert!(
+                message.contains(".local/bin"),
+                "the error names a fallback folder that was searched: {message}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn a_byte_that_is_not_utf8_is_skipped_and_a_reading_expires_after_ten_minutes() {
         let mut buf = BEGIN.to_vec();
         buf.extend_from_slice(b"GOOD=yes\0BAD=\xff\0");
