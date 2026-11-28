@@ -44,11 +44,88 @@ export function servicesFor(installer: Installer, version: string, installed: re
   return [...servicesForVersion(installed, installer.shipsSessionRuntime(version))];
 }
 
+// What `version`'s tree ships. A tree that is gone counts hub, fleet and node as shipped (they always were) and
+// sessions as not, unless the store recorded the set at commit time.
+function versionShipped(installer: Installer, store: UpdateStore, version: string, service: UpdateService): boolean {
+  const recorded = store.shippedServices(version);
+  if (recorded !== null) return recorded.includes(service);
+  const onTree = installer.shipsService(version, service);
+  if (onTree === null) return service !== "sessions";
+  return onTree;
+}
+
+/** The services `version`'s tree ships, for the record written beside a commit. */
+export function treeServices(installer: Installer, version: string): UpdateService[] {
+  const names: UpdateService[] = ["hub", "fleet", "node", "sessions"];
+  return names.filter(service => {
+    const onTree = installer.shipsService(version, service);
+    if (onTree === null) return service !== "sessions";
+    return onTree;
+  });
+}
+
+// New on this machine: some earlier Version was committed, and none of them shipped this service. A machine
+// with no earlier commit keeps the install's own choice, including a node that has not joined.
+function serviceIsNew(installer: Installer, store: UpdateStore, current: string, service: UpdateService): boolean {
+  const earlier = store.committedVersions().filter(version => version !== current);
+  if (earlier.length === 0) return false;
+  return !earlier.some(version => versionShipped(installer, store, version, service));
+}
+
+// Makes what runs match what the current Version ships for this machine. A shipped unit that is missing is
+// rendered. A service that is new here is enabled and started once, and the store records that, so a later
+// disable stays. A service already recorded is left as the person set it.
+export async function reconcileShipped(p: {
+  services: ServiceManager; installer: Installer; store: UpdateStore; clock: Clock;
+}): Promise<void> {
+  const current = p.installer.layout().current;
+  if (current === null) return;
+  // An older updater's swap links only the names it knew. The unit starts %h/.local/bin/<name>.
+  p.installer.linkLaunchers(current);
+  const installed = p.services.services();
+  const shipped = servicesFor(p.installer, current, installed);
+  const active = await p.services.active();
+  const brought = new Set(p.store.broughtServices());
+  for (const service of shipped) {
+    if (brought.has(service)) continue;
+    if (!installed.includes(service)) await p.services.renderUnits(current, { services: [service] });
+    if (!serviceIsNew(p.installer, p.store, current, service)) continue;
+    if (active.includes(service)) {
+      p.store.recordBrought(service, p.clock.now());
+      continue;
+    }
+    await p.services.enable([`morndo-${service}.service`], { now: false });
+    await p.services.start(service);
+    p.store.recordBrought(service, p.clock.now());
+  }
+}
+
+function noteBrought(deps: ApplyDeps, started: readonly UpdateService[]): void {
+  const current = deps.installer.layout().current;
+  if (current === null) return;
+  const brought = new Set(deps.store.broughtServices());
+  for (const service of started) {
+    if (brought.has(service)) continue;
+    if (!serviceIsNew(deps.installer, deps.store, current, service)) continue;
+    deps.store.recordBrought(service, deps.clock.now());
+  }
+}
+
 // Render `wanted`, retire a unit this Version does not run, and enable a unit that is new without starting it.
+// Retiring the session runtime first asks the daemon to stop every session.
 export async function placeUnits(deps: ApplyDeps, version: string, installed: readonly UpdateService[], wanted: readonly UpdateService[]): Promise<void> {
   await deps.services.renderUnits(version, { services: wanted });
   for (const s of installed) {
-    if (!wanted.includes(s)) await deps.services.retire(s);
+    if (wanted.includes(s)) continue;
+    if (s === "sessions") {
+      const ended = await deps.services.endSessions();
+      // systemd stops leftover keeper units itself. launchd cannot, so a keeper still running is named.
+      if (!ended.answered && ended.keepers.length > 0) {
+        console.error(`the session daemon did not answer; still running: ${ended.keepers.join(", ")}`);
+      }
+      deps.store.clearBrought("sessions");
+    }
+    await deps.services.retire(s);
   }
   const added = wanted.filter(s => !installed.includes(s));
   if (added.length > 0) await deps.services.enable(added.map(s => `morndo-${s}.service`), { now: false });
@@ -72,7 +149,7 @@ export type StepCtx = { deps: ApplyDeps; timing: ApplyTiming; u: StoredUpdate };
 
 const withKept = (u: StoredUpdate, next: Update): StoredUpdate =>
   ({ ...next, format: u.format, startedAt: u.startedAt, doneMarks: u.doneMarks, judgeBaseline: u.judgeBaseline,
-    backupOf: u.backupOf, attempt: u.attempt });
+    backupOf: u.backupOf, attempt: u.attempt, wasRunning: u.wasRunning ?? null });
 
 // Records the mark before the step it names runs. No-op when the record already stands there: a recovery picking
 // up at exactly this mark is in order, not out of it.
@@ -258,6 +335,20 @@ export async function baselineNow(deps: ApplyDeps, running: readonly UpdateServi
 
 const healthLine = (failure: { service: string; check: string }): string => `${failure.service}: ${failure.check}`;
 
+// The baseline a rollback judges: only the services it is about to start. Null stays null, so the caller reads a fresh one.
+function baselineFor(
+  baseline: Record<string, string[]> | null,
+  started: readonly UpdateService[],
+): Record<string, string[]> | null {
+  if (baseline === null) return null;
+  const out: Record<string, string[]> = {};
+  for (const service of started) {
+    const checks = baseline[service];
+    if (checks !== undefined) out[service] = checks;
+  }
+  return out;
+}
+
 // The services get the whole deadline to answer for their health. What the baseline names must pass, at the target
 // Version — a wrong binary is a wrong answer however healthy it looks.
 export async function waitHealthy(ctx: StepCtx, running: readonly UpdateService[], o: {
@@ -270,7 +361,10 @@ export async function waitHealthy(ctx: StepCtx, running: readonly UpdateService[
       const report = await ctx.deps.probe.health(s);
       if (report !== null) after.push(report);
     }
-    const judged = judgeHealth({ baseline: o.baseline, after, target: o.target });
+    // A service this update added has no baseline. It must answer, and `ready` must pass, at the target's version.
+    const baseline = { ...o.baseline };
+    for (const s of running) if (baseline[s] === undefined) baseline[s] = ["ready"];
+    const judged = judgeHealth({ baseline, after, target: o.target });
     if (judged.ok) return { ok: true };
     if (ctx.deps.clock.now() >= deadline) return { ok: false, reason: healthLine(judged.error) };
     await ctx.deps.sleeper.sleep(ctx.timing.pollMs);
@@ -426,7 +520,13 @@ export async function runRollback(ctx: StepCtx, o: {
     }
     const installed = [...deps.services.services()];
     const backSet = servicesFor(deps.installer, backText, installed);
-    const stopping = [...new Set([...o.running, ...installed])];
+    const remembered = ctx.u.wasRunning ?? null;
+    // The services the old Version had running. A record that did not keep them starts what the caller says is
+    // running, plus a service the old Version ships whose unit is gone (the update retired it).
+    const backStart = remembered !== null
+      ? backSet.filter(s => remembered.includes(s))
+      : backSet.filter(s => o.running.includes(s) || !installed.includes(s));
+    const stopping = [...new Set([...o.running, ...installed, ...backStart])];
     await stopServices(deps, stopping);
     // Again now that nothing runs: a revoke that landed between the check above and the stop lives only in the
     // database the restore would replace. Then the target's services start again and the rollback fails loudly.
@@ -449,10 +549,9 @@ export async function runRollback(ctx: StepCtx, o: {
         : ctx.u.preUpdate.previous === null ? null : formatVersion(ctx.u.preUpdate.previous),
     });
     for (const db of restores) deps.backup.restore(backupOf, db);
-    // A unit the target was not running (it was installed and left stopped) stays stopped.
-    const backStart = backSet.filter(s => o.running.includes(s));
+    // A unit the old Version was not running (it was installed and left stopped) stays stopped.
     await startServices(deps, backStart);
-    const baseline = o.baseline ?? await baselineNow(deps, backStart);
+    const baseline = baselineFor(o.baseline, backStart) ?? await baselineNow(deps, backStart);
     const healthy = await waitHealthy(ctx, backStart, { baseline, target: parseVersion(backText)! });
     if (!healthy.ok) return await failed(`${backText} did not come back healthy: ${healthy.reason}`);
     // Whole again: the hold comes off, the Version is bad here forever (RL7), the Alert says what happened.
@@ -509,6 +608,7 @@ export async function runCommit(ctx: StepCtx): Promise<{ kind: "committed"; vers
   const oldText = formatVersion(ctx.u.preUpdate.current);
   deps.hold.clear();
   deps.installer.setGood(targetText);
+  deps.store.recordShipped(targetText, treeServices(deps.installer, targetText));
   // §6.7: the baseline this attempt was judged against goes down with the commit, so the next boot apply judges
   // the services against what passed here — a machine that was already sick at this Version is not held to it.
   // judgeBaseline already has the owner path taken out, so that boot apply does not judge it.
@@ -544,6 +644,7 @@ export async function continueAfterSwap(ctx: StepCtx, o: {
     mark(ctx, "starting");
     holdForProbation(deps, o.running, { plan: planOf(ctx.u.migrations), version: formatVersion(ctx.u.target) });
     await startServices(deps, o.running);
+    noteBrought(deps, o.running);
     done(ctx, "starting");
     moveTo(ctx, "probation");
     const baseline = o.baseline ?? await baselineNow(deps, o.running);

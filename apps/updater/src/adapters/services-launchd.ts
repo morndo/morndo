@@ -10,7 +10,8 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } f
 import { join } from "node:path";
 import { UPDATE_SCOPE_SERVICES, type UpdateService } from "@morndo/domain";
 import type { ServiceManager } from "../application/ports.ts";
-import { updaterPaths } from "./paths.ts";
+import { sessionsSocket as sessionSocketPath, updaterPaths } from "./paths.ts";
+import { stopSessions } from "./session-client.ts";
 import { legacyService } from "./services-systemd.ts";
 import { foreignIn, placeUnits, type UnitDir } from "./unit-files.ts";
 
@@ -70,13 +71,15 @@ export class LaunchdServices implements ServiceManager {
   private readonly domainTarget: string;   // gui/<uid>: the user's domain, in launchctl's own spelling
   // runs = as read right after this adapter's own start: restarts() counts from here.
   private readonly runsAtStart = new Map<UpdateService, number>();
+  private readonly sessionsSocket: string;
 
-  constructor(o: { home: string; run?: Run; uid?: number; agentsDir?: string }) {
+  constructor(o: { home: string; run?: Run; uid?: number; agentsDir?: string; sessionsSocket?: string }) {
     this.home = o.home;
     this.agentsDir = o.agentsDir ?? join(o.home, "Library/LaunchAgents");
     this.releases = updaterPaths(o.home).releases;
     this.run = o.run ?? execFileRun;
     this.domainTarget = `gui/${o.uid ?? uidOf()}`;
+    this.sessionsSocket = o.sessionsSocket ?? sessionSocketPath(process.env, process.platform, o.uid ?? uidOf());
   }
 
   services(): UpdateService[] {
@@ -93,7 +96,23 @@ export class LaunchdServices implements ServiceManager {
   }
 
   async stop(s: UpdateService): Promise<void> {
-    await this.checked(["bootout", this.target(s)]);
+    const args = ["bootout", this.target(s)];
+    const out = await this.run("launchctl", args);
+    if (out.code === 0) return;
+    // bootout of a job that is not loaded exits 3, "No such process". It is already stopped.
+    if (out.code === 3 && /no such process/i.test(out.stderr)) return;
+    throw new Error(`launchctl ${args.join(" ")}: ${out.stderr.trim() !== "" ? out.stderr.trim() : `exit ${out.code}`}`);
+  }
+
+  async endSessions(): Promise<{ answered: boolean; keepers: string[] }> {
+    const ended = await stopSessions(this.sessionsSocket, 10_000);
+    if (ended.answered) return { answered: true, keepers: [] };
+    // launchd does not track a keeper the daemon detached. Name the ones still running; do not kill them.
+    const listed = await this.run("ps", ["-ax", "-o", "comm="]);
+    const keepers = listed.code === 0
+      ? listed.stdout.split("\n").map(line => line.trim()).filter(line => line.includes("morndo-keeper"))
+      : [];
+    return { answered: false, keepers };
   }
 
   async start(s: UpdateService): Promise<void> {

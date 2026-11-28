@@ -2,6 +2,8 @@
 
 **Phase: design, 2026-11-17. No product code.** This replaces the Slack-style desktop of [ADR-0006](../../adr/0006-slack-style-desktop-client.md) once it is decided. The target after the design is a native Mac app; its decision record comes with the proof of concept, not before.
 
+The hub now serves the first cockpit routes from its own records: `GET /api/cockpit/workspace`, `/sidebar`, `/lanes/{id}`, `/brief`, `/decisions`, `/models` and `/skills`, `WS /api/cockpit/feed`, and `POST /api/cockpit/actions` (refused until a command is supported). A thread or a decision by id is 404. Those answers follow `packages/cockpit-api`.
+
 Open the mockups in any browser. Each is one self-contained file:
 
 | File | What it shows |

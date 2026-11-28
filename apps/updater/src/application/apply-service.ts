@@ -13,7 +13,7 @@ import { ManifestSchema } from "@morndo/protocol";
 import { CHECKOUT_SENTENCE } from "./check-service.ts";
 import {
   ApplyInterrupted, type ApplyDeps, type ApplyTiming, type StepCtx, abandonAttempt, baselineBefore, continueAfterSwap,
-  done, finish, holdForProbation, mark, placeUnits, runRollback, servicesFor, startServices, stopServices, takeBackups,
+  done, finish, holdForProbation, mark, placeUnits, reconcileShipped, runRollback, servicesFor, startServices, stopServices, takeBackups,
   timingOf, waitHoldSeen, waitSafePoint,
 } from "./apply-steps.ts";
 import type {
@@ -54,6 +54,8 @@ export class ApplyService {
     hold: HoldWriter; applying: ApplyingMarker; installer: Installer; store: UpdateStore; clock: Clock;
     sleeper: Sleeper; alerts: AlertSink; verifier: Pick<Verifier, "sha256">; timing?: Partial<ApplyTiming>;
     state: UpdateStateSink; soakMinutes: number;
+    /** The disable switches are on: this run must not change what is running. The caller reads them. */
+    updatesOff?: boolean;
     /** §5.4's attempt id, when the caller brings none (the control plane's own applies): 16 random bytes, base64url. */
     mintAttempt: () => string;
   };
@@ -62,7 +64,7 @@ export class ApplyService {
     services: ServiceManager; probe: RoleProbe; schemas: SchemaInspector; backup: Backup; revocations: Revocations;
     hold: HoldWriter; applying: ApplyingMarker; installer: Installer; store: UpdateStore; clock: Clock;
     sleeper: Sleeper; alerts: AlertSink; verifier: Pick<Verifier, "sha256">; timing?: Partial<ApplyTiming>;
-    state: UpdateStateSink; soakMinutes: number; mintAttempt: () => string;
+    state: UpdateStateSink; soakMinutes: number; updatesOff?: boolean; mintAttempt: () => string;
   }) {
     this.#p = p;
   }
@@ -96,6 +98,9 @@ export class ApplyService {
     let running: UpdateService[] = [];
     let baseline: Record<string, string[]> | null = null;
     try {
+      // A service the current Version ships and that is new on this machine is brought up before this walk
+      // decides anything, including when nothing is staged: the tick that finds the machine up to date still runs.
+      if (this.#p.updatesOff !== true) await reconcileShipped({ services, installer, store, clock });
       const staged = store.staged();
       if (staged === null || !installer.has(staged.version)) return { kind: "nothing_staged" };
       const target = parseVersion(staged.version);
@@ -153,8 +158,10 @@ export class ApplyService {
       state.write({ state: "applying", version: oldText, target: staged.version, attempt, at: clock.now() });
       // A unit that is installed and not started (a node that has not joined) has nothing in flight.
       running = servicesFor(installer, oldText, installed).filter(s => active.includes(s));
-
       if (o.boot === true) return await bootApply(ctx, { staged: staged.version, oldText, plan: plan.value, running: next });
+      // What was running before the swap. The rollback starts this set, not whatever the target left running.
+      ctx.u = { ...ctx.u, wasRunning: [...running] };
+      store.saveUpdate(ctx.u);
 
       // §6.3: the machine's own word that nothing is in flight. Work in flight is never skipped, `--now` or not;
       // the poll ends at the drain's wall and the answer is deferred, with nothing written and nothing stopped.

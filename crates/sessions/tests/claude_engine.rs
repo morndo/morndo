@@ -967,3 +967,54 @@ fn the_projection_follows_model_and_permission_mode() {
         })
     );
 }
+
+#[test]
+fn a_result_while_a_request_is_open_cancels_it() {
+    let mut rig = Rig::new();
+    rig.handshake();
+    rig.user("ask");
+    rig.out(question_frame("req-2"));
+    let events = rig.out(json!({"type": "result", "subtype": "success", "is_error": false, "result": "done",
+        "total_cost_usd": 0.0, "duration_ms": 1, "num_turns": 1, "usage": {}, "permission_denials": [],
+        "queued_turn_count": 0, "user_message_uuids": []}));
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            Event::ActionResolved { action_id, resolution: Resolution::Cancelled, by: None } if action_id == "req-2"
+        )),
+        "a turn that ends cancels the open request: {events:?}"
+    );
+    assert!(rig.engine.checkpoint().open.is_empty());
+    assert_eq!(
+        events.iter().rev().find_map(|event| match event {
+            Event::State { state } => Some(*state),
+            _ => None,
+        }),
+        Some(SessionState::Idle)
+    );
+}
+
+#[test]
+fn an_interrupt_while_a_request_is_open_cancels_it() {
+    let mut rig = Rig::new();
+    rig.handshake();
+    rig.user("write");
+    rig.out(permission_frame("req-1"));
+    let events = rig.inp(
+        Tag::Interrupt { by: Some("mac".into()) },
+        json!({"type": "control_request", "request_id": "int-1", "request": {"subtype": "interrupt"}}),
+    );
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            Event::ActionResolved { action_id, resolution: Resolution::Cancelled, by: None } if action_id == "req-1"
+        )),
+        "an interrupt cancels the open request: {events:?}"
+    );
+    assert!(rig.engine.checkpoint().open.is_empty());
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, Event::Interrupted { by: Some(name) } if name == "mac"))
+    );
+}

@@ -1,0 +1,701 @@
+import Foundation
+import Observation
+
+/// The window's state: which module, which page, the chat and the palette, and the live connection. It holds no
+/// business rules; every view is what the hub computed for this reader (ADR-0045, decision 3).
+@MainActor @Observable
+final class AppModel {
+    enum Module: String, CaseIterable, Sendable {
+        case gtm, dev
+
+        var name: String { self == .gtm ? "Go-to-market" : "Development" }
+    }
+
+    enum Notice: Equatable, Sendable {
+        case reconnecting
+        /// The hub does not answer and Morndo is trying again.
+        case unreachable
+        /// The hub does not answer and nothing is trying (the address is not one a hub can have).
+        case cannotReach
+        /// The address answers, but every cockpit read is "not found": a server that is not a cockpit.
+        case noCockpit
+        case sidebarUnavailable
+
+        var words: String {
+            switch self {
+            case .reconnecting: "Reconnecting to the hub\u{2026}"
+            case .unreachable: "The hub cannot be reached. Morndo keeps trying and shows it again as soon as it answers."
+            case .cannotReach: "The hub cannot be reached. Check its address under Hub Address, then try again."
+            case .noCockpit: "That address answers, but it does not serve a Morndo cockpit. Check the hub address."
+            case .sidebarUnavailable: "The hub could not load the sidebar."
+            }
+        }
+    }
+
+    let options: LaunchOptions
+    private let store: any SettingsStore
+    private let makeHub: (HubEndpoint) -> any Hub
+
+    private(set) var module: Module = .gtm
+    private(set) var page: Page = .brief
+    private(set) var hub: any Hub = OfflineHub()
+    private(set) var sidebar: SidebarModel
+    private(set) var brief: BriefModel
+    private(set) var queue: QueueModel
+    private(set) var chat: ChatModel
+    private(set) var palette: PaletteModel
+    private(set) var decision: DecisionModel?
+    private(set) var lane: LaneModel?
+    var newLaneOpen = false
+    private(set) var newLaneText = ""
+    /// Set when Start files a lane, so the sheet's dismissal can put the keyboard in that lane's composer.
+    private var armComposerOnSheetClose = false
+    private var composerClaim = 0
+    private(set) var workspace: Cockpit.WorkspaceView?
+    private(set) var connection: HubConnection = .connected
+    private(set) var chatOpen = false
+    private(set) var paletteOpen = false
+    private(set) var toast: String?
+    /// Said quietly when a link names a place the viewer may not open, or that is not there.
+    private(set) var linkNotice: String?
+    private(set) var linkCheckNotice: String?
+    private(set) var sidebarWidth: Double
+    var sidebarVisible = true
+    var addressSheetOpen = false
+
+    private struct LinkRequest {
+        let id = UUID()
+        let place: LinkPlace
+        let received: Date
+        var started: ContinuousClock.Instant?
+        var nextRetry = 0
+        var checking = false
+    }
+
+    var pendingLink: LinkPlace? { linkRequest?.place }
+    private var linkRequest: LinkRequest?
+    private var linkRetry: Task<Void, Never>?
+    private var linkExpiry: Task<Void, Never>?
+    private let linkNow: () -> Date
+    private let linkRetryDelays: [Duration]
+    private static let linkLifetime: TimeInterval = 120
+    private static let linkCheckWindow: Duration = .seconds(30)
+    /// Whether the current hub has answered a read (a link is opened only after).
+    private var hubAnswered = false
+    /// The launch's `--open` place opens once, not again when the hub address changes.
+    private var launchPlaceHandled = false
+    private var readers: [FeedRouter.Views.RawValue: Task<Void, Never>] = [:]
+    private var again = Set<FeedRouter.Views.RawValue>()
+
+    private var subscription: (any FeedSubscription)?
+    private var session = UUID()
+    private var workspaceReadFailure: HubFailure?
+    private var feedUpgradeStatus: Int?
+    private var actionRecovery: Task<Void, Never>?
+    private var history: [Page] = [.brief]
+    private var cursor = 0
+    /// A send that failed, kept per lane until it is sent or dismissed.
+    private var keptDrafts: [Cockpit.LaneId: LaneDraft] = [:]
+    private var toastTask: Task<Void, Never>?
+
+    init(
+        options: LaunchOptions, store: any SettingsStore, makeHub: @escaping (HubEndpoint) -> any Hub,
+        linkNow: @escaping () -> Date = { Date() }, linkRetryDelays: [Duration] = [.seconds(2), .seconds(8), .seconds(24)]
+    ) {
+        self.options = options
+        self.store = store
+        self.makeHub = makeHub
+        self.linkNow = linkNow
+        self.linkRetryDelays = linkRetryDelays
+        if options.resetState { store.reset() }
+        sidebarWidth = SidebarWidth.clamp(store.double(for: .sidebarWidth) ?? SidebarWidth.standard)
+        let offline = OfflineHub()
+        sidebar = SidebarModel(hub: offline)
+        brief = BriefModel(hub: offline)
+        queue = QueueModel(hub: offline)
+        chat = ChatModel(hub: offline)
+        palette = PaletteModel(hub: offline)
+        if !options.resetState, let saved = store.string(for: .module), let module = Module(rawValue: saved) { self.module = module }
+    }
+
+    // MARK: Hubs
+
+    private func url(for module: Module) -> URL? {
+        switch module {
+        case .gtm: options.hubURL ?? store.string(for: .hubURL).flatMap(URL.init(string:))
+        case .dev: options.hubURLDev ?? store.string(for: .hubURLDev).flatMap(URL.init(string:))
+        }
+    }
+
+    var availableModules: [Module] { Module.allCases.filter { url(for: $0) != nil } }
+
+    /// True until a hub address is known, from the launch arguments or from Settings.
+    var needsAddress: Bool { url(for: .gtm) == nil && url(for: .dev) == nil }
+
+    var savedAddress: String { url(for: .gtm)?.absoluteString ?? "" }
+    var savedDevAddress: String { url(for: .dev)?.absoluteString ?? "" }
+
+    private func connect(_ module: Module) {
+        lane?.close()
+        lane = nil
+        newLaneOpen = false
+        subscription?.cancel()
+        subscription = nil
+        hub.actionKeys.observeUnreachable(nil)
+        hub.close()
+        actionRecovery?.cancel()
+        actionRecovery = nil
+        readers.values.forEach { $0.cancel() }
+        readers.removeAll()
+        again.removeAll()
+
+        let session = UUID()
+        self.session = session
+        self.module = module
+        let next = url(for: module).map { makeHub(HubEndpoint(url: $0, viewer: options.viewer)) } ?? OfflineHub()
+        hub = next
+        next.actionKeys.observeUnreachable { [weak self] in
+            guard let self, self.session == session else { return }
+            self.recoverAfterAction()
+        }
+        sidebar = SidebarModel(hub: next)
+        brief = BriefModel(hub: next)
+        queue = QueueModel(hub: next)
+        chat = ChatModel(hub: next)
+        palette = PaletteModel(hub: next)
+        decision = nil
+        workspace = nil
+        workspaceReadFailure = nil
+        feedUpgradeStatus = nil
+        connection = .connected
+        hubAnswered = false
+        page = .brief
+        history = [.brief]
+        cursor = 0
+        chatOpen = false
+        paletteOpen = false
+    }
+
+    func start() async {
+        // A module that has a hub address: the saved one when it has, else the one that does.
+        let usable = availableModules
+        if !launchPlaceHandled, let text = options.open {
+            launchPlaceHandled = true
+            if let place = LinkPlace.parse(text) { queueLink(place) } else { linkNotice = Self.cannotOpen }
+        }
+        await startSession(usable.contains(module) ? module : (usable.first ?? module))
+        await openPending()
+    }
+
+    private func startSession(_ module: Module) async {
+        connect(module)
+        guard !needsAddress else { return }
+        let session = self.session
+        await refresh(.all)
+        guard self.session == session else { return }
+        listen()
+    }
+
+    private func listen() {
+        let session = self.session
+        subscription = hub.subscribe { [weak self] signal in
+            // Rust calls this on the outbox thread. Hold that delivery until the actor is done with the signal.
+            let handled = DispatchSemaphore(value: 0)
+            Task { @MainActor in
+                defer { handled.signal() }
+                guard let self, self.session == session else { return }
+                await self.handle(signal)
+            }
+            handled.wait()
+        }
+    }
+
+    func switchModule(to next: Module) async {
+        guard next != module, availableModules.contains(next) else { return }
+        dismissLinkNotice()
+        await activateModule(next)
+    }
+
+    private func activateModule(_ next: Module) async {
+        store.set(next.rawValue, for: .module)
+        await startSession(next)
+    }
+
+    /// Saves the hub addresses (Settings) and starts again with them.
+    func setAddresses(gtm: String, dev: String) async {
+        if !needsAddress { dismissLinkNotice() }
+        store.set(gtm.trimmingCharacters(in: .whitespaces).isEmpty ? nil : gtm.trimmingCharacters(in: .whitespaces), for: .hubURL)
+        store.set(dev.trimmingCharacters(in: .whitespaces).isEmpty ? nil : dev.trimmingCharacters(in: .whitespaces), for: .hubURLDev)
+        addressSheetOpen = false
+        await start()
+    }
+
+    // MARK: Reading
+
+    private func loadWorkspace() async {
+        let session = self.session
+        do {
+            let next = try await hub.read(Cockpit.WorkspaceView.self, "/workspace")
+            guard self.session == session else { return }
+            workspace = next
+            workspaceReadFailure = nil
+        } catch {
+            guard self.session == session else { return }
+            workspaceReadFailure = (error as? HubFailure) ?? .unreachable("workspace read failed")
+        }
+    }
+
+    /// Reads what the page in front needs.
+    func loadCurrentPage() async {
+        var views: FeedRouter.Views = chatOpen ? [.thread] : []
+        switch page {
+        case .brief: views.insert(.brief)
+        case .decide: views.insert(.queue)
+        case .decision: views.insert(.decision)
+        default: break
+        }
+        await refresh(views)
+    }
+
+    // MARK: The feed
+
+    func handle(_ signal: FeedSignal) async {
+        switch signal {
+        case .frame(let frame):
+            await refresh(FeedRouter.affected(by: frame))
+        case .unreadable:
+            await refresh(.all)
+        case .state(let state):
+            let regained = state == .connected && connection != .connected
+            feedUpgradeStatus = hub.feedUpgradeStatus
+            connection = state
+            if regained {
+                hubAnswered = true
+                let session = self.session
+                await refresh(.all)
+                if self.session == session { await openPending() }
+            }
+        }
+    }
+
+    /// Reads the views a change made stale. Each view is read at most once at a time; an overlapping request asks for
+    /// one more read when it ends.
+    private func refresh(_ views: FeedRouter.Views) async {
+        guard !views.isEmpty else { return }
+        let session = self.session
+        var tasks: [Task<Void, Never>] = []
+        if views.contains(.sidebar) { tasks.append(request(.sidebar) {
+            async let sidebar: Void = self.sidebar.load()
+            await self.lane?.load()
+            await sidebar
+        }) }
+        if views.contains(.brief) { tasks.append(request(.brief) { await self.brief.load() }) }
+        if views.contains(.queue), page == .decide { tasks.append(request(.queue) { await self.queue.load() }) }
+        if views.contains(.decision), decision != nil { tasks.append(request(.decision) { await self.decision?.load() }) }
+        if views.contains(.thread), chatOpen { tasks.append(request(.thread) { await self.chat.load() }) }
+        if views.contains(.workspace) { tasks.append(request(.workspace) { await self.loadWorkspace() }) }
+        for task in tasks { await task.value }
+        if self.session == session {
+            hubAnswered = hubAnswered || sidebar.view != nil || brief.view != nil || workspace != nil
+                || [sidebar.readFailure, brief.readFailure, workspaceReadFailure].contains {
+                    if case .http = $0 { return true }
+                    return false
+                }
+        }
+    }
+
+    /// The read of one view: started if none is running; if one is, it is asked for one more read when it ends.
+    private func request(_ view: FeedRouter.Views, _ work: @escaping @MainActor @Sendable () async -> Void) -> Task<Void, Never> {
+        let key = view.rawValue
+        if let running = readers[key] {
+            again.insert(key)
+            return running
+        }
+        let session = self.session
+        let task = Task { @MainActor in
+            while !Task.isCancelled {
+                self.again.remove(key)
+                await work()
+                if self.session != session || !self.again.contains(key) { break }
+            }
+            if self.session == session { self.readers[key] = nil }
+        }
+        readers[key] = task
+        return task
+    }
+
+    func retry() async {
+        let session = self.session
+        await refresh(.all)
+        if self.session == session { await openPending() }
+    }
+
+    /// A lost reply may leave the feed up. Read again on a bounded backoff until the hub answers.
+    private func recoverAfterAction() {
+        guard actionRecovery == nil, hub.retries else { return }
+        let session = self.session
+        actionRecovery = Task { [weak self] in
+            var delay = 1
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+                guard let self, self.session == session else { return }
+                await self.refresh(.all)
+                guard self.session == session else { return }
+                let stillUnreachable = [self.sidebar.readFailure, self.brief.readFailure, self.workspaceReadFailure].contains {
+                    if case .unreachable = $0 { return true }
+                    return false
+                }
+                if !stillUnreachable {
+                    self.actionRecovery = nil
+                    return
+                }
+                delay = min(delay * 2, 15)
+            }
+        }
+    }
+
+    var notice: Notice? {
+        if sidebar.readFailure?.isNotFound == true, brief.readFailure?.isNotFound == true,
+           workspaceReadFailure?.isNotFound == true, feedUpgradeStatus == nil || feedUpgradeStatus == 404 {
+            return .noCockpit
+        }
+        switch connection {
+        case .offline: return hub.retries ? .unreachable : .cannotReach
+        case .reconnecting: return .reconnecting
+        case .connected:
+            guard sidebar.view == nil, sidebar.readFailure != nil else { return nil }
+            if hubAnswered { return .sidebarUnavailable }
+            return actionRecovery == nil ? .cannotReach : .unreachable
+        }
+    }
+
+    // MARK: Navigation
+
+    static let cannotOpen = "That link opens something you may not open, or that is not there any more."
+
+    /// A `morndo://` link, followed while the app runs or at launch.
+    func open(url: URL) async {
+        guard let place = LinkPlace.parse(url: url) else {
+            dismissLinkNotice()
+            linkNotice = Self.cannotOpen
+            return
+        }
+        await open(place: place)
+    }
+
+    func open(place: LinkPlace) async {
+        queueLink(place)
+        await openPending()
+    }
+
+    private func queueLink(_ place: LinkPlace) {
+        dismissLinkNotice()
+        let request = LinkRequest(place: place, received: linkNow())
+        linkRequest = request
+        let id = request.id
+        linkExpiry = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(Self.linkLifetime)) } catch { return }
+            if self?.linkRequest?.id == id { self?.dropUncheckedLink() }
+        }
+    }
+
+    private func currentLink(_ id: UUID) -> LinkRequest? {
+        guard let request = linkRequest, request.id == id else { return nil }
+        if linkNow().timeIntervalSince(request.received) >= Self.linkLifetime {
+            dropUncheckedLink()
+            return nil
+        }
+        return request
+    }
+
+    private func openPending() async {
+        guard let id = linkRequest?.id, var request = currentLink(id), !request.checking, hubAnswered else { return }
+        let place = request.place
+        let target = place.module ?? module
+        guard let address = url(for: target) else {
+            dismissLinkNotice()
+            linkNotice = Self.cannotOpen
+            return
+        }
+
+        linkRetry?.cancel()
+        linkRetry = nil
+        request.checking = true
+        let started = request.started ?? .now
+        request.started = started
+        linkRequest = request
+
+        if let path = place.checkPath {
+            let probe = target == module ? nil : makeHub(HubEndpoint(url: address, viewer: options.viewer))
+            defer { probe?.close() }
+            do {
+                try await (probe ?? hub).checkLink(path)
+            } catch HubFailure.http(let status, _) where status == 403 || status == 404 {
+                guard currentLink(id) != nil else { return }
+                dismissLinkNotice()
+                linkNotice = Self.cannotOpen
+                return
+            } catch {
+                guard let request = currentLink(id) else { return }
+                scheduleLinkRetry(request, after: started)
+                return
+            }
+        }
+
+        guard currentLink(id) != nil else { return }
+        guard ContinuousClock.now < started + Self.linkCheckWindow else { dropUncheckedLink(); return }
+        if target != module {
+            await activateModule(target)
+            guard currentLink(id) != nil else { return }
+        }
+        navigate(to: place.page)
+        if case .decision = place.page { await refresh(.decision) }
+    }
+
+    private func scheduleLinkRetry(_ failed: LinkRequest, after started: ContinuousClock.Instant) {
+        var request = failed
+        guard linkRetryDelays.indices.contains(request.nextRetry), ContinuousClock.now < started + Self.linkCheckWindow else {
+            dropUncheckedLink()
+            return
+        }
+        let deadline = started + linkRetryDelays[request.nextRetry]
+        request.nextRetry += 1
+        request.checking = false
+        linkRequest = request
+        linkCheckNotice = "Could not check the link. Morndo will try again."
+        let id = request.id
+        linkRetry = Task { [weak self] in
+            do { try await ContinuousClock().sleep(until: deadline) } catch { return }
+            guard let self, self.linkRequest?.id == id else { return }
+            self.linkRetry = nil
+            await self.openPending()
+        }
+    }
+
+    private func dropUncheckedLink() {
+        dismissLinkNotice()
+        linkCheckNotice = "Could not check the link. Open it again to retry."
+    }
+
+    func dismissLinkNotice() {
+        linkRequest = nil
+        linkRetry?.cancel()
+        linkRetry = nil
+        linkExpiry?.cancel()
+        linkExpiry = nil
+        linkNotice = nil
+        linkCheckNotice = nil
+    }
+
+    func navigate(to next: Page) {
+        guard next != page else {
+            dismissLinkNotice()
+            closeOverlays()
+            return
+        }
+        if cursor < history.count - 1 { history.removeSubrange((cursor + 1)...) }
+        history.append(next)
+        cursor = history.count - 1
+        show(next)
+    }
+
+    var canGoBack: Bool { cursor > 0 }
+    var canGoForward: Bool { cursor < history.count - 1 }
+
+    func goBack() { if canGoBack { cursor -= 1; show(history[cursor]) } }
+    func goForward() { if canGoForward { cursor += 1; show(history[cursor]) } }
+
+    private func show(_ next: Page) {
+        rememberDraft()
+        dismissLinkNotice()
+        page = next
+        closeOverlays()
+        lane?.close()
+        if case .lane(let id) = next {
+            let opened = LaneModel(hub: hub, id: id) { [weak self] in self?.laneUnavailable($0) }
+            if let kept = keptDrafts[id] { opened.draft = kept }
+            lane = opened
+        } else {
+            lane = nil
+        }
+        if case .decision(let id) = next {
+            if decision?.id != id { decision = DecisionModel(hub: hub, id: id) }
+        } else {
+            decision = nil
+        }
+    }
+
+    private func laneUnavailable(_ unavailable: LaneModel) {
+        guard lane === unavailable else { return }
+        let denied = Page.lane(unavailable.id)
+        let previous = history[..<cursor].filter { $0 != denied }
+        let upcoming = history.dropFirst(cursor + 1).filter { $0 != denied }
+        history = (previous.isEmpty ? [.brief] : previous) + upcoming
+        cursor = max(0, previous.count - 1)
+        show(history[cursor])
+        linkNotice = Self.cannotOpen
+        Task { await refresh(.sidebar) }
+    }
+
+    private func rememberDraft() {
+        guard let lane else { return }
+        if lane.draft.failed { keptDrafts[lane.id] = lane.draft }
+        else { keptDrafts[lane.id] = nil }
+    }
+
+    private func closeOverlays() {
+        chatOpen = false
+        paletteOpen = false
+        newLaneOpen = false
+    }
+
+    /// A pin: a page, a skill macro (opens New lane with the skill filled in), or a link.
+    func open(pin: Cockpit.Pin) {
+        if pin.kind == .skill, let run = pin.run {
+            openPalette(query: run + " ")
+        } else if let target = pin.target {
+            // A page pin that points at a decision is the Decide queue; the decision is only where it was last pointing.
+            navigate(to: pin.kind == .page && target.kind == .decision ? .decide : Page(target: target))
+        }
+    }
+
+    var breadcrumb: [String] {
+        switch page {
+        case .decision: decision?.breadcrumb ?? ["Decide", "Decision"]
+        case .topic(let id): [module.name, sidebar.view?.groups.first(where: { $0.id == id })?.name ?? page.title]
+        case .lane(let id): [module.name, sidebar.view?.groups.flatMap(\.lanes).first(where: { $0.id == id })?.title ?? page.title]
+        default: [module.name, page.title]
+        }
+    }
+
+    // MARK: Chat and palette
+
+    func toggleChat() {
+        if chatOpen { chatOpen = false; return }
+        paletteOpen = false
+        chat.open(page)
+        chatOpen = true
+        Task { await chat.load() }
+    }
+
+    func closeChat() { chatOpen = false }
+
+    /// Opens the chat on the thread of a page (the decision page's "Change something").
+    func openChat(on place: Page) {
+        paletteOpen = false
+        chat.open(place)
+        chatOpen = true
+        Task { await chat.load() }
+    }
+
+    func openPalette(query: String = "") {
+        palette.query = query
+        paletteOpen = true
+        Task { await palette.load() }
+    }
+
+    func closePalette() { paletteOpen = false }
+
+    func togglePalette() {
+        if paletteOpen { closePalette() } else { openPalette() }
+    }
+
+    /// Escape: closes what is on top (the palette, then the chat). False when there was nothing to close.
+    @discardableResult
+    func escape() -> Bool {
+        if paletteOpen { paletteOpen = false; return true }
+        if chatOpen { chatOpen = false; return true }
+        return false
+    }
+
+    /// Return in the palette.
+    func runPalette() async {
+        let rows = palette.visibleRows
+        if !rows.indices.contains(palette.selection) || rows[palette.selection].action == .newLane {
+            openNewLane(text: palette.query)
+            return
+        }
+        let outcome = await palette.run()
+        switch outcome {
+        case .filed, .ranSkill:
+            paletteOpen = false
+            if let receipt = palette.receipt { show(toast: receipt) }
+            await refresh([.sidebar, .brief])
+        case .pickedEngine, .needsWords, .failed, .busy:
+            break
+        }
+    }
+
+    func openNewLane(text: String = "") {
+        armComposerOnSheetClose = false
+        paletteOpen = false
+        newLaneText = text
+        newLaneOpen = true
+    }
+
+    /// The new-lane sheet finished closing. When Start filed the lane, the keyboard belongs in its composer.
+    func composerAfterSheet() {
+        guard armComposerOnSheetClose else { return }
+        armComposerOnSheetClose = false
+        scheduleComposerFocus()
+    }
+
+    func fileLane(text: String, topic: Cockpit.TopicId?, engine: Cockpit.SessionEngine) async throws {
+        let current = session
+        let result = try await hub.send(.laneFile(.init(engine: engine, model: palette.engine, text: text, topicId: topic)))
+        guard current == session else { return }
+        guard let id = result?.laneId else { throw HubFailure.undecodable("lane.file") }
+        navigate(to: .lane(id))
+        armComposerOnSheetClose = true
+        scheduleComposerFocus()
+        await refresh([.sidebar, .brief])
+    }
+
+    private func scheduleComposerFocus() {
+        composerClaim += 1
+        let claim = composerClaim
+        let laneID = lane?.id
+        lane?.armComposer()
+        Task { [weak self] in
+            for delay in [0.05, 0.25] {
+                try? await Task.sleep(for: .seconds(delay))
+                guard let self, self.composerClaim == claim, self.lane?.id == laneID else { return }
+                self.lane?.armComposer()
+            }
+        }
+    }
+
+    /// A lane needs this reader when the hub marks it `warn`. The sidebar word is not that mark: one hub says
+    /// "Waits for you" and another says "needs you".
+    static func needsYou(_ lane: Cockpit.SidebarLane) -> Bool {
+        lane.state == .warn
+    }
+
+    var waitingLanes: [Cockpit.SidebarLane] {
+        guard let tree = sidebar.view else { return [] }
+        return (tree.managerLanes + tree.groups.flatMap(\.lanes)).filter(Self.needsYou)
+    }
+
+    func show(toast text: String) {
+        toast = text
+        toastTask?.cancel()
+        toastTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            if !Task.isCancelled { self?.toast = nil }
+        }
+    }
+
+    func dismissToast() { toast = nil }
+
+    // MARK: Sidebar width
+
+    func setSidebarWidth(_ width: Double) {
+        sidebarWidth = SidebarWidth.clamp(width)
+        store.set(sidebarWidth, for: .sidebarWidth)
+    }
+
+    func resetSidebarWidth() { setSidebarWidth(SidebarWidth.standard) }
+
+    /// An arrow key on the focused edge: one step narrower (-1) or wider (+1).
+    func nudgeSidebar(by direction: Double) { setSidebarWidth(sidebarWidth + direction * SidebarWidth.step) }
+}

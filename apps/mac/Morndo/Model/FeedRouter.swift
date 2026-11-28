@@ -1,0 +1,37 @@
+import Foundation
+
+/// Which views a change on the feed makes stale. The app reads them again; it does not patch them, so what it shows is
+/// always what the hub computes for this reader.
+enum FeedRouter {
+    struct Views: OptionSet, Sendable {
+        let rawValue: Int
+        static let sidebar = Views(rawValue: 1 << 0)
+        static let brief = Views(rawValue: 1 << 1)
+        static let queue = Views(rawValue: 1 << 2)
+        static let decision = Views(rawValue: 1 << 3)
+        static let thread = Views(rawValue: 1 << 4)
+        static let workspace = Views(rawValue: 1 << 5)
+        static let all: Views = [.sidebar, .brief, .queue, .decision, .thread, .workspace]
+    }
+
+    static func affected(by frame: Cockpit.FeedFrame) -> Views {
+        switch frame {
+        case .resetSignal: return .all
+        case .event(let event): return affected(by: event.body)
+        }
+    }
+
+    static func affected(by body: Cockpit.FeedEventBody) -> Views {
+        switch body {
+        case .decisionChanged, .decisionExpired: [.sidebar, .brief, .queue, .decision]
+        case .briefChanged, .briefPublished, .agentActionChanged, .draftsChanged: .brief
+        case .attentionRaised: [.sidebar, .brief]
+        case .laneFiled, .laneChanged, .laneRemoved, .topicChanged: [.sidebar, .brief]
+        case .pinsChanged, .prefsChanged, .membersChanged, .accessChanged, .handoverChanged: .sidebar
+        case .messagePosted, .threadChanged: .thread
+        case .feedReset: .all
+        case .unknown: .all
+        default: []
+        }
+    }
+}

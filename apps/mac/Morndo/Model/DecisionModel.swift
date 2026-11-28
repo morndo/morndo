@@ -1,0 +1,125 @@
+import Foundation
+import Observation
+
+@MainActor @Observable
+final class QueueModel {
+    private let hub: any Hub
+    private(set) var view: Cockpit.DecisionQueueView?
+    private(set) var failure: String?
+
+    init(hub: any Hub) {
+        self.hub = hub
+    }
+
+    func load() async {
+        do {
+            view = try await hub.read(Cockpit.DecisionQueueView.self, "/decisions")
+            failure = nil
+        } catch {
+            failure = (error as? HubFailure)?.words() ?? "The hub cannot be reached."
+        }
+    }
+
+    var items: [Cockpit.QueueItem] { view?.items ?? [] }
+    var openCount: Int { Int(view?.open ?? 0) }
+}
+
+@MainActor @Observable
+final class DecisionModel {
+    enum Section: Hashable, Sendable { case context, numbers, scenarios, suggestion, nextSteps }
+    enum Action: Hashable, Sendable { case approve, decline, change, undo }
+
+    let id: Cockpit.DecisionId
+    private let hub: any Hub
+    private(set) var view: Cockpit.DecisionView?
+    private var readFailure: String?
+    private(set) var actionFailure: String?
+    private(set) var acting = false
+    var failure: String? { actionFailure ?? readFailure }
+
+    init(hub: any Hub, id: Cockpit.DecisionId) {
+        self.hub = hub
+        self.id = id
+    }
+
+    var page: Page { .decision(id) }
+
+    func load() async {
+        do {
+            view = try await hub.read(Cockpit.DecisionView.self, "/decisions/\(id)")
+            readFailure = nil
+        } catch {
+            readFailure = (error as? HubFailure)?.words(record: "decision") ?? "The hub cannot be reached."
+        }
+    }
+
+    func dismissFailure() { actionFailure = nil }
+
+    /// A next step's "By when", judged by the hub's now: "Done 09:10", "Today, 17:00", "Tomorrow", "Wednesday", "20 Nov",
+    /// "Overdue", or "After your answer" when it has no time yet.
+    func dueWords(_ step: Cockpit.NextStep, now: Date) -> String {
+        if let done = step.doneAt { return "Done \(Clock.hourMinute(done) ?? "")" }
+        guard let due = step.dueAt else { return "After your answer" }
+        return Clock.dueWords(due, now: now)
+    }
+
+    /// The hub's now as this device's clock reads `device`.
+    func hubNow(at device: Date) -> Date { hub.now(at: device) ?? device }
+
+    var title: String { view?.title ?? "" }
+    var approveLabel: String { view?.approveLabel ?? "Approve" }
+    var canDecide: Bool { view?.canDecide ?? false }
+    /// Where a reader who may not decide is told who does: the hub's own sentence.
+    var whoDecides: String { view?.whyYours ?? "Someone else decides this." }
+    var breadcrumb: [String] { ["Decide", view?.shortTitle ?? "Decision"] }
+
+    var stateWord: String {
+        switch view?.state {
+        case .open: "Open"
+        case .approved: "Approved"
+        case .declined: "Declined"
+        case .expired: "Expired"
+        case .unknown(let value): value.capitalized
+        case nil: ""
+        }
+    }
+
+    /// The sections this decision has, in the order the page shows them.
+    var sections: [Section] {
+        guard let view else { return [] }
+        var found: [Section] = []
+        if view.context != nil { found.append(.context) }
+        if !view.numbers.isEmpty { found.append(.numbers) }
+        if view.opportunity != nil || view.risk != nil { found.append(.scenarios) }
+        if view.suggestion != nil { found.append(.suggestion) }
+        if !view.nextSteps.isEmpty { found.append(.nextSteps) }
+        return found
+    }
+
+    /// The buttons the page shows: none for a reader who may not decide; Undo once it is settled.
+    var actions: [Action] {
+        guard let view, view.canDecide else { return [] }
+        switch view.state {
+        case .open: return [.approve, .decline, .change]
+        case .approved, .declined: return [.undo]
+        default: return []
+        }
+    }
+
+    func approve() async { await run(.decisionApprove(.init(decisionId: id))) }
+    func decline() async { await run(.decisionDecline(.init(decisionId: id))) }
+    func undo() async { await run(.decisionUndo(.init(decisionId: id))) }
+
+    private func run(_ command: Cockpit.Command) async {
+        guard !acting else { return }
+        acting = true
+        defer { acting = false }
+        actionFailure = nil
+        do {
+            try await hub.send(command)
+        } catch {
+            actionFailure = (error as? HubFailure)?.words(record: "decision") ?? "The hub cannot be reached."
+        }
+        await load()
+    }
+}
