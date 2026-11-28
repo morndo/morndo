@@ -43,14 +43,15 @@ const isUnitFile = (name: string): boolean => name.endsWith(".service") || name.
 // The setup before the updater (§10.3, adopted once): a service unit of one of our names whose command runs that
 // service's own program — its source entry point from a checkout, or its launcher. A unit of our name running anything
 // else is someone else's, and only `morndo install --force` replaces it.
-const PROGRAM: Record<UpdateService, { entry: string; launcher: string }> = {
+// The session runtime has no setup before the updater, so none of its units is a legacy one.
+const PROGRAM: Record<Exclude<UpdateService, "sessions">, { entry: string; launcher: string }> = {
   hub: { entry: "apps/hub/src/main.ts", launcher: "morndo" },
   fleet: { entry: "apps/fleet/src/main.ts", launcher: "morndo-fleet" },
   node: { entry: "apps/node-agent/src/main.ts", launcher: "morndo-node" },
 };
 export const legacyService = (name: string, command: string): boolean => {
   const s = UPDATE_SCOPE_SERVICES.find(x => unit(x) === name || `com.morndo.${x}.plist` === name);
-  if (s === undefined) return false;
+  if (s === undefined || s === "sessions") return false;
   const p = PROGRAM[s];
   return command.includes(p.entry) || new RegExp(`/${p.launcher}(\\s|<|$)`, "m").test(command);
 };

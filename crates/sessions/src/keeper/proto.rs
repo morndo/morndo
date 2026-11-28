@@ -119,6 +119,16 @@ pub enum ToKeeper {
     },
 }
 
+/// The keeper protocol's version, said in every keeper's hello. A daemon adopts keepers of its own major version; one of
+/// another (an older Version's, after an update that changed the protocol) is said to be incompatible and its session is
+/// offered a restart. Raise the major when a frame changes in a way an older side cannot read.
+pub const KEEPER_PROTOCOL: &str = "1";
+
+/// Whether a keeper that said `version` in its hello can be adopted: the same major version.
+pub fn compatible(version: &str) -> bool {
+    version.split('.').next() == KEEPER_PROTOCOL.split('.').next()
+}
+
 /// A frame from the keeper to the daemon.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FromKeeper {

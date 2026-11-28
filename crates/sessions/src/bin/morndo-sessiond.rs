@@ -14,14 +14,15 @@ enum Launch {
 /// The session daemon: one per machine. It listens on `RUN_DIR/sessiond.sock` and, with `--ws`, on a
 /// token-guarded WebSocket gateway, and prints one JSON line to stdout when it is ready.
 #[derive(Parser)]
-#[command(name = "morndo-sessiond", version)]
+#[command(name = "morndo-sessiond", version = sessions::VERSION)]
 struct Args {
-    /// Where sessions are kept (created with mode 0700).
+    /// Where sessions are kept (created with mode 0700); default `~/.local/share/morndo-sessions`.
     #[arg(long)]
-    data_dir: PathBuf,
-    /// Where sockets live (created with mode 0700); keep the path short.
+    data_dir: Option<PathBuf>,
+    /// Where sockets live (created with mode 0700); keep the path short. Default: the folder of the default socket
+    /// (`$XDG_RUNTIME_DIR/morndo-sessions`, see `morndo-session --help`), where clients look for it.
     #[arg(long)]
-    run_dir: PathBuf,
+    run_dir: Option<PathBuf>,
     /// The Claude Code executable.
     #[arg(long)]
     claude_bin: Option<PathBuf>,
@@ -62,9 +63,22 @@ fn main() -> std::process::ExitCode {
 #[tokio::main]
 async fn run() -> std::process::ExitCode {
     let args = Args::parse();
+    let data_dir = match args.data_dir.or_else(sessions::client::default_data_dir) {
+        Some(dir) => dir,
+        None => {
+            sessions::log!("morndo-sessiond: no --data-dir and no HOME to put the sessions under");
+            return std::process::ExitCode::from(78);
+        }
+    };
+    let run_dir = args.run_dir.unwrap_or_else(|| {
+        sessions::client::default_socket()
+            .parent()
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_default()
+    });
     let config = Config {
-        data_dir: args.data_dir,
-        run_dir: args.run_dir,
+        data_dir,
+        run_dir,
         claude_bin: args.claude_bin,
         keeper_bin: args.keeper_bin,
         ws: args.ws,
