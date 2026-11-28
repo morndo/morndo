@@ -272,18 +272,18 @@ private func step(due: String? = nil, done: String? = nil) -> Cockpit.NextStep {
         #expect(Set(hub.sentKeys).count == 2)
     }
 
-    @Test func aRetryOfAnActionTheHubNeverAnsweredKeepsItsKey() async {
-        let hub = MockHub.gtm()
-        hub.failCommands(HubFailure.unreachable("timeout"))
+    @Test func aPressKeepsItsKeyThroughItsRetriesAndANewPressGetsANewKey() async throws {
+        let hub = RetryingPressHub()
+        hub.base.failCommands(HubFailure.unreachable("reply lost"))
         let brief = BriefModel(hub: hub)
         await brief.load()
         await brief.approve("d2")
-        hub.replyToCommands("result-approve-d2")
+        hub.base.replyToCommands("result-approve-d2")
         await brief.approve("d2")
-        #expect(hub.sentKeys.count == 2)
-        #expect(hub.sentKeys[0] == hub.sentKeys[1], "the same action, the same key")
-        await brief.approve("d2")
-        #expect(hub.sentKeys[2] != hub.sentKeys[1], "an answered action is finished: a new press is a new action")
+        let keys = hub.base.sentKeys
+        try #require(keys.count == 3)
+        #expect(keys[0] == keys[1], "the first press's transport retry carries the same key")
+        #expect(keys[2] != keys[0], "an unanswered press still ends before the next press")
     }
 }
 
