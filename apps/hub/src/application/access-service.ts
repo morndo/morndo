@@ -1,5 +1,5 @@
 // Application service for the Access context: orchestrates the domain, the store and the passkey adapter.
-import { createHash, createHmac, randomBytes, randomInt, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
 import {
   DEFAULT_POLICY, MAX_ACTIVE_ENDPOINTS, cancelLink, changePolicy, collectLink, decideLink, endExpiredSessions, endSession, expireLink, isPolicy, endpointId, isActive,
@@ -11,6 +11,7 @@ import type { Store } from "../adapters/store.ts";
 import type { Passkeys } from "../adapters/passkeys.ts";
 import type { RevocationJournal } from "@morndo/service-kit";
 import { log } from "../adapters/log.ts";
+import { APP_CODE_TTL_MS } from "./app-signin.ts";
 
 const FLOW_TTL_MS = 5 * 60_000;
 const TOUCH_WRITE_EVERY_MS = 60_000;                   // persist lastSeenAt at most once a minute per session
@@ -34,6 +35,21 @@ type Flow =
   | { kind: "login"; challenge: string; expires: number }
   | { kind: "stepup"; challenge: string; sessionId: string; expires: number };
 
+// The one-time code for the Mac sheet. Only its hash is kept. It is spent on any exchange, matching or not.
+type AppGrant = {
+  challenge: string;
+  credentialId: string;
+  newCounter: number;
+  expires: number;
+  spent: boolean;
+};
+
+const sameText = (left: string, right: string) => {
+  const a = Buffer.from(left);
+  const b = Buffer.from(right);
+  return a.length === b.length && timingSafeEqual(a, b);
+};
+
 export type Authenticated = { session: Session; endpoint: Endpoint };
 
 export class AccessService {
@@ -42,6 +58,7 @@ export class AccessService {
   #now: () => number;
   #journal: RevocationJournal | null;
   #flows = new Map<string, Flow>();
+  #appGrants = new Map<string, AppGrant>();
   #onRevoked: (endpointId: string) => void = () => {};
   #onLinked = new Set<(e: Linked) => void>();
 
@@ -424,5 +441,101 @@ export class AccessService {
     });
     if (done) this.#onRevoked(id);                        // AC4: live connections of that device close at once
     return done;
+  }
+
+  // The sheet's ceremony. User verification is required even when a cookie is already signed in.
+  async appPairOptions(): Promise<{ userVerification: "required" }> {
+    const options = await this.#passkeys.authenticationOptions();
+    return { ...options, userVerification: "required" };
+  }
+
+  // A user-verified assertion approves one code, bound to the PKCE challenge and to that passkey. The raw code
+  // is returned once and is not stored.
+  async issueAppCode(p: { challenge: string; response: AuthenticationResponseJSON }): Promise<{ code: string } | { refused: true }> {
+    const id = p.response.id;
+    if (typeof id !== "string" || id.length === 0) return { refused: true };
+    const endpoint = this.#store.endpointByCredential(id);
+    if (!endpoint || !isActive(endpoint) || endpoint.kind === "app") return { refused: true };
+    let checked: { userVerified: boolean; newCounter: number } | null = null;
+    try {
+      checked = await this.#passkeys.verifyAuthentication(p.response, p.challenge, endpoint.credential);
+    } catch {
+      return { refused: true };
+    }
+    if (!checked?.userVerified) return { refused: true };
+    const code = newSecret();
+    const now = this.#now();
+    for (const [key, grant] of this.#appGrants) {
+      if (grant.spent || grant.expires < now) this.#appGrants.delete(key);
+    }
+    this.#appGrants.set(hashSecret(code), {
+      challenge: p.challenge, credentialId: endpoint.credential.id, newCounter: checked.newCounter,
+      expires: now + APP_CODE_TTL_MS, spent: false,
+    });
+    return { code };
+  }
+
+  // The code becomes a device token. A miss, a reuse, an expiry, or a verifier that does not match spends it.
+  exchangeAppCode(p: { code: string; codeVerifier: string; deviceName: string }):
+    | { ok: true; token: string; endpointId: string; policy: AccessPolicy }
+    | { ok: false } {
+    const grant = this.#appGrants.get(hashSecret(p.code));
+    if (!grant || grant.spent) return { ok: false };
+    const now = this.#now();
+    const verifier = createHash("sha256").update(p.codeVerifier).digest("base64url");
+    const matches = now <= grant.expires && sameText(verifier, grant.challenge);
+    grant.spent = true;
+    if (!matches) return { ok: false };
+    const source = this.#store.endpointByCredential(grant.credentialId);
+    if (!source || !isActive(source) || source.kind === "app") return { ok: false };
+    if (this.#store.activeEndpointCount() >= MAX_ACTIVE_ENDPOINTS) return { ok: false };
+    const token = newSecret();
+    const id = endpointId(randomUUID());
+    const name = p.deviceName.trim().slice(0, 40) || "Device";
+    const drafted: Endpoint = {
+      id, name, kind: "app",
+      credential: { ...source.credential },
+      pairedAt: now, pairedWith: pairingTokenId(randomUUID()), lastSeenAt: now, revokedAt: null,
+    };
+    const started = startSession({
+      endpoint: drafted, id: sessionId(hashSecret(token)),
+      proof: { kind: "assertion", userVerified: true, newCounter: grant.newCounter }, now,
+    });
+    if (!started.ok) return { ok: false };
+    this.#store.transaction(() => {
+      this.#store.saveEndpoint(started.value.endpoint);
+      this.#store.saveSession(started.value.session);
+      this.#store.record(started.value.events);
+    });
+    return { ok: true, token, endpointId: id, policy: this.policy() };
+  }
+
+  // A fresh assertion from the passkey that approved this app moves its open session's verifiedAt to now.
+  async stepUpApp(id: string, response: AuthenticationResponseJSON): Promise<boolean> {
+    const endpoint = this.#store.endpoint(id);
+    if (!endpoint || endpoint.kind !== "app" || !isActive(endpoint)) return false;
+    if (response.id !== endpoint.credential.id) return false;
+    let checked: { userVerified: boolean; newCounter: number } | null = null;
+    try {
+      checked = await this.#passkeys.verifyAuthentication(response, endpoint.credential.id, endpoint.credential);
+    } catch {
+      return false;
+    }
+    if (!checked?.userVerified) return false;
+    const now = this.#now();
+    const policy = this.policy();
+    for (const session of this.#store.openSessionsOf(endpoint.id)) {
+      const reverified = reverifySession({
+        session, endpoint, userVerified: true, newCounter: checked.newCounter, now, policy,
+      });
+      if (!reverified.ok) continue;
+      this.#store.transaction(() => {
+        this.#store.saveSession(reverified.value.session);
+        this.#store.saveEndpoint(reverified.value.endpoint);
+        this.#store.record(reverified.value.events);
+      });
+      return true;
+    }
+    return false;
   }
 }
