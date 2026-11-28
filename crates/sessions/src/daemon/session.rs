@@ -557,9 +557,10 @@ impl Actor {
         let run_dir = self.dir.run(run);
         let socket = launch::keeper_socket(&self.ctx.run_dir, &self.meta.short, run);
         let base = self.ctx.login.base().await;
-        let env = super::login::with_session(base, &self.env);
+        // Resolved on the login environment, before the session's own variables are applied.
+        // Those choose nothing the daemon executes, and the not-found error must not name them.
         let claude_bin = if self.meta.engine == Engine::Claude {
-            match super::login::find_agent(self.ctx.claude_bin.as_deref(), &env) {
+            match super::login::find_agent(self.ctx.claude_bin.as_deref(), &base) {
                 Ok(path) => path,
                 Err(message) => {
                     self.fail_start(&message);
@@ -569,6 +570,7 @@ impl Actor {
         } else {
             PathBuf::new()
         };
+        let env = super::login::with_session(base, &self.env);
         let resume_id = self
             .meta
             .params

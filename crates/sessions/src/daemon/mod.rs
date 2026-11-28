@@ -33,7 +33,7 @@ pub struct Config {
     pub data_dir: PathBuf,
     /// Where sockets live.
     pub run_dir: PathBuf,
-    /// The Claude Code executable. Unset means it is looked up on the session's PATH.
+    /// The Claude Code executable. Unset means it is looked up on the login shell's PATH and the fallback folders.
     pub claude_bin: Option<PathBuf>,
     /// The login shell whose environment sessions start from. Unset means the passwd entry's shell.
     pub login_shell: Option<PathBuf>,

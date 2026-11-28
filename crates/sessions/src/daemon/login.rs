@@ -132,8 +132,10 @@ pub(super) fn with_session(
     base
 }
 
-/// `claude` on `env`'s PATH, or `explicit` when `--claude-bin` named one. The error names the
-/// directories that were searched, which are `env`'s PATH, and no directory that was not searched.
+/// `claude` on the login environment's PATH and then the fallback folders, or `explicit` when
+/// `--claude-bin` named one. `env` is that base environment: a session's own variables are not
+/// on it, so they choose nothing this runs and never reach the error. The error names the
+/// directories that were searched, and no directory that was not.
 pub(super) fn find_agent(
     explicit: Option<&Path>,
     env: &BTreeMap<String, String>,
@@ -141,10 +143,19 @@ pub(super) fn find_agent(
     if let Some(path) = explicit {
         return Ok(path.to_path_buf());
     }
-    let path = env.get("PATH").map(String::as_str).unwrap_or("");
     let mut looked = Vec::new();
+    let path = env.get("PATH").map(String::as_str).unwrap_or("");
     for dir in path.split(':').filter(|dir| !dir.is_empty()) {
-        looked.push(dir.to_owned());
+        if !looked.iter().any(|have: &String| have == dir) {
+            looked.push(dir.to_owned());
+        }
+    }
+    for dir in usual_dirs(env.get("HOME").map(String::as_str)) {
+        if !looked.iter().any(|have| have == &dir) {
+            looked.push(dir);
+        }
+    }
+    for dir in &looked {
         let candidate = Path::new(dir).join("claude");
         if executable_file(&candidate) {
             return Ok(candidate);
