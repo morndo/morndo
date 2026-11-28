@@ -41,7 +41,7 @@ struct RootView: View {
         .ignoresSafeArea()
         .animation(.easeOut(duration: Tokens.Duration.tMove), value: model.sidebarVisible)
         .sheet(isPresented: $model.addressSheetOpen) { AddressSheet(model: model) }
-        .sheet(isPresented: $model.newLaneOpen) { NewLaneSheet(model: model) }
+        .sheet(isPresented: $model.newLaneOpen, onDismiss: { model.composerAfterSheet() }) { NewLaneSheet(model: model) }
         .onAppear { keys.install(model) }
     }
 }

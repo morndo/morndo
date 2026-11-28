@@ -48,6 +48,8 @@ final class LaneModel {
     private(set) var queued = false
     private(set) var failure: String?
     private(set) var lifecyclePending = false
+    /// Bumped after Start so the composer takes the keyboard once it is on screen.
+    private(set) var composerFocusNonce = 0
     var draft = LaneDraft()
 
     init(hub: any Hub, id: Cockpit.LaneId, onUnavailable: @escaping @MainActor (LaneModel) -> Void = { _ in }) {
@@ -195,6 +197,9 @@ final class LaneModel {
             sequence = snapshot.session.lastSeq
             state = snapshot.session.state
             transcript.replace(with: snapshot.items)
+            if !resolved.isEmpty {
+                transcript.restoreOutcomes(resolved.map(\.words), marker: LaneTranscript.outcomeMarker)
+            }
             actions = snapshot.pendingActions.sorted { $0.requestedAt.rawValue < $1.requestedAt.rawValue }
             wholeActions = wholeActions.filter { actionID, request in
                 actions.contains { $0.actionId == actionID && LaneApproval.fullRequest($0, whole: request) == request }
@@ -239,7 +244,7 @@ final class LaneModel {
             // A turn that ends with a request still open has cancelled it. The process does not always send a cancel frame.
             if !actions.isEmpty {
                 for action in actions {
-                    resolved.append(Resolution(id: action.actionId, words: "Request cancelled."))
+                    noteResolved(id: action.actionId, words: "Request cancelled.")
                     wholeActions[action.actionId] = nil
                     actionFailures.remove(action.actionId)
                     answering.remove(action.actionId)
@@ -263,7 +268,7 @@ final class LaneModel {
             default:
                 words = result.by.map { "Answered by \(Self.person($0))." } ?? "Request answered."
             }
-            resolved.append(Resolution(id: result.actionId, words: words))
+            noteResolved(id: result.actionId, words: words)
         case .output(let output):
             if let bytes = Data(base64Encoded: output.data) {
                 if let terminalSink { terminalSink(.output(bytes)) }
@@ -281,6 +286,13 @@ final class LaneModel {
     private static func person(_ id: String) -> String {
         LaneApproval.label(id.split(separator: "-").map { $0.capitalized }.joined(separator: " "))
     }
+
+    private func noteResolved(id: String, words: String) {
+        resolved.append(Resolution(id: id, words: words))
+        transcript.recordOutcome(words, marker: LaneTranscript.outcomeMarker)
+    }
+
+    func armComposer() { composerFocusNonce += 1 }
 
     func history() async {
         guard older, !paging, let relay, let session = view?.session?.sessionId,
