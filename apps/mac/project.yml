@@ -82,6 +82,9 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.morndo.MorndoUITests
         GENERATE_INFOPLIST_FILE: YES
         TEST_TARGET_NAME: Morndo
+        # The UI test runner is sandboxed and its children inherit that: the helpers that listen on a loopback port
+        # (the stand-in proxy and the clocked stand-in) need the entitlement to accept connections.
+        ENABLE_INCOMING_NETWORK_CONNECTIONS: YES
         # The ad-hoc signed runner loads the ad-hoc signed bundle; library validation would refuse it.
         ENABLE_HARDENED_RUNTIME: NO
 schemes:

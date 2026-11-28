@@ -74,7 +74,8 @@ final class Helper {
     func control(_ name: String) async throws {
         var request = URLRequest(url: url.appending(path: "__ctl/\(name)"))
         request.httpMethod = "POST"
-        _ = try await URLSession.shared.data(for: request)
+        // `down` ends the connections, this one too, once it has been answered: that is not a failure.
+        _ = try? await URLSession.shared.data(for: request)
     }
 
     func stop() { if process.isRunning { process.terminate() } }

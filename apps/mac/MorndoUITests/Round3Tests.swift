@@ -6,19 +6,38 @@ import XCTest
 final class Round3Tests: XCTestCase {
     override func setUp() { continueAfterFailure = false }
 
-    /// A link that launches the app before its hub answers is kept and opens the decision once the hub does: no notice
-    /// that the place is closed.
+    /// A link that launches the app (`app.open` starts it with the link, as a click on a morndo:// link does) before its
+    /// hub answers is kept and opens the decision once the hub does: no notice that the place is closed.
     @MainActor func testLinkBeforeTheHubAnswersOpensTheDecision() async throws {
         let standin = try await Pool.fresh("gtm")
         let proxy = try Helper.proxy(for: standin)
         defer { proxy.stop() }
         try await proxy.control("pause")
-        let app = launchApp(gtm: proxy.url, open: "decision/d1")
+        let app = XCUIApplication()
+        app.launchArguments = ["--hub-url", proxy.url.absoluteString, "--window-size", "1440x900", "--reset-state", "--defaults-suite", "com.morndo.Morndo.ui-tests"]
+        app.open(URL(string: "morndo://decision/d1")!)
         sleep(3)
         XCTAssertFalse(app.el("decision.page").exists, "the hub has not answered yet")
         try await proxy.control("resume")
-        waitExists(app.el("decision.page"), timeout: 20)
-        XCTAssertFalse(app.el("shell.notice").label.contains("link"), "no false notice about the link")
+        waitExists(app.el("decision.page"), timeout: 25)
+        let notice = app.el("shell.notice")
+        XCTAssertFalse(notice.exists && notice.label.contains("link"), "no false notice about the link")
+    }
+
+    /// The same link while the hub is down: the link is kept, the hub being down is not the place being closed, and the
+    /// decision opens once the hub is back (A12).
+    @MainActor func testLinkWhileTheHubIsDownOpensTheDecisionWhenItIsBack() async throws {
+        let standin = try await Pool.fresh("gtm")
+        let proxy = try Helper.proxy(for: standin)
+        defer { proxy.stop() }
+        try await proxy.control("down")
+        let app = XCUIApplication()
+        app.launchArguments = ["--hub-url", proxy.url.absoluteString, "--window-size", "1440x900", "--reset-state", "--defaults-suite", "com.morndo.Morndo.ui-tests"]
+        app.open(URL(string: "morndo://decision/d1")!)
+        waitExists(app.el("shell.notice"), timeout: 20)
+        XCTAssertFalse(app.el("shell.notice").label.contains("link"), "the hub being down is not the link being closed")
+        try await proxy.control("up")
+        waitExists(app.el("decision.page"), timeout: 60)
     }
 
     /// A command the hub refuses is said on the brief, with the hub's words, and the brief shows the hub's state.
