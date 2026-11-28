@@ -35,7 +35,7 @@ function generate(script: string, ...args: string[]): string {
 
 const schema = JSON.parse(readFileSync(schemaPath, "utf8")) as { $defs: Record<string, unknown> };
 
-test("the Swift types: every definition of the schema is declared, in one namespace", () => {
+void test("the Swift types: every definition of the schema is declared, in one namespace", () => {
   const swift = generate(swiftGenerator);
   assert.match(swift, /^\/\/ Generated from packages\/cockpit-api\/schema\/cockpit\.schema\.json by packages\/cockpit-api\/scripts\/generate-swift\.ts\. Do not edit\./);
   assert.match(swift, /enum Cockpit \{\}/);
@@ -43,7 +43,7 @@ test("the Swift types: every definition of the schema is declared, in one namesp
   assert.deepEqual(missing, []);
 });
 
-test("the Swift types: reader enums keep an unknown case, ids are typed, nulls stay present", () => {
+void test("the Swift types: reader enums keep an unknown case, ids are typed, nulls stay present", () => {
   const swift = generate(swiftGenerator);
   const block = (name: string) => swift.slice(swift.search(new RegExp(`(struct|enum) ${name}\\b`)), swift.search(new RegExp(`(struct|enum) ${name}\\b`)) + 6000);
   assert.match(block("DecisionState"), /case open[\s\S]*case approved[\s\S]*case declined[\s\S]*case expired[\s\S]*case unknown\(String\)/);
@@ -61,11 +61,11 @@ test("the Swift types: reader enums keep an unknown case, ids are typed, nulls s
   assert.doesNotMatch(swift, /\bAny\b/);
 });
 
-test("the Swift types: generation is deterministic", () => {
+void test("the Swift types: generation is deterministic", () => {
   assert.equal(generate(swiftGenerator), generate(swiftGenerator));
 });
 
-test("the Swift types: the committed file is current, and --check fails on a stale one", () => {
+void test("the Swift types: the committed file is current, and --check fails on a stale one", () => {
   const fresh = run(swiftGenerator, "--check");
   assert.equal(fresh.status, 0, fresh.stderr);
   const dir = mkdtempSync(join(tmpdir(), "gen-"));
@@ -93,7 +93,7 @@ const FIXTURE = `<html><style>
 :root{--k:.55}
 </style></html>`;
 
-test("the tokens: colours, scales, shadows and motion come out as typed Swift", () => {
+void test("the tokens: colours, scales, shadows and motion come out as typed Swift", () => {
   const dir = mkdtempSync(join(tmpdir(), "tok-"));
   try {
     const source = join(dir, "shell.html");
@@ -125,7 +125,7 @@ test("the tokens: colours, scales, shadows and motion come out as typed Swift", 
   }
 });
 
-test("the tokens: a variable that points nowhere is an error, not a silent gap", () => {
+void test("the tokens: a variable that points nowhere is an error, not a silent gap", () => {
   const dir = mkdtempSync(join(tmpdir(), "tok-"));
   try {
     const source = join(dir, "shell.html");
@@ -138,7 +138,7 @@ test("the tokens: a variable that points nowhere is an error, not a silent gap",
   }
 });
 
-test("the tokens: the real design's tokens are all present, and the committed file is current", () => {
+void test("the tokens: the real design's tokens are all present, and the committed file is current", () => {
   const swift = readFileSync(generatedTokens, "utf8");
   const html = readFileSync(shellHtml, "utf8");
   const names = [...html.slice(html.indexOf(":root{"), html.indexOf(":root{--k")).matchAll(/--([a-z0-9-]+):/g)].map(m => m[1]!);
