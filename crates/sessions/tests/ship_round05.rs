@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
@@ -265,7 +265,8 @@ fn the_login_environment_is_read_when_the_daemon_starts() {
     );
     assert!(
         marker.exists(),
-        "the login shell is started when the daemon starts, before any session"
+        "the login shell is started when the daemon starts, before any session; stderr: {}",
+        fs::read_to_string(&daemon.stderr_log).unwrap_or_default()
     );
 }
 

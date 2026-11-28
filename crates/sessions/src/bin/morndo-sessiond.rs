@@ -73,10 +73,18 @@ async fn run() -> std::process::ExitCode {
             return std::process::ExitCode::from(78);
         }
     };
+    let socket = std::env::var_os("MORNDO_SESSIOND_SOCKET")
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from);
     let run_dir = args.run_dir.unwrap_or_else(|| {
-        sessions::client::default_socket()
-            .parent()
-            .map(std::path::Path::to_path_buf)
+        socket
+            .as_ref()
+            .and_then(|path| path.parent().map(std::path::Path::to_path_buf))
+            .or_else(|| {
+                sessions::client::default_socket()
+                    .parent()
+                    .map(std::path::Path::to_path_buf)
+            })
             .unwrap_or_default()
     });
     let config = Config {
@@ -93,12 +101,18 @@ async fn run() -> std::process::ExitCode {
             Launch::Setsid => KeeperLaunch::Setsid,
             Launch::Systemd => KeeperLaunch::Systemd,
         },
+        socket,
     };
     match sessions::daemon::run(config).await {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             sessions::log!("morndo-sessiond: {error:#}");
-            std::process::ExitCode::FAILURE
+            let code = if sessions::daemon::is_setup_error(&error) {
+                78
+            } else {
+                1
+            };
+            std::process::ExitCode::from(code)
         }
     }
 }

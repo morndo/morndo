@@ -9,7 +9,7 @@ use std::time::Duration;
 use session_api::{ClaudeOptions, CreateParams, Engine};
 use tokio::net::UnixStream;
 
-use crate::keeper::proto::{FromKeeper, ScrubRule, SpawnKind, SpawnSpec, ToKeeper};
+use crate::keeper::proto::{ScrubRule, SpawnKind, SpawnSpec, ToKeeper};
 
 /// How a keeper is detached from the daemon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,36 +82,24 @@ pub(super) async fn keeper_socket_accepts(socket: &Path) -> bool {
     )
 }
 
-/// The name of the keeper at `socket` when a restart must wait for it: it still accepts, and it is not a
-/// keeper of this protocol winding down after its own exit. A compatible hello is that wind-down (the
-/// socket stays up for a moment after the exit record), and a restart may go ahead. Anything else still
-/// accepting — an incompatible hello, or no readable hello — is the old keeper, and a second CLI must not
-/// start beside it. Nothing is written, and the pid in the hello is not signalled.
+/// The socket file's name when a restart must wait. After any previous run, whatever the keeper's protocol,
+/// a restart waits up to 5 seconds for that socket to stop accepting. One that stops accepting within the
+/// wait lets the restart through. One that is still accepting at the deadline is the old keeper, and a
+/// second CLI must not start beside it. Nothing is written.
 pub(super) async fn old_keeper_blocking_restart(socket: &Path) -> Option<String> {
     let name = socket
         .file_name()
         .map(|file| file.to_string_lossy().into_owned())
         .unwrap_or_else(|| "keeper".to_owned());
-    if !keeper_socket_accepts(socket).await {
-        return None;
-    }
-    let Ok(Ok(mut stream)) =
-        tokio::time::timeout(Duration::from_millis(200), UnixStream::connect(socket)).await
-    else {
-        return Some(name);
-    };
-    let hello = tokio::time::timeout(
-        Duration::from_millis(500),
-        FromKeeper::read_from(&mut stream),
-    )
-    .await;
-    match hello {
-        Ok(Ok(Some(FromKeeper::Hello { version, .. })))
-            if crate::keeper::proto::compatible(&version) =>
-        {
-            None
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if !keeper_socket_accepts(socket).await {
+            return None;
         }
-        _ => Some(name),
+        if tokio::time::Instant::now() >= deadline {
+            return Some(name);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
 

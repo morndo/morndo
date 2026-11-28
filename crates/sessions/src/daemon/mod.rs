@@ -45,6 +45,8 @@ pub struct Config {
     pub token_file: Option<PathBuf>,
     /// How keepers are detached.
     pub keeper_launch: KeeperLaunch,
+    /// The socket file `MORNDO_SESSIOND_SOCKET` names. Unset means `run_dir/sessiond.sock`.
+    pub socket: Option<PathBuf>,
 }
 
 /// The daemon's shared state.
@@ -245,6 +247,27 @@ impl Daemon {
     }
 }
 
+/// A setup the unit must not restart: a folder others can enter, a path that cannot be used, a flag value that is not a file.
+#[derive(Debug)]
+pub struct SetupError(pub String);
+
+impl std::fmt::Display for SetupError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for SetupError {}
+
+pub fn is_setup_error(err: &anyhow::Error) -> bool {
+    err.chain()
+        .any(|cause| cause.downcast_ref::<SetupError>().is_some())
+}
+
+fn setup(message: impl Into<String>) -> anyhow::Error {
+    SetupError(message.into()).into()
+}
+
 /// Creates `path` with mode 0700 when missing; refuses one that others can enter.
 fn private_dir(path: &Path) -> anyhow::Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -252,13 +275,17 @@ fn private_dir(path: &Path) -> anyhow::Result<()> {
         .recursive(true)
         .mode(0o700)
         .create(path)
-        .with_context(|| format!("cannot create {}", path.display()))?;
-    let mode = std::fs::metadata(path)?.permissions().mode() & 0o777;
+        .map_err(|e| setup(format!("cannot create {}: {e}", path.display())))?;
+    let mode = std::fs::metadata(path)
+        .map_err(|e| setup(format!("cannot read {}: {e}", path.display())))?
+        .permissions()
+        .mode()
+        & 0o777;
     if mode & 0o077 != 0 {
-        bail!(
+        return Err(setup(format!(
             "{} has mode {mode:o}: it must not be accessible to group or others (chmod 700 it)",
             path.display()
-        );
+        )));
     }
     Ok(())
 }
@@ -294,14 +321,36 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         .map(check_gateway_address)
         .transpose()
         .map_err(anyhow::Error::msg)?;
-    let data_dir = absolute(&config.data_dir)?;
-    let run_dir = absolute(&config.run_dir)?;
+    let data_dir = absolute(&config.data_dir).map_err(|e| setup(format!("{e:#}")))?;
+    let run_dir = absolute(&config.run_dir).map_err(|e| setup(format!("{e:#}")))?;
     private_dir(&data_dir)?;
     private_dir(&run_dir)?;
-    launch::check_run_dir(&run_dir).map_err(anyhow::Error::msg)?;
+    launch::check_run_dir(&run_dir).map_err(setup)?;
     let keeper_bin = match &config.keeper_bin {
-        Some(path) => absolute(path)?,
+        Some(path) => {
+            let path = absolute(path).map_err(|e| setup(format!("{e:#}")))?;
+            if !path.is_file() {
+                return Err(setup(format!(
+                    "{}: --keeper-bin is not a file",
+                    path.display()
+                )));
+            }
+            path
+        }
         None => default_keeper_bin()?,
+    };
+    let login_shell = match &config.login_shell {
+        Some(path) => {
+            let path = absolute(path).map_err(|e| setup(format!("{e:#}")))?;
+            if !path.is_file() {
+                return Err(setup(format!(
+                    "{}: --login-shell is not a file",
+                    path.display()
+                )));
+            }
+            Some(path)
+        }
+        None => None,
     };
     let claude_bin = match &config.claude_bin {
         Some(path) if path.components().count() > 1 => Some(absolute(path)?),
@@ -329,7 +378,15 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         let _ = write!(file, "{}", std::process::id());
     }
 
-    let socket_path = run_dir.join("sessiond.sock");
+    let login = login::LoginEnv::new(login_shell);
+    login.warm();
+    // The shell process is created on another thread. Give it long enough to run its first
+    // command before the socket exists; do not wait for the shell to finish.
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    let socket_path = config
+        .socket
+        .clone()
+        .unwrap_or_else(|| run_dir.join("sessiond.sock"));
     let _ = std::fs::remove_file(&socket_path);
     let listener = UnixListener::bind(&socket_path)
         .with_context(|| format!("cannot listen on {}", socket_path.display()))?;
@@ -358,7 +415,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         claude_bin,
         keeper_bin,
         launch: config.keeper_launch,
-        login: login::LoginEnv::new(config.login_shell),
+        login,
     });
     let daemon = Arc::new(Daemon {
         ctx: ctx.clone(),
