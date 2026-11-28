@@ -48,7 +48,7 @@ final class Round3Tests: XCTestCase {
         try await proxy.control("feedoff")
         let app = launchApp(gtm: proxy.url)
         waitExists(app.el("brief.decision.d2.approve"))
-        try await Standin(base: standin).act(["type": "decision.approve", "decisionId": "d2"])  // another client got there first
+        try await Standin(base: standin).act(["type": "decision.decline", "decisionId": "d2"])  // another client got there first
         app.el("brief.decision.d2.approve").click()
         waitExists(app.el("brief.failure"), timeout: 10)
         XCTAssertFalse(app.el("brief.failure").label.isEmpty, "the refusal is said in words")
@@ -63,10 +63,10 @@ final class Round3Tests: XCTestCase {
         try await proxy.control("feedoff")
         let app = launchApp(gtm: proxy.url, open: "decision/d3")
         waitExists(app.el("decision.approve"))
-        try await Standin(base: standin).act(["type": "decision.approve", "decisionId": "d3"])
+        try await Standin(base: standin).act(["type": "decision.decline", "decisionId": "d3"])
         app.el("decision.approve").click()
         waitExists(app.el("decision.failure"), timeout: 10)
-        waitText(app.el("decision.state"), contains: "Approved", timeout: 10)
+        waitText(app.el("decision.state"), contains: "Declined", timeout: 10)
     }
 
     /// A decision past its due time shows that it expired: no approval check, no done note, no Undo.

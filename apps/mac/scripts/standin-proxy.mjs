@@ -19,8 +19,8 @@ function release() { while (held.length) held.shift()(); }
 function whenOpen(go) { if (state.paused) held.push(go); else go(); }
 
 const server = http.createServer((req, res) => {
-  if (state.down) { req.socket.destroy(); return; }
   const url = new URL(req.url ?? "/", "http://proxy");
+  // The controls answer whatever state the proxy is in (so "up" can be heard while it is down).
   if (url.pathname.startsWith("/__ctl/")) {
     const name = url.pathname.slice("/__ctl/".length);
     if (name === "pause") state.paused = true;
@@ -33,6 +33,7 @@ const server = http.createServer((req, res) => {
     res.end("{}");
     return;
   }
+  if (state.down) { req.socket.destroy(); return; }
   whenOpen(() => {
     if (state.down) { req.socket.destroy(); return; }
     const upstream = http.request({ host: target.hostname, port: target.port, method: req.method, path: req.url, headers: { ...req.headers, host: target.host } }, answer => {
