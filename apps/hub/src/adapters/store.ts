@@ -1,6 +1,6 @@
 // SQLite adapter for the Access context (ADR-0005). The domain never sees SQL; this maps rows to domain values.
 import Database from "better-sqlite3";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { assertLocalDisk } from "@morndo/service-kit";
@@ -498,13 +498,16 @@ export class Store {
     // An app reuses the phone's passkey. credential_id stays unique for the phone login looks up, so the app row
     // keeps that passkey id in approved_credential_id and a distinct credential_id of its own.
     const app = e.kind === "app";
+    // An app reuses the phone's passkey, which stays unique on the phone row. The app's own credential_id is a
+    // random base64url id no authenticator holds, so a hub from before this column still treats it as a passkey id.
+    const credentialId = app ? randomBytes(32).toString("base64url") : e.credential.id;
     this.db.prepare(`INSERT INTO endpoints (id, name, credential_id, public_key, counter, transports, paired_at, paired_with, last_seen_at, revoked_at, kind, approved_credential_id)
       VALUES (@id, @name, @credentialId, @publicKey, @counter, @transports, @pairedAt, @pairedWith, @lastSeenAt, @revokedAt, @kind, @approved)
       ON CONFLICT(id) DO UPDATE SET name = excluded.name, counter = excluded.counter,
         last_seen_at = excluded.last_seen_at, revoked_at = excluded.revoked_at,
         kind = excluded.kind, approved_credential_id = excluded.approved_credential_id`)
       .run({
-        id: e.id, name: e.name, credentialId: app ? `app:${e.id}` : e.credential.id, publicKey: Buffer.from(e.credential.publicKey),
+        id: e.id, name: e.name, credentialId, publicKey: Buffer.from(e.credential.publicKey),
         counter: e.credential.counter, transports: JSON.stringify(e.credential.transports),
         pairedAt: e.pairedAt, pairedWith: e.pairedWith, lastSeenAt: e.lastSeenAt, revokedAt: e.revokedAt,
         kind: app ? "app" : "phone", approved: app ? e.credential.id : null,
@@ -532,6 +535,15 @@ export class Store {
   endpointByCredential(credentialId: string): Endpoint | null {
     const r = this.db.prepare("SELECT * FROM endpoints WHERE credential_id = ? ORDER BY CASE kind WHEN 'app' THEN 1 ELSE 0 END").get(credentialId) as Row | undefined;
     return r ? this.#endpoint(r) : null;
+  }
+  // The phone row (credential_id) and every Mac it approved (approved_credential_id).
+  endpointsHolding(credentialId: string): Endpoint[] {
+    return (this.db.prepare("SELECT * FROM endpoints WHERE revoked_at IS NULL AND (credential_id = ? OR approved_credential_id = ?)").all(credentialId, credentialId) as Row[])
+      .map(r => this.#endpoint(r));
+  }
+  appsApprovedBy(credentialId: string): Endpoint[] {
+    return (this.db.prepare("SELECT * FROM endpoints WHERE kind = 'app' AND approved_credential_id = ? AND revoked_at IS NULL").all(credentialId) as Row[])
+      .map(r => this.#endpoint(r));
   }
   endpoints(): Endpoint[] {
     return (this.db.prepare("SELECT * FROM endpoints ORDER BY paired_at").all() as Row[]).map(r => this.#endpoint(r));

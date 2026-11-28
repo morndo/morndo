@@ -1,5 +1,5 @@
 // Step-up for a cockpit command (H3.7). A stale passkey is 403 step_up_required.
-// POST /step-up/app?endpoint= with a fresh assertion steps that app session up, and the command passes the gate.
+// POST /api/cockpit/auth/step-up starts a flow for that session. The page's verify steps it up, and the command passes.
 import { afterEach, describe, expect, it } from "vitest";
 import { STEP_UP_CHOICES } from "@morndo/domain";
 import { hashSecret } from "../src/application/access-service.ts";
@@ -29,18 +29,17 @@ describe("cockpit step-up", () => {
     });
   });
 
-  it("a fresh assertion at /step-up/app steps that app session up and the command passes", async () => {
+  it("a fresh assertion for that session steps the app up and the command passes", async () => {
     let now = Date.parse("2026-06-01T12:00:00Z");
     const started = await hub(() => now);
     const phone = phoneEndpoint(started, await started.cookie());
     const issued = await issuedCode(started, phone?.credential.id ?? "cred-missing", "state-north-annex");
     const signed = await exchange(started, { code: issued.code, codeVerifier: issued.verifier, deviceName: DEVICE });
     const token = stringField(signed.json, "token");
-    const endpointId = stringField(signed.json, "endpointId") ?? phone?.id ?? "missing";
     now += STEP_UP_CHOICES["1h"];
     const stale = await fileCommand(started, { authorization: `Bearer ${token ?? "missing"}` });
     const before = token ? started.store.session(hashSecret(token))?.verifiedAt ?? null : null;
-    await stepUp(started, endpointId, phone?.credential.id ?? "cred-missing");
+    await stepUp(started, token ?? "missing", phone?.credential.id ?? "cred-missing");
     const after = token ? started.store.session(hashSecret(token))?.verifiedAt ?? null : null;
     const again = await fileCommand(started, { authorization: `Bearer ${token ?? "missing"}` });
     const againCode = problemCode(again.json);

@@ -133,7 +133,16 @@ export async function startInProcessHub(o: {
     registrationOptions: async () => ({ challenge: `reg-${++n}` }) as never,
     verifyRegistration: async () => ({ credential: { id: `cred-${++n}`, publicKey: new Uint8Array([1]), counter: 1, transports: [] }, userVerified: true }),
     authenticationOptions: async () => ({ challenge: `auth-${++n}` }) as never,
-    verifyAuthentication: async () => ({ userVerified: true, newCounter: ++n }),
+    verifyAuthentication: async (response: unknown, expected: string) => {
+      const raw = (response as { response?: { clientDataJSON?: string } }).response?.clientDataJSON;
+      if (typeof raw === "string" && raw.length > 0) {
+        let challenge = "";
+        try { challenge = (JSON.parse(Buffer.from(raw, "base64url").toString("utf8")) as { challenge?: string }).challenge ?? ""; }
+        catch { challenge = ""; }
+        if (challenge !== expected) return null;
+      }
+      return { userVerified: true, newCounter: ++n };
+    },
   };
   const journal = o.journal?.(store);
   const access = new AccessService(store, passkeys, o.now, journal);

@@ -19,6 +19,8 @@ pub struct Route {
 pub const BASE: &str = "/api/cockpit";
 const READ: &[u16] = &[400, 403, 404, 405, 500];
 const WRITE: &[u16] = &[400, 403, 404, 405, 409, 413, 415, 422, 429, 500];
+const TOKEN: &[u16] = &[400, 409, 429, 500];
+const STEP: &[u16] = &[400, 401, 429, 500];
 
 fn parameter(name: &str, location: &str, schema: Value) -> Value {
     json!({"name": name, "in": location, "required": location == "path", "schema": schema})
@@ -176,6 +178,20 @@ pub const ROUTES: &[Route] = &[
             json!({"type": "integer", "minimum": 0, "maximum": 9007199254740991_u64})
         )
     ),
+    Route {
+        method: "post",
+        path: "/auth/token",
+        response: Some("AppToken"),
+        errors: TOKEN,
+        parameters: Vec::new,
+    },
+    Route {
+        method: "post",
+        path: "/auth/step-up",
+        response: Some("AppStepUp"),
+        errors: STEP,
+        parameters: Vec::new,
+    },
 ];
 
 /// Produce OpenAPI operations from the route table.
@@ -232,9 +248,15 @@ pub fn openapi_paths() -> Value {
             );
         }
         if route.method == "post" {
+            let schema = match route.path {
+                "/uploads" => "UploadInput",
+                "/auth/token" => "AppTokenRequest",
+                "/auth/step-up" => "AppStepUpRequest",
+                _ => "Command",
+            };
             operation["requestBody"] = json!({
                 "required": true,
-                "content": {"application/json": {"schema": reference(if route.path == "/uploads" { "UploadInput" } else { "Command" })}}
+                "content": {"application/json": {"schema": reference(schema)}}
             });
         }
         paths[format!("{BASE}{}", route.path)] = json!({ route.method: operation });

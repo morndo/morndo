@@ -428,6 +428,78 @@
       ],
       "type": "object"
     },
+    "AppStepUp": {
+      "description": "The sheet's step-up page for the session that asked.",
+      "properties": {
+        "url": {
+          "description": "`<hub>/step-up/app?flow=<id>&state=<the app's state>`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "type": "object"
+    },
+    "AppStepUpRequest": {
+      "description": "The app's state, echoed on the step-up page and in its callback.",
+      "properties": {
+        "state": {
+          "description": "State the app sent with the step-up.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "type": "object"
+    },
+    "AppToken": {
+      "description": "The device token, the app endpoint it belongs to, and the hub's access policy.",
+      "properties": {
+        "endpointId": {
+          "description": "The app endpoint this token signs in.",
+          "type": "string"
+        },
+        "policy": {
+          "$ref": "#/$defs/SessionPolicy",
+          "description": "The hub's access policy."
+        },
+        "token": {
+          "description": "Device token. It is shown in this response and nowhere else.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "token",
+        "endpointId",
+        "policy"
+      ],
+      "type": "object"
+    },
+    "AppTokenRequest": {
+      "description": "The one-time code from the sign-in sheet, its PKCE verifier, and the Mac's name.",
+      "properties": {
+        "code": {
+          "description": "One-time code from the sign-in sheet.",
+          "type": "string"
+        },
+        "codeVerifier": {
+          "description": "PKCE verifier for that code.",
+          "type": "string"
+        },
+        "deviceName": {
+          "description": "Name of the Mac.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "codeVerifier",
+        "deviceName"
+      ],
+      "type": "object"
+    },
     "Artwork": {
       "description": "Artwork for the cockpit.",
       "properties": {
@@ -9999,6 +10071,24 @@
           "type": "string"
         }
       ]
+    },
+    "SessionPolicy": {
+      "description": "How long a sign-in lasts, and how fresh a passkey check must be before a command.",
+      "properties": {
+        "stay": {
+          "description": "How long a sign-in lasts.",
+          "type": "string"
+        },
+        "stepUp": {
+          "description": "How fresh a passkey check must be before a command.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "stay",
+        "stepUp"
+      ],
+      "type": "object"
     },
     "SessionState": {
       "$comment": "cockpit-reader:enum",
