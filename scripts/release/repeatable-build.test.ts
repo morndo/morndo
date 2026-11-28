@@ -22,7 +22,7 @@ const checkout = (parent: string, name: string): string => {
   const dir = join(parent, name);
   mkdirSync(dir, { recursive: true });
   const archive = spawnSync("git", ["archive", "HEAD", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "crates", "scripts/release"], { cwd: join(import.meta.dirname, "../.."), maxBuffer: 1 << 28 });
-  if (archive.status !== 0) throw new Error(`git archive failed: ${archive.stderr}`);
+  if (archive.status !== 0) throw new Error(`git archive failed: ${archive.stderr.toString()}`);
   const untar = spawnSync("tar", ["-x", "-C", dir], { input: archive.stdout });
   if (untar.status !== 0) throw new Error("tar -x failed");
   return dir;

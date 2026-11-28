@@ -315,7 +315,9 @@ function linkFindings(root: string): string[] {
 // in this host's tree, not the copy's — which the release stage rightly refuses (stage.ts:84); the literal link
 // strings (npm's own relative ones) resolve inside the copy.
 function copyRepo(repo: string, dest: string): string {
-  const skip = new Set([".git", ".worktrees"]);
+  // Never copied: git and its worktrees, keryx's run state, and the Rust workspace's target/ (gigabytes per copy, and
+  // never used: the runtime builds into the scratch's own cargo-target). Six copies of it once took 33 GB of a shared box.
+  const skip = new Set([".git", ".worktrees", ".keryx", "target"]);
   cpSync(repo, dest, {
     recursive: true,
     verbatimSymlinks: true,

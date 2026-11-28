@@ -326,6 +326,8 @@ fn a_session_left_behind(
 /// it ignores every frame and answers until the test sends `quit`.
 struct OldKeeper {
     got_stop: Arc<AtomicBool>,
+    /// The Stop it was sent: (force, term_after_ms, kill_after_ms).
+    stop: Arc<std::sync::Mutex<Option<(bool, u64, u64)>>>,
     ended: Arc<AtomicBool>,
     quit: Arc<tokio::sync::watch::Sender<bool>>,
 }
@@ -334,10 +336,16 @@ fn old_keeper(keeper_socket: &Path, honours_stop: bool) -> OldKeeper {
     let listener = tokio::net::UnixListener::bind(keeper_socket).unwrap();
     let old = OldKeeper {
         got_stop: Arc::new(AtomicBool::new(false)),
+        stop: Arc::new(std::sync::Mutex::new(None)),
         ended: Arc::new(AtomicBool::new(false)),
         quit: Arc::new(tokio::sync::watch::channel(false).0),
     };
-    let (got_stop, ended, quit) = (old.got_stop.clone(), old.ended.clone(), old.quit.clone());
+    let (got_stop, stop, ended, quit) = (
+        old.got_stop.clone(),
+        old.stop.clone(),
+        old.ended.clone(),
+        old.quit.clone(),
+    );
     let path = keeper_socket.to_path_buf();
     tokio::spawn(async move {
         let mut quitting = quit.subscribe();
@@ -349,8 +357,13 @@ fn old_keeper(keeper_socket: &Path, honours_stop: bool) -> OldKeeper {
             let Ok((mut stream, _)) = accepted else {
                 break;
             };
-            let (got_stop, ended, quit, path) =
-                (got_stop.clone(), ended.clone(), quit.clone(), path.clone());
+            let (got_stop, stop, ended, quit, path) = (
+                got_stop.clone(),
+                stop.clone(),
+                ended.clone(),
+                quit.clone(),
+                path.clone(),
+            );
             let mut quitting = quit.subscribe();
             tokio::spawn(async move {
                 let hello = FromKeeper::Hello {
@@ -365,7 +378,8 @@ fn old_keeper(keeper_socket: &Path, honours_stop: bool) -> OldKeeper {
                 let stopped = loop {
                     tokio::select! {
                         frame = ToKeeper::read_from(&mut stream) => match frame {
-                            Ok(Some(ToKeeper::Stop { .. })) => {
+                            Ok(Some(ToKeeper::Stop { force, term_after_ms, kill_after_ms })) => {
+                                *stop.lock().unwrap_or_else(|e| e.into_inner()) = Some((force, term_after_ms, kill_after_ms));
                                 got_stop.store(true, Ordering::SeqCst);
                                 if honours_stop {
                                     break true;
@@ -426,6 +440,16 @@ async fn a_session_whose_keeper_speaks_another_protocol_is_said_to_be_incompatib
         assert!(
             old.got_stop.load(Ordering::SeqCst),
             "the daemon sent the incompatible keeper the frozen Stop"
+        );
+        let (force, term, kill) = old
+            .stop
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .expect("the Stop's timings were recorded");
+        assert!(
+            !force && term + kill + 3_100 < 10_000,
+            "the Stop is gentle and a real keeper ends well inside the daemon's 10 s bound (S7.2): SIGTERM after {term} \
+             ms, SIGKILL {kill} ms after that, then up to about 3 s of linger"
         );
         assert!(
             old.ended.load(Ordering::SeqCst),
