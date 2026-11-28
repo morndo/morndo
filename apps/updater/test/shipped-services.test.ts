@@ -35,6 +35,18 @@ describe("an update brings the services its Version ships (S10, S11)", () => {
     expect(w.tape.some(line => line.startsWith("enable:") && line.includes("morndo-sessions.service"))).toBe(true);
   });
 
+  it("a node that is installed and not started is not asked, and is not started by the update", async () => {
+    const w = await buildApplyWorld(scratch, { running: ["hub", "fleet", "node"], active: ["hub", "fleet"] });
+    plantSessiond(w.releases, B);
+    const out = await w.apply().apply({ now: false });
+    expect(out).toMatchObject({ kind: "committed", version: B });
+    expect(w.tape.filter(t => t.startsWith("safe:node"))).toEqual([]);
+    expect(w.tape.filter(t => t.startsWith("start:"))).not.toContain("start:node");
+    expect(w.tape).toContain("start:hub");
+    expect(w.tape).toContain("start:fleet");
+    expect(w.tape).toContain("start:sessions");
+  });
+
   it("a control plane that has no sessions unit gains one the same way", async () => {
     const w = await buildApplyWorld(scratch, { running: ["hub", "fleet", "node"] });
     plantSessiond(w.releases, B);

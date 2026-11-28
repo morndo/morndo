@@ -449,9 +449,11 @@ export async function runRollback(ctx: StepCtx, o: {
         : ctx.u.preUpdate.previous === null ? null : formatVersion(ctx.u.preUpdate.previous),
     });
     for (const db of restores) deps.backup.restore(backupOf, db);
-    await startServices(deps, backSet);
-    const baseline = o.baseline ?? await baselineNow(deps, backSet);
-    const healthy = await waitHealthy(ctx, backSet, { baseline, target: parseVersion(backText)! });
+    // A unit the target was not running (it was installed and left stopped) stays stopped.
+    const backStart = backSet.filter(s => o.running.includes(s));
+    await startServices(deps, backStart);
+    const baseline = o.baseline ?? await baselineNow(deps, backStart);
+    const healthy = await waitHealthy(ctx, backStart, { baseline, target: parseVersion(backText)! });
     if (!healthy.ok) return await failed(`${backText} did not come back healthy: ${healthy.reason}`);
     // Whole again: the hold comes off, the Version is bad here forever (RL7), the Alert says what happened.
     deps.hold.clear();

@@ -127,6 +127,7 @@ export class ApplyService {
       // our names that Morndo did not write (and is not the setup before it, which the render adopts) would fail the
       // render after the services were down. Only `morndo install --force` replaces such a file.
       const installed = services.services();
+      const active = await services.active();
       const next = servicesFor(installer, staged.version, installed);
       const foreign = await services.foreignUnits(staged.version, { services: [...new Set([...installed, ...next])] });
       if (foreign.length > 0) {
@@ -150,7 +151,8 @@ export class ApplyService {
       // The walk has begun: state.json says so from here until one of its endings rewrites it (§6.3, §7), under
       // the attempt id every later record of this Update carries too (§5.4) — the id the fleet holds a halt against.
       state.write({ state: "applying", version: oldText, target: staged.version, attempt, at: clock.now() });
-      running = servicesFor(installer, oldText, installed);
+      // A unit that is installed and not started (a node that has not joined) has nothing in flight.
+      running = servicesFor(installer, oldText, installed).filter(s => active.includes(s));
 
       if (o.boot === true) return await bootApply(ctx, { staged: staged.version, oldText, plan: plan.value, running: next });
 
@@ -211,7 +213,7 @@ export class ApplyService {
 
       // Step 4: the services stop, in the one order that never half-shuts-down twice.
       mark(ctx, "stopping");
-      const stopping = [...new Set([...installed, ...running])];
+      const stopping = installed.filter(s => active.includes(s));
       await stopServices(deps, stopping);
       done(ctx, "stopping");
 
@@ -236,7 +238,9 @@ export class ApplyService {
       await placeUnits(deps, staged.version, installed, next);
       installer.swap({ current: staged.version, previous: oldText });
       done(ctx, "swapping");
-      running = next;
+      // Start what was already running, and a service this Version adds. Do not start a unit that was
+      // installed and left stopped, such as a node waiting to be joined.
+      running = next.filter(s => active.includes(s) || !installed.includes(s));
 
       // Steps 7 through 10: probation, health, the commit — or the whole way back (§6.5).
       return await continueAfterSwap(ctx, { running, baseline });
@@ -303,7 +307,7 @@ export class ApplyService {
       state.write({ state: "applying", version: layout.current, target: layout.current, attempt: firstSave.attempt!, at: clock.now() });
       // §5's `applying` mark before anything moves: a death past this point is the recovery unit's to finish.
       applying.set(ctx.u.id);
-      const running = services.services();
+      const running = (await services.active());
       return await runRollback(ctx, { running, cause: "the principal asked for the previous Version", baseline: null });
     } catch (error) {
       if (error instanceof ApplyInterrupted) throw error;
