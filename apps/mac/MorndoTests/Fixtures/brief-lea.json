@@ -1,0 +1,66 @@
+{
+ "title": "The Monday Brief",
+ "lede": "No decisions need you. Your brief covers the work shared with you.",
+ "cadence": "Until then you hear only about what cannot wait.",
+ "spend": null,
+ "topics": [],
+ "decisions": [],
+ "openCount": 0,
+ "minutes": 0,
+ "burns": [],
+ "overnight": [],
+ "drafts": {
+  "count": 0,
+  "text": "",
+  "detail": ""
+ },
+ "artwork": {
+  "index": 13,
+  "total": 14,
+  "title": "The Muses at sunrise",
+  "manner": "early Renaissance frescoes",
+  "alt": "The Muses rest on a hillside at sunrise, their lyres laid in the grass and a finished scroll tied with a ribbon.",
+  "credit": "Generated for Morndo, in the manner of early Renaissance frescoes",
+  "src": "/api/cockpit/brief/artwork/13/image",
+  "glass": "/api/cockpit/brief/artwork/13/glass",
+  "position": "center"
+ },
+ "at": "2026-11-16T07:15:00+01:00",
+ "nextBriefAt": "2026-11-16T13:00:00+01:00",
+ "inWorks": null,
+ "overnightSinceAt": "2026-11-15T18:00:00+01:00",
+ "burnsSub": null,
+ "settledBurns": [],
+ "sharedTopics": [
+  {
+   "topicId": "content",
+   "name": "Content",
+   "signed": 212,
+   "goal": 300,
+   "unit": "Webinar sign-ups",
+   "health": {
+    "state": "bad",
+    "word": "At risk"
+   },
+   "nextReportAt": "2026-11-20T17:00:00+01:00",
+   "nextReportId": null
+  },
+  {
+   "topicId": "partnerships",
+   "name": "Partnerships",
+   "signed": 0,
+   "goal": 3,
+   "unit": "partners",
+   "health": {
+    "state": "warn",
+    "word": "Behind plan"
+   },
+   "nextReportAt": "2026-11-20T08:00:00+01:00",
+   "nextReportId": null
+  }
+ ],
+ "edition": {
+  "used": 1,
+  "of": 3
+ }
+}

@@ -27,3 +27,11 @@ __pycache__/
 # Local agent workspaces: git worktrees per lane, and the subagent-driven-development ledger
 .worktrees/
 .superpowers/
+
+# The Mac app's build products (apps/mac/scripts/build-core.sh, xcodegen)
+apps/mac/.build/
+apps/mac/Morndo.xcodeproj/
+apps/mac/MorndoCore/.generated/
+apps/mac/MorndoCore/Sources/
+apps/mac/MorndoCore/MorndoCoreFFI.xcframework/
+apps/mac/MorndoCore/.swiftpm/
