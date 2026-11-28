@@ -1,6 +1,7 @@
 //! `morndo-sessiond`: the daemon that runs every lane as a session.
 
 pub mod launch;
+mod login;
 pub mod outq;
 pub mod rpc;
 pub mod session;
@@ -32,8 +33,10 @@ pub struct Config {
     pub data_dir: PathBuf,
     /// Where sockets live.
     pub run_dir: PathBuf,
-    /// The Claude Code executable; a bare name is looked up in `PATH`.
+    /// The Claude Code executable. Unset means it is looked up on the session's PATH.
     pub claude_bin: Option<PathBuf>,
+    /// The login shell whose environment sessions start from. Unset means the passwd entry's shell.
+    pub login_shell: Option<PathBuf>,
     /// The keeper executable; by default `morndo-keeper` next to this one.
     pub keeper_bin: Option<PathBuf>,
     /// The address of the WebSocket gateway.
@@ -301,9 +304,9 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         None => default_keeper_bin()?,
     };
     let claude_bin = match &config.claude_bin {
-        Some(path) if path.components().count() > 1 => absolute(path)?,
-        Some(path) => path.clone(),
-        None => PathBuf::from("claude"),
+        Some(path) if path.components().count() > 1 => Some(absolute(path)?),
+        Some(path) => Some(path.clone()),
+        None => None,
     };
 
     // one daemon per run directory
@@ -355,6 +358,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         claude_bin,
         keeper_bin,
         launch: config.keeper_launch,
+        login: login::LoginEnv::new(config.login_shell),
     });
     let daemon = Arc::new(Daemon {
         ctx: ctx.clone(),

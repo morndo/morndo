@@ -31,12 +31,15 @@ fn executable(path: &Path, body: &str) {
 
 /// A stand-in CLI. It records that it ran and the environment it was given, then exits.
 fn claude_stub(path: &Path, ran: &Path, env_out: &Path) {
+    // Publish the dump by rename, so a waiter that sees the file sees all of it.
+    let partial = env_out.with_extension("part");
     executable(
         path,
         &format!(
-            "#!/bin/sh\nprintf 'ran\\n' > {}\nenv -0 > {}\nexit 0\n",
-            shell_quote(ran),
-            shell_quote(env_out)
+            "#!/bin/sh\nenv -0 > {partial}\nmv {partial} {out}\nprintf 'ran\\n' > {ran}\nexit 0\n",
+            partial = shell_quote(&partial),
+            out = shell_quote(env_out),
+            ran = shell_quote(ran),
         ),
     );
 }
@@ -68,7 +71,6 @@ impl Drop for Cleanup {
                     continue;
                 }
                 let pid: i32 = line
-                    .trim_start()
                     .split_whitespace()
                     .next()
                     .unwrap_or("0")
