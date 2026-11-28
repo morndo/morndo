@@ -32,6 +32,12 @@ final class MockHub: Hub, @unchecked Sendable {
     private(set) var reads: [String] = []
     private(set) var commands: [Data] = []
     private(set) var closed = false
+    /// How long each read and each command takes, for tests about work in flight.
+    var readDelay: Duration?
+    var actDelay: Duration?
+    private var inFlight: [String: Int] = [:]
+    private(set) var maxInFlight: [String: Int] = [:]
+    private(set) var sentKeys: [String] = []
     /// What the hub's clock reads against the device's; nil until set.
     var clockOffset: TimeInterval?
 
@@ -57,8 +63,15 @@ final class MockHub: Hub, @unchecked Sendable {
     }
 
     func get(_ path: String) async throws -> Data {
-        try lock.withLock {
+        let delay = lock.withLock { () -> Duration? in
             reads.append(path)
+            inFlight[path, default: 0] += 1
+            maxInFlight[path] = max(maxInFlight[path] ?? 0, inFlight[path] ?? 0)
+            return readDelay
+        }
+        if let delay { try? await Task.sleep(for: delay) }
+        return try lock.withLock {
+            inFlight[path, default: 1] -= 1
             guard var queue = replies[path], let first = queue.first else { throw HubFailure.http(status: 404, problem: nil) }
             if queue.count > 1 { queue.removeFirst(); replies[path] = queue }
             return try first.get()
@@ -66,12 +79,30 @@ final class MockHub: Hub, @unchecked Sendable {
     }
 
     func act(_ command: Data) async throws -> Data {
-        try lock.withLock {
+        try await act(command, key: "")
+    }
+
+    /// A command with the idempotency key its action carries.
+    func act(_ command: Data, key: String) async throws -> Data {
+        let delay = lock.withLock { () -> Duration? in
             commands.append(command)
+            sentKeys.append(key)
+            return actDelay
+        }
+        if let delay { try? await Task.sleep(for: delay) }
+        return try lock.withLock {
             let first = actReplies[0]
             if actReplies.count > 1 { actReplies.removeFirst() }
             return try first.get()
         }
+    }
+
+    /// A reply for a path made from a fixture's JSON with a change applied.
+    func reply(_ path: String, fixture: String, change: (inout [String: Any]) -> Void) {
+        var object = Fixture.json(fixture)
+        change(&object)
+        let data = try! JSONSerialization.data(withJSONObject: object)
+        lock.withLock { replies[path] = [.success(data)] }
     }
 
     func subscribe(_ onSignal: @escaping @Sendable (FeedSignal) -> Void) -> any FeedSubscription {
