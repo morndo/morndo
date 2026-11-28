@@ -171,6 +171,8 @@ function rpc(socketPath: string, method: string, params: Record<string, unknown>
 export async function startRealSessiond(o: { home: string; dataDir: string; logDir: string; claudeBin: string }): Promise<LiveDaemon> {
   const bin = sessionsBin();
   mkdirSync(o.dataDir, { recursive: true });
+  // The daemon refuses a data folder the group or others may read (exit 78); mkdir's mode is cut by the umask.
+  chmodSync(o.dataDir, 0o700);
   mkdirSync(o.logDir, { recursive: true });
   const socketDir = mkdtempSync(join("/tmp", "ms"));
   chmodSync(socketDir, 0o700);
