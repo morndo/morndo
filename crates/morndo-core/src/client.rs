@@ -20,6 +20,26 @@ pub(crate) struct Config {
 }
 
 impl Config {
+    pub(crate) fn new(
+        base_url: &str,
+        viewer: Option<String>,
+        backoff: Backoff,
+    ) -> Result<Self, HubError> {
+        let base = Url::parse(base_url).map_err(|e| HubError::InvalidUrl {
+            message: e.to_string(),
+        })?;
+        if !matches!(base.scheme(), "http" | "https") || base.host_str().is_none() {
+            return Err(HubError::InvalidUrl {
+                message: "the address must start with http:// or https://".into(),
+            });
+        }
+        Ok(Self {
+            base,
+            viewer,
+            backoff,
+        })
+    }
+
     /// A URL on the hub for `path` (which may carry a query), with the viewer added as `as`.
     pub(crate) fn url(&self, path: &str) -> Result<Url, HubError> {
         // The hub may live under a prefix (https://host/prefix/): a path is relative to it.
@@ -35,6 +55,15 @@ impl Config {
         if let Some(viewer) = &self.viewer {
             url.query_pairs_mut().append_pair("as", viewer);
         }
+        Ok(url)
+    }
+
+    pub(crate) fn websocket_url(&self, path: &str) -> Result<Url, HubError> {
+        let mut url = self.url(path)?;
+        let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
+        url.set_scheme(scheme).map_err(|()| HubError::InvalidUrl {
+            message: "the address cannot be used for a WebSocket".into(),
+        })?;
         Ok(url)
     }
 }
@@ -65,14 +94,7 @@ impl HubClient {
         viewer: Option<String>,
         backoff: Backoff,
     ) -> Result<Arc<HubClient>, HubError> {
-        let base = Url::parse(&base_url).map_err(|e| HubError::InvalidUrl {
-            message: e.to_string(),
-        })?;
-        if !matches!(base.scheme(), "http" | "https") || base.host_str().is_none() {
-            return Err(HubError::InvalidUrl {
-                message: "the address must start with http:// or https://".into(),
-            });
-        }
+        let config = Config::new(&base_url, viewer, backoff)?;
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(30))
@@ -81,11 +103,7 @@ impl HubClient {
                 message: e.without_url().to_string(),
             })?;
         Ok(Arc::new(HubClient {
-            config: Arc::new(Config {
-                base,
-                viewer,
-                backoff,
-            }),
+            config: Arc::new(config),
             http,
             feed: Mutex::new(None),
             offset: Arc::new(AtomicI64::new(NO_OFFSET)),

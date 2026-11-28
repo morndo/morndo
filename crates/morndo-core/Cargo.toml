@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "The Mac app's core: the hub client and the live feed, reached from Swift through UniFFI (ADR-0045)."
+description = "The Mac app's hub client, live feed and session relay over UniFFI (ADR-0045)."
 
 [lib]
 name = "morndo_core"
@@ -24,7 +24,7 @@ futures-util = "0.3"
 httpdate = "1"
 rand = "0.10"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "system-proxy"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "time", "net", "sync", "macros"] }
 tokio-tungstenite = { version = "0.30", features = ["connect", "rustls-tls-native-roots"] }

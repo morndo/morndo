@@ -21,10 +21,11 @@ Set `CARGO_TARGET_DIR` and `-derivedDataPath` outside the tree and delete them w
 | File | From | Command |
 |---|---|---|
 | `Morndo/Generated/CockpitAPI.swift` | `packages/cockpit-api/schema/cockpit.schema.json` | `node packages/cockpit-api/scripts/generate-swift.ts` |
+| `Morndo/Generated/SessionAPI.swift` | `crates/session-api/schema/session.schema.json` | `node packages/session-api/scripts/generate-swift.ts` |
 | `Morndo/Generated/Tokens.swift` | `docs/design/cockpit/src/shell.html` (`:root`) | `node apps/mac/scripts/tokens.ts` |
 | `Morndo/Resources/Icons.xcassets` | the design's icon sprite and `icons/` | `node apps/mac/scripts/icons.ts` |
 
-Generator tests: `node --test apps/mac/scripts/generators.test.ts`.
+Run the generator tests with `node --test apps/mac/scripts/generators.test.ts apps/mac/scripts/session-generator.test.ts`.
 
 ## Launch arguments
 
@@ -51,6 +52,19 @@ dismiss it or act again.
 
 The Swift listener handles one feed signal at a time. The Rust core collapses a backlog into a request to read
 everything again. The hub address notice uses HTTP responses to distinguish a missing cockpit from a lost connection.
+
+## Session relay
+
+`SessionRelay` opens and initializes a viewer's connection to `/api/cockpit/sessions`. Use `call` with JSON
+parameters to send session methods. A successful call returns the JSON result. `SessionRelayError.Rpc` carries
+the server's code and message. Unanswered calls fail on disconnect so the caller can decide whether to retry.
+
+Apply timeline data in listener order. `onReset` carries a `SessionAPI.SubscribeResult` with the snapshot for
+one session. It covers both initial snapshots and recovery, so apply the snapshot once through that callback.
+After reconnecting, the core resumes each subscription from its next sequence. A gap, an explicit resync, or
+listener backlog triggers a snapshot for the affected session. Close 1013 triggers snapshots for all sessions on
+the connection. A revoked or failed restored subscription reports `session.unsubscribed`. Close the relay when
+changing viewers or leaving the hub.
 
 ## Round 03 helpers for the UI tests
 
