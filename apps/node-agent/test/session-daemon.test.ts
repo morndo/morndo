@@ -198,9 +198,14 @@ describe("the agent and the session daemon", () => {
     const w = await world({ caps: ["parts", "sessions"] });
     if (!w.daemon) throw new Error("no daemon");
     w.daemon.itemText = "y".repeat(3 * 1024 * 1024);
-    const reply = await ask(w.fleet, "session.item", { as: AS, sessionId: SID, itemId: "item-1" }, "hub:item");
-    const parts = w.fleet.received.map(r => r.msg).filter(m => m.t === "part");
-    expect(parts.length, JSON.stringify({ t: reply.t, ok: reply.ok, error: reply.ok === false ? reply.error : undefined })).toBeGreaterThan(1);
+    // The parts are the one answer (no plain res follows them): wait for the last part, then read them.
+    const id = `r${++reqN}`;
+    const from = w.fleet.received.length;
+    w.fleet.send({ t: "req", id, op: "session.item", args: { as: AS, sessionId: SID, itemId: "item-1" }, timeoutMs: 8000, key: "hub:item" });
+    await w.fleet.waitFor(m => m.t === "part" && typeof m.n === "number" && typeof m.of === "number" && m.n === m.of - 1, 4000, from);
+    const parts = w.fleet.received.slice(from).map(r => r.msg).filter(m => m.t === "part");
+    expect(w.fleet.received.slice(from).map(r => r.msg).filter(m => m.t === "res" && m.id === id), "no second answer beside the parts").toEqual([]);
+    expect(parts.length).toBeGreaterThan(1);
     const text = parts.map(p => typeof p.data === "string" ? p.data : "").join("");
     const message = JSON.parse(text) as { ok?: boolean; result?: { item?: { text?: string } } };
     expect(message.result?.item?.text?.length).toBe(3 * 1024 * 1024);
