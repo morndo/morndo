@@ -66,7 +66,7 @@ struct PagePane: View {
     private func noticeAction(for notice: AppModel.Notice) -> (String, () -> Void) {
         switch notice {
         case .noCockpit, .cannotReach: ("Hub address", { model.addressSheetOpen = true })
-        case .reconnecting, .unreachable: ("Try again", { Task { await model.retry() } })
+        case .reconnecting, .unreachable, .sidebarUnavailable: ("Try again", { Task { await model.retry() } })
         }
     }
 
@@ -84,16 +84,25 @@ struct PagePane: View {
                 } else if let linkNotice = model.linkNotice {
                     NoticeBar(words: linkNotice, tone: Palette.muted, action: ("Dismiss", { model.dismissLinkNotice() }))
                 }
-                ScrollView {
-                    PageContent(model: model)
-                        .frame(maxWidth: .infinity)
-                        .background(NoBounce())
+                if let words = model.linkCheckNotice {
+                    NoticeBar(words: words, tone: Palette.warn, action: ("Dismiss", { model.dismissLinkNotice() }),
+                              id: "shell.link-check", actionID: "notice.link-check.dismiss")
                 }
-                .scrollIndicators(.automatic)
-                .safeAreaInset(edge: .bottom, spacing: 0) {
-                    if case .decision = model.page, let decision = model.decision { DecisionBar(model: model, decision: decision) }
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        PageContent(model: model)
+                            .frame(maxWidth: .infinity)
+                            .background(NoBounce())
+                    }
+                    .scrollIndicators(.automatic)
+                    .onChange(of: model.brief.actionFailure?.place) { _, place in
+                        if model.page == .brief, place != nil { proxy.scrollTo(BriefFailureLine.scrollID) }
+                    }
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                        if case .decision = model.page, let decision = model.decision { DecisionBar(model: model, decision: decision) }
+                    }
+                    .accessibilityIdentifier("shell.content")
                 }
-                .accessibilityIdentifier("shell.content")
                 .id(model.page)
             }
             .background(Palette.bg)
@@ -208,6 +217,8 @@ private struct NoticeBar: View {
     let words: String
     let tone: Color
     let action: (String, () -> Void)
+    var id = "shell.notice"
+    var actionID = "notice.action"
 
     var body: some View {
         HStack(spacing: 10) {
@@ -216,12 +227,12 @@ private struct NoticeBar: View {
             Spacer(minLength: 8)
             Button(action.0, action: action.1)
                 .buttonStyle(PillButtonStyle(kind: .quiet, small: true))
-                .accessibilityIdentifier("notice.action")
+                .accessibilityIdentifier(actionID)
         }
         .padding(.horizontal, Tokens.Space.sp4)
         .padding(.vertical, 8)
         .background(Palette.surface)
-        .landmark("shell.notice", label: words)
+        .landmark(id, label: words)
     }
 }
 

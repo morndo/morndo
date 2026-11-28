@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -43,6 +43,7 @@ struct Feed {
     stop: watch::Sender<bool>,
     task: tokio::task::JoinHandle<()>,
     outbox: Arc<Outbox>,
+    upgrade_status: Arc<AtomicU16>,
 }
 
 /// The client of one hub: reads, commands and the feed.
@@ -89,6 +90,18 @@ impl HubClient {
             feed: Mutex::new(None),
             offset: Arc::new(AtomicI64::new(NO_OFFSET)),
         }))
+    }
+
+    async fn read(&self, path: String, timeout: Option<Duration>) -> Result<Vec<u8>, HubError> {
+        let url = self.config.url(&path)?;
+        let mut request = self.http.get(url);
+        if let Some(timeout) = timeout {
+            request = request.timeout(timeout);
+        }
+        runtime()
+            .spawn(HubClient::send(request, self.offset.clone()))
+            .await
+            .map_err(joined)?
     }
 
     async fn send(
@@ -148,12 +161,17 @@ impl HubClient {
 
     /// Reads `path` (starting with `/`, possibly with a query) and returns the body.
     pub async fn get(&self, path: String) -> Result<Vec<u8>, HubError> {
-        let url = self.config.url(&path)?;
-        let request = self.http.get(url);
-        runtime()
-            .spawn(HubClient::send(request, self.offset.clone()))
+        self.read(path, None).await
+    }
+
+    /// Reads a path with a deadline shorter than the client's ordinary request timeout.
+    pub async fn get_with_timeout(
+        &self,
+        path: String,
+        timeout_millis: u64,
+    ) -> Result<Vec<u8>, HubError> {
+        self.read(path, Some(Duration::from_millis(timeout_millis)))
             .await
-            .map_err(joined)?
     }
 
     /// Posts a command (the cockpit's command JSON) and returns the hub's reply, with a fresh idempotency key.
@@ -170,14 +188,25 @@ impl HubClient {
         idempotency_key: String,
     ) -> Result<Vec<u8>, HubError> {
         let url = self.config.url("/api/cockpit/actions")?;
-        let request = self
-            .http
-            .post(url)
-            .header("content-type", "application/json")
-            .header("idempotency-key", idempotency_key)
-            .body(command_json);
+        let http = self.http.clone();
+        let offset = self.offset.clone();
         runtime()
-            .spawn(HubClient::send(request, self.offset.clone()))
+            .spawn(async move {
+                let request = || {
+                    http.post(url.clone())
+                        .header("content-type", "application/json")
+                        .header("idempotency-key", &idempotency_key)
+                        .body(command_json.clone())
+                };
+                match HubClient::send(request(), offset.clone()).await {
+                    Err(HubError::Network { .. }) => {
+                        // An unanswered POST may already have run. The retry carries the same key.
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                        HubClient::send(request(), offset).await
+                    }
+                    answer => answer,
+                }
+            })
             .await
             .map_err(joined)?
     }
@@ -189,15 +218,23 @@ impl HubClient {
         let (stop, rx) = watch::channel(false);
         let config = self.config.clone();
         let outbox = Outbox::spawn(listener);
-        let task = runtime().spawn(run_feed(config, outbox.clone(), rx));
-        if let Some(previous) =
-            self.feed
-                .lock()
-                .expect("feed lock")
-                .replace(Feed { stop, task, outbox })
-        {
+        let upgrade_status = Arc::new(AtomicU16::new(0));
+        let task = runtime().spawn(run_feed(config, outbox.clone(), rx, upgrade_status.clone()));
+        if let Some(previous) = self.feed.lock().expect("feed lock").replace(Feed {
+            stop,
+            task,
+            outbox,
+            upgrade_status,
+        }) {
             previous.end();
         }
+    }
+
+    /// The latest feed upgrade's HTTP status, including 101 for an open feed.
+    pub fn feed_upgrade_status(&self) -> Option<u16> {
+        let guard = self.feed.lock().expect("feed lock");
+        let status = guard.as_ref()?.upgrade_status.load(Ordering::Relaxed);
+        (status != 0).then_some(status)
     }
 
     /// The hub's clock minus this device's, in milliseconds, as the latest answer's Date header gave it; none until an

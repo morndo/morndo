@@ -31,15 +31,26 @@ Generator tests: `node --test apps/mac/scripts/generators.test.ts`.
 `--hub-url`, `--hub-url-dev`, `--viewer <personId>`, `--window-size WxH`, `--reset-state` (forgets the window, the sidebar
 and the module; the hub addresses stay), `--defaults-suite <name>` (everything the app saves, the window frame included, goes
 to that defaults suite and never to the app's own domain; the UI tests pass `com.morndo.Morndo.ui-tests`) and
-`--open <place>`. Without a hub address the app asks for one (Hub Address, ⌘,).
+`--open <place>`. Without a hub address the app asks for one (Hub Address, ⌘,). At launch, the app fits a restored frame
+inside a screen's current visible area.
 
 ## Links
 
 `morndo://decision/<id>`, `morndo://lane/<id>`, `morndo://brief`, `morndo://decide`, and `dev/` or `gtm/` before the place
 for another module (`morndo://dev/decision/d1`); `--open` takes the same words without the scheme. A link that arrives
-before the hub has answered waits for it. Only a 403 or 404 means the viewer may not open a place (a quiet notice, nothing
-opens); a hub that cannot be reached keeps the link and opens it when the hub answers. A link into another module asks that
-module's hub first and switches only when it allows the place.
+before the hub has answered waits for it. A 403 or 404 closes the link with a notice. If the hub cannot answer a check,
+Morndo shows a message and retries a few times within 30 seconds. Open the link again after the retries end. Moving to
+another page or module discards a waiting link, as does waiting two minutes. A link into another module checks with
+that module's hub before switching.
+
+## Commands and the feed
+
+Each press gets a fresh idempotency key. The Rust core can retry an unanswered press with the same key. Morndo
+reads the views again after an unanswered command when the hub returns. A refusal stays beside its action until you
+dismiss it or act again.
+
+The Swift listener handles one feed signal at a time. The Rust core collapses a backlog into a request to read
+everything again. The hub address notice uses HTTP responses to distinguish a missing cockpit from a lost connection.
 
 ## Round 03 helpers for the UI tests
 

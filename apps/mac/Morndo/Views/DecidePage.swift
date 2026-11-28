@@ -399,7 +399,7 @@ struct DecisionBar: View {
         if let view = decision.view {
             VStack(spacing: 8) {
                 // A command the hub refused or that failed: said at the bar, and the page is what the hub holds.
-                if let failure = decision.failure {
+                if let failure = decision.actionFailure {
                     FailureLine(words: failure, id: "decision.failure") { decision.dismissFailure() }
                         .clipShape(RoundedRectangle(cornerRadius: Tokens.Radius.rLg))
                         .frame(maxWidth: 832)
@@ -421,6 +421,7 @@ struct DecisionBar: View {
                 HStack(spacing: 8) {
                     ForEach([DecisionModel.Action.decline, .change, .approve, .undo].filter(decision.actions.contains), id: \.self) { action in button(action) }
                 }
+                .disabled(decision.acting)
             }
             .padding(10)
             .frame(maxWidth: 832)
@@ -453,7 +454,10 @@ struct DecisionBar: View {
                 .buttonStyle(PillButtonStyle(kind: .quiet))
                 .accessibilityIdentifier("decision.decline")
         case .change:
-            Button("Change something") { model.openChat(on: decision.page) }
+            Button("Change something") {
+                decision.dismissFailure()
+                model.openChat(on: decision.page)
+            }
                 .buttonStyle(PillButtonStyle(kind: .quiet))
                 .accessibilityIdentifier("decision.change")
         case .undo:

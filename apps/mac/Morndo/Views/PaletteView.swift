@@ -39,6 +39,9 @@ struct PaletteView: View {
                     .padding(.horizontal, 18).padding(.top, 2).padding(.bottom, 6)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 rows
+                if let words = palette.failure {
+                    FailureLine(words: words, id: "palette.failure") { palette.dismissFailure() }
+                }
                 footer
             }
             .frame(maxWidth: 640)
@@ -74,10 +77,6 @@ struct PaletteView: View {
                         Text(palette.query.isEmpty ? "" : "Press Return to ask for a new lane")
                             .font(Fonts.sans(Tokens.FontSize.fsMd)).foregroundStyle(Palette.muted)
                             .padding(.horizontal, 10).frame(height: 36)
-                    }
-                    if let failure = palette.failure {
-                        Text(failure).font(Fonts.sans(Tokens.FontSize.fsSm)).foregroundStyle(Palette.warn)
-                            .padding(.horizontal, 10).padding(.vertical, 6)
                     }
                 }
                 .padding(.horizontal, 6).padding(.bottom, 6)

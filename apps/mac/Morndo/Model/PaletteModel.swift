@@ -104,6 +104,8 @@ final class PaletteModel {
         selection = min(count - 1, max(0, selection + delta))
     }
 
+    func dismissFailure() { failure = nil }
+
     /// Return: runs the selected row. Words that match no row are an ask for a new lane.
     private var running = false
 
@@ -111,6 +113,7 @@ final class PaletteModel {
         guard !running else { return .busy }
         running = true
         defer { running = false }
+        failure = nil
         let visible = visibleRows
         guard visible.indices.contains(selection) else { return await fileLane() }
         switch visible[selection].action {
@@ -141,7 +144,6 @@ final class PaletteModel {
         do {
             let result = try await hub.send(command)
             receipt = result?.receipt?.text
-            failure = nil
             query = ""
             return outcome
         } catch {

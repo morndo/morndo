@@ -96,7 +96,7 @@ private struct WindowConfigurator: NSViewRepresentable {
                 window.setContentSize(size)
                 window.center()
             } else if restore, let frame = WindowFrames.decode(store.string(for: .windowFrame)) {
-                window.setFrame(frame, display: true)
+                window.setFrame(WindowFrames.fitted(frame, to: NSScreen.screens.map(\.visibleFrame)), display: true)
             }
             context.coordinator.watch(window, store: store)
         }

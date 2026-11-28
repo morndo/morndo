@@ -8,15 +8,6 @@ use morndo_core::{Backoff, ConnectionState, HubClient};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-// The baseline did not expose the answer to a failed upgrade.
-#[allow(dead_code)]
-trait UpgradeStatus {
-    fn feed_upgrade_status(&self) -> Option<u16> {
-        None
-    }
-}
-impl UpgradeStatus for HubClient {}
-
 async fn request(stream: &mut TcpStream) -> String {
     let mut bytes = Vec::new();
     loop {

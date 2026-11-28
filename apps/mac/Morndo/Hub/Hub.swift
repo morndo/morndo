@@ -27,6 +27,11 @@ enum HubFailure: Error, Equatable, Sendable {
     case unreachable(String)
     case undecodable(String)
 
+    var isNotFound: Bool {
+        if case .http(status: 404, problem: _) = self { return true }
+        return false
+    }
+
     /// What to tell the person, in plain words. `record` names what was asked for ("decision", "page").
     func words(record: String = "page") -> String {
         switch self {
@@ -51,16 +56,19 @@ enum HubFailure: Error, Equatable, Sendable {
 protocol Hub: Sendable {
     /// Reads a view. `path` is relative to the cockpit API ("/brief", "/decisions/d1").
     func get(_ path: String) async throws -> Data
-    /// Sends a command as JSON and returns the hub's reply.
     /// Sends a command as JSON with the idempotency key its action carries, and returns the hub's reply.
     func act(_ command: Data, key: String) async throws -> Data
-    /// Follows the feed until the subscription is cancelled; the first state is reported at once.
+    /// Follows the feed until cancelled. A dedicated delivery thread calls the listener one signal at a time.
     func subscribe(_ onSignal: @escaping @Sendable (FeedSignal) -> Void) -> any FeedSubscription
     func close()
     /// The hub's clock minus this device's, in seconds, from the Date header of its latest answer; nil before one came.
     /// Undo windows and due times are judged by the hub's clock, never by the device's alone.
     var clockOffset: TimeInterval? { get }
-    /// The keys of the actions this hub was sent (see `ActionKeys`).
+    /// The last HTTP response to a feed upgrade, when one arrived.
+    var feedUpgradeStatus: Int? { get }
+    /// Reads the place a link names within the link check's per-attempt timeout.
+    func checkLink(_ path: String) async throws
+    /// Makes a fresh key for a press and reports when its reply was lost.
     var actionKeys: ActionKeys { get }
     /// Whether something retries this hub by itself (its feed reconnects); false for the stand-in of a missing address.
     var retries: Bool { get }
@@ -74,6 +82,9 @@ extension Hub {
     func now(at device: Date) -> Date? { clockOffset.map { device.addingTimeInterval($0) } }
 
     var retries: Bool { true }
+    var feedUpgradeStatus: Int? { nil }
+
+    func checkLink(_ path: String) async throws { _ = try await get(path) }
 
     func read<T: Decodable & Sendable>(_ type: T.Type, _ path: String) async throws -> T {
         let data = try await get(path)
@@ -88,23 +99,17 @@ extension Hub {
     /// (a newer hub): the command was done either way, so that is not an error.
     @discardableResult
     func send(_ command: Cockpit.Command) async throws -> Cockpit.CommandResult? {
-        // Sorted keys: the same command is the same bytes, which is how a retry finds its key.
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         let data = try encoder.encode(command)
-        // One press is one action and keeps one key through its retries: after a failure that left it unknown whether the
-        // hub ran the command (it could not be reached, or did not answer), the same command is sent with the same key.
-        let key = actionKeys.key(for: data)
+        let key = actionKeys.fresh()
         let reply: Data
         do {
             reply = try await act(data, key: key)
         } catch HubFailure.unreachable(let why) {
+            await actionKeys.reportUnreachable()
             throw HubFailure.unreachable(why)
-        } catch {
-            actionKeys.finish(data)
-            throw error
         }
-        actionKeys.finish(data)
         return try? JSONDecoder().decode(Cockpit.CommandResult.self, from: reply)
     }
 }
