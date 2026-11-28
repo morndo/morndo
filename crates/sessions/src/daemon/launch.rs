@@ -382,3 +382,7 @@ pub async fn launch_keeper(
     });
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "restart_wait.rs"]
+mod restart_wait;
