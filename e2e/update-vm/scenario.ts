@@ -63,6 +63,7 @@ const FAKE_BIN = join(E2E, "bin");
 const SESSION_CWD = join(E2E, "work");
 // services-systemd.ts's UNIT_MARK: the first line of every unit file a render writes.
 const UNIT_MARK = "# Morndo's own unit: every update rewrites it. Put changes in a drop-in (<unit>.d/*.conf).";
+const VERSION_BEFORE = "0.0.9";   // staged without the runtime; the update to A is what installs the sessions unit
 const VERSION_A = "0.1.0";
 const VERSION_B = "0.2.0";
 const VERSION_C = "0.3.0";
@@ -425,19 +426,34 @@ async function main(): Promise<number> {
   check("0-feed-server", selfProbe === 200, `the feed answers on ${FEED_URL}keys/1.json (HTTP ${selfProbe})`);
   if (failed) return finish(server);
 
-  // ---- 1: install A by role, join the node, and see the machine whole at 0.1.0. The A tree arrives unpacked
-  // (the host extracts the archive, as install.sh does — this scenario runs under that tree's own Node, so the
-  // Node has to be there before anything inside the machine starts); install verifies it against its own signed
-  // files.json before anything is written.
+  // ---- 0b, then 1: install a Version that does not ship the runtime, then update to A. The A tree stays unpacked
+  // for this scenario's own Node (the host extracts it, as install.sh does). The update to A is what renders,
+  // enables and starts morndo-sessions.service; the rest of the story continues from A.
   const tree = join(E2E, "tree-a");
   if (!existsSync(join(tree, "bin", "morndo"))) {
     check("1-install", false, `the unpacked A tree is not at ${tree}`);
     return finish(server);
   }
-  for (const name of readdirSync(join(tree, "bin"))) chmodSync(join(tree, "bin", name), 0o555);
-  const install = command("1-install", join(tree, "bin", "morndo"), ["install", "--role", "control-plane"], { timeoutMs: 300_000 });
-  check("1-install", install.code === 0 && install.out.includes(`Morndo ${VERSION_A} installed (control-plane, channel stable).`),
-    `install exited ${install.code}: ${firstLines(install)}`);
+  const before = join(E2E, "tree-before");
+  if (!existsSync(join(before, "bin", "morndo"))) {
+    check("0b-install", false, `the unpacked tree without the runtime is not at ${before}`);
+    return finish(server);
+  }
+  for (const name of readdirSync(join(before, "bin"))) chmodSync(join(before, "bin", name), 0o555);
+  const installedBefore = command("0b-install", join(before, "bin", "morndo"), ["install", "--role", "control-plane"], { timeoutMs: 300_000 });
+  check("0b-install", installedBefore.code === 0 && installedBefore.out.includes(`Morndo ${VERSION_BEFORE} installed (control-plane, channel stable).`),
+    `install of ${VERSION_BEFORE} exited ${installedBefore.code}: ${firstLines(installedBefore)}`);
+  const sessionsUnit = join(UNIT_DIR, "morndo-sessions.service");
+  check("0b-no-sessions-unit", !existsSync(sessionsUnit),
+    `a Version without the runtime installs no sessions unit (the unit file is ${existsSync(sessionsUnit) ? "present" : "absent"})`);
+  if (failed) { journals("0b-install"); return finish(server); }
+
+  const toA = command("1-install", MORNDO, ["update", "--yes"], { timeoutMs: 15 * 60_000 });
+  check("1-install", toA.code === 0 && toA.out.includes(`Committed ${VERSION_A}.`),
+    `the update to ${VERSION_A} exited ${toA.code}: ${firstLines(toA)}`);
+  const enabled = run("systemctl", ["--user", "is-enabled", "morndo-sessions.service"]);
+  check("1-sessions-brought", existsSync(sessionsUnit) && enabled.code === 0 && unitActive("morndo-sessions.service") && (await sessionsVersion()) === VERSION_A,
+    `morndo-sessions.service after the update to ${VERSION_A}: unit file ${existsSync(sessionsUnit)}, is-enabled exited ${enabled.code} (${(enabled.out || enabled.err).trim()}), active ${unitActive("morndo-sessions.service")}, socket ${await sessionsVersion()}`);
   if (failed) { journals("1-install"); return finish(server); }
 
   // install waits for health only on a joined machine: the fleet the join dials may still be starting
