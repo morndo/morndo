@@ -43,7 +43,7 @@ function treeWithoutRuntime(): string {
     const to = join(tree, file.path);
     mkdirSync(dirname(to), { recursive: true, mode: 0o755 });
     if ("link" in file) symlinkSync(file.link, to);
-    else {
+    else if (!("directory" in file)) {
       writeFileSync(to, file.bytes, { mode: 0o644 });
       chmodSync(to, parseInt(file.mode, 8));
     }

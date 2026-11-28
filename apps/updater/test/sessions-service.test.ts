@@ -2,7 +2,7 @@
 // it before (so the agent never runs without the runtime it talks to), the manager adapters know its unit and its
 // launchd job, a role narrows the rendered units to it, health and probation treat it like the others, and the install
 // puts it on every role. Its socket's place is the same one the runtime's own default names.
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -18,9 +18,23 @@ afterAll(() => { wipe(scratch); });
 
 const ALL = ["hub", "node", "fleet", "sessions"] as const;
 
+// The versions these tests walk already run sessions, so their trees ship the runtime the unit execs.
+function shipRuntime(releases: string): void {
+  for (const version of [A, B]) {
+    const root = join(releases, version);
+    const bin = join(root, "bin");
+    chmodSync(root, 0o755);
+    chmodSync(bin, 0o755);
+    writeFileSync(join(bin, "morndo-sessiond"), "", { mode: 0o755 });
+    chmodSync(bin, 0o555);
+    chmodSync(root, 0o555);
+  }
+}
+
 describe("the apply walks the sessions service (S4, S6)", () => {
   it("stops it after the node agent and starts it before, the hub first out and last in", async () => {
     const w = await buildApplyWorld(scratch, { running: [...ALL] });
+    shipRuntime(w.releases);
     expect(await w.apply().apply({ now: false })).toEqual({ kind: "committed", version: B });
     const stops = w.tape.filter(t => t.startsWith("stop:"));
     const starts = w.tape.filter(t => t.startsWith("start:"));
@@ -43,6 +57,7 @@ describe("the apply walks the sessions service (S4, S6)", () => {
 
   it("a runtime that still reports the old Version after the swap rolls the update back, naming it", async () => {
     const w = await buildApplyWorld(scratch, { running: [...ALL] });
+    shipRuntime(w.releases);
     w.probe.healthScript = s =>
       s === "sessions" && w.current() === B
         ? { service: s, version: A, checks: { ready: true } }
@@ -58,6 +73,7 @@ describe("the apply walks the sessions service (S4, S6)", () => {
 
   it("a runtime that restarted during probation rolls the update back", async () => {
     const w = await buildApplyWorld(scratch, { running: [...ALL] });
+    shipRuntime(w.releases);
     w.services.restartCounts = { sessions: 1 };
     const out = await w.apply().apply({ now: false });
     expect(out).toMatchObject({ kind: "rolled_back", version: A });
@@ -67,6 +83,7 @@ describe("the apply walks the sessions service (S4, S6)", () => {
 
   it("a runtime that does not answer its health is no_report, and an update does not commit past it", async () => {
     const w = await buildApplyWorld(scratch, { running: [...ALL] });
+    shipRuntime(w.releases);
     w.probe.healthScript = s =>
       s === "sessions" && w.current() === B ? null : { service: s, version: w.current() ?? A, checks: { ready: true, database: true } };
     const out = await w.apply().apply({ now: false });

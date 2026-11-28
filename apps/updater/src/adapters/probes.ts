@@ -9,6 +9,7 @@ import { request as httpRequest, type RequestOptions } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { readFileSync, statSync } from "node:fs";
 import { createConnection } from "node:net";
+import { dirname } from "node:path";
 import type { HealthReport, SafePointReport, UpdateService } from "@morndo/domain";
 import {
   NodeStatusHealth, ProductVersion, ServiceHealth, parseBody,
@@ -86,8 +87,21 @@ export const ownerOriginAllowed = (origin: string): boolean => {
 // own that is closed afterwards. The version it answers with is the one it was built with (MORNDO_VERSION). Anything
 // but the daemon's own full answer — no socket, an error, another server's name, a version that is not one, a wrong id,
 // a late answer — is null.
-const sessionsVersion = (socketPath: string, timeoutMs: number): Promise<string | null> =>
-  new Promise(resolve => {
+// The socket is trusted only in a folder this user owns that nobody else can enter. Anything else is no answer.
+function sessionDirTrusted(socketPath: string): boolean {
+  try {
+    const st = statSync(dirname(socketPath));
+    const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
+    if (uid === undefined || st.uid !== uid) return false;
+    return (st.mode & 0o077) === 0;
+  } catch {
+    return false;
+  }
+}
+
+const sessionsVersion = (socketPath: string, timeoutMs: number): Promise<string | null> => {
+  if (!sessionDirTrusted(socketPath)) return Promise.resolve(null);
+  return new Promise(resolve => {
     let settled = false;
     let buffered = "";
     const socket = createConnection(socketPath);
@@ -117,6 +131,7 @@ const sessionsVersion = (socketPath: string, timeoutMs: number): Promise<string 
       } catch { finish(null); }
     });
   });
+};
 
 export class ServiceProbes implements RoleProbe {
   readonly #hub: URL;
