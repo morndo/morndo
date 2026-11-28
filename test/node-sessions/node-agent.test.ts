@@ -138,6 +138,9 @@ describe("a node agent against morndo-sessiond", () => {
     const again = await ask("session.create", args, "hub:notes");
     expect(again.ok, JSON.stringify(again)).toBe(true);
     if (again.ok) expect(again.result).toEqual(created.result);
+    // The scripted CLI writes its run line once it has started, a moment after create answers.
+    const loggedBy = Date.now() + 5_000;
+    while (Date.now() < loggedBy && claudeConfigDirs(daemon.logDir).length === 0) await delay(50);
     expect(claudeConfigDirs(daemon.logDir)).toEqual([join(home, ".claude-accounts", "ada")]);
     const sessionId = String((created.result as { sessionId?: string }).sessionId);
     const deadline = Date.now() + 5_000;
@@ -179,6 +182,14 @@ describe("a node agent against morndo-sessiond", () => {
     if (!created.ok) return;
     if (!daemon) return;
     const sessionId = String((created.result as { sessionId?: string }).sessionId);
+    // A person presses Stop on a turn they see running: wait until the scripted count has started.
+    const stateOf = async () => {
+      const got = await ask("session.get", { as: AS, sessionId });
+      return got.ok && got.result && typeof got.result === "object" ? (got.result as { state?: unknown }).state : undefined;
+    };
+    const runningBy = Date.now() + 5_000;
+    while (Date.now() < runningBy && (await stateOf()) !== "running") await delay(50);
+    expect(await stateOf(), "the count turn never started").toBe("running");
     const interrupted = await ask("session.interrupt", { as: AS, sessionId }, "hub:count-stop");
     expect(interrupted.ok, JSON.stringify(interrupted)).toBe(true);
     const ended = await untilTurnEnds(daemon.socketPath, sessionId, async () => {
