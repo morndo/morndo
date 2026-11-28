@@ -477,7 +477,7 @@ async fn dispatch(
         "session.history" => {
             let p: HistoryParams = params(value)?;
             let handle = daemon.get(&p.session_id).await?;
-            claude_only(&handle)?;
+            // A terminal session's log holds the same notices, including why an old keeper was ended.
             let limit = p.limit.unwrap_or(50).clamp(1, 200) as usize;
             handle
                 .call(|reply| Cmd::History {
