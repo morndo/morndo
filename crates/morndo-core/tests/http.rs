@@ -154,7 +154,10 @@ async fn a_hub_address_with_a_path_reaches_the_prefixed_cockpit() {
     let mock = Mock::start().await;
     mock.route("/prefix/api/cockpit/brief", 200, "{}");
     mock.route("/prefix/api/cockpit/search?q=x&as=lea-brandt", 200, "{}");
-    for base in [format!("{}/prefix/", mock.url), format!("{}/prefix", mock.url)] {
+    for base in [
+        format!("{}/prefix/", mock.url),
+        format!("{}/prefix", mock.url),
+    ] {
         let client = HubClient::new(base, Some("lea-brandt".into())).unwrap();
         client.get("/api/cockpit/search?q=x".into()).await.unwrap();
     }
@@ -163,7 +166,11 @@ async fn a_hub_address_with_a_path_reaches_the_prefixed_cockpit() {
     let targets: Vec<String> = mock.requests().into_iter().map(|r| r.target).collect();
     assert_eq!(
         targets,
-        ["/prefix/api/cockpit/search?q=x&as=lea-brandt", "/prefix/api/cockpit/search?q=x&as=lea-brandt", "/prefix/api/cockpit/brief"]
+        [
+            "/prefix/api/cockpit/search?q=x&as=lea-brandt",
+            "/prefix/api/cockpit/search?q=x&as=lea-brandt",
+            "/prefix/api/cockpit/brief"
+        ]
     );
 }
 
@@ -172,9 +179,29 @@ async fn act_keyed_sends_the_key_it_is_given_and_a_retry_sends_the_same() {
     let mock = Mock::start().await;
     mock.route("/api/cockpit/actions", 200, r#"{"ok":true,"events":[]}"#);
     let client = HubClient::new(mock.url.clone(), None).unwrap();
-    client.act_keyed(b"{}".to_vec(), "key-0123456789abcdef".into()).await.unwrap();
-    client.act_keyed(b"{}".to_vec(), "key-0123456789abcdef".into()).await.unwrap();
-    client.act_keyed(b"{}".to_vec(), "key-other-0123456789".into()).await.unwrap();
-    let keys: Vec<_> = mock.requests().iter().map(|r| r.headers["idempotency-key"].clone()).collect();
-    assert_eq!(keys, ["key-0123456789abcdef", "key-0123456789abcdef", "key-other-0123456789"]);
+    client
+        .act_keyed(b"{}".to_vec(), "key-0123456789abcdef".into())
+        .await
+        .unwrap();
+    client
+        .act_keyed(b"{}".to_vec(), "key-0123456789abcdef".into())
+        .await
+        .unwrap();
+    client
+        .act_keyed(b"{}".to_vec(), "key-other-0123456789".into())
+        .await
+        .unwrap();
+    let keys: Vec<_> = mock
+        .requests()
+        .iter()
+        .map(|r| r.headers["idempotency-key"].clone())
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            "key-0123456789abcdef",
+            "key-0123456789abcdef",
+            "key-other-0123456789"
+        ]
+    );
 }

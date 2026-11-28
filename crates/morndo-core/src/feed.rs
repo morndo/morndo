@@ -1,4 +1,5 @@
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use futures_util::StreamExt;
@@ -33,8 +34,89 @@ const OFFLINE_AFTER: u32 = 3;
 /// The hub pings every 25 seconds; a connection that has been silent for longer is dead.
 const SILENCE: Duration = Duration::from_secs(60);
 
+/// Frames waiting for a listener that is slower than the hub. Past this many, they collapse into one reset.
+const QUEUE_BOUND: usize = 64;
+const RESET: &[u8] = br#"{"type":"feed.reset"}"#;
+
+enum Item {
+    Frame(Vec<u8>),
+    State(ConnectionState),
+}
+
+/// What the feed brings, on its way to the listener: a bounded queue (ADR-0045, decision 4: backpressure lives in
+/// Rust). A listener that falls behind does not make the core grow without end: the waiting frames become one
+/// "read everything again" (the feed's own reset frame), and what the listener missed it reads from the hub.
+pub(crate) struct Outbox {
+    queue: Mutex<(VecDeque<Item>, bool)>,
+    wake: Condvar,
+}
+
+impl Outbox {
+    /// A queue and the thread that hands it to the listener, in order, one call at a time.
+    pub(crate) fn spawn(listener: Arc<dyn FeedListener>) -> Arc<Outbox> {
+        let outbox = Arc::new(Outbox {
+            queue: Mutex::new((VecDeque::new(), false)),
+            wake: Condvar::new(),
+        });
+        let reader = outbox.clone();
+        std::thread::Builder::new()
+            .name("morndo-core-feed".into())
+            .spawn(move || {
+                loop {
+                    let item = {
+                        let mut guard = reader.queue.lock().expect("outbox lock");
+                        loop {
+                            if guard.1 {
+                                return;
+                            }
+                            if let Some(item) = guard.0.pop_front() {
+                                break item;
+                            }
+                            guard = reader.wake.wait(guard).expect("outbox wait");
+                        }
+                    };
+                    match item {
+                        Item::Frame(frame) => listener.on_frame(frame),
+                        Item::State(state) => listener.on_state(state),
+                    }
+                }
+            })
+            .expect("the feed's delivery thread starts");
+        outbox
+    }
+
+    fn push(&self, item: Item) {
+        let mut guard = self.queue.lock().expect("outbox lock");
+        if guard.1 {
+            return;
+        }
+        if let Item::Frame(_) = item {
+            let waiting = guard
+                .0
+                .iter()
+                .filter(|i| matches!(i, Item::Frame(_)))
+                .count();
+            if waiting >= QUEUE_BOUND {
+                guard.0.retain(|i| matches!(i, Item::State(_)));
+                guard.0.push_back(Item::Frame(RESET.to_vec()));
+                self.wake.notify_one();
+                return;
+            }
+        }
+        guard.0.push_back(item);
+        self.wake.notify_one();
+    }
+
+    pub(crate) fn close(&self) {
+        let mut guard = self.queue.lock().expect("outbox lock");
+        guard.1 = true;
+        guard.0.clear();
+        self.wake.notify_one();
+    }
+}
+
 struct Reporter {
-    listener: Arc<dyn FeedListener>,
+    outbox: Arc<Outbox>,
     last: Option<ConnectionState>,
 }
 
@@ -42,7 +124,7 @@ impl Reporter {
     fn report(&mut self, state: ConnectionState) {
         if self.last != Some(state) {
             self.last = Some(state);
-            self.listener.on_state(state);
+            self.outbox.push(Item::State(state));
         }
     }
 }
@@ -81,13 +163,10 @@ fn header(text: &str) -> Header {
 
 pub(crate) async fn run_feed(
     config: Arc<Config>,
-    listener: Arc<dyn FeedListener>,
+    outbox: Arc<Outbox>,
     mut stop: watch::Receiver<bool>,
 ) {
-    let mut reporter = Reporter {
-        listener,
-        last: None,
-    };
+    let mut reporter = Reporter { outbox, last: None };
     reporter.report(ConnectionState::Reconnecting);
     let mut cursor: Option<u64> = None;
     let mut failures: u32 = 0;
@@ -118,7 +197,7 @@ pub(crate) async fn run_feed(
                             Header::Reset => cursor = None,
                             Header::Other => {}
                         }
-                        reporter.listener.on_frame(text.as_bytes().to_vec());
+                        reporter.outbox.push(Item::Frame(text.as_bytes().to_vec()));
                     }
                     Ok(Some(Ok(Message::Close(_)))) | Ok(None) | Ok(Some(Err(_))) | Err(_) => break,
                     Ok(Some(Ok(_))) => {}
