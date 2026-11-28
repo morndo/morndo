@@ -100,6 +100,8 @@ pub enum Cmd {
         env: Option<BTreeMap<String, String>>,
         reply: Reply,
     },
+    /// The incompatible keeper was asked to stop. `notice` is what the session's history should say.
+    IncompatibleEnded { notice: String },
     /// Let go of the session's files (it is being removed); only an ended session accepts.
     Remove { reply: Reply },
 }
@@ -408,6 +410,15 @@ fn private_dir(path: &std::path::Path) -> std::io::Result<()> {
 /// The start of the error for a keeper whose protocol this daemon cannot adopt.
 const INCOMPATIBLE: &str = "incompatible";
 
+/// Why connecting to a keeper did not end with a live link.
+enum ConnectError {
+    /// The keeper is gone, or its hello could not be read. The message is safe to show.
+    Failed(String),
+    /// The hello names another protocol. `stream` is positioned just after that hello, so the frozen Stop
+    /// is the next thing written. The pid in the hello has already been discarded.
+    Incompatible { stream: UnixStream, message: String },
+}
+
 /// Brings a session back from its directory after a daemon restart.
 pub async fn recover(ctx: Arc<Context>, dir: SessionDir) -> anyhow::Result<SessionHandle> {
     let meta = meta::read(&dir)?;
@@ -555,16 +566,43 @@ impl Actor {
             resume,
             env,
         );
-        let result = async {
-            launch::launch_keeper(&self.ctx, &self.meta.short, run, &run_dir, &socket)
-                .await
-                .map_err(|e| format!("cannot start the keeper: {e}"))?;
-            self.connect(&socket, 0, Some(spec)).await
+        if let Err(error) =
+            launch::launch_keeper(&self.ctx, &self.meta.short, run, &run_dir, &socket).await
+        {
+            self.fail_start(&format!("cannot start the keeper: {error}"));
+            return;
         }
-        .await;
-        if let Err(message) = result {
-            self.fail_start(&message);
+        match self.connect(&socket, 0, Some(spec)).await {
+            Ok(()) => {}
+            Err(ConnectError::Failed(message)) => self.fail_start(&message),
+            Err(ConnectError::Incompatible { stream, message }) => {
+                // A keeper this daemon just started speaks its own protocol. If it does not, stop it
+                // the same way and fail the run; the session is not left waiting on it.
+                self.ask_keeper_to_stop(stream, message.clone(), false);
+                self.fail_start(&message);
+            }
         }
+    }
+
+    /// Sends the frozen Stop on `stream` and waits, off this task, for the keeper to end. When `end_session`
+    /// is set, the session ends once that wait is over. The daemon keeps answering other calls meanwhile,
+    /// and this keeper is sent nothing else.
+    fn ask_keeper_to_stop(&self, stream: UnixStream, message: String, end_session: bool) {
+        let socket = launch::keeper_socket(&self.ctx.run_dir, &self.meta.short, self.cursor.run);
+        let mode = self.ctx.launch;
+        let short = self.meta.short.clone();
+        let run = self.cursor.run;
+        let tx = self.cmd_tx.clone();
+        tokio::spawn(async move {
+            let outcome =
+                launch::stop_incompatible_keeper(stream, &socket, mode, &short, run).await;
+            if end_session {
+                let notice = format!(
+                    "the session's keeper is incompatible with this daemon ({message}); {outcome}"
+                );
+                let _ = tx.send(Cmd::IncompatibleEnded { notice });
+            }
+        });
     }
 
     /// Records that the process could not be started.
@@ -586,7 +624,7 @@ impl Actor {
         socket: &std::path::Path,
         from: u64,
         spec: Option<SpawnSpec>,
-    ) -> Result<(), String> {
+    ) -> Result<(), ConnectError> {
         let mut stream = None;
         for _ in 0..100 {
             match UnixStream::connect(socket).await {
@@ -597,35 +635,51 @@ impl Actor {
                 Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
             }
         }
-        let mut stream = stream
-            .ok_or_else(|| format!("the keeper's socket {} never came up", socket.display()))?;
+        let mut stream = stream.ok_or_else(|| {
+            ConnectError::Failed(format!(
+                "the keeper's socket {} never came up",
+                socket.display()
+            ))
+        })?;
         let fresh = spec.is_some();
         let hello =
             tokio::time::timeout(Duration::from_secs(5), FromKeeper::read_from(&mut stream))
                 .await
-                .map_err(|_| "the keeper did not say hello".to_owned())?
-                .map_err(|e| format!("the keeper's hello was unreadable: {e}"))?;
+                .map_err(|_| ConnectError::Failed("the keeper did not say hello".to_owned()))?
+                .map_err(|e| {
+                    ConnectError::Failed(format!("the keeper's hello was unreadable: {e}"))
+                })?;
         let Some(FromKeeper::Hello {
             spawned, version, ..
         }) = hello
         else {
-            return Err("the keeper hung up".into());
+            return Err(ConnectError::Failed("the keeper hung up".into()));
         };
         if !crate::keeper::proto::compatible(&version) {
-            return Err(format!(
-                "{INCOMPATIBLE} keeper protocol {version}: this daemon ({}) speaks keeper protocol {}",
-                crate::VERSION,
-                crate::keeper::proto::KEEPER_PROTOCOL
-            ));
+            // The pid in the hello is dropped here on purpose: this daemon never signals it.
+            return Err(ConnectError::Incompatible {
+                stream,
+                message: format!(
+                    "{INCOMPATIBLE} keeper protocol {version}: this daemon ({}) speaks keeper protocol {}",
+                    crate::VERSION,
+                    crate::keeper::proto::KEEPER_PROTOCOL
+                ),
+            });
         }
         match (spec, spawned) {
             (Some(spec), false) => ToKeeper::Spawn(spec)
                 .write_to(&mut stream)
                 .await
-                .map_err(|e| e.to_string())?,
-            (Some(_), true) => return Err("the keeper already runs a program".into()),
+                .map_err(|e| ConnectError::Failed(e.to_string()))?,
+            (Some(_), true) => {
+                return Err(ConnectError::Failed(
+                    "the keeper already runs a program".into(),
+                ));
+            }
             (None, false) => {
-                return Err("the daemon restarted before the program was started".into());
+                return Err(ConnectError::Failed(
+                    "the daemon restarted before the program was started".into(),
+                ));
             }
             (None, true) => {}
         }
@@ -635,26 +689,34 @@ impl Actor {
             ToKeeper::End
                 .write_to(&mut stream)
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| ConnectError::Failed(e.to_string()))?;
             caught_up_to = loop {
                 let frame = tokio::time::timeout(
                     Duration::from_secs(10),
                     FromKeeper::read_from(&mut stream),
                 )
                 .await
-                .map_err(|_| "the keeper did not answer the barrier".to_owned())?
-                .map_err(|e| format!("the keeper's answer was unreadable: {e}"))?;
+                .map_err(|_| {
+                    ConnectError::Failed("the keeper did not answer the barrier".to_owned())
+                })?
+                .map_err(|e| {
+                    ConnectError::Failed(format!("the keeper's answer was unreadable: {e}"))
+                })?;
                 match frame {
                     Some(FromKeeper::End { offset }) => break offset,
                     Some(_) => continue,
-                    None => return Err("the keeper hung up at the barrier".into()),
+                    None => {
+                        return Err(ConnectError::Failed(
+                            "the keeper hung up at the barrier".into(),
+                        ));
+                    }
                 }
             };
         }
         ToKeeper::Subscribe { from }
             .write_to(&mut stream)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| ConnectError::Failed(e.to_string()))?;
         self.link_generation += 1;
         let generation = self.link_generation;
         let (mut reader, mut writer) = stream.into_split();
@@ -717,22 +779,14 @@ impl Actor {
         loop {
             match self.connect_existing(&socket).await {
                 Ok(()) => return,
-                // A keeper of another protocol (started by another Version) cannot be adopted, and asking again will not
-                // change what it says: the session ends here, says why, and a restart is the way on.
-                Err(message) if message.starts_with(INCOMPATIBLE) => {
+                // A keeper of another protocol cannot be adopted, and asking again will not change what it says.
+                // Stop it, off this task, and end the session only once it is gone or the wait has run out.
+                Err(ConnectError::Incompatible { stream, message }) => {
                     crate::log!("sessiond: session {}: {message}", self.meta.session_id);
-                    self.catch_up_from_file();
-                    if !matches!(self.state(), SessionState::Exited | SessionState::Failed) {
-                        self.synthetic_end(
-                            &format!(
-                                "the session's keeper is incompatible with this daemon ({message}); restart the session to go on"
-                            ),
-                            true,
-                        );
-                    }
+                    self.ask_keeper_to_stop(stream, message, true);
                     return;
                 }
-                Err(message) if tries >= 2 || !socket.exists() => {
+                Err(ConnectError::Failed(message)) if tries >= 2 || !socket.exists() => {
                     crate::log!("sessiond: session {}: {message}", self.meta.session_id);
                     break;
                 }
@@ -752,7 +806,7 @@ impl Actor {
         }
     }
 
-    async fn connect_existing(&mut self, socket: &std::path::Path) -> Result<(), String> {
+    async fn connect_existing(&mut self, socket: &std::path::Path) -> Result<(), ConnectError> {
         let from = self.cursor.offset;
         self.connect(socket, from, None).await
     }
@@ -1202,7 +1256,10 @@ impl Actor {
         if self.start_deadline.is_some()
             && !matches!(
                 command,
-                Cmd::Subscribe { .. } | Cmd::Unsubscribe { .. } | Cmd::ReplayDone { .. }
+                Cmd::Subscribe { .. }
+                    | Cmd::Unsubscribe { .. }
+                    | Cmd::ReplayDone { .. }
+                    | Cmd::IncompatibleEnded { .. }
             )
         {
             self.start_now().await;
@@ -1373,6 +1430,14 @@ impl Actor {
                 }
                 let _ = reply.send(outcome);
             }
+            Cmd::IncompatibleEnded { notice } => {
+                // Read what the keeper logged while it was stopping, then end. A session already
+                // ended by that log does not grow a second exit.
+                self.catch_up_from_file();
+                if !matches!(self.state(), SessionState::Exited | SessionState::Failed) {
+                    self.synthetic_end(&notice, true);
+                }
+            }
             Cmd::Restart { env, reply } => self.restart(env, reply).await,
             Cmd::Remove { reply } => {
                 if !self.is_final() {
@@ -1494,6 +1559,14 @@ impl Actor {
     async fn restart(&mut self, env: Option<BTreeMap<String, String>>, reply: Reply) {
         if !self.is_final() {
             let _ = reply.send(Err(err(ErrorCode::Running, "the session is running")));
+            return;
+        }
+        let previous = launch::keeper_socket(&self.ctx.run_dir, &self.meta.short, self.meta.run);
+        if let Some(name) = launch::old_keeper_blocking_restart(&previous).await {
+            let _ = reply.send(Err(err(
+                ErrorCode::Running,
+                format!("the session's old keeper {name} is still running and did not stop"),
+            )));
             return;
         }
         let interrupted = matches!(&self.eng, Eng::Claude(e) if e.turn_interrupted());
