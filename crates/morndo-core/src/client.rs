@@ -7,7 +7,7 @@ use url::Url;
 
 use crate::backoff::Backoff;
 use crate::error::HubError;
-use crate::feed::{FeedListener, run_feed};
+use crate::feed::{FeedListener, Outbox, run_feed};
 use crate::runtime;
 
 /// The hub's cockpit API root. Paths handed to `get` start with it.
@@ -22,9 +22,16 @@ pub(crate) struct Config {
 impl Config {
     /// A URL on the hub for `path` (which may carry a query), with the viewer added as `as`.
     pub(crate) fn url(&self, path: &str) -> Result<Url, HubError> {
-        let mut url = self.base.join(path).map_err(|e| HubError::InvalidUrl {
-            message: e.to_string(),
-        })?;
+        // The hub may live under a prefix (https://host/prefix/): a path is relative to it.
+        let mut base = self.base.clone();
+        if !base.path().ends_with('/') {
+            base.set_path(&format!("{}/", base.path()));
+        }
+        let mut url =
+            base.join(path.trim_start_matches('/'))
+                .map_err(|e| HubError::InvalidUrl {
+                    message: e.to_string(),
+                })?;
         if let Some(viewer) = &self.viewer {
             url.query_pairs_mut().append_pair("as", viewer);
         }
@@ -35,6 +42,7 @@ impl Config {
 struct Feed {
     stop: watch::Sender<bool>,
     task: tokio::task::JoinHandle<()>,
+    outbox: Arc<Outbox>,
 }
 
 /// The client of one hub: reads, commands and the feed.
@@ -148,15 +156,25 @@ impl HubClient {
             .map_err(joined)?
     }
 
-    /// Posts a command (the cockpit's command JSON) and returns the hub's reply. Each call carries a fresh
-    /// idempotency key, so a retry by the transport cannot run a command twice.
+    /// Posts a command (the cockpit's command JSON) and returns the hub's reply, with a fresh idempotency key.
     pub async fn act(&self, command_json: Vec<u8>) -> Result<Vec<u8>, HubError> {
+        self.act_keyed(command_json, uuid::Uuid::new_v4().to_string())
+            .await
+    }
+
+    /// As `act`, with the idempotency key the caller's action carries: one press is one action and keeps its key through
+    /// its retries, so a command the hub already ran is not run twice.
+    pub async fn act_keyed(
+        &self,
+        command_json: Vec<u8>,
+        idempotency_key: String,
+    ) -> Result<Vec<u8>, HubError> {
         let url = self.config.url("/api/cockpit/actions")?;
         let request = self
             .http
             .post(url)
             .header("content-type", "application/json")
-            .header("idempotency-key", uuid::Uuid::new_v4().to_string())
+            .header("idempotency-key", idempotency_key)
             .body(command_json);
         runtime()
             .spawn(HubClient::send(request, self.offset.clone()))
@@ -170,12 +188,13 @@ impl HubClient {
     pub fn subscribe(&self, listener: Arc<dyn FeedListener>) {
         let (stop, rx) = watch::channel(false);
         let config = self.config.clone();
-        let task = runtime().spawn(run_feed(config, listener, rx));
-        if let Some(previous) = self
-            .feed
-            .lock()
-            .expect("feed lock")
-            .replace(Feed { stop, task })
+        let outbox = Outbox::spawn(listener);
+        let task = runtime().spawn(run_feed(config, outbox.clone(), rx));
+        if let Some(previous) =
+            self.feed
+                .lock()
+                .expect("feed lock")
+                .replace(Feed { stop, task, outbox })
         {
             previous.end();
         }
@@ -202,6 +221,7 @@ impl Feed {
     fn end(self) {
         let _ = self.stop.send(true);
         self.task.abort();
+        self.outbox.close();
     }
 }
 

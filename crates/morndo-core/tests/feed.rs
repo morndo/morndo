@@ -190,7 +190,12 @@ fn backoff_grows_stays_under_its_cap_and_is_jittered() {
 #[tokio::test]
 async fn a_hub_address_with_a_path_opens_the_prefixed_feed() {
     let mock = Mock::start().await;
-    let client = HubClient::with_backoff(format!("{}/prefix/", mock.url), Some("lea-brandt".into()), fast()).unwrap();
+    let client = HubClient::with_backoff(
+        format!("{}/prefix/", mock.url),
+        Some("lea-brandt".into()),
+        fast(),
+    )
+    .unwrap();
     let recorder = Arc::new(Recorder::default());
     client.subscribe(recorder.clone());
     until("a connection", || !mock.feeds().is_empty()).await;
@@ -221,13 +226,30 @@ async fn a_backlog_collapses_into_one_read_everything_again() {
     let mock = Mock::start().await;
     mock.script((1..=500).map(|n| FeedStep::Send(frame(n))).collect());
     let client = HubClient::with_backoff(mock.url.clone(), None, fast()).unwrap();
-    let slow = Arc::new(Slow { inner: Recorder::default(), first: std::sync::atomic::AtomicBool::new(false) });
+    let slow = Arc::new(Slow {
+        inner: Recorder::default(),
+        first: std::sync::atomic::AtomicBool::new(false),
+    });
     client.subscribe(slow.clone());
-    until("the listener has caught up", || slow.inner.frames().iter().any(|f| f.contains("feed.reset"))).await;
+    until("the listener has caught up", || {
+        slow.inner.frames().iter().any(|f| f.contains("feed.reset"))
+    })
+    .await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     let frames = slow.inner.frames();
-    assert!(frames.len() < 200, "the queue is bounded: {} frames reached a listener that was slow", frames.len());
-    assert!(frames.iter().filter(|f| f.contains("feed.reset")).count() >= 1, "the backlog became a reset");
-    assert_eq!(frames[0], frame(1), "what was already handed over still comes first");
+    assert!(
+        frames.len() < 200,
+        "the queue is bounded: {} frames reached a listener that was slow",
+        frames.len()
+    );
+    assert!(
+        frames.iter().filter(|f| f.contains("feed.reset")).count() >= 1,
+        "the backlog became a reset"
+    );
+    assert_eq!(
+        frames[0],
+        frame(1),
+        "what was already handed over still comes first"
+    );
     client.close();
 }
