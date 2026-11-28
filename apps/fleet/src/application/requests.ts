@@ -93,6 +93,17 @@ export class Requests {
 
   // A result from `instanceId` of `node`: "accepted" when it answered a waiting request of that instance. Its storeSeq
   // counts whatever it answered: that database reached it.
+  // Part frames of this request did not finish. The read is timeout; nothing of it is still waited on.
+  expire(node: string, id: string): boolean {
+    const k = `${node}\n${id}`;
+    const p = this.#pending.get(k);
+    if (!p) return false;
+    this.#pending.delete(k);
+    clearTimeout(p.timer);
+    p.resolve(failed("timeout", `${p.op} on ${node}: its parts did not arrive within ${LIMITS.partAssembleMs} ms`, p.store, this.highestSeq(node, p.store)));
+    return true;
+  }
+
   result(node: string, instanceId: string, res: Res): "accepted" | "unknown" | "foreign" {
     if (res.storeSeq !== undefined) this.#seqs.saw(node, res.store, res.storeSeq);
     const k = `${node}\n${res.id}`;

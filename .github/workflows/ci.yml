@@ -67,11 +67,12 @@ jobs:
       - name: Negative controls apply
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         run: node scripts/negative-controls.ts --check
-      # The fleet's drills run in their own job below, beside this one (`--project=!fleet` leaves them out;
+      # The fleet's drills run in their own job below, beside this one (`--project=!fleet` leaves them out, and
+      # `--project=!sessiond` leaves the session-daemon project to the sessions job;
       # https://vitest.dev/guide/cli.html, --project, v5.0.3, read 2026-10-06).
       - name: Tests (units, then the Chromium files)
         if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
-        run: npx vitest run --project='!fleet'
+        run: npx vitest run --project='!fleet' --project='!sessiond'
       - id: build
         name: Build
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
@@ -344,6 +345,11 @@ jobs:
       - run: cargo run --locked -p session-api --bin export-session-schema -- --check
 
       - run: cargo build --locked --release -p sessions
+
+      - name: Session lanes against the built daemon
+        env:
+          MORNDO_SESSIONS_BIN: target/release
+        run: npx vitest run --project sessiond
 
       - run: node scripts/sessions-check.ts --bin target/release --times
       - run: node scripts/cockpit-contract-v5-check.ts --sessions-bin target/release

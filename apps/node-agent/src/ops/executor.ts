@@ -90,7 +90,8 @@ export class OpExecutor {
     if (args === null) return fail("bad_args", `arguments that don't fit ${op}`);
     const keyed = KEYED_OPS.has(op);
     if (keyed && !validKey(req.key)) return fail("bad_args", `${op} needs a key`);
-    if (!keyed && req.key !== undefined) return fail("bad_args", `${op} takes no key`);
+    // session.item is a read. A key on it is ignored, the same way the fleet ignores one, so a caller that always sends a key still gets the item.
+    if (!keyed && req.key !== undefined && op !== "session.item") return fail("bad_args", `${op} takes no key`);
     if (entry.kind === "read") return entry.run(args);
     return this.#effect(op, entry, args, keyed ? req.key : undefined, deadline);
   }
