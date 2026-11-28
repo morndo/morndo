@@ -88,7 +88,10 @@ extension Hub {
     /// (a newer hub): the command was done either way, so that is not an error.
     @discardableResult
     func send(_ command: Cockpit.Command) async throws -> Cockpit.CommandResult? {
-        let data = try JSONEncoder().encode(command)
+        // Sorted keys: the same command is the same bytes, which is how a retry finds its key.
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let data = try encoder.encode(command)
         // One press is one action and keeps one key through its retries: after a failure that left it unknown whether the
         // hub ran the command (it could not be reached, or did not answer), the same command is sent with the same key.
         let key = actionKeys.key(for: data)
