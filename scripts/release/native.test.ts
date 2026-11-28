@@ -3,9 +3,10 @@
 // made-up bytes that are not valid UTF-8 (a text round trip would change them), made-up version and commit.
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { FileListSchema } from "@morndo/protocol";
 import { packTree } from "./archive.ts";
@@ -150,5 +151,20 @@ describe("main.ts stage --native (S2)", () => {
     ], { encoding: "utf8" });
     expect(run.status, run.stderr).toBe(0);
     for (const name of NAMES) expect(readFileSync(join(dest, "bin", name)).equals(binary(name)), name).toBe(true);
+  });
+});
+
+// The release legs run these scripts with `sh`, and on macOS that is bash 3.2: a construct dash accepts (an apostrophe
+// inside "${VAR:?...}") stops it before the first line runs, so the darwin leg would fail at its build. bash -n reads
+// them the way that shell does, on any machine CI runs on.
+describe("the release's shell scripts", () => {
+  it("every one parses with bash, the sh of the macOS leg", () => {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const scripts = readdirSync(here).filter(name => name.endsWith(".sh"));
+    expect(scripts).toContain("build-native.sh");
+    for (const name of scripts) {
+      const parsed = spawnSync("bash", ["-n", join(here, name)], { encoding: "utf8" });
+      expect(parsed.status, `${name} does not parse with bash: ${parsed.stderr}`).toBe(0);
+    }
   });
 });
