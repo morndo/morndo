@@ -333,7 +333,11 @@ struct BundleAndSettingsTests {
 
     @Test func aSuiteKeepsEverythingAndTheAppsOwnDomainNothing() {
         let name = "com.morndo.tests.\(UUID().uuidString)"
-        defer { UserDefaults(suiteName: name)?.removePersistentDomain(forName: name) }
+        defer {
+            UserDefaults(suiteName: name)?.removePersistentDomain(forName: name)
+            // the empty plist the suite leaves behind
+            try? FileManager.default.removeItem(at: URL.libraryDirectory.appending(path: "Preferences/\(name).plist"))
+        }
         let store = DefaultsStore(suiteName: name)
         store.set(300.0, for: .sidebarWidth)
         store.set("http://127.0.0.1:5001", for: .hubURL)
