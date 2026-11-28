@@ -92,7 +92,13 @@ export function buildWorld(repo: string, set: WorldSet = "vm"): BuiltWorld {
   // A build that fails leaves nothing of itself behind (unless E2E_KEEP=1): the repository copy is large.
   try { return buildInto(repo, scratch, set); }
   catch (error) {
-    if (process.env.E2E_KEEP !== "1") rmSync(scratch, { recursive: true, force: true });
+    // The released tree's units and trust are mode 0555, so a plain remove stops on them and hides this error.
+    if (process.env.E2E_KEEP !== "1") {
+      try {
+        spawnSync("chmod", ["-R", "u+w", scratch]);
+        rmSync(scratch, { recursive: true, force: true });
+      } catch { /* the failure above is the one to report */ }
+    }
     throw error;
   }
 }
