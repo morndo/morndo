@@ -380,9 +380,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
 
     let login = login::LoginEnv::new(login_shell);
     login.warm();
-    // The shell process is created on another thread. Give it long enough to run its first
-    // command before the socket exists; do not wait for the shell to finish.
-    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    login.until_shell_spawned().await;
     let socket_path = config
         .socket
         .clone()

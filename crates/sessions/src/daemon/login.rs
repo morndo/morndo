@@ -42,6 +42,8 @@ pub(super) struct LoginEnv {
     shell: Option<PathBuf>,
     cache: Mutex<Option<Cache>>,
     logged_fallback: AtomicBool,
+    /// Set once the start-up read has spawned the shell, or the spawn has failed.
+    started: AtomicBool,
     /// One shell read at a time, shared by the start-up read and the first session.
     flight: tokio::sync::Mutex<()>,
 }
@@ -60,6 +62,7 @@ impl LoginEnv {
             shell,
             cache: Mutex::new(None),
             logged_fallback: AtomicBool::new(false),
+            started: AtomicBool::new(false),
             flight: tokio::sync::Mutex::new(()),
         })
     }
@@ -76,6 +79,18 @@ impl LoginEnv {
         });
     }
 
+    /// Resolves once the start-up read has spawned the shell (or the spawn has failed), then gives
+    /// that process a moment to run its first command. Does not wait for the shell to finish.
+    pub(super) async fn until_shell_spawned(&self) {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !self.started.load(Ordering::SeqCst) && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        // Spawn has returned. The shell's first command is still being scheduled; this covers that,
+        // and stays inside the time a caller waits for the socket.
+        tokio::time::sleep(Duration::from_millis(750)).await;
+    }
+
     /// The base environment for a session, before the session's own variables. Reused for ten minutes.
     pub(super) async fn base(&self) -> BTreeMap<String, String> {
         let _flight = self.flight.lock().await;
@@ -83,7 +98,7 @@ impl LoginEnv {
         if let Some(ready) = self.cached(&daemon) {
             return ready;
         }
-        let shell = match read_shell(self.shell.as_deref()).await {
+        let shell = match read_shell(self.shell.as_deref(), &self.started).await {
             Ok(env) => Some(env),
             Err(why) => {
                 self.note_fallback(&why);
@@ -345,10 +360,18 @@ fn passwd_shell() -> Option<PathBuf> {
     Some(PathBuf::from(text))
 }
 
-async fn read_shell(override_shell: Option<&Path>) -> Result<BTreeMap<String, String>, String> {
+async fn read_shell(
+    override_shell: Option<&Path>,
+    started: &AtomicBool,
+) -> Result<BTreeMap<String, String>, String> {
     let shell = chosen_shell(override_shell);
-    let null =
-        std::fs::File::open("/dev/null").map_err(|_| "it could not be started".to_owned())?;
+    let null = match std::fs::File::open("/dev/null") {
+        Ok(file) => file,
+        Err(_) => {
+            started.store(true, Ordering::SeqCst);
+            return Err("it could not be started".to_owned());
+        }
+    };
     let mut command = tokio::process::Command::new(&shell);
     command
         .args(["-l", "-i", "-c", CAPTURE])
@@ -364,9 +387,14 @@ async fn read_shell(override_shell: Option<&Path>) -> Result<BTreeMap<String, St
             Ok(())
         });
     }
-    let mut child = command
-        .spawn()
-        .map_err(|_| "it could not be started".to_owned())?;
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(_) => {
+            started.store(true, Ordering::SeqCst);
+            return Err("it could not be started".to_owned());
+        }
+    };
+    started.store(true, Ordering::SeqCst);
     let pid = child.id();
     let mut stdout = child
         .stdout
