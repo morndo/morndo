@@ -27,8 +27,10 @@ pub struct Context {
     pub data_dir: PathBuf,
     /// Where sockets live.
     pub run_dir: PathBuf,
-    /// The Claude Code executable.
-    pub claude_bin: PathBuf,
+    /// The Claude Code executable, when `--claude-bin` named one. Otherwise it is looked up on the session's PATH.
+    pub claude_bin: Option<PathBuf>,
+    /// The person's login environment, resolved as sessions start.
+    pub(super) login: std::sync::Arc<super::login::LoginEnv>,
     /// The keeper executable.
     pub keeper_bin: PathBuf,
     /// How keepers are detached.
@@ -279,18 +281,19 @@ const ACCOUNT_KEYS: [&str; 7] = [
     "organization_name",
 ];
 
-/// What the keeper runs for a session. `env` is the daemon's environment with the session's added.
+/// What the keeper runs for a session. `env` is the person's environment with the session's variables added.
+/// `claude_bin` is the agent CLI; a terminal session does not use it.
 pub fn spawn_spec(
-    ctx: &Context,
     params: &CreateParams,
     session_id: &str,
     resume: bool,
+    claude_bin: &Path,
     env: BTreeMap<String, String>,
 ) -> SpawnSpec {
     match params.engine {
         Engine::Claude => {
             let options = params.claude.clone().unwrap_or_default();
-            let mut argv = vec![ctx.claude_bin.to_string_lossy().into_owned()];
+            let mut argv = vec![claude_bin.to_string_lossy().into_owned()];
             argv.extend(claude_args(session_id, resume, &options));
             SpawnSpec {
                 kind: SpawnKind::Pipe,

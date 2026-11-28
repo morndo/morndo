@@ -8,7 +8,9 @@
 macro_rules! log {
     ($($arg:tt)*) => {{
         use std::io::Write as _;
-        let _ = writeln!(std::io::stderr(), $($arg)*);
+        let mut err = std::io::stderr();
+        let _ = writeln!(err, $($arg)*);
+        let _ = err.flush();
     }};
 }
 

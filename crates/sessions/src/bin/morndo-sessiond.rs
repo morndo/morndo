@@ -23,9 +23,12 @@ struct Args {
     /// (`$XDG_RUNTIME_DIR/morndo-sessions`, see `morndo-session --help`), where clients look for it.
     #[arg(long)]
     run_dir: Option<PathBuf>,
-    /// The Claude Code executable.
+    /// The Claude Code executable. Without it, `claude` is looked up on the login shell's PATH.
     #[arg(long)]
     claude_bin: Option<PathBuf>,
+    /// The login shell whose environment sessions start from. The default is the passwd entry's shell.
+    #[arg(long)]
+    login_shell: Option<PathBuf>,
     /// The keeper executable (default: morndo-keeper next to this one).
     #[arg(long)]
     keeper_bin: Option<PathBuf>,
@@ -80,6 +83,9 @@ async fn run() -> std::process::ExitCode {
         data_dir,
         run_dir,
         claude_bin: args.claude_bin,
+        login_shell: args
+            .login_shell
+            .or_else(|| std::env::var_os("MORNDO_LOGIN_SHELL").map(std::path::PathBuf::from)),
         keeper_bin: args.keeper_bin,
         ws: args.ws,
         token_file: args.token_file,

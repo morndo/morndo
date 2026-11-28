@@ -5,6 +5,7 @@
 //! answer is resolved exactly when it reached the process" simple to keep true.
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -551,7 +552,19 @@ impl Actor {
         let run = self.meta.run;
         let run_dir = self.dir.run(run);
         let socket = launch::keeper_socket(&self.ctx.run_dir, &self.meta.short, run);
-        let env = launch::child_env(std::env::vars_os(), &self.env);
+        let base = self.ctx.login.base().await;
+        let env = super::login::with_session(base, &self.env);
+        let claude_bin = if self.meta.engine == Engine::Claude {
+            match super::login::find_agent(self.ctx.claude_bin.as_deref(), &env) {
+                Ok(path) => path,
+                Err(message) => {
+                    self.fail_start(&message);
+                    return;
+                }
+            }
+        } else {
+            PathBuf::new()
+        };
         let resume_id = self
             .meta
             .params
@@ -560,10 +573,10 @@ impl Actor {
             .and_then(|c| c.resume.clone());
         let resume = resume || resume_id.is_some();
         let spec = launch::spawn_spec(
-            &self.ctx,
             &self.meta.params,
             &self.meta.session_id,
             resume,
+            &claude_bin,
             env,
         );
         if let Err(error) =
