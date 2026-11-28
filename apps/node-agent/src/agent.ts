@@ -26,7 +26,7 @@
 //   it; the events go into the spool on "/lane" and to the fleet with the hooks (lane-state.ts).
 import { randomUUID } from "node:crypto";
 import { fleetRecord } from "@morndo/domain";
-import { CAP_LONG_TEXT, CAP_ROLLOUT, CAP_UPDATE, ERROR_EXECUTED, LIMITS, type AgentMessage, type Delivery, type OpError } from "@morndo/protocol";
+import { CAP_LONG_TEXT, CAP_PARTS, CAP_ROLLOUT, CAP_SESSIONS, CAP_UPDATE, ERROR_EXECUTED, LIMITS, type AgentMessage, type Delivery, type Health, type OpError } from "@morndo/protocol";
 import { healthProbe, tmuxAdapter } from "@morndo/node-ops";
 import { Flight, HoldWatch, holdFile, productVersion } from "@morndo/service-kit";
 import { ConfigError, isOpName, jobLimits, jobsConfigProblem, jobTimeouts, type AgentConfig } from "./config.ts";
@@ -155,6 +155,31 @@ export async function startAgent(o: AgentOptions): Promise<RunningAgent> {
   const sessions = cachedFor(2000, () => ops.registry.byPane());
 
   const send = (m: AgentMessage, lane: Lane = "control") => conn?.send(m, lane) ?? false;
+  let partsOk = false;
+  // A frame over the budget is the part frames when this welcome named parts. The parts are the message. A following
+  // small res with the same id lets a peer that only waits for `res` see that the answer arrived; a fleet that
+  // reassembled the parts has already settled the request and drops it.
+  const deliver = (m: AgentMessage, lane: Lane = "control"): boolean => {
+    const json = JSON.stringify(m);
+    if (Buffer.byteLength(json) <= LIMITS.maxMessageBytes) return send(m, lane);
+    if (!partsOk || m.t === "part") {
+      if (m.t !== "res") return false;
+      return send({ v: 1, t: "res", id: m.id, invVersion: m.invVersion, store: m.store, ...(m.storeSeq === undefined ? {} : { storeSeq: m.storeSeq }), ok: false, error: { code: "too_large", executed: ERROR_EXECUTED.too_large, message: "the answer is over 512 KiB" } }, lane);
+    }
+    const id = "id" in m && typeof m.id === "string" ? m.id : "subId" in m && typeof m.subId === "string" ? m.subId : "part";
+    const chunks: string[] = [];
+    let at = 0;
+    while (at < json.length) {
+      let data = json.slice(at, at + (LIMITS.maxMessageBytes - 256));
+      while (data.length > 1 && Buffer.byteLength(JSON.stringify({ v: 1, t: "part", id, n: chunks.length, of: 99, data })) > LIMITS.maxMessageBytes) data = data.slice(0, data.length - 64);
+      chunks.push(data);
+      at += data.length;
+    }
+    let sent = false;
+    for (let n = 0; n < chunks.length; n++) sent = send({ v: 1, t: "part", id, n, of: chunks.length, data: chunks[n] as string }, lane) || sent;
+    if (m.t === "res") sent = send({ v: 1, t: "res", id: m.id, invVersion: m.invVersion, store: m.store, ...(m.storeSeq === undefined ? {} : { storeSeq: m.storeSeq }), ok: true, result: { ok: true } }, lane) || sent;
+    return sent;
+  };
   const sendDelivery = (d: Delivery) => send({ v: 1, t: "ev.delivery", delivery: d });
   // After every welcome: each delivery not final, and every final still kept. Latest wins at the fleet. A final the
   // mirror still shows as typed is in there, so a long outage does not leave it pending. A change made while offline is
@@ -167,6 +192,7 @@ export async function startAgent(o: AgentOptions): Promise<RunningAgent> {
     spool, appended: () => sender.kick(), screen: pane => ops.tmux.capture(pane, { lines: 50, attributes: false }),
     now: ops.now, changed: () => ops.deliverer.kick("status"), log,
   });
+  let lastHealth: Health | null = null;
   const events = new EventLoops({
     inventory: ops.inventory, send: m => send(m), log,
     onInventory: async s => { ops.deliverer.kick("inventory"); await states.observe(s.lanes); },
@@ -176,16 +202,35 @@ export async function startAgent(o: AgentOptions): Promise<RunningAgent> {
       // it is installed and its file says something, rides along (updates §6.3).
       fleetView.refresh(ops.now());
       const update = readUpdateHealth(updateStateFile(config.home));
-      return {
+      const sessiond = ops.sessiond.health();
+      const health = {
         ...(await healthProbe(config.home, { tmuxSocket: config.policy.tmuxSocket })), wallClock: ops.now(), spoolDepth: spool.depth(), drops: spool.drops,
         tzOffsetMin: utcOffsetMin(),
         ...(update !== null ? { update } : {}),
         ...(config.policy.jobsWarning ? { jobs: jobsConfigProblem(config.policy.jobsWarning) } : {}),
+        ...(sessiond !== undefined ? { sessiond } : {}),
       };
+      lastHealth = health as Health;
+      return lastHealth;
     },
     ...(o.pollMs !== undefined ? { pollMs: o.pollMs } : {}),
     ...(o.healthMs !== undefined ? { healthMs: o.healthMs } : {}),
+    sessions: () => ops.sessiond.summaries(),
   });
+  ops.sessiond.attach({
+    spool, kick: () => sender.kick(), emit: m => { deliver(m); }, now: ops.now,
+    pulse: () => {
+      const sessiond = ops.sessiond.health();
+      // The session daemon's state is sent with the last probe, in this turn, so a bind or a drop is visible
+      // before the next health poll.
+      if (lastHealth && sessiond) {
+        lastHealth = { ...lastHealth, sessiond };
+        send({ v: 1, t: "ev.health", health: lastHealth });
+      }
+      events.pulse();
+    },
+  });
+  ops.sessiond.watch();
   const status = (): AgentStatus => ({
     ...(conn?.status() ?? { state: "stopped", since: Date.now(), connEpoch: null, lastClose: null, retryInMs: null }),
     node: config.node, instanceId, pid: process.pid, spoolDepth: spool.depth(), drops: spool.drops,
@@ -206,10 +251,7 @@ export async function startAgent(o: AgentOptions): Promise<RunningAgent> {
     let res: AgentMessage = reply.ok
       ? { v: 1, t: "res", id: reply.id, invVersion: reply.invVersion, store: streamId, ok: true, result: reply.result, storeSeq: ops.doneKeys.seq() }
       : { v: 1, t: "res", id: reply.id, invVersion: reply.invVersion, store: streamId, ok: false, error: reply.error, storeSeq: ops.doneKeys.seq() };
-    if (Buffer.byteLength(JSON.stringify(res)) > LIMITS.maxMessageBytes) {
-      res = errorRes(m.id, { code: "too_large", executed: ERROR_EXECUTED.too_large, message: "the answer is over 512 KiB" });
-    }
-    if (!send(res, BULK_OPS.has(m.op) ? "bulk" : "control")) log.info(`the answer to a ${isOpName(m.op) ? m.op : "?"} request found no live connection`);
+    if (!deliver(res, BULK_OPS.has(m.op) ? "bulk" : "control")) log.info(`the answer to a ${isOpName(m.op) ? m.op : "?"} request found no live connection`);
   };
 
   // The waker ask's job check (W1, status-ask.ts). The job store opens after the relay, so until it does the node can't
@@ -303,13 +345,14 @@ export async function startAgent(o: AgentOptions): Promise<RunningAgent> {
     // only when the updater is installed here and the policy allows update.apply — a node that cannot apply says
     // so, and the fleet sends it no update.apply (updates §7).
     caps: [
-      ...config.policy.ops, CAP_LONG_TEXT, CAP_ROLLOUT,
+      ...config.policy.ops, CAP_LONG_TEXT, CAP_ROLLOUT, CAP_SESSIONS,
       ...(config.policy.ops.includes("update.apply") && updaterInstalled(config.home) ? [CAP_UPDATE] : []),
     ], log,
     claudeVersion: () => [...sessions().values()].find(s => s.version)?.version ?? null,
     admit: w => !restored(w),
     onRollout: (r, offer) => { fleetView.rollout(r, offer ?? null, ops.now()); },
     onWelcome: w => {
+      partsOk = w.caps?.includes(CAP_PARTS) === true;
       const welcome = ++welcomes;
       fleetView.heard(w, ops.now());
       sender.online(w);
@@ -326,6 +369,7 @@ export async function startAgent(o: AgentOptions): Promise<RunningAgent> {
       }).catch((e: unknown) => { log.warn("nothing replayed after this welcome (the rows could not be read); the next welcome replays", e); });
     },
     onRequest: m => { answer(m).catch((e: unknown) => log.error("answering a request failed", e)); },
+    onSession: m => { void ops.sessiond.onFleet(m); },
     onBadRequest: (id, op) => {
       send(errorRes(id, isOpName(op)
         ? { code: "bad_args", executed: ERROR_EXECUTED.bad_args, message: "a request that doesn't fit its op" }
@@ -395,6 +439,7 @@ export async function startAgent(o: AgentOptions): Promise<RunningAgent> {
       watch.stop();
       for (const t of timers) clearInterval(t);
       events.stop();
+      ops.sessiond.stop();
       ops.deliverer.stop();
       jobs.close();
       await conn?.stop();

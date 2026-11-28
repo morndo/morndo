@@ -21,6 +21,7 @@ import { DeliveryStore } from "../deliveries/store.ts";
 import { agentPaneView, agentTranscripts, draftSaver } from "../deliveries/views.ts";
 import type { Logger } from "../log.ts";
 import { agentPaths } from "../paths.ts";
+import { SessionDaemon } from "../sessions/daemon.ts";
 import { killOnce, wallClock, type TestHooks } from "../test-hooks.ts";
 import { DoneKeys } from "./done-keys.ts";
 import { OpExecutor } from "./executor.ts";
@@ -46,6 +47,7 @@ export type OpsRuntime = {
   deliverer: Deliverer;
   panes: PaneView;                                        // the deliverer's view of the lanes
   bindJobs(control: JobControl): void;
+  sessiond: SessionDaemon;
 };
 
 export type RuntimeOptions = {
@@ -89,8 +91,9 @@ export function createOpsRuntime(o: RuntimeOptions): OpsRuntime {
   const tmux = tmuxAdapter({ socket: config.policy.tmuxSocket, session: config.policy.session });
   const deliveries = new DeliveryStore(o.db, now, config.node, o.walSync);
   const panes = agentPaneView({ inventory, tmux });
+  const sessiond = new SessionDaemon({ node: config.node, home: config.home, stateDir: paths.stateDir, log: o.log });
   const ops = buildOps({
-    config, paths, db: o.db, doneKeys, inventory, inbox, registry, now, tmux, panes,
+    config, paths, db: o.db, doneKeys, inventory, inbox, registry, now, tmux, panes, sessiond,
     deliverer: () => deliverer, send: req => executor.handle(req),
     ...(guard ? { guard } : {}), ...(o.lock ? { lock: o.lock } : {}), ...(o.laneWaits ? { laneWaits: o.laneWaits } : {}),
     ...(o.runCommand ? { runCommand: o.runCommand } : {}),
@@ -108,7 +111,7 @@ export function createOpsRuntime(o: RuntimeOptions): OpsRuntime {
     stash: { lanes: config.policy.draftStash.lanes, afterMs: config.policy.draftStash.afterMin * 60_000, save: draftSaver(paths.draftsDir) },
   });
   return {
-    inventory, doneKeys, inbox, registry, executor, now, tmux, deliveries, deliverer, panes,
+    inventory, doneKeys, inbox, registry, executor, now, tmux, deliveries, deliverer, panes, sessiond,
     bindJobs: control => { Object.assign(ops, jobOps(control)); },
   };
 }

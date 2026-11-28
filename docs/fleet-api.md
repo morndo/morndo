@@ -20,6 +20,7 @@ The design behind it: [fleet clients](design/fleet-clients/README.md) and [fleet
 6. Deliveries
 7. Lane events
 8. Ops (`POST /v1/op`)
+8.1 Session lanes
 9. Events (`WS /v1/events`)
 10. Errors
 11. The hook relay and its bodies
@@ -138,6 +139,7 @@ Any other value matches only itself. An answer may hold no field that its exampl
 | `GET /v1/runs` | what each lane is doing now (§7.2) |
 | `GET /v1/rollout`, `POST /v1/rollout/committed`, `POST /v1/rollout/halt`, `POST /v1/rollout/resume` | the Rollout the fleet carries: one Version for every machine (§5.4) |
 | `WS /v1/events` | the fleet's events (§9) |
+| `WS /v1/sessions` | one session's snapshot and events (§8.1). Closed on the worker socket |
 
 ### 5.1 Nodes
 
@@ -892,7 +894,7 @@ Each change to a Run is a `run` event on `/v1/events` (§9), `{ t: "run", node, 
 
 **The body:** `{ node | workerId | lane, op, args, key?, timeoutMs? }`. Exactly one target is named.
 - **Lane targets.** For a `lane`, the fleet gives the pane ops (`pane.frame`, `pane.keys`, `pane.send`) the lane's worker id. `pane.send` and `pane.keys` also get the expectation `{ server, window: lane }`, unless `args` has one. A pane renamed or reused meanwhile then refuses with `no_pane` instead of taking the keys.
-- **Keys.** A keyed op (`pane.send`, `file.put`, `lane.start`, `lane.stop`, `worktree.add`, `memory.sync`, `update.apply`) needs a `key`: namespaced, at most 256 characters, the same on every retry. Any other op refuses a key.
+- **Keys.** A keyed op (`pane.send`, `file.put`, `lane.start`, `lane.stop`, `worktree.add`, `memory.sync`, `update.apply`, and the session ops in §8.1 except the reads, `session.input` and `session.resize`) needs a `key`: namespaced, at most 256 characters, the same on every retry. Any other op refuses a key. `session.item` is a read and not keyed; a key sent with it is ignored and the item is still returned.
 - **Retries.** A keyed op takes effect at most once per key within 7 days. A repeat answers the stored outcome, or `uncertain` while the first attempt's outcome is unknown. `op.status` says which.
 - **Timeouts.** `timeoutMs` runs from 1 to 120000, 15000 by default. A side effect that hasn't started by then answers `timeout`, not executed.
 
@@ -924,6 +926,22 @@ Each change to a Run is a `run` event on `/v1/events` (§9), `{ t: "run", node, 
 | `memory.sync` | `{ version, part, parts, files: { name, content }[] }`: Memory's skills (ADR-0031), each name `morndo-mem-…` | `{ committed, written, removed, skillDirs, conflicts }`: `committed` once every part of the version is on the node, which then holds exactly these skills in its skill directories (the node agent's README) | yes |
 | `update.apply` | `{ version }` (the fleet adds `attempt`, §5.4) | `{ accepted: true }`. The fleet gates it before anything is sent (below); the node's updater takes it from there (updates §5.4) | yes |
 | `lane.deliver`, `delivery.cancel` | | refused here with `bad_args`: use `/v1/deliveries` (§6), which records the delivery for every client | |
+| `session.create` | `{ as: { personId }, title, cwd, engine: "claude" \| "pty", account?, model?, effort?, permissionMode?, prompt? }` | `{ sessionId, laneId }` where `laneId` is `<node>.session.<sessionId>` | yes |
+| `session.list` | `{ as }` | `{ sessions }` (§8.1) | none |
+| `session.get` | `{ as, sessionId }` | one session, the same shape as a list row | none |
+| `session.send` | `{ as, sessionId, text }` | `{ ok: true }` | yes |
+| `session.answer` | `{ as, sessionId, actionId, answer }` | `{ ok: true }` | yes |
+| `session.interrupt` | `{ as, sessionId }` | `{ ok: true }` | yes |
+| `session.stop` | `{ as, sessionId, force? }` | `{ ok: true }` | yes |
+| `session.restart` | `{ as, sessionId }` | `{ ok: true }` | yes |
+| `session.remove` | `{ as, sessionId }` | `{ ok: true }` | yes |
+| `session.setModel` | `{ as, sessionId, model }` | `{ ok: true }` | yes |
+| `session.setPermissionMode` | `{ as, sessionId, mode }` | `{ ok: true }` | yes |
+| `session.history` | `{ as, sessionId }` | `{ items, more }`. An item over 64 KiB is cut and marked truncated | none |
+| `session.item` | `{ as, sessionId, itemId }` | `{ item }` whole, including text a history page cut | none |
+| `session.action` | `{ as, sessionId, actionId }` | `{ action: { actionId, kind, input? } }` | yes |
+| `session.input` | `{ as, sessionId, data }` base64 | `{ ok: true }` | none |
+| `session.resize` | `{ as, sessionId, cols, rows }` | `{ ok: true }` | none |
 
 **`lane.start`** runs the node's launcher, `launch` in its `policy.json`; the default is `{ "command": ["claude"], "via": "shell" }`.
 - `{account}` in the command is the op's `account`, and `resume` adds `--resume <session>`. An op can add nothing else to the command.
@@ -1313,6 +1331,39 @@ and `e2e/signin.e2e.ts` cover them.
 
 **Jobs, read.** `GET /v1/jobs?node=&lane=&state=` answers `{ jobs, stale }` from the fleet's table, `stale` while a named node is offline; `GET /v1/jobs/<node>/<id>` answers `{ job, stale }`, or 404. A job is the pair (node, id), its state, and a redacted tail; never its command (FL14).
 
+## 8.1 Session lanes
+
+A session lane is a session of `morndo-sessiond` on a node, carried over the fleet. Its lane id is `<node>.session.<sessionId>`. The title is a lane name: `session.create` is `name_taken` when a tmux window or another session already has it. `as.personId` is who asks. The node keeps one daemon connection per person, and one named `morndo-node` for its own inventory.
+
+The node announces capability `sessions` and each session op it allows. A session op on a node that did not announce `sessions`, or did not name that op, is `unknown_op` and is not sent. The fleet's welcome names capability `parts` when it will reassemble part frames.
+
+A frame over 512 KiB travels as `part` frames `{ t: "part", id, n, of, data }` when the peer named `parts`. `n` starts at 0 and `of` is the count. `data` is a slice of the JSON text. The fleet reassembles by `id`, in order, up to 32 MiB for one message and 64 MiB pending, and answers `timeout` if the parts do not finish within 30 seconds. A slice out of order, or past either cap, closes the agent socket with 1008. Without `parts`, an answer over 512 KiB is `too_large`.
+
+`WS /v1/sessions` is one session's stream. The client sends `{ t: "sub", node, sessionId, fromSeq? }` and `{ t: "unsub", node, sessionId }`. The fleet keeps one subscription to that node and fans it out. The server sends `{ t: "snapshot", node, sessionId, snapshot }`, `{ t: "ev", node, sessionId, seq, event }` and `{ t: "end", node, sessionId, reason }`. A snapshot does not spend credit. A client more than 8 MiB behind is ended with `reason: "resync"`; the others keep the subscription. A daemon restart does not end the client's stream: the fleet subscribes again from the last delivered seq plus one. The worker socket refuses this upgrade, and refuses every session op, with `not_allowed`.
+
+Inventory may carry `sessions`, each `{ sessionId, laneId, title, engine, cwd, state, pendingActions, createdAt, waitingSince?, model?, account? }`. Health may carry `sessiond`: `{ state: "up", version }`, `{ state: "down", reason }` or `{ state: "absent" }`.
+
+The calls, as `POST /v1/op` bodies. They are not `example` blocks: the example fleet in section 4 has no session daemon.
+
+```json
+{ "node": "n1", "op": "session.create", "args": { "as": { "personId": "ada-lane" }, "title": "notes", "cwd": "/work/notes", "engine": "claude" }, "key": "hub:notes" }
+{ "node": "n1", "op": "session.list", "args": { "as": { "personId": "ada-lane" } } }
+{ "node": "n1", "op": "session.get", "args": { "as": { "personId": "ada-lane" }, "sessionId": "3f1c2d4e-5b6a-4c7d-8e9f-0a1b2c3d4e5f" } }
+{ "node": "n1", "op": "session.send", "args": { "as": { "personId": "ada-lane" }, "sessionId": "3f1c2d4e-5b6a-4c7d-8e9f-0a1b2c3d4e5f", "text": "hello" }, "key": "hub:send" }
+{ "node": "n1", "op": "session.answer", "args": { "as": { "personId": "ada-lane" }, "sessionId": "3f1c2d4e-5b6a-4c7d-8e9f-0a1b2c3d4e5f", "actionId": "act-1", "answer": { "kind": "allow" } }, "key": "hub:answer" }
+{ "node": "n1", "op": "session.interrupt", "args": { "as": { "personId": "ada-lane" }, "sessionId": "3f1c2d4e-5b6a-4c7d-8e9f-0a1b2c3d4e5f" }, "key": "hub:interrupt" }
+{ "node": "n1", "op": "session.stop", "args": { "as": { "personId": "ada-lane" }, "sessionId": "3f1c2d4e-5b6a-4c7d-8e9f-0a1b2c3d4e5f" }, "key": "hub:stop" }
+{ "node": "n1", "op": "session.restart", "args": { "as": { "personId": "ada-lane" }, "sessionId": "3f1c2d4e-5b6a-4c7d-8e9f-0a1b2c3d4e5f" }, "key": "hub:restart" }
+{ "node": "n1", "op": "session.remove", "args": { "as": { "personId": "ada-lane" }, "sessionId": "3f1c2d4e-5b6a-4c7d-8e9f-0a1b2c3d4e5f" }, "key": "hub:remove" }
+{ "node": "n1", "op": "session.setModel", "args": { "as": { "personId": "ada-lane" }, "sessionId": "3f1c2d4e-5b6a-4c7d-8e9f-0a1b2c3d4e5f", "model": "sonnet-test" }, "key": "hub:model" }
+{ "node": "n1", "op": "session.setPermissionMode", "args": { "as": { "personId": "ada-lane" }, "sessionId": "3f1c2d4e-5b6a-4c7d-8e9f-0a1b2c3d4e5f", "mode": "default" }, "key": "hub:mode" }
+{ "node": "n1", "op": "session.history", "args": { "as": { "personId": "ada-lane" }, "sessionId": "3f1c2d4e-5b6a-4c7d-8e9f-0a1b2c3d4e5f" } }
+{ "node": "n1", "op": "session.item", "args": { "as": { "personId": "ada-lane" }, "sessionId": "3f1c2d4e-5b6a-4c7d-8e9f-0a1b2c3d4e5f", "itemId": "item-1" } }
+{ "node": "n1", "op": "session.action", "args": { "as": { "personId": "ada-lane" }, "sessionId": "3f1c2d4e-5b6a-4c7d-8e9f-0a1b2c3d4e5f", "actionId": "act-1" }, "key": "hub:action" }
+{ "node": "n1", "op": "session.input", "args": { "as": { "personId": "ada-lane" }, "sessionId": "3f1c2d4e-5b6a-4c7d-8e9f-0a1b2c3d4e5f", "data": "aGk=" } }
+{ "node": "n1", "op": "session.resize", "args": { "as": { "personId": "ada-lane" }, "sessionId": "3f1c2d4e-5b6a-4c7d-8e9f-0a1b2c3d4e5f", "cols": 80, "rows": 24 } }
+```
+
 ## 9. Events (`WS /v1/events`)
 
 A WebSocket on the socket, `ws://fleet/v1/events`, at the path's version. It sends JSON messages `{ t, node, body }`:
@@ -1396,7 +1447,7 @@ The Rollout changed while the examples above ran: the control plane's own update
 | `no_input_box` | no | `pane.send`: no input box on the screen, such as a shell, or Claude Code still starting. | `err-no-input-box` |
 | `draft_present` | no | `pane.send`: the owner's own text is in the input box. | `err-draft-present` |
 | `busy` | no | Another typist holds the pane's lock (`lockedPanes`), or 8 bulk ops already wait for the node. | none: needs a lock held from outside |
-| `name_taken` | no | `lane.start` of a name registered anywhere in the fleet, or being started; `worktree.add` of a branch that exists. | `err-name-taken` |
+| `name_taken` | no | `lane.start` of a name registered anywhere in the fleet, or being started; a `session.create` title that a tmux window or another session already has; `worktree.add` of a branch that exists. | `err-name-taken` |
 | `lane_conflict` | no | Two windows claim the lane name: address one by its worker id. | `err-lane-conflict`, `deliver-conflict` |
 | `too_large` | no | A body over 1 MiB, a message over 512 KiB, a file over 25 MiB or over the node's disk budget. | none: a body over 1 MiB |
 | `timeout` | no | The deadline passed before the side effect started, or a read had no answer in time. | none: needs a stalled node |
@@ -1407,7 +1458,9 @@ The Rollout changed while the examples above ran: the control plane's own update
 | `no_session` | no | A delivery to a pane with no live Claude Code session (no session file, or its process gone) that isn't waiting for one to start (§6.1). | `deliver-no-session` |
 | `already_typed` | no | `cancel` of a delivery past `queued`. | `cancel-typed` |
 | `updating` | no | The fleet or the node holds new work while it updates (503 from the fleet). Narrowing, revoking, `lane.stop`, `job.cancel` and `delivery.cancel` still run; a delivery already queued waits (`unavailable`). | none: needs an update in progress |
-| `not_allowed` | no | `file.put`: a file the attachment policy refuses (not an allowed kind, or a text file that isn't UTF-8). `update.apply`: without the hub's signed assertion for exactly this node and Version (§5.4), then a Version above the control plane's own (RL11) or a halted Rollout (RL12). The Rollout routes answer 403 (who asks) or 409 (what is asked) with it too. | `op-update-apply` |
+| `not_allowed` | no | `file.put`: a file the attachment policy refuses (not an allowed kind, or a text file that isn't UTF-8). `update.apply`: without the hub's signed assertion for exactly this node and Version (§5.4), then a Version above the control plane's own (RL11) or a halted Rollout (RL12). The Rollout routes answer 403 (who asks) or 409 (what is asked) with it too. A session op or `WS /v1/sessions` on the worker socket. | `op-update-apply` |
+| `unavailable` | no | The session daemon is not installed on the node, or it is not answering. Nothing was started. | none |
+| `rejected` | no | The session daemon refused the call. `detail.rpcCode` is its JSON-RPC code. Nothing was started. | none |
 
 ```example err-bad-args
 POST /v1/op

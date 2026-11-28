@@ -53,16 +53,19 @@ describe("errors and keys", () => {
   it("only uncertain and internal may have run", () => {
     const maybe = Object.entries(ERROR_EXECUTED).filter(([, e]) => e === "maybe").map(([c]) => c);
     expect(maybe.sort()).toEqual(["internal", "uncertain"]);
-    expect(Object.keys(ERROR_EXECUTED)).toHaveLength(20);
+    expect(Object.keys(ERROR_EXECUTED)).toHaveLength(22);
   });
   it("the side-effecting ops carry keys, keystrokes don't", () => {
     expect([...KEYED_OPS].sort()).toEqual([
       "connections.narrow", "connections.priority", "connections.revoke", "connections.role",
-      "file.put", "job.notice", "lane.start", "lane.stop", "memory.sync", "pane.send", "signin.start", "update.apply", "worktree.add",
+      "file.put", "job.notice", "lane.start", "lane.stop", "memory.sync", "pane.send",
+      "session.action", "session.answer", "session.create", "session.interrupt", "session.remove", "session.restart",
+      "session.send", "session.setModel", "session.setPermissionMode", "session.stop",
+      "signin.start", "update.apply", "worktree.add",
     ]);
     expect(KEYED_OPS.has("pane.keys")).toBe(false);
     expect(KEYED_OPS.has("job.cancel")).toBe(false);
-    expect(OP_NAMES).toHaveLength(33);
+    expect(OP_NAMES).toHaveLength(49);
     expect(Object.keys(OP_ARGS).sort()).toEqual([...OP_NAMES].sort());
     expect(Object.keys(OP_RESULTS).sort()).toEqual([...OP_NAMES].sort());
   });
@@ -243,6 +246,18 @@ describe("op results (what a node reports: shape)", () => {
       "signin.start": { link: "https://claude.com/cai/oauth/authorize?x=1", userCode: null, needsCode: true, recipient: "age1example", expiresAt: 2 },
       "signin.code": { accepted: true }, "signin.status": { phase: "done", identity: { email: "person@example.com", plan: "max" }, problem: null },
       "signin.cancel": { cancelled: true },
+      "session.create": { sessionId: "3f1c2d4e-5b6a-4c7d-8e9f-0a1b2c3d4e5f", laneId: "pc.session.3f1c2d4e-5b6a-4c7d-8e9f-0a1b2c3d4e5f" },
+      "session.list": { sessions: [] },
+      "session.get": {
+        sessionId: "3f1c2d4e-5b6a-4c7d-8e9f-0a1b2c3d4e5f", laneId: "pc.session.3f1c2d4e-5b6a-4c7d-8e9f-0a1b2c3d4e5f",
+        title: "notes", engine: "claude", cwd: "/work/notes", state: "idle", pendingActions: 0, createdAt: "2026-11-28T12:00:00.000Z",
+      },
+      "session.send": { ok: true }, "session.answer": { ok: true }, "session.interrupt": { ok: true }, "session.stop": { ok: true },
+      "session.restart": { ok: true }, "session.remove": { ok: true }, "session.setModel": { ok: true }, "session.setPermissionMode": { ok: true },
+      "session.history": { items: [], more: false },
+      "session.item": { item: { itemId: "item-1", kind: "user" } },
+      "session.action": { action: { actionId: "act-1", kind: "permission" } },
+      "session.input": { ok: true }, "session.resize": { ok: true },
     };
     for (const op of OP_NAMES) expect(z.safeParse(OP_RESULTS[op], results[op]).success, op).toBe(true);
     expect(z.safeParse(OP_RESULTS["pane.send"], { problem: "exploded", typedAt: 1 }).success).toBe(false);
@@ -328,7 +343,7 @@ describe("the join string", () => {
 describe("error codes", () => {
   it("cover the spec's table", () => {
     const codes: ErrorCode[] = ["bad_args", "unknown_op", "denied", "no_pane", "menu_open", "no_input_box", "draft_present", "busy", "name_taken", "lane_conflict", "too_large", "timeout", "node_offline", "uncertain", "internal", "updating", "not_allowed",
-      "id_conflict", "no_session", "already_typed"];
+      "id_conflict", "no_session", "already_typed", "unavailable", "rejected"];
     expect(Object.keys(ERROR_EXECUTED).sort()).toEqual([...codes].sort());
   });
 });

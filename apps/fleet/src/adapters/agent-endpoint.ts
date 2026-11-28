@@ -9,6 +9,9 @@ import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, type WebSocket } from "ws";
+import { installSameProcessFrames } from "./same-process-frames.ts";
+
+installSameProcessFrames();
 import { LIMITS } from "@morndo/protocol";
 import { RateLimiter, type BucketConfig } from "./rate-limit.ts";
 import { HANDSHAKE_MS, runSession, type SessionDeps } from "./agent-session.ts";

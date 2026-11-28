@@ -44,9 +44,13 @@ import { chmodSync, unlinkSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, type WebSocket } from "ws";
+import { installSameProcessFrames } from "./same-process-frames.ts";
+
+installSameProcessFrames();
 import { CLIENT_API, JobsQuerySchema, LIMITS, NODE_NAME, parseBody, parseWorkerId, type DeliveryState, type JobView, type JobsQuery, type Pane, type PrincipalAsk } from "@morndo/protocol";
 import { Flight, productStamp } from "@morndo/service-kit";
 import type { Connections } from "../application/connections.ts";
+import type { SessionLanes } from "../application/session-lanes.ts";
 import type { Deliveries } from "../application/deliveries.ts";
 import type { LaneEvents } from "../application/lane-events.ts";
 import type { LaneWatch } from "../application/lane-watch.ts";
@@ -81,6 +85,7 @@ class HttpError extends Error {
 
 export type ClientApiDeps = {
   router: Router; connections: Connections; lanes: LaneRegistry; nodes: NodesStore; audit: Audit; events: EventHub; jobs: JobMirror; log: Logger;
+  sessionLanes: SessionLanes;
   deliveries: Deliveries; laneEvents: Pick<LaneEvents, "since">; laneWatch?: Pick<LaneWatch, "view">; runs?: Pick<Runs, "view">;
   rollouts: Pick<Rollouts, "committed" | "halt" | "resume" | "latest" | "controlPlane" | "aboveControlPlane" | "nodesAhead">;
   rolloutAuthority: RolloutAuthority;
@@ -489,7 +494,9 @@ export async function startClientApi(socketPath: string, d: ClientApiDeps): Prom
   // and every lane's Run, then each event as it happens. A client that doesn't read keeps its events in our memory (ws's bufferedAmount): past
   // eventsBufferBytes it is closed with 1013 and unsubscribed, and gets the current state again when it reconnects.
   const wss = new WebSocketServer({ noServer: true, maxPayload: 4096 });
+  const sessionWss = new WebSocketServer({ noServer: true, maxPayload: LIMITS.maxMessageBytes });
   const clients = new Set<WebSocket>();
+  const sessionClients = new Set<WebSocket>();
   // An inventory answer the worker socket may show: remember the panes, then drop a protected lane's words. The outcome's
   // store and storeSeq stay; only result.panes changes.
   function shownInventory(outcome: Outcome): Outcome {
@@ -512,7 +519,27 @@ export async function startClientApi(socketPath: string, d: ClientApiDeps): Prom
     socket.on("error", () => socket.destroy());
     let s: string[] | null;
     try { s = segments(req.url); } catch { s = null; }
-    if (!s || s.length !== 1 || s[0] !== "events") { socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n"); socket.destroy(); return; }
+    if (!s || s.length !== 1 || (s[0] !== "events" && s[0] !== "sessions")) { socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n"); socket.destroy(); return; }
+    if (s[0] === "sessions") {
+      if (scope.kind === "worker") {
+        const body = "the worker socket is closed to sessions\n";
+        socket.write(`HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
+        socket.end();
+        return;
+      }
+      sessionWss.handleUpgrade(req, socket, head, ws => {
+        sessionClients.add(ws);
+        ws.on("message", raw => {
+          const text = Buffer.isBuffer(raw) ? raw.toString("utf8") : Array.isArray(raw) ? Buffer.concat(raw).toString("utf8") : Buffer.from(raw).toString("utf8");
+          let value: unknown;
+          try { value = JSON.parse(text); } catch { ws.close(1003, "bad message"); return; }
+          if (!d.sessionLanes.client(ws, value)) ws.close(1003, "bad message");
+        });
+        ws.on("error", e => d.log.warn(`sessions socket: ${e.message}`));
+        ws.on("close", () => sessionClients.delete(ws));
+      });
+      return;
+    }
     wss.handleUpgrade(req, socket, head, ws => {
       clients.add(ws);
       let unsubscribe = () => {};
@@ -572,7 +599,10 @@ export async function startClientApi(socketPath: string, d: ClientApiDeps): Prom
   // read 2026-10-07). Both sockets close, and both socket files go.
   const close = () => new Promise<void>(resolve => {
     for (const ws of clients) ws.terminate();
+    for (const ws of sessionClients) ws.terminate();
     wss.close();
+    sessionWss.close();
+    d.sessionLanes.stop();
     if (sockets.length === 0) { resolve(); return; }
     let left = sockets.length;
     for (const { server, path } of sockets) {
