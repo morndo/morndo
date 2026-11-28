@@ -209,7 +209,7 @@ Every path derives from `HOME` and follows the XDG base directories: data under 
 | `~/.local/share/morndo-releases/previous` | A link to the Version before `current`: the one `--rollback` returns to. |
 | `~/.local/share/morndo-releases/good` | A link to the last committed Version: set at install and at each commit, never during an apply. Recovery runs this code (section 6.6). |
 | `~/.local/share/morndo-releases/.staging-<version>/` | A Version being unpacked and checked. Never run, and removed on any failure. |
-| `~/.local/bin/morndo`, `morndo-fleet`, `morndo-node`, `morndo-job`, `morndo-board`, `morndo-keys` | Links to `../share/morndo-releases/current/bin/<name>`. |
+| `~/.local/bin/morndo`, `morndo-fleet`, `morndo-node`, `morndo-job`, `morndo-board`, `morndo-keys` | Links to `../share/morndo-releases/current/bin/<name>`. A swap creates a missing link, and re-points a link that points into a releases folder or that points nowhere. A person's own symlink stays. `morndo doctor` names every `bin/` name whose link is missing or points elsewhere. |
 | `~/.config/morndo-update/config.json` | The update settings (section 8.3). |
 | `~/.local/state/morndo-update/update.db` | The Installation and each Update's step record, with a format number. |
 | `~/.local/state/morndo-update/apply.lock` | The lock an apply holds for its whole life (RL4): an exclusive SQLite lock, which the operating system releases when the process dies. |
@@ -231,12 +231,15 @@ Data stays where it is today: the hub's `~/.local/share/morndo`, the fleet's `~/
 | Linux (systemd user units) | macOS (launchd agents) | Runs |
 |---|---|---|
 | `morndo-hub.service`, `morndo-fleet.service`, `morndo-node.service` | `com.morndo.hub`, `com.morndo.fleet`, `com.morndo.node` | the services of this machine's roles, from `current`. `Restart=on-failure` with `RestartPreventExitStatus=78` [U18]. On macOS `KeepAlive` with `SuccessfulExit` false restarts a job that exits non-zero, at most once every 10 seconds [U19], and launchd has no equivalent of `RestartPreventExitStatus`: the launcher there turns an exit 78 into a status file and exit 0, so a setup to fix isn't restarted forever. |
+| `morndo-sessions.service` | `com.morndo.sessions` | the session runtime (ADR-0046): `morndo-sessiond --keeper-launch systemd`, from `current`, when this Version's `bin/` contains `morndo-sessiond` and the machine is a node or the control plane. A Version without that executable installs no sessions unit. An update to a Version that ships it renders, enables and starts the unit; a rollback to a Version that does not stops, disables and removes the unit and ends every `morndo-keeper-*` unit. It stops after the node agent and starts before it. Each keeper is a transient user unit of its own, so stopping the service leaves the keepers, and the lanes they hold, running; the next daemon adopts them (a keeper of another keeper-protocol major is said to be incompatible and its session is offered a restart). Keepers start through `current`, and prune keeps a Version while a keeper runs from it. launchd: `AbandonProcessGroup`, keepers detached with `setsid`. Its health is `initialize` on its socket answering the Version's own version (`MORNDO_VERSION`, baked in by `scripts/release/build-native.sh`); the probe trusts that socket only when its folder is owned by this user and has no group or other access. The socket is the file `MORNDO_SESSIOND_SOCKET` names, or the default socket when that is unset. It reads no `hold.json` and has nothing in flight. A setup error (a data or run folder others can enter, no `HOME`, a flag value it cannot use) exits 78. |
 | `morndo-update.timer` and `morndo-update.service` | `com.morndo.update` | `morndo update tick` at boot and every 6 hours, with a random delay of up to an hour: check, stage, and apply at a safe point. |
 | `morndo-update-boot.service`, ordered before the services | none (launchd has no ordering) | applies a staged Version before the services start (section 6.7). |
 | `morndo-update-recover.service`, at boot after the services, and from `morndo-update-recover.timer` every 5 minutes | `com.morndo.update-recover` (`RunAtLoad`, every 5 minutes) | `morndo update recover`, run from `good` (section 6.6). On Linux it runs only while `applying` exists (`ConditionPathExists=`); on macOS it is a quick no-op otherwise. |
 | `morndo-update-apply@<version>.service` | `com.morndo.update-apply` | one apply, started by the tick, by `morndo update`, or by the `update.apply` operation, so that no service it stops is its parent. |
 
 `loginctl enable-linger` keeps the user manager up after logout [U18], as ADR-0017 already requires for jobs.
+
+Every Morndo launchd job logs to `~/Library/Logs/Morndo/<service>.log` (`StandardOutPath` and `StandardErrorPath`, with `@HOME@` written in at render). The updater creates that folder at mode 0700.
 
 ## 6. One machine: how an update runs
 
@@ -246,7 +249,7 @@ Data stays where it is today: the hub's `~/.local/share/morndo`, the fleet's `~/
 2. **Download.** The Artifact for this platform, at most the Manifest's size, with a timeout. Free space must cover the download, the unpacked tree and every database that will migrate, with a margin; otherwise the Update is deferred with an Alert.
 3. **Verify** (RL1, in the order of section 10.2).
 4. **Unpack** into `.staging-<version>`, check every file against the signed list, and refuse anything extra, any path outside the directory, any link pointing outside, and any device file. Modes are masked; no setuid bit survives.
-5. **Self-test** with the staged runtime: every entry point loads, the native module opens a database in memory, and each program prints the staged Version.
+5. **Self-test** with the staged runtime: every entry point loads, the native module opens a database in memory, and each program prints the staged Version. Every native executable in `bin/` (a regular file that can be run and does not start with a shell shebang) is run with `--version` and must print that Version, alone or after its own name; the launcher scripts are not in that extra loop.
 6. **Promote**: rename `.staging-<version>` to `<version>` and make it read-only. UpdateStaged.
 
 ### 6.2 Apply (at a safe point)
@@ -256,15 +259,17 @@ Data stays where it is today: the hub's `~/.local/share/morndo`, the fleet's `~/
 | 1. Plan | | Take the apply lock (RL4). Read each database's schema and floor, read-only. Compute the Migration plan from the Manifest. Run `admit` and `skew` again on fresh data. |
 | 2. Wait | | Until `safeToApply` (RL6, section 6.3). A wait that outlasts the window defers to the next one. |
 | 3. Drain | `draining` | Write `hold.json` (reason: drain). Each service refuses new side-effecting requests as `updating` (nothing ran) and finishes what is in flight. When every service reports nothing in flight, check the safe point again and read each service's health: the baseline. Not drained within 30 seconds: remove the hold, and defer. |
-| 4. Stop | `stopping` | Stop the services in the order hub, node, fleet. Each stops on SIGTERM, closes its database and exits 0 (PR 0). |
+| 4. Stop | `stopping` | Stop the services in the order hub, node, sessions, fleet: those the Version now running ships, and a unit still installed from a Version that did. Each stops on SIGTERM, closes its database and exits 0 (PR 0). |
 | 5. Back up | `backing_up` | Every database the target will migrate (RL5). A failure abandons: start the services again on the old Version. |
-| 6. Swap | `swapping` (with the pre-update `current` and `previous`) | Render the target's units and reload the service manager. Point `previous` at the old Version first, then `current` at the target: each time write a new link beside it, rename it over the old one, and sync the directory. A crash between the two renames leaves both links on the old Version. |
-| 7. Start | `starting` | Rewrite `hold.json` for probation if RL9 applies, or remove it. Start fleet, node, hub. Each runs its own migrations at start, as today. |
-| 8. Health | | Each service must pass its checks at the target Version within 90 seconds (section 6.4). |
+| 6. Swap | `swapping` (with the pre-update `current` and `previous`) | Render the units the target Version ships for this machine's role, enable a unit that is new without starting it, and retire a unit the target does not ship. Retiring sessions first asks the daemon to stop every session, the history saying why, within 10 seconds, and only then stops and removes the unit. On systemd, keeper units still running after that are stopped. On launchd, keepers still running are named and not killed. Point `previous` at the old Version first, then `current` at the target: each time write a new link beside it, rename it over the old one, and sync the directory. A crash between the two renames leaves both links on the old Version. The `bin/` links are re-pointed only when they point into a releases folder or dangle. |
+| 7. Start | `starting` | Rewrite `hold.json` for probation if RL9 applies, or remove it. Start fleet, sessions, node, hub: the ones that were running, and a service this Version adds. A unit that is installed and not running (a node that has not joined) is not asked for a safe point and is not started, unless it is new on this machine: no Version this machine has committed shipped it. That one is enabled and started once, and the store records it, so a later disable stays. Sessions is omitted when the target does not ship it. Each runs its own migrations at start, as today. |
+| 8. Health | | Each service that was started must pass its checks at the target Version within 90 seconds (section 6.4), including a service the target adds that the baseline does not name. |
 | 9. Probation | | The services must stay up for 60 more seconds, with no restart. |
 | 10. Commit | `committing` | Remove `hold.json` and `applying`, point `good` at the target, record the commit, prune old Versions (keep `current`, `previous`, `good`, and any in use), and prune Backups older than the last three committed Updates. Release the lock. |
 
 A rollback (section 6.5) replaces steps 9 and 10 when step 8 or 9 fails.
+
+Every run (a tick, an apply, the boot apply) first makes what runs match what the current Version ships for this machine, unless updates are switched off or the mode is off. A launcher the Version adds is linked into `~/.local/bin` on that run, including when an older updater did the swap and did not link it. A service that is new here is rendered when its unit is missing, then enabled and started once. An update judges every service it starts. A rollback starts the services the old Version had running and judges that set. Stopping a service that is not loaded counts as stopped.
 
 ### 6.3 Safe point, per service
 
@@ -299,7 +304,7 @@ A check that failed before the Update is not held against the target (RL7: only 
 1. Record `rolling_back`. Stop the target's services. If the tmux server sits inside the agent's unit, the agent is not stopped: that node's rollback waits, with a critical Alert (RL13).
 2. Swap back to the recorded pre-update pair, `current` first, then `previous` (so a crash in between leaves both on the known-good Version), and render that Version's units.
 3. For each database the previous Version can't open (its floor is now above what that Version knows, RL8), restore the Backup: copy it beside the database, sync, delete the database's `-wal` and `-shm`, and rename the copy over it. A database the previous Version can still open is left alone, with everything written since.
-4. Start, and run the previous Version's health checks against the same baseline.
+4. Start the services the old Version had running, and judge that set. A service the old Version does not ship stays retired. A manual rollback is refused while sessions are running only when it retires the session runtime; the refusal says how many would end and waits for `--force`. A rollback to a Version that ships the runtime goes ahead without `--force`. An automatic rollback goes ahead. If the daemon does not answer and the rollback would retire the runtime, the manual rollback says so and still refuses without `--force`.
 5. Healthy: RolledBack, an Alert, the target marked bad on this machine, and the Rollout halted (RL12). Not healthy: RollbackFailed, a critical Alert, and the updater stops.
 
 ### 6.6 After a crash or a power loss

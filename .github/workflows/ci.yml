@@ -319,11 +319,11 @@ jobs:
       - run: node scripts/cockpit-contract-v4-check.ts
 
   sessions:
-    # The session runtime (ADR-0046) on Linux and on macOS: build, unit tests, schema, and the locked black-box check.
+    # The session runtime (ADR-0046) on both Linux architectures (the arm build ships) and on macOS: build, unit tests, schema, and the locked black-box check.
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, macos-15]
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
@@ -345,7 +345,7 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/git/db
             target
-          key: sessions-rust-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          key: sessions-rust-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
 
       - run: cargo test --locked -p session-api -p sessions
 

@@ -1,6 +1,7 @@
 //! `morndo-sessiond`: the daemon that runs every lane as a session.
 
 pub mod launch;
+mod login;
 pub mod outq;
 pub mod rpc;
 pub mod session;
@@ -32,8 +33,10 @@ pub struct Config {
     pub data_dir: PathBuf,
     /// Where sockets live.
     pub run_dir: PathBuf,
-    /// The Claude Code executable; a bare name is looked up in `PATH`.
+    /// The Claude Code executable. Unset means it is looked up on the login shell's PATH and the fallback folders.
     pub claude_bin: Option<PathBuf>,
+    /// The login shell whose environment sessions start from. Unset means the passwd entry's shell.
+    pub login_shell: Option<PathBuf>,
     /// The keeper executable; by default `morndo-keeper` next to this one.
     pub keeper_bin: Option<PathBuf>,
     /// The address of the WebSocket gateway.
@@ -42,6 +45,8 @@ pub struct Config {
     pub token_file: Option<PathBuf>,
     /// How keepers are detached.
     pub keeper_launch: KeeperLaunch,
+    /// The socket file `MORNDO_SESSIOND_SOCKET` names. Unset means `run_dir/sessiond.sock`.
+    pub socket: Option<PathBuf>,
 }
 
 /// The daemon's shared state.
@@ -242,20 +247,46 @@ impl Daemon {
     }
 }
 
-/// Creates `path` with mode 0700 when missing; refuses one that others can enter.
+/// A setup the unit must not restart: a folder others can enter, a path that cannot be used, a flag value that is not a file.
+#[derive(Debug)]
+pub struct SetupError(pub String);
+
+impl std::fmt::Display for SetupError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for SetupError {}
+
+pub fn is_setup_error(err: &anyhow::Error) -> bool {
+    err.chain()
+        .any(|cause| cause.downcast_ref::<SetupError>().is_some())
+}
+
+fn setup(message: impl Into<String>) -> anyhow::Error {
+    SetupError(message.into()).into()
+}
+
+/// Creates `path` with mode 0700 when missing; refuses one another user owns or that others can enter.
 fn private_dir(path: &Path) -> anyhow::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(path)
-        .with_context(|| format!("cannot create {}", path.display()))?;
-    let mode = std::fs::metadata(path)?.permissions().mode() & 0o777;
+        .map_err(|e| setup(format!("cannot create {}: {e}", path.display())))?;
+    let meta = std::fs::metadata(path)
+        .map_err(|e| setup(format!("cannot read {}: {e}", path.display())))?;
+    let mode = meta.permissions().mode() & 0o777;
     if mode & 0o077 != 0 {
-        bail!(
+        return Err(setup(format!(
             "{} has mode {mode:o}: it must not be accessible to group or others (chmod 700 it)",
             path.display()
-        );
+        )));
+    }
+    if meta.uid() != rustix::process::geteuid().as_raw() {
+        return Err(setup(format!("{} belongs to another user", path.display())));
     }
     Ok(())
 }
@@ -265,6 +296,24 @@ fn absolute(path: &Path) -> anyhow::Result<PathBuf> {
 }
 
 /// Runs the daemon until it is told to stop. Sessions and their keepers keep running when it does.
+/// The keeper executable when none is named. A release folder keeps every Version in `<releases>/<version>/` and the one
+/// that runs behind the link `<releases>/current`; a daemon running from `<releases>/<version>/bin` starts its keepers
+/// through `<releases>/current/bin/morndo-keeper`, so a keeper is never tied to a Version's folder (an update moves
+/// `current`, and the Version it leaves can be removed once its keepers have ended). Anywhere else (a build folder), the
+/// keeper next to the daemon.
+fn default_keeper_bin() -> anyhow::Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    let beside = exe.with_file_name("morndo-keeper");
+    let releases = exe.parent().and_then(Path::parent).and_then(Path::parent);
+    if let Some(releases) = releases {
+        let current = releases.join("current/bin/morndo-keeper");
+        if current.is_file() {
+            return Ok(current);
+        }
+    }
+    Ok(beside)
+}
+
 pub async fn run(config: Config) -> anyhow::Result<()> {
     // every refusal at start says what is wrong, before anything is created
     let gateway_address = config
@@ -272,20 +321,42 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         .as_deref()
         .map(check_gateway_address)
         .transpose()
-        .map_err(anyhow::Error::msg)?;
-    let data_dir = absolute(&config.data_dir)?;
-    let run_dir = absolute(&config.run_dir)?;
+        .map_err(setup)?;
+    let data_dir = absolute(&config.data_dir).map_err(|e| setup(format!("{e:#}")))?;
+    let run_dir = absolute(&config.run_dir).map_err(|e| setup(format!("{e:#}")))?;
     private_dir(&data_dir)?;
     private_dir(&run_dir)?;
-    launch::check_run_dir(&run_dir).map_err(anyhow::Error::msg)?;
+    launch::check_run_dir(&run_dir).map_err(setup)?;
     let keeper_bin = match &config.keeper_bin {
-        Some(path) => absolute(path)?,
-        None => std::env::current_exe()?.with_file_name("morndo-keeper"),
+        Some(path) => {
+            let path = absolute(path).map_err(|e| setup(format!("{e:#}")))?;
+            if !path.is_file() {
+                return Err(setup(format!(
+                    "{}: --keeper-bin is not a file",
+                    path.display()
+                )));
+            }
+            path
+        }
+        None => default_keeper_bin()?,
+    };
+    let login_shell = match &config.login_shell {
+        Some(path) => {
+            let path = absolute(path).map_err(|e| setup(format!("{e:#}")))?;
+            if !path.is_file() {
+                return Err(setup(format!(
+                    "{}: --login-shell is not a file",
+                    path.display()
+                )));
+            }
+            Some(path)
+        }
+        None => None,
     };
     let claude_bin = match &config.claude_bin {
-        Some(path) if path.components().count() > 1 => absolute(path)?,
-        Some(path) => path.clone(),
-        None => PathBuf::from("claude"),
+        Some(path) if path.components().count() > 1 => Some(absolute(path)?),
+        Some(path) => Some(path.clone()),
+        None => None,
     };
 
     // one daemon per run directory
@@ -308,7 +379,19 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         let _ = write!(file, "{}", std::process::id());
     }
 
-    let socket_path = run_dir.join("sessiond.sock");
+    let login = login::LoginEnv::new(login_shell);
+    login.warm();
+    let socket_path = config
+        .socket
+        .clone()
+        .unwrap_or_else(|| run_dir.join("sessiond.sock"));
+    // A socket named outside the run directory is held to the same rule: the folder is this user's, and
+    // group and others cannot enter it. The socket is offered as soon as that check has passed.
+    if let Some(parent) = socket_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        private_dir(parent)?;
+    }
     let _ = std::fs::remove_file(&socket_path);
     let listener = UnixListener::bind(&socket_path)
         .with_context(|| format!("cannot listen on {}", socket_path.display()))?;
@@ -337,6 +420,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         claude_bin,
         keeper_bin,
         launch: config.keeper_launch,
+        login,
     });
     let daemon = Arc::new(Daemon {
         ctx: ctx.clone(),
@@ -436,26 +520,37 @@ impl Daemon {
 /// token at least 16 characters.
 pub fn read_token(path: &Path) -> anyhow::Result<String> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    let metadata = std::fs::metadata(path)
-        .with_context(|| format!("cannot read the token file {}", path.display()))?;
+    let metadata = std::fs::metadata(path).map_err(|e| {
+        setup(format!(
+            "cannot read the token file {}: {e}",
+            path.display()
+        ))
+    })?;
     let mode = metadata.permissions().mode() & 0o777;
     if mode & 0o077 != 0 {
-        bail!(
+        return Err(setup(format!(
             "the token file {} has mode {mode:o}: it must not be readable by group or others (chmod 600 it)",
             path.display()
-        );
+        )));
     }
     if metadata.uid() != rustix::process::geteuid().as_raw() {
-        bail!("the token file {} belongs to another user", path.display());
+        return Err(setup(format!(
+            "the token file {} belongs to another user",
+            path.display()
+        )));
     }
-    let token = std::fs::read_to_string(path)
-        .with_context(|| format!("cannot read the token file {}", path.display()))?;
+    let token = std::fs::read_to_string(path).map_err(|e| {
+        setup(format!(
+            "cannot read the token file {}: {e}",
+            path.display()
+        ))
+    })?;
     let token = token.trim().to_owned();
     if token.len() < 16 {
-        bail!(
+        return Err(setup(format!(
             "the gateway token in {} is too short: use at least 16 characters",
             path.display()
-        );
+        )));
     }
     Ok(token)
 }

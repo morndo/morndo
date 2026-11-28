@@ -229,13 +229,12 @@ pub fn check_socket(socket: &Path) -> Result<(), String> {
 /// folder (`$XDG_RUNTIME_DIR` on Linux, the per-user `$TMPDIR` on macOS, `/tmp/morndo-<uid>` otherwise).
 /// The folder is checked by [`check_socket`] before anything is sent to it.
 pub fn default_socket() -> std::path::PathBuf {
-    if let Some(path) = std::env::var_os("MORNDO_SESSIOND_SOCKET") {
+    // a variable that is set but empty is not set
+    let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
+    if let Some(path) = var("MORNDO_SESSIOND_SOCKET") {
         return path.into();
     }
-    let run = match (
-        std::env::var_os("XDG_RUNTIME_DIR"),
-        std::env::var_os("TMPDIR"),
-    ) {
+    let run = match (var("XDG_RUNTIME_DIR"), var("TMPDIR")) {
         (Some(dir), _) => std::path::PathBuf::from(dir).join("morndo-sessions"),
         (None, Some(dir)) if cfg!(target_os = "macos") => {
             std::path::PathBuf::from(dir).join("morndo-sessions")
@@ -246,6 +245,12 @@ pub fn default_socket() -> std::path::PathBuf {
         )),
     };
     run.join("sessiond.sock")
+}
+
+/// Where the daemon keeps its sessions when it is not told: `~/.local/share/morndo-sessions`.
+pub fn default_data_dir() -> Option<std::path::PathBuf> {
+    let home = std::env::var_os("HOME").filter(|value| !value.is_empty())?;
+    Some(std::path::PathBuf::from(home).join(".local/share/morndo-sessions"))
 }
 
 /// The answers of a `:pick` line: `N=label` entries, where a label runs (spaces included) up to the next `M=` word.

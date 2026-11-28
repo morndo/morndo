@@ -1,0 +1,16 @@
+# The session runtime's user unit (ship slice S4): the daemon every lane runs in. Each session's keeper is a transient
+# user unit of its own (--keeper-launch systemd), outside this unit's control group, so stopping or restarting this
+# service — an update — leaves the keepers and the processes they hold running; the next daemon adopts them. No
+# KillMode=process: nothing but the daemon is in this group.
+[Unit]
+Description=Morndo session runtime
+
+[Service]
+ExecStart=%h/.local/bin/morndo-sessiond --keeper-launch systemd
+Restart=on-failure
+RestartSec=5
+# Exit 78 is "fix the setup, don't restart" in every Morndo service (EX_CONFIG, §8.4).
+RestartPreventExitStatus=78
+
+[Install]
+WantedBy=default.target

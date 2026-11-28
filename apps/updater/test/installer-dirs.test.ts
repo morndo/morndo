@@ -375,6 +375,18 @@ describe("DirsInstaller", () => {
     expect(readlinkSync(join(releases, "previous"))).toBe("0.1.0");
   });
 
+  it("linkLaunchers(): a name the current version adds is linked when an older swap left it out", () => {
+    const version = "0.1.0";
+    mkdirSync(join(releases, version, "bin"), { recursive: true });
+    writeFileSync(join(releases, version, "bin", "morndo-sessiond"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    symlinkSync(version, join(releases, "current"));
+    const binDir = join(scratch, "bin");
+    mkdirSync(binDir);
+    const installer = new DirsInstaller({ releases, binDir });
+    installer.linkLaunchers(version);
+    expect(readlinkSync(join(binDir, "morndo-sessiond"))).toBe("../releases/current/bin/morndo-sessiond");
+  });
+
   it("swap(): previous null removes the previous link (a first install has none to keep)", async () => {
     const { installer } = await installGood();
     symlinkSync("0.0.9", join(releases, "previous"));

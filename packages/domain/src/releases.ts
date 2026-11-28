@@ -370,6 +370,16 @@ export function judgeHealth(p: { baseline: Record<string, string[]>; after: Heal
     if (at === null || !equalVersions(at, p.target)) return err({ service, check: "wrong_version" });
     for (const check of checks) if (report.checks[check] !== true) return err({ service, check });
   }
+  // A service the target adds has no baseline. It still has to answer at the target's version, and every
+  // check it reports has to pass: an added daemon that answers as another version, or not at all, is a rollback.
+  for (const report of p.after) {
+    if (Object.hasOwn(p.baseline, report.service)) continue;
+    const at = parseVersion(report.version);
+    if (at === null || !equalVersions(at, p.target)) return err({ service: report.service, check: "wrong_version" });
+    for (const [check, passed] of Object.entries(report.checks)) {
+      if (passed !== true) return err({ service: report.service, check });
+    }
+  }
   return ok(true);
 }
 export function judgeProbation(p: { upMs: number; restarts: number }): Result<true, "not_up" | "restarted"> {
@@ -457,8 +467,26 @@ export function nodeMayApply(p: { rollout: Rollout; node: string; controlPlane: 
 
 // ---- Scope (RL13): Morndo updates only itself, and grants nothing
 
-export const UPDATE_SCOPE_SERVICES = ["hub", "fleet", "node"] as const;
+// The session runtime (morndo-sessiond) is the fourth: lanes live in it, and its keepers outlive an Update.
+export const UPDATE_SCOPE_SERVICES = ["hub", "fleet", "node", "sessions"] as const;
 export type UpdateService = (typeof UPDATE_SCOPE_SERVICES)[number];
+
+// What `morndo install` writes for a role. Sessions is among them only when the tree ships morndo-sessiond.
+export function servicesForInstall(role: "control-plane" | "node", shipsSessionRuntime: boolean): UpdateService[] {
+  const base: UpdateService[] = role === "control-plane" ? ["hub", "fleet", "node"] : ["node"];
+  return shipsSessionRuntime ? [...base, "sessions"] : base;
+}
+
+// What an update runs on a machine that already has `installed`. Sessions is added when this Version ships the
+// runtime and the machine is a node or the control plane, and removed when this Version does not ship it.
+// A machine with no Morndo service stays empty: there is no role to attach the runtime to.
+export function servicesForVersion(installed: readonly UpdateService[], shipsSessionRuntime: boolean): UpdateService[] {
+  const role = installed.some(s => s === "hub" || s === "fleet" || s === "node" || s === "sessions");
+  const keep = new Set<UpdateService>(installed);
+  if (shipsSessionRuntime && role) keep.add("sessions");
+  else keep.delete("sessions");
+  return UPDATE_SCOPE_SERVICES.filter(s => keep.has(s));
+}
 
 // An Update stops, swaps and starts only Morndo's own services. Anything else a step names — a lane, tmux, another
 // program — is outside the scope and refused, before it runs.

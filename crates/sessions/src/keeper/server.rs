@@ -187,7 +187,7 @@ async fn connection(stream: UnixStream, shared: Arc<Shared>) {
     let hello = {
         let spawned = *shared.spawn_lock.lock().await;
         FromKeeper::Hello {
-            version: "1".into(),
+            version: super::proto::KEEPER_PROTOCOL.into(),
             spawned,
             pid: shared.child().map(|c| c.pid),
         }
@@ -443,6 +443,7 @@ fn spawn_pipe(shared: &Arc<Shared>, spec: &SpawnSpec) -> io::Result<()> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "empty command"))?;
     let mut command = tokio::process::Command::new(program);
     command
+        .env_clear()
         .args(args)
         .current_dir(&spec.cwd)
         .envs(&spec.env)
@@ -628,6 +629,7 @@ fn spawn_pty(shared: &Arc<Shared>, spec: &SpawnSpec) -> io::Result<()> {
         .map_err(io::Error::other)?;
     let mut command = CommandBuilder::from_argv(spec.argv.iter().map(OsString::from).collect());
     command.cwd(&spec.cwd);
+    command.env_clear();
     command.env("TERM", "xterm-256color");
     for (name, value) in &spec.env {
         command.env(name, value);

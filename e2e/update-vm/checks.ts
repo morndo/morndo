@@ -130,3 +130,24 @@ export function recoverUnitRan(journal: string): boolean {
 export function saysDiskFull(line: string): boolean {
   return line.includes("Not applied: hub:") && /disk is full|SQLITE_FULL|ENOSPC/i.test(line);
 }
+
+/** Ship slice S8: whether the events a client saw after an update continue its record. `before` is the session's
+ *  `lastSeq` when the update began; the events seen from then on must start at the very next number and go up by one,
+ *  with nothing repeated and nothing missing. An empty list is no evidence, so it is not ok. */
+export function seqsContinue(before: number, seqs: readonly number[]): { ok: boolean; detail: string } {
+  if (seqs.length === 0) return { ok: false, detail: `no event came after seq ${before}` };
+  let expected = before + 1;
+  for (const seq of seqs) {
+    if (seq !== expected) return { ok: false, detail: `expected seq ${expected} after ${before}, saw ${seq} (all seen: ${seqs.join(",")})` };
+    expected += 1;
+  }
+  return { ok: true, detail: `seq ${before + 1}..${expected - 1} follow ${before} with no gap and no repeat` };
+}
+
+/** Ship slice S7: whether a process was started through the release folder's `current` link, from its
+ *  /proc/<pid>/cmdline (arguments separated by NUL): its program is `<releases>/current/bin/<name>`, not a Version's
+ *  own folder, so a later swap moves what the next keeper is. */
+export function startsFromCurrent(cmdline: string, releases: string, name: string): boolean {
+  const program = cmdline.split("\0")[0] ?? "";
+  return program === `${releases.replace(/\/+$/, "")}/current/bin/${name}`;
+}

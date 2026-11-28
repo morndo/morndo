@@ -8,9 +8,11 @@
 import { request as httpRequest, type RequestOptions } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { readFileSync, statSync } from "node:fs";
+import { createConnection } from "node:net";
+import { dirname } from "node:path";
 import type { HealthReport, SafePointReport, UpdateService } from "@morndo/domain";
 import {
-  NodeStatusHealth, ServiceHealth, parseBody,
+  NodeStatusHealth, ProductVersion, ServiceHealth, parseBody,
   type NodeStatusHealth as NodeStatusDoc, type ServiceHealth as ServiceHealthDoc,
 } from "@morndo/protocol";
 import type { RoleProbe } from "../application/ports.ts";
@@ -81,14 +83,65 @@ export const ownerOriginAllowed = (origin: string): boolean => {
   return url.protocol === "http:" && (url.hostname === "localhost" || url.hostname === "127.0.0.1");
 };
 
+// The session runtime is asked over its own socket (S6): `initialize`, one JSON-RPC line each way, on a connection of its
+// own that is closed afterwards. The version it answers with is the one it was built with (MORNDO_VERSION). Anything
+// but the daemon's own full answer — no socket, an error, another server's name, a version that is not one, a wrong id,
+// a late answer — is null.
+// The socket is trusted only in a folder this user owns that nobody else can enter. Anything else is no answer.
+function sessionDirTrusted(socketPath: string): boolean {
+  try {
+    const st = statSync(dirname(socketPath));
+    const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
+    if (uid === undefined || st.uid !== uid) return false;
+    return (st.mode & 0o077) === 0;
+  } catch {
+    return false;
+  }
+}
+
+const sessionsVersion = (socketPath: string, timeoutMs: number): Promise<string | null> => {
+  if (!sessionDirTrusted(socketPath)) return Promise.resolve(null);
+  return new Promise(resolve => {
+    let settled = false;
+    let buffered = "";
+    const socket = createConnection(socketPath);
+    const finish = (answer: string | null): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(overdue);
+      socket.destroy();
+      resolve(answer);
+    };
+    const overdue = setTimeout(() => finish(null), timeoutMs);
+    socket.on("error", () => finish(null));
+    socket.on("close", () => finish(null));
+    socket.on("connect", () => {
+      socket.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "1.0", client: { name: "morndo-update", version: "1" } } })}\n`);
+    });
+    socket.on("data", chunk => {
+      buffered += decodeText.decode(chunk, { stream: true });
+      if (buffered.length > ANSWER_CAP) { finish(null); return; }
+      const end = buffered.indexOf("\n");
+      if (end < 0) return;
+      try {
+        const message = JSON.parse(buffered.slice(0, end)) as { id?: unknown; result?: { server?: { name?: unknown; version?: unknown } } };
+        const server = message.id === 1 ? message.result?.server : undefined;
+        const version = server?.name === "morndo-sessiond" ? server.version : undefined;
+        finish(typeof version === "string" && ProductVersion.safeParse(version).success ? version : null);
+      } catch { finish(null); }
+    });
+  });
+};
+
 export class ServiceProbes implements RoleProbe {
   readonly #hub: URL;
   readonly #fleetSocket: string;
   readonly #agentStatusPath: string;
+  readonly #sessionsSocket: string | null;
   readonly #timeoutMs: number;
   readonly #owner: { origin: URL | null; managerLane: boolean } | null;
 
-  constructor(o: { hubUrl: string; fleetSocket: string; nodeStatus: string; timeoutMs?: number; ownerPath?: OwnerPath }) {
+  constructor(o: { hubUrl: string; fleetSocket: string; nodeStatus: string; sessionsSocket?: string; timeoutMs?: number; ownerPath?: OwnerPath }) {
     const hub = new URL(o.hubUrl);
     // §6.4 reads the hub on this machine; a URL anywhere else is a wiring mistake, refused before anything dials.
     if (hub.hostname !== "127.0.0.1" && hub.hostname !== "localhost") {
@@ -97,6 +150,7 @@ export class ServiceProbes implements RoleProbe {
     this.#hub = hub;
     this.#fleetSocket = o.fleetSocket;
     this.#agentStatusPath = o.nodeStatus;
+    this.#sessionsSocket = o.sessionsSocket ?? null;
     this.#timeoutMs = o.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     if (o.ownerPath === undefined) {
       this.#owner = null;
@@ -113,11 +167,15 @@ export class ServiceProbes implements RoleProbe {
   // The service's word that it has seen hold.json (`held`, from its HoldWatch). A service from before that word says
   // nothing, which is no acknowledgement: the apply then waits it out and defers (§6.2 step 3).
   async seesHold(s: UpdateService): Promise<boolean | null> {
+    if (s === "sessions") return true;                       // it holds no writes: lanes survive an update, there is nothing to hold
     const doc = s === "node" ? this.#agentStatus() : await this.#serviceHealth(s);
     return doc === null || doc.held === undefined ? null : doc.held;
   }
 
   async safePoint(s: UpdateService): Promise<SafePointReport | null> {
+    // Lanes outlive an update (their keepers are not the service), so the runtime has nothing in flight to wait for;
+    // and a daemon that is down must not hold every update back with a silence that reads as unknown work.
+    if (s === "sessions") return { service: s, blockers: [] };
     if (s === "node") {
       const status = this.#agentStatus();
       // An older agent's status file says nothing about work in flight; that is no word, never quiet (§6.3).
@@ -129,6 +187,11 @@ export class ServiceProbes implements RoleProbe {
   }
 
   async health(s: UpdateService): Promise<HealthReport | null> {
+    if (s === "sessions") {
+      if (this.#sessionsSocket === null) return null;
+      const version = await sessionsVersion(this.#sessionsSocket, this.#timeoutMs);
+      return version === null ? null : { service: s, version, checks: { ready: true } };
+    }
     if (s === "node") {
       const status = this.#agentStatus();
       return status === null

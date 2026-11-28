@@ -6,7 +6,7 @@
 [Unit]
 Description=Recover a half-applied Morndo update
 ConditionPathExists=%S/morndo-update/applying
-After=morndo-hub.service morndo-fleet.service morndo-node.service
+After=morndo-hub.service morndo-fleet.service morndo-node.service morndo-sessions.service
 
 [Service]
 Type=oneshot

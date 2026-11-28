@@ -8,7 +8,9 @@
 macro_rules! log {
     ($($arg:tt)*) => {{
         use std::io::Write as _;
-        let _ = writeln!(std::io::stderr(), $($arg)*);
+        let mut err = std::io::stderr();
+        let _ = writeln!(err, $($arg)*);
+        let _ = err.flush();
     }};
 }
 
@@ -20,5 +22,9 @@ pub mod projection;
 pub mod screen;
 pub mod store;
 
-/// The version of the runtime, reported in the daemon's ready line and in `initialize`.
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The version of the runtime, reported in the daemon's ready line, in `initialize` and by `--version`: the Release's
+/// Version when the build set `MORNDO_VERSION` (scripts/release/build-native.sh), else the crate's own.
+pub const VERSION: &str = match option_env!("MORNDO_VERSION") {
+    Some(version) if !version.is_empty() => version,
+    _ => env!("CARGO_PKG_VERSION"),
+};

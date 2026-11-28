@@ -2,7 +2,7 @@
 # the new one — ordered Before them only, never their parent, and it runs from `current`, resolved once.
 [Unit]
 Description=Apply a staged Morndo update before the services start
-Before=morndo-hub.service morndo-fleet.service morndo-node.service
+Before=morndo-hub.service morndo-fleet.service morndo-node.service morndo-sessions.service
 
 [Service]
 Type=oneshot

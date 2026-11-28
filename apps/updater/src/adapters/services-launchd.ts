@@ -6,11 +6,12 @@
 // false here on purpose: launchd stops a job's processes, not a control group, so the tmux server an agent
 // started does not ride along with the job's death — the hazard RL13 guards on systemd has no macOS counterpart.
 import { execFile, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { UPDATE_SCOPE_SERVICES, type UpdateService } from "@morndo/domain";
 import type { ServiceManager } from "../application/ports.ts";
-import { updaterPaths } from "./paths.ts";
+import { sessionsSocket as sessionSocketPath, updaterPaths } from "./paths.ts";
+import { stopSessions } from "./session-client.ts";
 import { legacyService } from "./services-systemd.ts";
 import { foreignIn, placeUnits, type UnitDir } from "./unit-files.ts";
 
@@ -70,21 +71,48 @@ export class LaunchdServices implements ServiceManager {
   private readonly domainTarget: string;   // gui/<uid>: the user's domain, in launchctl's own spelling
   // runs = as read right after this adapter's own start: restarts() counts from here.
   private readonly runsAtStart = new Map<UpdateService, number>();
+  private readonly sessionsSocket: string;
 
-  constructor(o: { home: string; run?: Run; uid?: number; agentsDir?: string }) {
+  constructor(o: { home: string; run?: Run; uid?: number; agentsDir?: string; sessionsSocket?: string }) {
     this.home = o.home;
     this.agentsDir = o.agentsDir ?? join(o.home, "Library/LaunchAgents");
     this.releases = updaterPaths(o.home).releases;
     this.run = o.run ?? execFileRun;
     this.domainTarget = `gui/${o.uid ?? uidOf()}`;
+    this.sessionsSocket = o.sessionsSocket ?? sessionSocketPath(process.env, process.platform, o.uid ?? uidOf());
   }
 
   services(): UpdateService[] {
     return UPDATE_SCOPE_SERVICES.filter(s => existsSync(join(this.agentsDir, `${label(s)}.plist`)));
   }
 
+  async active(): Promise<UpdateService[]> {
+    const out: UpdateService[] = [];
+    for (const s of this.services()) {
+      const done = await this.run("launchctl", ["print", this.target(s)]);
+      if (done.code === 0) out.push(s);
+    }
+    return out;
+  }
+
   async stop(s: UpdateService): Promise<void> {
-    await this.checked(["bootout", this.target(s)]);
+    const args = ["bootout", this.target(s)];
+    const out = await this.run("launchctl", args);
+    if (out.code === 0) return;
+    // bootout of a job that is not loaded exits 3, "No such process". It is already stopped.
+    if (out.code === 3 && /no such process/i.test(out.stderr)) return;
+    throw new Error(`launchctl ${args.join(" ")}: ${out.stderr.trim() !== "" ? out.stderr.trim() : `exit ${out.code}`}`);
+  }
+
+  async endSessions(): Promise<{ answered: boolean; keepers: string[] }> {
+    const ended = await stopSessions(this.sessionsSocket, 10_000);
+    if (ended.answered) return { answered: true, keepers: [] };
+    // launchd does not track a keeper the daemon detached. Name the ones still running; do not kill them.
+    const listed = await this.run("ps", ["-ax", "-o", "comm="]);
+    const keepers = listed.code === 0
+      ? listed.stdout.split("\n").map(line => line.trim()).filter(line => line.includes("morndo-keeper"))
+      : [];
+    return { answered: false, keepers };
   }
 
   async start(s: UpdateService): Promise<void> {
@@ -109,6 +137,9 @@ export class LaunchdServices implements ServiceManager {
     // daemon-reload follows — launchd has none; a start bootstraps whatever plist it finds here. A role, when
     // given, narrows the service plists to that role's — `morndo install`'s rendering for the role asked for.
     // Each plist gets Morndo's mark as its second line, the first comment after the XML declaration.
+    const logs = join(this.home, "Library/Logs/Morndo");
+    mkdirSync(logs, { recursive: true });
+    chmodSync(logs, 0o700);
     const from = join(this.releases, version, "units", "launchd");
     const shipped = this.shipped(from, role);
     if (shipped.length === 0) throw new Error(`${from}: a Version ships no launchd templates`);
@@ -165,15 +196,25 @@ export class LaunchdServices implements ServiceManager {
     }
   }
 
-  async enable(units: readonly string[]): Promise<void> {
+  async enable(units: readonly string[], o?: { now?: boolean }): Promise<void> {
     // The unit names come in systemd's vocabulary (the install names one list for both managers); each maps to
     // the plist launchd knows, the ones with no counterpart skip, and each plist is bootstrapped — which starts
-    // the job too, the `--now` half of enable.
+    // the job too, the `--now` half of enable. `now: false` only enables, and the apply's start bootstraps.
     for (const name of units) {
       const plist = plistOfUnit(name);
       if (plist === null) continue;
+      if (o?.now === false) {
+        await this.checked(["enable", `${this.domainTarget}/${plist.replace(/\.plist$/, "")}`]);
+        continue;
+      }
       await this.checked(["bootstrap", this.domainTarget, join(this.agentsDir, plist)]);
     }
+  }
+
+  async retire(s: UpdateService): Promise<void> {
+    await this.run("launchctl", ["bootout", this.target(s)]);
+    await this.run("launchctl", ["disable", this.target(s)]);
+    rmSync(join(this.agentsDir, `${label(s)}.plist`), { force: true });
   }
 
   async lingerEnabled(): Promise<boolean> {

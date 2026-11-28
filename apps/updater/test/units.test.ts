@@ -13,14 +13,14 @@ import { afterAll, describe, expect, it } from "vitest";
 const UNITS = join(import.meta.dirname, "../units");
 
 const SYSTEMD = [
-  "morndo-hub.service", "morndo-fleet.service", "morndo-node.service",
+  "morndo-hub.service", "morndo-fleet.service", "morndo-node.service", "morndo-sessions.service",
   "morndo-update.service", "morndo-update.timer",
   "morndo-update-boot.service",
   "morndo-update-recover.service", "morndo-update-recover.timer",
   "morndo-update-apply@.service",
 ] as const;
 const LAUNCHD = [
-  "com.morndo.hub.plist", "com.morndo.fleet.plist", "com.morndo.node.plist",
+  "com.morndo.hub.plist", "com.morndo.fleet.plist", "com.morndo.node.plist", "com.morndo.sessions.plist",
   "com.morndo.update.plist", "com.morndo.update-recover.plist",
 ] as const;
 
@@ -70,8 +70,8 @@ describe("the unit templates every Version ships (§5)", () => {
     }
   });
 
-  it("the three services restart on failure, every 5 s, never on a setup to fix (78)", () => {
-    for (const name of ["morndo-hub.service", "morndo-fleet.service", "morndo-node.service"] as const) {
+  it("the four services restart on failure, every 5 s, never on a setup to fix (78)", () => {
+    for (const name of ["morndo-hub.service", "morndo-fleet.service", "morndo-node.service", "morndo-sessions.service"] as const) {
       const { entries } = readIni(readFileSync(join(UNITS, name), "utf8"));
       expect(entries, name).toMatchObject({
         Restart: "on-failure",
@@ -102,9 +102,9 @@ describe("the unit templates every Version ships (§5)", () => {
     });
   });
 
-  it("the boot unit applies before the three services start", () => {
+  it("the boot unit applies before the four services start", () => {
     const { entries } = readIni(readFileSync(join(UNITS, "morndo-update-boot.service"), "utf8"));
-    expect(entries.Before).toBe("morndo-hub.service morndo-fleet.service morndo-node.service");
+    expect((entries.Before ?? "").split(" ").sort()).toEqual(["morndo-fleet.service", "morndo-hub.service", "morndo-node.service", "morndo-sessions.service"]);
     expect(entries.ExecStart).toBe("%h/.local/bin/morndo-update update boot");
     expect(entries.WantedBy).toBe("default.target");
   });
@@ -112,7 +112,7 @@ describe("the unit templates every Version ships (§5)", () => {
   it("recovery runs only while the applying mark exists, after the services", () => {
     const { entries } = readIni(readFileSync(join(UNITS, "morndo-update-recover.service"), "utf8"));
     expect(entries.ConditionPathExists).toBe("%S/morndo-update/applying");
-    expect(entries.After).toBe("morndo-hub.service morndo-fleet.service morndo-node.service");
+    expect((entries.After ?? "").split(" ").sort()).toEqual(["morndo-fleet.service", "morndo-hub.service", "morndo-node.service", "morndo-sessions.service"]);
     expect(entries.ExecStart).toBe("%h/.local/share/morndo-releases/good/bin/morndo-update update recover");
     // launchd's recovery job the same: good's launcher, never the ~/.local/bin link through `current`
     expect(readFileSync(join(UNITS, "launchd", "com.morndo.update-recover.plist"), "utf8"))
@@ -134,6 +134,27 @@ describe("the unit templates every Version ships (§5)", () => {
       // §8.4's own exits are answers, not a failed unit: `systemctl start` fails only for a crash
       SuccessExitStatus: "1 64 65 70 75 78",
     });
+  });
+
+  // Ship slice S4 and S7. The session runtime's unit starts the daemon with every keeper a transient user unit of its
+  // own, so stopping this service (an update) leaves the keepers, and with them the lanes, running.
+  it("the sessions unit runs the daemon from ~/.local/bin with systemd-launched keepers, and restarts on failure", () => {
+    const { entries } = readIni(readFileSync(join(UNITS, "morndo-sessions.service"), "utf8"));
+    expect(entries.ExecStart).toBe("%h/.local/bin/morndo-sessiond --keeper-launch systemd");
+    expect(entries.Restart).toBe("on-failure");
+    expect(entries.WantedBy).toBe("default.target");
+    // no KillMode=process: the keepers are not in this unit's control group (each is a transient unit), so the
+    // default stop ends the daemon and nothing else (systemd.kill(5) advises against KillMode=process)
+    expect(entries.KillMode ?? "control-group").toBe("control-group");
+  });
+
+  it("the sessions plist keeps the daemon's keepers alive past a stop: AbandonProcessGroup, and the setsid launch", () => {
+    const text = readFileSync(join(UNITS, "launchd", "com.morndo.sessions.plist"), "utf8");
+    expect(text).toMatch(/<key>Label<\/key>\s*<string>com\.morndo\.sessions<\/string>/);
+    expect(text).toMatch(/<key>ProgramArguments<\/key>\s*<array>\s*<string>@HOME@\/\.local\/bin\/morndo-sessiond<\/string>/);
+    expect(text).toMatch(/<key>AbandonProcessGroup<\/key>\s*<true\/>/);
+    expect(text).not.toContain("systemd");                       // launchd has no transient user units: the default launch is setsid
+    expect(text).toMatch(/<key>KeepAlive<\/key>/);
   });
 
   it("every launchd template is a plist with a ProgramArguments array", () => {

@@ -163,6 +163,14 @@ jobs:
       - name: Verify and unpack Node
         run: sh scripts/release/verify-node.sh "$BUNDLED_NODE" "$PLATFORM" "$RUNNER_TEMP/node" "$RUNNER_TEMP/pubring.kbx"
 
+      # The Rust toolchain rust-toolchain.toml names (no channel on the command line): `rustup toolchain install` with no
+      # argument reads that file (rustup 1.28), so the shipped runtime is built with the toolchain the repository tests with.
+      - name: Rust toolchain
+        run: |
+          set -euo pipefail
+          rustup toolchain install
+          rustc --version
+
       - name: Build and pack
         run: |
           set -euo pipefail
@@ -176,6 +184,9 @@ jobs:
             npm run install --prefix node_modules/better-sqlite3
           fi
           npm run build
+          # The session runtime (ship slice S1): morndo-sessiond, morndo-keeper and morndo-session, built natively on this
+          # leg with the Release's Version baked in, repeatably (scripts/release/build-native.sh), staged into bin/ below.
+          sh scripts/release/build-native.sh "$RUNNER_TEMP/native"
           # Node will not strip types under node_modules (nodejs.org/docs/latest-v24.x/api/typescript.html,
           # "Type stripping in dependencies", v24.22.1, read 2026-10-26). Compile while typescript is installed.
           node scripts/release/main.ts compile --repo "$GITHUB_WORKSPACE" --out "$RUNNER_TEMP/compiled"
@@ -184,7 +195,7 @@ jobs:
           # https://docs.npmjs.com/cli/v11/commands/npm-prune lists ignore-scripts (read 2026-10-22).
           npm prune --omit=dev --ignore-scripts
           mtime=$(git log -1 --format=%ct "$RELEASE_SHA")
-          node scripts/release/main.ts stage --repo "$GITHUB_WORKSPACE" --node "$RUNNER_TEMP/node" --dest "$RUNNER_TEMP/stage" --version "$VERSION" --commit "$RELEASE_SHA" --compiled "$RUNNER_TEMP/compiled"
+          node scripts/release/main.ts stage --repo "$GITHUB_WORKSPACE" --node "$RUNNER_TEMP/node" --dest "$RUNNER_TEMP/stage" --version "$VERSION" --commit "$RELEASE_SHA" --compiled "$RUNNER_TEMP/compiled" --native "$RUNNER_TEMP/native"
           # The Key set this Version ships with, as staged: an installer refuses a tree without it (T-354), and it must
           # still carry the pinned root key's signature.
           sh scripts/release/check-key-set.sh "$RUNNER_TEMP/root_allowed_signers" "$RUNNER_TEMP/stage/trust" "$KEY_SET_MIN_VERSION"
@@ -192,9 +203,18 @@ jobs:
           for name in morndo morndo-fleet morndo-node morndo-job morndo-board morndo-keys; do
             "$RUNNER_TEMP/stage/bin/$name" --version
           done
-          # Every launcher, whatever CLIs the tree has, must name a file that is in the staged tree.
-          # Not run: a CLI may read stdin or a terminal.
+          # The native executables run, and each says it is this Release's Version (MORNDO_VERSION was baked in).
+          for name in morndo-sessiond morndo-keeper morndo-session; do
+            said=$("$RUNNER_TEMP/stage/bin/$name" --version)
+            case "$said" in
+              *"$VERSION"*) ;;
+              *) echo "$name --version said '$said', not $VERSION" >&2; exit 1 ;;
+            esac
+          done
+          # Every launcher, whatever CLIs the tree has, must name a file that is in the staged tree. The native
+          # executables above are not launchers. Not run: a CLI may read stdin or a terminal.
           for launcher in "$RUNNER_TEMP"/stage/bin/*; do
+            case "$(basename "$launcher")" in morndo-sessiond|morndo-keeper|morndo-session) continue ;; esac
             entry=$(sed -n 's|^exec "\$here/../node/bin/node" "\$here/../\(.*\)" "\$@"$|\1|p' "$launcher")
             test -n "$entry"
             test -f "$RUNNER_TEMP/stage/$entry"

@@ -17,5 +17,9 @@
   <true/>
   <key>StartInterval</key>
   <integer>300</integer>
+  <key>StandardOutPath</key>
+  <string>@HOME@/Library/Logs/Morndo/update-recover.log</string>
+  <key>StandardErrorPath</key>
+  <string>@HOME@/Library/Logs/Morndo/update-recover.log</string>
 </dict>
 </plist>
