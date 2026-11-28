@@ -4,10 +4,12 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::Duration;
 
 use session_api::{ClaudeOptions, CreateParams, Engine};
+use tokio::net::UnixStream;
 
-use crate::keeper::proto::{ScrubRule, SpawnKind, SpawnSpec};
+use crate::keeper::proto::{FromKeeper, ScrubRule, SpawnKind, SpawnSpec, ToKeeper};
 
 /// How a keeper is detached from the daemon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +57,133 @@ pub fn check_run_dir(run_dir: &Path) -> Result<(), String> {
 /// A keeper's socket path.
 pub fn keeper_socket(run_dir: &Path, short: &str, run: u32) -> PathBuf {
     run_dir.join(format!("k-{short}-{run}.sock"))
+}
+
+/// The transient user unit a keeper is, derived here and nowhere from the keeper's own word.
+pub(super) fn keeper_unit(short: &str, run: u32) -> String {
+    format!("morndo-keeper-{short}-{run}.service")
+}
+
+/// Whether something is still accepting connections on a keeper's socket. A timeout, a full backlog or any
+/// other uncertain result counts as yes, so a second CLI is not started beside one that may still be there.
+pub(super) async fn keeper_socket_accepts(socket: &Path) -> bool {
+    if !socket.exists() {
+        return false;
+    }
+    let result =
+        tokio::time::timeout(Duration::from_millis(100), UnixStream::connect(socket)).await;
+    !matches!(
+        result,
+        Ok(Err(error))
+            if error.kind() == io::ErrorKind::NotFound
+                || error.kind() == io::ErrorKind::ConnectionRefused
+    )
+}
+
+/// The name of the keeper at `socket` when a restart must wait for it: it still accepts, and it is not a
+/// keeper of this protocol winding down after its own exit. A compatible hello is that wind-down (the
+/// socket stays up for a moment after the exit record), and a restart may go ahead. Anything else still
+/// accepting — an incompatible hello, or no readable hello — is the old keeper, and a second CLI must not
+/// start beside it. Nothing is written, and the pid in the hello is not signalled.
+pub(super) async fn old_keeper_blocking_restart(socket: &Path) -> Option<String> {
+    let name = socket
+        .file_name()
+        .map(|file| file.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "keeper".to_owned());
+    if !keeper_socket_accepts(socket).await {
+        return None;
+    }
+    let Ok(Ok(mut stream)) =
+        tokio::time::timeout(Duration::from_millis(200), UnixStream::connect(socket)).await
+    else {
+        return Some(name);
+    };
+    let hello = tokio::time::timeout(
+        Duration::from_millis(500),
+        FromKeeper::read_from(&mut stream),
+    )
+    .await;
+    match hello {
+        Ok(Ok(Some(FromKeeper::Hello { version, .. })))
+            if crate::keeper::proto::compatible(&version) =>
+        {
+            None
+        }
+        _ => Some(name),
+    }
+}
+
+async fn systemctl(args: &[&str]) -> bool {
+    let mut command = tokio::process::Command::new("systemctl");
+    command
+        .arg("--user")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    tokio::time::timeout(Duration::from_secs(3), command.status())
+        .await
+        .is_ok_and(|result| result.is_ok_and(|status| status.success()))
+}
+
+/// Sends the frozen Stop, with the same gentle timings as a session stop, and waits at most 10 seconds
+/// for the keeper to end: this connection closes and the socket no longer accepts. Nothing else is
+/// written. The pid in the hello is never used. With systemd, a keeper still answering after the bound
+/// is ended through the unit name this daemon derives: its processes are killed, then the unit is stopped.
+pub(super) async fn stop_incompatible_keeper(
+    mut stream: UnixStream,
+    socket: &Path,
+    launch: KeeperLaunch,
+    short: &str,
+    run: u32,
+) -> String {
+    let keeper = socket
+        .file_name()
+        .map(|file| file.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "keeper".to_owned());
+    let stop = ToKeeper::Stop {
+        force: false,
+        term_after_ms: 10_000,
+        kill_after_ms: 5_000,
+    };
+    let _ = stop.write_to(&mut stream).await;
+    let watched = socket.to_path_buf();
+    let ended = tokio::time::timeout(Duration::from_secs(10), async move {
+        let drain = async {
+            let _ = tokio::io::copy(&mut stream, &mut tokio::io::sink()).await;
+        };
+        let gone = async {
+            loop {
+                if !keeper_socket_accepts(&watched).await {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        tokio::join!(drain, gone);
+    })
+    .await
+    .is_ok();
+    if ended {
+        return format!("keeper {keeper} stopped");
+    }
+    if launch == KeeperLaunch::Systemd {
+        let unit = keeper_unit(short, run);
+        let killed = systemctl(&["kill", "--kill-who=all", "--signal=SIGKILL", &unit]).await;
+        let stopped = systemctl(&["stop", &unit]).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while keeper_socket_accepts(socket).await && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        if (killed || stopped) && !keeper_socket_accepts(socket).await {
+            return format!("systemd ended keeper unit {unit} and its processes");
+        }
+        return format!(
+            "keeper {keeper} did not stop within 10 seconds and systemd could not end unit {unit}"
+        );
+    }
+    format!("keeper {keeper} did not stop within 10 seconds")
 }
 
 /// Refuses option values that could pass for flags of their own: a tool rule or a directory that starts with a dash.
@@ -216,7 +345,7 @@ pub async fn launch_keeper(
             let mut command = tokio::process::Command::new("systemd-run");
             command
                 .args(["--user", "--collect", "--quiet"])
-                .arg(format!("--unit=morndo-keeper-{short}-{run}"))
+                .arg(format!("--unit={}", keeper_unit(short, run)))
                 .arg("--description=Morndo session keeper")
                 .arg(format!(
                     "--property=StandardError=append:{}",

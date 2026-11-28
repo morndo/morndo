@@ -1,6 +1,14 @@
 //! The frames between the daemon and a keeper, over the keeper's Unix socket.
 //!
 //! A frame is `[type u8][length u32 LE][payload]`. Hot paths (records, input) are binary; the rest is JSON.
+//!
+//! # Frozen core
+//!
+//! Three things are read and written the same by every keeper and every daemon, of every protocol version:
+//! the frame header above, the Hello frame (type byte 1; JSON `version`, `spawned`, `pid`) and the Stop frame
+//! (type byte 7; one byte `force`, then `term_after_ms` and `kill_after_ms` as little-endian `u64`s). A daemon
+//! that cannot adopt a keeper still sends it this Stop and nothing else. A change to any of the three needs a
+//! new socket path. It is never made by raising the major version.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -120,8 +128,9 @@ pub enum ToKeeper {
 }
 
 /// The keeper protocol's version, said in every keeper's hello. A daemon adopts keepers of its own major version; one of
-/// another (an older Version's, after an update that changed the protocol) is said to be incompatible and its session is
-/// offered a restart. Raise the major when a frame changes in a way an older side cannot read.
+/// another (an older Version's, after an update that changed the protocol) is incompatible: the daemon sends the frozen
+/// Stop and does not drive that keeper. Raise the major when a frame other than the frozen core changes in a way an
+/// older side cannot read. The frozen core itself never changes with the major; it would need a new socket path.
 pub const KEEPER_PROTOCOL: &str = "1";
 
 /// Whether a keeper that said `version` in its hello can be adopted: the same major version.
