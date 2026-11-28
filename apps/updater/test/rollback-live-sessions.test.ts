@@ -1,7 +1,8 @@
-// S25: a manual rollback while sessions are running is refused unless --force, and the refusal says how
-// many would end. An automatic rollback does not come through this command. A daemon that does not answer
-// is said, and that refusal also waits for --force.
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+// S25, narrowed by S30: a manual rollback is refused while sessions run only when the version it returns
+// to ships no session runtime. The refusal says how many would end and waits for --force. A rollback to a
+// version that ships the runtime goes ahead without --force. A daemon that does not answer is said, and
+// that refusal also waits for --force, only when the runtime would be retired.
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -80,6 +81,16 @@ function listen(sessions: number): Promise<{ socket: string; close(): Promise<vo
   });
 }
 
+function plantSessiond(releases: string, version: string): void {
+  const root = join(releases, version);
+  const bin = join(root, "bin");
+  chmodSync(root, 0o755);
+  chmodSync(bin, 0o755);
+  writeFileSync(join(bin, "morndo-sessiond"), "", { mode: 0o755 });
+  chmodSync(bin, 0o555);
+  chmodSync(root, 0o555);
+}
+
 describe("a manual rollback while sessions run (S25)", () => {
   it("refuses, names how many would end, and does not start the unit", async () => {
     const w = await machine();
@@ -101,6 +112,20 @@ describe("a manual rollback while sessions run (S25)", () => {
     try {
       const r = await w.run(["update", "--rollback", "--yes", "--force"], { MORNDO_SESSIOND_SOCKET: daemon.socket });
       expect(r.err).not.toMatch(/usage/i);
+      expect(w.services.calls.some(c => c.op === "runApply" && c.version === "rollback")).toBe(true);
+    } finally {
+      await daemon.close();
+    }
+  });
+
+  it("goes ahead without --force when the version rolled back to ships the runtime", async () => {
+    const w = await machine();
+    plantSessiond(updaterPaths(w.home).releases, "0.0.9");
+    const daemon = await listen(2);
+    try {
+      const r = await w.run(["update", "--rollback", "--yes"], { MORNDO_SESSIOND_SOCKET: daemon.socket });
+      expect(r.err).not.toMatch(/would end/);
+      expect(r.code).not.toBe(64);
       expect(w.services.calls.some(c => c.op === "runApply" && c.version === "rollback")).toBe(true);
     } finally {
       await daemon.close();
