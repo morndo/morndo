@@ -3,7 +3,9 @@
 // keep the subscription. A reconnect of the node subscribes again from the last seq delivered to a client, plus one.
 import { randomBytes } from "node:crypto";
 import type { WebSocket } from "ws";
-import { LIMITS, type FleetMessage } from "@morndo/protocol";
+import { isNodeName, LIMITS, type FleetMessage } from "@morndo/protocol";
+
+const SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
 const GRANT = 8;
 
@@ -15,7 +17,7 @@ export type SessionClientMsg =
 type Client = { ws: WebSocket; node: string; sessionId: string; lastSent: number; watching: boolean };
 type NodeSub = {
   node: string; sessionId: string; subId: string; credit: number; lastDelivered: number; clients: Set<Client>;
-  held: boolean;
+  held: boolean; snapshot?: unknown;
 };
 
 export class SessionLanes {
@@ -25,10 +27,12 @@ export class SessionLanes {
   #grantTimers = new Set<ReturnType<typeof setTimeout>>();
 
   #stuck: (ws: WebSocket) => boolean;
+  #sessions: (node: string) => boolean;
 
-  constructor(send: (node: string, m: FleetMessage) => boolean, stuck?: (ws: WebSocket) => boolean) {
+  constructor(send: (node: string, m: FleetMessage) => boolean, stuck?: (ws: WebSocket) => boolean, sessions?: (node: string) => boolean) {
     this.#send = send;
     this.#stuck = stuck ?? (ws => ws.isPaused);
+    this.#sessions = sessions ?? (() => true);
   }
 
   stop(): void {
@@ -41,6 +45,8 @@ export class SessionLanes {
     const msg = raw as { t?: unknown; node?: unknown; sessionId?: unknown; fromSeq?: unknown };
     if (msg.t !== "sub" && msg.t !== "unsub") return false;
     if (typeof msg.node !== "string" || typeof msg.sessionId !== "string") return false;
+    if (!isNodeName(msg.node) || !SESSION_ID.test(msg.sessionId)) return false;
+    if (msg.fromSeq !== undefined && (typeof msg.fromSeq !== "number" || !Number.isInteger(msg.fromSeq) || msg.fromSeq < 0)) return false;
     const key = `${msg.node}\n${msg.sessionId}`;
     if (msg.t === "unsub") {
       const sub = this.#subs.get(key);
@@ -49,22 +55,29 @@ export class SessionLanes {
       if (sub.clients.size === 0) this.#drop(sub);
       return true;
     }
+    if (!this.#sessions(msg.node)) {
+      this.#write(ws, { t: "end", node: msg.node, sessionId: msg.sessionId, reason: "resync" });
+      return true;
+    }
     const fromSeq = typeof msg.fromSeq === "number" ? msg.fromSeq : 0;
-    const client: Client = { ws, node: msg.node, sessionId: msg.sessionId, lastSent: fromSeq, watching: false };
+    const seen = fromSeq > 0 ? fromSeq - 1 : 0;
+    const client: Client = { ws, node: msg.node, sessionId: msg.sessionId, lastSent: seen, watching: false };
     let sub = this.#subs.get(key);
     if (!sub) {
-      sub = { node: msg.node, sessionId: msg.sessionId, subId: randomBytes(8).toString("hex"), credit: GRANT, lastDelivered: fromSeq, clients: new Set(), held: false };
+      sub = { node: msg.node, sessionId: msg.sessionId, subId: randomBytes(8).toString("hex"), credit: GRANT, lastDelivered: seen, clients: new Set(), held: false };
       this.#subs.set(key, sub);
       this.#bySub.set(sub.subId, sub);
       this.#send(sub.node, {
         v: 1, t: "session.sub", subId: sub.subId, sessionId: sub.sessionId, credit: GRANT,
         ...(fromSeq > 0 ? { fromSeq } : {}),
       });
+    } else if (sub.snapshot !== undefined) {
+      this.#write(ws, { t: "snapshot", node: sub.node, sessionId: sub.sessionId, snapshot: sub.snapshot });
     }
     sub.clients.add(client);
     ws.on("close", () => {
       sub?.clients.delete(client);
-      if (sub && sub.clients.size === 0) this.#drop(sub);
+      if (sub && sub.clients.size === 0 && this.#subs.get(key) === sub) this.#drop(sub);
     });
     return true;
   }
@@ -72,7 +85,7 @@ export class SessionLanes {
   // The node's daemon answered again. Subscriptions ended by its restart subscribe from the last seq, plus one.
   daemonUp(node: string): void {
     for (const sub of this.#subs.values()) {
-      if (sub.node !== node || !sub.held || sub.clients.size === 0) continue;
+      if (sub.node !== node || !sub.held || sub.clients.size === 0 || !this.#sessions(sub.node)) continue;
       sub.held = false;
       this.#resub(sub);
     }
@@ -81,7 +94,7 @@ export class SessionLanes {
   // The node connected again. Subscribe from the last seq a client was given, plus one.
   welcome(node: string): void {
     for (const sub of this.#subs.values()) {
-      if (sub.node !== node || sub.clients.size === 0) continue;
+      if (sub.node !== node || sub.clients.size === 0 || !this.#sessions(sub.node)) continue;
       this.#resub(sub);
     }
   }
@@ -110,6 +123,8 @@ export class SessionLanes {
         return "ok";
       }
       this.#fan(sub, { t: "end", node: sub.node, sessionId: sub.sessionId, reason: typeof msg.reason === "string" ? msg.reason : "resync" });
+      this.#subs.delete(`${sub.node}\n${sub.sessionId}`);
+      this.#bySub.delete(sub.subId);
       return "ok";
     }
     if (msg.t === "ev.session.snapshot") {
@@ -117,6 +132,7 @@ export class SessionLanes {
       const snap = msg.snapshot as { session?: { lastSeq?: unknown } } | null;
       const floor = snap && typeof snap.session?.lastSeq === "number" ? snap.session.lastSeq : 0;
       if (floor > sub.lastDelivered) sub.lastDelivered = floor;
+      sub.snapshot = msg.snapshot;
       this.#fan(sub, { t: "snapshot", node: sub.node, sessionId: sub.sessionId, snapshot: msg.snapshot });
       return "ok";
     }

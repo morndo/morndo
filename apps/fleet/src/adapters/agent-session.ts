@@ -36,7 +36,7 @@ import type { FleetKey } from "./keys.ts";
 import { verifySig } from "./keys.ts";
 import type { Logger } from "./log.ts";
 import type { NodesStore } from "./nodes-store.ts";
-import type { RateLimiter } from "./rate-limit.ts";
+import { RateLimiter } from "./rate-limit.ts";
 
 export type SessionDeps = {
   connections: Connections; nodes: NodesStore; audit: Audit; fleetKey: FleetKey; hooks: HookSink; jobs: JobMirror; log: Logger;
@@ -66,6 +66,8 @@ export const CLOSE_GRACE_MS = 2000;
 
 export function runSession(ws: WebSocket, d: SessionDeps): void {
   let state: State = { kind: "new" };
+  // A full result is a few dozen parts. Past this burst the connection is closed, so empty parts cannot pile up.
+  const partRate = new RateLimiter({ capacity: 128, refillPerSecond: 64 });
   let intake: IntakeHandle | null = null;                // the intake's handle for this connection's hook events, once live
   let closing = false;                                   // closed by us: later messages are ignored
   const send = (m: FleetMessage) => { if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(m)); };
@@ -237,6 +239,7 @@ export function runSession(ws: WebSocket, d: SessionDeps): void {
         return;
       case "part": {
         if (state.kind !== "live") return close(1008, "unexpected part");
+        if (!partRate.take(state.node)) return rateLimited(state.node);
         const joined = parts.push(m);
         if (joined === null) return;
         let inner: unknown;

@@ -63,6 +63,17 @@ export type ExecutorDeps = {
   afterEffect?: (key: string) => void;
 };
 
+// A replay answers with what was stored. session.action's stored copy keeps the action's identity and drops `input`:
+// the tool command is the request, and a repeat does not need it sitting in the database for a week.
+export function storedOutcome(op: OpName, result: unknown): unknown {
+  if (op !== "session.action" || result === null || typeof result !== "object") return result;
+  const action = (result as { action?: unknown }).action;
+  if (action === null || typeof action !== "object" || Array.isArray(action)) return result;
+  const rest = { ...(action as Record<string, unknown>) };
+  delete rest.input;
+  return { ...(result as Record<string, unknown>), action: rest };
+}
+
 export class OpExecutor {
   #d: ExecutorDeps;
   #queue = new SerialQueue();
@@ -136,7 +147,7 @@ export class OpExecutor {
         }
         if (key !== undefined && out.ok) this.#d.afterEffect?.(key);
         if (key !== undefined) {
-          if (out.ok) keys.finish(key, op === "signin.start" ? null : out.result);
+          if (out.ok) keys.finish(key, op === "signin.start" ? null : storedOutcome(op, out.result));
           else if (out.error.executed === "no") keys.release(key);
         }
         return discarded ? { ...out, discarded } : out;

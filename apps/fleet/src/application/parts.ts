@@ -30,6 +30,10 @@ export class PartAssembler {
       this.#onClose("a part arrived out of order");
       return null;
     }
+    if (!held && this.#pending.size >= LIMITS.partPendingMax) {
+      this.#onClose("too many parts are being assembled");
+      return null;
+    }
     const nextBytes = this.#bytes + Buffer.byteLength(part.data);
     if (nextBytes > LIMITS.partPendingBytes || (held?.bytes ?? 0) + Buffer.byteLength(part.data) > LIMITS.partMessageBytes) {
       this.#onClose("reassembled parts exceed the limit");

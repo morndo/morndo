@@ -9,7 +9,7 @@ import type Database from "better-sqlite3";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { DEFAULT_SOAK_MINUTES } from "@morndo/domain";
-import type { Delivery, Health, Pane } from "@morndo/protocol";
+import { CAP_SESSIONS, type Delivery, type Health, type Pane } from "@morndo/protocol";
 import { Flight, HoldWatch, RevocationJournal, assertLocalDisk, holdFile, productBuild } from "@morndo/service-kit";
 import { workerSocketOf, type FleetConfig } from "./config.ts";
 import { Audit } from "./adapters/audit.ts";
@@ -196,7 +196,11 @@ export async function startFleet(config: FleetConfig, o: FleetOptions = {}): Pro
   events.subscribe(e => { if (e.t === "inventory") laneWatch.panes(e.node, (e.body as { panes: Pane[] }).panes); });
   laneEvents.watchWith(laneWatch);
   events.subscribe(e => { if (e.t === "delivery") laneEventsPush.delivery(e.body as Delivery); });
-  const sessionLanes = new SessionLanes((node, m) => connections.sendTo(node, m), peerIsPaused);
+  const sessionLanes = new SessionLanes(
+    (node, m) => connections.sendTo(node, m),
+    ws => peerIsPaused(ws) || ws.isPaused,
+    node => connections.capsOf(node).includes(CAP_SESSIONS),
+  );
   const router = new Router({ connections, lanes, audit, log });
   const flight = new Flight();
   const watch = new HoldWatch({

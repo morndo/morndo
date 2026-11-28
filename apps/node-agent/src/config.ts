@@ -51,6 +51,7 @@ export type Policy = {
   jobsWarning?: string;
   memory: MemoryPolicy;
   draftStash: DraftStashPolicy;
+  sessiond?: string;
 };
 export type AgentConfig = {
   node: string; fleetUrl: string; fleetKey: string; keyPath: string; dbPath: string; relayPort: number; home: string; policy: Policy;
@@ -312,7 +313,7 @@ export function jobTimeouts(jobs: JobsPolicy): Record<string, number> {
 }
 
 export function parsePolicy(value: Obj, where: string): Policy {
-  const known = ["ops", "session", "repoRoots", "fileRoots", "lockedPanes", "tmuxSocket", "launch", "protected", "statusContract", "engines", "jobs", "memory", "draftStash"];
+  const known = ["ops", "session", "repoRoots", "fileRoots", "lockedPanes", "tmuxSocket", "launch", "protected", "statusContract", "engines", "jobs", "memory", "draftStash", "sessiond"];
   const unknown = Object.keys(value).filter(k => !known.includes(k));
   if (unknown.length) throw new ConfigError(`${where}: unknown field ${unknown.join(", ")} (known: ${known.join(", ")})`);
   const policy: Policy = defaults();
@@ -344,6 +345,10 @@ export function parsePolicy(value: Obj, where: string): Policy {
       throw new ConfigError(`${where}: tmuxSocket must be null (the default server) or a tmux -L socket name`);
     }
     policy.tmuxSocket = value.tmuxSocket;
+  }
+  if (value.sessiond !== undefined) {
+    if (typeof value.sessiond !== "string" || !isAbsolute(value.sessiond)) throw new ConfigError(`${where}: sessiond must be an absolute path`);
+    policy.sessiond = value.sessiond;
   }
   if (value.launch !== undefined) policy.launch = parseLaunch(value.launch, where);
   if (value.protected !== undefined) {
