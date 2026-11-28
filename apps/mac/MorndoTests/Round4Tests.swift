@@ -2,19 +2,6 @@ import Foundation
 import Testing
 @testable import Morndo
 
-/// The extra arguments let the same tests run on the baseline, which used no clock or retry schedule.
-private extension AppModel {
-    convenience init(options: LaunchOptions, store: any SettingsStore, makeHub: @escaping (HubEndpoint) -> any Hub,
-                     linkNow: @escaping () -> Date, linkRetryDelays: [Duration], baseline: Void = ()) {
-        self.init(options: options, store: store, makeHub: makeHub)
-    }
-}
-
-/// On the baseline a saved frame was used as-is.
-private extension WindowFrames {
-    static func fitted(_ frame: CGRect, to screens: [CGRect], baseline: Void = ()) -> CGRect { frame }
-}
-
 private final class Round4Hub: Hub, Sendable {
     let base: MockHub
     let feedUpgradeStatus: Int?

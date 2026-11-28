@@ -11,13 +11,7 @@ struct BriefPage: View {
     var body: some View {
         Group {
             if let view = brief.view {
-                VStack(spacing: 0) {
-                    // A command the hub refused or that failed: said here, and the brief below is what the hub holds.
-                    if let failure = brief.failure {
-                        FailureLine(words: failure, id: "brief.failure") { brief.dismissFailure() }
-                    }
-                    sheet(view)
-                }
+                sheet(view)
             } else if let failure = brief.failure {
                 Prose(text: failure).padding(36).accessibilityIdentifier("brief.failure")
             } else {
@@ -51,7 +45,7 @@ struct BriefPage: View {
                 VStack(alignment: .leading, spacing: Tokens.Space.sp9) {
                     decisionsCard(view)
                     if !view.burns.isEmpty { burnsCard(view) }
-                    if !view.overnight.isEmpty { overnightCard(view) }
+                    if !view.overnight.isEmpty || hasMissingOvernightFailure(view) { overnightCard(view) }
                     if view.drafts.count > 0 { draftsCard(view) }
                     footer(view)
                 }
@@ -112,6 +106,10 @@ struct BriefPage: View {
                 if view.decisions.isEmpty {
                     Text("Nothing waits for you.").style(Styles.prose)
                 }
+                if let refusal = brief.actionFailure, case .decision(let id) = refusal.place,
+                   !view.decisions.contains(where: { $0.id == id }) {
+                    BriefFailureLine(brief: brief, words: refusal.words)
+                }
                 ForEach(Array(view.decisions.enumerated()), id: \.element.id) { index, decision in
                     DecisionCard(model: model, decision: decision, now: view.at)
                         .padding(.top, index == 0 ? 0 : Tokens.Space.sp6)
@@ -155,9 +153,17 @@ struct BriefPage: View {
         }
     }
 
+    private func hasMissingOvernightFailure(_ view: Cockpit.BriefView) -> Bool {
+        guard case .overnight(let id)? = brief.actionFailure?.place else { return false }
+        return !view.overnight.contains(where: { $0.id == id })
+    }
+
     private func overnightCard(_ view: Cockpit.BriefView) -> some View {
         Card(first: false, title: "Done while you slept", sub: "Decided by agents inside your rules, since \(Clock.hourMinute(view.overnightSinceAt) ?? "")", icon: "moon", number: "\(view.overnight.count)") {
             VStack(alignment: .leading, spacing: 0) {
+                if hasMissingOvernightFailure(view), let words = brief.actionFailure?.words {
+                    BriefFailureLine(brief: brief, words: words)
+                }
                 ForEach(Array(view.overnight.enumerated()), id: \.element.id) { index, row in
                     OvernightRow(model: model, row: row, line: index + 1)
                 }
@@ -190,6 +196,17 @@ struct BriefPage: View {
 }
 
 // MARK: - Pieces
+
+struct BriefFailureLine: View {
+    static let scrollID = "brief.failure.scroll"
+    let brief: BriefModel
+    let words: String
+
+    var body: some View {
+        FailureLine(words: words, id: "brief.failure") { brief.dismissFailure() }
+            .id(Self.scrollID)
+    }
+}
 
 /// The date or the time, set vertically beside the picture.
 private struct Rail: View {
@@ -364,6 +381,9 @@ private struct DecisionCard: View {
                 Text(decision.context).style(Styles.prose).fixedSize(horizontal: false, vertical: true)
             }
             .opacity(settled || expired ? 0.5 : 1)
+            if let words = model.brief.failure(at: .decision(decision.id)) {
+                BriefFailureLine(brief: model.brief, words: words)
+            }
             if expired {
                 HStack(spacing: 8) {
                     IconView(name: "moon", size: 16).foregroundStyle(Palette.muted)
@@ -384,6 +404,7 @@ private struct DecisionCard: View {
                         Button("Undo") { Task { await model.brief.undo(decision.id) } }
                             .buttonStyle(LinkButtonStyle())
                             .accessibilityIdentifier("brief.decision.\(decision.id).undo")
+                            .disabled(model.brief.acting)
                     }
                 }
                 .transition(.opacity.combined(with: .move(edge: .top)))
@@ -396,6 +417,7 @@ private struct DecisionCard: View {
                         Button("Approve") { Task { await model.brief.approve(decision.id) } }
                             .buttonStyle(PillButtonStyle(kind: .ink))
                             .accessibilityIdentifier("brief.decision.\(decision.id).approve")
+                            .disabled(model.brief.acting)
                     }
                 }
             }
@@ -412,6 +434,17 @@ private struct OvernightRow: View {
     let line: Int
 
     var body: some View {
+        VStack(alignment: .leading, spacing: Tokens.Space.sp2) {
+            if let words = model.brief.failure(at: .overnight(row.id)) {
+                BriefFailureLine(brief: model.brief, words: words)
+            }
+            controls
+        }
+        .padding(.vertical, Tokens.Space.sp2)
+        .landmark("brief.overnight.\(row.id)", label: row.text)
+    }
+
+    private var controls: some View {
         HStack(alignment: .firstTextBaseline, spacing: Tokens.Space.sp3) {
             Text(String(format: "%02d", line)).style(Styles.labelNumber).frame(width: 22, alignment: .leading)
             text
@@ -432,11 +465,10 @@ private struct OvernightRow: View {
                         .accessibilityIdentifier("brief.overnight.\(row.id).redo")
                 }
             }
+            .disabled(model.brief.acting)
             Text(Clock.hourMinute(row.at) ?? "")
                 .font(Fonts.sans(Tokens.FontSize.fsXs)).foregroundStyle(Palette.muted)
         }
-        .padding(.vertical, Tokens.Space.sp2)
-        .landmark("brief.overnight.\(row.id)", label: row.text)
     }
 
     /// The topic's name in bold, then the rest of the sentence.

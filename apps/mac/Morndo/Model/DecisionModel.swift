@@ -32,7 +32,10 @@ final class DecisionModel {
     let id: Cockpit.DecisionId
     private let hub: any Hub
     private(set) var view: Cockpit.DecisionView?
-    private(set) var failure: String?
+    private var readFailure: String?
+    private(set) var actionFailure: String?
+    private(set) var acting = false
+    var failure: String? { actionFailure ?? readFailure }
 
     init(hub: any Hub, id: Cockpit.DecisionId) {
         self.hub = hub
@@ -44,13 +47,13 @@ final class DecisionModel {
     func load() async {
         do {
             view = try await hub.read(Cockpit.DecisionView.self, "/decisions/\(id)")
-            failure = nil
+            readFailure = nil
         } catch {
-            failure = (error as? HubFailure)?.words(record: "decision") ?? "The hub cannot be reached."
+            readFailure = (error as? HubFailure)?.words(record: "decision") ?? "The hub cannot be reached."
         }
     }
 
-    func dismissFailure() { failure = nil }
+    func dismissFailure() { actionFailure = nil }
 
     /// A next step's "By when", judged by the hub's now: "Done 09:10", "Today, 17:00", "Tomorrow", "Wednesday", "20 Nov",
     /// "Overdue", or "After your answer" when it has no time yet.
@@ -108,14 +111,14 @@ final class DecisionModel {
     func undo() async { await run(.decisionUndo(.init(decisionId: id))) }
 
     private func run(_ command: Cockpit.Command) async {
+        guard !acting else { return }
+        acting = true
+        defer { acting = false }
+        actionFailure = nil
         do {
             try await hub.send(command)
-            failure = nil
         } catch {
-            let words = (error as? HubFailure)?.words(record: "decision") ?? "The hub cannot be reached."
-            await load()
-            failure = words
-            return
+            actionFailure = (error as? HubFailure)?.words(record: "decision") ?? "The hub cannot be reached."
         }
         await load()
     }

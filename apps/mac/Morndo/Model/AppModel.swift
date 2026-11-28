@@ -19,6 +19,7 @@ final class AppModel {
         case cannotReach
         /// The address answers, but every cockpit read is "not found": a server that is not a cockpit.
         case noCockpit
+        case sidebarUnavailable
 
         var words: String {
             switch self {
@@ -26,6 +27,7 @@ final class AppModel {
             case .unreachable: "The hub cannot be reached. Morndo keeps trying and shows it again as soon as it answers."
             case .cannotReach: "The hub cannot be reached. Check its address under Hub Address, then try again."
             case .noCockpit: "That address answers, but it does not serve a Morndo cockpit. Check the hub address."
+            case .sidebarUnavailable: "The hub could not load the sidebar."
             }
         }
     }
@@ -50,12 +52,28 @@ final class AppModel {
     private(set) var toast: String?
     /// Said quietly when a link names a place the viewer may not open, or that is not there.
     private(set) var linkNotice: String?
+    private(set) var linkCheckNotice: String?
     private(set) var sidebarWidth: Double
     var sidebarVisible = true
     var addressSheetOpen = false
 
-    /// A place from a link that waits for the hub: it opens once the hub has answered.
-    private(set) var pendingLink: LinkPlace?
+    private struct LinkRequest {
+        let id = UUID()
+        let place: LinkPlace
+        let received: Date
+        var started: ContinuousClock.Instant?
+        var nextRetry = 0
+        var checking = false
+    }
+
+    var pendingLink: LinkPlace? { linkRequest?.place }
+    private var linkRequest: LinkRequest?
+    private var linkRetry: Task<Void, Never>?
+    private var linkExpiry: Task<Void, Never>?
+    private let linkNow: () -> Date
+    private let linkRetryDelays: [Duration]
+    private static let linkLifetime: TimeInterval = 120
+    private static let linkCheckWindow: Duration = .seconds(30)
     /// Whether the current hub has answered a read (a link is opened only after).
     private var hubAnswered = false
     /// The launch's `--open` place opens once, not again when the hub address changes.
@@ -64,14 +82,23 @@ final class AppModel {
     private var again = Set<FeedRouter.Views.RawValue>()
 
     private var subscription: (any FeedSubscription)?
+    private var session = UUID()
+    private var workspaceReadFailure: HubFailure?
+    private var feedUpgradeStatus: Int?
+    private var actionRecovery: Task<Void, Never>?
     private var history: [Page] = [.brief]
     private var cursor = 0
     private var toastTask: Task<Void, Never>?
 
-    init(options: LaunchOptions, store: any SettingsStore, makeHub: @escaping (HubEndpoint) -> any Hub) {
+    init(
+        options: LaunchOptions, store: any SettingsStore, makeHub: @escaping (HubEndpoint) -> any Hub,
+        linkNow: @escaping () -> Date = { Date() }, linkRetryDelays: [Duration] = [.seconds(2), .seconds(8), .seconds(24)]
+    ) {
         self.options = options
         self.store = store
         self.makeHub = makeHub
+        self.linkNow = linkNow
+        self.linkRetryDelays = linkRetryDelays
         if options.resetState { store.reset() }
         sidebarWidth = SidebarWidth.clamp(store.double(for: .sidebarWidth) ?? SidebarWidth.standard)
         let offline = OfflineHub()
@@ -102,15 +129,24 @@ final class AppModel {
 
     private func connect(_ module: Module) {
         subscription?.cancel()
+        subscription = nil
+        hub.actionKeys.observeUnreachable(nil)
         hub.close()
+        actionRecovery?.cancel()
+        actionRecovery = nil
+        readers.values.forEach { $0.cancel() }
+        readers.removeAll()
+        again.removeAll()
+
+        let session = UUID()
+        self.session = session
         self.module = module
-        guard let url = url(for: module) else {
-            hub = OfflineHub()
-            sidebar = SidebarModel(hub: hub); brief = BriefModel(hub: hub); queue = QueueModel(hub: hub); chat = ChatModel(hub: hub); palette = PaletteModel(hub: hub)
-            return
-        }
-        let next = makeHub(HubEndpoint(url: url, viewer: options.viewer))
+        let next = url(for: module).map { makeHub(HubEndpoint(url: $0, viewer: options.viewer)) } ?? OfflineHub()
         hub = next
+        next.actionKeys.observeUnreachable { [weak self] in
+            guard let self, self.session == session else { return }
+            self.recoverAfterAction()
+        }
         sidebar = SidebarModel(hub: next)
         brief = BriefModel(hub: next)
         queue = QueueModel(hub: next)
@@ -118,6 +154,8 @@ final class AppModel {
         palette = PaletteModel(hub: next)
         decision = nil
         workspace = nil
+        workspaceReadFailure = nil
+        feedUpgradeStatus = nil
         connection = .connected
         hubAnswered = false
         page = .brief
@@ -130,35 +168,51 @@ final class AppModel {
     func start() async {
         // A module that has a hub address: the saved one when it has, else the one that does.
         let usable = availableModules
-        connect(usable.contains(module) ? module : (usable.first ?? module))
-        guard !needsAddress else { return }
-        await loadAll()
-        listen()
         if !launchPlaceHandled, let text = options.open {
             launchPlaceHandled = true
-            if let place = LinkPlace.parse(text) { await open(place: place) } else { linkNotice = Self.cannotOpen }
+            if let place = LinkPlace.parse(text) { queueLink(place) } else { linkNotice = Self.cannotOpen }
         }
+        await startSession(usable.contains(module) ? module : (usable.first ?? module))
         await openPending()
     }
 
+    private func startSession(_ module: Module) async {
+        connect(module)
+        guard !needsAddress else { return }
+        let session = self.session
+        await refresh(.all)
+        guard self.session == session else { return }
+        listen()
+    }
+
     private func listen() {
-        subscription?.cancel()
+        let session = self.session
         subscription = hub.subscribe { [weak self] signal in
-            Task { @MainActor in await self?.handle(signal) }
+            // Rust calls this on the outbox thread. Hold that delivery until the actor is done with the signal.
+            let handled = DispatchSemaphore(value: 0)
+            Task { @MainActor in
+                defer { handled.signal() }
+                guard let self, self.session == session else { return }
+                await self.handle(signal)
+            }
+            handled.wait()
         }
     }
 
     func switchModule(to next: Module) async {
         guard next != module, availableModules.contains(next) else { return }
+        dismissLinkNotice()
+        await activateModule(next)
+    }
+
+    private func activateModule(_ next: Module) async {
         store.set(next.rawValue, for: .module)
-        connect(next)
-        await loadAll()
-        listen()
-        await openPending()
+        await startSession(next)
     }
 
     /// Saves the hub addresses (Settings) and starts again with them.
     func setAddresses(gtm: String, dev: String) async {
+        if !needsAddress { dismissLinkNotice() }
         store.set(gtm.trimmingCharacters(in: .whitespaces).isEmpty ? nil : gtm.trimmingCharacters(in: .whitespaces), for: .hubURL)
         store.set(dev.trimmingCharacters(in: .whitespaces).isEmpty ? nil : dev.trimmingCharacters(in: .whitespaces), for: .hubURLDev)
         addressSheetOpen = false
@@ -167,27 +221,29 @@ final class AppModel {
 
     // MARK: Reading
 
-    private func loadAll() async {
-        async let side: Void = sidebar.load()
-        async let work: Void = loadWorkspace()
-        async let current: Void = loadCurrentPage()
-        _ = await (side, work, current)
-        hubAnswered = sidebar.view != nil
-    }
-
     private func loadWorkspace() async {
-        workspace = try? await hub.read(Cockpit.WorkspaceView.self, "/workspace")
+        let session = self.session
+        do {
+            let next = try await hub.read(Cockpit.WorkspaceView.self, "/workspace")
+            guard self.session == session else { return }
+            workspace = next
+            workspaceReadFailure = nil
+        } catch {
+            guard self.session == session else { return }
+            workspaceReadFailure = (error as? HubFailure) ?? .unreachable("workspace read failed")
+        }
     }
 
     /// Reads what the page in front needs.
     func loadCurrentPage() async {
+        var views: FeedRouter.Views = chatOpen ? [.thread] : []
         switch page {
-        case .brief: await brief.load()
-        case .decide: await queue.load()
-        case .decision: await decision?.load()
+        case .brief: views.insert(.brief)
+        case .decide: views.insert(.queue)
+        case .decision: views.insert(.decision)
         default: break
         }
-        if chatOpen { await chat.load() }
+        await refresh(views)
     }
 
     // MARK: The feed
@@ -200,27 +256,37 @@ final class AppModel {
             await refresh(.all)
         case .state(let state):
             let regained = state == .connected && connection != .connected
+            feedUpgradeStatus = hub.feedUpgradeStatus
             connection = state
             if regained {
+                hubAnswered = true
+                let session = self.session
                 await refresh(.all)
-                await loadWorkspace()
-                hubAnswered = hubAnswered || sidebar.view != nil
-                await openPending()
+                if self.session == session { await openPending() }
             }
         }
     }
 
-    /// Reads the views a change made stale. Each view is read at most once at a time; a frame that comes during a read
-    /// asks for one more read when it ends, however many came (a backlog is one read, not hundreds).
+    /// Reads the views a change made stale. Each view is read at most once at a time; an overlapping request asks for
+    /// one more read when it ends.
     private func refresh(_ views: FeedRouter.Views) async {
         guard !views.isEmpty else { return }
+        let session = self.session
         var tasks: [Task<Void, Never>] = []
         if views.contains(.sidebar) { tasks.append(request(.sidebar) { await self.sidebar.load() }) }
         if views.contains(.brief) { tasks.append(request(.brief) { await self.brief.load() }) }
         if views.contains(.queue), page == .decide { tasks.append(request(.queue) { await self.queue.load() }) }
         if views.contains(.decision), decision != nil { tasks.append(request(.decision) { await self.decision?.load() }) }
         if views.contains(.thread), chatOpen { tasks.append(request(.thread) { await self.chat.load() }) }
+        if views.contains(.workspace) { tasks.append(request(.workspace) { await self.loadWorkspace() }) }
         for task in tasks { await task.value }
+        if self.session == session {
+            hubAnswered = hubAnswered || sidebar.view != nil || brief.view != nil || workspace != nil
+                || [sidebar.readFailure, brief.readFailure, workspaceReadFailure].contains {
+                    if case .http = $0 { return true }
+                    return false
+                }
+        }
     }
 
     /// The read of one view: started if none is running; if one is, it is asked for one more read when it ends.
@@ -230,32 +296,61 @@ final class AppModel {
             again.insert(key)
             return running
         }
+        let session = self.session
         let task = Task { @MainActor in
-            repeat {
+            while !Task.isCancelled {
                 self.again.remove(key)
                 await work()
-            } while self.again.contains(key)
-            self.readers[key] = nil
+                if self.session != session || !self.again.contains(key) { break }
+            }
+            if self.session == session { self.readers[key] = nil }
         }
         readers[key] = task
         return task
     }
 
     func retry() async {
+        let session = self.session
         await refresh(.all)
-        if workspace == nil { await loadWorkspace() }
-        hubAnswered = hubAnswered || sidebar.view != nil
-        await openPending()
+        if self.session == session { await openPending() }
+    }
+
+    /// A lost reply may leave the feed up. Read again on a bounded backoff until the hub answers.
+    private func recoverAfterAction() {
+        guard actionRecovery == nil, hub.retries else { return }
+        let session = self.session
+        actionRecovery = Task { [weak self] in
+            var delay = 1
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+                guard let self, self.session == session else { return }
+                await self.refresh(.all)
+                guard self.session == session else { return }
+                let stillUnreachable = [self.sidebar.readFailure, self.brief.readFailure, self.workspaceReadFailure].contains {
+                    if case .unreachable = $0 { return true }
+                    return false
+                }
+                if !stillUnreachable {
+                    self.actionRecovery = nil
+                    return
+                }
+                delay = min(delay * 2, 15)
+            }
+        }
     }
 
     var notice: Notice? {
+        if sidebar.readFailure?.isNotFound == true, brief.readFailure?.isNotFound == true,
+           workspaceReadFailure?.isNotFound == true, feedUpgradeStatus == nil || feedUpgradeStatus == 404 {
+            return .noCockpit
+        }
         switch connection {
         case .offline: return hub.retries ? .unreachable : .cannotReach
         case .reconnecting: return .reconnecting
         case .connected:
-            guard sidebar.view == nil, sidebar.failure != nil else { return nil }
-            if case .http(let status, _)? = sidebar.failureCause, status == 404 { return .noCockpit }
-            return hub.retries ? .unreachable : .cannotReach
+            guard sidebar.view == nil, sidebar.readFailure != nil else { return nil }
+            if hubAnswered { return .sidebarUnavailable }
+            return actionRecovery == nil ? .cannotReach : .unreachable
         }
     }
 
@@ -265,69 +360,124 @@ final class AppModel {
 
     /// A `morndo://` link, followed while the app runs or at launch.
     func open(url: URL) async {
-        guard let place = LinkPlace.parse(url: url) else { linkNotice = Self.cannotOpen; return }
+        guard let place = LinkPlace.parse(url: url) else {
+            dismissLinkNotice()
+            linkNotice = Self.cannotOpen
+            return
+        }
         await open(place: place)
     }
 
-    /// Opens a place. A link that comes before the hub has answered waits for it. Then the hub says whether this reader
-    /// may: only a 403 or 404 means no (a quiet notice, nothing opens); a hub that cannot be reached or fails keeps the
-    /// link, to be tried when it answers. A link into another module asks that module's hub first and switches only
-    /// when it allows the place.
     func open(place: LinkPlace) async {
-        guard hubAnswered else { pendingLink = place; return }
-        await perform(place)
+        queueLink(place)
+        await openPending()
+    }
+
+    private func queueLink(_ place: LinkPlace) {
+        dismissLinkNotice()
+        let request = LinkRequest(place: place, received: linkNow())
+        linkRequest = request
+        let id = request.id
+        linkExpiry = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(Self.linkLifetime)) } catch { return }
+            if self?.linkRequest?.id == id { self?.dropUncheckedLink() }
+        }
+    }
+
+    private func currentLink(_ id: UUID) -> LinkRequest? {
+        guard let request = linkRequest, request.id == id else { return nil }
+        if linkNow().timeIntervalSince(request.received) >= Self.linkLifetime {
+            dropUncheckedLink()
+            return nil
+        }
+        return request
     }
 
     private func openPending() async {
-        guard hubAnswered, let place = pendingLink else { return }
-        await perform(place)
-    }
-
-    private enum Check { case allowed, closed, later }
-
-    private func check(_ path: String, on hub: any Hub) async -> Check {
-        do {
-            _ = try await hub.get(path)
-            return .allowed
-        } catch HubFailure.http(let status, _) where status == 403 || status == 404 {
-            return .closed
-        } catch {
-            return .later
-        }
-    }
-
-    private func perform(_ place: LinkPlace) async {
-        pendingLink = nil
+        guard let id = linkRequest?.id, var request = currentLink(id), !request.checking, hubAnswered else { return }
+        let place = request.place
         let target = place.module ?? module
+        guard let address = url(for: target) else {
+            dismissLinkNotice()
+            linkNotice = Self.cannotOpen
+            return
+        }
+
+        linkRetry?.cancel()
+        linkRetry = nil
+        request.checking = true
+        let started = request.started ?? .now
+        request.started = started
+        linkRequest = request
+
+        if let path = place.checkPath {
+            let probe = target == module ? nil : makeHub(HubEndpoint(url: address, viewer: options.viewer))
+            defer { probe?.close() }
+            do {
+                try await (probe ?? hub).checkLink(path)
+            } catch HubFailure.http(let status, _) where status == 403 || status == 404 {
+                guard currentLink(id) != nil else { return }
+                dismissLinkNotice()
+                linkNotice = Self.cannotOpen
+                return
+            } catch {
+                guard let request = currentLink(id) else { return }
+                scheduleLinkRetry(request, after: started)
+                return
+            }
+        }
+
+        guard currentLink(id) != nil else { return }
+        guard ContinuousClock.now < started + Self.linkCheckWindow else { dropUncheckedLink(); return }
         if target != module {
-            guard availableModules.contains(target), let url = url(for: target) else { linkNotice = Self.cannotOpen; return }
-            if let path = place.checkPath {
-                let probe = makeHub(HubEndpoint(url: url, viewer: options.viewer))
-                let answer = await check(path, on: probe)
-                probe.close()
-                switch answer {
-                case .allowed: break
-                case .closed: linkNotice = Self.cannotOpen; return
-                case .later: pendingLink = place; return
-                }
-            }
-            await switchModule(to: target)
-        } else if let path = place.checkPath {
-            switch await check(path, on: hub) {
-            case .allowed: break
-            case .closed: linkNotice = Self.cannotOpen; return
-            case .later: pendingLink = place; return
-            }
+            await activateModule(target)
+            guard currentLink(id) != nil else { return }
         }
         navigate(to: place.page)
-        if case .decision = place.page { await decision?.load() }
+        if case .decision = place.page { await refresh(.decision) }
     }
 
-    func dismissLinkNotice() { linkNotice = nil }
+    private func scheduleLinkRetry(_ failed: LinkRequest, after started: ContinuousClock.Instant) {
+        var request = failed
+        guard linkRetryDelays.indices.contains(request.nextRetry), ContinuousClock.now < started + Self.linkCheckWindow else {
+            dropUncheckedLink()
+            return
+        }
+        let deadline = started + linkRetryDelays[request.nextRetry]
+        request.nextRetry += 1
+        request.checking = false
+        linkRequest = request
+        linkCheckNotice = "Could not check the link. Morndo will try again."
+        let id = request.id
+        linkRetry = Task { [weak self] in
+            do { try await ContinuousClock().sleep(until: deadline) } catch { return }
+            guard let self, self.linkRequest?.id == id else { return }
+            self.linkRetry = nil
+            await self.openPending()
+        }
+    }
+
+    private func dropUncheckedLink() {
+        dismissLinkNotice()
+        linkCheckNotice = "Could not check the link. Open it again to retry."
+    }
+
+    func dismissLinkNotice() {
+        linkRequest = nil
+        linkRetry?.cancel()
+        linkRetry = nil
+        linkExpiry?.cancel()
+        linkExpiry = nil
+        linkNotice = nil
+        linkCheckNotice = nil
+    }
 
     func navigate(to next: Page) {
-        linkNotice = nil
-        guard next != page else { closeOverlays(); return }
+        guard next != page else {
+            dismissLinkNotice()
+            closeOverlays()
+            return
+        }
         if cursor < history.count - 1 { history.removeSubrange((cursor + 1)...) }
         history.append(next)
         cursor = history.count - 1
@@ -341,6 +491,7 @@ final class AppModel {
     func goForward() { if canGoForward { cursor += 1; show(history[cursor]) } }
 
     private func show(_ next: Page) {
+        dismissLinkNotice()
         page = next
         closeOverlays()
         if case .decision(let id) = next {

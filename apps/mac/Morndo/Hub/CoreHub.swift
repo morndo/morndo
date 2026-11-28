@@ -27,6 +27,16 @@ final class CoreHub: Hub, @unchecked Sendable {
         }
     }
 
+    func checkLink(_ path: String) async throws {
+        do {
+            _ = try await client.getWithTimeout(path: "/api/cockpit" + path, timeoutMillis: 4_000)
+        } catch {
+            throw Self.failure(error)
+        }
+    }
+
+    var feedUpgradeStatus: Int? { client.feedUpgradeStatus().map(Int.init) }
+
     let actionKeys = ActionKeys()
 
     func act(_ command: Data, key: String) async throws -> Data {

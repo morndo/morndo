@@ -10,7 +10,8 @@ enum FeedRouter {
         static let queue = Views(rawValue: 1 << 2)
         static let decision = Views(rawValue: 1 << 3)
         static let thread = Views(rawValue: 1 << 4)
-        static let all: Views = [.sidebar, .brief, .queue, .decision, .thread]
+        static let workspace = Views(rawValue: 1 << 5)
+        static let all: Views = [.sidebar, .brief, .queue, .decision, .thread, .workspace]
     }
 
     static func affected(by frame: Cockpit.FeedFrame) -> Views {

@@ -22,8 +22,34 @@ enum WindowFrames {
     }
 
     static func decode(_ text: String?) -> CGRect? {
-        guard let parts = text?.split(separator: " ").compactMap({ Double($0) }), parts.count == 4, parts[2] > 0, parts[3] > 0 else { return nil }
+        guard let words = text?.split(separator: " "), words.count == 4 else { return nil }
+        let parts = words.compactMap { Double($0) }
+        guard parts.count == 4, parts.allSatisfy(\.isFinite), parts[2] > 0, parts[3] > 0 else { return nil }
         return CGRect(x: parts[0], y: parts[1], width: parts[2], height: parts[3])
+    }
+
+    /// Keep the most-overlapped screen, or the nearest one when the saved screen is gone.
+    static func fitted(_ frame: CGRect, to screens: [CGRect]) -> CGRect {
+        func overlap(_ screen: CGRect) -> CGFloat {
+            let area = screen.intersection(frame)
+            return area.isNull ? 0 : area.width * area.height
+        }
+        func distance(_ screen: CGRect) -> CGFloat {
+            let x = max(screen.minX - frame.midX, 0, frame.midX - screen.maxX)
+            let y = max(screen.minY - frame.midY, 0, frame.midY - screen.maxY)
+            return x * x + y * y
+        }
+        guard let screen = screens.filter({ !$0.isEmpty }).max(by: { left, right in
+            let a = overlap(left), b = overlap(right)
+            return a == b ? distance(left) > distance(right) : a < b
+        }) else { return frame }
+        let width = min(frame.width, screen.width)
+        let height = min(frame.height, screen.height)
+        return CGRect(
+            x: min(max(frame.minX, screen.minX), screen.maxX - width),
+            y: min(max(frame.minY, screen.minY), screen.maxY - height),
+            width: width, height: height
+        )
     }
 }
 

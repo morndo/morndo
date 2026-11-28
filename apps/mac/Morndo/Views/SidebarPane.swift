@@ -11,14 +11,7 @@ struct SidebarPane: View {
             workspaceRow
             if model.sidebar.view != nil {
                 pinGrid
-                ScrollView {
-                    tree.padding(.vertical, 2).padding(.horizontal, 4)
-                        .background(NoBounce())
-                }
-                .scrollIndicators(.never)
-                .padding(.horizontal, -4)
-                Spacer(minLength: 0)
-                if let failure = model.sidebar.failure {
+                if let failure = model.sidebar.actionFailure {
                     // A command that failed (unpin): said here, and the tree is what the hub holds.
                     Button { model.sidebar.dismissFailure() } label: {
                         Text(failure).font(Fonts.sans(Tokens.FontSize.fsSm)).foregroundStyle(Palette.coolText2)
@@ -28,6 +21,13 @@ struct SidebarPane: View {
                     .accessibilityLabel(failure)
                     .accessibilityIdentifier("sidebar.failure")
                 }
+                ScrollView {
+                    tree.padding(.vertical, 2).padding(.horizontal, 4)
+                        .background(NoBounce())
+                }
+                .scrollIndicators(.never)
+                .padding(.horizontal, -4)
+                Spacer(minLength: 0)
                 AccountRow(model: model)
             } else {
                 Spacer(minLength: 0)
@@ -66,7 +66,10 @@ struct SidebarPane: View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 6) {
             ForEach(model.sidebar.pins, id: \.id) { pin in
                 PinTile(pin: pin, current: isCurrent(pin)) { model.open(pin: pin) }
-                    .contextMenu { Button("Unpin") { Task { await model.sidebar.unpin(pin.id) } } }
+                    .contextMenu {
+                        Button("Unpin") { Task { await model.sidebar.unpin(pin.id) } }
+                            .disabled(model.sidebar.acting)
+                    }
             }
         }
         .landmark("sidebar.pins", label: "Pins")

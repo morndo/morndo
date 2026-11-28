@@ -1,10 +1,11 @@
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use futures_util::StreamExt;
 use tokio::sync::watch;
-use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::{Error as WebSocketError, Message};
 use url::Url;
 
 use crate::client::{Config, FEED_PATH};
@@ -16,16 +17,17 @@ pub enum ConnectionState {
     Connected,
     /// The feed was lost or not yet open; the core is trying again.
     Reconnecting,
-    /// The hub has not answered several tries in a row; the core keeps trying.
+    /// Several upgrades in a row did not open the feed; the core keeps trying.
     Offline,
 }
 
-/// Receives what the feed brings. Called from the core's own threads: it must not block.
+/// Receives what the feed brings, one call at a time on a dedicated delivery thread. The listener can
+/// wait for the app to handle a frame. The socket keeps reading into the bounded queue meanwhile.
 #[uniffi::export(with_foreign)]
 pub trait FeedListener: Send + Sync {
     /// One frame, as the hub sent it (UTF-8 JSON), in order.
     fn on_frame(&self, frame: Vec<u8>);
-    /// The connection's state changed.
+    /// The connection state or the HTTP upgrade status changed.
     fn on_state(&self, state: ConnectionState);
 }
 
@@ -34,7 +36,7 @@ const OFFLINE_AFTER: u32 = 3;
 /// The hub pings every 25 seconds; a connection that has been silent for longer is dead.
 const SILENCE: Duration = Duration::from_secs(60);
 
-/// Frames waiting for a listener that is slower than the hub. Past this many, they collapse into one reset.
+/// Items waiting for a listener that is slower than the hub. Past this many, they collapse into one reset.
 const QUEUE_BOUND: usize = 64;
 const RESET: &[u8] = br#"{"type":"feed.reset"}"#;
 
@@ -90,20 +92,22 @@ impl Outbox {
         if guard.1 {
             return;
         }
-        if let Item::Frame(_) = item {
-            let waiting = guard
-                .0
-                .iter()
-                .filter(|i| matches!(i, Item::Frame(_)))
-                .count();
-            if waiting >= QUEUE_BOUND {
-                guard.0.retain(|i| matches!(i, Item::State(_)));
-                guard.0.push_back(Item::Frame(RESET.to_vec()));
-                self.wake.notify_one();
-                return;
+        if guard.0.len() < QUEUE_BOUND {
+            guard.0.push_back(item);
+        } else {
+            let state = match item {
+                Item::State(state) => Some(state),
+                Item::Frame(_) => guard.0.iter().rev().find_map(|item| match item {
+                    Item::State(state) => Some(*state),
+                    Item::Frame(_) => None,
+                }),
+            };
+            guard.0.clear();
+            if let Some(state) = state {
+                guard.0.push_back(Item::State(state));
             }
+            guard.0.push_back(Item::Frame(RESET.to_vec()));
         }
-        guard.0.push_back(item);
         self.wake.notify_one();
     }
 
@@ -117,13 +121,15 @@ impl Outbox {
 
 struct Reporter {
     outbox: Arc<Outbox>,
-    last: Option<ConnectionState>,
+    last: Option<(ConnectionState, u16)>,
+    upgrade_status: Arc<AtomicU16>,
 }
 
 impl Reporter {
-    fn report(&mut self, state: ConnectionState) {
-        if self.last != Some(state) {
-            self.last = Some(state);
+    fn report(&mut self, state: ConnectionState, status: u16) {
+        self.upgrade_status.store(status, Ordering::Relaxed);
+        if self.last != Some((state, status)) {
+            self.last = Some((state, status));
             self.outbox.push(Item::State(state));
         }
     }
@@ -165,9 +171,14 @@ pub(crate) async fn run_feed(
     config: Arc<Config>,
     outbox: Arc<Outbox>,
     mut stop: watch::Receiver<bool>,
+    upgrade_status: Arc<AtomicU16>,
 ) {
-    let mut reporter = Reporter { outbox, last: None };
-    reporter.report(ConnectionState::Reconnecting);
+    let mut reporter = Reporter {
+        outbox,
+        last: None,
+        upgrade_status,
+    };
+    reporter.report(ConnectionState::Reconnecting, 0);
     let mut cursor: Option<u64> = None;
     let mut failures: u32 = 0;
     loop {
@@ -182,9 +193,13 @@ pub(crate) async fn run_feed(
             _ = stop.changed() => return,
             result = tokio::time::timeout(Duration::from_secs(10), connecting) => result,
         };
-        if let Ok(Ok((mut socket, _))) = connected {
+        let mut status = 0;
+        if let Ok(Err(WebSocketError::Http(response))) = &connected {
+            status = response.status().as_u16();
+        }
+        if let Ok(Ok((mut socket, response))) = connected {
             failures = 0;
-            reporter.report(ConnectionState::Connected);
+            reporter.report(ConnectionState::Connected, response.status().as_u16());
             loop {
                 let next = tokio::select! {
                     _ = stop.changed() => return,
@@ -205,11 +220,14 @@ pub(crate) async fn run_feed(
             }
         }
         failures += 1;
-        reporter.report(if failures >= OFFLINE_AFTER {
-            ConnectionState::Offline
-        } else {
-            ConnectionState::Reconnecting
-        });
+        reporter.report(
+            if failures >= OFFLINE_AFTER {
+                ConnectionState::Offline
+            } else {
+                ConnectionState::Reconnecting
+            },
+            status,
+        );
         tokio::select! {
             _ = stop.changed() => return,
             _ = tokio::time::sleep(config.backoff.delay(failures - 1)) => {}

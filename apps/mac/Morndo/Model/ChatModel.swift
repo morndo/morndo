@@ -6,7 +6,9 @@ final class ChatModel {
     private let hub: any Hub
     private(set) var place: ChatPlace?
     private(set) var thread: Cockpit.ThreadView?
-    private(set) var failure: String?
+    private(set) var readFailure: String?
+    private(set) var actionFailure: String?
+    var failure: String? { actionFailure ?? readFailure }
     /// Unsent words, kept per thread.
     private var drafts: [String: String] = [:]
     /// The engines the composer offers, and the one picked (nil is Auto).
@@ -34,9 +36,12 @@ final class ChatModel {
         if next != place {
             place = next
             thread = nil
-            failure = nil
+            readFailure = nil
+            actionFailure = nil
         }
     }
+
+    func dismissFailure() { actionFailure = nil }
 
     func load() async {
         guard let place else { return }
@@ -46,10 +51,12 @@ final class ChatModel {
             // The answer may arrive after the person moved on.
             if self.place == place {
                 thread = loaded
-                failure = nil
+                readFailure = nil
             }
         } catch {
-            failure = (error as? HubFailure)?.words(record: "conversation") ?? "The hub cannot be reached."
+            if self.place == place {
+                readFailure = (error as? HubFailure)?.words(record: "conversation") ?? "The hub cannot be reached."
+            }
         }
     }
 
@@ -69,15 +76,18 @@ final class ChatModel {
         guard canSend, !sending, let place else { return }
         sending = true
         defer { sending = false }
+        actionFailure = nil
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
             try await hub.send(.messageSend(.init(model: engine, page: place.page, text: text, threadId: place.threadId)))
         } catch {
-            failure = (error as? HubFailure)?.words() ?? "The hub cannot be reached."
+            if self.place == place {
+                actionFailure = (error as? HubFailure)?.words() ?? "The hub cannot be reached."
+                await load()
+            }
             return
         }
         drafts[place.threadId.rawValue] = ""
-        failure = nil
-        await load()
+        if self.place == place { await load() }
     }
 }

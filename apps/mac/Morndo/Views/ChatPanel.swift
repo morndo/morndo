@@ -26,6 +26,9 @@ struct ChatPanel: View {
             header
             reading
             messages
+            if let words = chat.actionFailure {
+                FailureLine(words: words, id: "chat.failure") { chat.dismissFailure() }
+            }
             composer
         }
         .padding(.top, 14).padding(.horizontal, 16).padding(.bottom, 16)
@@ -74,7 +77,7 @@ struct ChatPanel: View {
                         MessageRow(message: message, mine: message.author.id == model.workspace?.me.id)
                             .id(message.id)
                     }
-                    if let failure = chat.failure {
+                    if chat.actionFailure == nil, let failure = chat.readFailure {
                         Text(failure).font(Fonts.sans(Tokens.FontSize.fsSm)).foregroundStyle(Palette.warn)
                             .accessibilityIdentifier("chat.failure")
                     }
@@ -105,6 +108,7 @@ struct ChatPanel: View {
                     .padding(.horizontal, 12).frame(height: 30)
                     .overlay(Capsule().stroke(Color(Tokens.Color.line2), lineWidth: 1).allowsHitTesting(false))
                     .accessibilityIdentifier("chat.suggestion")
+                    .disabled(chat.sending)
                 }
             }
         }
@@ -134,7 +138,7 @@ struct ChatPanel: View {
                         .background(Circle().fill(chat.canSend ? Palette.ink : Palette.fillHover))
                 }
                 .buttonStyle(.plain)
-                .disabled(!chat.canSend)
+                .disabled(!chat.canSend || chat.sending)
                 .accessibilityLabel("Send")
                 .accessibilityIdentifier("chat.send")
             }

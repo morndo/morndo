@@ -5,7 +5,15 @@ import Observation
 final class BriefModel {
     private let hub: any Hub
     private(set) var view: Cockpit.BriefView?
-    private(set) var failure: String?
+    enum ActionPlace: Equatable {
+        case decision(Cockpit.DecisionId)
+        case overnight(Cockpit.ActionId)
+    }
+
+    private(set) var readFailure: HubFailure?
+    private(set) var actionFailure: (place: ActionPlace, words: String)?
+    private(set) var acting = false
+    var failure: String? { actionFailure?.words ?? readFailure?.words(record: "brief") }
     /// When this device's clock read when the brief was read, to carry the hub's `at` forward as time passes.
     private var readAt = Date()
 
@@ -17,9 +25,9 @@ final class BriefModel {
         do {
             view = try await hub.read(Cockpit.BriefView.self, "/brief")
             readAt = Date()
-            failure = nil
+            readFailure = nil
         } catch {
-            failure = (error as? HubFailure)?.words(record: "brief") ?? "The hub cannot be reached."
+            readFailure = (error as? HubFailure) ?? .unreachable("brief read failed")
         }
     }
 
@@ -43,15 +51,20 @@ final class BriefModel {
     /// Past its due time with no answer: the card says it expired and offers nothing.
     func isExpired(_ decision: Cockpit.BriefDecision) -> Bool { decision.state == .expired }
 
-    func dismissFailure() { failure = nil }
+    func dismissFailure() { actionFailure = nil }
+
+    func failure(at place: ActionPlace) -> String? {
+        guard actionFailure?.place == place else { return nil }
+        return actionFailure?.words
+    }
 
     /// The note the card shows once it is settled: the hub's words for what happens now.
     func doneNote(_ decision: Cockpit.BriefDecision) -> String { decision.doneNote }
 
-    func approve(_ id: Cockpit.DecisionId) async { await run(.decisionApprove(.init(decisionId: id))) }
-    func undo(_ id: Cockpit.DecisionId) async { await run(.decisionUndo(.init(decisionId: id))) }
-    func undoOvernight(_ id: Cockpit.ActionId) async { await run(.agentActionUndo(.init(actionId: id))) }
-    func redoOvernight(_ id: Cockpit.ActionId) async { await run(.agentActionRedo(.init(actionId: id))) }
+    func approve(_ id: Cockpit.DecisionId) async { await run(.decisionApprove(.init(decisionId: id)), at: .decision(id)) }
+    func undo(_ id: Cockpit.DecisionId) async { await run(.decisionUndo(.init(decisionId: id)), at: .decision(id)) }
+    func undoOvernight(_ id: Cockpit.ActionId) async { await run(.agentActionUndo(.init(actionId: id)), at: .overnight(id)) }
+    func redoOvernight(_ id: Cockpit.ActionId) async { await run(.agentActionRedo(.init(actionId: id)), at: .overnight(id)) }
 
     /// A row can be undone while the hub says so, it has not been undone, and its window is still open by the hub's
     /// clock (its Date header; until one came, the time the brief was written). One sent outside cannot.
@@ -81,16 +94,15 @@ final class BriefModel {
         return "\(Money.text(spend.overnight)) overnight \u{B7} \(Money.text(spend.week)) of \(Money.text(spend.cap)) this week"
     }
 
-    private func run(_ command: Cockpit.Command) async {
+    private func run(_ command: Cockpit.Command, at place: ActionPlace) async {
+        guard !acting else { return }
+        acting = true
+        defer { acting = false }
+        actionFailure = nil
         do {
             try await hub.send(command)
-            failure = nil
         } catch {
-            // Said where the person is, and the page shows what the hub holds.
-            let words = (error as? HubFailure)?.words() ?? "The hub cannot be reached."
-            await load()
-            failure = words
-            return
+            actionFailure = (place, (error as? HubFailure)?.words() ?? "The hub cannot be reached.")
         }
         await load()
     }
