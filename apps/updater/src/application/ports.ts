@@ -216,6 +216,9 @@ export interface Clock { now(): number }
 export interface ServiceManager {
   /** The Morndo services this machine has a unit for, of hub, fleet, node and sessions. */
   services(): UpdateService[];
+  /** Those of `services()` whose unit is actually running. A unit that is installed and not started
+   *  (a node that has not joined) has nothing in flight, and an update does not start it. */
+  active(): Promise<UpdateService[]>;
   stop(s: UpdateService): Promise<void>;
   start(s: UpdateService): Promise<void>;
   /** How many times the service manager restarted it since `since` (systemd NRestarts). */

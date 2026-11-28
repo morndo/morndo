@@ -165,14 +165,22 @@ export class FakeServices implements ServiceManager {
   readonly die: Die;
   readonly #currentOf: () => string | null;
 
-  constructor(o: { tape: string[]; die: Die; currentOf: () => string | null; running?: UpdateService[] | undefined }) {
+  /** When set, `active()` returns these instead of every unit in `running`. */
+  readonly #active: UpdateService[] | null;
+
+  constructor(o: { tape: string[]; die: Die; currentOf: () => string | null; running?: UpdateService[] | undefined; active?: UpdateService[] | undefined }) {
     this.tape = o.tape;
     this.die = o.die;
     this.#currentOf = o.currentOf;
     this.running = [...(o.running ?? ["hub", "node", "fleet"])];
+    this.#active = o.active === undefined ? null : [...o.active];
   }
 
   services(): UpdateService[] { return [...this.running]; }
+
+  async active(): Promise<UpdateService[]> {
+    return this.#active === null ? [...this.running] : [...this.#active];
+  }
 
   async stop(s: UpdateService): Promise<void> {
     this.die.check("stop");
@@ -421,6 +429,8 @@ export type WorldOptions = {
   preUpdatePrevious?: string;
   /** The machine's services (default: all three, a control plane). */
   running?: UpdateService[];
+  /** Of `running`, the units that are actually started. Default: all of them. */
+  active?: UpdateService[];
   /** Floors higher than A's own Manifest says, as a newer service's leftovers would be (a target below one is refused). */
   dbFloors?: Partial<Record<DatabaseName, number>>;
   /** The lock answers held before anything runs: another process's apply (the cross-process part is store-sqlite's test). */
@@ -488,7 +498,7 @@ export async function buildApplyWorld(scratch: string, o: WorldOptions = {}): Pr
   const die = new Die();
   const installer = new TapedInstaller({ real: realInstaller, die });
   const current = (): string | null => installer.layout().current;
-  const services = new FakeServices({ tape, die, currentOf: current, running: o.running });
+  const services = new FakeServices({ tape, die, currentOf: current, running: o.running, active: o.active });
   const probe = new FakeProbe({ tape, die, currentOf: current });
   const holdPathOf = holdFile(home, {});
   const realHold = new HoldFileWriter({ home, env: {} });

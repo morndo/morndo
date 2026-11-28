@@ -83,6 +83,15 @@ export class LaunchdServices implements ServiceManager {
     return UPDATE_SCOPE_SERVICES.filter(s => existsSync(join(this.agentsDir, `${label(s)}.plist`)));
   }
 
+  async active(): Promise<UpdateService[]> {
+    const out: UpdateService[] = [];
+    for (const s of this.services()) {
+      const done = await this.run("launchctl", ["print", this.target(s)]);
+      if (done.code === 0) out.push(s);
+    }
+    return out;
+  }
+
   async stop(s: UpdateService): Promise<void> {
     await this.checked(["bootout", this.target(s)]);
   }

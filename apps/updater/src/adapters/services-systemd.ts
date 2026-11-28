@@ -89,6 +89,16 @@ export class SystemdServices implements ServiceManager {
     return UPDATE_SCOPE_SERVICES.filter(s => existsSync(join(this.units, unit(s))));
   }
 
+  async active(): Promise<UpdateService[]> {
+    const out: UpdateService[] = [];
+    for (const s of this.services()) {
+      const done = await this.run("systemctl", ["--user", "is-active", unit(s)]);
+      const state = done.stdout.trim();
+      if (state === "active" || state === "activating") out.push(s);
+    }
+    return out;
+  }
+
   async stop(s: UpdateService): Promise<void> {
     await this.checked(["--user", "stop", unit(s)]);
   }
