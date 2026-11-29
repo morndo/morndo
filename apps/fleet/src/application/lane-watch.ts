@@ -212,8 +212,10 @@ export class LaneWatch {
     const settled = le.status === "done" || le.status === "blocked" || le.status === "needs_decision";
     if (settled) this.#lostStalls.delete(key);
     const bg = (le.bg ?? 0) > 0 || (le.crons ?? 0) > 0;
-    const waiting = le.status === "waiting" || (!le.status && bg);
-    let deadline = settled ? null
+    const waiting = le.status === "waiting" || (!le.status && bg && !le.sessionLane);
+    // A session lane's hook brings the status line. No line is not the no-status deadline a tmux lane gets.
+    let deadline = le.sessionLane && !le.status ? null
+      : settled ? null
       : le.status === "waiting" ? (le.until ?? le.at + this.#config.waitingMin * 60_000)
       : le.at + (bg ? this.#config.waitingMin : this.#config.noStatusMin) * 60_000;
     // The wake-ups the turn left scheduled are kept with it: their hold needs the node's own clock, which a restart

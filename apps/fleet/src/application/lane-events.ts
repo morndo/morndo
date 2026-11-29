@@ -100,6 +100,7 @@ export function laneEventOf(e: HookEvent, rules: LaneEventRules): LaneEventDraft
     return {
       ...base, event: "finished", status: line?.status ?? null, firstLine: first, bg: countOf(tasks), crons: countOf(crons), ...waiting,
       ...(pending.tasks.length > 0 ? { tasks: pending.tasks } : {}), ...(pending.wakes.length > 0 ? { wakes: pending.wakes } : {}),
+      ...(b.sessionLane === true ? { sessionLane: true as const } : {}),
     };
   }
   if (e.path === "/hook/failure") return { ...base, event: "stop_failure", error: textOf(b.error_type ?? b.error ?? "unknown").slice(0, 60) || "unknown" };

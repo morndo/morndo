@@ -21,7 +21,7 @@ import { DeliveryStore } from "../deliveries/store.ts";
 import { agentPaneView, agentTranscripts, draftSaver } from "../deliveries/views.ts";
 import type { Logger } from "../log.ts";
 import { agentPaths } from "../paths.ts";
-import { SessionDaemon } from "../sessions/daemon.ts";
+import { SessionDaemon, sessionsPermitted } from "../sessions/daemon.ts";
 import { killOnce, wallClock, type TestHooks } from "../test-hooks.ts";
 import { DoneKeys } from "./done-keys.ts";
 import { OpExecutor } from "./executor.ts";
@@ -93,6 +93,7 @@ export function createOpsRuntime(o: RuntimeOptions): OpsRuntime {
   const panes = agentPaneView({ inventory, tmux });
   const sessiond = new SessionDaemon({
     node: config.node, home: config.home, stateDir: paths.stateDir, log: o.log,
+    protected: config.policy.protected, reads: sessionsPermitted(config.policy.ops),
     ...(config.policy.sessiond !== undefined ? { sessiond: config.policy.sessiond } : {}),
   });
   const ops = buildOps({

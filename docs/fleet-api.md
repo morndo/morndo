@@ -939,7 +939,7 @@ Each change to a Run is a `run` event on `/v1/events` (§9), `{ t: "run", node, 
 | `session.setPermissionMode` | `{ as, sessionId, mode }` | `{ ok: true }` | yes |
 | `session.history` | `{ as, sessionId }` | `{ items, more }`. An item over 64 KiB is cut and marked truncated | none |
 | `session.item` | `{ as, sessionId, itemId }` | `{ item }` whole, including text a history page cut, and every other field the daemon sent (a `toolUse`'s `input`, `toolName` and `toolUseId`; a `toolResult`'s `text` and `isError`). `itemId` is the daemon's own name (it may contain `:`): a non-empty string of at most 256 characters with no control characters. `kind` is at most 200 characters | none |
-| `session.action` | `{ as, sessionId, actionId }` | `{ action: { actionId, kind, input? } }` | yes |
+| `session.action` | `{ as, sessionId, actionId }` | `{ action: { actionId, kind, input? } }` | none |
 | `session.input` | `{ as, sessionId, data }` base64 | `{ ok: true }` | none |
 | `session.resize` | `{ as, sessionId, cols, rows }` | `{ ok: true }` | none |
 
@@ -956,7 +956,7 @@ Each change to a Run is a `run` event on `/v1/events` (§9), `{ t: "run", node, 
 - It never falls back to `launch` quietly. A node without engines, a role nothing can fill now, a provider with no launch command there, or the engine layer switched off: `denied`, nothing started. An unknown role: `bad_args`.
 - The answer's `engine` says what ran: `{ entry, role?, skipped? }`. `skipped` lists what the resolver passed over first, each with its reason; when it isn't empty, the fleet raises `engine_fallback` (§14). The audit row of the start keeps the `role` or `engine`, the `reason` and the entry that ran (`ran`).
 
-**`lane.stop`.** The default, `exit`, types `/exit` the way a delivery is typed and answers Claude Code's exit prompt. It then answers once the window has closed or is back at its shell, or with `uncertain` after 30 s. A window left at its shell is closed before the answer unless `keepWindow` is `true`. `kill` closes the window. Names in the policy's `protected` list (default `["manager"]`) are refused with `denied`.
+**`lane.stop`.** The default, `exit`, types `/exit` the way a delivery is typed and answers Claude Code's exit prompt. It then answers once the window has closed or is back at its shell, or with `uncertain` after 30 s. A window left at its shell is closed before the answer unless `keepWindow` is `true`. `kill` closes the window. Names in the policy's `protected` list (default `["manager"]`) are refused with `denied`. The same list refuses `session.stop`, `session.remove`, `session.setModel` and `session.setPermissionMode` on a session lane whose title is one of those names.
 
 ```example op-inventory
 POST /v1/op
@@ -1359,7 +1359,7 @@ The calls, as `POST /v1/op` bodies. They are not `example` blocks: the example f
 { "node": "n1", "op": "session.setPermissionMode", "args": { "as": { "personId": "ada-lane" }, "sessionId": "3f1c2d4e-5b6a-4c7d-8e9f-0a1b2c3d4e5f", "mode": "default" }, "key": "hub:mode" }
 { "node": "n1", "op": "session.history", "args": { "as": { "personId": "ada-lane" }, "sessionId": "3f1c2d4e-5b6a-4c7d-8e9f-0a1b2c3d4e5f" } }
 { "node": "n1", "op": "session.item", "args": { "as": { "personId": "ada-lane" }, "sessionId": "3f1c2d4e-5b6a-4c7d-8e9f-0a1b2c3d4e5f", "itemId": "item-1" } }
-{ "node": "n1", "op": "session.action", "args": { "as": { "personId": "ada-lane" }, "sessionId": "3f1c2d4e-5b6a-4c7d-8e9f-0a1b2c3d4e5f", "actionId": "act-1" }, "key": "hub:action" }
+{ "node": "n1", "op": "session.action", "args": { "as": { "personId": "ada-lane" }, "sessionId": "3f1c2d4e-5b6a-4c7d-8e9f-0a1b2c3d4e5f", "actionId": "act-1" } }
 { "node": "n1", "op": "session.input", "args": { "as": { "personId": "ada-lane" }, "sessionId": "3f1c2d4e-5b6a-4c7d-8e9f-0a1b2c3d4e5f", "data": "aGk=" } }
 { "node": "n1", "op": "session.resize", "args": { "as": { "personId": "ada-lane" }, "sessionId": "3f1c2d4e-5b6a-4c7d-8e9f-0a1b2c3d4e5f", "cols": 80, "rows": 24 } }
 ```

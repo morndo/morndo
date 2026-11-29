@@ -323,8 +323,8 @@ export type Health = { memTotal: number; memAvailable: number; psiSome10: number
   // reads as null, never as a malformed health.
   update?: NodeUpdateHealth;
   // The session daemon on this node: up with the version it answered, down when it is installed and not answering,
-  // absent when it is not installed. Older nodes omit it.
-  sessiond?: { state: "up"; version: string } | { state: "down"; reason: string } | { state: "absent" };
+  // stuck when it accepted the connection and stopped answering, absent when it is not installed. Older nodes omit it.
+  sessiond?: { state: "up"; version: string } | { state: "down"; reason: string } | { state: "stuck"; reason: string } | { state: "absent" };
 };
 
 // The status word the fleet gives a node (fleet clients §2.3): online, its agent connected; stale, its health went
@@ -371,7 +371,9 @@ export type LaneEvent = { v: 1; t: "lane"; seq: number; event: LaneEventName; no
   waitingOn?: string; until?: number; reason?: "waiting" | "no_status" | "no_turn_end"; since?: number; stalls?: number;
   // ADR-0032 (R6): what a `finished` left pending, at most 8 of each: a background task by its type and a redacted
   // description of at most 80 characters, a wake-up by its schedule. Never a command or a prompt.
-  tasks?: PendingTask[]; wakes?: PendingWake[] };
+  tasks?: PendingTask[]; wakes?: PendingWake[];
+  // A session lane's turn end. The hook carried the status; a missing one is not the no-status deadline.
+  sessionLane?: true };
 
 // A lane's Run as the fleet derives it (ADR-0032; domain run.ts): GET /v1/runs and the `run` event.
 export type RunView = Run;
@@ -745,6 +747,7 @@ const HealthSchema = z.object({
   sessiond: z.exactOptional(z.discriminatedUnion("state", [
     z.object({ state: z.literal("up"), version: label() }),
     z.object({ state: z.literal("down"), reason: z.string().check(z.minLength(1), z.maxLength(500)) }),
+    z.object({ state: z.literal("stuck"), reason: z.string().check(z.minLength(1), z.maxLength(500)) }),
     z.object({ state: z.literal("absent") }),
   ])),
 });
@@ -771,6 +774,7 @@ export const LaneEventSchema = z.object({
   waitingOn: z.exactOptional(text()), until: z.exactOptional(z.number()), reason: z.exactOptional(z.enum(["waiting", "no_status", "no_turn_end"])),
   since: z.exactOptional(z.number()), stalls: z.exactOptional(count()),
   tasks: z.exactOptional(z.array(PendingTaskSchema).check(z.maxLength(8))), wakes: z.exactOptional(z.array(PendingWakeSchema).check(z.maxLength(8))),
+  sessionLane: z.exactOptional(z.literal(true)),
 });
 const RUN_WAIT = z.discriminatedUnion("on", [
   z.object({ on: z.literal("background"), tasks: z.array(PendingTaskSchema).check(z.maxLength(8)) }),
@@ -859,6 +863,8 @@ export const EvHook = z.object({ v, t: z.literal("ev.hook"), event: HookEventSch
 export const EvInventory = z.object({
   v, t: z.literal("ev.inventory"), panes: z.array(PaneSchema), invVersion: count(),
   sessions: z.exactOptional(z.array(SessionSummarySchema)),
+  // Live sessions that did not fit this frame. Absent when every live session is listed.
+  sessionsOmitted: z.exactOptional(count()),
 });
 export const EvHealth = z.object({ v, t: z.literal("ev.health"), health: HealthSchema });
 // The latest state of one delivery (fleet clients §4.4): on every change, and after every (re)connect for each one not

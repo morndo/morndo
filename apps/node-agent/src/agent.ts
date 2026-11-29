@@ -27,6 +27,7 @@
 import { randomUUID } from "node:crypto";
 import { fleetRecord } from "@morndo/domain";
 import { CAP_LONG_TEXT, CAP_PARTS, CAP_ROLLOUT, CAP_SESSIONS, CAP_UPDATE, ERROR_EXECUTED, LIMITS, type AgentMessage, type Delivery, type Health, type OpError } from "@morndo/protocol";
+import { sessionsPermitted } from "./sessions/daemon.ts";
 import { healthProbe, tmuxAdapter } from "@morndo/node-ops";
 import { Flight, HoldWatch, holdFile, productVersion } from "@morndo/service-kit";
 import { ConfigError, isOpName, jobLimits, jobsConfigProblem, jobTimeouts, type AgentConfig } from "./config.ts";
@@ -207,7 +208,11 @@ export async function startAgent(o: AgentOptions): Promise<RunningAgent> {
     },
     ...(o.pollMs !== undefined ? { pollMs: o.pollMs } : {}),
     ...(o.healthMs !== undefined ? { healthMs: o.healthMs } : {}),
-    sessions: () => ops.sessiond.summaries(),
+    sessions: async () => {
+      const sessions = await ops.sessiond.summaries();
+      const omitted = ops.sessiond.sessionsOmitted();
+      return omitted > 0 ? { sessions, omitted } : sessions;
+    },
   });
   ops.sessiond.attach({
     spool, kick: () => sender.kick(), emit: m => { deliver(m); }, now: ops.now,
@@ -337,7 +342,8 @@ export async function startAgent(o: AgentOptions): Promise<RunningAgent> {
     // only when the updater is installed here and the policy allows update.apply — a node that cannot apply says
     // so, and the fleet sends it no update.apply (updates §7).
     caps: [
-      ...config.policy.ops, CAP_LONG_TEXT, CAP_ROLLOUT, CAP_SESSIONS,
+      ...config.policy.ops, CAP_LONG_TEXT, CAP_ROLLOUT,
+      ...(sessionsPermitted(config.policy.ops) ? [CAP_SESSIONS] : []),
       ...(config.policy.ops.includes("update.apply") && updaterInstalled(config.home) ? [CAP_UPDATE] : []),
     ], log,
     claudeVersion: () => [...sessions().values()].find(s => s.version)?.version ?? null,
@@ -361,7 +367,7 @@ export async function startAgent(o: AgentOptions): Promise<RunningAgent> {
       }).catch((e: unknown) => { log.warn("nothing replayed after this welcome (the rows could not be read); the next welcome replays", e); });
     },
     onRequest: m => { answer(m).catch((e: unknown) => log.error("answering a request failed", e)); },
-    onSession: m => { void ops.sessiond.onFleet(m); },
+    onSession: m => { if (sessionsPermitted(config.policy.ops)) void ops.sessiond.onFleet(m); },
     onBadRequest: (id, op) => {
       send(errorRes(id, isOpName(op)
         ? { code: "bad_args", executed: ERROR_EXECUTED.bad_args, message: "a request that doesn't fit its op" }

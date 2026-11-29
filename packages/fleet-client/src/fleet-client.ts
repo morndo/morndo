@@ -481,8 +481,9 @@ export class FleetClient {
     };
   }
 
-  // One session's stream (ADR-0046, WS /v1/sessions). A dropped socket subscribes again from the last event's seq plus
-  // one. A snapshot does not move that seq. `close` stops the reconnects.
+  // One session's stream (ADR-0046, WS /v1/sessions). A dropped socket subscribes again from the last seq handed on,
+  // plus one. A snapshot that names the session's lastSeq moves that floor, so events it already holds are not handed
+  // again. `removed` ends the stream. `close` stops the reconnects.
   sessions(o: {
     node: string; sessionId: string; fromSeq?: number;
     onSnapshot: (snapshot: unknown) => void;
@@ -511,11 +512,20 @@ export class FleetClient {
         try { v = JSON.parse(raw.toString("utf8")); } catch { this.#log.warn("fleet sessions: a frame that isn't JSON, ignored"); return; }
         if (!isRecord(v) || typeof v.t !== "string") return;
         try {
-          if (v.t === "snapshot") o.onSnapshot(v.snapshot);
-          else if (v.t === "ev" && typeof v.seq === "number") {
+          if (v.t === "snapshot") {
+            const snap = isRecord(v.snapshot) && isRecord(v.snapshot.session) ? v.snapshot.session : null;
+            const floor = snap && typeof snap.lastSeq === "number" ? snap.lastSeq : null;
+            if (floor !== null && (lastSeq === null || floor > lastSeq)) lastSeq = floor;
+            o.onSnapshot(v.snapshot);
+          } else if (v.t === "ev" && typeof v.seq === "number") {
+            if (lastSeq !== null && v.seq <= lastSeq) return;
             lastSeq = v.seq;
             o.onEvent({ seq: v.seq, event: v.event });
-          } else if (v.t === "end") o.onEnd({ reason: typeof v.reason === "string" ? v.reason : "resync" });
+          } else if (v.t === "end") {
+            const reason = typeof v.reason === "string" ? v.reason : "resync";
+            if (reason === "removed") { stopped = true; ws.close(); }
+            o.onEnd({ reason });
+          }
         } catch (e) { this.#log.error("fleet sessions: a listener failed", e); }
       });
       ws.on("error", e => this.#log.warn(`fleet sessions: ${e.message}`));
