@@ -105,6 +105,28 @@ enum Clock {
 
     /// A message's time on this Mac's clock.
     static func local(_ timestamp: Cockpit.Timestamp) -> String? {
-        timestamp.date?.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits).locale(Locale(identifier: "en_GB")))
+        timestamp.date.map(localTime)
+    }
+
+    /// "08:12": a moment on this Mac's clock.
+    static func localTime(_ date: Date) -> String {
+        date.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits).locale(Locale(identifier: "en_GB")))
+    }
+
+    /// When a lane opened, on the clock it is written in, against the hub's now: "today, 02:10", "yesterday, 18:40",
+    /// "Friday, 17:30", "20 Nov, 09:00".
+    static func openedWords(_ opened: Cockpit.Timestamp, now: Date) -> String? {
+        guard let wall = wall(opened), let time = hourMinute(opened) else { return nil }
+        var zoned = Calendar(identifier: .gregorian)
+        zoned.timeZone = TimeZone(secondsFromGMT: offset(opened)) ?? .gmt
+        let today = zoned.dateComponents([.year, .month, .day], from: now)
+        let n = Wall(year: today.year ?? 0, month: today.month ?? 0, day: today.day ?? 0, hour: 0, minute: 0)
+        let days = calendar.dateComponents([.day], from: date(wall), to: date(n)).day ?? 0
+        switch days {
+        case 0: return "today, \(time)"
+        case 1: return "yesterday, \(time)"
+        case 2...6: return "\(weekday(wall)), \(time)"
+        default: return "\(wall.day) \(months[wall.month - 1]), \(time)"
+        }
     }
 }
