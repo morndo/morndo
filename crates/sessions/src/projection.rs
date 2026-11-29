@@ -97,7 +97,7 @@ impl Projection {
                     self.info.waiting_since = None;
                 }
                 self.info.state = *state;
-            },
+            }
             Event::Started { pid } => {
                 self.info.pid = Some(*pid);
                 self.info.exit = None;
@@ -491,20 +491,32 @@ mod tests {
             session_id: "s1".into(),
             seq: 1,
             at: Timestamp("2026-11-28T12:04:00.000Z".into()),
-            event: Event::State { state: SessionState::Waiting },
+            event: Event::State {
+                state: SessionState::Waiting,
+            },
         });
         assert_eq!(
-            projection.info().waiting_since.as_ref().map(|t| t.0.as_str()),
+            projection
+                .info()
+                .waiting_since
+                .as_ref()
+                .map(|t| t.0.as_str()),
             Some("2026-11-28T12:04:00.000Z")
         );
         projection.apply(&EventEnvelope {
             session_id: "s1".into(),
             seq: 2,
             at: Timestamp("2026-11-28T12:04:00.000Z".into()),
-            event: Event::State { state: SessionState::Waiting },
+            event: Event::State {
+                state: SessionState::Waiting,
+            },
         });
         assert_eq!(
-            projection.info().waiting_since.as_ref().map(|t| t.0.as_str()),
+            projection
+                .info()
+                .waiting_since
+                .as_ref()
+                .map(|t| t.0.as_str()),
             Some("2026-11-28T12:04:00.000Z"),
             "a second waiting event does not move the start"
         );
@@ -512,7 +524,9 @@ mod tests {
             session_id: "s1".into(),
             seq: 3,
             at: Timestamp("2026-11-28T12:09:00.000Z".into()),
-            event: Event::State { state: SessionState::Idle },
+            event: Event::State {
+                state: SessionState::Idle,
+            },
         });
         assert!(projection.info().waiting_since.is_none());
         assert_eq!(projection.info().account.as_deref(), Some("work"));
