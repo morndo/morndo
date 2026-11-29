@@ -42,22 +42,22 @@ final class LaneTests: XCTestCase {
     }
 
     /// ⌘K → New lane starts a Claude Code lane; its page streams the answer as it arrives.
+    /// (Look round 03: New lane is the palette; the topic is its row, Return files, the receipt's Open opens the lane.)
     @MainActor func testNewLaneStreams() async throws {
         let gtm = try await Pool.fresh("gtm", sessions: true)
         let app = launchApp(gtm: gtm)
         waitExists(app.el("brief.page"))
         app.typeKey("k", modifierFlags: .command)
-        let newLane = app.all(prefix: "palette.row.").first { $0.label.contains("New lane") }
-        XCTAssertNotNil(newLane)
-        newLane?.click()
-        waitExists(app.el("newLane.sheet"))
-        let text = app.el("newLane.text")
-        text.click()
-        text.typeText("SCENARIO hello")
-        app.el("newLane.topic").click()
-        app.menuItems["Content"].click()
-        waitText(app.el("newLane.engine"), contains: "Claude Code")
-        app.el("newLane.start").click()
+        waitExists(app.el("palette.field"))
+        let content = app.all(prefix: "palette.row.").first { $0.label.contains("New lane in Content") }
+        XCTAssertNotNil(content)
+        content?.click()
+        waitText(app.el("palette.topic"), contains: "Content")
+        app.typeText("SCENARIO hello")
+        app.typeKey(.return, modifierFlags: [])
+        let open = app.el("shell.toast.open")
+        waitExists(open, timeout: 10)
+        open.click()
         waitExists(app.el("lane.page"), timeout: 10)
         waitConversation(app, contains: "SCENARIO hello")
         waitConversation(app, contains: "Hello from the fake. Ünïcödé ✓ 日本語 🙂")

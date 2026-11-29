@@ -46,10 +46,6 @@ final class AppModel {
     private(set) var palette: PaletteModel
     private(set) var decision: DecisionModel?
     private(set) var lane: LaneModel?
-    var newLaneOpen = false
-    private(set) var newLaneText = ""
-    /// Set when Start files a lane, so the sheet's dismissal can put the keyboard in that lane's composer.
-    private var armComposerOnSheetClose = false
     private var composerClaim = 0
     private(set) var workspace: Cockpit.WorkspaceView?
     /// Everyone in the workspace (`/members`), when this reader may read it (only the owner may); empty otherwise.
@@ -64,6 +60,8 @@ final class AppModel {
     private(set) var directionFailure: String?
     private(set) var paletteOpen = false
     private(set) var toast: String?
+    /// The lane a receipt toast opens ("Open"), when it is about one.
+    private(set) var toastLane: Cockpit.LaneId?
     /// Said quietly when a link names a place the viewer may not open, or that is not there.
     private(set) var linkNotice: String?
     private(set) var linkCheckNotice: String?
@@ -146,7 +144,6 @@ final class AppModel {
     private func connect(_ module: Module) {
         lane?.close()
         lane = nil
-        newLaneOpen = false
         subscription?.cancel()
         subscription = nil
         hub.actionKeys.observeUnreachable(nil)
@@ -170,7 +167,7 @@ final class AppModel {
         brief = BriefModel(hub: next)
         queue = QueueModel(hub: next)
         chat = ChatModel(hub: next)
-        palette = PaletteModel(hub: next)
+        palette = PaletteModel(hub: next, module: module)
         decision = nil
         workspace = nil
         members = []
@@ -574,7 +571,6 @@ final class AppModel {
 
     private func closeOverlays() {
         paletteOpen = false
-        newLaneOpen = false
         // A chat kept as a sidebar stays, on the new page's thread.
         if chatDocked {
             chat.open(page)
@@ -661,8 +657,11 @@ final class AppModel {
         Task { await chat.load() }
     }
 
+    /// New lane: the palette, from the sidebar's row, ⌘K or a skill's pin (its command filled in). On a topic's page
+    /// it starts with that topic chosen.
     func openPalette(query: String = "") {
-        palette.query = query
+        let topic: Cockpit.TopicId? = if case .topic(let id) = page { id } else { nil }
+        palette.open(query: query, topic: topic, groups: sidebar.view?.groups ?? [])
         paletteOpen = true
         Task { await palette.load() }
     }
@@ -681,20 +680,17 @@ final class AppModel {
         return false
     }
 
-    /// Return in the palette.
+    /// Return in the palette. A lane filed (or a skill run) is said in a receipt with a way to open it, and the palette
+    /// stays open for the next one: Escape closes it.
     func runPalette() async {
-        let rows = palette.visibleRows
-        if !rows.indices.contains(palette.selection) || rows[palette.selection].action == .newLane {
-            openNewLane(text: palette.query)
-            return
-        }
+        let current = session
         let outcome = await palette.run()
+        guard current == session else { return }
         switch outcome {
         case .filed, .ranSkill:
-            paletteOpen = false
-            if let receipt = palette.receipt { show(toast: receipt) }
+            show(toast: palette.receipt.map(receiptWords) ?? "Filed as its own lane. It shows in the sidebar.", lane: palette.filedLane)
             await refresh([.sidebar, .brief])
-        case .pickedEngine, .needsWords, .failed, .busy:
+        case .choseEngine, .choseTopic, .needsWords, .failed, .busy:
             break
         }
     }
@@ -730,29 +726,12 @@ final class AppModel {
         return "Filed. The Manager keeps it until it knows where it belongs."
     }
 
-    func openNewLane(text: String = "") {
-        armComposerOnSheetClose = false
-        paletteOpen = false
-        newLaneText = text
-        newLaneOpen = true
-    }
-
-    /// The new-lane sheet finished closing. When Start filed the lane, the keyboard belongs in its composer.
-    func composerAfterSheet() {
-        guard armComposerOnSheetClose else { return }
-        armComposerOnSheetClose = false
-        scheduleComposerFocus()
-    }
-
-    func fileLane(text: String, topic: Cockpit.TopicId?, engine: Cockpit.SessionEngine) async throws {
-        let current = session
-        let result = try await hub.send(.laneFile(.init(engine: engine, model: palette.engine, text: text, topicId: topic)))
-        guard current == session else { return }
-        guard let id = result?.laneId else { throw HubFailure.undecodable("lane.file") }
+    /// The receipt's Open: the lane it filed, with the keyboard in its composer.
+    func openToastLane() {
+        guard let id = toastLane else { return }
+        dismissToast()
         navigate(to: .lane(id))
-        armComposerOnSheetClose = true
         scheduleComposerFocus()
-        await refresh([.sidebar, .brief])
     }
 
     private func scheduleComposerFocus() {
@@ -780,16 +759,20 @@ final class AppModel {
         return (tree.managerLanes + tree.groups.flatMap(\.lanes)).filter(Self.needsYou)
     }
 
-    func show(toast text: String) {
+    func show(toast text: String, lane: Cockpit.LaneId? = nil) {
         toast = text
+        toastLane = lane
         toastTask?.cancel()
         toastTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(5))
-            if !Task.isCancelled { self?.toast = nil }
+            try? await Task.sleep(for: .seconds(lane == nil ? 5 : 8))
+            if !Task.isCancelled { self?.toast = nil; self?.toastLane = nil }
         }
     }
 
-    func dismissToast() { toast = nil }
+    func dismissToast() {
+        toast = nil
+        toastLane = nil
+    }
 
     // MARK: Sidebar width
 

@@ -111,7 +111,7 @@ struct SidebarPane: View {
             if let lanes = model.sidebar.view?.managerLanes, !lanes.isEmpty {
                 kids(lanes, in: nil)
             }
-            SidebarRow(id: "sidebar.newLane", icon: "plus", name: "New lane", style: .quiet, trailing: .keys("\u{2318}K")) { model.openNewLane() }
+            SidebarRow(id: "sidebar.newLane", icon: "plus", name: "New lane", style: .quiet, trailing: .keys("\u{2318}K")) { model.openPalette() }
             if let view = model.sidebar.view, !view.groups.isEmpty {
                 SectionHead(title: SidebarModel.sectionTitle(kindWord: view.kindWord, module: model.module))
             }

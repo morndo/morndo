@@ -10,8 +10,8 @@ import SwiftUI
 ///
 /// Steps: "brief", "decide", "decision:<id>", "chat", "palette", "type:<text>", "close", "approve:<id>",
 /// "open:<place>" (any place the app opens: brief, decide, decision/<id>, lane/<id>, topic/<id>, manager, settings,
-/// skills, drafts, with gtm/ or dev/ before it for a module), "newlane" (New lane) and "change" (Change something on
-/// the open decision).
+/// skills, drafts, with gtm/ or dev/ before it for a module), "newlane" (New lane, the palette as the sidebar's row
+/// opens it) and "change" (Change something on the open decision).
 @MainActor
 enum DebugSnapshots {
     static func runIfRequested(model: AppModel) {
@@ -28,14 +28,14 @@ enum DebugSnapshots {
                 case step == "chat": model.toggleChat()
                 case step == "palette": model.openPalette()
                 case step.hasPrefix("type:"): model.palette.query = String(step.dropFirst(5))
-                case step == "close": if model.newLaneOpen { model.newLaneOpen = false } else { _ = model.escape() }
+                case step == "close": _ = model.escape()
                 case step.hasPrefix("approve:"): await model.brief.approve(Cockpit.DecisionId(String(step.dropFirst(8))))
                 case step.hasPrefix("open:"):
                     if let place = place(String(step.dropFirst(5))) {
                         if let module = place.module, module != model.module { await model.switchModule(to: module) }
                         model.navigate(to: place.page)
                     }
-                case step == "newlane": model.openNewLane()
+                case step == "newlane": model.openPalette()
                 case step == "change":
                     if let decision = model.decision {
                         decision.dismissFailure()
