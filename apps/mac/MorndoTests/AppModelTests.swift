@@ -21,7 +21,7 @@ import Testing
         #expect(model.sidebar.view != nil)
         #expect(model.brief.view != nil)
         #expect(hub.listenerCount == 1, "one feed subscription")
-        #expect(model.breadcrumb == ["Go-to-market", "Brief"])
+        #expect(model.breadcrumb == ["Brief", "Monday 16 November"], "the brief is named by its day")
     }
 
     @Test func theViewerIsPassedToTheHub() async {
@@ -41,7 +41,7 @@ import Testing
         #expect(gtm.closed || gtm.listenerCount == 0, "the old feed is let go")
         #expect(dev.listenerCount == 1)
         #expect(model.page == .brief, "a switch lands on the new module's brief")
-        #expect(model.breadcrumb == ["Development", "Brief"])
+        #expect(model.breadcrumb == ["Brief", "Monday 16 November"])
     }
 
     @Test func aModuleWithoutAHubUrlCannotBeSwitchedTo() async {

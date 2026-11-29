@@ -561,6 +561,8 @@ final class AppModel {
 
     var breadcrumb: [String] {
         switch page {
+        // "Brief / Monday 16 November": the edition's day, on the workspace's clock.
+        case .brief: ["Brief"] + (brief.view.flatMap { Clock.longDay($0.at) }.map { [$0] } ?? [])
         case .decision: decision?.breadcrumb ?? ["Decide", "Decision"]
         case .topic(let id): [module.name, sidebar.view?.groups.first(where: { $0.id == id })?.name ?? page.title]
         case .lane(let id): [module.name, sidebar.view?.groups.flatMap(\.lanes).first(where: { $0.id == id })?.title ?? page.title]

@@ -59,9 +59,19 @@ enum Fonts {
         .system(size: size, design: .monospaced)
     }
 
-    /// The extra space between lines that gives a line height of `multiple` times the size.
+    /// The extra space between lines of the system's monospaced face (`mono`) for a line height of `multiple` times the
+    /// size, from the face's own line height.
+    static func monoLineSpacing(size: CGFloat, multiple: CGFloat) -> CGFloat {
+        natural(NSFont.monospacedSystemFont(ofSize: size, weight: .regular), lineHeight: size * multiple)
+    }
+
+    /// The extra space between lines that gives a line height of `multiple` times the size, as CSS sets it: the face's
+    /// own line height (Newsreader's is its size, Schibsted Grotesk's about 1.23 times it) plus what is missing.
     static func lineSpacing(size: CGFloat, multiple: CGFloat, serif: Bool = false) -> CGFloat {
-        let natural = serif ? size * 1.28 : size * 1.25
-        return max(0, size * multiple - natural)
+        natural(nsFont(serif ? serifRegular : sansRegular, size: size, weight: 400, optical: serif), lineHeight: size * multiple)
+    }
+
+    private static func natural(_ font: NSFont, lineHeight: CGFloat) -> CGFloat {
+        max(0, lineHeight - (font.ascender - font.descender + font.leading))
     }
 }
