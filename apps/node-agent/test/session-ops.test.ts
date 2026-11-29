@@ -2,9 +2,10 @@
 // refusal below is the op's own code; today the executor answers unknown_op because the ops are not wired.
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { mkdirSync, statSync, writeFileSync } from "node:fs";
+import { delimiter, join, sep } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { parsePolicy } from "../src/config.ts";
 import type { Reply } from "../src/ops/executor.ts";
 import { CHECK } from "../src/ops/args.ts";
 import { startFakeSessiond, type FakeSessiond } from "./fake-sessiond.ts";
@@ -35,11 +36,12 @@ afterEach(async () => {
   }
 });
 
-type World = { home: string; work: string; daemon: FakeSessiond; h: Harness };
+type World = { home: string; work: string; daemon: FakeSessiond; h: Harness; lanesRoot: string };
 
-async function world(o: { refuse?: boolean; account?: string } = {}): Promise<World> {
+async function world(o: { refuse?: boolean; account?: string; lanesRoot?: string } = {}): Promise<World> {
   const { home, cleanup } = tempHome("morndo-sop-");
   const work = join(home, "work");
+  const lanesRoot = o.lanesRoot === undefined ? join(home, "Morndo", "lanes") : join(home, o.lanesRoot);
   mkdirSync(work, { recursive: true });
   if (o.account) mkdirSync(join(home, ".claude-accounts", o.account), { recursive: true });
   const bin = join(home, ".local", "bin");
@@ -49,13 +51,21 @@ async function world(o: { refuse?: boolean; account?: string } = {}): Promise<Wo
   process.env.PATH = `${bin}${delimiter}${process.env.PATH ?? ""}`;
   const daemon = await startFakeSessiond(join("/tmp", `sd-${randomBytes(3).toString("hex")}`, "s.sock"), { refuse: o.refuse === true });
   process.env.MORNDO_SESSIOND_SOCKET = daemon.socketPath;
-  const h = opsHarness({ home, socket: `s${randomBytes(3).toString("hex")}` });
+  const h = opsHarness({
+    home, socket: `s${randomBytes(3).toString("hex")}`,
+    ...(o.lanesRoot !== undefined ? { policy: { lanesRoot } } : {}),
+  });
   if (!o.refuse) {
     const listed = await daemon.direct("session.list", {});
     if (!listed || typeof listed !== "object" || !("sessions" in listed)) throw new Error("the in-process session daemon did not answer session.list");
   }
   stops.push(async () => { h.close(); await daemon.close(); cleanup(); });
-  return { home, work, daemon, h };
+  return { home, work, daemon, h, lanesRoot };
+}
+
+function createdCwd(daemon: FakeSessiond): string | null {
+  const call = daemon.calls.find(c => c.method === "session.create");
+  return typeof call?.params.cwd === "string" ? call.params.cwd : null;
 }
 
 function shown(reply: Reply): string {
@@ -246,6 +256,42 @@ describe("session ops against the daemon", () => {
     expect(resize.ok, shown(resize)).toBe(true);
     expect(daemon.calls.filter(c => c.method === "session.input").map(c => c.params.data)).toEqual(["aGk="]);
     expect(daemon.calls.filter(c => c.method === "session.resize").map(c => ({ cols: c.params.cols, rows: c.params.rows }))).toEqual([{ cols: 100, rows: 40 }]);
+  });
+
+  it("makes a private folder under the lanes root when create names none, and the session runs there", async () => {
+    const { daemon, h, lanesRoot } = await world();
+    const reply = await h.call("session.create", { as: AS, title: "notes", engine: "claude" }, { key: "hub:fresh" });
+    expect(reply.ok, shown(reply)).toBe(true);
+    const cwd = createdCwd(daemon);
+    expect(typeof cwd).toBe("string");
+    if (cwd === null) return;
+    expect(cwd.startsWith(`${lanesRoot}${sep}`), "the session runs in the folder the node made under its lanes root").toBe(true);
+    const st = statSync(cwd);
+    expect(st.isDirectory()).toBe(true);
+    expect(st.mode & 0o777).toBe(0o700);
+  });
+
+  it("makes that folder under the lanes root the node is set to", async () => {
+    const { daemon, h, lanesRoot } = await world({ lanesRoot: "annex-lanes" });
+    expect(parsePolicy({ lanesRoot }, "policy.json").lanesRoot).toBe(lanesRoot);
+    expect(() => parsePolicy({ lanesRoot: "annex-lanes" }, "policy.json")).toThrow(/absolute path/);
+    const reply = await h.call("session.create", { as: AS, title: "notes", engine: "pty" }, { key: "hub:root" });
+    expect(reply.ok, shown(reply)).toBe(true);
+    const cwd = createdCwd(daemon);
+    expect(cwd?.startsWith(`${lanesRoot}${sep}`), "a configured lanes root is the folder's parent").toBe(true);
+  });
+
+  it("still refuses a named folder that is missing or denied", async () => {
+    const { home, h, daemon } = await world();
+    const ssh = join(home, ".ssh");
+    mkdirSync(ssh);
+    const denied = await h.call("session.create", { as: AS, title: "notes", cwd: ssh, engine: "claude" }, { key: "hub:named-denied" });
+    expect(denied.ok, shown(denied)).toBe(false);
+    if (!denied.ok) expect(denied.error).toMatchObject({ code: "denied", executed: "no" });
+    const missing = await h.call("session.create", { as: AS, title: "notes", cwd: join(home, "missing-dir"), engine: "claude" }, { key: "hub:named-missing" });
+    expect(missing.ok, shown(missing)).toBe(false);
+    if (!missing.ok) expect(missing.error.code).toBe("bad_args");
+    expect(daemon.calls.filter(c => c.method === "session.create")).toHaveLength(0);
   });
 
   it("rejects a key on session.input and session.resize", async () => {

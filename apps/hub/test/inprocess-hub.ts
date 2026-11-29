@@ -84,7 +84,7 @@ export async function startInProcessHub(o: {
   // `journal`: the revocation journal, built on this hub's store (a test's own). Absent: nothing is journalled.
   journal?: (store: Store) => RevocationJournal;
   requireProxyIdentity?: boolean; principalLogin?: string | null; managerWindow?: string;
-  // `officeName`: MORNDO_OFFICE_NAME for this hub. Absent, or null: unset, so the hub uses the host name.
+  // `officeName`: MORNDO_OFFICE_NAME for this hub. Absent, or null: unset, so the workspace uses the host name and me is You.
   officeName?: string | null;
   // `fleetSocket`: this hub's fleet, the absolute path MORNDO_FLEET_SOCKET is for the process. A test with a fleet
   // passes it, and it is set on the config. Without one, the property stays off the config.

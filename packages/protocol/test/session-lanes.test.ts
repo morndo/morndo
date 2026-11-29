@@ -98,6 +98,11 @@ describe("session lanes on the agent channel", () => {
     expect(z.safeParse(args, { ...createArgs, title: "a\u0001b" }).success).toBe(false);
     expect(z.safeParse(args, { ...createArgs, title: "n".repeat(201) }).success).toBe(false);
     expect(z.safeParse(args, { ...createArgs, title: "" }).success).toBe(false);
+    const { cwd: _cwd, ...withoutFolder } = createArgs;
+    const omitted = z.safeParse(args, withoutFolder);
+    expect(omitted.success, "session.create may omit cwd; the node makes the lane folder").toBe(true);
+    if (omitted.success) expect("cwd" in (omitted.data as object)).toBe(false);
+    expect(z.safeParse(args, { ...createArgs, cwd: "work/notes" }).success).toBe(false);
     expect(z.safeParse(result, { sessionId: SID, laneId: LANE }).success).toBe(true);
     // A send of 600 KiB still fits the op schema. The frame budget, not the schema, refuses it as too_large.
     const send = argsOf["session.send"];

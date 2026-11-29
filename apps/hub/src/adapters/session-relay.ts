@@ -1,6 +1,6 @@
 // The Mac app's session socket, one JSON-RPC text frame per message, over the fleet (ADR-0046).
 // The stand-in's method set. create, list, stop, restart and remove are not on this socket.
-// A person's `by` is the principal's display name; the fleet still hears the id `owner`.
+// An action's `by` and a message's author stay the id `owner`. The workspace's me names the principal.
 import type { WebSocket, RawData } from "ws";
 import type { CockpitSessions } from "../application/cockpit-sessions.ts";
 
@@ -22,15 +22,6 @@ function utf8(data: RawData): string {
   if (Buffer.isBuffer(data)) return data.toString("utf8");
   if (data instanceof ArrayBuffer) return Buffer.from(data).toString("utf8");
   return Buffer.concat(data).toString("utf8");
-}
-
-// The id `owner` is the fleet's person. The app shows the workspace's name for that person.
-function present(value: unknown, name: string): unknown {
-  if (Array.isArray(value)) return value.map(item => present(item, name));
-  if (!isRecord(value)) return value;
-  const out: Record<string, unknown> = {};
-  for (const [key, item] of Object.entries(value)) out[key] = key === "by" && item === "owner" ? name : present(item, name);
-  return out;
 }
 
 function lastSeq(snapshot: unknown): number {
@@ -83,12 +74,12 @@ export function relayCockpitSessions(ws: WebSocket, hub: CockpitSessions): () =>
           if (!hub.live(sessionId)) { endSub(sessionId); if (hasId) fail(id, FORBIDDEN, "This person cannot use that session."); return; }
           if (hasId) reply({
             jsonrpc: "2.0", id,
-            result: { mode: "snapshot", snapshot: present(snapshot, hub.displayName), nextSeq: lastSeq(snapshot) + 1 },
+            result: { mode: "snapshot", snapshot, nextSeq: lastSeq(snapshot) + 1 },
           });
         },
         event: event => {
           if (!hub.live(sessionId)) { endSub(sessionId); return; }
-          send(JSON.stringify({ jsonrpc: "2.0", method: "session.event", params: present(event, hub.displayName) }));
+          send(JSON.stringify({ jsonrpc: "2.0", method: "session.event", params: event }));
         },
         end: reason => {
           if (reason === "removed" || !hub.live(sessionId)) endSub(sessionId);
@@ -101,7 +92,7 @@ export function relayCockpitSessions(ws: WebSocket, hub: CockpitSessions): () =>
     void hub.call(live.node, method, params).then(value => {
       if (!hub.live(sessionId)) { endSub(sessionId); if (hasId) fail(id, FORBIDDEN, "This person cannot use that session."); return; }
       if (!hasId) return;
-      if (isRecord(value) && value.ok === true && "result" in value) reply({ jsonrpc: "2.0", id, result: present(value.result, hub.displayName) });
+      if (isRecord(value) && value.ok === true && "result" in value) reply({ jsonrpc: "2.0", id, result: value.result });
       else {
         const code = isRecord(value) && isRecord(value.error) && isRecord(value.error.detail) && typeof value.error.detail.rpcCode === "number"
           ? value.error.detail.rpcCode : -32000;

@@ -56,6 +56,12 @@ export function officeNameOf(configured: string | null, host: string): string {
   return name.length > 0 ? name : host;
 }
 
+// The principal's name on the workspace. The configured office name, or You when none is set. Never the host name.
+export function principalName(configured: string | null): string {
+  const name = configured?.trim() ?? "";
+  return name.length > 0 ? name : "You";
+}
+
 // The time_zone setting, or UTC when it is missing or blank.
 export function timeZoneOf(value: unknown): string {
   return typeof value === "string" && value.trim() !== "" ? value.trim() : "UTC";
@@ -120,13 +126,13 @@ function owner(name: string) {
 // Ink is the contract's default theme. Glass is unset, so the ink default is 25.
 const INK = { id: "ink" as const, name: "Ink", strength: 0, glass: null, effectiveGlass: 25 };
 
-export function workspaceView(input: { officeName: string; timezone: string }): WorkspaceView {
+export function workspaceView(input: { officeName: string; ownerName: string; timezone: string }): WorkspaceView {
   return {
     contractVersion: COCKPIT_CONTRACT_VERSION,
     chatMode: "floating",
     timezone: input.timezone,
     layout: { sidebarWidth: 280, chatWidth: 400 },
-    me: owner(input.officeName),
+    me: owner(input.ownerName),
     module: { id: "dev", name: "Development", icon: "dev", kindWord: "dev" },
     modules: [{ id: "dev", name: "Development", summary: "Lanes on this machine.", here: true }],
     workspace: { id: "office", name: input.officeName, theme: INK },

@@ -14,7 +14,7 @@ import { catchUp } from "../application/catchup.ts";
 import { chats, digest } from "../application/chats.ts";
 import { CockpitFeed, COCKPIT_PING_MS, COCKPIT_SOCKETS_PER_DEVICE, offerCockpitFrame, sidebarWorkerIds } from "../application/cockpit-feed.ts";
 import { appSignInQuery } from "../application/app-signin.ts";
-import { COCKPIT_CONTRACT_VERSION, cockpitErrorCode, cockpitProblem, officeNameOf } from "../application/cockpit.ts";
+import { COCKPIT_CONTRACT_VERSION, cockpitErrorCode, cockpitProblem } from "../application/cockpit.ts";
 import { startCockpitSessions, type CockpitSessions } from "../application/cockpit-sessions.ts";
 import { handleCockpit, writeCockpitError } from "./cockpit-routes.ts";
 import { relayCockpitSessions } from "./session-relay.ts";
@@ -1204,7 +1204,7 @@ export function startHttp(p: {
   const sessionsReady = (async () => {
     if (!config.fleetSocket) return;
     try {
-      const hub = await startCockpitSessions(config.fleetSocket, () => officeNameOf(config.officeName, hostname()));
+      const hub = await startCockpitSessions(config.fleetSocket);
       sessions = hub;
       escalations.bindSessionAnswer(ask => hub.answer(ask));
     } catch (error) {

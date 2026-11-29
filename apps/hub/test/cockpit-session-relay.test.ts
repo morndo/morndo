@@ -311,7 +311,7 @@ describe("the hub's session relay over the fleet", () => {
     });
   });
 
-  it("shows the app the principal's display name, never the id owner", async () => {
+  it("names the principal on the workspace and keeps owner on the session", async () => {
     const workspace = await cockpit(rig, "/api/cockpit/workspace");
     const relay = await rig.open("/api/cockpit/sessions", cookieHeaders(rig.cookie));
     if (relay.opened) {
@@ -323,8 +323,8 @@ describe("the hub's session relay over the fleet", () => {
       ? workspace.body.me.name : null;
     expect({
       workspace: name, author: firstBy(relay.frames, "user"), by: firstBy(relay.frames, "action.resolved"),
-    }, "the person's name that reaches the app is the workspace display name, never the id owner").toEqual({
-      workspace: OFFICE, author: OFFICE, by: OFFICE,
+    }, "the workspace's me names the principal, and an action's by and a message's author stay owner").toEqual({
+      workspace: OFFICE, author: "owner", by: "owner",
     });
   });
 
