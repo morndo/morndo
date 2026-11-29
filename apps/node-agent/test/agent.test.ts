@@ -9,7 +9,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CAP_LONG_TEXT, CAP_ROLLOUT, CAP_UPDATE, LIMITS, NodeStatusHealth } from "@morndo/protocol";
+import { CAP_LONG_TEXT, CAP_ROLLOUT, CAP_SESSIONS, CAP_UPDATE, LIMITS, NodeStatusHealth } from "@morndo/protocol";
 import { Flight, holdFile, productBuild } from "@morndo/service-kit";
 import { loadConfig, type AgentConfig } from "../src/config.ts";
 import { agentPaths } from "../src/paths.ts";
@@ -64,7 +64,7 @@ describe("over the connection", () => {
     const bare = await runAgent(config);
     stops.push(() => bare.agent.stop());
     const hello = await fleet.waitFor(m => m.t === "hello");
-    expect((hello as Msg & { caps: string[] }).caps).toEqual([...config.policy.ops, CAP_LONG_TEXT, CAP_ROLLOUT]);
+    expect((hello as Msg & { caps: string[] }).caps).toEqual([...config.policy.ops, CAP_LONG_TEXT, CAP_ROLLOUT, CAP_SESSIONS]);
 
     // The updater installed — launcher and apply unit both present (updates §7) — with the policy allowing
     // update.apply: the hello says CAP_UPDATE too, and the fleet may send the op.
@@ -77,7 +77,7 @@ describe("over the connection", () => {
     const withUpdater = await runAgent(loadConfig(home.home));
     stops.push(() => withUpdater.agent.stop());
     const second = await fleet.waitFor(m => m.t === "hello", 5000, before);
-    expect((second as Msg & { caps: string[] }).caps).toEqual([...config.policy.ops, CAP_LONG_TEXT, CAP_ROLLOUT, CAP_UPDATE]);
+    expect((second as Msg & { caps: string[] }).caps).toEqual([...config.policy.ops, CAP_LONG_TEXT, CAP_ROLLOUT, CAP_SESSIONS, CAP_UPDATE]);
   });
 
   it("its hello carries the build it runs: the version and the commit (the fleet's /v1/nodes shows it)", async () => {
@@ -96,7 +96,7 @@ describe("over the connection", () => {
     expect(inv).toMatchObject({ v: 1, invVersion: 1, panes: [{ window: "api", workerId: expect.stringMatching(/^pc\.[0-9a-f]{8}\.\d+$/) }] });
     const health = await fleet.waitFor(m => m.t === "ev.health");
     const h = (health as Msg & { health: Record<string, unknown> }).health;
-    expect(Object.keys(h).sort()).toEqual(["diskFreeHome", "drops", "load1", "memAvailable", "memTotal", "psiFull10", "psiSome10", "spoolDepth", "tmuxOk", "tzOffsetMin", "wallClock"]);
+    expect(Object.keys(h).sort()).toEqual(["diskFreeHome", "drops", "load1", "memAvailable", "memTotal", "psiFull10", "psiSome10", "sessiond", "spoolDepth", "tmuxOk", "tzOffsetMin", "wallClock"]);
     expect(Math.abs((h.wallClock as number) - Date.now())).toBeLessThan(5000);
     expect(h.tzOffsetMin).toBe(-new Date().getTimezoneOffset() || 0);              // ADR-0032: east positive, in every health
     t.tmux("new-window", "-d", "-t", "=main:", "-n", "web", "sleep 600");

@@ -428,6 +428,85 @@
       ],
       "type": "object"
     },
+    "AppStepUp": {
+      "description": "The sheet's step-up page for the session that asked.",
+      "properties": {
+        "url": {
+          "description": "`<hub>/step-up/app?flow=<id>&state=<the app's state>`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "type": "object"
+    },
+    "AppStepUpRequest": {
+      "description": "The app's state, echoed on the step-up page and in its callback.",
+      "properties": {
+        "state": {
+          "description": "State the app sent with the step-up.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "type": "object"
+    },
+    "AppToken": {
+      "description": "The device token, the app endpoint it belongs to, and the hub's access policy.",
+      "properties": {
+        "endpointId": {
+          "description": "The app endpoint this token signs in.",
+          "type": "string"
+        },
+        "policy": {
+          "$ref": "#/$defs/SessionPolicy",
+          "description": "The hub's access policy."
+        },
+        "token": {
+          "description": "Device token. It is shown in this response and nowhere else.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "token",
+        "endpointId",
+        "policy"
+      ],
+      "type": "object"
+    },
+    "AppTokenRequest": {
+      "description": "The one-time code from the sign-in sheet, its PKCE verifier, and the Mac's name.",
+      "properties": {
+        "code": {
+          "description": "One-time code from the sign-in sheet.",
+          "type": "string"
+        },
+        "codeVerifier": {
+          "description": "PKCE verifier for that code.",
+          "type": "string"
+        },
+        "deviceName": {
+          "description": "Name the app sent. The hub records the name the person approved on the sheet.",
+          "type": "string"
+        },
+        "installId": {
+          "description": "Install id of this Mac. The same id on a later sign-in replaces that Mac. Absent when the app has none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "code",
+        "codeVerifier",
+        "deviceName"
+      ],
+      "type": "object"
+    },
     "Artwork": {
       "description": "Artwork for the cockpit.",
       "properties": {
@@ -3138,7 +3217,7 @@
     },
     "ErrorCode": {
       "$comment": "cockpit-reader:enum",
-      "description": "Stable application code for a failed request.",
+      "description": "Stable application code for a failed request. 1.4.0 adds unauthorized (signed out, revoked, or the device token expired) and step_up_required (the command needs a fresh passkey). Both are reader-fallback values: a reader that does not know one keeps the response.",
       "enum": [
         "badRequest",
         "notFound",
@@ -3151,7 +3230,9 @@
         "methodNotAllowed",
         "internal",
         "idempotencyKeyReused",
-        "rateLimited"
+        "rateLimited",
+        "unauthorized",
+        "step_up_required"
       ],
       "type": "string"
     },
@@ -9998,6 +10079,24 @@
         }
       ]
     },
+    "SessionPolicy": {
+      "description": "How long a sign-in lasts, and how fresh a passkey check must be before a command.",
+      "properties": {
+        "stay": {
+          "description": "How long a sign-in lasts.",
+          "type": "string"
+        },
+        "stepUp": {
+          "description": "How fresh a passkey check must be before a command.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "stay",
+        "stepUp"
+      ],
+      "type": "object"
+    },
     "SessionState": {
       "$comment": "cockpit-reader:enum",
       "description": "Life cycle of a lane's session.",
@@ -12690,5 +12789,5 @@
   },
   "$id": "urn:morndo:cockpit-api:1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "x-contract-version": "1.3.0"
+  "x-contract-version": "1.4.0"
 }

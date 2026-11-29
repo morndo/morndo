@@ -50,6 +50,15 @@ export const EFFECT_FIELDS: { readonly [O in OpName]?: readonly string[] } = {
   "connections.revoke": ["version", "name"],
   "connections.narrow": ["version", "name", "action", "budget", "deny"],
   "signin.start": ["id", "runtime", "account", "create"],
+  "session.create": ["as", "title", "cwd", "engine", "account", "model", "effort", "permissionMode", "prompt"],
+  "session.send": ["sessionId", "text"],
+  "session.answer": ["sessionId", "actionId", "answer"],
+  "session.interrupt": ["sessionId"],
+  "session.stop": ["sessionId", "force"],
+  "session.restart": ["sessionId"],
+  "session.remove": ["sessionId"],
+  "session.setModel": ["sessionId", "model"],
+  "session.setPermissionMode": ["sessionId", "mode"],
 };
 
 export const argsHash = (op: string, args: unknown): string => {

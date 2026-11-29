@@ -31,6 +31,14 @@ describe("lane events from hooks", () => {
     });
   });
 
+  it("keeps a session lane's marker, and a tmux Stop that only has a session id does not become one", () => {
+    const line = "STATUS: DONE — 完了";
+    expect(laneEventOf(hook("/hook/stop", { session_id: SID, last_assistant_message: line, sessionLane: true }), RULES)).toMatchObject({
+      event: "finished", status: "done", firstLine: line, sessionLane: true,
+    });
+    expect(laneEventOf(hook("/hook/stop", { session_id: SID, last_assistant_message: line }), RULES)).not.toHaveProperty("sessionLane");
+  });
+
   it("finished keeps what the turn left pending (ADR-0032, R6): a task's type and redacted description, a wake-up's schedule; never a command or a prompt", () => {
     const body = {
       session_id: SID, hook_event_name: "Stop", last_assistant_message: "STATUS: WAITING on CI for 20 min",

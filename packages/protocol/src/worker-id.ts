@@ -33,6 +33,25 @@ export function isWorkerOrLegacyId(id: string): boolean {
   return WORKER_ID.test(id) || LEGACY_PANE_ID.test(id);
 }
 
+// A session lane is a daemon session, not a tmux pane: `<node>.session.<sessionId>`. The session id has no dot, so
+// parseWorkerId never reads one as a worker id (a worker's middle field is 8 hex digits, never the word "session").
+const SESSION_LANE_ID = /^([a-z0-9-]{1,32})\.session\.([A-Za-z0-9_-]{1,128})$/;
+
+export function formatSessionLaneId(node: string, sessionId: string): string {
+  const id = `${node}.session.${sessionId}`;
+  if (!SESSION_LANE_ID.test(id)) throw new TypeError(`not a session lane id: ${JSON.stringify({ node, sessionId })}`);
+  return id;
+}
+
+export function parseSessionLaneId(id: string): { node: string; sessionId: string } | null {
+  const m = SESSION_LANE_ID.exec(id);
+  return m ? { node: m[1] as string, sessionId: m[2] as string } : null;
+}
+
+export function isSessionLaneId(id: string): boolean {
+  return SESSION_LANE_ID.test(id);
+}
+
 // The escalation for a menu on a worker's screen: "menu-pc_3fa2c1d0_12". A legacy `%3` gives "menu-3", the ID the hub
 // has always given it, so the rows already kept in `decisions` keep their meaning.
 export function menuEscalationId(workerId: string): string {

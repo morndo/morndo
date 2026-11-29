@@ -14,6 +14,14 @@ const code = () => z.string().check(z.regex(/^\d{6}$/));
 // `code`: what the new device typed of the issuing device's code (amendment 11).
 export const PairOptionsBody = z.object({ token: text(200), name: z.exactOptional(text(200)), code: z.exactOptional(code()) });
 export const PasskeyVerifyBody = z.object({ flowId: text(100), response: webauthnResponse });
+// The Mac sheet (H3). installId is the app's install id, not a secret; absent when the app has none.
+const installId = z.string().check(z.maxLength(80), z.regex(/^[A-Za-z0-9_-]+$/));
+export const AppTokenBody = z.object({
+  code: text(200), codeVerifier: text(200), deviceName: text(80), installId: z.exactOptional(installId),
+});
+export const AppStepUpBody = z.object({ state: text(200) });
+export const AppPairVerifyBody = z.object({ flowId: text(100), response: webauthnResponse });
+export const AppStepUpVerifyBody = z.object({ flow: text(100), response: webauthnResponse });
 export const PolicyBody = z.object({ stay: text(20), stepUp: text(20) });
 // Phase E: the pairing screen's look at its token, and an answer to a Link request (with the hub identity the
 // approving device pinned, for the new device's fingerprint check).

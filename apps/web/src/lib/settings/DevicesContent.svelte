@@ -8,7 +8,7 @@
   import AddDevice from "$lib/AddDevice.svelte";
   import PushToggle from "$lib/PushToggle.svelte";
 
-  type Device = { id: string; name: string; pairedAt: number; lastSeenAt: number | null; revokedAt: number | null; current: boolean };
+  type Device = { id: string; name: string; pairedAt: number; lastSeenAt: number | null; revokedAt: number | null; current: boolean; approvedBy?: string | null };
   let { embedded = false }: { embedded?: boolean } = $props();
   let devices = $state<Device[]>([]);
   let engines = $state(false);
@@ -66,7 +66,7 @@
       <li class:revoked={d.revokedAt}>
         <div>
           <strong>{d.name}</strong>{#if d.current}<span class="tag">this device</span>{/if}
-          <p class="muted">Paired {when(d.pairedAt)} · last seen {when(d.lastSeenAt)}</p>
+          <p class="muted">Paired {when(d.pairedAt)} · last seen {when(d.lastSeenAt)}{#if d.approvedBy} · approved by {d.approvedBy}{/if}</p>
           {#if d.revokedAt}<p class="muted">Revoked {when(d.revokedAt)}</p>{/if}
         </div>
         {#if !d.revokedAt}

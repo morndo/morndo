@@ -6,7 +6,7 @@ use std::collections::{HashMap, VecDeque};
 use base64::Engine as _;
 use session_api::{
     ClaudeInfo, Engine, Event, EventEnvelope, ExitInfo, Item, ItemKind, PendingAction, SessionInfo,
-    SessionSnapshot,
+    SessionSnapshot, SessionState,
 };
 
 use crate::screen::Screen;
@@ -88,7 +88,16 @@ impl Projection {
     pub fn apply_at(&mut self, envelope: &EventEnvelope, pos: Option<EventPos>) {
         self.info.last_seq = envelope.seq;
         match &envelope.event {
-            Event::State { state } => self.info.state = *state,
+            Event::State { state } => {
+                if *state == SessionState::Waiting {
+                    if self.info.state != SessionState::Waiting {
+                        self.info.waiting_since = Some(envelope.at.clone());
+                    }
+                } else {
+                    self.info.waiting_since = None;
+                }
+                self.info.state = *state;
+            },
             Event::Started { pid } => {
                 self.info.pid = Some(*pid);
                 self.info.exit = None;
@@ -449,4 +458,63 @@ fn cut(mut item: Item) -> Item {
         }
     }
     item
+}
+
+#[cfg(test)]
+mod tests {
+    use session_api::{Event, EventEnvelope, SessionState, Timestamp};
+
+    use super::*;
+
+    fn info() -> SessionInfo {
+        SessionInfo {
+            session_id: "s1".into(),
+            engine: Engine::Claude,
+            title: "notes".into(),
+            cwd: "/work/notes".into(),
+            created_at: Timestamp("2026-11-28T12:00:00.000Z".into()),
+            state: SessionState::Idle,
+            last_seq: 0,
+            pending_actions: 0,
+            pid: None,
+            exit: None,
+            claude: None,
+            account: Some("work".into()),
+            waiting_since: None,
+        }
+    }
+
+    #[test]
+    fn waiting_since_starts_when_the_session_begins_to_wait_and_clears_when_it_leaves() {
+        let mut projection = Projection::new(info());
+        projection.apply(&EventEnvelope {
+            session_id: "s1".into(),
+            seq: 1,
+            at: Timestamp("2026-11-28T12:04:00.000Z".into()),
+            event: Event::State { state: SessionState::Waiting },
+        });
+        assert_eq!(
+            projection.info().waiting_since.as_ref().map(|t| t.0.as_str()),
+            Some("2026-11-28T12:04:00.000Z")
+        );
+        projection.apply(&EventEnvelope {
+            session_id: "s1".into(),
+            seq: 2,
+            at: Timestamp("2026-11-28T12:04:00.000Z".into()),
+            event: Event::State { state: SessionState::Waiting },
+        });
+        assert_eq!(
+            projection.info().waiting_since.as_ref().map(|t| t.0.as_str()),
+            Some("2026-11-28T12:04:00.000Z"),
+            "a second waiting event does not move the start"
+        );
+        projection.apply(&EventEnvelope {
+            session_id: "s1".into(),
+            seq: 3,
+            at: Timestamp("2026-11-28T12:09:00.000Z".into()),
+            event: Event::State { state: SessionState::Idle },
+        });
+        assert!(projection.info().waiting_since.is_none());
+        assert_eq!(projection.info().account.as_deref(), Some("work"));
+    }
 }
