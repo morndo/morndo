@@ -14,7 +14,7 @@
 // prove what the runtime sent. It never writes the value of an environment variable anywhere, only whether it is set
 // and its SHA-256.
 
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -230,6 +230,11 @@ const scenarios = {
     await streamText(`echo: ${turn.text}`);
     await result("success", `echo: ${turn.text}`);
   },
+  async "hold-start"() {
+    // Give the daemon a chance to act on the start before the test releases assistant output.
+    while (!turn.aborted && !existsSync(`${base}.release-output`)) await sleep(10);
+    if (!turn.aborted) await scenarios.echo();
+  },
   async permissionfold() {
     // a permission whose answer is awaited while more messages arrive: they are folded into this turn
     const input = { file_path: `${process.cwd()}/fold.txt`, content: "x\n" };
@@ -341,11 +346,16 @@ const textOf = msg => { const c = msg.message?.content; return typeof c === "str
 async function runTurn(msgs) {
   busy = true;
   const text = msgs.map(textOf).join("\n");
+  const m = /^SCENARIO\s+(\S+)(?:\s+(\S+))?/.exec(text.trim());
+  const name = m && Object.hasOwn(scenarios, m[1]) ? m[1] : "echo";
+  if (name === "hold-start") {
+    // The send has reached the CLI, but interrupt still sees no active turn.
+    writeFileSync(`${base}.held-start`, "");
+    while (!existsSync(`${base}.release-start`)) await sleep(10);
+  }
   turn = { aborted: false, text, uuids: msgs.map(m => m.uuid).filter(Boolean), folded: [] };
   await systemInit();
   await out({ type: "system", subtype: "status", status: "requesting", ...common() });
-  const m = /^SCENARIO\s+(\S+)(?:\s+(\S+))?/.exec(text.trim());
-  const name = m && Object.hasOwn(scenarios, m[1]) ? m[1] : "echo";
   try { await scenarios[name](m?.[2]); }
   finally {
     turn = null; busy = false;
