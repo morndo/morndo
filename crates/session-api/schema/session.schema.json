@@ -1209,6 +1209,43 @@
       ],
       "type": "object"
     },
+    "InterruptOutcome": {
+      "description": "What a `session.interrupt` did.",
+      "oneOf": [
+        {
+          "const": "now",
+          "description": "A turn was running, and the interrupt went to it now. A message queued behind it runs next.",
+          "type": "string"
+        },
+        {
+          "const": "at-start",
+          "description": "A sent message's turn had not started and no other turn was running. The stop is kept and goes to that turn the\nmoment it starts; a second stop for the same turn changes nothing.",
+          "type": "string"
+        },
+        {
+          "const": "nothing",
+          "description": "No turn was running or waiting to start. Nothing was sent, and no `interrupted` event was made.",
+          "type": "string"
+        }
+      ]
+    },
+    "InterruptResult": {
+      "description": "`session.interrupt` result: what the stop did.",
+      "properties": {
+        "stopped": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InterruptOutcome"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the stop did. Every server of protocol 1.4.0 or later sends it; an earlier one answered `{}`."
+        }
+      },
+      "type": "object"
+    },
     "Item": {
       "description": "One entry of a conversation. Every item names the tool call it happened under (`parentToolUseId`, null for the\nmain conversation), so a subagent's work nests under its call. `truncated` is set on an item whose text or\ninput was cut to 64 KiB for a snapshot or a history page; `session.item` returns it whole.",
       "oneOf": [
@@ -2491,5 +2528,5 @@
   },
   "$id": "https://morndo.com/schema/session.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "x-protocol-version": "1.3.0"
+  "x-protocol-version": "1.4.0"
 }
