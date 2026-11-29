@@ -205,14 +205,17 @@ struct Inflight {
 }
 
 /// A command that waits until a reconnected keeper's backlog has been read, so it is not decided on an old record.
+/// They are taken in the order they came: a stop that came before a message is decided before the message counts.
 enum AfterCatchUp {
+    Send(String, String, Reply),
     Answer(AnswerParams, String, Reply),
     Interrupt(String, Reply),
 }
 
 impl AfterCatchUp {
     fn refuse(self, message: &str) {
-        let (Self::Answer(_, _, reply) | Self::Interrupt(_, reply)) = self;
+        let (Self::Send(_, _, reply) | Self::Answer(_, _, reply) | Self::Interrupt(_, reply)) =
+            self;
         let _ = reply.send(Err(err(ErrorCode::NotRunning, message)));
     }
 }
@@ -1218,13 +1221,14 @@ impl Actor {
         !self.held.is_empty() || self.inflight.iter().any(|flight| flight.user)
     }
 
-    /// Takes the answers and stops that waited for the catch-up after a restart, in the order they came.
+    /// Takes the messages, answers and stops that waited for the catch-up after a restart, in the order they came.
     fn flush_after_catch_up(&mut self) {
         if self.after_catch_up.is_empty() || !self.caught_up() {
             return;
         }
         for command in std::mem::take(&mut self.after_catch_up) {
             match command {
+                AfterCatchUp::Send(text, by, reply) => self.send(text, by, reply),
                 AfterCatchUp::Answer(params, by, reply) => self.answer(params, by, reply),
                 AfterCatchUp::Interrupt(by, reply) => self.interrupt(by, reply),
             }
@@ -1540,6 +1544,12 @@ impl Actor {
     }
 
     fn send(&mut self, text: String, by: String, reply: Reply) {
+        if !self.caught_up() {
+            // a stop that came first waits for the backlog too, and must be decided before this message counts
+            self.after_catch_up
+                .push(AfterCatchUp::Send(text, by, reply));
+            return;
+        }
         let outcome = self.claude().map(|e| e.input_closed()).and_then(|closed| {
             if closed || self.is_final() || self.stopping {
                 Err(err(ErrorCode::NotRunning, "the session is not running"))

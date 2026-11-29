@@ -69,11 +69,13 @@ Evidence gathered on 27 November (`.keryx/runs/mac-foundation/evidence/`, kept o
    running; the daemon keeps the stop on disk, the message stays in the transcript, and the interrupt goes to Claude
    Code the moment the turn starts. A second stop for that turn changes nothing; once the held stop is written, a later
    stop is sent at once, and if output still streams after Claude Code answered the held stop, the daemon sends it once
-   more. `nothing`: no turn was running or waiting to start. A turn counts as started on Claude Code's own word: the
+   more. `nothing`: no turn was running and no sent message was waiting for its turn (a turn Claude Code says waits,
+   while none of the messages sent waits, is not one). A turn counts as started on Claude Code's own word: the
    handshake's `session_state: "running"`, a `requesting` status or an API retry, `system/init` or `command_lifecycle`
-   for a message the daemon sent, and any output. A stop that comes while a reconnected keeper's backlog is still being
-   read waits for it, as an answer does. `interrupted` is emitted only when an interrupt is written, at once or when a
-   held stop fires; an idle stop leaves no event.
+   for a message the daemon sent, and any output. Messages, answers and stops that come while a reconnected keeper's
+   backlog is still being read wait for it, then are taken in the order they came, so a stop never counts a message
+   sent after it. `interrupted` is emitted only when an interrupt is written, at once or when a held stop fires; an
+   idle stop leaves no event.
 4. **Claude Code lanes run in its structured mode on the owner's subscription.** The terminal view stays: a lane can be
    handed over to Claude Code's own terminal UI on the same conversation (`--resume`) and back, with the workspace-trust
    dialog settled for the lane's folder beforehand.

@@ -113,7 +113,8 @@ pub enum InterruptOutcome {
     /// A sent message's turn had not started and no other turn was running. The stop is kept and goes to that turn the
     /// moment it starts; a second stop for the same turn changes nothing.
     AtStart,
-    /// No turn was running or waiting to start. Nothing was sent, and no `interrupted` event was made.
+    /// No turn was running and no sent message was waiting for its turn. Nothing was sent, and no `interrupted` event
+    /// was made.
     Nothing,
 }
 
