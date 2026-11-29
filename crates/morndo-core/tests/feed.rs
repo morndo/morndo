@@ -253,3 +253,14 @@ async fn a_backlog_collapses_into_one_read_everything_again() {
     );
     client.close();
 }
+
+#[tokio::test]
+async fn a_session_end_close_never_opens_a_second_feed() {
+    let mock = Mock::start().await;
+    mock.script(vec![FeedStep::EndSession]);
+    let client = HubClient::with_backoff(mock.url.clone(), None, fast()).unwrap();
+    client.subscribe(Arc::new(Recorder::default()));
+    until("the feed upgrade", || !mock.feeds().is_empty()).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(mock.feeds(), ["/api/cockpit/feed"]);
+}

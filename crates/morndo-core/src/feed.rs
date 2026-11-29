@@ -5,10 +5,12 @@ use std::time::Duration;
 
 use futures_util::StreamExt;
 use tokio::sync::watch;
-use tokio_tungstenite::tungstenite::{Error as WebSocketError, Message};
+use tokio_tungstenite::tungstenite::Message;
 use url::Url;
 
+use crate::HubAuthError;
 use crate::client::{Config, FEED_PATH};
+use crate::socket::{self, SESSION_ENDED};
 
 /// Where a live hub connection stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -123,9 +125,16 @@ struct Reporter {
     outbox: Arc<Outbox>,
     last: Option<(ConnectionState, u16)>,
     upgrade_status: Arc<AtomicU16>,
+    auth_error: Arc<Mutex<Option<HubAuthError>>>,
 }
 
 impl Reporter {
+    fn terminate(&mut self, error: HubAuthError, status: u16) {
+        *self.auth_error.lock().expect("feed auth lock") = Some(error);
+        self.last = None;
+        self.report(ConnectionState::Offline, status);
+    }
+
     fn report(&mut self, state: ConnectionState, status: u16) {
         self.upgrade_status.store(status, Ordering::Relaxed);
         if self.last != Some((state, status)) {
@@ -135,9 +144,9 @@ impl Reporter {
     }
 }
 
-/// The feed's URL: `ws` or `wss`, the viewer, and where to resume.
-fn feed_url(config: &Config, after: Option<u64>) -> Option<Url> {
-    let mut url = config.websocket_url(FEED_PATH).ok()?;
+/// The feed's URL and where to resume.
+fn feed_url(config: &Config, after: Option<u64>, authenticated: bool) -> Option<Url> {
+    let mut url = config.url(FEED_PATH, authenticated).ok()?;
     if let Some(after) = after {
         url.query_pairs_mut()
             .append_pair("after", &after.to_string());
@@ -170,11 +179,13 @@ pub(crate) async fn run_feed(
     outbox: Arc<Outbox>,
     mut stop: watch::Receiver<bool>,
     upgrade_status: Arc<AtomicU16>,
+    auth_error: Arc<Mutex<Option<HubAuthError>>>,
 ) {
     let mut reporter = Reporter {
         outbox,
         last: None,
         upgrade_status,
+        auth_error,
     };
     reporter.report(ConnectionState::Reconnecting, 0);
     let mut cursor: Option<u64> = None;
@@ -183,21 +194,27 @@ pub(crate) async fn run_feed(
         if *stop.borrow() {
             return;
         }
-        let Some(url) = feed_url(&config, cursor) else {
+        let bearer = config.bearer();
+        let Some(url) = feed_url(&config, cursor, bearer.is_some()) else {
             return;
         };
-        let connecting = tokio_tungstenite::connect_async(url.as_str());
+        let connecting = socket::connect(url, &config.private_http, bearer.as_deref(), None);
         let connected = tokio::select! {
             _ = stop.changed() => return,
             result = tokio::time::timeout(Duration::from_secs(10), connecting) => result,
         };
+        drop(bearer);
         let mut status = 0;
-        if let Ok(Err(WebSocketError::Http(response))) = &connected {
-            status = response.status().as_u16();
+        if let Ok(Err(failure)) = &connected {
+            status = failure.status;
+            if let Some(error) = failure.auth {
+                reporter.terminate(error, status);
+                return;
+            }
         }
-        if let Ok(Ok((mut socket, response))) = connected {
+        if let Ok(Ok(mut socket)) = connected {
             failures = 0;
-            reporter.report(ConnectionState::Connected, response.status().as_u16());
+            reporter.report(ConnectionState::Connected, 101);
             loop {
                 let next = tokio::select! {
                     _ = stop.changed() => return,
@@ -211,6 +228,10 @@ pub(crate) async fn run_feed(
                             Header::Other => {}
                         }
                         reporter.outbox.push(Item::Frame(text.as_bytes().to_vec()));
+                    }
+                    Ok(Some(Ok(Message::Close(Some(frame))))) if frame.code == SESSION_ENDED => {
+                        reporter.terminate(HubAuthError::SessionEnded, 101);
+                        return;
                     }
                     Ok(Some(Ok(Message::Close(_)))) | Ok(None) | Ok(Some(Err(_))) | Err(_) => break,
                     Ok(Some(Ok(_))) => {}

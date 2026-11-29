@@ -1,22 +1,21 @@
 use std::collections::HashMap;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, value::RawValue};
-use tokio::net::TcpStream;
 use tokio::sync::oneshot;
 use tokio::time::{Instant, timeout};
 use tokio_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async_with_config};
-use url::Url;
 
 use super::{CALL_BOUND, Cursor, Reply, SessionRelayError, delivery};
+use crate::auth::Bearer;
+use crate::client::Config;
+use crate::socket::{self, SESSION_ENDED, Socket};
 
 pub(super) const REQUEST_LIMIT: usize = 16 * 1024 * 1024;
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
-
-pub(super) type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 pub(super) struct Pending {
     pub(super) reply: Option<oneshot::Sender<Reply>>,
@@ -26,17 +25,23 @@ pub(super) struct Pending {
 
 pub(super) struct Wire {
     socket: Socket,
+    bearer: Weak<Bearer>,
     pub(super) pending: HashMap<u64, Pending>,
     next_id: u64,
 }
 
 impl Wire {
-    pub(super) fn new(socket: Socket) -> Self {
+    fn new(socket: Socket, bearer: Weak<Bearer>) -> Self {
         Self {
             socket,
+            bearer,
             pending: HashMap::new(),
             next_id: 1,
         }
+    }
+
+    pub(super) fn result<'a>(&self, fields: &Fields<'a>) -> Result<&'a str, SessionRelayError> {
+        fields.result(self.bearer.upgrade().as_deref())
     }
 
     pub(super) fn has_room(&self) -> bool {
@@ -99,15 +104,27 @@ fn request_frame(id: u64, quoted_method: &str, params: &str) -> String {
     format!(r#"{{"jsonrpc":"2.0","method":{quoted_method},"id":{id},"params":{params}}}"#)
 }
 
-pub(super) async fn connect(url: &Url) -> Result<Socket, SessionRelayError> {
+pub(super) async fn connect(hub: &Config, path: &str) -> Result<Wire, SessionRelayError> {
+    let bearer = hub.bearer();
+    let url = hub
+        .url(path, bearer.is_some())
+        .map_err(|_| SessionRelayError::Disconnected)?;
     timeout(IO_TIMEOUT, async {
         let config = WebSocketConfig::default()
             .max_message_size(Some(delivery::BYTES))
             .max_frame_size(Some(delivery::BYTES));
-        let (socket, _) = connect_async_with_config(url.as_str(), Some(config), false)
+        let socket = socket::connect(url, &hub.private_http, bearer.as_deref(), Some(config))
             .await
-            .map_err(|_| SessionRelayError::Disconnected)?;
-        let mut wire = Wire::new(socket);
+            .map_err(|failure| {
+                failure.auth.map_or(
+                    SessionRelayError::Disconnected,
+                    SessionRelayError::from_auth,
+                )
+            })?;
+        let mut wire = Wire::new(
+            socket,
+            bearer.as_ref().map_or_else(Weak::new, Arc::downgrade),
+        );
         // The daemon negotiates by major version. The relay supplies the viewer's identity upstream.
         let params = json!({
             "protocolVersion":"1.0", "client":{"name":"Morndo","version":env!("CARGO_PKG_VERSION")}
@@ -123,16 +140,19 @@ pub(super) async fn connect(url: &Url) -> Result<Socket, SessionRelayError> {
                     {
                         return Err(SessionRelayError::InvalidResponse);
                     }
-                    let result = Fields::parse(value.result()?)?;
+                    let result = Fields::parse(wire.result(&value)?)?;
                     if result
                         .text("protocolVersion")
                         .is_none_or(|version| version.split('.').next() != Some("1"))
                     {
                         return Err(SessionRelayError::InvalidResponse);
                     }
-                    return Ok(wire.socket);
+                    return Ok(wire);
                 }
                 Message::Ping(_) => wire.flush().await?,
+                Message::Close(Some(frame)) if frame.code == SESSION_ENDED => {
+                    return Err(SessionRelayError::SessionEnded);
+                }
                 Message::Close(_) => return Err(SessionRelayError::Disconnected),
                 _ => {}
             }
@@ -164,17 +184,48 @@ impl<'a> Fields<'a> {
         serde_json::from_str(self.raw(key)?).ok()
     }
 
-    pub(super) fn result(&self) -> Result<&'a str, SessionRelayError> {
+    fn result(&self, bearer: Option<&Bearer>) -> Result<&'a str, SessionRelayError> {
         if let Some(error) = self.raw("error").filter(|error| *error != "null") {
             let error = Self::parse(error)?;
             let code = error
                 .raw("code")
                 .and_then(|code| serde_json::from_str::<i32>(code).ok());
-            if let (Some(code), Some(message)) = (code, error.text("message")) {
+            if let (Some(code), Some(mut message)) = (code, error.text("message")) {
+                if code == -32052
+                    && let Some(data) = error.raw("data").and_then(|data| Self::parse(data).ok())
+                    && data.text("code").as_deref() == Some("step_up_required")
+                {
+                    return Err(SessionRelayError::StepUpRequired);
+                }
+                if let Some(bearer) = bearer {
+                    message = bearer.redact_message(&message);
+                }
                 return Err(SessionRelayError::Rpc { code, message });
             }
             return Err(SessionRelayError::InvalidResponse);
         }
         self.raw("result").ok_or(SessionRelayError::InvalidResponse)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_relay_rpc_error_hides_an_echoed_bearer() {
+        let token = "fixture-echo-bearer";
+        let bearer = Bearer::new(token).unwrap();
+        let frame =
+            json!({"error":{"code":-32051,"message":format!("denied {token}")}}).to_string();
+        let error = Fields::parse(&frame)
+            .unwrap()
+            .result(Some(&bearer))
+            .unwrap_err();
+        assert!(
+            matches!(&error, SessionRelayError::Rpc { code: -32051, message } if message == "denied [redacted]")
+        );
+        assert!(!error.to_string().contains(token));
+        assert!(!format!("{error:?}").contains(token));
     }
 }

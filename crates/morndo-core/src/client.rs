@@ -2,20 +2,25 @@ use std::sync::atomic::{AtomicI64, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use reqwest::header::AUTHORIZATION;
+use serde_json::json;
 use tokio::sync::watch;
 use url::Url;
 
+use crate::auth::{Bearer, HubAuthError, TokenExchange, TokenExchangeError};
 use crate::backoff::Backoff;
 use crate::error::HubError;
 use crate::feed::{FeedListener, Outbox, run_feed};
-use crate::runtime;
+use crate::{SessionRelay, SessionRelayListener, runtime};
 
 /// The hub's cockpit API root. Paths handed to `get` start with it.
 pub(crate) const FEED_PATH: &str = "/api/cockpit/feed";
 
 pub(crate) struct Config {
-    pub base: Url,
-    pub viewer: Option<String>,
+    base: Url,
+    viewer: Option<String>,
+    bearer: Mutex<Option<Arc<Bearer>>>,
+    pub private_http: reqwest::Client,
     pub backoff: Backoff,
 }
 
@@ -37,11 +42,22 @@ impl Config {
             base,
             viewer,
             backoff,
+            bearer: Mutex::new(None),
+            private_http: http_builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .http1_only()
+                .retry(reqwest::retry::never())
+                .build()
+                .map_err(network)?,
         })
     }
 
-    /// A URL on the hub for `path` (which may carry a query), with the viewer added as `as`.
-    pub(crate) fn url(&self, path: &str) -> Result<Url, HubError> {
+    pub(crate) fn bearer(&self) -> Option<Arc<Bearer>> {
+        self.bearer.lock().expect("device token lock").clone()
+    }
+
+    /// A URL for the hub path. The bearer identifies its own viewer and stays on this origin.
+    pub(crate) fn url(&self, path: &str, private: bool) -> Result<Url, HubError> {
         // The hub may live under a prefix (https://host/prefix/): a path is relative to it.
         let mut base = self.base.clone();
         if !base.path().ends_with('/') {
@@ -52,18 +68,14 @@ impl Config {
                 .map_err(|e| HubError::InvalidUrl {
                     message: e.to_string(),
                 })?;
-        if let Some(viewer) = &self.viewer {
+        if private && url.origin() != base.origin() {
+            return Err(HubError::InvalidUrl {
+                message: "authenticated requests must stay on the hub origin".into(),
+            });
+        }
+        if !private && let Some(viewer) = &self.viewer {
             url.query_pairs_mut().append_pair("as", viewer);
         }
-        Ok(url)
-    }
-
-    pub(crate) fn websocket_url(&self, path: &str) -> Result<Url, HubError> {
-        let mut url = self.url(path)?;
-        let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
-        url.set_scheme(scheme).map_err(|()| HubError::InvalidUrl {
-            message: "the address cannot be used for a WebSocket".into(),
-        })?;
         Ok(url)
     }
 }
@@ -73,6 +85,7 @@ struct Feed {
     task: tokio::task::JoinHandle<()>,
     outbox: Arc<Outbox>,
     upgrade_status: Arc<AtomicU16>,
+    auth_error: Arc<Mutex<Option<HubAuthError>>>,
 }
 
 /// The client of one hub: reads, commands and the feed.
@@ -95,13 +108,7 @@ impl HubClient {
         backoff: Backoff,
     ) -> Result<Arc<HubClient>, HubError> {
         let config = Config::new(&base_url, viewer, backoff)?;
-        let http = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(5))
-            .timeout(Duration::from_secs(30))
-            .build()
-            .map_err(|e| HubError::Network {
-                message: e.without_url().to_string(),
-            })?;
+        let http = http_builder().build().map_err(network)?;
         Ok(Arc::new(HubClient {
             config: Arc::new(config),
             http,
@@ -111,48 +118,82 @@ impl HubClient {
     }
 
     async fn read(&self, path: String, timeout: Option<Duration>) -> Result<Vec<u8>, HubError> {
-        let url = self.config.url(&path)?;
-        let mut request = self.http.get(url);
+        let bearer = self.config.bearer();
+        let url = self.config.url(&path, bearer.is_some())?;
+        let mut request = self.http(bearer.as_deref()).get(url);
         if let Some(timeout) = timeout {
             request = request.timeout(timeout);
         }
         runtime()
-            .spawn(HubClient::send(request, self.offset.clone()))
+            .spawn(HubClient::send(request, self.offset.clone(), bearer))
             .await
             .map_err(joined)?
+    }
+
+    fn http(&self, bearer: Option<&Bearer>) -> &reqwest::Client {
+        if bearer.is_some() {
+            &self.config.private_http
+        } else {
+            &self.http
+        }
     }
 
     async fn send(
         request: reqwest::RequestBuilder,
         offset: Arc<AtomicI64>,
+        bearer: Option<Arc<Bearer>>,
     ) -> Result<Vec<u8>, HubError> {
-        let response = request.send().await.map_err(network)?;
-        if let Some(date) = response
-            .headers()
-            .get(reqwest::header::DATE)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| httpdate::parse_http_date(v).ok())
-        {
-            let hub = date
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis() as i64)
-                .unwrap_or(0);
-            let device = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis() as i64)
-                .unwrap_or(0);
-            offset.store(hub - device, Ordering::Relaxed);
-        }
+        let response = authorize(request, bearer.as_deref())
+            .send()
+            .await
+            .map_err(network)?;
+        update_clock(&response, &offset);
         let status = response.status();
         let body = response.bytes().await.map_err(network)?.to_vec();
         if status.is_success() {
             Ok(body)
         } else {
+            let problem = match bearer {
+                Some(bearer) => bearer.redact_problem(body),
+                None => body,
+            };
             Err(HubError::Http {
                 status: status.as_u16(),
-                problem: body,
+                problem,
             })
         }
+    }
+}
+
+fn http_builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(30))
+}
+
+fn authorize(request: reqwest::RequestBuilder, bearer: Option<&Bearer>) -> reqwest::RequestBuilder {
+    match bearer {
+        Some(bearer) => request.header(AUTHORIZATION, bearer.header()),
+        None => request,
+    }
+}
+
+fn update_clock(response: &reqwest::Response, offset: &AtomicI64) {
+    if let Some(date) = response
+        .headers()
+        .get(reqwest::header::DATE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| httpdate::parse_http_date(v).ok())
+    {
+        let hub = date
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        let device = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        offset.store(hub - device, Ordering::Relaxed);
     }
 }
 
@@ -170,8 +211,8 @@ fn joined(error: tokio::task::JoinError) -> HubError {
 
 #[uniffi::export]
 impl HubClient {
-    /// A client of the hub at `base_url` (http or https). With a `viewer`, every read, command and the feed carry
-    /// `?as=<viewer>`, which a hub that supports it uses to answer as that person.
+    /// A client of the hub at `base_url` (http or https). Anonymous requests carry `?as=<viewer>`
+    /// when supplied, which a hub that supports it uses to answer as that person.
     #[uniffi::constructor]
     pub fn new(base_url: String, viewer: Option<String>) -> Result<Arc<HubClient>, HubError> {
         HubClient::with_backoff(base_url, viewer, Backoff::default())
@@ -205,8 +246,10 @@ impl HubClient {
         command_json: Vec<u8>,
         idempotency_key: String,
     ) -> Result<Vec<u8>, HubError> {
-        let url = self.config.url("/api/cockpit/actions")?;
-        let http = self.http.clone();
+        let bearer = self.config.bearer();
+        let url = self.config.url("/api/cockpit/actions", bearer.is_some())?;
+        let http = self.http(bearer.as_deref()).clone();
+        let config = self.config.clone();
         let offset = self.offset.clone();
         runtime()
             .spawn(async move {
@@ -216,17 +259,83 @@ impl HubClient {
                         .header("idempotency-key", &idempotency_key)
                         .body(command_json.clone())
                 };
-                match HubClient::send(request(), offset.clone()).await {
-                    Err(HubError::Network { .. }) => {
-                        // An unanswered POST may already have run. The retry carries the same key.
-                        tokio::time::sleep(Duration::from_millis(200)).await;
-                        HubClient::send(request(), offset).await
+                let answer = HubClient::send(request(), offset.clone(), bearer.clone()).await;
+                if matches!(answer, Err(HubError::Network { .. })) {
+                    // An unanswered POST may already have run. The retry carries the same key.
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    if config.bearer() == bearer {
+                        return HubClient::send(request(), offset, bearer).await;
                     }
-                    answer => answer,
                 }
+                answer
             })
             .await
             .map_err(joined)?
+    }
+
+    /// Installs the bearer in memory. Future requests and upgrades use it.
+    pub fn set_device_token(&self, token: String) -> Result<(), HubAuthError> {
+        let bearer = Bearer::new(&token)?;
+        *self.config.bearer.lock().expect("device token lock") = Some(Arc::new(bearer));
+        Ok(())
+    }
+
+    /// Clears the bearer for future requests and upgrades. The app owns the lifetime of open sockets.
+    pub fn clear_device_token(&self) {
+        self.config.bearer.lock().expect("device token lock").take();
+    }
+
+    /// Exchanges a one-time code exactly once and leaves the client's current token as it was.
+    pub async fn exchange_app_token(
+        &self,
+        code: String,
+        code_verifier: String,
+        device_name: String,
+    ) -> Result<Arc<TokenExchange>, TokenExchangeError> {
+        let url = self
+            .config
+            .url("/api/cockpit/auth/token", true)
+            .map_err(|_| TokenExchangeError::Unavailable)?;
+        let request = self
+            .config
+            .private_http
+            .post(url)
+            .header("content-type", "application/json")
+            .body(
+                json!({"code":code,"codeVerifier":code_verifier,"deviceName":device_name})
+                    .to_string(),
+            );
+        let request = authorize(request, self.config.bearer().as_deref());
+        let offset = self.offset.clone();
+        runtime()
+            .spawn(async move {
+                let response = request
+                    .send()
+                    .await
+                    .map_err(|_| TokenExchangeError::Unavailable)?;
+                update_clock(&response, &offset);
+                let status = response.status();
+                if !status.is_success() {
+                    return Err(TokenExchangeError::Refused {
+                        status: status.as_u16(),
+                    });
+                }
+                let body = response
+                    .bytes()
+                    .await
+                    .map_err(|_| TokenExchangeError::Unavailable)?;
+                TokenExchange::decode(&body)
+            })
+            .await
+            .map_err(|_| TokenExchangeError::Unavailable)?
+    }
+
+    /// Opens a relay using this client's hub, backoff and device token.
+    pub fn open_session_relay(
+        &self,
+        listener: Arc<dyn SessionRelayListener>,
+    ) -> Result<Arc<SessionRelay>, HubError> {
+        SessionRelay::open(self.config.clone(), listener)
     }
 
     /// Opens the feed and keeps it open until `close`: frames reach the listener in order, with the connection's
@@ -237,15 +346,33 @@ impl HubClient {
         let config = self.config.clone();
         let outbox = Outbox::spawn(listener);
         let upgrade_status = Arc::new(AtomicU16::new(0));
-        let task = runtime().spawn(run_feed(config, outbox.clone(), rx, upgrade_status.clone()));
-        if let Some(previous) = self.feed.lock().expect("feed lock").replace(Feed {
-            stop,
-            task,
-            outbox,
-            upgrade_status,
-        }) {
+        let auth_error = Arc::new(Mutex::new(None));
+        let previous = {
+            let mut feed = self.feed.lock().expect("feed lock");
+            let task = runtime().spawn(run_feed(
+                config,
+                outbox.clone(),
+                rx,
+                upgrade_status.clone(),
+                auth_error.clone(),
+            ));
+            feed.replace(Feed {
+                stop,
+                task,
+                outbox,
+                upgrade_status,
+                auth_error,
+            })
+        };
+        if let Some(previous) = previous {
             previous.end();
         }
+    }
+
+    /// The feed's terminal authentication failure, available when its listener reports Offline.
+    pub fn feed_auth_error(&self) -> Option<HubAuthError> {
+        let guard = self.feed.lock().expect("feed lock");
+        *guard.as_ref()?.auth_error.lock().expect("feed auth lock")
     }
 
     /// The latest feed upgrade's HTTP status, including 101 for an open feed.
