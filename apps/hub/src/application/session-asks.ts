@@ -1,17 +1,20 @@
 // A session lane's open action as the board shows it, and the board's answer as the session takes it (hub relay R6,
 // R6a; round 05's ruling on multi-question asks, round 07's on approvals). Pure: no fleet, no store.
 // - A permission shows what will run (shownInput): for Bash the command; for Write, Edit, MultiEdit and NotebookEdit
-//   the file and the content or the edit; for any other tool its input as compact JSON. The agent's description and
-//   reason follow it as lines of their own, in the agent's words. Key shapes in it are blanked and said to be hidden;
-//   characters a screen would not show are written as \u{…}. Up to SHOWN_LINES lines and SHOWN_CHARS characters it
-//   offers Allow and Deny; past either it is shown cut, offers Deny only, and is answered in the lane (`inLane`).
-//   Words deny it with those words for Claude.
+//   the file and the content or the edit; for any other tool its input as compact JSON. Every other field of the input
+//   follows as `name: value`, and one that loosens a safeguard (dangerouslyDisableSandbox: true) is the first line
+//   (round 09). The agent's description and reason follow as lines of their own, in the agent's words. Only literal
+//   key material in it is blanked, and said to be hidden (redactLiteralKeyMaterial: a value that runs anything is
+//   shown whole); characters a screen would not show are written as \u{…}. Up to SHOWN_LINES lines and SHOWN_CHARS
+//   characters it offers Allow and Deny; past either it is shown cut, offers Deny only, and is answered in the lane
+//   (`inLane`). Words deny it with those words for Claude.
 // - A plan offers Approve and Reject; words reject it with those words as the feedback.
 // - A question of one question shows that question and its choices, keyed by the question's own text. An ask of
-//   several questions offers no choice and no words: it lists them, and is answered in the lane (`inLane`).
+//   several questions offers no choice and no words: it lists them, one line each with what a screen would not show
+//   written out, and is answered in the lane (`inLane`).
 // No answer carries an input's fingerprint. The session asks for one only for an input past its own 64 KiB cut
 // (crates/sessions/src/engine/answer.rs, is_cut_somewhere), and the board never offers Allow for one past its limit.
-import { redactKeyMaterial } from "@morndo/protocol";
+import { redactKeyMaterial, redactLiteralKeyMaterial } from "@morndo/protocol";
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const text = (v: unknown): string | null => (typeof v === "string" && v.length > 0 ? v : null);
@@ -107,37 +110,65 @@ const said = (s: string) => visible(uncoloured(s).replace(/\p{Cc}/gu, " ")).repl
 const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
 const block = (label: string, body: string) => `${label}\n${body}`;
 
-/** What a permission will run, as the board shows it, and the line that names it in the title. */
-export function shownInput(toolName: string, input: unknown): { lines: string; headline: string } {
+// A field that loosens a safeguard, by its name (dangerouslyDisableSandbox; one that bypasses, disables or skips a
+// check), set to anything but off.
+const LOOSENS = /^dangerous|unsafe|insecure|bypass|disable|skip|no[-_]?verify/i;
+const loosens = (name: string, value: unknown) => LOOSENS.test(name) && value !== false && value !== null && value !== "" && value !== 0;
+const field = (name: string, value: unknown) => `${name}: ${typeof value === "string" ? value : JSON.stringify(value) ?? String(value)}`;
+
+/**
+ * What a permission will run, as the board shows it, and the line that names it in the title: the tool's main field
+ * laid out for it, then every other field of the input as `name: value`, a field that loosens a safeguard first of
+ * all. `description`: the action's own, shown as the agent's words, so a Bash input's equal `description` is not
+ * repeated.
+ */
+export function shownInput(toolName: string, input: unknown, description: string | null = null): { lines: string; headline: string } {
+  const main = mainInput(toolName, input);
+  if (!isRecord(input)) return main;
+  const rest = Object.entries(input).filter(([name, value]) => !main.shown.has(name) && !(toolName === "Bash" && name === "description" && value === description));
+  const first = rest.filter(([name, value]) => loosens(name, value)).map(([name, value]) => field(name, value));
+  const after = main.shown.size === 0 ? [] : rest.filter(([name, value]) => !loosens(name, value)).map(([name, value]) => field(name, value));
+  return { lines: [...first, main.lines, ...after].join("\n"), headline: main.headline };
+}
+
+// The main field of the input, laid out for its tool, and the fields that layout shows (none for the JSON of it all).
+function mainInput(toolName: string, input: unknown): { lines: string; headline: string; shown: Set<string> } {
   const inp = isRecord(input) ? input : null;
   const path = inp ? str(inp.file_path) : null;
   if (toolName === "Bash" && inp && str(inp.command) !== null) {
     const command = str(inp.command) ?? "";
-    return { lines: command, headline: command.split("\n")[0] ?? "" };
+    return { lines: command, headline: command.split("\n")[0] ?? "", shown: new Set(["command"]) };
   }
   if (toolName === "Write" && inp && path !== null && str(inp.content) !== null) {
     const content = str(inp.content) ?? "";
-    return { lines: `File: ${path}\n${block("Content:", content.length > 0 ? content : "(empty)")}`, headline: path };
+    return { lines: `File: ${path}\n${block("Content:", content.length > 0 ? content : "(empty)")}`, headline: path, shown: new Set(["file_path", "content"]) };
   }
-  if (toolName === "Edit" && inp && path !== null && str(inp.old_string) !== null && str(inp.new_string) !== null) {
+  if (toolName === "Edit" && inp && path !== null && str(inp.old_string) !== null && str(inp.new_string) !== null && (inp.replace_all === undefined || typeof inp.replace_all === "boolean")) {
     const every = inp.replace_all === true ? " (every occurrence)" : "";
-    return { lines: `File: ${path}\n${block(`Replace${every}:`, str(inp.old_string) ?? "")}\n${block("With:", str(inp.new_string) ?? "")}`, headline: path };
+    return {
+      lines: `File: ${path}\n${block(`Replace${every}:`, str(inp.old_string) ?? "")}\n${block("With:", str(inp.new_string) ?? "")}`, headline: path,
+      shown: new Set(["file_path", "old_string", "new_string", "replace_all"]),
+    };
   }
-  if (toolName === "MultiEdit" && inp && path !== null && Array.isArray(inp.edits) && inp.edits.every(e => isRecord(e) && str(e.old_string) !== null && str(e.new_string) !== null)) {
+  // An edit with a field this layout does not show is shown as the JSON of it all.
+  const plainEdit = (e: unknown) => isRecord(e) && str(e.old_string) !== null && str(e.new_string) !== null
+    && (e.replace_all === undefined || typeof e.replace_all === "boolean") && Object.keys(e).every(k => k === "old_string" || k === "new_string" || k === "replace_all");
+  if (toolName === "MultiEdit" && inp && path !== null && Array.isArray(inp.edits) && inp.edits.every(plainEdit)) {
     const edits = inp.edits as Record<string, unknown>[];
     const parts = edits.map((e, i) => {
       const every = e.replace_all === true ? " (every occurrence)" : "";
       return `${block(`Edit ${i + 1} of ${edits.length}, replace${every}:`, str(e.old_string) ?? "")}\n${block("With:", str(e.new_string) ?? "")}`;
     });
-    return { lines: [`File: ${path}`, ...parts].join("\n"), headline: path };
+    return { lines: [`File: ${path}`, ...parts].join("\n"), headline: path, shown: new Set(["file_path", "edits"]) };
   }
   if (toolName === "NotebookEdit" && inp && str(inp.notebook_path) !== null && str(inp.new_source) !== null) {
     const notebook = str(inp.notebook_path) ?? "";
     const head = [`Notebook: ${notebook}`, ...(str(inp.cell_id) !== null ? [`Cell: ${str(inp.cell_id)}`] : []), ...(str(inp.edit_mode) !== null ? [`Mode: ${str(inp.edit_mode)}`] : [])];
-    return { lines: [...head, block("Source:", str(inp.new_source) ?? "")].join("\n"), headline: notebook };
+    const shown = new Set(["notebook_path", "new_source", ...(str(inp.cell_id) !== null ? ["cell_id"] : []), ...(str(inp.edit_mode) !== null ? ["edit_mode"] : [])]);
+    return { lines: [...head, block("Source:", str(inp.new_source) ?? "")].join("\n"), headline: notebook, shown };
   }
   const json = input === undefined ? "(no input)" : JSON.stringify(input) ?? "(no input)";
-  return { lines: json, headline: json };
+  return { lines: json, headline: json, shown: new Set() };
 }
 
 const counted = (n: number, one: string, many: string) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
@@ -164,8 +195,8 @@ export function cutToLimit(text: string): { shown: string; more: { lines: number
 }
 
 function permissionView(ask: SessionAsk): AskView {
-  const raw = shownInput(ask.toolName, ask.input);
-  const blanked = redactKeyMaterial(raw.lines);
+  const raw = shownInput(ask.toolName, ask.input, ask.description);
+  const blanked = redactLiteralKeyMaterial(raw.lines);
   const hidden = blanked !== raw.lines;
   const full = visible(blanked);
   const { shown, more } = cutToLimit(full);
@@ -184,7 +215,7 @@ function permissionView(ask: SessionAsk): AskView {
     ...(ask.description ? [`The agent says: ${said(redactKeyMaterial(ask.description))}`] : []),
     ...(ask.reason ? [`Why it asks: ${said(redactKeyMaterial(ask.reason))}`] : []),
   ];
-  const first = visible(redactKeyMaterial(raw.headline)).split("\n")[0] ?? "";
+  const first = visible(redactLiteralKeyMaterial(raw.headline)).split("\n")[0] ?? "";
   const headline = first.length > TITLE_CHARS ? `${first.slice(0, TITLE_CHARS - 1).replace(/[\uD800-\uDBFF]$/, "")}…` : first;
   return {
     title: headline ? `${ask.title}: ${headline}` : ask.title,
@@ -214,7 +245,7 @@ export function sessionAskView(ask: SessionAsk): AskView {
   if (rest.length > 0) {
     return {
       title: `${ask.questions.length} questions to answer in the lane`,
-      context: ask.questions.map(q => `- ${q.question}`).join("\n"),
+      context: ask.questions.map(q => `- ${said(q.question)}`).join("\n"),
       contextKind: "screen",
       options: [],
       answerBy: "screen",
