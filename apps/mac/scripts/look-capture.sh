@@ -1,7 +1,8 @@
 #!/bin/sh
 # Real screenshots of Morndo's window in the states the look rounds compare with the mock-up (MorndoUITests/
 # LookCaptureTests.swift, LookChatCaptureTests.swift for a lane's chat, LookNewLaneCaptureTests.swift for New lane in both
-# modules), saved as <out-dir>/<nn>-<state>.png. Xcode's UI test runner is sandboxed and may not write outside its
+# modules, LookDecisionCaptureTests.swift for replying to a decision and the palette's choices), saved as
+# <out-dir>/<nn>-<state>.png. Xcode's UI test runner is sandboxed and may not write outside its
 # container, so the tests keep each frame as an attachment of their result and this script exports them.
 # usage: apps/mac/scripts/look-capture.sh <derived-data-dir> <out-dir> [xcodebuild test args...]
 # Needs what ui-test.sh needs, and the screen: the frames are what is on it. With MORNDO_SESSIONS_BIN set (a folder with
@@ -57,13 +58,13 @@ if [ -n "${LOOK_XCTESTRUN:-}" ]; then
   TEST_RUNNER_MORNDO_STANDIN_POOL="$POOL" TEST_RUNNER_MORNDO_NODE="$(command -v node)" TEST_RUNNER_MORNDO_LOOK_DIR="$OUT" \
     TEST_RUNNER_MORNDO_LOOK_HUB="$LOOK_HUB" xcodebuild test-without-building -xctestrun "$LOOK_XCTESTRUN" -destination 'platform=macOS' \
     -only-testing:MorndoUITests/LookCaptureTests -only-testing:MorndoUITests/LookChatCaptureTests \
-    -only-testing:MorndoUITests/LookNewLaneCaptureTests \
+    -only-testing:MorndoUITests/LookNewLaneCaptureTests -only-testing:MorndoUITests/LookDecisionCaptureTests \
     -resultBundlePath "$WORK/look.xcresult" "$@" || STATUS=$?
   kill "$POOL_PID" 2>/dev/null || true
 else
   TEST_RUNNER_MORNDO_LOOK_DIR="$OUT" TEST_RUNNER_MORNDO_LOOK_HUB="$LOOK_HUB" "$ROOT/apps/mac/scripts/ui-test.sh" "$DERIVED" \
     -only-testing:MorndoUITests/LookCaptureTests -only-testing:MorndoUITests/LookChatCaptureTests \
-    -only-testing:MorndoUITests/LookNewLaneCaptureTests \
+    -only-testing:MorndoUITests/LookNewLaneCaptureTests -only-testing:MorndoUITests/LookDecisionCaptureTests \
     -resultBundlePath "$WORK/look.xcresult" "$@" || STATUS=$?
 fi
 xcrun xcresulttool export attachments --path "$WORK/look.xcresult" --output-path "$WORK/attachments" >/dev/null

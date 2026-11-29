@@ -122,3 +122,8 @@ The look rounds compare the app with the mock-up frames (1360 x 860). Two kinds 
 - New lane, real: `MorndoUITests/LookNewLaneCaptureTests` saves frames 30 to 34 (go-to-market) and 40 to 44
   (development): New lane opened from the sidebar, with an ask typed, with "/" typed, with a topic chosen, and after
   filing one lane, still open. On a build with the old sheet it takes the same states in the sheet.
+- Replying to a decision and the palette's choices, real: `MorndoUITests/LookDecisionCaptureTests` saves frames 50 to 59
+  (decision `d1` with the chat closed and floating, Change something with words typed and sent, the chat kept as a
+  sidebar and Change something beside it, the chat floating in a 900 x 760 window, the development module's decision)
+  and 60 to 65 and 70 to 73 (New lane at rest, with words typed, an arrow key after them, Tab twice, a click on an engine
+  the lanes cannot run, "/" with an arrow key).
