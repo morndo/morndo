@@ -42,7 +42,7 @@ type Live = Admission & {
   epoch: number; missed: number; stale: boolean; nextReq: number; pingAt: number | null; rttMs: number | null;
   clockAlerted: boolean; refusedAlerted: Set<string>; pongWaiters: Set<(answered: boolean) => void>;
 };
-type Latest = { inventory: { panes: Pane[]; invVersion: number } | null; health: Health | null };
+type Latest = { inventory: { panes: Pane[]; invVersion: number; sessions?: unknown } | null; health: Health | null };
 type Queued = { op: OpName; args: unknown; o: { key?: string; timeoutMs: number }; at: number; resolve(o: Outcome): void; timer: ReturnType<typeof setTimeout> };
 type BulkQueue = { running: boolean; waiting: Queued[] };
 
@@ -352,9 +352,23 @@ export class Connections {
     if (r === "foreign") this.#log.warn(`node ${node}: a result for ${res.id} from another instance; dropped`);
   }
 
-  inventory(node: string, panes: Pane[], invVersion: number): void {
-    this.#latestOf(node).inventory = { panes, invVersion };
-    this.#events.emit({ t: "inventory", node, body: { panes, invVersion } });
+  inventory(node: string, panes: Pane[], invVersion: number, sessions?: unknown): void {
+    this.#latestOf(node).inventory = { panes, invVersion, ...(sessions === undefined ? {} : { sessions }) };
+    this.#events.emit({ t: "inventory", node, body: { panes, invVersion, ...(sessions === undefined ? {} : { sessions }) } });
+  }
+
+  capsOf(node: string): readonly string[] { return this.#live.get(node)?.caps ?? []; }
+
+  sendTo(node: string, m: FleetMessage): boolean {
+    const c = this.#live.get(node);
+    if (!c || c.stale || !c.peer.open()) return false;
+    c.peer.send(m);
+    return true;
+  }
+
+  closePeer(node: string, code: number, reason: string): void {
+    const c = this.#live.get(node);
+    if (c?.peer.open()) c.peer.close(code, reason);
   }
 
   // Stores the latest health and compares the node's clock with ours, allowing for the last ping's round trip.

@@ -91,6 +91,13 @@ pub struct SessionInfo {
     /// The claude engine's details.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claude: Option<ClaudeInfo>,
+    /// The account the session was created for (`main`, or a named account). Absent on a record from before
+    /// this was stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    /// When the session entered `waiting`, and still is. Cleared when it leaves that state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_since: Option<Timestamp>,
 }
 
 /// Options for a claude session.
@@ -150,9 +157,13 @@ pub struct CreateParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     /// Environment variables added to the daemon's for the process. The values reach the process and
-    /// nothing else: they are not stored and never sent to a client.
+    /// nothing else: they are not stored and never sent to a client. `CLAUDE_CONFIG_DIR` is the exception
+    /// the daemon keeps: it is the account's config folder, not a secret, and a restart needs it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env: Option<BTreeMap<String, String>>,
+    /// The account this session belongs to. `main` names the default config folder (no `CLAUDE_CONFIG_DIR`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
     /// Options of the claude engine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claude: Option<ClaudeOptions>,

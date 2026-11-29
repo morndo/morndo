@@ -98,6 +98,12 @@ export default defineConfig({
       // 3.8 s (median), 7.4 s (p90), up to 11.9 s (142 tests, 2026-10-12); a third went past Vitest's 5 s. 20 s, as units.
       { test: { name: "chromium", include: browserTests, maxWorkers: browserWorkers, testTimeout: 20_000, hookTimeout: 60_000, env: scratch("chromium"), globalSetup: ["test/clean-tree.ts"], sequence: { groupOrder: 1 } } },
       { test: { name: "fleet", include: ["test/fleet/**/*.test.ts"], maxWorkers: fleetWorkers, testTimeout: 120_000, hookTimeout: 60_000, env: scratch("fleet"), globalSetup: ["test/run-scratch.ts"], sequence: { groupOrder: 2 } } },
+      // Session lanes against a real morndo-sessiond (ADR-0046). The sessions CI job builds the daemon
+      // (`cargo build --locked --release -p sessions`) and is the job that runs this project, with
+      // MORNDO_SESSIONS_BIN=target/release. `--project='!fleet'` still collects it until that workflow
+      // excludes sessiond; these files then fail because the binary is unset. The name has no hyphen: a project's
+      // scratch folder is morndo-test-<pid>-<hex>-<letters> (test/run-scratch.ts).
+      { test: { name: "sessiond", include: ["test/node-sessions/**/*.test.ts"], maxWorkers: 1, testTimeout: 120_000, hookTimeout: 120_000, env: scratch("sessiond"), globalSetup: ["test/run-scratch.ts"], sequence: { groupOrder: 3 } } },
     ],
   },
 });

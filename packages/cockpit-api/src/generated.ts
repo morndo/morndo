@@ -916,7 +916,7 @@ export type StepKind = "ok" | "now" | "todo";
  */
 export type DraftId = string;
 /**
- * Stable application code for a failed request.
+ * Stable application code for a failed request. 1.4.0 adds unauthorized (signed out, revoked, or the device token expired) and step_up_required (the command needs a fresh passkey). Both are reader-fallback values: a reader that does not know one keeps the response.
  *
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
  * via the `definition` "ErrorCode".
@@ -933,7 +933,9 @@ export type ErrorCode =
   | "methodNotAllowed"
   | "internal"
   | "idempotencyKeyReused"
-  | "rateLimited";
+  | "rateLimited"
+  | "unauthorized"
+  | "step_up_required";
 /**
  * A change notification delivered to cockpit readers.
  *
@@ -2291,7 +2293,9 @@ export interface ApiError {
     | "methodNotAllowed"
     | "internal"
     | "idempotencyKeyReused"
-    | "rateLimited";
+    | "rateLimited"
+    | "unauthorized"
+    | "step_up_required";
   /**
    * Explanation specific to this request.
    */
@@ -2328,6 +2332,84 @@ export interface FieldError {
    * JSON Pointer to the field.
    */
   path: string;
+}
+/**
+ * The sheet's step-up page for the session that asked.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "AppStepUp".
+ */
+export interface AppStepUp {
+  /**
+   * `<hub>/step-up/app?flow=<id>&state=<the app's state>`.
+   */
+  url: string;
+}
+/**
+ * The app's state, echoed on the step-up page and in its callback.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "AppStepUpRequest".
+ */
+export interface AppStepUpRequest {
+  /**
+   * State the app sent with the step-up.
+   */
+  state: string;
+}
+/**
+ * The device token, the app endpoint it belongs to, and the hub's access policy.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "AppToken".
+ */
+export interface AppToken {
+  /**
+   * The app endpoint this token signs in.
+   */
+  endpointId: string;
+  policy: SessionPolicy;
+  /**
+   * Device token. It is shown in this response and nowhere else.
+   */
+  token: string;
+}
+/**
+ * The hub's access policy.
+ */
+export interface SessionPolicy {
+  /**
+   * How long a sign-in lasts.
+   */
+  stay: string;
+  /**
+   * How fresh a passkey check must be before a command.
+   */
+  stepUp: string;
+}
+/**
+ * The one-time code from the sign-in sheet, its PKCE verifier, and the Mac's name.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "AppTokenRequest".
+ */
+export interface AppTokenRequest {
+  /**
+   * One-time code from the sign-in sheet.
+   */
+  code: string;
+  /**
+   * PKCE verifier for that code.
+   */
+  codeVerifier: string;
+  /**
+   * Name the app sent. The hub records the name the person approved on the sheet.
+   */
+  deviceName: string;
+  /**
+   * Install id of this Mac. The same id on a later sign-in replaces that Mac. Absent when the app has none.
+   */
+  installId?: string | null;
 }
 /**
  * Artwork for the cockpit.
@@ -7840,6 +7922,22 @@ export interface SeenMarker2 {
    * Time of the visit.
    */
   at: Timestamp | null;
+}
+/**
+ * How long a sign-in lasts, and how fresh a passkey check must be before a command.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "SessionPolicy".
+ */
+export interface SessionPolicy1 {
+  /**
+   * How long a sign-in lasts.
+   */
+  stay: string;
+  /**
+   * How fresh a passkey check must be before a command.
+   */
+  stepUp: string;
 }
 /**
  * Editable cockpit preferences and decision rights.

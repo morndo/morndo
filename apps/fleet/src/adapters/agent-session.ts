@@ -25,6 +25,8 @@ import {
   type FleetMessage,
 } from "@morndo/protocol";
 import type { Connections, Peer } from "../application/connections.ts";
+import { PartAssembler } from "../application/parts.ts";
+import { SessionLanes } from "../application/session-lanes.ts";
 import type { Deliveries } from "../application/deliveries.ts";
 import type { HookSink, IntakeHandle } from "../application/hook-sink.ts";
 import type { JobMirror } from "../application/job-mirror.ts";
@@ -34,7 +36,7 @@ import type { FleetKey } from "./keys.ts";
 import { verifySig } from "./keys.ts";
 import type { Logger } from "./log.ts";
 import type { NodesStore } from "./nodes-store.ts";
-import type { RateLimiter } from "./rate-limit.ts";
+import { RateLimiter } from "./rate-limit.ts";
 
 export type SessionDeps = {
   connections: Connections; nodes: NodesStore; audit: Audit; fleetKey: FleetKey; hooks: HookSink; jobs: JobMirror; log: Logger;
@@ -42,6 +44,7 @@ export type SessionDeps = {
   // The welcome's two updates fields (updates §7): this fleet's own build, and the Rollout as it stands.
   rollouts: Pick<Rollouts, "latest" | "offerFor">; build: { version: string; commit: string | null };
   limiter: RateLimiter; handshakes: { take(source: string): boolean }; handshakeMs: number; source: string;
+  sessionLanes?: SessionLanes;
 };
 
 type Hello = Extract<AgentMessage, { t: "hello" }>;
@@ -63,6 +66,8 @@ export const CLOSE_GRACE_MS = 2000;
 
 export function runSession(ws: WebSocket, d: SessionDeps): void {
   let state: State = { kind: "new" };
+  // A full result is a few dozen parts. Past this burst the connection is closed, so empty parts cannot pile up.
+  const partRate = new RateLimiter({ capacity: 128, refillPerSecond: 64 });
   let intake: IntakeHandle | null = null;                // the intake's handle for this connection's hook events, once live
   let closing = false;                                   // closed by us: later messages are ignored
   const send = (m: FleetMessage) => { if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(m)); };
@@ -92,6 +97,12 @@ export function runSession(ws: WebSocket, d: SessionDeps): void {
   };
   const tooMany = () => close(1013, "too many joins or hellos from this address; try again later");
   const handshake = setTimeout(() => { if (state.kind !== "live") close(1008, "handshake timeout"); }, d.handshakeMs);
+  const sessionLanes = d.sessionLanes ?? new SessionLanes(() => false);
+  const parts = new PartAssembler(
+    id => { if (state.kind === "live") d.connections.requests.expire(state.node, id); },
+    reason => close(1008, reason),
+  );
+  ws.on("close", () => parts.stop());
 
   // The intake acknowledges the highest accepted seq once its commit is on the disk, if the connection is still live.
   const openIntake = (node: string, streamId: string): IntakeHandle => d.hooks.open({
@@ -111,6 +122,10 @@ export function runSession(ws: WebSocket, d: SessionDeps): void {
     try { value = JSON.parse(raw.toString("utf8")); } catch { return close(1003, "bad message"); }
     const m = parseBody(AgentMessage, value);
     if (m === null) return close(1003, "bad message");
+    accept(m);
+  }
+
+  function accept(m: AgentMessage): void {
     switch (m.t) {
       case "join": {
         if (state.kind !== "new") return close(1008, "unexpected join");
@@ -168,8 +183,9 @@ export function runSession(ws: WebSocket, d: SessionDeps): void {
           send({
             v: 1, t: "welcome", connEpoch: epoch, ackSeq: mark.seq, streamKnown: mark.known, ...(seen === null ? {} : { storeSeqSeen: seen }),
             controlPlane: { version: d.build.version, commit: d.build.commit }, rollout: d.rollouts.latest(),
-            ...(offer === null ? {} : { offer }),
+            ...(offer === null ? {} : { offer }), caps: ["parts"],
           });
+          sessionLanes.welcome(hello.node);
           try { d.jobs.retry(hello.node); } catch (e) { d.log.error(`node ${hello.node}: retrying job notices failed`, e); }
           try { d.jobs.pushNotices(hello.node); } catch (e) { d.log.error(`node ${hello.node}: sending notice results failed`, e); }
         }).then(admitted => {
@@ -195,10 +211,12 @@ export function runSession(ws: WebSocket, d: SessionDeps): void {
       case "ev.inventory":
         if (state.kind !== "live") return close(1008, "unexpected event");
         if (!d.limiter.take(state.node)) return rateLimited(state.node);
-        return d.connections.inventory(state.node, m.panes, m.invVersion);
+        return d.connections.inventory(state.node, m.panes, m.invVersion, m.sessions);
       case "ev.health":
         if (state.kind !== "live") return close(1008, "unexpected event");
         if (!d.limiter.take(state.node)) return rateLimited(state.node);
+        const sessiond = m.health.sessiond;
+        if (sessiond?.state === "up") sessionLanes.daemonUp(state.node);
         return d.connections.health(state.node, m.health);
       case "ev.delivery":
         if (state.kind !== "live") return close(1008, "unexpected event");
@@ -212,6 +230,24 @@ export function runSession(ws: WebSocket, d: SessionDeps): void {
         if (state.kind !== "live") return close(1008, "unexpected event");
         if (m.node !== state.node) return close(1008, "an event for another node");
         return d.jobs.accept(m);
+      case "ev.session.snapshot":
+      case "ev.session":
+      case "ev.session.end":
+        // Session events are paced by the credit the fleet granted, not by the inventory rate limit.
+        if (state.kind !== "live") return close(1008, "unexpected event");
+        if (sessionLanes.fromNode(state.node, m) === "close") return close(1008, "a session event past the granted credit");
+        return;
+      case "part": {
+        if (state.kind !== "live") return close(1008, "unexpected part");
+        if (!partRate.take(state.node)) return rateLimited(state.node);
+        const joined = parts.push(m);
+        if (joined === null) return;
+        let inner: unknown;
+        try { inner = JSON.parse(joined); } catch { return close(1008, "parts are not a message"); }
+        const built = parseBody(AgentMessage, inner);
+        if (built === null || built.t === "part") return close(1008, "parts are not a message");
+        return accept(built);
+      }
     }
   }
 

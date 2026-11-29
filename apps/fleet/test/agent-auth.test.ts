@@ -71,7 +71,7 @@ describe("hello, challenge, proof", () => {
     const a = await fleet.joined("pc");
     const r = await a.connect();
     expect(r).toEqual({ ok: true, welcome: { v: 1, t: "welcome", connEpoch: 1, ackSeq: 0, streamKnown: false,
-      controlPlane: { version: expect.any(String), commit: expect.toSatisfy((c: unknown) => c === null || typeof c === "string") }, rollout: null } });
+      controlPlane: { version: expect.any(String), commit: expect.toSatisfy((c: unknown) => c === null || typeof c === "string") }, rollout: null, caps: ["parts"] } });
     expect(fleet.connections.status("pc")).toBe("online");
     expect(fleet.nodes.active("pc")?.agentVersion).toBe("test-agent/1");
     expect(fleet.nodes.active("pc")?.lastSeenAt).not.toBeNull();

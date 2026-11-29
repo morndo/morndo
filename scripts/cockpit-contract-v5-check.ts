@@ -1,4 +1,4 @@
-// The cockpit API contract, fifth acceptance check: contract 1.3.0, lanes that run in live sessions
+// The cockpit API contract, fifth acceptance check: contract 1.4.0, lanes that run in live sessions
 // (.keryx/runs/mac-foundation/PLAN.md, slice "relay"; ADR-0046).
 //
 // A lane led by an agent runs in a session of the session runtime (morndo-sessiond). The lane names its session, and
@@ -21,7 +21,7 @@ const OPENAPI = "packages/cockpit-api/schema/cockpit.openapi.json";
 const STANDIN = "apps/cockpit-standin/src/main.ts";
 const FAKE = resolve("scripts/fixtures/fake-claude.mjs");
 const BASE = "/api/cockpit";
-const VERSION = "1.3.0";
+const VERSION = "1.4.0";
 const IDS = ["P1", "L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8", "L9", "L10", "L11", "L12", "L13"];
 const OWNER = "mara-lind";
 

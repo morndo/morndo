@@ -63,6 +63,12 @@ export type ExecutorDeps = {
   afterEffect?: (key: string) => void;
 };
 
+// A replay answers with what was stored. session.action is a read, so nothing is stored for it: a retry runs it
+// again and the answer still holds `input`.
+export function storedOutcome(_op: OpName, result: unknown): unknown {
+  return result;
+}
+
 export class OpExecutor {
   #d: ExecutorDeps;
   #queue = new SerialQueue();
@@ -90,7 +96,8 @@ export class OpExecutor {
     if (args === null) return fail("bad_args", `arguments that don't fit ${op}`);
     const keyed = KEYED_OPS.has(op);
     if (keyed && !validKey(req.key)) return fail("bad_args", `${op} needs a key`);
-    if (!keyed && req.key !== undefined) return fail("bad_args", `${op} takes no key`);
+    // session.item and session.action are reads. A key on either is ignored, so a caller that always sends a key still gets the answer.
+    if (!keyed && req.key !== undefined && op !== "session.item" && op !== "session.action") return fail("bad_args", `${op} takes no key`);
     if (entry.kind === "read") return entry.run(args);
     return this.#effect(op, entry, args, keyed ? req.key : undefined, deadline);
   }
@@ -135,7 +142,7 @@ export class OpExecutor {
         }
         if (key !== undefined && out.ok) this.#d.afterEffect?.(key);
         if (key !== undefined) {
-          if (out.ok) keys.finish(key, op === "signin.start" ? null : out.result);
+          if (out.ok) keys.finish(key, op === "signin.start" ? null : storedOutcome(op, out.result));
           else if (out.error.executed === "no") keys.release(key);
         }
         return discarded ? { ...out, discarded } : out;

@@ -36,6 +36,7 @@ import { DatabaseFromFuture } from "../adapters/migrations.ts";
 import { Store } from "../adapters/store.ts";
 import { BoardService } from "../application/board-service.ts";
 import { dataDirOf } from "../config.ts";
+import { offersStructuredLanes } from "../application/session-offer.ts";
 import { briefLines } from "./brief.ts";
 import { transcriptTail } from "./transcript-tail.ts";
 
@@ -167,6 +168,7 @@ async function lanesNow(client: FleetClient): Promise<LaneRow[]> {
     const r = answers[i] ?? null;
     if (!r?.ok) {
       for (const l of registry.filter(x => x.node === n.name)) {
+        if (l.workerId !== null && parseWorkerId(l.workerId) === null && !offersStructuredLanes(n.health)) continue;
         rows.push({ name: l.name, node: l.node, workerId: l.workerId, window: l.name, status: null, pid: null, cwd: null, title: null, topic: null, lastPrompt: null,
           sessionId: null, online: false, conflict: l.conflict });
       }
@@ -179,6 +181,17 @@ async function lanesNow(client: FleetClient): Promise<LaneRow[]> {
         online: true, conflict: conflict.has(p.window),
       });
     }
+  }
+  const healthOf = new Map(nodes.map(n => [n.name, n.health]));
+  for (const l of registry) {
+    if (l.workerId === null || parseWorkerId(l.workerId) !== null) continue;
+    if (!offersStructuredLanes(healthOf.get(l.node))) continue;
+    if (rows.some(r => r.workerId === l.workerId)) continue;
+    const online = nodes.find(n => n.name === l.node)?.status === "online";
+    rows.push({
+      name: l.name, node: l.node, workerId: l.workerId, window: l.name, status: null, pid: null, cwd: null, title: l.name,
+      topic: null, lastPrompt: null, sessionId: null, online: online === true, conflict: l.conflict,
+    });
   }
   return rows.sort((a, b) => a.name.localeCompare(b.name) || a.node.localeCompare(b.node));
 }

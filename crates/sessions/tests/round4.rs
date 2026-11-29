@@ -30,6 +30,8 @@ fn info() -> SessionInfo {
         pid: None,
         exit: None,
         claude: None,
+        account: None,
+        waiting_since: None,
     }
 }
 

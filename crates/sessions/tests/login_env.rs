@@ -569,3 +569,103 @@ fn a_missing_agent_cli_fails_naming_the_folders_it_looked_in() {
         "a log line contains an environment value"
     );
 }
+
+/// The account's config folder is part of the session's record. A daemon restart, then session.restart,
+/// launches the CLI with the same CLAUDE_CONFIG_DIR. A secret in the original environment is not kept.
+#[test]
+fn a_restart_after_the_daemon_restarts_uses_the_stored_config_folder() {
+    let root = scratch("relaunch");
+    let _cleanup = Cleanup(root.clone());
+    let home = root.join("home");
+    let tools = root.join("tools");
+    let cwd = root.join("work");
+    let config = root.join("accounts").join("work");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&cwd).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    let runs = root.join("runs");
+    executable(
+        &tools.join("claude"),
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$CLAUDE_CONFIG_DIR\" >> {}\nexit 0\n",
+            shell_quote(&runs)
+        ),
+    );
+    let shell = root.join("login-shell");
+    let args_out = root.join("shell-args");
+    let tty_out = root.join("shell-tty");
+    rc_shell(&shell, &tools, &args_out, &tty_out);
+    let socket = root.join("r/sessiond.sock");
+    let start = || spawn_daemon(&root, &shell, &home);
+    let mut daemon = start();
+    assert!(wait_until(Duration::from_secs(5), || socket.exists()));
+    let mut client = Client::connect(&socket);
+    let sid = client
+        .call(
+            "session.create",
+            json!({
+                "engine": "claude",
+                "cwd": cwd,
+                "account": "work",
+                "env": {"CLAUDE_CONFIG_DIR": config, "SECRET_CANARY": "do-not-keep"},
+                "claude": {"model": "sonnet-test", "permissionMode": "default"}
+            }),
+        )
+        .unwrap()["session"]["sessionId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        wait_until(Duration::from_secs(8), || {
+            fs::read_to_string(&runs).map(|t| t.lines().count() >= 1).unwrap_or(false)
+        }),
+        "the first launch did not record its config folder"
+    );
+    assert!(
+        wait_until(Duration::from_secs(8), || {
+            matches!(
+                client
+                    .call("session.get", json!({"sessionId": sid}))
+                    .unwrap()["session"]["state"]
+                    .as_str(),
+                Some("exited" | "failed")
+            )
+        }),
+        "the scripted CLI did not finish"
+    );
+    let _ = daemon.child.kill();
+    let _ = daemon.child.wait();
+    drop(daemon);
+    let _ = fs::remove_file(&socket);
+    let daemon = start();
+    assert!(wait_until(Duration::from_secs(5), || socket.exists()));
+    let mut client = Client::connect(&socket);
+    let session = client
+        .call("session.get", json!({"sessionId": sid}))
+        .unwrap();
+    assert_eq!(session["session"]["account"], "work");
+    assert_eq!(session["session"]["claude"]["model"], "sonnet-test");
+    assert_eq!(session["session"]["claude"]["permissionMode"], "default");
+    client
+        .call("session.restart", json!({"sessionId": sid}))
+        .expect("session.restart");
+    assert!(
+        wait_until(Duration::from_secs(8), || {
+            fs::read_to_string(&runs).map(|t| t.lines().count() >= 2).unwrap_or(false)
+        }),
+        "the restart after the daemon came back did not launch the CLI"
+    );
+    let lines: Vec<String> = fs::read_to_string(&runs)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(lines[0], config.to_str().unwrap());
+    assert_eq!(lines[1], config.to_str().unwrap());
+    let text = events_text(&root);
+    assert!(
+        !text.contains("do-not-keep"),
+        "a secret from the create environment was stored"
+    );
+    drop(daemon);
+}

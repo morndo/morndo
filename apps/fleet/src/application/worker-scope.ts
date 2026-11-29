@@ -225,13 +225,38 @@ export function redactAlert<T extends { kind: string; detail: Record<string, unk
   return { ...a, detail };
 }
 
-// An inventory event loses the protected panes' words. A run, lane or usage event of a protected lane is dropped, a
-// delivery or a stash alert of one loses its session and its draft. Every other event is the same object.
+// A protected session keeps its ids and loses the words: the title, the folder, the state, the account and the model.
+function redactSessions(sessions: readonly unknown[], hide: Hide): unknown[] {
+  return sessions.map(row => {
+    if (row === null || typeof row !== "object") return row;
+    const s = row as Record<string, unknown>;
+    const title = typeof s.title === "string" ? s.title : null;
+    const sessionId = typeof s.sessionId === "string" ? s.sessionId : null;
+    if (!hide.lane(title) && (sessionId === null || !hide.session(sessionId))) return row;
+    const out: Record<string, unknown> = { ...s, title: "", cwd: "", state: "" };
+    delete out.account;
+    delete out.model;
+    delete out.waitingSince;
+    return out;
+  });
+}
+
+// An inventory event loses the protected panes' words, and the same for a protected session lane. A run, lane or
+// usage event of a protected lane is dropped, a delivery or a stash alert of one loses its session and its draft.
+// Every other event is the same object.
 export function redactEvent<E extends { t: string; node: string; body: unknown }>(e: E, hide: Hide): E | null {
   if (e.t === "inventory") {
     const body = asRecord(e.body);
-    if (body === null || !Array.isArray(body.panes)) return e;
-    return { ...e, body: { ...body, panes: redactPanes(body.panes as Pane[], hide) } };
+    if (body === null) return e;
+    if (!Array.isArray(body.panes) && !Array.isArray(body.sessions)) return e;
+    return {
+      ...e,
+      body: {
+        ...body,
+        ...(Array.isArray(body.panes) ? { panes: redactPanes(body.panes as Pane[], hide) } : {}),
+        ...(Array.isArray(body.sessions) ? { sessions: redactSessions(body.sessions, hide) } : {}),
+      },
+    };
   }
   if (e.t === "delivery") {
     const body = asRecord(e.body);
