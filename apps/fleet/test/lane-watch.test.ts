@@ -62,6 +62,17 @@ describe("the lane watch", () => {
     }
   });
 
+  it("does not call a session lane stale for a status its hook did not bring", () => {
+    const r = rig();
+    r.watch.turn(r.finished(T0, { sessionLane: true, status: null, firstLine: "" }));
+    expect(r.watch.view()[0]).toMatchObject({ deadline: null, status: null });
+    r.at(T0 + 20 * MIN);
+    r.watch.sweep();
+    expect(r.raised.filter(e => e.event === "stale")).toEqual([]);
+    r.watch.turn(r.finished(T0, { status: null }));
+    expect(r.watch.view()[0]).toMatchObject({ deadline: T0 + 15 * MIN, reason: "no_status" });
+  });
+
   it("past the deadline with nothing since: the nudge at it, the stale event PROBE_ANSWER_MS later; any hook since keeps it quiet", () => {
     const r = rig();
     r.watch.turn(r.finished(T0, { status: "waiting", waitingOn: "CI", until: T0 + 10 * MIN, sessionId: "s1" }));

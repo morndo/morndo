@@ -39,6 +39,10 @@ export const LIMITS = {
   // instances (§5.2): how long the fleet waits for the live connection's pong before it admits another instance, and how
   // often a refused (4409) agent tries again (±20 % jitter); how long the hub's listing waits for one node's inventory
   instancePongMs: 3000, conflictRetryMs: 300_000, inventoryWaitMs: 300,
+  // A frame over maxMessageBytes travels as `part` frames when the peer named CAP_PARTS. One reassembled message is at
+  // most 32 MiB, every message still being assembled at most 64 MiB, and a message whose parts do not finish within
+  // 30s is dropped (its request, if it was one, is answered timeout).
+  partMessageBytes: 32 << 20, partPendingBytes: 64 << 20, partPendingMax: 256, partAssembleMs: 30_000,
   // queues and buffers: bulk ops waiting per node (one more is busy), unsent events before a client's events socket is
   // closed (1013), and joins and hellos per source address before any key work (10 at once, one more every 6 s)
   bulkQueueMax: 8, eventsBufferBytes: 8_388_608, handshakeBurst: 10, handshakeRefillMs: 6000,
@@ -79,7 +83,8 @@ export type Expect = { server: string; window: string; sessionId?: string };
 // delivery.cancel of a delivery past `queued` (§4.3).
 export type ErrorCode = "bad_args" | "unknown_op" | "denied" | "no_pane" | "menu_open" | "no_input_box"
   | "draft_present" | "busy" | "name_taken" | "lane_conflict" | "too_large" | "timeout" | "node_offline" | "uncertain" | "internal"
-  | "updating" | "not_allowed" | "id_conflict" | "no_session" | "already_typed";
+  | "updating" | "not_allowed" | "id_conflict" | "no_session" | "already_typed"
+  | "unavailable" | "rejected";
 export type Executed = "no" | "maybe";
 // Whether the side effect may have happened (§5.3): "no" is safe to retry. Only an answer that may have come after the
 // side effect started is "maybe".
@@ -88,8 +93,10 @@ export const ERROR_EXECUTED: Record<ErrorCode, Executed> = {
   busy: "no", name_taken: "no", lane_conflict: "no", too_large: "no", timeout: "no", node_offline: "no", uncertain: "maybe", internal: "maybe",
   updating: "no", not_allowed: "no",
   id_conflict: "no", no_session: "no", already_typed: "no",
+  // The session daemon is not there (unavailable) or refused the call (rejected). Neither ran the call.
+  unavailable: "no", rejected: "no",
 };
-export type OpError = { code: ErrorCode; executed: Executed; message: string };
+export type OpError = { code: ErrorCode; executed: Executed; message: string; detail?: { rpcCode: number } };
 
 // A Claude Code session's state, as its session file (~/.claude/sessions/<pid>.json) says it: Claude Code's own value,
 // undocumented (seen on 2.1.293 and 2.1.294: busy, idle, waiting, shell). "shell": Claude Code is alive and running a
@@ -143,7 +150,10 @@ export type OpName = "inventory.get" | "pane.captureMany" | "pane.frame" | "pane
   | "lane.start" | "lane.stop" | "worktree.list" | "worktree.add" | "pane.capture" | "lane.deliver" | "delivery.cancel" | "memory.sync"
   | "job.cancel" | "job.notice" | "job.noticeResult"
   | "connections.priority" | "connections.role" | "connections.revoke" | "connections.narrow" | "update.apply"
-  | "signin.accounts" | "signin.start" | "signin.code" | "signin.status" | "signin.cancel";
+  | "signin.accounts" | "signin.start" | "signin.code" | "signin.status" | "signin.cancel"
+  | "session.create" | "session.list" | "session.get" | "session.send" | "session.answer" | "session.interrupt"
+  | "session.stop" | "session.restart" | "session.remove" | "session.setModel" | "session.setPermissionMode"
+  | "session.history" | "session.item" | "session.action" | "session.input" | "session.resize";
 // What a lane runs on, as lane.start answers it (reliable lanes §3.3): the engine layer's entry (provider:model[@effort]),
 // the Role it was picked for, and the entries the resolver passed over first, each with its reason (none: the first choice).
 export type LaneEngine = { entry: string; role?: string; skipped?: { entry: string; reason: string }[] };
@@ -194,6 +204,22 @@ export type OpArgs = {
   "signin.code": z.output<typeof SignInCodeArgs>;
   "signin.status": z.output<typeof SignInIdArgs>;
   "signin.cancel": z.output<typeof SignInIdArgs>;
+  "session.create": { as: { personId: string }; title: string; cwd: string; engine: "claude" | "pty"; account?: string; model?: string; effort?: string; permissionMode?: string; prompt?: string; cols?: number; rows?: number };
+  "session.list": { as: { personId: string } };
+  "session.get": { as: { personId: string }; sessionId: string };
+  "session.send": { as: { personId: string }; sessionId: string; text: string };
+  "session.answer": { as: { personId: string }; sessionId: string; actionId: string; answer: Record<string, unknown> };
+  "session.interrupt": { as: { personId: string }; sessionId: string };
+  "session.stop": { as: { personId: string }; sessionId: string; force?: boolean };
+  "session.restart": { as: { personId: string }; sessionId: string };
+  "session.remove": { as: { personId: string }; sessionId: string };
+  "session.setModel": { as: { personId: string }; sessionId: string; model: string };
+  "session.setPermissionMode": { as: { personId: string }; sessionId: string; mode: string };
+  "session.history": { as: { personId: string }; sessionId: string; before?: string; limit?: number };
+  "session.item": { as: { personId: string }; sessionId: string; itemId: string };
+  "session.action": { as: { personId: string }; sessionId: string; actionId: string };
+  "session.input": { as: { personId: string }; sessionId: string; data: string };
+  "session.resize": { as: { personId: string }; sessionId: string; cols: number; rows: number };
 };
 export type OpResult = {
   "inventory.get": { panes: Pane[]; invVersion: number };
@@ -233,6 +259,27 @@ export type OpResult = {
   "signin.code": z.output<typeof SignInCodeResult>;
   "signin.status": z.output<typeof SignInStatusResult>;
   "signin.cancel": z.output<typeof SignInCancelResult>;
+  "session.create": { sessionId: string; laneId: string };
+  "session.list": { sessions: SessionSummary[] };
+  "session.get": SessionSummary;
+  "session.send": { ok: true };
+  "session.answer": { ok: true };
+  "session.interrupt": { ok: true };
+  "session.stop": { ok: true };
+  "session.restart": { ok: true };
+  "session.remove": { ok: true };
+  "session.setModel": { ok: true };
+  "session.setPermissionMode": { ok: true };
+  "session.history": { items: unknown[]; more: boolean };
+  "session.item": { item: { itemId: string; kind: string; text?: string; [key: string]: unknown } };
+  "session.action": { action: { actionId: string; kind: string; input?: unknown; [key: string]: unknown } };
+  "session.input": { ok: true };
+  "session.resize": { ok: true };
+};
+// One session as inventory and session.list carry it. pendingActions is how many are open, not the actions themselves.
+export type SessionSummary = {
+  sessionId: string; laneId: string; title: string; engine: "claude" | "pty"; cwd: string; state: string;
+  pendingActions: number; createdAt: string; waitingSince?: string; model?: string; account?: string;
 };
 // Ops with a side effect, which carry a caller's idempotency key (§5.3). Keystrokes carry none: they are never retried.
 // Nor do lane.deliver and delivery.cancel: a delivery's id is its idempotency (fleet clients §4.1), and its typing runs
@@ -243,6 +290,10 @@ export const KEYED_OPS: ReadonlySet<OpName> = new Set<OpName>([
   // signin.start's key is its id, so a retried start finds the sign-in it began. signin.code is not keyed: FL7's record
   // must never hold its ciphertext (ADR-0039).
   "signin.start",
+  // Session lanes (ADR-0046). input and resize are unkeyed, like keystrokes: a retry would write twice.
+  // session.action is a read: a retry asks again and gets the whole action, input included.
+  "session.create", "session.send", "session.answer", "session.interrupt", "session.stop", "session.restart",
+  "session.remove", "session.setModel", "session.setPermissionMode",
 ]);
 // A fresh passkey. Narrowing (off, a lower budget, a deny) is not in this set. update.apply moves a whole node to
 // another Version, so it takes one too (updates §5.4).
@@ -270,7 +321,11 @@ export type Health = { memTotal: number; memAvailable: number; psiSome10: number
   tzOffsetMin?: number;
   // What the node's updater reports, when the node has one (updates §6.3, §7): absent from an older node, whose update
   // reads as null, never as a malformed health.
-  update?: NodeUpdateHealth };
+  update?: NodeUpdateHealth;
+  // The session daemon on this node: up with the version it answered, down when it is installed and not answering,
+  // stuck when it accepted the connection and stopped answering, absent when it is not installed. Older nodes omit it.
+  sessiond?: { state: "up"; version: string } | { state: "down"; reason: string } | { state: "stuck"; reason: string } | { state: "absent" };
+};
 
 // The status word the fleet gives a node (fleet clients §2.3): online, its agent connected; stale, its health went
 // quiet; offline, its agent gone.
@@ -316,7 +371,9 @@ export type LaneEvent = { v: 1; t: "lane"; seq: number; event: LaneEventName; no
   waitingOn?: string; until?: number; reason?: "waiting" | "no_status" | "no_turn_end"; since?: number; stalls?: number;
   // ADR-0032 (R6): what a `finished` left pending, at most 8 of each: a background task by its type and a redacted
   // description of at most 80 characters, a wake-up by its schedule. Never a command or a prompt.
-  tasks?: PendingTask[]; wakes?: PendingWake[] };
+  tasks?: PendingTask[]; wakes?: PendingWake[];
+  // A session lane's turn end. The hook carried the status; a missing one is not the no-status deadline.
+  sessionLane?: true };
 
 // A lane's Run as the fleet derives it (ADR-0032; domain run.ts): GET /v1/runs and the `run` event.
 export type RunView = Run;
@@ -381,6 +438,8 @@ const nodeName = () => z.string().check(z.regex(NODE_NAME));
 const workerId = () => z.string().check(z.regex(WORKER_ID));
 // A Claude Code session ID names a transcript file on the node (`<id>.jsonl`): no dot, no slash, so never a path.
 const sessionId = () => z.string().check(z.regex(/^[A-Za-z0-9_-]{1,128}$/));
+// An item id is the daemon's own name (`msg_…:1`, `result:toolu_…`, `user:1-109646`), not a session id.
+const itemId = () => z.string().check(z.regex(/^[^\p{Cc}]{1,256}$/u));
 const absolutePath = () => z.string().check(z.maxLength(4096), z.refine(p => p.startsWith("/") && !p.includes("\0"), "an absolute path"));
 // A token an agent hands out (a relay file's ref, an upload's id): URL-safe, never a path.
 const token = () => z.string().check(z.regex(/^[A-Za-z0-9_-]{1,64}$/));
@@ -443,7 +502,31 @@ export const OP_NAMES = [
   "job.cancel", "job.notice", "job.noticeResult",
   "connections.priority", "connections.role", "connections.revoke", "connections.narrow", "update.apply",
   "signin.accounts", "signin.start", "signin.code", "signin.status", "signin.cancel",
+  "session.create", "session.list", "session.get", "session.send", "session.answer", "session.interrupt",
+  "session.stop", "session.restart", "session.remove", "session.setModel", "session.setPermissionMode",
+  "session.history", "session.item", "session.action", "session.input", "session.resize",
 ] as const satisfies readonly OpName[];
+
+const person = () => z.object({ personId: z.string().check(z.regex(/^[a-z0-9][a-z0-9-]{0,63}$/)) });
+const sessionEngine = () => z.enum(["claude", "pty"]);
+const sessionWord = () => z.string().check(z.minLength(1), z.maxLength(128));
+// A session title on the inventory and in the lane registry: control characters become spaces, the ends are trimmed,
+// and what remains is at most the window-name length. Empty becomes "session", so one title cannot sink the frame.
+export function sessionTitle(title: string): string {
+  const cleaned = title.replace(/\p{Cc}/gu, " ").trim();
+  const cut = Array.from(cleaned).slice(0, 200).join("");
+  return cut.length > 0 ? cut : "session";
+}
+// session.send is bounded by the frame, not by maxMessageText: 600_000 characters still parses, and the fleet
+// refuses the frame as too_large.
+const sessionText = () => z.string().check(z.minLength(1), z.maxLength(1_000_000));
+const sessionLaneId = () => z.string().check(z.regex(/^[a-z0-9-]{1,32}\.session\.[A-Za-z0-9_-]{1,128}$/));
+const SessionSummarySchema = z.object({
+  sessionId: sessionId(), laneId: sessionLaneId(), title: windowName(), engine: sessionEngine(), cwd: absolutePath(), state: label(),
+  pendingActions: count(), createdAt: label(),
+  waitingSince: z.exactOptional(label()), model: z.exactOptional(sessionWord()), account: z.exactOptional(account()),
+});
+const sessionOk = z.object({ ok: z.literal(true) });
 
 // Each op's arguments, as the agent accepts them (fleet → agent: strict).
 export const OP_ARGS = {
@@ -507,6 +590,32 @@ export const OP_ARGS = {
   "signin.code": SignInCodeArgs,
   "signin.status": SignInIdArgs,
   "signin.cancel": SignInIdArgs,
+  "session.create": z.object({
+    as: person(), title: windowName(), cwd: absolutePath(), engine: sessionEngine(),
+    account: z.exactOptional(account()), model: z.exactOptional(sessionWord()), effort: z.exactOptional(sessionWord()),
+    permissionMode: z.exactOptional(sessionWord()), prompt: z.exactOptional(sessionText()),
+    cols: z.exactOptional(z.int().check(z.gte(1), z.lte(1000))),
+    rows: z.exactOptional(z.int().check(z.gte(1), z.lte(1000))),
+  }),
+  "session.list": z.object({ as: person() }),
+  "session.get": z.object({ as: person(), sessionId: sessionId() }),
+  "session.send": z.object({ as: person(), sessionId: sessionId(), text: sessionText() }),
+  "session.answer": z.object({ as: person(), sessionId: sessionId(), actionId: sessionId(), answer: z.record(z.string(), z.unknown()) }),
+  "session.interrupt": z.object({ as: person(), sessionId: sessionId() }),
+  "session.stop": z.object({ as: person(), sessionId: sessionId(), force: z.exactOptional(z.boolean()) }),
+  "session.restart": z.object({ as: person(), sessionId: sessionId() }),
+  "session.remove": z.object({ as: person(), sessionId: sessionId() }),
+  "session.setModel": z.object({ as: person(), sessionId: sessionId(), model: sessionWord() }),
+  "session.setPermissionMode": z.object({ as: person(), sessionId: sessionId(), mode: sessionWord() }),
+  "session.history": z.object({
+    as: person(), sessionId: sessionId(),
+    before: z.exactOptional(itemId()),
+    limit: z.exactOptional(z.int().check(z.gte(0), z.lte(200))),
+  }),
+  "session.item": z.object({ as: person(), sessionId: sessionId(), itemId: itemId() }),
+  "session.action": z.object({ as: person(), sessionId: sessionId(), actionId: sessionId() }),
+  "session.input": z.object({ as: person(), sessionId: sessionId(), data: z.string().check(z.regex(/^[A-Za-z0-9+/]+={0,2}$/), z.maxLength(1_000_000)) }),
+  "session.resize": z.object({ as: person(), sessionId: sessionId(), cols: z.int().check(z.gte(1), z.lte(1000)), rows: z.int().check(z.gte(1), z.lte(1000)) }),
 } satisfies Record<OpName, z.ZodMiniType>;
 
 const PaneSchema = z.object({
@@ -572,18 +681,43 @@ export const OP_RESULTS = {
   "signin.code": SignInCodeResult,
   "signin.status": SignInStatusResult,
   "signin.cancel": SignInCancelResult,
+  "session.create": z.object({ sessionId: sessionId(), laneId: sessionLaneId() }),
+  "session.list": z.object({ sessions: z.array(SessionSummarySchema) }),
+  "session.get": SessionSummarySchema,
+  "session.send": sessionOk,
+  "session.answer": sessionOk,
+  "session.interrupt": sessionOk,
+  "session.stop": sessionOk,
+  "session.restart": sessionOk,
+  "session.remove": sessionOk,
+  "session.setModel": sessionOk,
+  "session.setPermissionMode": sessionOk,
+  "session.history": z.object({ items: z.array(z.unknown()), more: z.boolean() }),
+  "session.item": z.object({ item: z.looseObject({
+    itemId: itemId(), kind: label(), text: z.exactOptional(z.string().check(z.maxLength(LIMITS.partMessageBytes))),
+  }) }),
+  "session.action": z.object({ action: z.looseObject({
+    actionId: sessionId(), kind: label(), input: z.exactOptional(z.unknown()),
+  }) }),
+  "session.input": sessionOk,
+  "session.resize": sessionOk,
 } satisfies Record<OpName, z.ZodMiniType>;
 
 const ERROR_CODES = Object.keys(ERROR_EXECUTED) as ErrorCode[];
 // A code a newer agent (or fleet) adds reads as "internal" and, whatever `executed` it came with, as "maybe": it may
 // have run (§5.3), so nothing is retried on a guess. A known code keeps the `executed` it was sent with. Every end that
 // reads an op's error reads it with this, so the hub and the fleet agree on a code neither knows.
-export function readOpError(code: string, executed: Executed, message: string): OpError {
-  return ERROR_CODES.includes(code as ErrorCode) ? { code: code as ErrorCode, executed, message } : { code: "internal", executed: "maybe", message };
+export function readOpError(code: string, executed: Executed, message: string, detail?: { rpcCode: number }): OpError {
+  if (!ERROR_CODES.includes(code as ErrorCode)) return { code: "internal", executed: "maybe", message };
+  const known = { code: code as ErrorCode, executed, message };
+  return detail !== undefined && Number.isInteger(detail.rpcCode) ? { ...known, detail: { rpcCode: detail.rpcCode } } : known;
 }
 const OpErrorSchema = z.pipe(
-  z.object({ code: z.string(), executed: z.enum(["no", "maybe"]), message: text() }),
-  z.transform((e): OpError => readOpError(e.code, e.executed, e.message)),
+  z.object({
+    code: z.string(), executed: z.enum(["no", "maybe"]), message: text(),
+    detail: z.exactOptional(z.object({ rpcCode: z.int() })),
+  }),
+  z.transform((e): OpError => readOpError(e.code, e.executed, e.message, e.detail)),
 );
 
 // A node's updater state as its health carries it (updates §6.3): the states of the domain's own state machine (§5.4).
@@ -610,6 +744,12 @@ const HealthSchema = z.object({
   diskFreeHome: z.number(), load1: z.number(), tmuxOk: z.boolean(), wallClock: z.number(), spoolDepth: count(), drops: count(),
   jobs: z.exactOptional(z.string()), tzOffsetMin: z.exactOptional(z.int().check(z.gte(-840), z.lte(840))),
   update: z.exactOptional(UpdateHealthSchema),
+  sessiond: z.exactOptional(z.discriminatedUnion("state", [
+    z.object({ state: z.literal("up"), version: label() }),
+    z.object({ state: z.literal("down"), reason: z.string().check(z.minLength(1), z.maxLength(500)) }),
+    z.object({ state: z.literal("stuck"), reason: z.string().check(z.minLength(1), z.maxLength(500)) }),
+    z.object({ state: z.literal("absent") }),
+  ])),
 });
 const HookEventSchema = z.object({
   streamId: z.uuid(), seq: z.int().check(z.gte(1)), at: z.number(),
@@ -634,6 +774,7 @@ export const LaneEventSchema = z.object({
   waitingOn: z.exactOptional(text()), until: z.exactOptional(z.number()), reason: z.exactOptional(z.enum(["waiting", "no_status", "no_turn_end"])),
   since: z.exactOptional(z.number()), stalls: z.exactOptional(count()),
   tasks: z.exactOptional(z.array(PendingTaskSchema).check(z.maxLength(8))), wakes: z.exactOptional(z.array(PendingWakeSchema).check(z.maxLength(8))),
+  sessionLane: z.exactOptional(z.literal(true)),
 });
 const RUN_WAIT = z.discriminatedUnion("on", [
   z.object({ on: z.literal("background"), tasks: z.array(PendingTaskSchema).check(z.maxLength(8)) }),
@@ -663,6 +804,10 @@ export const CAP_LONG_TEXT = "long-text";
 // op; without it the op answers unknown_op, as an agent that never knew it.
 export const CAP_ROLLOUT = "rollout";
 export const CAP_UPDATE = "update";
+// The node runs session lanes and takes session.sub when its hello names this.
+export const CAP_SESSIONS = "sessions";
+// A frame over the budget is cut into part frames. A fleet names it on the welcome; a node names it on the hello.
+export const CAP_PARTS = "parts";
 
 // The Rollout as the fleet carries it (updates §4.2, §4.3, §7): the one Version in flight, when the control plane
 // committed it (null: not yet — a Version nobody committed), how long a Version soaks before the next follows (§4.5),
@@ -715,7 +860,12 @@ export const Res = z.discriminatedUnion("ok", [
   z.object({ v, t: z.literal("res"), id: reqId(), invVersion: count(), storeSeq: z.exactOptional(count()), store: z.uuid(), ok: z.literal(false), error: OpErrorSchema }),
 ]);
 export const EvHook = z.object({ v, t: z.literal("ev.hook"), event: HookEventSchema });
-export const EvInventory = z.object({ v, t: z.literal("ev.inventory"), panes: z.array(PaneSchema), invVersion: count() });
+export const EvInventory = z.object({
+  v, t: z.literal("ev.inventory"), panes: z.array(PaneSchema), invVersion: count(),
+  sessions: z.exactOptional(z.array(SessionSummarySchema)),
+  // Live sessions that did not fit this frame. Absent when every live session is listed.
+  sessionsOmitted: z.exactOptional(count()),
+});
 export const EvHealth = z.object({ v, t: z.literal("ev.health"), health: HealthSchema });
 // The latest state of one delivery (fleet clients §4.4): on every change, and after every (re)connect for each one not
 // final and the final ones of the last hour. Latest wins, as the inventory.
@@ -735,6 +885,8 @@ export const Welcome = z.object({
   rollout: z.exactOptional(z.nullable(RolloutWireSchema)),
   // The Rollout this node may follow and the attempt id the fleet issued it for that (absent: nothing to follow).
   offer: z.exactOptional(offer()),
+  // What this fleet will send. `parts` means a frame over the budget arrives as part frames. Absent on an older fleet.
+  caps: z.exactOptional(z.array(label()).check(z.maxLength(16))),
 });
 // `op` is any name here: one the agent doesn't know is answered `unknown_op`, and arguments that don't fit OP_ARGS
 // `bad_args`, never dropped as a malformed message.
@@ -748,17 +900,38 @@ export const Ack = z.object({ v, t: z.literal("ack"), streamId: z.uuid(), seq: c
 // carried CAP_ROLLOUT; an agent from before the updates design would close on a frame it does not know.
 export const EvRollout = z.object({ v, t: z.literal("rollout"), rollout: RolloutWireSchema, offer: z.exactOptional(offer()) });
 
-export const AgentMessage = z.discriminatedUnion("t", [Join, Hello, Proof, Res, EvHook, EvInventory, EvHealth, EvDelivery, EvJob]);
-export const FleetMessage = z.discriminatedUnion("t", [Challenge, Welcome, Req, Ack, EvRollout]);
+const subId = () => z.string().check(z.regex(/^[A-Za-z0-9_-]{1,64}$/));
+export const SessionSub = z.object({
+  v, t: z.literal("session.sub"), subId: subId(), sessionId: sessionId(), fromSeq: z.exactOptional(z.int().check(z.gte(0))),
+  credit: z.int().check(z.gte(1), z.lte(32)),
+});
+export const SessionCredit = z.object({ v, t: z.literal("session.credit"), subId: subId(), n: z.int().check(z.gte(1)) });
+export const SessionUnsub = z.object({ v, t: z.literal("session.unsub"), subId: subId() });
+export const EvSessionSnapshot = z.object({ v, t: z.literal("ev.session.snapshot"), subId: subId(), snapshot: z.unknown() });
+export const EvSession = z.object({ v, t: z.literal("ev.session"), subId: subId(), seq: z.int().check(z.gte(1)), event: z.record(z.string(), z.unknown()) });
+export const EvSessionEnd = z.object({
+  v, t: z.literal("ev.session.end"), subId: subId(), reason: z.enum(["resync", "removed", "daemon_restart", "unsubscribed"]),
+});
+export const Part = z.object({
+  v, t: z.literal("part"), id: z.string().check(z.minLength(1), z.maxLength(64)), n: count(), of: z.int().check(z.gte(1)), data: z.string(),
+}).check(z.refine(p => p.n < p.of, "n below of"));
+
+export const AgentMessage = z.discriminatedUnion("t", [
+  Join, Hello, Proof, Res, EvHook, EvInventory, EvHealth, EvDelivery, EvJob, EvSessionSnapshot, EvSession, EvSessionEnd, Part,
+]);
+export const FleetMessage = z.discriminatedUnion("t", [Challenge, Welcome, Req, Ack, EvRollout, SessionSub, SessionCredit, SessionUnsub]);
 export type AgentMessage = z.output<typeof AgentMessage>;
 export type FleetMessage = z.output<typeof FleetMessage>;
 // The same messages by `t`, for decode() (decode.ts): a `t` nobody knows is told apart from a malformed message, so
 // it is answered with an error (§5), never ignored.
 export const AgentFrames = {
   join: Join, hello: Hello, proof: Proof, res: Res, "ev.hook": EvHook, "ev.inventory": EvInventory, "ev.health": EvHealth, "ev.delivery": EvDelivery,
-  job: EvJob,
+  job: EvJob, "ev.session.snapshot": EvSessionSnapshot, "ev.session": EvSession, "ev.session.end": EvSessionEnd, part: Part,
 };
-export const FleetFrames = { challenge: Challenge, welcome: Welcome, req: Req, ack: Ack, rollout: EvRollout };
+export const FleetFrames = {
+  challenge: Challenge, welcome: Welcome, req: Req, ack: Ack, rollout: EvRollout,
+  "session.sub": SessionSub, "session.credit": SessionCredit, "session.unsub": SessionUnsub,
+};
 
 // ---- the handshake (§5.2): what each side signs. The prefix keeps one side's signature from passing as the other's.
 

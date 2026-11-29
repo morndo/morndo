@@ -1,5 +1,5 @@
-//! A session's `meta.json`: what the daemon needs to find it again after a restart. It holds no
-//! environment value.
+//! A session's `meta.json`: what the daemon needs to find it again after a restart. It holds the
+//! account's config folder (`CLAUDE_CONFIG_DIR`) and no other environment value.
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -24,6 +24,13 @@ pub struct Meta {
     pub params: CreateParams,
     /// The names (never the values) of the environment variables it was given.
     pub env_names: Vec<String>,
+    /// The account it was created for. `None` on a record from before this was stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    /// `CLAUDE_CONFIG_DIR` at create: the account's config folder. `None` is the main account, which has
+    /// none. This path is not a secret; every other environment value stays out of this file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_config_dir: Option<String>,
     /// How many times its process has been started; the latest run's files are `run-<n>`.
     pub run: u32,
     /// The short id its keeper's socket is named by.

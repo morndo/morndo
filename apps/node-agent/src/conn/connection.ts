@@ -41,6 +41,7 @@ export type Welcomed = {
   controlPlane?: { version: string; commit: string | null };
   rollout?: RolloutWire | null;
   offer?: { version: string; attempt: string };
+  caps?: string[];
 };
 
 export const UNSUPPORTED_RETRY_MS = 3_600_000;
@@ -64,6 +65,7 @@ export type ConnectionOptions = {
   // The Rollout as it stands, on every change of it, with the offer that frame made this node (§5.4): absent when
   // the frame carried none — an offer dies with the word that last said it.
   onRollout?(r: RolloutWire, offer?: { version: string; attempt: string }): void;
+  onSession?(m: Extract<FleetMessage, { t: "session.sub" | "session.credit" | "session.unsub" }>): void;
   onDown(): void;
   onStatus(s: ConnStatus): void;
   retry?: RetryOptions;
@@ -207,6 +209,7 @@ export class FleetConnection {
             ...(msg.controlPlane === undefined ? {} : { controlPlane: msg.controlPlane }),
             ...(msg.rollout === undefined ? {} : { rollout: msg.rollout }),
             ...(msg.offer === undefined ? {} : { offer: msg.offer }),
+            ...(msg.caps === undefined ? {} : { caps: msg.caps }),
           };
           this.#retry.reset();
           if (o.admit && !o.admit(w)) { phase = "turned down"; ws.terminate(); return; }   // decided before going online
@@ -223,6 +226,12 @@ export class FleetConnection {
         case "ack":
           if (phase !== "online") { protocolError("an ack before welcome"); return; }
           o.onAck(msg);
+          return;
+        case "session.sub":
+        case "session.credit":
+        case "session.unsub":
+          if (phase !== "online") { protocolError("a session frame before welcome"); return; }
+          o.onSession?.(msg);
           return;
         case "rollout":
           // The Rollout as it stands (updates §7), on every change of it: only to agents whose hello said

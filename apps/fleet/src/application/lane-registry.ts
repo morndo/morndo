@@ -35,9 +35,10 @@ export class LaneRegistry {
     this.#store.keepOnly(p.activeNodes);
   }
 
-  inventory(node: string, panes: Pane[]): void {
+  inventory(node: string, panes: Pane[], sessions: { title: string; laneId: string }[] = []): void {
     const next = new Map<string, string[]>();
     for (const pane of panes) next.set(pane.window, [...(next.get(pane.window) ?? []), pane.workerId]);
+    for (const session of sessions) next.set(session.title, [...(next.get(session.title) ?? []), session.laneId]);
     const before = this.#claims.get(node) ?? new Map<string, string[]>();
     this.#claims.set(node, next);
     for (const name of before.keys()) if (!next.has(name)) this.#since.delete(`${node}\n${name}`);
