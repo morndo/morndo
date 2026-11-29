@@ -133,3 +133,22 @@ The look rounds compare the app with the mock-up frames (1360 x 860). Two kinds 
   as a sidebar and Change something beside it, the chat floating in a 900 x 760 window, the development module's
   decision) and 60 to 65 and 70 to 73 (New lane at rest, with words typed, an arrow key after them, Tab twice, a click on
   an engine the lanes cannot run, "/" with an arrow key).
+
+## Reduce Motion
+
+`Morndo/Design/Motion.swift` is the only place that builds an animation or a transition for a view. Views ask for a kind
+of motion by name (`.motionAnimation(.sidebar, value:)`, `.motionTransition(.floatingChat)`, `.motionPress(_:)`,
+`Motion.perform(.disclosure, motion) { }`), and the plan for the setting says what it is: with Reduce Motion off, the
+motion the app was drawn with; with it on, no slide, scale or animated width or height, fades of 0.2 seconds at most,
+a jump for the chat's scroll, a tint for a press, a still ring for the starting spinner. The setting is the system's
+(`accessibilityReduceMotion`), read once at the window's root (`motionScope()`) and handed down as `\.motion`.
+`MorndoTests/MotionGuardTests` fails when a view builds one without the helper (an allow-list in that file gives each
+exception its reason). Debug builds only: `MORNDO_REDUCE_MOTION=1|0|pulse` forces the setting (`pulse`: on, with a ring
+that fades), `MORNDO_MOTION_SLOW=<n>` runs every animation n times slower, and `MORNDO_DEBUG_PRESS_DIR` makes the app
+write the window's own frames when the mouse goes down. `MorndoUITests/ReduceMotionTests` drives the touched flows with the
+override on; `scripts/motion-capture.sh <derived-data-dir> <out-dir> <off|on|pulse>` saves bursts of the window's frames
+for each kind of motion (`rm-<kind>-<mode>-NN.png`) with `MorndoUITests/LookMotionCaptureTests`.
+
+The brief's composer files its lane the way the palette does: its model menu lists Auto and the hub's models, the ones
+the lanes cannot run greyed ("Not in lanes yet"), and `lane.file` carries the agent engine and the chosen model (none for
+Auto).
