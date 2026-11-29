@@ -43,12 +43,19 @@ final class LookCaptureTests: XCTestCase {
         app.typeKey("k", modifierFlags: .command)
         try await capture.take(app, "palette")
         app.typeKey(.escape, modifierFlags: [])
+        // New lane is the palette since round 03 (the sheet before it); LookNewLaneCaptureTests takes its states.
         if let row = capture.find(app, "sidebar.newLane", for: "newlane") {
             row.click()
-            if capture.find(app, "newLane.sheet", for: "newlane") != nil {
+            let sheet = app.el("newLane.sheet"), palette = app.el("palette")
+            let deadline = Date().addingTimeInterval(6)
+            while Date() < deadline, !sheet.exists, !palette.exists { try await Task.sleep(for: .milliseconds(100)) }
+            if sheet.exists || palette.exists {
+                let open = sheet.exists ? sheet : palette
                 try await capture.take(app, "newlane")
                 app.typeKey(.escape, modifierFlags: [])
-                waitGone(app.el("newLane.sheet"))
+                waitGone(open)
+            } else {
+                capture.missing("newlane", "newLane.sheet or palette")
             }
         }
 
