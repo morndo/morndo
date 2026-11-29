@@ -204,7 +204,7 @@ export type OpArgs = {
   "signin.code": z.output<typeof SignInCodeArgs>;
   "signin.status": z.output<typeof SignInIdArgs>;
   "signin.cancel": z.output<typeof SignInIdArgs>;
-  "session.create": { as: { personId: string }; title: string; cwd: string; engine: "claude" | "pty"; account?: string; model?: string; effort?: string; permissionMode?: string; prompt?: string; cols?: number; rows?: number };
+  "session.create": { as: { personId: string }; title: string; cwd?: string; engine: "claude" | "pty"; account?: string; model?: string; effort?: string; permissionMode?: string; prompt?: string; cols?: number; rows?: number };
   "session.list": { as: { personId: string } };
   "session.get": { as: { personId: string }; sessionId: string };
   "session.send": { as: { personId: string }; sessionId: string; text: string };
@@ -261,7 +261,8 @@ export type OpResult = {
   "signin.cancel": z.output<typeof SignInCancelResult>;
   "session.create": { sessionId: string; laneId: string };
   "session.list": { sessions: SessionSummary[] };
-  "session.get": SessionSummary;
+  // `session`: the daemon's own SessionInfo, whole, as the session protocol's session.get answers it (hub relay round 07).
+  "session.get": SessionSummary & { session?: { sessionId: string; lastSeq: number; [key: string]: unknown } };
   "session.send": { ok: true };
   "session.answer": { ok: true };
   "session.interrupt": { ok: true };
@@ -590,8 +591,9 @@ export const OP_ARGS = {
   "signin.code": SignInCodeArgs,
   "signin.status": SignInIdArgs,
   "signin.cancel": SignInIdArgs,
+  // A caller that names no folder omits cwd. The node makes the lane's directory; a named folder must be a real one.
   "session.create": z.object({
-    as: person(), title: windowName(), cwd: absolutePath(), engine: sessionEngine(),
+    as: person(), title: windowName(), cwd: z.exactOptional(absolutePath()), engine: sessionEngine(),
     account: z.exactOptional(account()), model: z.exactOptional(sessionWord()), effort: z.exactOptional(sessionWord()),
     permissionMode: z.exactOptional(sessionWord()), prompt: z.exactOptional(sessionText()),
     cols: z.exactOptional(z.int().check(z.gte(1), z.lte(1000))),
@@ -683,7 +685,9 @@ export const OP_RESULTS = {
   "signin.cancel": SignInCancelResult,
   "session.create": z.object({ sessionId: sessionId(), laneId: sessionLaneId() }),
   "session.list": z.object({ sessions: z.array(SessionSummarySchema) }),
-  "session.get": SessionSummarySchema,
+  "session.get": z.extend(SessionSummarySchema, {
+    session: z.exactOptional(z.looseObject({ sessionId: sessionId(), lastSeq: count() })),
+  }),
   "session.send": sessionOk,
   "session.answer": sessionOk,
   "session.interrupt": sessionOk,
@@ -908,7 +912,13 @@ export const SessionSub = z.object({
 export const SessionCredit = z.object({ v, t: z.literal("session.credit"), subId: subId(), n: z.int().check(z.gte(1)) });
 export const SessionUnsub = z.object({ v, t: z.literal("session.unsub"), subId: subId() });
 export const EvSessionSnapshot = z.object({ v, t: z.literal("ev.session.snapshot"), subId: subId(), snapshot: z.unknown() });
-export const EvSession = z.object({ v, t: z.literal("ev.session"), subId: subId(), seq: z.int().check(z.gte(1)), event: z.record(z.string(), z.unknown()) });
+// `at`: when the daemon recorded the event (its envelope's RFC 3339 time, UTC or with an offset). Optional: a node from
+// before it sends none, and the hub then stamps its own clock.
+export const SESSION_EVENT_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+export const EvSession = z.object({
+  v, t: z.literal("ev.session"), subId: subId(), seq: z.int().check(z.gte(1)), event: z.record(z.string(), z.unknown()),
+  at: z.exactOptional(z.string().check(z.regex(SESSION_EVENT_AT))),
+});
 export const EvSessionEnd = z.object({
   v, t: z.literal("ev.session.end"), subId: subId(), reason: z.enum(["resync", "removed", "daemon_restart", "unsubscribed"]),
 });

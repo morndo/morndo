@@ -1,13 +1,14 @@
 // The node's client of morndo-sessiond (ADR-0046). One JSON-RPC connection per person, plus one named
 // `morndo-node` for the agent's own inventory and subscriptions. The socket is the daemon's own default: never a
 // flag, and this process never binds it.
-import { accessSync, constants, existsSync, lstatSync, realpathSync, statSync, watch, type FSWatcher } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { accessSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, realpathSync, rmdirSync, statSync, watch, type FSWatcher } from "node:fs";
 import { createConnection, type Socket } from "node:net";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { deniedBy, denyConfigFromEnv, denyRoots, resolvedRoots } from "@morndo/node-ops";
-import { formatSessionLaneId, LIMITS, OP_RESULTS, parseBody, sessionTitle, type AgentMessage, type FleetMessage, type OpArgs, type OpResult, type SessionSummary } from "@morndo/protocol";
+import { formatSessionLaneId, LIMITS, OP_RESULTS, parseBody, SESSION_EVENT_AT, sessionTitle, type AgentMessage, type FleetMessage, type OpArgs, type OpResult, type SessionSummary } from "@morndo/protocol";
 import type { Spool } from "../relay/spool.ts";
-import { effect, fail, ok, read, type OpTable, type Outcome } from "../ops/executor.ts";
+import { effect, fail, ok, read, type EffectContext, type OpTable, type Outcome, type Settled } from "../ops/executor.ts";
 
 const PROTOCOL = "1.3.0";
 const NODE_CLIENT = "morndo-node";
@@ -22,6 +23,10 @@ const UNKNOWN_SESSION = -32001;
 const SESSION_READS = ["session.list", "session.get", "session.history", "session.item", "session.action"] as const;
 // Inventory sessions stay well inside the 512 KiB frame, with room left for the tmux panes.
 const SESSIONS_BUDGET = 200_000;
+// The name #freshLaneDir gives a lane folder it makes: 8 random bytes, hex.
+const MADE_DIR = /^[0-9a-f]{16}$/;
+// Creates whose outcome is in doubt, kept for a repeat of their key to settle; the oldest go past this many.
+const CREATING_MAX = 256;
 
 // The session reads are what let a node show sessions. A policy with none of them gets no sessions cap,
 // no inventory rows, and no session.sub.
@@ -124,6 +129,13 @@ function realDir(path: string): string | null {
     const real = realpathSync(path);
     return statSync(real).isDirectory() ? real : null;
   } catch { return null; }
+}
+
+// A lane folder goes with its lane only while it holds nothing: rmdir refuses a folder with anything in it, so the
+// person's work is kept (hub relay round 05, ruled on test 40; round 07). This node never deletes a folder
+// recursively: every removal is this, of a folder it made.
+function dropIfEmpty(dir: string): void {
+  try { rmdirSync(dir); } catch { /* not empty, or already gone: kept as it is */ }
 }
 
 type Waiter = { resolve: (v: unknown) => void; reject: (e: DaemonError) => void };
@@ -277,14 +289,16 @@ class Link {
   }
 }
 
-type Queued = { seq: number; event: Record<string, unknown>; bytes: number };
+// `at`: the daemon's time for the event (its envelope's), passed on to the fleet when it reads as one.
+type Queued = { seq: number; event: Record<string, unknown>; at: string | undefined; bytes: number };
 type LiveSub = {
   subId: string; sessionId: string; credit: number; lastSent: number; active: boolean; queue: Queued[]; queuedBytes: number;
   replaying: boolean; replayReady: boolean; replayUntil: number;
 };
 
 export type SessionDaemonOptions = {
-  node: string; home: string; stateDir: string; sessiond?: string; log: { warn(m: string, e?: unknown): void };
+  node: string; home: string; stateDir: string; sessiond?: string; lanesRoot?: string;
+  log: { warn(m: string, e?: unknown): void };
   protected?: readonly string[]; reads?: boolean;
 };
 
@@ -293,6 +307,7 @@ export class SessionDaemon {
   #home: string;
   #stateDir: string;
   #sessiond: string | undefined;
+  #lanesRoot: string | null;
   #rows: SessionSummary[] = [];
   #log: SessionDaemonOptions["log"];
   #links = new Map<string, Link>();
@@ -314,6 +329,10 @@ export class SessionDaemon {
   #ended = new Set<string>();
   #requests = new Map<string, number>();
   #watched = new Set<string>();
+  // A create whose daemon call dropped or went unanswered (hub relay round 07), by its done key: the folder this node
+  // made for it and, once the daemon named it, the session. A repeat of the key settles it (#settleCreate). Kept in
+  // memory only: after a restart a repeat stays uncertain.
+  #creating = new Map<string, { cwd: string; sessionId?: string }>();
   #protected: readonly string[];
   #reads: boolean;
   #omitted = 0;
@@ -328,6 +347,7 @@ export class SessionDaemon {
     this.#home = o.home;
     this.#stateDir = o.stateDir;
     this.#sessiond = o.sessiond;
+    this.#lanesRoot = o.lanesRoot ?? null;
     this.#log = o.log;
     this.#protected = o.protected ?? [];
     this.#reads = o.reads ?? true;
@@ -389,8 +409,14 @@ export class SessionDaemon {
           return ok<"session.list">({ sessions: (listed.sessions ?? []).map(s => this.#summary(s)) });
         } catch (e) { return mapped(e); }
       }),
+      // The inventory's row, and the daemon's SessionInfo whole under `session`: what the session protocol's
+      // session.get answers, for the relay (hub relay round 07).
       "session.get": read(async a => {
-        try { return ok<"session.get">(this.#summary(sessionRecord(await run(personOf(a.as), "session.get", { sessionId: a.sessionId })))); }
+        try {
+          const record = sessionRecord(await run(personOf(a.as), "session.get", { sessionId: a.sessionId }));
+          const whole = typeof record.sessionId === "string" && typeof record.lastSeq === "number" ? { session: { ...record, sessionId: record.sessionId, lastSeq: record.lastSeq } } : {};
+          return ok<"session.get">({ ...this.#summary(record), ...whole });
+        }
         catch (e) { return mapped(e); }
       }),
       "session.history": read(async a => {
@@ -410,7 +436,7 @@ export class SessionDaemon {
       }),
       "session.input": effect(a => `session:${a.sessionId}`, async a => this.#ok(a.as.personId, "session.input", { sessionId: a.sessionId, data: a.data })),
       "session.resize": effect(a => `session:${a.sessionId}`, async a => this.#ok(a.as.personId, "session.resize", { sessionId: a.sessionId, cols: a.cols, rows: a.rows })),
-      "session.create": effect(a => `session:${a.title}`, async a => this.#create(a)),
+      "session.create": effect(a => `session:${a.title}`, async (a, ctx) => this.#create(a, ctx), async (a, key) => this.#settleCreate(a, key)),
       "session.send": effect(a => `session:${a.sessionId}`, async a => this.#ok(a.as.personId, "session.send", { sessionId: a.sessionId, text: a.text })),
       "session.answer": effect(a => `session:${a.sessionId}`, async a => this.#ok(a.as.personId, "session.answer", { sessionId: a.sessionId, actionId: a.actionId, answer: a.answer })),
       "session.interrupt": effect(a => `session:${a.sessionId}`, async a => this.#ok(a.as.personId, "session.interrupt", { sessionId: a.sessionId })),
@@ -421,8 +447,12 @@ export class SessionDaemon {
       "session.restart": effect(a => `session:${a.sessionId}`, async a => this.#ok(a.as.personId, "session.restart", { sessionId: a.sessionId })),
       "session.remove": effect(a => `session:${a.sessionId}`, async a => {
         if (this.#held(a.sessionId)) return fail("denied", "this node's policy protects that lane from lane.stop");
+        const folder = await this.#madeFolder(a.sessionId);
         const out = await this.#ok(a.as.personId, "session.remove", { sessionId: a.sessionId });
-        if (out.ok) this.#endSession(a.sessionId, "removed");
+        if (out.ok) {
+          this.#endSession(a.sessionId, "removed");
+          if (folder !== null) dropIfEmpty(folder);
+        }
         return out;
       }),
       "session.setModel": effect(a => `session:${a.sessionId}`, async a => {
@@ -444,33 +474,47 @@ export class SessionDaemon {
     if (!this.#reads) { this.#omitted = 0; return []; }
     if (this.#state.state === "absent") return [];
     if (this.#state.state === "down") return this.#rows;
+    // Only what was followed before the list was asked can be missing from it: a session made meanwhile is not.
+    const followed = new Set([...this.#watched, ...[...this.#subs.values()].filter(sub => sub.active).map(sub => sub.sessionId)]);
     try {
       const listed = await (await this.#link(NODE_CLIENT)).call("session.list", {}) as { sessions?: Record<string, unknown>[] };
       const rows = (listed.sessions ?? []).map(s => this.#summary(s));
       if (this.#state.state === "stuck") this.#publish({ state: "up", version: this.#version || "0" });
-      const ended = new Set(rows.filter(r => r.state === "exited" || r.state === "failed").map(r => r.sessionId));
-      for (const id of ended) { this.#ended.add(id); this.#watched.delete(id); }
-      const live = rows.filter(r => !ended.has(r.sessionId));
-      live.sort((a, b) => this.#activity(b).localeCompare(this.#activity(a)));
+      const isEnded = (r: SessionSummary) => r.state === "exited" || r.state === "failed";
+      const ended = rows.filter(isEnded);
+      for (const row of ended) { this.#ended.add(row.sessionId); this.#watched.delete(row.sessionId); }
+      const live = rows.filter(r => !isEnded(r));
+      // A session restarted since it ended: its lane events count again.
+      for (const row of live) this.#ended.delete(row.sessionId);
+      const newest = (a: SessionSummary, b: SessionSummary) => this.#activity(b).localeCompare(this.#activity(a));
+      live.sort(newest);
+      ended.sort(newest);
+      // Hub relay R5a: live sessions first, newest activity first, then the sessions that ended, most recent first,
+      // while they fit. A stopped lane stays a lane, and can restart, until it is removed. An ended session past the
+      // frame cap is no longer recent: it is not counted as one left out.
       const kept: SessionSummary[] = [];
       let bytes = 2;
-      for (const row of live) {
+      let keptLive = 0;
+      for (const row of [...live, ...ended]) {
         const n = Buffer.byteLength(JSON.stringify(row));
         const extra = kept.length === 0 ? n : n + 1;
         if (kept.length > 0 && bytes + extra > SESSIONS_BUDGET) break;
         kept.push(row);
         bytes += extra;
+        if (!isEnded(row)) keptLive += 1;
       }
-      this.#omitted = live.length - kept.length;
+      this.#omitted = live.length - keptLive;
       this.#rows = kept;
       const ids = new Set(rows.map(r => r.sessionId));
-      for (const id of [...this.#watched]) if (id !== "" && !ids.has(id)) this.#endSession(id, "removed");
+      // A session the daemon no longer has ends its subscriptions, whether the node watched it or a client followed it.
+      for (const id of followed) if (id !== "" && !ids.has(id)) this.#endSession(id, "removed");
       for (const row of live) if (!this.#watched.has(row.sessionId)) void this.#watchSession(row.sessionId, row.title);
       return kept;
     } catch (e) {
       if (e instanceof DaemonError && e.kind === "down" && e.message.includes("stopped answering")) {
         this.#publish({ state: "stuck", reason: e.message });
-        this.#rows = this.#rows.map(r => ({ ...r, state: "stuck" }));
+        // A session that had ended stays ended: only a live one can be stuck behind the daemon.
+        this.#rows = this.#rows.map(r => (r.state === "exited" || r.state === "failed" ? r : { ...r, state: "stuck" }));
       }
       return this.#rows;
     }
@@ -549,12 +593,69 @@ export class SessionDaemon {
     }
   }
 
-  async #create(a: OpArgs["session.create"]): Promise<Outcome<"session.create">> {
+  #deny(): string[] {
+    return resolvedRoots(denyRoots(this.#home, this.#stateDir, denyConfigFromEnv(process.env)));
+  }
+
+  // A folder the caller named. It has to be a real directory this node allows. This never creates one.
+  #namedDir(path: string): { cwd: string } | { code: "bad_args" | "denied"; message: string } {
+    const cwd = realDir(path);
+    if (!cwd) return { code: "bad_args", message: "cwd is not a directory on this node" };
+    if (deniedBy(cwd, this.#deny())) return { code: "denied", message: "lanes may not start in that directory" };
+    return { cwd };
+  }
+
+  // No folder was named. One new directory under the node's lanes root, mode 0700, and the session runs there.
+  #freshLaneDir(): { cwd: string; made: true } | { code: "bad_args" | "denied"; message: string } {
+    const deny = this.#deny();
+    const root = this.#lanesRoot ?? join(this.#home, "Morndo", "lanes");
+    if (!root.startsWith("/") || root.includes("\0")) return { code: "bad_args", message: "the lanes root is not a directory on this node" };
+    if (deniedBy(root, deny)) return { code: "denied", message: "lanes may not start in that directory" };
+    try { mkdirSync(root, { recursive: true }); }
+    catch { return { code: "bad_args", message: "the lanes root is not a directory on this node" }; }
+    const realRoot = realDir(root);
+    if (!realRoot) return { code: "bad_args", message: "the lanes root is not a directory on this node" };
+    if (deniedBy(realRoot, deny)) return { code: "denied", message: "lanes may not start in that directory" };
+    for (let n = 0; n < 8; n++) {
+      const dir = join(realRoot, randomBytes(8).toString("hex"));
+      try {
+        mkdirSync(dir, { mode: 0o700 });
+        chmodSync(dir, 0o700);
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === "EEXIST") continue;
+        return { code: "bad_args", message: "the lanes root is not a directory on this node" };
+      }
+      const cwd = realDir(dir);
+      if (!cwd || deniedBy(cwd, deny)) {
+        dropIfEmpty(dir);
+        return { code: "denied", message: "lanes may not start in that directory" };
+      }
+      return { cwd, made: true };
+    }
+    return { code: "bad_args", message: "the lanes root is not a directory on this node" };
+  }
+
+  // The folder a session runs in, when this node made it: directly under its lanes root, named as #freshLaneDir names
+  // one. Null for a folder the caller named, and when the daemon cannot say.
+  async #madeFolder(sessionId: string): Promise<string | null> {
+    try {
+      const got = await (await this.#link(NODE_CLIENT)).call("session.get", { sessionId });
+      const cwd = sessionRecord(got).cwd;
+      if (typeof cwd !== "string" || !cwd.startsWith("/")) return null;
+      const real = realDir(cwd);
+      const root = realDir(this.#lanesRoot ?? join(this.#home, "Morndo", "lanes"));
+      if (real === null || root === null || dirname(real) !== root || !MADE_DIR.test(basename(real))) return null;
+      return real;
+    } catch { return null; }
+  }
+
+  // A session in a folder this node makes for it, or in the folder the caller named. The daemon's refusal (executed
+  // "no") takes the folder it made with it while that folder is empty. A call that dropped or went unanswered may have
+  // made the session: the folder stays, the answer is in doubt, and a repeat of the key settles it (#settleCreate).
+  async #create(a: OpArgs["session.create"], ctx: EffectContext): Promise<Outcome<"session.create">> {
     if (a.as.personId === NODE_CLIENT) return fail("bad_args", "morndo-node is the agent's session link, not a person");
-    const cwd = realDir(a.cwd);
-    if (!cwd) return fail("bad_args", "cwd is not a directory on this node");
-    const deny = resolvedRoots(denyRoots(this.#home, this.#stateDir, denyConfigFromEnv(process.env)));
-    if (deniedBy(cwd, deny)) return fail("denied", "lanes may not start in that directory");
+    const named = a.cwd !== undefined ? this.#namedDir(a.cwd) : null;
+    if (named !== null && "code" in named) return fail(named.code, named.message);
     let env: { CLAUDE_CONFIG_DIR: string } | undefined;
     if (a.account !== undefined) {
       if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(a.account)) return fail("bad_args", "no such account on this node");
@@ -564,6 +665,10 @@ export class SessionDaemon {
         env = { CLAUDE_CONFIG_DIR: dir };
       }
     }
+    const placed = named ?? this.#freshLaneDir();
+    if ("code" in placed) return fail(placed.code, placed.message);
+    const cwd = placed.cwd;
+    const made = "made" in placed;
     const claude = a.model !== undefined || a.effort !== undefined || a.permissionMode !== undefined
       ? { ...(a.model !== undefined ? { model: a.model } : {}), ...(a.effort !== undefined ? { effort: a.effort } : {}), ...(a.permissionMode !== undefined ? { permissionMode: a.permissionMode } : {}) }
       : undefined;
@@ -574,16 +679,65 @@ export class SessionDaemon {
       ...(claude ? { claude } : {}),
       ...(a.engine === "pty" ? { pty: { cols: a.cols ?? 80, rows: a.rows ?? 24, command: [loginShell(), "-l"] } } : {}),
     };
+    const refused = (out: Outcome<"session.create">) => {
+      if (made) dropIfEmpty(cwd);
+      return out;
+    };
+    let link: Link;
+    try { link = await this.#link(a.as.personId); }
+    catch (e) { return refused(fail("unavailable", e instanceof Error ? e.message : "the session daemon is not answering")); }
+    const key = ctx.key;
+    if (made && key !== undefined) this.#noteCreating(key, { cwd });
     let created: Record<string, unknown>;
-    try { created = await (await this.#link(a.as.personId)).call("session.create", params) as Record<string, unknown>; }
+    try { created = await link.call("session.create", params) as Record<string, unknown>; }
     catch (e) {
-      const err = e instanceof DaemonError ? e : new DaemonError("down", "the session daemon is not answering");
-      if (err.kind === "rpc") return { ok: false as const, error: { code: "rejected" as const, executed: "no" as const, message: err.message, detail: { rpcCode: err.rpcCode ?? -32000 } } };
-      if (err.kind === "dropped") return fail("internal", err.message);
-      return fail("unavailable", err.message);
+      const err = e instanceof DaemonError ? e : new DaemonError("dropped", "the session daemon connection dropped");
+      if (err.kind === "rpc") {
+        if (key !== undefined) this.#creating.delete(key);
+        return refused({ ok: false as const, error: { code: "rejected" as const, executed: "no" as const, message: err.message, detail: { rpcCode: err.rpcCode ?? -32000 } } });
+      }
+      return fail("internal", `${err.message}: the session may have been made`);
     }
     const sessionId = sessionIdOf(created);
-    if (!sessionId) return fail("internal", "the session daemon did not name the session");
+    if (!sessionId) return fail("internal", "the session daemon did not name the session it made");
+    return this.#made(a, key, cwd, sessionId);
+  }
+
+  #noteCreating(key: string, noted: { cwd: string; sessionId?: string }): void {
+    this.#creating.delete(key);
+    this.#creating.set(key, noted);
+    while (this.#creating.size > CREATING_MAX) {
+      const oldest = this.#creating.keys().next().value;
+      if (oldest === undefined) break;
+      this.#creating.delete(oldest);
+    }
+  }
+
+  // A repeat of a create's key whose first try is in doubt: what became of it. The daemon has a session in the folder
+  // this node made for that try: it was made, and its first prompt (never sent: the create was not answered) goes now.
+  // None there: nothing was made, the empty folder goes, and the repeat creates the lane. A try the daemon answered,
+  // whose prompt may or may not have reached it, stays uncertain; so does one this node made no folder for.
+  async #settleCreate(a: OpArgs["session.create"], key: string): Promise<Settled<"session.create"> | null> {
+    const noted = this.#creating.get(key);
+    if (!noted) return null;
+    if (noted.sessionId !== undefined) return a.prompt === undefined ? { state: "made", outcome: await this.#made(a, key, noted.cwd, noted.sessionId) } : null;
+    let listed: { sessions?: unknown[] };
+    try { listed = await (await this.#link(NODE_CLIENT)).call("session.list", {}) as { sessions?: unknown[] }; }
+    catch { return null; }
+    const found = (listed.sessions ?? []).map(sessionRecord).find(s => typeof s.cwd === "string" && (s.cwd === noted.cwd || realDir(s.cwd) === noted.cwd));
+    if (!found) {
+      this.#creating.delete(key);
+      dropIfEmpty(noted.cwd);
+      return { state: "none" };
+    }
+    const sessionId = sessionIdOf(found);
+    if (!sessionId) return null;
+    return { state: "made", outcome: await this.#made(a, key, noted.cwd, sessionId) };
+  }
+
+  // The steps after the daemon made the session: its title and account, its first prompt, its follow.
+  async #made(a: OpArgs["session.create"], key: string | undefined, cwd: string, sessionId: string): Promise<Outcome<"session.create">> {
+    if (key !== undefined) this.#noteCreating(key, { cwd, sessionId });
     const title = inventoryTitle(a.title);
     this.#titles.set(sessionId, title);
     if (a.account !== undefined) this.#accounts.set(sessionId, a.account);
@@ -596,6 +750,7 @@ export class SessionDaemon {
       }
     }
     await this.#watchSession(sessionId, title);
+    if (key !== undefined) this.#creating.delete(key);
     return ok<"session.create">({ sessionId, laneId: formatSessionLaneId(this.#node, sessionId) });
   }
 
@@ -721,6 +876,7 @@ export class SessionDaemon {
     const seq = typeof params.seq === "number" ? params.seq : 0;
     if (sessionId) this.#activeAt.set(sessionId, new Date(this.#now()).toISOString());
     const event = params.event && typeof params.event === "object" ? params.event as Record<string, unknown> : {};
+    const at = typeof params.at === "string" && params.at.length <= 64 && SESSION_EVENT_AT.test(params.at) ? params.at : undefined;
     if (!this.#replay(sessionId, seq)) this.#lane(sessionId, seq, event);
     for (const sub of this.#subs.values()) {
       if (sub.sessionId !== sessionId || !sub.active || seq <= sub.lastSent) continue;
@@ -732,7 +888,7 @@ export class SessionDaemon {
         this.#emit({ v: 1, t: "ev.session.end", subId: sub.subId, reason: "resync" });
         continue;
       }
-      sub.queue.push({ seq, event, bytes });
+      sub.queue.push({ seq, event, at, bytes });
       sub.queuedBytes += bytes;
       this.#flush(sub);
     }
@@ -752,7 +908,7 @@ export class SessionDaemon {
       sub.queuedBytes -= next.bytes;
       sub.credit -= 1;
       sub.lastSent = next.seq;
-      this.#emit({ v: 1, t: "ev.session", subId: sub.subId, seq: next.seq, event: next.event });
+      this.#emit({ v: 1, t: "ev.session", subId: sub.subId, seq: next.seq, event: next.event, ...(next.at === undefined ? {} : { at: next.at }) });
     }
   }
 

@@ -11,13 +11,14 @@ const SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
 const GRANT = 8;
 
+// `at` on an event is the daemon's time for it, as the node passed it on; absent from a node from before it.
 export type SessionClientMsg =
   | { t: "snapshot"; node: string; sessionId: string; snapshot: unknown }
-  | { t: "ev"; node: string; sessionId: string; seq: number; event: unknown }
+  | { t: "ev"; node: string; sessionId: string; seq: number; event: unknown; at?: string }
   | { t: "end"; node: string; sessionId: string; reason: string };
 
 type Client = { ws: WebSocket; node: string; sessionId: string; lastSent: number; watching: boolean };
-type Held = { seq: number; event: unknown; bytes: number };
+type Held = { seq: number; event: unknown; at: string | undefined; bytes: number };
 type NodeSub = {
   node: string; sessionId: string; subId: string; credit: number; lastDelivered: number; clients: Set<Client>;
   held: boolean; snapshot?: unknown; snapSeq: number; events: Held[]; bytes: number; gapped: boolean; refreshing: boolean;
@@ -130,7 +131,7 @@ export class SessionLanes {
   }
 
   // A session frame from the node. "close" means the node sent an event past the credit it was granted.
-  fromNode(node: string, msg: { t: string; subId?: unknown; seq?: unknown; event?: unknown; snapshot?: unknown; reason?: unknown }): "ok" | "close" {
+  fromNode(node: string, msg: { t: string; subId?: unknown; seq?: unknown; event?: unknown; at?: unknown; snapshot?: unknown; reason?: unknown }): "ok" | "close" {
     const subId = typeof msg.subId === "string" ? msg.subId : "";
     const sub = this.#bySub.get(subId);
     if (msg.t === "ev.session.end") {
@@ -176,8 +177,9 @@ export class SessionLanes {
     if (sub.credit <= 0) return "close";
     sub.credit -= 1;
     sub.lastDelivered = seq;
-    this.#remember(sub, seq, msg.event);
-    this.#fan(sub, { t: "ev", node: sub.node, sessionId: sub.sessionId, seq, event: msg.event });
+    const at = typeof msg.at === "string" ? msg.at : undefined;
+    this.#remember(sub, seq, msg.event, at);
+    this.#fan(sub, { t: "ev", node: sub.node, sessionId: sub.sessionId, seq, event: msg.event, ...(at === undefined ? {} : { at }) });
     if (sub.clients.size === 0) { this.#drop(sub); return "ok"; }
     if (sub.credit === 0) this.#grant(sub);
     return "ok";
@@ -217,18 +219,18 @@ export class SessionLanes {
     }
   }
 
-  #frameBytes(sub: NodeSub, seq: number, event: unknown): number {
-    return Buffer.byteLength(JSON.stringify({ t: "ev", node: sub.node, sessionId: sub.sessionId, seq, event }));
+  #frameBytes(sub: NodeSub, seq: number, event: unknown, at: string | undefined): number {
+    return Buffer.byteLength(JSON.stringify({ t: "ev", node: sub.node, sessionId: sub.sessionId, seq, event, ...(at === undefined ? {} : { at }) }));
   }
 
   // The ring is what a joiner can be shown without asking the node. Dropping the front, or an event that cannot
   // fit, leaves a gap: the next joiner has to be caught up from a new snapshot, not from this cache.
-  #remember(sub: NodeSub, seq: number, event: unknown): void {
-    const bytes = this.#frameBytes(sub, seq, event);
+  #remember(sub: NodeSub, seq: number, event: unknown, at: string | undefined): void {
+    const bytes = this.#frameBytes(sub, seq, event, at);
     if (bytes > LIMITS.eventsBufferBytes) { sub.gapped = true; return; }
     if (sub.events.length > 0 && seq !== sub.events[sub.events.length - 1]!.seq + 1) sub.gapped = true;
     if (sub.events.length === 0 && sub.snapshot !== undefined && seq !== sub.snapSeq + 1) sub.gapped = true;
-    sub.events.push({ seq, event, bytes });
+    sub.events.push({ seq, event, at, bytes });
     sub.bytes += bytes;
     while (sub.events.length > 2000 || sub.bytes > LIMITS.eventsBufferBytes) {
       const dropped = sub.events.shift();
@@ -265,16 +267,20 @@ export class SessionLanes {
     if (fromSeq > 0) {
       for (const ev of sub.events) {
         if (ev.seq < fromSeq) continue;
-        out.push({ t: "ev", node: sub.node, sessionId: sub.sessionId, seq: ev.seq, event: ev.event });
+        out.push(this.#evOf(sub, ev));
       }
       return out;
     }
     if (sub.snapshot !== undefined) out.push({ t: "snapshot", node: sub.node, sessionId: sub.sessionId, snapshot: sub.snapshot });
     for (const ev of sub.events) {
       if (ev.seq <= (sub.snapshot !== undefined ? sub.snapSeq : 0)) continue;
-      out.push({ t: "ev", node: sub.node, sessionId: sub.sessionId, seq: ev.seq, event: ev.event });
+      out.push(this.#evOf(sub, ev));
     }
     return out;
+  }
+
+  #evOf(sub: NodeSub, ev: Held): SessionClientMsg {
+    return { t: "ev", node: sub.node, sessionId: sub.sessionId, seq: ev.seq, event: ev.event, ...(ev.at === undefined ? {} : { at: ev.at }) };
   }
 
   // A fresh subscription, with no fromSeq, so the node's snapshot is the current one and every client receives it.

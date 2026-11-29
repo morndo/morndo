@@ -215,6 +215,8 @@ export function fleetPorts(client: FleetClient, o: { files: LocalFileStore | nul
       for (const l of lanes) {
         if (l.workerId !== null && !view.has(l.node) && parseWorkerId(l.workerId)?.node === l.node) listed.push(worker(l.workerId, l.name, "", l.node));
       }
+      // Session lanes are not panes: the hub's session lanes list them (application/session-lanes.ts), each followed on
+      // one long-lived stream, never a snapshot per poll.
       return listed;
     },
     async capture(id) { return (await tmux.captureMany([id])).get(id) ?? null; },

@@ -21,10 +21,23 @@ export type SendOutcome = { problem: SendProblem | "node_offline" | SendRefused 
 // so a retry types once the cause is fixed (final review M1, widened by ruling; never from this machine's tmux).
 export type SendRefused = Exclude<ErrorCode, "no_pane" | "menu_open" | "no_input_box" | "draft_present" | "busy" | "node_offline" | "timeout" | "uncertain">;
 export const SEND_REFUSALS = ["denied", "bad_args", "too_large", "unknown_op", "internal", "name_taken", "lane_conflict"] as const satisfies readonly SendRefused[];
+// A session lane beside the tmux panes (ADR-0046). `asks` are its open actions and `pending` how many, from the
+// lane's follow (application/session-follow.ts), or the inventory's count before the follow's first snapshot. `state`
+// is one of the six the cockpit lane view can carry.
+export type SessionLaneListing = {
+  engine: "claude" | "pty";
+  host: string;
+  sessionId: string;
+  state: "starting" | "idle" | "running" | "waiting" | "exited" | "failed";
+  pending: number;
+  asks: { actionId: string; title: string; at: number }[];
+};
+
 export type Tmux = {            // replaces the port of the same name; the adapters implement it
   // `offline`: its node is not online now; it stays listed with its last screen (fleet core §3.1, §7). Legacy: false.
   // `conflict` (fleet, Task 14): the lane registry has this name in conflict (two windows claim it); legacy never says.
-  listWorkers(): Promise<{ id: string; name: string; location: string; node: string; offline: boolean; conflict?: boolean }[]>;
+  // `session`: set for a session lane the node's daemon still offers. A tmux pane leaves it off.
+  listWorkers(): Promise<{ id: string; name: string; location: string; node: string; offline: boolean; conflict?: boolean; session?: SessionLaneListing }[]>;
   capture(id: string): Promise<string | null>;
   captureMany(ids: string[]): Promise<Map<string, string | null>>;
   // `key`: the caller's idempotency key. A node that already typed it answers the stored outcome instead of typing again.

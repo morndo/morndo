@@ -355,3 +355,86 @@ describe("policy around session data", () => {
     expect(await mode.run({ as: AS, sessionId: SID, mode: "default" }, CTX)).toMatchObject({ ok: false, error: { code: "denied" } });
   });
 });
+
+// Hub relay R5a: a session the person stopped stays a lane, exited and restartable, until it is removed. The inventory
+// lists live sessions first, then the ones that ended, most recent first, within its frame cap; a removed one never.
+describe("the inventory of ended sessions", () => {
+  it("lists an ended session after the live ones, and a removed one no more", async () => {
+    const LIVE = "sess-live";
+    const DONE = "sess-done";
+    const FAILED = "sess-failed";
+    let rows = [
+      summary(DONE, { title: "done", state: "exited", createdAt: "2026-11-28T13:00:00.000Z" }),
+      summary(LIVE, { title: "live", state: "idle", createdAt: "2026-11-28T11:00:00.000Z" }),
+      summary(FAILED, { title: "failed", state: "failed", createdAt: "2026-11-28T12:00:00.000Z" }),
+    ];
+    const rig = await scripted(call => {
+      if (call.method === "session.list") reply(call.socket, call.id, { sessions: rows });
+      else if (call.method === "session.subscribe") reply(call.socket, call.id, { mode: "snapshot", snapshot: { session: { lastSeq: 0 } } });
+      else reply(call.socket, call.id, { ok: true });
+    });
+    stops.push(() => rig.close());
+    const daemon = daemonAt(rig.path);
+    const ends: AgentMessage[] = [];
+    daemon.attach({ spool: { append: () => ({ ok: true, seq: 1 }) }, kick: () => {}, emit: m => { ends.push(m); }, pulse: () => {}, now: () => 1 });
+    await connected(daemon);
+    const listed = await daemon.summaries();
+    expect(listed.map(r => [r.sessionId, r.state])).toEqual([[LIVE, "idle"], [DONE, "exited"], [FAILED, "failed"]]);
+    expect(daemon.sessionsOmitted()).toBe(0);
+    // A client follows the exited lane (the hub's relay). Removing the session ends that subscription, and the
+    // session leaves the inventory.
+    await daemon.onFleet({ v: 1, t: "session.sub", subId: "sub-done", sessionId: DONE, credit: 8 });
+    await until(() => ends.some(m => m.t === "ev.session.snapshot"));
+    rows = rows.filter(r => r.sessionId !== DONE);
+    const after = await daemon.summaries();
+    expect(after.map(r => r.sessionId)).toEqual([LIVE, FAILED]);
+    expect(ends.filter(m => m.t === "ev.session.end")).toEqual([
+      expect.objectContaining({ t: "ev.session.end", subId: "sub-done", reason: "removed" }),
+    ]);
+  });
+
+  it("keeps a live session ahead of an ended one when only one fits", async () => {
+    const rows: Record<string, unknown>[] = [];
+    // Each row is about 1.1 KB, so about 180 fit the cap: the 400 live ones fill it, and no ended one is listed.
+    for (let i = 0; i < 400; i++) rows.push(summary(`live-${i}`, { title: "live", cwd: `/${"l".repeat(900)}`, createdAt: new Date(Date.UTC(2026, 0, 1) + i * 1000).toISOString() }));
+    rows.push(summary("ended-new", { title: "ended", state: "exited", cwd: `/${"e".repeat(900)}`, createdAt: new Date(Date.UTC(2027, 0, 1)).toISOString() }));
+    const rig = await scripted(call => {
+      if (call.method === "session.list") reply(call.socket, call.id, { sessions: rows });
+      else if (call.method === "session.subscribe") reply(call.socket, call.id, { mode: "snapshot", snapshot: { session: { lastSeq: 0 } } });
+      else reply(call.socket, call.id, { ok: true });
+    });
+    stops.push(() => rig.close());
+    const daemon = daemonAt(rig.path);
+    await connected(daemon);
+    const listed = await daemon.summaries();
+    expect(listed.some(r => r.sessionId === "ended-new")).toBe(false);
+    expect(listed.every(r => r.state === "idle")).toBe(true);
+    // What was left out is the live sessions that did not fit; an ended one past the cap is no longer recent.
+    expect(listed.length + daemon.sessionsOmitted()).toBe(400);
+  });
+});
+
+// Hub relay round 05's ruling: the daemon's time for each event goes to the fleet with the event.
+describe("an event's time", () => {
+  it("passes the daemon's time on with each event, and none that does not read as a time", async () => {
+    const rig = await scripted(call => {
+      if (call.method === "session.subscribe") reply(call.socket, call.id, { mode: "snapshot", snapshot: { session: { lastSeq: 0 } } });
+      else reply(call.socket, call.id, { ok: true });
+    });
+    stops.push(() => rig.close());
+    const daemon = daemonAt(rig.path);
+    const sent: AgentMessage[] = [];
+    daemon.attach({ spool: { append: () => ({ ok: true, seq: 1 }) }, kick: () => {}, emit: m => { sent.push(m); }, pulse: () => {}, now: () => 1 });
+    await connected(daemon);
+    await daemon.onFleet({ v: 1, t: "session.sub", subId: "sub-1", sessionId: SID, credit: 8 });
+    await until(() => sent.some(m => m.t === "ev.session.snapshot"));
+    const sock = rig.named("morndo-node");
+    if (!sock) throw new Error("no node link");
+    const at = "2026-11-29T06:12:30.123Z";
+    notify(sock, "session.event", { sessionId: SID, seq: 1, at, event: { type: "state", state: "running" } });
+    notify(sock, "session.event", { sessionId: SID, seq: 2, at: "not a time", event: { type: "state", state: "idle" } });
+    await until(() => sent.filter(m => m.t === "ev.session").length === 2);
+    const events = sent.flatMap(m => (m.t === "ev.session" ? [{ seq: m.seq, at: m.at ?? null, has: "at" in m }] : []));
+    expect(events).toEqual([{ seq: 1, at, has: true }, { seq: 2, at: null, has: false }]);
+  });
+});
