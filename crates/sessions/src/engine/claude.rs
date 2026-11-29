@@ -339,9 +339,16 @@ impl ClaudeEngine {
         match &self.cp.deferred_interrupt {
             Some(stop) if !stop.written => StopPlan::Held,
             _ if self.turn_started() => StopPlan::Now,
-            _ if self.cp.running || unrecorded_send => StopPlan::Hold,
+            // A stop is held for the turn of a message a client sent. A turn the CLI says waits, while no such message
+            // is pending, is not one: a stop held for it would wait for the next message and stop that instead.
+            _ if self.message_pending() || unrecorded_send => StopPlan::Hold,
             _ => StopPlan::Nothing,
         }
+    }
+
+    /// Whether a message the runtime wrote has not been taken by a result yet.
+    fn message_pending(&self) -> bool {
+        self.cp.outstanding > 0 || !self.cp.uuids.is_empty()
     }
 
     pub(crate) fn defer_interrupt(&mut self, offset: u64, by: String) {
