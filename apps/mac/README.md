@@ -1,8 +1,8 @@
 # Morndo for Mac
 
 SwiftUI and AppKit over a Rust core reached through UniFFI ([ADR-0045](../../docs/adr/0045-mac-app-swiftui-over-rust-core.md)).
-The app draws the cockpit's shell, sidebar, brief, Decide and decision page, the ⌘K palette and the floating chat from the
-cockpit API; the hub (or `apps/cockpit-standin`) computes every view.
+The app draws the cockpit's shell, sidebar, brief, Decide and decision page, New lane (the ⌘K palette) and the floating
+chat from the cockpit API; the hub (or `apps/cockpit-standin`) computes every view.
 
 ## Build
 
@@ -81,9 +81,13 @@ break, and ⌘. interrupts the current turn; while a turn runs and the composer 
 send fails, its text stays in the composer for retry. Each tool call is one line in words that opens to what it did (the
 diff, the command and its output); paths show relative to the lane's folder.
 
-New lanes can use Claude Code or a terminal. Claude Code questions and approvals stay above the composer while
-you work. Cut approval requests load their full input before allowing approval. Terminal lanes use SwiftTerm to
-draw the remote PTY's saved screen and forward its keyboard input and window size.
+New lane (the sidebar's row or ⌘K) is the mock-up's palette: say what you want done and press Return to file it as its
+own lane; the palette stays open for the next one and Escape closes it. Tab chooses the next engine from the hub's list
+(Auto lets the hub choose), a topic's row files the next lanes under that topic (its page opens New lane with it chosen),
+and "/" lists the skills. A lane filed here runs Claude Code. Claude Code questions and approvals stay above the
+composer while you work. Cut approval requests load their full input before allowing approval. Terminal lanes (filed
+through the hub with the engine `pty`) use SwiftTerm to draw the remote PTY's saved screen and forward its keyboard
+input and window size.
 
 Status-only readers have no lane rows, and links to lanes outside their access return to the shell with a quiet
 notice. If access is revoked while a lane is open, the app clears the lane and returns to the previous page.
@@ -115,3 +119,6 @@ The look rounds compare the app with the mock-up frames (1360 x 860). Two kinds 
   permission with its diff, the running turn (Stop), the finished one, an edit opened to its diff, the lane's chat
   floating and kept as a sidebar. `LOOK_XCTESTRUN=<file.xctestrun>` runs another build's app and tests the same way
   (`xcodebuild build-for-testing` of an earlier commit with this test added), for the before frames.
+- New lane, real: `MorndoUITests/LookNewLaneCaptureTests` saves frames 30 to 34 (go-to-market) and 40 to 44
+  (development): New lane opened from the sidebar, with an ask typed, with "/" typed, with a topic chosen, and after
+  filing one lane, still open. On a build with the old sheet it takes the same states in the sheet.

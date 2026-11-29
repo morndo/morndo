@@ -37,12 +37,19 @@ struct RootView: View {
             if model.paletteOpen {
                 PaletteView(model: model)
                     .transition(.opacity)
+                // A lane filed from the palette says so above its veil, where the page's receipts stand.
+                if let toast = model.toast {
+                    ToastView(text: toast, open: model.toastLane == nil ? nil : { model.openToastLane() }) { model.dismissToast() }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                        .padding(.bottom, 24)
+                        .padding(.leading, model.sidebarVisible && !model.needsAddress ? model.sidebarWidth + SidebarFrame.inset : 0)
+                        .padding(.trailing, model.chatDocked && model.chatOpen ? CGFloat(model.workspace?.layout.chatWidth ?? 380) : 0)
+                }
             }
         }
         .ignoresSafeArea()
         .animation(.easeOut(duration: Tokens.Duration.tMove), value: model.sidebarVisible)
         .sheet(isPresented: $model.addressSheetOpen) { AddressSheet(model: model) }
-        .sheet(isPresented: $model.newLaneOpen, onDismiss: { model.composerAfterSheet() }) { NewLaneSheet(model: model) }
         .onAppear { keys.install(model) }
     }
 }
@@ -57,7 +64,7 @@ final class KeyMonitor {
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             if event.keyCode == 48 { KeyboardFocus.noteTab() }
             if event.keyCode == 53, model.escape() { return nil }
-            if !model.paletteOpen, !model.newLaneOpen, !model.addressSheetOpen,
+            if !model.paletteOpen, !model.addressSheetOpen,
                event.charactersIgnoringModifiers == ".", event.modifierFlags.contains(.command),
                let lane = model.lane, lane.canInterrupt {
                 Task { await lane.interrupt() }
@@ -144,8 +151,8 @@ struct PagePane: View {
                 FloatingChat(model: model)
                     .transition(.scale(scale: 0.96, anchor: .bottomTrailing).combined(with: .opacity))
             }
-            if let toast = model.toast {
-                ToastView(text: toast) { model.dismissToast() }
+            if let toast = model.toast, !model.paletteOpen {
+                ToastView(text: toast, open: model.toastLane == nil ? nil : { model.openToastLane() }) { model.dismissToast() }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                     .padding(.bottom, 24)
                     .allowsHitTesting(true)
@@ -177,12 +184,19 @@ struct PagePane: View {
 
 private struct ToastView: View {
     let text: String
+    /// Opens what the receipt is about (the lane it filed), when it is about one.
+    var open: (() -> Void)?
     let dismiss: () -> Void
 
     var body: some View {
         HStack(spacing: 10) {
             IconView(name: "check", size: 14).foregroundStyle(Palette.ok)
             Text(text).font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.text)
+            if let open {
+                Button("Open", action: open)
+                    .buttonStyle(PillButtonStyle(kind: .quiet, small: true))
+                    .accessibilityIdentifier("shell.toast.open")
+            }
             Button(action: dismiss) { IconView(name: "x", size: 12) }
                 .buttonStyle(IconButtonStyle())
                 .accessibilityLabel("Dismiss")
