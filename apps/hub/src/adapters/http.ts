@@ -47,7 +47,7 @@ import { servingHeaders, type Files } from "./files.ts";
 import type { Inbox } from "./uploads.ts";
 import { MAX_UPLOAD_BYTES, unreachable } from "@morndo/domain";
 import {
-  AnswerBody, BoardActionBody, BoardCreateBody, CancelBody, ClientFeedFrames, ClientTerminalFrames, EnginesSaveBody, IdentityProveBody,
+  AnswerBody, AppPairVerifyBody, AppStepUpBody, AppStepUpVerifyBody, AppTokenBody, BoardActionBody, BoardCreateBody, CancelBody, ClientFeedFrames, ClientTerminalFrames, EnginesSaveBody, IdentityProveBody,
   LinkDecisionBody, LIMITS as PROTO_LIMITS, MemoryInvalidateBody, MemoryRememberBody, NarrowCommand, PairCheckBody, PairOptionsBody, PasskeyVerifyBody, PolicyBody, PriorityCommand, PushSubscriptionBody,
   RevokeCommand, RoleCommand, RequestSignInBody, SendBody, SignInCodeBody, StartSignInBody, TranscriptionCancelBody, TranscriptionCreateBody, UPLOAD_NAME_HEADER, UpdatesApplyBody, UpdatesResumeBody, UpdatesRollbackBody, UsageForgetBody, UsageLeaseBody, UsageLimitBody, UsagePoolBody, UsageReadingsBody, UsageReportBody, UsageSeatClearBody,
   decode, isWorkerOrLegacyId, parseBody, type CommandKind, type FrameOf, type Output, type Schema,
@@ -271,6 +271,10 @@ export function startHttp(p: {
   const refusesWhenHeld = (method: string, path: string) => {
     if (method === "GET" || method === "HEAD" || method === "OPTIONS") return false;
     if (path.endsWith("/revoke") || path.endsWith("/narrow")) return false;
+    // Exchanging a sign-in code creates a device. A hold refuses it, as it refuses a pairing.
+    if (path === "/api/cockpit/auth/token") return true;
+    // The Mac's step-up is the same ceremony as the web's, which a hold already lets through.
+    if (path.startsWith("/api/pair/app/step-up/")) return false;
     // Cockpit answers are ApiError. This slice's commands do nothing, so the hold must not answer them
     // with the web's `{error}` body. A later slice that carries a command out refuses it while held.
     if (path === "/api/cockpit" || path.startsWith("/api/cockpit/")) return false;
@@ -351,18 +355,14 @@ export function startHttp(p: {
   });
 
   // The one-time code is exchanged here and nowhere else. The token is written into this response and into no log.
-  // A refusal spends the same bucket a guessed agent token spends.
+  // A refusal spends the same bucket a guessed agent token spends. The bucket is looked at before the code is tried.
   const exchangeAppToken = async (req: IncomingMessage, res: ServerResponse) => {
-    let traded: Awaited<ReturnType<AccessService["exchangeAppCode"]>> = { ok: false };
-    try {
-      const body = await readJson(req);
-      const code = typeof body.code === "string" ? body.code : "";
-      const codeVerifier = typeof body.codeVerifier === "string" ? body.codeVerifier : "";
-      const deviceName = typeof body.deviceName === "string" ? body.deviceName : "";
-      traded = access.exchangeAppCode({ code, codeVerifier, deviceName });
-    } catch (error) {
-      if (!(error instanceof HttpError) || (error.status !== 400 && error.status !== 413 && error.status !== 415)) throw error;
-    }
+    limited(buckets.agentRefusals.peek(callerOf(req)));
+    const body = await readBody(req, AppTokenBody);
+    const traded = access.exchangeAppCode({
+      code: body.code, codeVerifier: body.codeVerifier, deviceName: body.deviceName,
+      ...(body.installId !== undefined ? { installId: body.installId } : {}),
+    });
     if (traded.ok) {
       const body = JSON.stringify({ token: traded.token, endpointId: traded.endpointId, policy: traded.policy });
       res.writeHead(200, {
@@ -386,25 +386,37 @@ export function startHttp(p: {
     res.writeHead(200, { ...secureHeaders(), "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
     res.end(JSON.stringify({ callback }));
   };
+  // Bearer only, with the cockpit caller's refusals: a cookie, a foreign Origin, or ?as= does not start a step-up.
   const startAppStepUp = async (req: IncomingMessage, res: ServerResponse) => {
-    const caller = cockpitCaller(req);
+    const requestUrl = new URL(req.url ?? "/", "http://hub");
+    const header = presentedBearer(req);
+    const use = req.headers["x-morndo-background"] !== "1";
+    const caller = header !== undefined
+      ? (header ? access.authenticate(header, use) : null)
+      : access.authenticate(cookieValue(req, COOKIE), use);
     if (!caller) {
-      writeCockpitError(res, secureHeaders(), 401, "unauthorized", "Sign in again.");
+      writeCockpitError(res, secureHeaders(), 401, "unauthorized", "Sign in again to open the cockpit.");
       return;
     }
-    let state = "";
-    try {
-      const body = await readJson(req);
-      state = typeof body.state === "string" ? body.state : "";
-    } catch (error) {
-      if (!(error instanceof HttpError) || (error.status !== 400 && error.status !== 413 && error.status !== 415)) throw error;
+    if (requestUrl.searchParams.has("as")) {
+      writeCockpitError(res, secureHeaders(), 400, "badRequest", "The hub has one principal and does not act as someone else.");
+      return;
     }
-    const started = await access.startAppStepUp(caller, state);
+    if (header === undefined && req.headers.origin !== config.origin) {
+      writeCockpitError(res, secureHeaders(), 403, "forbidden", "This request's Origin is not the hub.");
+      return;
+    }
+    if (header === undefined || header === "") {
+      writeCockpitError(res, secureHeaders(), 401, "unauthorized", "Sign in again to open the cockpit.");
+      return;
+    }
+    const body = await readBody(req, AppStepUpBody);
+    const started = await access.startAppStepUp(caller, body.state);
     if ("refused" in started) {
       writeCockpitError(res, secureHeaders(), 400, "badRequest", "The step-up could not start.");
       return;
     }
-    const url = `${config.origin}/step-up/app?${new URLSearchParams({ flow: started.flowId, state }).toString()}`;
+    const url = `${config.origin}/step-up/app?${new URLSearchParams({ flow: started.flowId, state: body.state }).toString()}`;
     res.writeHead(200, {
       ...secureHeaders(), "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store",
       "cockpit-contract": COCKPIT_CONTRACT_VERSION,
@@ -726,9 +738,8 @@ export function startHttp(p: {
       return "refused" in offered ? json(res, 400, { error: offered.refused }, {}, path) : json(res, 200, offered, {}, path);
     }
     if (path === "/api/pair/app/verify" && method === "POST") {
-      const body = await readJson(req);
-      const flowId = typeof body.flowId === "string" ? body.flowId : "";
-      const issued = await access.issueAppCode({ flowId, response: body.response as unknown as AuthenticationResponseJSON });
+      const body = await readBody(req, AppPairVerifyBody);
+      const issued = await access.issueAppCode({ flowId: body.flowId, response: body.response as unknown as AuthenticationResponseJSON });
       if ("refused" in issued) return json(res, 400, { error: issued.refused }, {}, path);
       writeCallback(res, issued.callback);
       return;
@@ -739,9 +750,8 @@ export function startHttp(p: {
       return "refused" in offered ? json(res, 400, { error: offered.refused }, {}, path) : json(res, 200, offered, {}, path);
     }
     if (path === "/api/pair/app/step-up/verify" && method === "POST") {
-      const body = await readJson(req);
-      const flow = typeof body.flow === "string" ? body.flow : "";
-      const verified = await access.verifyAppStepUp(flow, body.response as unknown as AuthenticationResponseJSON);
+      const body = await readBody(req, AppStepUpVerifyBody);
+      const verified = await access.verifyAppStepUp(body.flow, body.response as unknown as AuthenticationResponseJSON);
       if ("refused" in verified) return json(res, 400, { error: verified.refused }, {}, path);
       writeCallback(res, verified.callback);
       return;
@@ -1173,7 +1183,8 @@ export function startHttp(p: {
       if (status === 500) log.error(`${req.method ?? "?"} request failed`, e);            // no URL: it may be what failed to parse
       if (!res.headersSent && (path === "/api/cockpit" || path.startsWith("/api/cockpit/"))) {
         const detail = status === 500 ? "The cockpit could not finish the request." : (e instanceof Error ? e.message : "The cockpit could not finish the request.");
-        writeCockpitError(res, secureHeaders(), status, cockpitErrorCode(status), detail);
+        const extra = e instanceof HttpError ? e.headers : {};
+        writeCockpitError(res, secureHeaders(), status, cockpitErrorCode(status), detail, extra);
         return;
       }
       if (!res.headersSent) json(res, status, { error: status === 500 ? "internal error" : (e as Error).message }, e instanceof HttpError ? e.headers : {});

@@ -35,7 +35,7 @@ type Flow =
   | { kind: "pair"; challenge: string; tokenId: string; secretHash: string; deviceName: string; typedCode: string | null; expires: number }
   | { kind: "login"; challenge: string; expires: number }
   | { kind: "stepup"; challenge: string; sessionId: string; expires: number }
-  | { kind: "apppair"; challenge: string; codeChallenge: string; state: string; deviceName: string; expires: number }
+  | { kind: "apppair"; challenge: string; codeChallenge: string; state: string; deviceName: string; installId: string; expires: number }
   | { kind: "appstepup"; challenge: string; sessionId: string; state: string; options: CeremonyOptions; expires: number };
 
 // The one-time code for the Mac sheet. Only its hash is kept. It is spent on any exchange, matching or not.
@@ -47,6 +47,8 @@ type AppGrant = {
   counterBefore: number;
   expires: number;
   spent: boolean;
+  deviceName: string;
+  installId: string;
 };
 
 const sameText = (left: string, right: string) => {
@@ -475,13 +477,16 @@ export class AccessService {
   }
 
   // The sheet's ceremony. One fresh challenge, bound to this PKCE request, spent by the verify that follows.
-  // The device cap is the same refusal phone pairing gives, before any passkey prompt.
+  // The device cap is the same refusal phone pairing gives, before any passkey prompt. A Mac that already has this
+  // install id is replaced by the exchange, so it does not take another seat.
   async appPairOptions(query: AppSignInQuery): Promise<{ flowId: string; options: CeremonyOptions & { userVerification: "required" } } | { refused: "too_many_endpoints" }> {
-    if (this.#store.activeEndpointCount() >= MAX_ACTIVE_ENDPOINTS) return { refused: "too_many_endpoints" };
+    const installId = query.installId ?? "";
+    const replacing = installId.length > 0 && this.#store.appsByInstall(installId).some(isActive);
+    if (!replacing && this.#store.activeEndpointCount() >= MAX_ACTIVE_ENDPOINTS) return { refused: "too_many_endpoints" };
     const options = await this.#passkeys.authenticationOptions();
     const flowId = this.#putFlow({
-      kind: "apppair", challenge: options.challenge, codeChallenge: query.challenge, state: query.state, deviceName: query.device,
-      expires: this.#now() + FLOW_TTL_MS,
+      kind: "apppair", challenge: options.challenge, codeChallenge: query.challenge, state: query.state,
+      deviceName: query.device, installId, expires: this.#now() + FLOW_TTL_MS,
     });
     return { flowId, options: { ...options, userVerification: "required" } };
   }
@@ -514,13 +519,18 @@ export class AccessService {
     this.#appGrants.set(hashSecret(code), {
       challenge: flow.codeChallenge, credentialId: endpoint.credential.id, newCounter: next,
       counterBefore: endpoint.credential.counter, expires: now + APP_CODE_TTL_MS, spent: false,
+      deviceName: flow.deviceName, installId: flow.installId,
     });
     return { callback: appCallback(code, flow.state) };
   }
 
   // The code becomes a device token. A miss, a reuse, an expiry, or a verifier that does not match spends it.
-  // The cap is checked again: a device added after the prompt still stops the exchange.
-  exchangeAppCode(p: { code: string; codeVerifier: string; deviceName: string }):
+  // The cap is checked again: a device added after the prompt still stops the exchange. The name and the install id
+  // are the ones the person approved on the sheet. deviceName on the exchange is accepted and does not override that
+  // name. A non-empty install id that differs from the sheet spends the code and signs nothing in. The same install
+  // id replaces that Mac in this step: the journal is written while its session is still open, then the revoke and
+  // the new device commit together.
+  exchangeAppCode(p: { code: string; codeVerifier: string; deviceName: string; installId?: string }):
     | { ok: true; token: string; endpointId: string; policy: AccessPolicy }
     | { ok: false; reason?: "too_many_endpoints" } {
     const grant = this.#appGrants.get(hashSecret(p.code));
@@ -530,12 +540,16 @@ export class AccessService {
     const matches = now <= grant.expires && sameText(verifier, grant.challenge);
     grant.spent = true;
     if (!matches) return { ok: false };
+    const offered = (p.installId ?? "").trim();
+    if (offered.length > 0 && offered !== grant.installId) return { ok: false };
     const source = this.#store.endpointByCredential(grant.credentialId);
     if (!source || !isActive(source) || source.kind === "app") return { ok: false };
-    if (this.#store.activeEndpointCount() >= MAX_ACTIVE_ENDPOINTS) return { ok: false, reason: "too_many_endpoints" };
+    const installId = grant.installId;
+    const previous = installId.length > 0 ? this.#store.appsByInstall(installId).filter(isActive) : [];
+    if (this.#store.activeEndpointCount() - previous.length >= MAX_ACTIVE_ENDPOINTS) return { ok: false, reason: "too_many_endpoints" };
     const token = newSecret();
     const id = endpointId(randomUUID());
-    const name = p.deviceName.trim().slice(0, 40) || "Device";
+    const name = grant.deviceName.trim().slice(0, 40) || "Device";
     const drafted: Endpoint = {
       id, name, kind: "app",
       credential: { ...source.credential, counter: grant.counterBefore },
@@ -546,14 +560,19 @@ export class AccessService {
       proof: { kind: "assertion", userVerified: true, newCounter: grant.newCounter }, now,
     });
     if (!started.ok) return { ok: false };
+    const revoked: string[] = [];
+    for (const old of previous) this.#journal?.append({ kind: "endpoint", id: old.id, at: now });
     this.#store.transaction(() => {
+      for (const old of previous) if (this.#revokeStored(old.id, now)) revoked.push(old.id);
       this.#store.saveEndpoint(started.value.endpoint);
+      if (installId.length > 0) this.#store.setInstallId(started.value.endpoint.id, installId);
       this.#store.saveSession(started.value.session);
       this.#store.record([
         ...started.value.events,
         { type: "EndpointPaired", endpointId: id, name, tokenId: drafted.pairedWith, issuedBy: { kind: "endpoint", endpointId: source.id }, at: now },
       ]);
     });
+    for (const target of revoked) this.#onRevoked(target);
     this.#told({ name, at: now, by: source.name });   // AC13: a Mac that signs in is a device added
     return { ok: true, token, endpointId: id, policy: this.policy() };
   }
@@ -576,33 +595,40 @@ export class AccessService {
   }
 
   // Spends the flow either way. A user-verified assertion over its challenge steps up exactly that session.
+  // The passkey check waits outside the transaction. The session and the endpoint are read again inside it, as the
+  // web's step-up does, so a revoke that landed during the check is not written back.
   async verifyAppStepUp(flowId: string, response: AuthenticationResponseJSON): Promise<{ callback: string } | { refused: string }> {
     const flow = this.#takeFlow(flowId, "appstepup");
     if (!flow) return { refused: "bad_flow" };
-    const session = this.#store.session(flow.sessionId);
-    const endpoint = session ? this.#store.endpoint(session.endpointId) : null;
-    if (!session || !endpoint || session.endedAt !== null || !isActive(endpoint)) return { refused: "ended" };
-    if (!response || response.id !== endpoint.credential.id) return { refused: "wrong_device" };
+    const earlier = this.#store.session(flow.sessionId);
+    const earlierEndpoint = earlier ? this.#store.endpoint(earlier.endpointId) : null;
+    if (!earlier || !earlierEndpoint || earlier.endedAt !== null || !isActive(earlierEndpoint)) return { refused: "ended" };
+    if (!response || response.id !== earlierEndpoint.credential.id) return { refused: "wrong_device" };
     let checked: { userVerified: boolean; newCounter: number } | null = null;
     try {
-      checked = await this.#passkeys.verifyAuthentication(response, flow.challenge, endpoint.credential);
+      checked = await this.#passkeys.verifyAuthentication(response, flow.challenge, earlierEndpoint.credential);
     } catch {
       return { refused: "not_verified" };
     }
     if (!checked) return { refused: "not_verified" };
     if (!checked.userVerified) return { refused: "no_user_verification" };
+    const userVerified = checked.userVerified;
     const next = checked.newCounter;
-    if (!this.#counterOk(endpoint.credential.id, next)) return { refused: "counter_regressed" };
-    const reverified = reverifySession({
-      session, endpoint, userVerified: true, newCounter: next, now: this.#now(), policy: this.policy(),
-    });
-    if (!reverified.ok) return { refused: reverified.error };
+    let refusal: string | null = null;
     this.#store.transaction(() => {
+      const session = this.#store.session(flow.sessionId);
+      const endpoint = session ? this.#store.endpoint(session.endpointId) : null;
+      if (!session || !endpoint) { refusal = "ended"; return; }
+      const reverified = reverifySession({
+        session, endpoint, userVerified, newCounter: next, now: this.#now(), policy: this.policy(),
+      });
+      if (!reverified.ok) { refusal = reverified.error; return; }
       this.#writeCounter(endpoint.credential.id, next);
       this.#store.saveSession(reverified.value.session);
       this.#store.saveEndpoint(reverified.value.endpoint);
       this.#store.record(reverified.value.events);
     });
+    if (refusal !== null) return { refused: refusal };
     return { callback: appStepUpCallback(flow.state) };
   }
 }

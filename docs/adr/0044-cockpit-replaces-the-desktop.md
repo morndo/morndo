@@ -56,7 +56,7 @@ stop an agent's outward actions. The backend is the bottleneck, so this ADR fixe
 8. **The Mac app signs in through the system web authentication sheet.** The sheet opens the web app's `/pair/app`
    page, which asks for a passkey with user verification every time (a cookie never skips it). The hub issues one
    challenge for that request. The page opens `morndo://auth` itself from the verify route's JSON, carrying a one-time
-   code. The app exchanges that code for a device-bound session token kept in the Keychain. Pairing by QR code from a
+   code. The app exchanges that code for a device-bound session token kept in the Keychain. It keeps a random install id, not a secret, and sends it on the sheet's query and with the exchange; the hub binds that id to the flow. The device's name is the one on the sheet. Pairing by QR code from a
    device that is already signed in remains the other way. Step-up rules stay as for the web: a command past the window
    needs a fresh passkey. The app asks `POST /api/cockpit/auth/step-up`, and the web app's `/step-up/app` page runs that
    challenge for the session that asked.

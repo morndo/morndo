@@ -300,8 +300,10 @@ extension Cockpit {
         var code: String
         /// PKCE verifier for that code.
         var codeVerifier: String
-        /// Name of the Mac.
+        /// Name the app sent. The hub records the name the person approved on the sheet.
         var deviceName: String
+        /// Install id of this Mac. The same id on a later sign-in replaces that Mac. Absent when the app has none.
+        var installId: String? = nil
     }
 
     /// Artwork for the cockpit.
