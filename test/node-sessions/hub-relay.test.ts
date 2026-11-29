@@ -871,44 +871,49 @@ describe("the hub's session relay on the real fleet", () => {
       });
     });
 
-    // Main review finding 6 (P1): a question's answers are keyed by each question, and the board shows the tool name.
-    it("puts a question ask on the board in the question's own words and answers it keyed by the question", async () => {
+    // Main review finding 6 (P1), round 05's ruling, rewritten in round 07 (F3): an ask of several questions is answered
+    // in the lane. The board lists its questions, offers no choice and no words, and names the lane. (A one-question ask
+    // is still answered on the board, keyed by its question: apps/hub/test/session-board.test.ts, as the scripted CLI
+    // asks two.)
+    it("lists a two-question ask on the board with its questions, no choices, and the lane to answer it in", async () => {
       const lane = await rig.session("asked", { prompt: "SCENARIO question" });
       await rig.action(lane.sessionId);
       const hr = await hub();
       const item = await askFor(hr, lane);
-      const alpha = item?.options.find(o => o.label === "alpha.txt") ?? null;
-      if (item && alpha) await hr.answer(item.id, { key: alpha.key });
-      const sent = rig.tap.opsOf("session.answer").find(op => op.args.sessionId === lane.sessionId);
-      const answer = sent && isRecord(sent.args.answer) ? sent.args.answer : null;
-      const answers = answer && isRecord(answer.answers) ? answer.answers : null;
+      const got = await hr.cockpit("/api/escalations");
+      const whole = isRecord(got.body) && Array.isArray(got.body.items) ? got.body.items.find(i => isRecord(i) && i.id === item?.id) : null;
+      const full = isRecord(whole) ? whole : {};
+      const shown = `${String(full.title)}\n${typeof full.context === "string" ? full.context : ""}`;
       expect({
-        title: item?.title ?? null,
+        questions: [Q1, "Which sections should the file have?"].map(q => shown.includes(q)),
         labels: item?.options.map(o => o.label) ?? null,
-        kind: answer?.kind ?? null,
-        first: answers ? answers[Q1] ?? null : null,
-        toolKeyed: answers ? Object.keys(answers).includes("AskUserQuestion") : null,
-      }, "the ask reads as the first question with its choices, and the answer is keyed by that question").toEqual({
-        title: Q1, labels: ["alpha.txt", "beta.txt"], kind: "answers", first: "alpha.txt", toolKeyed: false,
+        answerBy: full.answerBy ?? null,
+        laneId: full.laneId ?? null,
+      }, "the ask lists both questions, offers no choice and no words, and names the lane").toEqual({
+        questions: [true, true], labels: [], answerBy: "screen", laneId: cockpitLaneId(lane.laneId),
       });
     });
 
-    // Main review finding 6 (P1), security finding 4 (P2), R6a: the board marks the ask answered before it reads the
-    // session's answer, so after one refusal every later try is "changed" with -32010 and never reaches the session.
-    // The scripted CLI asks two questions; one board answer answers the one it shows, and the daemon refuses an answer
-    // that leaves a question open (crates/sessions/src/engine/answer.rs).
-    it("keeps a refused board answer's ask open and sends the next answer to the session again", async () => {
+    // Main review finding 6 (P1), security finding 4 (P2), R6a, rewritten in round 07 (F3): a board answer to an ask of
+    // several questions is the hub's to refuse; nothing reaches the session and the ask stays open. (That a refused
+    // session answer leaves its ask open and the next answer reaches the session again keeps a test of its own:
+    // apps/hub/test/session-board.test.ts, with a stub session that refuses once.)
+    it("refuses a board answer to a two-question ask, sends nothing to the session, and keeps the ask open", async () => {
       const lane = await rig.session("refused", { prompt: "SCENARIO question" });
       await rig.action(lane.sessionId);
       const hr = await hub();
       const item = await askFor(hr, lane);
-      if (item) await hr.answer(item.id, { text: "alpha.txt" });
+      const answered = item ? await hr.answer(item.id, { text: "alpha.txt" }) : null;
       await hr.poll();
       const open = item ? (await hr.board()).some(i => i.id === item.id && i.status === "open") : false;
-      if (item) await hr.answer(item.id, { text: "alpha.txt" });
       const record = await rig.info(lane.sessionId);
-      expect({ open, sent: rig.tap.opsOf("session.answer").filter(op => op.args.sessionId === lane.sessionId).length, pending: record?.pendingActions ?? null },
-        "the refused answer leaves the ask open, and the next answer is the session's to judge again").toEqual({ open: true, sent: 2, pending: 1 });
+      expect({
+        status: answered?.status ?? null,
+        message: isRecord(answered?.body) ? answered.body.message ?? null : null,
+        open, sent: rig.tap.opsOf("session.answer").filter(op => op.args.sessionId === lane.sessionId).length, pending: record?.pendingActions ?? null,
+      }, "the hub refuses the board answer, the session hears nothing, and the ask stays open").toEqual({
+        status: 409, message: "Answer this in the lane: it asks 2 questions.", open: true, sent: 0, pending: 1,
+      });
     });
 
     // Main review finding 10 (P2), security finding 6 (P2), R6a: every poll opens one /v1/sessions subscription per

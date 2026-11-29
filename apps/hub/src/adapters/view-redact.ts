@@ -45,20 +45,32 @@ export function redactFeed(frame: unknown): unknown {
   return walk(frame);
 }
 
-// The session relay's frames (hub relay R1c): every string, as the feed's, except a terminal's own bytes. A pty
-// session's output event and its screen carry them base64 (`data`, `vt`), which the terminal draws and which a key
-// shape can only turn up in by chance. A screen's text and every item, action and history page are redacted. What a
-// session streams in pieces (a text delta) is redacted piece by piece: a key cut across two pieces reaches the client
-// in those two pieces, and is blanked in the snapshot and the completed item.
+// The session relay's frames (hub relay R1c): every string, as the feed's, except a terminal's own bytes where the
+// protocol carries them, base64, and nowhere else (round 07): the `data` of a pty's output event (a session.event whose
+// event is of type "output") and the `vt` of the screen in a subscribe's snapshot. The terminal draws them, and a key
+// shape can only turn up in them by chance. A `vt` or a `data` anywhere else (a tool's input, an action, any nested
+// object) is redacted like any string, as are a screen's text and every item, action and history page. What a session
+// streams in pieces (a text delta) is redacted piece by piece: a key cut across two pieces reaches the client in those
+// two pieces, and is blanked in the snapshot and the completed item.
 export function redactSessionFrame(frame: unknown): unknown {
-  return walkSession(frame);
+  return walkSession(frame, isRecord(frame) ? terminalBytesAt(frame) : null);
 }
 
-function walkSession(v: unknown): unknown {
+// The one path in this frame whose string passes as it is, or null.
+function terminalBytesAt(frame: Record<string, unknown>): readonly string[] | null {
+  const params = isRecord(frame.params) ? frame.params : null;
+  if (frame.method === "session.event" && params && isRecord(params.event) && params.event.type === "output") return ["params", "event", "data"];
+  const result = isRecord(frame.result) ? frame.result : null;
+  if (result && result.mode === "snapshot" && isRecord(result.snapshot)) return ["result", "snapshot", "screen", "vt"];
+  return null;
+}
+
+// `keep`: the rest of that path from here.
+function walkSession(v: unknown, keep: readonly string[] | null): unknown {
   if (Array.isArray(v)) {
     let same = true;
     const next = v.map(item => {
-      const n = walkSession(item);
+      const n = walkSession(item, null);
       if (n !== item) same = false;
       return n;
     });
@@ -67,13 +79,13 @@ function walkSession(v: unknown): unknown {
   if (isRecord(v)) {
     let same = true;
     const next: Record<string, unknown> = {};
-    const output = v.type === "output";
     for (const [name, val] of Object.entries(v)) {
-      if (typeof val === "string" && (name === "vt" || (name === "data" && output))) {
+      const rest = keep !== null && keep[0] === name ? keep.slice(1) : null;
+      if (rest !== null && rest.length === 0 && typeof val === "string") {
         next[name] = val;
         continue;
       }
-      const n = walkSession(val);
+      const n = walkSession(val, rest !== null && rest.length > 0 ? rest : null);
       if (n !== val) same = false;
       next[name] = n;
     }

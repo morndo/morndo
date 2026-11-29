@@ -7,6 +7,12 @@
 //   while a relay client reads it.
 // - Every op goes to the fleet as the principal. The roster is the events socket's replay of each node's inventory:
 //   an inventory.get would be a fleet op of its own.
+// - A lane this hub filed is a lane at once (round 07): a starting row from the create's answer, followed, until its
+//   node's inventory lists it (that row takes over), the follow says the session is gone, or the inventory has gone
+//   on without it for a while. For that while the lane's page is served from here (filedRow), before the
+//   observation's next poll puts it on the roster; any other lane's page is the roster's.
+// - A session host is a node the fleet has online now whose session daemon answers (R4, round 07): lane.file starts
+//   lanes only there, and the relay's initialize needs one.
 import { basename } from "node:path";
 import { FleetUnavailable, type FleetClient, type FleetEvent } from "@morndo/fleet-client";
 import { parseSessionLaneId } from "@morndo/protocol";
@@ -22,6 +28,8 @@ const FIRST_LOOK_MS = 1000;
 // A lane that ended is followed this long after its last relay client left, in case the client comes straight back.
 const ENDED_FOLLOW_MS = 30_000;
 const OP_TIMEOUT_MS = 10_000;
+// How long a lane filed here stays without its node's inventory listing it, and is served before the roster has it.
+const FILED_KEEP_MS = 30_000;
 
 type Life = SessionLaneListing["state"];
 const LIVES = new Set<string>(["starting", "idle", "running", "waiting", "exited", "failed"]);
@@ -85,6 +93,7 @@ export class SessionLanes {
   #lanes = new Map<string, SessionLane>();          // session id → the latest inventory row
   #visible = new Set<string>();                       // session ids the roster shows now
   #removed = new Map<string, string>();               // session id → node: the fleet said removed; its node may still list it
+  #filed = new Map<string, number>();                 // session id → when this hub filed it, for FILED_KEEP_MS
   #sessiond = new Map<string, string>();              // node → its session daemon's state
   #status = new Map<string, string>();                // node → online, stale or offline
   #conflicted = new Set<string>();                    // lane names the registry has in conflict
@@ -140,6 +149,36 @@ export class SessionLanes {
     return null;
   }
 
+  /** A lane this hub filed a moment ago, as rows() makes its row, without waiting for its follow; null for any other. */
+  filedRow(id: string): SessionRow | null {
+    const row = this.byCockpitId(id);
+    return row && this.#filedNow(row.sessionId) ? this.#rowOf(row) : null;
+  }
+
+  #filedNow(sessionId: string): boolean {
+    const at = this.#filed.get(sessionId);
+    return at !== undefined && this.#now() - at < FILED_KEEP_MS;
+  }
+
+  /**
+   * A lane this hub filed on `node` a moment ago, from session.create's answer: a lane at once, before the node's
+   * inventory lists it (round 07). Returns its lane id, or null for an answer that does not name a session there.
+   */
+  noteCreated(node: string, result: unknown, o: { title: string; engine: "claude" | "pty" }): string | null {
+    const sessionId = isRecord(result) ? text(result.sessionId) : null;
+    const laneId = isRecord(result) ? text(result.laneId) : null;
+    const parsed = laneId === null ? null : parseSessionLaneId(laneId);
+    if (sessionId === null || laneId === null || parsed === null || parsed.node !== node || parsed.sessionId !== sessionId) return null;
+    const now = this.#now();
+    for (const [id, at] of [...this.#filed]) if (now - at >= FILED_KEEP_MS) this.#filed.delete(id);
+    this.#filed.set(sessionId, now);
+    if (!this.#lanes.has(sessionId)) {
+      this.#lanes.set(sessionId, { node, sessionId, laneId, title: o.title, engine: o.engine, state: "starting", pending: 0, cwd: "" });
+      this.#sync();
+    }
+    return laneId;
+  }
+
   /** The titles the roster shows now. */
   titles(): string[] {
     return [...this.#visible].flatMap(id => { const row = this.#lanes.get(id); return row ? [row.title] : []; });
@@ -153,18 +192,22 @@ export class SessionLanes {
     return (follow?.ready ? follow.state : null) ?? row.state;
   }
 
-  /** A node to start a session lane on: one whose session daemon answers, else one that offers them at all. */
+  /** A node to start a session lane on: one the fleet has online now, whose session daemon answers. */
   nodeForCreate(): string | null {
-    for (const [node, state] of this.#sessiond) if (state === "up") return node;
-    for (const [node, state] of this.#sessiond) if (offersStructuredLanes({ sessiond: { state } })) return node;
+    for (const node of this.#sessiond.keys()) if (this.#hostNow(node)) return node;
     return null;
   }
 
-  /** Whether some node's session daemon answers. Asks the fleet when nothing is known of any node yet. */
+  /** Whether some node is a session host now (R4). Asks the fleet when nothing is known of any node yet. */
   async hostUp(): Promise<boolean> {
     if (this.#sessiond.size === 0) await this.#readNodes();
-    for (const state of this.#sessiond.values()) if (state === "up") return true;
+    for (const node of this.#sessiond.keys()) if (this.#hostNow(node)) return true;
     return false;
+  }
+
+  // Connected to the fleet now, and its daemon answers: an offline node's last health still says up.
+  #hostNow(node: string): boolean {
+    return this.#status.get(node) === "online" && this.#sessiond.get(node) === "up";
   }
 
   /** The roster's session lanes. A lane followed only a moment ago gets that moment for its first snapshot. */
@@ -172,13 +215,16 @@ export class SessionLanes {
     await Promise.all([...this.#visible].map(id => this.#follows.get(id)?.whenReady(waitMs) ?? Promise.resolve()));
     return [...this.#visible].flatMap(id => {
       const row = this.#lanes.get(id);
-      if (!row) return [];
-      const status = this.#status.get(row.node);
-      return [{
-        id: row.laneId, name: row.title, location: basename(row.cwd) || "session", node: row.node,
-        offline: status !== undefined && status !== "online", conflict: this.#conflicted.has(row.title), session: this.#listing(row),
-      }];
+      return row ? [this.#rowOf(row)] : [];
     });
+  }
+
+  #rowOf(row: SessionLane): SessionRow {
+    const status = this.#status.get(row.node);
+    return {
+      id: row.laneId, name: row.title, location: basename(row.cwd) || "session", node: row.node,
+      offline: status !== undefined && status !== "online", conflict: this.#conflicted.has(row.title), session: this.#listing(row),
+    };
   }
 
   /** The open actions of a lane the roster shows, as the board puts them (R6a). */
@@ -259,8 +305,8 @@ export class SessionLanes {
         this.#status.set(n.name, n.status);
         this.#noteHealth(n.name, n.health);
       }
-      // A node the fleet no longer has (revoked) lists nothing.
-      for (const row of [...this.#lanes.values()]) if (!names.has(row.node)) this.#setRows(row.node, []);
+      // A node the fleet no longer has (revoked) lists nothing, and keeps no lane filed there either.
+      for (const row of [...this.#lanes.values()]) if (!names.has(row.node)) this.#setRows(row.node, [], false);
       if (nodes.length === 0) this.#firstLook?.();
     } catch { /* the events socket keeps trying, and every reconnect reads the nodes again */ }
     try {
@@ -269,14 +315,22 @@ export class SessionLanes {
     } catch { /* conflict events keep it current meanwhile */ }
   }
 
-  #setRows(node: string, raw: unknown): void {
+  // `keepFiled`: a lane filed here a moment ago that this inventory does not list yet keeps its starting row.
+  #setRows(node: string, raw: unknown, keepFiled = true): void {
     const next = new Map<string, SessionLane>();
     if (Array.isArray(raw)) for (const item of raw) {
       const row = rowOf(node, item);
       if (row) next.set(row.sessionId, row);
     }
-    for (const [id, row] of [...this.#lanes]) if (row.node === node && !next.has(id)) this.#lanes.delete(id);
-    for (const [id, row] of next) this.#lanes.set(id, row);
+    const now = this.#now();
+    for (const [id, at] of [...this.#filed]) if (now - at >= FILED_KEEP_MS) this.#filed.delete(id);
+    for (const [id, row] of [...this.#lanes]) {
+      if (row.node !== node || next.has(id)) continue;
+      if (keepFiled && this.#filed.has(id)) continue;
+      this.#filed.delete(id);
+      this.#lanes.delete(id);
+    }
+    for (const [id, row] of next) this.#lanes.set(id, row);   // its node lists it: the inventory's row takes over
     // Once its node stops listing a removed session, nothing more is kept of it.
     for (const [id, at] of [...this.#removed]) if (at === node && !next.has(id)) this.#removed.delete(id);
     this.#sync();
@@ -332,6 +386,8 @@ export class SessionLanes {
       onRemoved: () => {
         if (this.#follows.get(row.sessionId) === follow) this.#follows.delete(row.sessionId);
         this.#removed.set(row.sessionId, row.node);
+        // A lane filed here that its node never listed goes with it.
+        if (this.#filed.delete(row.sessionId)) this.#lanes.delete(row.sessionId);
         this.#sync();
       },
       onIdle: () => this.#idleLater(row.sessionId),

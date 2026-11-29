@@ -164,8 +164,11 @@
       {#if item.options.length}
         <ul class="ro">{#each item.options as o (o.key)}<li><b>{o.label}</b>{#if o.detail}<small>{o.detail}</small>{/if}</li>{/each}</ul>
       {/if}
-      {#if item.asker.workerId}<button class="pbtn block" onclick={() => item.asker.workerId && onScreen(item.asker.workerId)}><SquareTerminal size={18} />Answer on its screen</button>{/if}
-      <p class="note">{askerName} waits at a prompt on its own screen; Morndo never presses keys in it.</p>
+      {#if item.laneId}<a class="pbtn block" href="morndo://lane/{item.laneId}">Open the lane</a>
+      {:else}
+        {#if item.asker.workerId}<button class="pbtn block" onclick={() => item.asker.workerId && onScreen(item.asker.workerId)}><SquareTerminal size={18} />Answer on its screen</button>{/if}
+        <p class="note">{askerName} waits at a prompt on its own screen; Morndo never presses keys in it.</p>
+      {/if}
     {:else if compact}
       <div class="opts">
         {#each compact.quickAnswers as a, i (a.key)}
@@ -201,6 +204,7 @@
             <button class="pbtn words" class:primary={drawn.length === 1} disabled={!canAnswer} onclick={() => (writing = true)}><PenLine size={18} />Answer in my own words</button>
           {/if}
         {/each}
+        {#if item.laneId}<a class="pbtn" href="morndo://lane/{item.laneId}">Open the lane</a>{/if}
       </div>
       {#if item.answerable}<p class="note">{REFUSALS[item.answerable] ?? item.answerable}</p>{/if}
     {/if}

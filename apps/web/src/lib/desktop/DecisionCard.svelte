@@ -210,7 +210,8 @@
     {/if}
     {#if view.context && view.contextKind === "screen"}<pre class="screen">{view.context}</pre>{/if}
     <div class="actions">
-      {#if view.asker.workerId}<button class="btn primary" onclick={() => view.asker.workerId && onOpenScreen(view.asker.workerId)}><SquareTerminal size={16} />Answer in {asker}'s terminal</button>{/if}
+      {#if item.laneId}<a class="btn primary" href="morndo://lane/{item.laneId}">Open the lane</a>
+      {:else if view.asker.workerId}<button class="btn primary" onclick={() => view.asker.workerId && onOpenScreen(view.asker.workerId)}><SquareTerminal size={16} />Answer in {asker}'s terminal</button>{/if}
     </div>
   {:else if session.mode === "confirm" || session.mode === "words" || session.again}
     <!-- An answer in doubt: only Check again, never another answer while it may have reached the asker (E8). -->
@@ -228,6 +229,7 @@
           </button>
         {/each}
         {#if canAnswer && !session.stale && !item.id.startsWith("signin-")}<button class="link" onclick={() => writeWords()}>Something else…</button>{/if}
+        {#if item.laneId}<a class="link" href="morndo://lane/{item.laneId}">Open the lane</a>{/if}
         {#if variant === "panel" && canAnswer}<button type="button" class="link" onclick={() => onOpen?.(item)}>{readLabel}</button>{/if}
         {#if canAskCode && revealNow.kind !== "shown"}
           <button type="button" class="link" data-memory-code-ask disabled={revealNow.kind === "asking"} onclick={askCode}>
