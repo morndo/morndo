@@ -67,7 +67,7 @@ The Mac signs in through the system sheet at the web app's `/pair/app` (an S256 
 | GET | `/api/cockpit/skills` | an empty list |
 | GET | `/api/cockpit/threads/{id}` | 404 until the Manager's record |
 | WS | `/api/cockpit/feed?after=` | a reset, then a lane change when the roster changes one the sidebar shows |
-| WS | `/api/cockpit/sessions` | the session relay for a lane the roster has. The fleet hears the principal as `owner`; the app is shown the workspace name |
+| WS | `/api/cockpit/sessions` | the session relay for a lane the roster has. The fleet and the relay carry the principal as `owner`; the workspace's me names them |
 | POST | `/api/cockpit/actions` | `lane.file`, `lane.act` and `lane.undoFile` go to the session host. Every other command is refused, and nothing is done |
 
 ## Desktop app (ADR-0006)

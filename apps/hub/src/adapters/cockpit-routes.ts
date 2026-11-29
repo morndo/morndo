@@ -7,7 +7,7 @@ import type { SessionLaneListing } from "../application/ports.ts";
 import type { ErrorCode } from "@morndo/cockpit-api";
 import type { Authenticated } from "../application/access-service.ts";
 import {
-  COCKPIT_CONTRACT_VERSION, briefView, cockpitLaneId, cockpitProblem, decisionsView, laneView, modelsView, officeNameOf, openAskCount, sidebarView, skillsView,
+  COCKPIT_CONTRACT_VERSION, briefView, cockpitLaneId, cockpitProblem, decisionsView, laneView, modelsView, officeNameOf, openAskCount, principalName, sidebarView, skillsView,
   timeZoneOf, workspaceView,
 } from "../application/cockpit.ts";
 import { log } from "./log.ts";
@@ -66,21 +66,22 @@ function serve(req: IncomingMessage, res: ServerResponse, path: string, http: Co
     refuse(res, http.headers, 404, "notFound", "No such cockpit route.");
     return;
   }
-  const office = officeNameOf(http.officeName, hostname());
+  const place = officeNameOf(http.officeName, hostname());
+  const person = principalName(http.officeName);
   const zone = timeZoneOf(http.timeZone());
-  if (parts.length === 1) return one(req, res, http, method, parts[0] ?? "", office, zone, who);
-  if (parts.length === 2) return two(res, http, method, parts[0] ?? "", parts[1] ?? "", office);
+  if (parts.length === 1) return one(req, res, http, method, parts[0] ?? "", place, person, zone, who);
+  if (parts.length === 2) return two(res, http, method, parts[0] ?? "", parts[1] ?? "", person);
   refuse(res, http.headers, 404, "notFound", "No such cockpit route.");
 }
 
 function one(
-  req: IncomingMessage, res: ServerResponse, http: CockpitHttp, method: string, head: string, office: string, zone: string,
+  req: IncomingMessage, res: ServerResponse, http: CockpitHttp, method: string, head: string, place: string, person: string, zone: string,
   who: Authenticated,
 ): void {
   const read = method === "GET" || method === "HEAD";
   if (head === "workspace") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for the workspace.");
-    return send(res, http.headers, 200, workspaceView({ officeName: office, timezone: zone }));
+    return send(res, http.headers, 200, workspaceView({ officeName: place, ownerName: person, timezone: zone }));
   }
   if (head === "sidebar") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for the sidebar.");

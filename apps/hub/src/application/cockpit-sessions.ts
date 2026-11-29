@@ -62,7 +62,6 @@ export type SessionWatch = {
 };
 
 export type CockpitSessions = {
-  displayName: string;
   live(sessionId: string): LiveSession | null;
   byLane(cockpitId: string): LiveSession | null;
   hostUp(): Promise<boolean>;
@@ -75,8 +74,8 @@ export type CockpitSessions = {
   close(): void;
 };
 
-// `name` is the principal's display name. The fleet still sees the id `owner`.
-export async function startCockpitSessions(socketPath: string, name: () => string): Promise<CockpitSessions> {
+// The fleet and the relay see the principal as `owner`. The workspace's me carries the display name.
+export async function startCockpitSessions(socketPath: string): Promise<CockpitSessions> {
   const client = new FleetClient(socketPath, { log: { warn() {}, error() {} } });
   const sessions = new Map<string, LiveSession>();
   const sessiond = new Map<string, string>();
@@ -173,7 +172,7 @@ export async function startCockpitSessions(socketPath: string, name: () => strin
         const node = nodeForCreate();
         if (node === null) return fail("No session host is connected.");
         const answered = await client.sessionOp({ node }, "session.create", {
-          title: prompt.slice(0, 80) || "New lane", cwd: "/work", engine, ...(engine === "claude" ? { prompt } : {}),
+          title: prompt.slice(0, 80) || "New lane", engine, ...(engine === "claude" ? { prompt } : {}),
         }, { personId: PERSON, ...(key ? { key } : {}) });
         if (!isRecord(answered) || answered.ok !== true) return fail("The session host did not open the lane.");
         if (idem !== null) sent.add(idem);
@@ -205,7 +204,5 @@ export async function startCockpitSessions(socketPath: string, name: () => strin
       return { ok: true };
     },
     close() { unsubscribe(); },
-    // `name` is read by the relay when it rewrites a person's `by`. Kept on the object so a caller can show it.
-    displayName: name(),
   };
 }

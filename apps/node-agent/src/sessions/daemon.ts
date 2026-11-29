@@ -1,7 +1,8 @@
 // The node's client of morndo-sessiond (ADR-0046). One JSON-RPC connection per person, plus one named
 // `morndo-node` for the agent's own inventory and subscriptions. The socket is the daemon's own default: never a
 // flag, and this process never binds it.
-import { accessSync, constants, existsSync, lstatSync, realpathSync, statSync, watch, type FSWatcher } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { accessSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, realpathSync, rmSync, statSync, watch, type FSWatcher } from "node:fs";
 import { createConnection, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { deniedBy, denyConfigFromEnv, denyRoots, resolvedRoots } from "@morndo/node-ops";
@@ -124,6 +125,10 @@ function realDir(path: string): string | null {
     const real = realpathSync(path);
     return statSync(real).isDirectory() ? real : null;
   } catch { return null; }
+}
+
+function dropDir(dir: string): void {
+  try { rmSync(dir, { recursive: true, force: true }); } catch { /* already gone */ }
 }
 
 type Waiter = { resolve: (v: unknown) => void; reject: (e: DaemonError) => void };
@@ -284,7 +289,8 @@ type LiveSub = {
 };
 
 export type SessionDaemonOptions = {
-  node: string; home: string; stateDir: string; sessiond?: string; log: { warn(m: string, e?: unknown): void };
+  node: string; home: string; stateDir: string; sessiond?: string; lanesRoot?: string;
+  log: { warn(m: string, e?: unknown): void };
   protected?: readonly string[]; reads?: boolean;
 };
 
@@ -293,6 +299,7 @@ export class SessionDaemon {
   #home: string;
   #stateDir: string;
   #sessiond: string | undefined;
+  #lanesRoot: string | null;
   #rows: SessionSummary[] = [];
   #log: SessionDaemonOptions["log"];
   #links = new Map<string, Link>();
@@ -328,6 +335,7 @@ export class SessionDaemon {
     this.#home = o.home;
     this.#stateDir = o.stateDir;
     this.#sessiond = o.sessiond;
+    this.#lanesRoot = o.lanesRoot ?? null;
     this.#log = o.log;
     this.#protected = o.protected ?? [];
     this.#reads = o.reads ?? true;
@@ -549,12 +557,52 @@ export class SessionDaemon {
     }
   }
 
+  #deny(): string[] {
+    return resolvedRoots(denyRoots(this.#home, this.#stateDir, denyConfigFromEnv(process.env)));
+  }
+
+  // A folder the caller named. It has to be a real directory this node allows. This never creates one.
+  #namedDir(path: string): { cwd: string } | { code: "bad_args" | "denied"; message: string } {
+    const cwd = realDir(path);
+    if (!cwd) return { code: "bad_args", message: "cwd is not a directory on this node" };
+    if (deniedBy(cwd, this.#deny())) return { code: "denied", message: "lanes may not start in that directory" };
+    return { cwd };
+  }
+
+  // No folder was named. One new directory under the node's lanes root, mode 0700, and the session runs there.
+  #freshLaneDir(): { cwd: string; made: true } | { code: "bad_args" | "denied"; message: string } {
+    const deny = this.#deny();
+    const root = this.#lanesRoot ?? join(this.#home, "Morndo", "lanes");
+    if (!root.startsWith("/") || root.includes("\0")) return { code: "bad_args", message: "the lanes root is not a directory on this node" };
+    if (deniedBy(root, deny)) return { code: "denied", message: "lanes may not start in that directory" };
+    try { mkdirSync(root, { recursive: true }); }
+    catch { return { code: "bad_args", message: "the lanes root is not a directory on this node" }; }
+    const realRoot = realDir(root);
+    if (!realRoot) return { code: "bad_args", message: "the lanes root is not a directory on this node" };
+    if (deniedBy(realRoot, deny)) return { code: "denied", message: "lanes may not start in that directory" };
+    for (let n = 0; n < 8; n++) {
+      const dir = join(realRoot, randomBytes(8).toString("hex"));
+      try {
+        mkdirSync(dir, { mode: 0o700 });
+        chmodSync(dir, 0o700);
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === "EEXIST") continue;
+        return { code: "bad_args", message: "the lanes root is not a directory on this node" };
+      }
+      const cwd = realDir(dir);
+      if (!cwd || deniedBy(cwd, deny)) {
+        dropDir(dir);
+        return { code: "denied", message: "lanes may not start in that directory" };
+      }
+      return { cwd, made: true };
+    }
+    return { code: "bad_args", message: "the lanes root is not a directory on this node" };
+  }
+
   async #create(a: OpArgs["session.create"]): Promise<Outcome<"session.create">> {
     if (a.as.personId === NODE_CLIENT) return fail("bad_args", "morndo-node is the agent's session link, not a person");
-    const cwd = realDir(a.cwd);
-    if (!cwd) return fail("bad_args", "cwd is not a directory on this node");
-    const deny = resolvedRoots(denyRoots(this.#home, this.#stateDir, denyConfigFromEnv(process.env)));
-    if (deniedBy(cwd, deny)) return fail("denied", "lanes may not start in that directory");
+    const named = a.cwd !== undefined ? this.#namedDir(a.cwd) : null;
+    if (named !== null && "code" in named) return fail(named.code, named.message);
     let env: { CLAUDE_CONFIG_DIR: string } | undefined;
     if (a.account !== undefined) {
       if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(a.account)) return fail("bad_args", "no such account on this node");
@@ -564,6 +612,10 @@ export class SessionDaemon {
         env = { CLAUDE_CONFIG_DIR: dir };
       }
     }
+    const placed = named ?? this.#freshLaneDir();
+    if ("code" in placed) return fail(placed.code, placed.message);
+    const cwd = placed.cwd;
+    const made = "made" in placed;
     const claude = a.model !== undefined || a.effort !== undefined || a.permissionMode !== undefined
       ? { ...(a.model !== undefined ? { model: a.model } : {}), ...(a.effort !== undefined ? { effort: a.effort } : {}), ...(a.permissionMode !== undefined ? { permissionMode: a.permissionMode } : {}) }
       : undefined;
@@ -577,13 +629,17 @@ export class SessionDaemon {
     let created: Record<string, unknown>;
     try { created = await (await this.#link(a.as.personId)).call("session.create", params) as Record<string, unknown>; }
     catch (e) {
+      if (made) dropDir(cwd);
       const err = e instanceof DaemonError ? e : new DaemonError("down", "the session daemon is not answering");
       if (err.kind === "rpc") return { ok: false as const, error: { code: "rejected" as const, executed: "no" as const, message: err.message, detail: { rpcCode: err.rpcCode ?? -32000 } } };
       if (err.kind === "dropped") return fail("internal", err.message);
       return fail("unavailable", err.message);
     }
     const sessionId = sessionIdOf(created);
-    if (!sessionId) return fail("internal", "the session daemon did not name the session");
+    if (!sessionId) {
+      if (made) dropDir(cwd);
+      return fail("internal", "the session daemon did not name the session");
+    }
     const title = inventoryTitle(a.title);
     this.#titles.set(sessionId, title);
     if (a.account !== undefined) this.#accounts.set(sessionId, a.account);
