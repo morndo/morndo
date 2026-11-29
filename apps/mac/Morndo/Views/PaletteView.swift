@@ -146,10 +146,10 @@ private struct PaletteCard: View {
                                 .padding(.horizontal, 10).padding(.top, 10).padding(.bottom, 4)
                                 .accessibilityAddTraits(.isHeader)
                         }
-                        PaletteRowView(row: row, selected: index == palette.selection, chosen: isChosen(row), index: index) {
-                            palette.selection = index
+                        PaletteRowView(row: row, selected: palette.showsSelection && index == palette.selection, chosen: isChosen(row),
+                                       index: index) {
                             focusNonce += 1
-                            Task { await model.runPalette() }
+                            Task { await model.runPalette(row: row.id) }
                         }
                         .id(row.id)
                     }
@@ -161,7 +161,7 @@ private struct PaletteCard: View {
             .scrollIndicators(.automatic)
             .frame(height: height)
             .onChange(of: palette.selection) { _, selection in
-                if visible.indices.contains(selection) { proxy.scrollTo(visible[selection].id) }
+                if palette.showsSelection, visible.indices.contains(selection) { proxy.scrollTo(visible[selection].id) }
             }
         }
     }
@@ -280,7 +280,8 @@ private struct TopicChip: View {
 }
 
 /// One row (`.pr`): 36 points, 14-point words, the secondary words grey on the same line, the light rounded fill
-/// on the selected or pointed-at row, and the return key on the selected one.
+/// on the selected or pointed-at row, and the return key on the selected one. An engine the lanes cannot run keeps its
+/// place and its look, says "Not in lanes yet" where its sign-in state was, and takes no click and no light.
 private struct PaletteRowView: View {
     let row: PaletteRow
     let selected: Bool
@@ -288,7 +289,7 @@ private struct PaletteRowView: View {
     let index: Int
     let action: () -> Void
 
-    private var isAuto: Bool { row.action == .chooseEngine(nil) }
+    private var isAuto: Bool { row.action == .chooseEngine(.auto) }
 
     var body: some View {
         Button(action: action) {
@@ -308,11 +309,13 @@ private struct PaletteRowView: View {
                 }
                 .padding(.horizontal, 10)
                 .frame(height: PaletteMetrics.rowHeight)
-                .background(RoundedRectangle(cornerRadius: Tokens.Radius.rSm).fill(selected || hovering ? Palette.selected : .clear))
+                .background(RoundedRectangle(cornerRadius: Tokens.Radius.rSm)
+                    .fill((selected || hovering) && row.enabled ? Palette.selected : .clear))
                 .contentShape(Rectangle())
             }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(RowButtonStyle())
+        .disabled(!row.enabled)
         .accessibilityLabel(label)
         .accessibilityValue(chosen ? "chosen" : "")
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -361,24 +364,33 @@ private struct PaletteRowView: View {
             Text(words).font(Fonts.sans(Tokens.FontSize.fs2xs)).foregroundStyle(Palette.text2)
         case .word(let words):
             Text(words).font(Fonts.sans(Tokens.FontSize.fs2xs)).foregroundStyle(isAuto ? Palette.text2 : Palette.muted)
+        case .notInLanes:
+            Text(PaletteSignIn.notInLanesWords).font(Fonts.sans(Tokens.FontSize.fs2xs)).foregroundStyle(Palette.muted)
         case nil:
             if chosen { IconView(name: "check", size: 13).foregroundStyle(Palette.text) }
         }
     }
 
-    /// What VoiceOver says: the row is a way to start a new lane (with an engine, in a topic), or a skill to run.
+    /// What VoiceOver says: the row is a way to start a new lane (with an engine, in a topic), or a skill to run; an
+    /// engine the lanes cannot run is named with what it says instead.
     private var label: String {
         let state: String? = switch row.signIn {
         case .ready(let words), .needed(let words), .word(let words): words
+        case .notInLanes: PaletteSignIn.notInLanesWords
         case nil: nil
         }
         let what: String = switch row.section {
-        case .engines: "New lane with \(row.title)"
+        case .engines: row.enabled ? "New lane with \(row.title)" : row.title
         case .topics: "New lane in \(row.title)"
         case .skills: row.title
         }
         return [what, row.detail, state].compactMap { $0 }.joined(separator: ", ")
     }
+}
+
+/// A row's button: the row draws its own light, and a row that cannot be chosen keeps its look rather than greying.
+private struct RowButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { configuration.label }
 }
 
 /// The palette's field: an AppKit text field, so it has the focus at once and Up, Down, Tab, Return and Escape reach the

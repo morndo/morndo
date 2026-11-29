@@ -82,12 +82,18 @@ send fails, its text stays in the composer for retry. Each tool call is one line
 diff, the command and its output); paths show relative to the lane's folder.
 
 New lane (the sidebar's row or ⌘K) is the mock-up's palette: say what you want done and press Return to file it as its
-own lane; the palette stays open for the next one and Escape closes it. Tab chooses the next engine from the hub's list
-(Auto lets the hub choose), a topic's row files the next lanes under that topic (its page opens New lane with it chosen),
-and "/" lists the skills. A lane filed here runs Claude Code. Claude Code questions and approvals stay above the
-composer while you work. Cut approval requests load their full input before allowing approval. Terminal lanes (filed
-through the hub with the engine `pty`) use SwiftTerm to draw the remote PTY's saved screen and forward its keyboard
-input and window size.
+own lane; the palette stays open for the next one and Escape closes it. Return files what was typed even when the words
+find a row; an arrow key picks a row, and Return then makes its choice. Tab chooses the next engine the lanes run: Auto
+(the hub chooses), the hub's Claude Code (Claude in go-to-market) and Terminal. The hub's other engines stay on the list
+with "Not in lanes yet" and cannot be chosen, because a lane runs in Claude Code whatever model it names. A topic's row
+files the next lanes under that topic (its page opens New lane with it chosen), and "/" lists the skills (Return runs the
+selected one). Claude Code questions and approvals stay above the composer while you work. Cut approval requests load
+their full input before allowing approval. Terminal lanes (New lane's Terminal, or any client filing with the engine
+`pty`) use SwiftTerm to draw the remote PTY's saved screen and forward its keyboard input and window size.
+
+On a decision, Change something opens the decision's chat beside it with the keyboard in a composer that asks "What
+should change?"; what is sent is the decision's change request (`decision.change`), shown back in the chat. While the
+chat floats open, the decide bar ends left of it.
 
 Status-only readers have no lane rows, and links to lanes outside their access return to the shell with a quiet
 notice. If access is revoked while a lane is open, the app clears the lane and returns to the previous page.
@@ -122,8 +128,8 @@ The look rounds compare the app with the mock-up frames (1360 x 860). Two kinds 
 - New lane, real: `MorndoUITests/LookNewLaneCaptureTests` saves frames 30 to 34 (go-to-market) and 40 to 44
   (development): New lane opened from the sidebar, with an ask typed, with "/" typed, with a topic chosen, and after
   filing one lane, still open. On a build with the old sheet it takes the same states in the sheet.
-- Replying to a decision and the palette's choices, real: `MorndoUITests/LookDecisionCaptureTests` saves frames 50 to 59
-  (decision `d1` with the chat closed and floating, Change something with words typed and sent, the chat kept as a
-  sidebar and Change something beside it, the chat floating in a 900 x 760 window, the development module's decision)
-  and 60 to 65 and 70 to 73 (New lane at rest, with words typed, an arrow key after them, Tab twice, a click on an engine
-  the lanes cannot run, "/" with an arrow key).
+- Replying to a decision and the palette's choices, real: `MorndoUITests/LookDecisionCaptureTests` saves frames 49 to 59
+  (decision `d1` approved, with the chat closed and floating, Change something with words typed and sent, the chat kept
+  as a sidebar and Change something beside it, the chat floating in a 900 x 760 window, the development module's
+  decision) and 60 to 65 and 70 to 73 (New lane at rest, with words typed, an arrow key after them, Tab twice, a click on
+  an engine the lanes cannot run, "/" with an arrow key).
