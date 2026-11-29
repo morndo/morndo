@@ -1,7 +1,7 @@
 // Catch-up has to be a continuous sequence, and it has to fit in the buffer a client is allowed to hold.
 // A ring that drops its front, or that keeps more than eventsBufferBytes, leaves a joiner with a gap or a flood.
 import { createServer } from "node:http";
-import type { AddressInfo, Socket } from "node:net";
+import type { AddressInfo } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
@@ -157,63 +157,134 @@ describe("a joiner after the ring has dropped its front", () => {
     old.client.close();
   });
 
-  it("keeps a catch-up inside the buffer when the events are past the byte bound", async () => {
-    const gate = await openSockets();
-    closes.push(() => gate.close());
+  it("keeps a catch-up inside the buffer when the events are past the byte bound", () => {
+    // The grant follows bufferedAmount, which a test sets itself. A loopback buffer's size never decides
+    // whether the next credit arrives, and the bytes a joiner would be written are counted here.
     const sent: Record<string, unknown>[] = [];
     const lanes = new SessionLanes((_node, m) => { sent.push(m as unknown as Record<string, unknown>); return true; });
-    const reader = await gate.connect();
-    const gotReader = messages(reader.client);
-    lanes.client(reader.server, { t: "sub", node: "pc", sessionId: SID });
+    const written: { who: string; bytes: number; msg: Record<string, unknown> }[] = [];
+    const open = () => mockSocket(0).ws as WebSocket & { send(s: string): void };
+    const track = (who: string, ws: { send(s: string): void }) => {
+      const orig = ws.send.bind(ws);
+      ws.send = (s: string) => {
+        written.push({ who, bytes: Buffer.byteLength(s), msg: JSON.parse(s) as Record<string, unknown> });
+        orig(s);
+      };
+      return ws as unknown as WebSocket;
+    };
+    const reader = track("reader", open());
+    lanes.client(reader, { t: "sub", node: "pc", sessionId: SID });
     let id = subId(sent);
     lanes.fromNode("pc", { t: "ev.session.snapshot", subId: id, snapshot: { session: { lastSeq: 0 } } });
-    const credit = Number(sent.find(m => m.t === "session.sub")?.credit ?? 0);
     const pad = "z".repeat(256 * 1024);
     const total = 40;
-    let budget = credit;
-    const granted = () => sent.filter(m => m.t === "session.credit").reduce((n, m) => n + Number(m.n ?? 0), 0);
     for (let seq = 1; seq <= total; seq++) {
-      if (seq > budget) {
-        const have = granted();
-        const drain = Date.now() + 1000;
-        while (Date.now() < drain && gotReader.filter(m => m.t === "ev").length < seq - 1) await delay(5);
-        const wait = Date.now() + 1000;
-        while (Date.now() < wait && granted() === have) await delay(5);
-        expect(granted()).toBeGreaterThan(have);
-        budget += granted() - have;
-      }
       const result = lanes.fromNode("pc", { t: "ev.session", subId: id, seq, event: { type: "note", text: pad } });
       expect(result).toBe("ok");
       id = subId(sent);
     }
-    const plain = await gate.connect();
-    const old = await gate.connect();
-    const plainSock = (plain.client as WebSocket & { _socket?: Socket })._socket;
-    const oldSock = (old.client as WebSocket & { _socket?: Socket })._socket;
-    if (!plainSock || !oldSock) throw new Error("the joiner socket has no underlying socket");
-    plainSock.pause();
-    oldSock.pause();
-    const gotPlain = messages(plain.client);
-    const gotOld = messages(old.client);
-    lanes.client(plain.server, { t: "sub", node: "pc", sessionId: SID });
-    lanes.client(old.server, { t: "sub", node: "pc", sessionId: SID, fromSeq: 1 });
-    expect(plain.server.bufferedAmount).toBeLessThanOrEqual(LIMITS.eventsBufferBytes);
-    expect(old.server.bufferedAmount).toBeLessThanOrEqual(LIMITS.eventsBufferBytes);
+    const plain = track("plain", open());
+    const old = track("old", open());
+    lanes.client(plain, { t: "sub", node: "pc", sessionId: SID });
+    lanes.client(old, { t: "sub", node: "pc", sessionId: SID, fromSeq: 1 });
+    const plainBytes = written.filter(w => w.who === "plain").reduce((n, w) => n + w.bytes, 0);
+    const oldBytes = written.filter(w => w.who === "old").reduce((n, w) => n + w.bytes, 0);
+    expect(plainBytes).toBeLessThanOrEqual(LIMITS.eventsBufferBytes);
+    expect(oldBytes).toBeLessThanOrEqual(LIMITS.eventsBufferBytes);
     const subs = sent.filter(m => m.t === "session.sub");
     const fresh = subs.at(-1);
-    if (subs.length > 1 && fresh) {
+    expect(subs.length).toBeGreaterThan(1);
+    expect(fresh).not.toHaveProperty("fromSeq");
+    if (fresh) {
       lanes.fromNode("pc", { t: "ev.session.snapshot", subId: fresh.subId, snapshot: { session: { lastSeq: total } } });
       lanes.fromNode("pc", { t: "ev.session", subId: fresh.subId, seq: total + 1, event: { type: "state", state: "idle" } });
     }
-    plainSock.resume();
-    oldSock.resume();
-    await delay(200);
+    const gotPlain = written.filter(w => w.who === "plain").map(w => w.msg);
+    const gotOld = written.filter(w => w.who === "old").map(w => w.msg);
     expect(holes(gotPlain, 0)).toEqual([]);
     expect(holes(gotOld, 1)).toEqual([]);
     expect(gotPlain.filter(m => m.t === "ev").map(m => m.seq)).toContain(total + 1);
     expect(gotOld.filter(m => m.t === "ev").map(m => m.seq)).toContain(total + 1);
-    reader.client.close();
-    plain.client.close();
-    old.client.close();
+  });
+});
+
+describe("a viewer without fromSeq", () => {
+  it("gets a current snapshot when the open subscription was resumed with fromSeq", async () => {
+    const gate = await openSockets();
+    closes.push(() => gate.close());
+    const sent: Record<string, unknown>[] = [];
+    const lanes = new SessionLanes((_node, m) => { sent.push(m as unknown as Record<string, unknown>); return true; });
+    const first = await gate.connect();
+    const gotFirst = messages(first.client);
+    lanes.client(first.server, { t: "sub", node: "pc", sessionId: SID, fromSeq: 50 });
+    const resumed = subId(sent);
+    expect(sent.find(m => m.t === "session.sub")).toMatchObject({ fromSeq: 50 });
+    lanes.fromNode("pc", { t: "ev.session", subId: resumed, seq: 50, event: { type: "state", state: "idle" } });
+    lanes.fromNode("pc", { t: "ev.session", subId: resumed, seq: 51, event: { type: "state", state: "idle" } });
+    const second = await gate.connect();
+    const gotSecond = messages(second.client);
+    lanes.client(second.server, { t: "sub", node: "pc", sessionId: SID });
+    const asked = sent.filter(m => m.t === "session.sub");
+    const fresh = asked.at(-1);
+    expect(asked.length).toBe(2);
+    expect(fresh).not.toHaveProperty("fromSeq");
+    if (!fresh) return;
+    lanes.fromNode("pc", { t: "ev.session.snapshot", subId: fresh.subId, snapshot: { session: { lastSeq: 51, title: "ノート" } } });
+    lanes.fromNode("pc", { t: "ev.session", subId: fresh.subId, seq: 52, event: { type: "state", state: "running" } });
+    await delay(40);
+    expect(gotSecond.some(m => m.t === "snapshot")).toBe(true);
+    expect(holes(gotSecond, 0)).toEqual([]);
+    expect(gotSecond.filter(m => m.t === "ev").map(m => m.seq)).toEqual([52]);
+    expect(gotFirst.filter(m => m.t === "ev").map(m => m.seq)).toEqual([50, 51, 52]);
+    first.client.close();
+    second.client.close();
+  });
+
+  it("still gets a snapshot when a refresh meets a daemon restart", async () => {
+    const gate = await openSockets();
+    closes.push(() => gate.close());
+    const sent: Record<string, unknown>[] = [];
+    const lanes = new SessionLanes((_node, m) => { sent.push(m as unknown as Record<string, unknown>); return true; });
+    const first = await gate.connect();
+    messages(first.client);
+    lanes.client(first.server, { t: "sub", node: "pc", sessionId: SID, fromSeq: 15 });
+    lanes.fromNode("pc", { t: "ev.session", subId: subId(sent), seq: 15, event: { type: "state", state: "idle" } });
+    const during = await gate.connect();
+    const gotDuring = messages(during.client);
+    lanes.client(during.server, { t: "sub", node: "pc", sessionId: SID });
+    expect(subId(sent) === sent[0]?.subId).toBe(false);
+    expect(lanes.fromNode("pc", { t: "ev.session.end", subId: subId(sent), reason: "daemon_restart" })).toBe("ok");
+    lanes.daemonUp("pc");
+    const again = sent.filter(m => m.t === "session.sub");
+    expect(again.at(-1)).not.toHaveProperty("fromSeq");
+    const joiner = await gate.connect();
+    const gotJoiner = messages(joiner.client);
+    lanes.client(joiner.server, { t: "sub", node: "pc", sessionId: SID });
+    const fresh = subId(sent);
+    lanes.fromNode("pc", { t: "ev.session.snapshot", subId: fresh, snapshot: { session: { lastSeq: 16, title: "notes" } } });
+    lanes.fromNode("pc", { t: "ev.session", subId: fresh, seq: 17, event: { type: "state", state: "idle" } });
+    await delay(40);
+    expect(gotDuring.some(m => m.t === "snapshot")).toBe(true);
+    expect(gotJoiner.some(m => m.t === "snapshot")).toBe(true);
+    expect(holes(gotJoiner, 0)).toEqual([]);
+    expect(gotJoiner.filter(m => m.t === "ev").map(m => m.seq)).toEqual([17]);
+    first.client.close();
+    during.client.close();
+    joiner.client.close();
+  });
+
+  it("closes the node on a second snapshot and on a second end", () => {
+    const sent: Record<string, unknown>[] = [];
+    const lanes = new SessionLanes((_node, m) => { sent.push(m as unknown as Record<string, unknown>); return true; });
+    const ws = mockSocket(0).ws;
+    lanes.client(ws as never, { t: "sub", node: "pc", sessionId: SID });
+    const id = subId(sent);
+    expect(lanes.fromNode("pc", { t: "ev.session.snapshot", subId: id, snapshot: { session: { lastSeq: 1 } } })).toBe("ok");
+    expect(lanes.fromNode("pc", { t: "ev.session.snapshot", subId: id, snapshot: { session: { lastSeq: 1 } } })).toBe("close");
+    const other = mockSocket(0).ws;
+    lanes.client(other as never, { t: "sub", node: "pc", sessionId: "other-session" });
+    const endId = subId(sent);
+    expect(lanes.fromNode("pc", { t: "ev.session.end", subId: endId, reason: "removed" })).toBe("ok");
+    expect(lanes.fromNode("pc", { t: "ev.session.end", subId: endId, reason: "removed" })).toBe("close");
   });
 });

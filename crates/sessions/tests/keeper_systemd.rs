@@ -89,6 +89,8 @@ fn seed_session(data: &Path, cwd: &Path, id: &str, short: &str) {
             created_at: created_at.clone(),
             params: serde_json::from_value(json!({"engine": "pty", "cwd": cwd})).unwrap(),
             env_names: Vec::new(),
+            account: None,
+            claude_config_dir: None,
             run: 1,
             short: short.into(),
         },

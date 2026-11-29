@@ -115,7 +115,8 @@ describe("the agent and the session daemon", () => {
     const w = await world({ ops: ["inventory.get"] });
     const hello = await w.fleet.waitFor(m => m.t === "hello");
     const caps = Array.isArray(hello.caps) ? hello.caps : [];
-    expect(caps).toContain("sessions");
+    // inventory.get is not a session read, so the sessions cap is off with the session ops.
+    expect(caps).not.toContain("sessions");
     expect(caps).not.toContain("session.create");
   });
 

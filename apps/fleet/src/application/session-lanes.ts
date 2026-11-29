@@ -21,6 +21,10 @@ type Held = { seq: number; event: unknown; bytes: number };
 type NodeSub = {
   node: string; sessionId: string; subId: string; credit: number; lastDelivered: number; clients: Set<Client>;
   held: boolean; snapshot?: unknown; snapSeq: number; events: Held[]; bytes: number; gapped: boolean; refreshing: boolean;
+  // True when this subId was opened without fromSeq, so the next snapshot is the one that was asked for.
+  expectSnapshot: boolean;
+  // The one terminal end this subId may send. A second one is an event the fleet did not ask for.
+  ended: boolean;
 };
 
 export class SessionLanes {
@@ -28,6 +32,8 @@ export class SessionLanes {
   #bySub = new Map<string, NodeSub>();
   #send: (node: string, m: FleetMessage) => boolean;
   #grantTimers = new Set<ReturnType<typeof setTimeout>>();
+  // Sub ids that already took their one terminal end. A second end for one of them closes the node.
+  #finished = new Set<string>();
 
   #sessions: (node: string) => boolean;
 
@@ -68,6 +74,7 @@ export class SessionLanes {
       sub = {
         node: msg.node, sessionId: msg.sessionId, subId: randomBytes(8).toString("hex"), credit: GRANT, lastDelivered: seen,
         clients: new Set(), held: false, snapSeq: 0, events: [], bytes: 0, gapped: false, refreshing: false,
+        expectSnapshot: fromSeq === 0, ended: false,
       };
       this.#subs.set(key, sub);
       this.#bySub.set(sub.subId, sub);
@@ -104,11 +111,18 @@ export class SessionLanes {
   }
 
   #resub(sub: NodeSub): void {
+    // A refresh that met a restart still has no snapshot. Ask again without fromSeq so this viewer, and the next, get one.
+    if (sub.refreshing) {
+      this.#refresh(sub);
+      return;
+    }
     const fromSeq = sub.lastDelivered > 0 ? sub.lastDelivered + 1 : 0;
     this.#bySub.delete(sub.subId);
     sub.subId = randomBytes(8).toString("hex");
     this.#bySub.set(sub.subId, sub);
     sub.credit = GRANT;
+    sub.expectSnapshot = fromSeq === 0;
+    sub.ended = false;
     this.#send(sub.node, {
       v: 1, t: "session.sub", subId: sub.subId, sessionId: sub.sessionId, credit: GRANT,
       ...(fromSeq > 0 ? { fromSeq } : {}),
@@ -120,11 +134,18 @@ export class SessionLanes {
     const subId = typeof msg.subId === "string" ? msg.subId : "";
     const sub = this.#bySub.get(subId);
     if (msg.t === "ev.session.end") {
-      if (!sub || sub.node !== node) return "ok";
+      if (!sub || sub.node !== node) return this.#finished.has(subId) ? "close" : "ok";
       if (msg.reason === "daemon_restart") {
         // The lane is still there. Hold the clients and subscribe again once the daemon is up.
         sub.held = true;
         return "ok";
+      }
+      if (sub.ended) return "close";
+      sub.ended = true;
+      this.#finished.add(sub.subId);
+      if (this.#finished.size > 4000) {
+        const first = this.#finished.values().next().value;
+        if (first !== undefined) this.#finished.delete(first);
       }
       this.#fan(sub, { t: "end", node: sub.node, sessionId: sub.sessionId, reason: typeof msg.reason === "string" ? msg.reason : "resync" });
       this.#subs.delete(`${sub.node}\n${sub.sessionId}`);
@@ -133,6 +154,10 @@ export class SessionLanes {
     }
     if (msg.t === "ev.session.snapshot") {
       if (!sub || sub.node !== node) return "ok";
+      // One snapshot for a subscription that asked for one. A second, or one that was never asked for, is the same
+      // as an event past the granted credit.
+      if (!sub.expectSnapshot || sub.snapshot !== undefined) return "close";
+      sub.expectSnapshot = false;
       const snap = msg.snapshot as { session?: { lastSeq?: unknown } } | null;
       const floor = snap && typeof snap.session?.lastSeq === "number" ? snap.session.lastSeq : 0;
       if (floor > sub.lastDelivered) sub.lastDelivered = floor;
@@ -228,7 +253,9 @@ export class SessionLanes {
       if (fromSeq > last) return true;
       return first <= fromSeq;
     }
-    if (sub.snapshot === undefined) return sub.events.length === 0;
+    // No snapshot yet. A subscription that asked for one covers a joiner: it is fanned when it arrives.
+    // A fromSeq subscription never asked, so the joiner needs a current snapshot of its own.
+    if (sub.snapshot === undefined) return sub.expectSnapshot && sub.events.length === 0;
     if (sub.events.length === 0) return true;
     return sub.events[0]!.seq === sub.snapSeq + 1;
   }
@@ -257,6 +284,8 @@ export class SessionLanes {
     sub.events = [];
     sub.bytes = 0;
     sub.snapshot = undefined;
+    sub.expectSnapshot = true;
+    sub.ended = false;
     this.#bySub.delete(sub.subId);
     sub.subId = randomBytes(8).toString("hex");
     sub.credit = GRANT;

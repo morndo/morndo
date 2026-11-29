@@ -66,11 +66,14 @@ export function installSameProcessFrames(): void {
     const payload = payloadOf(args[0]);
     // A client's frame is handled on this turn, so a subscribe and the burst that follows it stay in order.
     // Frames the fleet fans out to a session client stay on the socket, so a reader that is keeping up is what
-    // makes the grant's timer and the credit check line up. A paused peer will not read that socket. Every other
-    // frame the fleet sends (the handshake, session.sub) is handed across now, or a burst never sees it.
-    const head = payload.subarray(0, 15).toString("utf8");
+    // makes the grant's timer and the credit check line up. A paused peer will not read that socket. Fleet
+    // frames (`{"v":1`) other than those are handed across now, or a burst never sees session.sub. A hub feed
+    // frame has no `v` and stays on its socket: handing it across here delivers a hello's reply before the
+    // caller starts waiting for it.
+    const head = payload.subarray(0, 24).toString("utf8");
     const fan = head.startsWith('{"t":"ev"') || head.startsWith('{"t":"snapshot"') || head.startsWith('{"t":"end"');
-    const now = live !== undefined && (!isServer(this) || live.isPaused || !fan);
+    const fleetWire = head.startsWith('{"v":1');
+    const now = live !== undefined && (!isServer(this) || live.isPaused || (fleetWire && !fan));
     if (live && live.readyState === WebSocket.OPEN && seen === 0 && now) {
       if (!live.isPaused) skip.set(live, (skip.get(live) ?? 0) + 1);
       syncing = true;

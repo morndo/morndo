@@ -73,7 +73,9 @@ describe("the job list", () => {
     const ws = await hub.socket("/api/feed", cookie);
     const feed = frames(ws);
     ws.send(JSON.stringify({ t: "hello" }));
-    const frame = await feed.next("jobs");
+    // The fleet's same-process shim can hand this hello's reply back before next() is called.
+    // The jobs frame is the first one, so a frame already in the buffer is the one this waits for.
+    const frame = await feed.next("jobs", 0);
     expect((frame.jobs as { id: string }[]).map(j => j.id).sort()).toEqual(["job-bad", "job-run"]);
     expect(frame.counts).toEqual([{ node: "pc", running: 1, queued: 0, failed: 1 }]);
     agent.send(ev({ id: "job-bad", at, ended: at, state: "exited", outcome: "exited", exit: 1, durationSec: 2, notice: "pending" }));

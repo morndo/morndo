@@ -1051,6 +1051,10 @@ export interface ClientInfo {
  */
 export interface CreateParams {
   /**
+   * The account this session belongs to. `main` names the default config folder (no `CLAUDE_CONFIG_DIR`).
+   */
+  account?: string | null;
+  /**
    * Options of the claude engine.
    */
   claude?: ClaudeOptions | null;
@@ -1064,7 +1068,8 @@ export interface CreateParams {
   engine: "claude" | "pty";
   /**
    * Environment variables added to the daemon's for the process. The values reach the process and
-   * nothing else: they are not stored and never sent to a client.
+   * nothing else: they are not stored and never sent to a client. `CLAUDE_CONFIG_DIR` is the exception
+   * the daemon keeps: it is the account's config folder, not a secret, and a restart needs it.
    */
   env?: {
     [k: string]: string | undefined;
@@ -2091,6 +2096,11 @@ export interface ListResult {
  */
 export interface SessionInfo {
   /**
+   * The account the session was created for (`main`, or a named account). Absent on a record from before
+   * this was stored.
+   */
+  account?: string | null;
+  /**
    * The claude engine's details.
    */
   claude?: ClaudeInfo | null;
@@ -2134,6 +2144,10 @@ export interface SessionInfo {
    * A name for people.
    */
   title: string;
+  /**
+   * When the session entered `waiting`, and still is. Cleared when it leaves that state.
+   */
+  waitingSince?: Timestamp | null;
 }
 /**
  * Something a session waits for a person to decide.
@@ -2433,6 +2447,11 @@ export interface SessionResult {
  */
 export interface SessionInfo1 {
   /**
+   * The account the session was created for (`main`, or a named account). Absent on a record from before
+   * this was stored.
+   */
+  account?: string | null;
+  /**
    * The claude engine's details.
    */
   claude?: ClaudeInfo | null;
@@ -2476,6 +2495,10 @@ export interface SessionInfo1 {
    * A name for people.
    */
   title: string;
+  /**
+   * When the session entered `waiting`, and still is. Cleared when it leaves that state.
+   */
+  waitingSince?: Timestamp | null;
 }
 /**
  * The state of a session at one sequence number.
@@ -2509,6 +2532,11 @@ export interface SessionSnapshot {
  */
 export interface SessionInfo2 {
   /**
+   * The account the session was created for (`main`, or a named account). Absent on a record from before
+   * this was stored.
+   */
+  account?: string | null;
+  /**
    * The claude engine's details.
    */
   claude?: ClaudeInfo | null;
@@ -2552,6 +2580,10 @@ export interface SessionInfo2 {
    * A name for people.
    */
   title: string;
+  /**
+   * When the session entered `waiting`, and still is. Cleared when it leaves that state.
+   */
+  waitingSince?: Timestamp | null;
 }
 /**
  * `session.setModel` params.

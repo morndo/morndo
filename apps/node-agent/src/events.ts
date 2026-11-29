@@ -23,7 +23,7 @@ export type EventLoopOptions = {
   pollMs?: number;
   healthMs?: number;
   onInventory?: (s: Snapshot) => void | Promise<void>;
-  sessions?: () => Promise<SessionSummary[]>;
+  sessions?: () => Promise<SessionSummary[] | { sessions: SessionSummary[]; omitted?: number }>;
 };
 
 export class EventLoops {
@@ -78,11 +78,20 @@ export class EventLoops {
       catch (e) { this.#o.log.warn("acting on the inventory failed", e); }
     })();
     let sessions: SessionSummary[] = [];
-    try { sessions = await this.#o.sessions?.() ?? []; }
+    let omitted = 0;
+    try {
+      const listed = await this.#o.sessions?.() ?? [];
+      sessions = Array.isArray(listed) ? listed : listed.sessions;
+      omitted = Array.isArray(listed) ? 0 : listed.omitted ?? 0;
+    }
     catch (e) { this.#o.log.warn("reading session lanes failed", e); }
-    const sessionsKey = JSON.stringify(sessions);
+    const sessionsKey = JSON.stringify({ sessions, omitted });
     if (this.#online && (s.invVersion !== this.#sentVersion || sessionsKey !== this.#sessionsKey)
-      && this.#o.send({ v: 1, t: "ev.inventory", invVersion: s.invVersion, panes: s.panes, ...(sessions.length ? { sessions } : {}) })) {
+      && this.#o.send({
+        v: 1, t: "ev.inventory", invVersion: s.invVersion, panes: s.panes,
+        ...(sessions.length ? { sessions } : {}),
+        ...(omitted > 0 ? { sessionsOmitted: omitted } : {}),
+      })) {
       this.#sentVersion = s.invVersion;
       this.#sessionsKey = sessionsKey;
     }

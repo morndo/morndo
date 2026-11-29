@@ -6,7 +6,8 @@ describe("a structured lane", () => {
     expect(offersStructuredLanes(null)).toBe(false);
     expect(offersStructuredLanes({})).toBe(false);
     expect(offersStructuredLanes({ sessiond: { state: "absent" } })).toBe(false);
-    expect(offersStructuredLanes({ sessiond: { state: "down" } })).toBe(false);
+    expect(offersStructuredLanes({ sessiond: { state: "down" } })).toBe(true);
+    expect(offersStructuredLanes({ sessiond: { state: "stuck" } })).toBe(true);
     expect(offersStructuredLanes({ sessiond: { state: "up" } })).toBe(true);
   });
 });

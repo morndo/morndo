@@ -16,6 +16,18 @@ const MAX_LINKS = 32;
 const RETRY_CEILING_MS = 30_000;
 // While the socket file is there, a refused dial is the daemon still starting, not a long outage. Try again shortly.
 const PRESENT_RETRY_MS = 200;
+// A daemon that accepted the connection and stopped answering must not hold the inventory. Every call ends on its own.
+const DAEMON_CALL_MS = 1000;
+const UNKNOWN_SESSION = -32001;
+const SESSION_READS = ["session.list", "session.get", "session.history", "session.item", "session.action"] as const;
+// Inventory sessions stay well inside the 512 KiB frame, with room left for the tmux panes.
+const SESSIONS_BUDGET = 200_000;
+
+// The session reads are what let a node show sessions. A policy with none of them gets no sessions cap,
+// no inventory rows, and no session.sub.
+export function sessionsPermitted(ops: readonly string[]): boolean {
+  return SESSION_READS.some(op => ops.includes(op));
+}
 
 // `unit` is in [0, 1). A socket that is there and refusing waits 200 ms. A missing socket waits from 1 s to 30 s, full jitter.
 export function retryDelayMs(present: boolean, fails: number, unit: number): { wait: number; fails: number } {
@@ -48,7 +60,7 @@ export function sessionSocketTrusted(env: NodeJS.ProcessEnv = process.env): bool
   return runtimeDirPrivate(dirname(sessionSocketPath(env)));
 }
 
-export type SessiondHealth = { state: "up"; version: string } | { state: "down"; reason: string } | { state: "absent" };
+export type SessiondHealth = { state: "up"; version: string } | { state: "down"; reason: string } | { state: "stuck"; reason: string } | { state: "absent" };
 
 type Note = (method: string, params: Record<string, unknown>, by: string) => void;
 
@@ -197,7 +209,16 @@ class Link {
     this.touch();
     const id = ++this.#next;
     return new Promise((resolve, reject) => {
-      this.#wait.set(id, { resolve, reject });
+      const timer = setTimeout(() => {
+        if (!this.#wait.has(id)) return;
+        this.#wait.delete(id);
+        reject(new DaemonError("down", "the session daemon accepted the connection and stopped answering"));
+      }, DAEMON_CALL_MS);
+      const finish = (run: () => void) => { clearTimeout(timer); run(); };
+      this.#wait.set(id, {
+        resolve: value => finish(() => resolve(value)),
+        reject: error => finish(() => reject(error)),
+      });
       try { this.#socket.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`); }
       catch { this.#lost(); }
     });
@@ -257,9 +278,15 @@ class Link {
 }
 
 type Queued = { seq: number; event: Record<string, unknown>; bytes: number };
-type LiveSub = { subId: string; sessionId: string; credit: number; lastSent: number; active: boolean; queue: Queued[]; queuedBytes: number; replaying: boolean; replayUntil: number };
+type LiveSub = {
+  subId: string; sessionId: string; credit: number; lastSent: number; active: boolean; queue: Queued[]; queuedBytes: number;
+  replaying: boolean; replayReady: boolean; replayUntil: number;
+};
 
-export type SessionDaemonOptions = { node: string; home: string; stateDir: string; sessiond?: string; log: { warn(m: string, e?: unknown): void } };
+export type SessionDaemonOptions = {
+  node: string; home: string; stateDir: string; sessiond?: string; log: { warn(m: string, e?: unknown): void };
+  protected?: readonly string[]; reads?: boolean;
+};
 
 export class SessionDaemon {
   #node: string;
@@ -272,17 +299,24 @@ export class SessionDaemon {
   #order: string[] = [];
   #opening = new Map<string, Promise<Link>>();
   #state: SessiondHealth = { state: "absent" };
+  #version = "";
   #known = false;
   #watching = false;
   #fails = 0;
   #timer: ReturnType<typeof setTimeout> | null = null;
   #watch: FSWatcher | null = null;
   #subs = new Map<string, LiveSub>();
-  #hooked = new Set<string>();
+  // The last seq handed to the lane log, per session. A replay at or below it is the same event.
+  #handed = new Map<string, number>();
   #titles = new Map<string, string>();
   #accounts = new Map<string, string>();
+  #activeAt = new Map<string, string>();
+  #ended = new Set<string>();
   #requests = new Map<string, number>();
   #watched = new Set<string>();
+  #protected: readonly string[];
+  #reads: boolean;
+  #omitted = 0;
   #spool: Pick<Spool, "append"> | null = null;
   #kick: () => void = () => {};
   #emit: (m: AgentMessage) => void = () => {};
@@ -295,7 +329,11 @@ export class SessionDaemon {
     this.#stateDir = o.stateDir;
     this.#sessiond = o.sessiond;
     this.#log = o.log;
+    this.#protected = o.protected ?? [];
+    this.#reads = o.reads ?? true;
   }
+
+  sessionsOmitted(): number { return this.#omitted; }
 
   health(): SessiondHealth | undefined { return this.#known ? this.#state : undefined; }
 
@@ -376,15 +414,25 @@ export class SessionDaemon {
       "session.send": effect(a => `session:${a.sessionId}`, async a => this.#ok(a.as.personId, "session.send", { sessionId: a.sessionId, text: a.text })),
       "session.answer": effect(a => `session:${a.sessionId}`, async a => this.#ok(a.as.personId, "session.answer", { sessionId: a.sessionId, actionId: a.actionId, answer: a.answer })),
       "session.interrupt": effect(a => `session:${a.sessionId}`, async a => this.#ok(a.as.personId, "session.interrupt", { sessionId: a.sessionId })),
-      "session.stop": effect(a => `session:${a.sessionId}`, async a => this.#ok(a.as.personId, "session.stop", { sessionId: a.sessionId, ...(a.force === undefined ? {} : { force: a.force }) })),
+      "session.stop": effect(a => `session:${a.sessionId}`, async a => {
+        if (this.#held(a.sessionId)) return fail("denied", "this node's policy protects that lane from lane.stop");
+        return this.#ok(a.as.personId, "session.stop", { sessionId: a.sessionId, ...(a.force === undefined ? {} : { force: a.force }) });
+      }),
       "session.restart": effect(a => `session:${a.sessionId}`, async a => this.#ok(a.as.personId, "session.restart", { sessionId: a.sessionId })),
       "session.remove": effect(a => `session:${a.sessionId}`, async a => {
+        if (this.#held(a.sessionId)) return fail("denied", "this node's policy protects that lane from lane.stop");
         const out = await this.#ok(a.as.personId, "session.remove", { sessionId: a.sessionId });
         if (out.ok) this.#endSession(a.sessionId, "removed");
         return out;
       }),
-      "session.setModel": effect(a => `session:${a.sessionId}`, async a => this.#ok(a.as.personId, "session.setModel", { sessionId: a.sessionId, model: a.model })),
-      "session.setPermissionMode": effect(a => `session:${a.sessionId}`, async a => this.#ok(a.as.personId, "session.setPermissionMode", { sessionId: a.sessionId, mode: a.mode })),
+      "session.setModel": effect(a => `session:${a.sessionId}`, async a => {
+        if (this.#held(a.sessionId)) return fail("denied", "this node's policy protects that lane from lane.stop");
+        return this.#ok(a.as.personId, "session.setModel", { sessionId: a.sessionId, model: a.model });
+      }),
+      "session.setPermissionMode": effect(a => `session:${a.sessionId}`, async a => {
+        if (this.#held(a.sessionId)) return fail("denied", "this node's policy protects that lane from lane.stop");
+        return this.#ok(a.as.personId, "session.setPermissionMode", { sessionId: a.sessionId, mode: a.mode });
+      }),
       "session.action": read(async a => {
         try { return ok<"session.action">(await run<OpResult["session.action"]>(personOf(a.as), "session.action", { sessionId: a.sessionId, actionId: a.actionId })); }
         catch (e) { return mapped(e); }
@@ -393,20 +441,43 @@ export class SessionDaemon {
   }
 
   async summaries(): Promise<SessionSummary[]> {
+    if (!this.#reads) { this.#omitted = 0; return []; }
     if (this.#state.state === "absent") return [];
     if (this.#state.state === "down") return this.#rows;
     try {
       const listed = await (await this.#link(NODE_CLIENT)).call("session.list", {}) as { sessions?: Record<string, unknown>[] };
       const rows = (listed.sessions ?? []).map(s => this.#summary(s));
-      this.#rows = rows;
+      if (this.#state.state === "stuck") this.#publish({ state: "up", version: this.#version || "0" });
+      const ended = new Set(rows.filter(r => r.state === "exited" || r.state === "failed").map(r => r.sessionId));
+      for (const id of ended) { this.#ended.add(id); this.#watched.delete(id); }
+      const live = rows.filter(r => !ended.has(r.sessionId));
+      live.sort((a, b) => this.#activity(b).localeCompare(this.#activity(a)));
+      const kept: SessionSummary[] = [];
+      let bytes = 2;
+      for (const row of live) {
+        const n = Buffer.byteLength(JSON.stringify(row));
+        const extra = kept.length === 0 ? n : n + 1;
+        if (kept.length > 0 && bytes + extra > SESSIONS_BUDGET) break;
+        kept.push(row);
+        bytes += extra;
+      }
+      this.#omitted = live.length - kept.length;
+      this.#rows = kept;
       const ids = new Set(rows.map(r => r.sessionId));
       for (const id of [...this.#watched]) if (id !== "" && !ids.has(id)) this.#endSession(id, "removed");
-      for (const row of rows) if (!this.#watched.has(row.sessionId)) void this.#watchSession(row.sessionId, row.title);
-      return rows;
-    } catch { return this.#rows; }
+      for (const row of live) if (!this.#watched.has(row.sessionId)) void this.#watchSession(row.sessionId, row.title);
+      return kept;
+    } catch (e) {
+      if (e instanceof DaemonError && e.kind === "down" && e.message.includes("stopped answering")) {
+        this.#publish({ state: "stuck", reason: e.message });
+        this.#rows = this.#rows.map(r => ({ ...r, state: "stuck" }));
+      }
+      return this.#rows;
+    }
   }
 
   async onFleet(msg: Extract<FleetMessage, { t: "session.sub" | "session.credit" | "session.unsub" }>): Promise<void> {
+    if (!this.#reads) return;
     if (msg.t === "session.sub") {
       for (const [id, old] of [...this.#subs]) {
         if (old.sessionId !== msg.sessionId) continue;
@@ -415,7 +486,7 @@ export class SessionDaemon {
       }
       const sub: LiveSub = {
         subId: msg.subId, sessionId: msg.sessionId, credit: msg.credit, lastSent: (msg.fromSeq ?? 1) - 1, active: true, queue: [], queuedBytes: 0,
-        replaying: msg.fromSeq !== undefined, replayUntil: 0,
+        replaying: msg.fromSeq !== undefined, replayReady: msg.fromSeq === undefined, replayUntil: 0,
       };
       this.#subs.set(msg.subId, sub);
       try {
@@ -424,6 +495,7 @@ export class SessionDaemon {
           const got = await link.call("session.get", { sessionId: msg.sessionId });
           const last = sessionRecord(got).lastSeq;
           sub.replayUntil = typeof last === "number" ? last : 0;
+          sub.replayReady = true;
         }
         const params: Record<string, unknown> = { sessionId: msg.sessionId, ...(msg.fromSeq === undefined ? {} : { fromSeq: msg.fromSeq }) };
         const result = await link.call("session.subscribe", params) as { mode?: string; snapshot?: unknown };
@@ -436,17 +508,18 @@ export class SessionDaemon {
           this.#emit({ v: 1, t: "ev.session.snapshot", subId: msg.subId, snapshot: result.snapshot ?? {} });
         }
       } catch (e) {
-        const reason = e instanceof DaemonError && e.kind === "rpc" ? "resync" : "daemon_restart";
+        const gone = e instanceof DaemonError && e.kind === "rpc" && e.rpcCode === UNKNOWN_SESSION;
+        const reason = gone ? "removed" : e instanceof DaemonError && e.kind === "rpc" ? "resync" : "daemon_restart";
         sub.active = false;
+        if (gone) this.#watched.delete(msg.sessionId);
         this.#emit({ v: 1, t: "ev.session.end", subId: msg.subId, reason });
       }
       return;
     }
     if (msg.t === "session.credit") {
       const sub = this.#subs.get(msg.subId);
-      if (!sub) return;
+      if (!sub || !sub.active) return;
       sub.credit += msg.n;
-      sub.active = true;
       this.#flush(sub);
       return;
     }
@@ -496,6 +569,7 @@ export class SessionDaemon {
       : undefined;
     const params: Record<string, unknown> = {
       engine: a.engine, cwd, title: a.title,
+      ...(a.account !== undefined ? { account: a.account } : {}),
       ...(env ? { env } : {}),
       ...(claude ? { claude } : {}),
       ...(a.engine === "pty" ? { pty: { cols: a.cols ?? 80, rows: a.rows ?? 24, command: [loginShell(), "-l"] } } : {}),
@@ -583,6 +657,7 @@ export class SessionDaemon {
     const link = await Link.open(sessionSocketPath(), name, (method, params, by) => this.#note(by, method, params), link => this.#dropped(link), link => this.#idle(link));
     this.#links.set(name, link);
     this.#touch(name);
+    this.#version = link.version;
     this.#fails = 0;
     if (this.#timer) { clearTimeout(this.#timer); this.#timer = null; }
     if (name === NODE_CLIENT) this.#publish({ state: "up", version: link.version });
@@ -644,6 +719,7 @@ export class SessionDaemon {
     if (method !== "session.event") return;
     const sessionId = typeof params.sessionId === "string" ? params.sessionId : "";
     const seq = typeof params.seq === "number" ? params.seq : 0;
+    if (sessionId) this.#activeAt.set(sessionId, new Date(this.#now()).toISOString());
     const event = params.event && typeof params.event === "object" ? params.event as Record<string, unknown> : {};
     if (!this.#replay(sessionId, seq)) this.#lane(sessionId, seq, event);
     for (const sub of this.#subs.values()) {
@@ -684,10 +760,21 @@ export class SessionDaemon {
     let skip = false;
     for (const sub of this.#subs.values()) {
       if (sub.sessionId !== sessionId || !sub.active || !sub.replaying) continue;
+      // session.get has not answered yet. A live event is handed once; its seq blocks the replay copy.
+      if (!sub.replayReady) continue;
       if (seq <= sub.replayUntil) skip = true;
       else sub.replaying = false;
     }
     return skip;
+  }
+
+  #activity(row: SessionSummary): string {
+    return this.#activeAt.get(row.sessionId) ?? row.waitingSince ?? row.createdAt;
+  }
+
+  #held(sessionId: string): boolean {
+    const title = this.#titles.get(sessionId);
+    return title !== undefined && this.#protected.includes(title);
   }
 
   #endSession(sessionId: string, reason: "removed"): void {
@@ -702,10 +789,10 @@ export class SessionDaemon {
   }
 
   #lane(sessionId: string, seq: number, event: Record<string, unknown>): void {
-    const key = `${sessionId}:${seq}:${String(event.type)}`;
-    if (this.#hooked.has(key)) return;
-    this.#hooked.add(key);
-    if (this.#hooked.size > 2000) this.#hooked.clear();
+    if (this.#ended.has(sessionId)) return;
+    const last = this.#handed.get(sessionId) ?? 0;
+    if (seq > 0 && seq <= last) return;
+    if (seq > 0) this.#handed.set(sessionId, seq);
     const window = this.#titles.get(sessionId) ?? "";
     const type = event.type;
     let path: "/lane" | "/hook/stop" | "/hook/failure" | null = null;
@@ -724,7 +811,11 @@ export class SessionDaemon {
       if (n !== 0) return;
       path = "/lane";
       body = { event: "answered", sessionId };
-    } else if (type === "turn.completed") path = "/hook/stop";
+    } else if (type === "turn.completed") {
+      path = "/hook/stop";
+      const result = typeof event.result === "string" ? event.result : "";
+      body = { last_assistant_message: result, session_id: sessionId, sessionLane: true };
+    }
     else if (type === "state" && event.state === "failed") path = "/hook/failure";
     if (!path || !this.#spool) return;
     const appended = this.#spool.append({ path, at: this.#now(), session: sessionId, window, body });
