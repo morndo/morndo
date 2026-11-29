@@ -118,6 +118,28 @@ export function redactKeyMaterial(text: string): string {
   return redactAssignments(out);
 }
 
+// An approval view's redaction (hub relay round 09, N4: the approver sees what will run): only literal key material is
+// hidden. The key shapes go, as above. An assignment to a secret-named variable has its value hidden only while that
+// value is a plain literal, with nothing in it that runs: no whitespace, `$`, backtick, parentheses, `|`, `;`, `&`,
+// `<` or `>` (an unquoted value is the whole word, and one with a quote in it is part of something larger). A value
+// with anything that runs is shown whole. Nothing else is rewritten: no line is joined, and the name, the separator and
+// the quotes stay.
+const RUNS = /[\s$`()|;&<>]/;
+const LITERAL_ASSIGNMENT = /(?<![A-Za-z0-9])("?)([A-Za-z][A-Za-z0-9]*(?:[_-][A-Za-z0-9]+)*)\1(\s*[:=]\s*)("(?:[^"\\\n]|\\.)*"|'[^'\n]*'|\S+)/g;
+
+export function redactLiteralKeyMaterial(text: string): string {
+  let out = text;
+  for (const [pattern, replacement] of KEY_MATERIAL) out = out.replace(pattern, replacement);
+  return out.replace(LITERAL_ASSIGNMENT, (match: string, quote: string, name: string, separator: string, value: string) => {
+    if (!secretAssignment(name)) return match;
+    const quoted = value.length >= 2 && (value[0] === '"' || value[0] === "'") && value.at(-1) === value[0];
+    const inner = quoted ? value.slice(1, -1) : value;
+    if (inner.length === 0 || inner === "[redacted]" || RUNS.test(inner) || (!quoted && /["'`]/.test(inner))) return match;
+    const blanked = quoted ? `${value[0]}[redacted]${value[0]}` : "[redacted]";
+    return `${quote}${name}${quote}${separator}${blanked}`;
+  });
+}
+
 export const REDACTIONS: readonly (readonly [RegExp, string])[] = [
   [/(__Host-morndo=)[^;\s"',]*/g, "$1[redacted]"],                                       // the session cookie's value
   [/\b(Bearer\s+)[\w.~+/=-]+/gi, "$1[redacted]"],                                         // bearer tokens
