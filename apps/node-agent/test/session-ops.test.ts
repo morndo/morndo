@@ -2,9 +2,11 @@
 // refusal below is the op's own code; today the executor answers unknown_op because the ops are not wired.
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { delimiter, join, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { parsePolicy } from "../src/config.ts";
 import type { Reply } from "../src/ops/executor.ts";
 import { CHECK } from "../src/ops/args.ts";
 import { startFakeSessiond, type FakeSessiond } from "./fake-sessiond.ts";
@@ -35,11 +37,12 @@ afterEach(async () => {
   }
 });
 
-type World = { home: string; work: string; daemon: FakeSessiond; h: Harness };
+type World = { home: string; work: string; daemon: FakeSessiond; h: Harness; lanesRoot: string };
 
-async function world(o: { refuse?: boolean; account?: string } = {}): Promise<World> {
+async function world(o: { refuse?: boolean; account?: string; lanesRoot?: string } = {}): Promise<World> {
   const { home, cleanup } = tempHome("morndo-sop-");
   const work = join(home, "work");
+  const lanesRoot = o.lanesRoot === undefined ? join(home, "Morndo", "lanes") : join(home, o.lanesRoot);
   mkdirSync(work, { recursive: true });
   if (o.account) mkdirSync(join(home, ".claude-accounts", o.account), { recursive: true });
   const bin = join(home, ".local", "bin");
@@ -49,13 +52,21 @@ async function world(o: { refuse?: boolean; account?: string } = {}): Promise<Wo
   process.env.PATH = `${bin}${delimiter}${process.env.PATH ?? ""}`;
   const daemon = await startFakeSessiond(join("/tmp", `sd-${randomBytes(3).toString("hex")}`, "s.sock"), { refuse: o.refuse === true });
   process.env.MORNDO_SESSIOND_SOCKET = daemon.socketPath;
-  const h = opsHarness({ home, socket: `s${randomBytes(3).toString("hex")}` });
+  const h = opsHarness({
+    home, socket: `s${randomBytes(3).toString("hex")}`,
+    ...(o.lanesRoot !== undefined ? { policy: { lanesRoot } } : {}),
+  });
   if (!o.refuse) {
     const listed = await daemon.direct("session.list", {});
     if (!listed || typeof listed !== "object" || !("sessions" in listed)) throw new Error("the in-process session daemon did not answer session.list");
   }
   stops.push(async () => { h.close(); await daemon.close(); cleanup(); });
-  return { home, work, daemon, h };
+  return { home, work, daemon, h, lanesRoot };
+}
+
+function createdCwd(daemon: FakeSessiond): string | null {
+  const call = daemon.calls.find(c => c.method === "session.create");
+  return typeof call?.params.cwd === "string" ? call.params.cwd : null;
 }
 
 function shown(reply: Reply): string {
@@ -246,6 +257,160 @@ describe("session ops against the daemon", () => {
     expect(resize.ok, shown(resize)).toBe(true);
     expect(daemon.calls.filter(c => c.method === "session.input").map(c => c.params.data)).toEqual(["aGk="]);
     expect(daemon.calls.filter(c => c.method === "session.resize").map(c => ({ cols: c.params.cols, rows: c.params.rows }))).toEqual([{ cols: 100, rows: 40 }]);
+  });
+
+  it("makes a private folder under the lanes root when create names none, and the session runs there", async () => {
+    const { daemon, h, lanesRoot } = await world();
+    const reply = await h.call("session.create", { as: AS, title: "notes", engine: "claude" }, { key: "hub:fresh" });
+    expect(reply.ok, shown(reply)).toBe(true);
+    const cwd = createdCwd(daemon);
+    expect(typeof cwd).toBe("string");
+    if (cwd === null) return;
+    expect(cwd.startsWith(`${lanesRoot}${sep}`), "the session runs in the folder the node made under its lanes root").toBe(true);
+    const st = statSync(cwd);
+    expect(st.isDirectory()).toBe(true);
+    expect(st.mode & 0o777).toBe(0o700);
+  });
+
+  it("makes that folder under the lanes root the node is set to", async () => {
+    const { daemon, h, lanesRoot } = await world({ lanesRoot: "annex-lanes" });
+    expect(parsePolicy({ lanesRoot }, "policy.json").lanesRoot).toBe(lanesRoot);
+    expect(() => parsePolicy({ lanesRoot: "annex-lanes" }, "policy.json")).toThrow(/absolute path/);
+    const reply = await h.call("session.create", { as: AS, title: "notes", engine: "pty" }, { key: "hub:root" });
+    expect(reply.ok, shown(reply)).toBe(true);
+    const cwd = createdCwd(daemon);
+    expect(cwd?.startsWith(`${lanesRoot}${sep}`), "a configured lanes root is the folder's parent").toBe(true);
+  });
+
+  // Hub relay round 05, ruled on its test 40: a lane's folder goes with it only when the node made it and it holds
+  // nothing. A folder with the agent's work in it is kept, and so is any folder the node did not make.
+  it("removes the empty folder it made for a lane once the lane is removed", async () => {
+    const { daemon, h } = await world();
+    const made = await h.call("session.create", { as: AS, title: "notes", engine: "claude" }, { key: "hub:folder-empty" });
+    expect(made.ok, shown(made)).toBe(true);
+    const cwd = createdCwd(daemon);
+    const sessionId = made.ok ? String((made.result as { sessionId?: unknown }).sessionId) : "";
+    const removed = await h.call("session.remove", { as: AS, sessionId }, { key: "hub:folder-empty-remove" });
+    expect(removed.ok, shown(removed)).toBe(true);
+    expect({ made: cwd !== null, left: cwd !== null && existsSync(cwd) }).toEqual({ made: true, left: false });
+  });
+
+  it("keeps the folder it made when the agent wrote a file in it", async () => {
+    const { daemon, h } = await world();
+    const made = await h.call("session.create", { as: AS, title: "notes", engine: "claude" }, { key: "hub:folder-work" });
+    expect(made.ok, shown(made)).toBe(true);
+    const cwd = createdCwd(daemon);
+    if (cwd === null) throw new Error("no folder was made");
+    writeFileSync(join(cwd, "notes.md"), "the agent's work\n");
+    const sessionId = made.ok ? String((made.result as { sessionId?: unknown }).sessionId) : "";
+    const removed = await h.call("session.remove", { as: AS, sessionId }, { key: "hub:folder-work-remove" });
+    expect(removed.ok, shown(removed)).toBe(true);
+    expect({ folder: existsSync(cwd), file: existsSync(join(cwd, "notes.md")) }).toEqual({ folder: true, file: true });
+  });
+
+  it("keeps a folder the caller named, even an empty one, when the lane is removed", async () => {
+    const { daemon, h, work, lanesRoot } = await world();
+    const named = await h.call("session.create", createArgs(work), { key: "hub:folder-named" });
+    expect(named.ok, shown(named)).toBe(true);
+    // Named in the node's own pattern, but not in its lanes root: the node did not make it.
+    const lookalike = join(work, "0123456789abcdef");
+    mkdirSync(lookalike);
+    const odd = await h.call("session.create", { ...createArgs(lookalike), title: "odd" }, { key: "hub:folder-lookalike" });
+    expect(odd.ok, shown(odd)).toBe(true);
+    // In the lanes root, but not named as the node names its folders.
+    const inRoot = join(lanesRoot, "kept-by-hand");
+    mkdirSync(inRoot, { recursive: true });
+    const hand = await h.call("session.create", { ...createArgs(inRoot), title: "hand" }, { key: "hub:folder-hand" });
+    expect(hand.ok, shown(hand)).toBe(true);
+    for (const [answer, key] of [[named, "hub:r-named"], [odd, "hub:r-odd"], [hand, "hub:r-hand"]] as const) {
+      const sessionId = answer.ok ? String((answer.result as { sessionId?: unknown }).sessionId) : "";
+      const removed = await h.call("session.remove", { as: AS, sessionId }, { key });
+      expect(removed.ok, shown(removed)).toBe(true);
+    }
+    expect({ work: existsSync(work), lookalike: existsSync(lookalike), inRoot: existsSync(inRoot) }).toEqual({ work: true, lookalike: true, inRoot: true });
+    expect(daemon.calls.filter(c => c.method === "session.remove")).toHaveLength(3);
+  });
+
+  // Hub relay round 07 (F10, the folder ruling): the node never deletes a folder recursively. A create the daemon
+  // refused takes its folder with it only while that folder is empty.
+  it("keeps the folder of a refused create when something is in it, and removes it when it is empty", async () => {
+    const { daemon, h } = await world();
+    daemon.failNext("session.create", { code: -32602, message: "the scripted daemon refuses" });
+    const empty = await h.call("session.create", { as: AS, title: "refused", engine: "claude" }, { key: "hub:refused-empty" });
+    const emptyDir = createdCwd(daemon);
+    daemon.beforeNext("session.create", params => { writeFileSync(join(String(params.cwd), "kept.md"), "work\n"); });
+    daemon.failNext("session.create", { code: -32602, message: "the scripted daemon refuses" });
+    const full = await h.call("session.create", { as: AS, title: "refused-full", engine: "claude" }, { key: "hub:refused-full" });
+    const fullDir = daemon.calls.filter(c => c.method === "session.create").map(c => String(c.params.cwd))[1] ?? "";
+    expect({
+      answers: [empty, full].map(r => (r.ok ? "ok" : `${r.error.code}/${r.error.executed}`)),
+      empty: emptyDir !== null && existsSync(emptyDir),
+      full: existsSync(fullDir) && existsSync(join(fullDir, "kept.md")),
+    }).toEqual({ answers: ["rejected/no", "rejected/no"], empty: false, full: true });
+  });
+
+  // F10: a create whose daemon link dropped may have made the session: its folder stays, the answer is in doubt, and
+  // the same key again answers what became of it.
+  it("keeps the folder of a create whose link dropped, answers in doubt, and answers the session it made to the same key", async () => {
+    const { daemon, h } = await world();
+    daemon.dropAfterNext("session.create");
+    const first = await h.call("session.create", { as: AS, title: "dropped", engine: "claude" }, { key: "hub:dropped" });
+    const cwd = createdCwd(daemon);
+    const made = (await daemon.direct("session.list", {}) as { sessions?: { sessionId: string; cwd: string }[] }).sessions ?? [];
+    const again = await h.call("session.create", { as: AS, title: "dropped", engine: "claude" }, { key: "hub:dropped" });
+    expect({
+      first: first.ok ? "ok" : `${first.error.code}/${first.error.executed}`,
+      kept: cwd !== null && existsSync(cwd),
+      again: again.ok ? (again.result as { sessionId?: unknown }).sessionId : `${again.error.code}/${again.error.executed}`,
+      creates: daemon.calls.filter(c => c.method === "session.create").length,
+    }).toEqual({
+      first: "internal/maybe", kept: true, again: made.find(s => s.cwd === cwd)?.sessionId ?? "no session", creates: 1,
+    });
+  });
+
+  // F10: a create the daemon never answered may have run as well; once the daemon shows no session in its folder, the
+  // same key creates it, and the empty folder from the first try goes.
+  it("keeps the folder of a create the daemon never answered, and creates the session when the same key comes again", async () => {
+    const { daemon, h } = await world();
+    daemon.stallNext("session.create");
+    const first = await h.call("session.create", { as: AS, title: "stalled", engine: "claude" }, { key: "hub:stalled" });
+    const firstDir = createdCwd(daemon);
+    const kept = firstDir !== null && existsSync(firstDir);
+    const again = await h.call("session.create", { as: AS, title: "stalled", engine: "claude" }, { key: "hub:stalled" });
+    const dirs = daemon.calls.filter(c => c.method === "session.create").map(c => String(c.params.cwd));
+    expect({
+      first: first.ok ? "ok" : `${first.error.code}/${first.error.executed}`,
+      kept,
+      again: again.ok ? "ok" : `${again.error.code}/${again.error.executed}`,
+      firstGone: firstDir !== null && !existsSync(firstDir),
+      creates: dirs.length,
+    }).toEqual({ first: "internal/maybe", kept: true, again: "ok", firstGone: true, creates: 2 });
+  });
+
+  // F10's guard: nothing under apps/node-agent/src/sessions deletes a folder recursively. A removal there is rmdir of
+  // a folder without the recursive option: rm and rmSync (which delete a folder only with it), rimraf, a recursive
+  // rmdir and a shell's rm -r all fail it.
+  it("deletes no folder recursively anywhere in the node's session code", () => {
+    const dir = fileURLToPath(new URL("../src/sessions/", import.meta.url));
+    const recursive = /\brmSync\s*\(|\brm\s*\(|\brimraf\b|\brmdir(?:Sync)?\s*\([^)]*recursive|\brm\s+-[a-zA-Z]*[rR]/;
+    const found = readdirSync(dir, { recursive: true }).map(String).filter(f => f.endsWith(".ts")).flatMap(f => {
+      const source = readFileSync(join(dir, f), "utf8");
+      return recursive.test(source) ? [f] : [];
+    });
+    expect(found).toEqual([]);
+  });
+
+  it("still refuses a named folder that is missing or denied", async () => {
+    const { home, h, daemon } = await world();
+    const ssh = join(home, ".ssh");
+    mkdirSync(ssh);
+    const denied = await h.call("session.create", { as: AS, title: "notes", cwd: ssh, engine: "claude" }, { key: "hub:named-denied" });
+    expect(denied.ok, shown(denied)).toBe(false);
+    if (!denied.ok) expect(denied.error).toMatchObject({ code: "denied", executed: "no" });
+    const missing = await h.call("session.create", { as: AS, title: "notes", cwd: join(home, "missing-dir"), engine: "claude" }, { key: "hub:named-missing" });
+    expect(missing.ok, shown(missing)).toBe(false);
+    if (!missing.ok) expect(missing.error.code).toBe("bad_args");
+    expect(daemon.calls.filter(c => c.method === "session.create")).toHaveLength(0);
   });
 
   it("rejects a key on session.input and session.resize", async () => {

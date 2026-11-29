@@ -95,6 +95,7 @@ export function createOpsRuntime(o: RuntimeOptions): OpsRuntime {
     node: config.node, home: config.home, stateDir: paths.stateDir, log: o.log,
     protected: config.policy.protected, reads: sessionsPermitted(config.policy.ops),
     ...(config.policy.sessiond !== undefined ? { sessiond: config.policy.sessiond } : {}),
+    ...(config.policy.lanesRoot !== undefined ? { lanesRoot: config.policy.lanesRoot } : {}),
   });
   const ops = buildOps({
     config, paths, db: o.db, doneKeys, inventory, inbox, registry, now, tmux, panes, sessiond,

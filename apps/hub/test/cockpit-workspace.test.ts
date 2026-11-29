@@ -1,4 +1,4 @@
-// Workspace (H4.2): module dev, theme ink, the contract's chat mode, the office's name as the owner, the time zone.
+// Workspace (H4.2): module dev, theme ink, the contract's chat mode, the office's name as the owner when set, the time zone.
 import { hostname } from "node:os";
 import { afterEach, describe, expect, it } from "vitest";
 import { contractVersion, type WorkspaceView } from "@morndo/cockpit-api";
@@ -34,10 +34,10 @@ describe("cockpit workspace", () => {
     expectOwner(view.me, "North Annex");
   });
 
-  it("uses the host name when the office is unset", async () => {
+  it("uses the host name for the workspace, and You for the principal, when the office is unset", async () => {
     const view = await workspace(null);
     expect(view.workspace.name).toBe(hostname());
-    expect(view.me.name).toBe(hostname());
+    expect(view.me.name).toBe("You");
     expect(view.me.id).toBe("owner");
   });
 

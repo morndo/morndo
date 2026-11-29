@@ -7,11 +7,18 @@
 // - A cancel of an id the fleet doesn't know (cancelDelivery's null, its 404; ruling 56) is `unknown`, nothing in doubt.
 // - Events: the fleet's `delivery` messages, each the latest state of one delivery (spec §4.4); `onOpen` after every
 //   (re)subscription, since one sent meanwhile isn't replayed.
+import { createHash } from "node:crypto";
 import { FleetMismatch, FleetOpFailed, FleetUnavailable, type FleetClient } from "@morndo/fleet-client";
-import type { Delivery } from "@morndo/protocol";
+import { ERROR_EXECUTED, parseSessionLaneId, type Delivery, type ErrorCode } from "@morndo/protocol";
 import type { CancelAnswer, DeliverAnswer, Deliveries } from "../application/ports.ts";
 
 const STATES = new Set<string>(["queued", "typed", "held", "delivered", "uncertain", "given_up"]);
+// The fleet's op error codes a refused session.send can carry (packages/protocol ERROR_EXECUTED), as the port names them.
+const REFUSAL_CODES = new Set<string>(Object.keys(ERROR_EXECUTED));
+// A delivery's id is the client's own, namespaced ("hub:…"); as a session op's key it must fit the fleet's key rule
+// (printable ASCII), so an id that does not is hashed into one that does.
+const FLEET_KEY = /^[a-z]{1,16}:[\x21-\x7e]{1,239}$/;
+const sessionKey = (id: string) => (FLEET_KEY.test(id) ? id : `hub:h${createHash("sha256").update(id).digest("hex").slice(0, 40)}`);
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 // A delivery's shape, as far as the hub reads it; anything else in an event is never guessed at.
 export const isDelivery = (v: unknown): v is Delivery =>
@@ -30,6 +37,34 @@ const answered = (d: unknown): DeliverAnswer => (isDelivery(d) ? { ok: true, del
 export function fleetDeliveries(client: FleetClient): Deliveries {
   return {
     async deliver(d) {
+      // A session lane is not a tmux window. The text goes to that session. A name the registry does not
+      // have, or a lane whose worker id is a pane, stays on the delivery queue. A name more than one lane has, or that
+      // the registry has in conflict, is refused lane_conflict, as the queue refuses it, and reaches no session
+      // (round 07): its first row is not the lane meant.
+      let workerId: string | null = null;
+      try {
+        const lanes = await client.lanes().catch(() => client.lanes());
+        const named = lanes.filter(lane => lane.name === d.lane);
+        if (named.length > 1 || named.some(lane => lane.conflict)) return { ok: false, refused: "lane_conflict" };
+        workerId = named[0]?.workerId ?? null;
+      } catch { workerId = null; }
+      const session = workerId === null ? null : parseSessionLaneId(workerId);
+      if (session) {
+        try {
+          const value = await client.sessionOp({ node: session.node }, "session.send", {
+            sessionId: session.sessionId, text: d.text,
+          }, { personId: "owner", key: sessionKey(d.id) });
+          // R8a: a send the node may have made (executed "maybe": a dropped daemon link, a lost answer) is in doubt,
+          // never refused; the same id again answers what became of it. Only "no" says nothing reached the session.
+          if (!isRecord(value) || value.ok !== true) {
+            const error = isRecord(value) && isRecord(value.error) ? value.error : null;
+            if (!error || error.executed !== "no") return { ok: false, inDoubt: true };
+            return { ok: false, refused: REFUSAL_CODES.has(String(error.code)) ? error.code as ErrorCode : "bad_args" };
+          }
+          const now = Date.now();
+          return answered({ id: d.id, node: session.node, target: { lane: d.lane }, state: "delivered", queuedAt: now, notAfter: now });
+        } catch (e) { return failed(e); }
+      }
       try { return answered(await client.deliver({ id: d.id, lane: d.lane, text: d.text, ...(d.ttlMs === undefined ? {} : { ttlMs: d.ttlMs }) })); }
       catch (e) { return failed(e); }
     },

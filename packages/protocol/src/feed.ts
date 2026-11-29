@@ -172,6 +172,9 @@ export const DecisionItemSchema = z.object({
   briefVersion: orElse(z.number(), 0),
   // Who drafted a forwarded brief. A hub that doesn't say, or a plain ask: null.
   draftedBy: orElse(z.nullable(text()), null),
+  // The cockpit id of the session lane this ask is answered in (hub relay round 07: several questions, or a permission
+  // too long for the board). A hub that doesn't say, or any other ask: absent.
+  laneId: z.exactOptional(text()),
 });
 // Where one of this device's messages to the manager stands in the fleet's delivery queue (fleet-clients §9.1), by its
 // request id: "queued" (typed and held included: not in the conversation yet), with why it waits; "delivered";
@@ -292,7 +295,7 @@ export const ClientFeedFrames = {
 export type ServerFeedFrame = { [K in keyof typeof ServerFeedFrames]: z.output<(typeof ServerFeedFrames)[K]> }[keyof typeof ServerFeedFrames];
 export type ClientFeedFrame = { [K in keyof typeof ClientFeedFrames]: z.output<(typeof ClientFeedFrames)[K]> }[keyof typeof ClientFeedFrames];
 export type DecisionItem = Escalation & {
-  answerable: AnswerRefusal | null; version: string; notice?: string | null; waiting?: string;
+  answerable: AnswerRefusal | null; version: string; notice?: string | null; waiting?: string; laneId?: string;
   brief: DecisionBrief | null; briefVersion: number; draftedBy: string | null;
 };
 export type LedgerState = z.output<typeof LedgerStateSchema>;

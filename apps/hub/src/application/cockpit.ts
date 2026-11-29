@@ -1,9 +1,10 @@
 // Cockpit views from the hub's own records. The router only chooses a route and sends what these return.
 import { createHash } from "node:crypto";
-import type { RosterEntry } from "@morndo/domain";
 import type {
-  ApiError, BriefView, DecisionQueueView, ErrorCode, LaneState, LaneView, ModelsView, SidebarView, SkillsView, WorkspaceView,
+  ApiError, BriefView, DecisionQueueView, ErrorCode, LaneSession, LaneState, LaneView, ModelsView, SidebarView, SkillsView, WorkspaceView,
 } from "@morndo/cockpit-api";
+import type { RosterEntry } from "@morndo/domain";
+import type { SessionLaneListing } from "./ports.ts";
 
 // The schema's x-contract-version. The cockpit tests compare an answer with the package. This process does not read the schema file.
 export const COCKPIT_CONTRACT_VERSION = "1.4.0";
@@ -53,6 +54,12 @@ export function openAskCount(items: readonly { status: string }[]): number {
 export function officeNameOf(configured: string | null, host: string): string {
   const name = configured?.trim() ?? "";
   return name.length > 0 ? name : host;
+}
+
+// The principal's name on the workspace. The configured office name, or You when none is set. Never the host name.
+export function principalName(configured: string | null): string {
+  const name = configured?.trim() ?? "";
+  return name.length > 0 ? name : "You";
 }
 
 // The time_zone setting, or UTC when it is missing or blank.
@@ -119,13 +126,13 @@ function owner(name: string) {
 // Ink is the contract's default theme. Glass is unset, so the ink default is 25.
 const INK = { id: "ink" as const, name: "Ink", strength: 0, glass: null, effectiveGlass: 25 };
 
-export function workspaceView(input: { officeName: string; timezone: string }): WorkspaceView {
+export function workspaceView(input: { officeName: string; ownerName: string; timezone: string }): WorkspaceView {
   return {
     contractVersion: COCKPIT_CONTRACT_VERSION,
     chatMode: "floating",
     timezone: input.timezone,
     layout: { sidebarWidth: 280, chatWidth: 400 },
-    me: owner(input.officeName),
+    me: owner(input.ownerName),
     module: { id: "dev", name: "Development", icon: "dev", kindWord: "dev" },
     modules: [{ id: "dev", name: "Development", summary: "Lanes on this machine.", here: true }],
     workspace: { id: "office", name: input.officeName, theme: INK },
@@ -155,8 +162,12 @@ function stamp(ms: number): string {
   return new Date(Number.isFinite(ms) ? ms : 0).toISOString();
 }
 
-// A tmux lane has no session record, so session is null. Fields the hub does not keep are empty.
-export function laneView(lane: RosterEntry, ownerName: string): LaneView {
+function laneSession(session: SessionLaneListing): LaneSession {
+  return { engine: session.engine, host: session.host, sessionId: session.sessionId, state: session.state };
+}
+
+// A tmux lane has no session record, so session is null. A session lane that needs you waits for the principal.
+export function laneView(lane: RosterEntry, ownerName: string, session: SessionLaneListing | null = null): LaneView {
   return {
     id: cockpitLaneId(lane.id),
     title: lane.name,
@@ -164,7 +175,7 @@ export function laneView(lane: RosterEntry, ownerName: string): LaneView {
     stateWord: stateWord(lane),
     lead: owner(ownerName),
     leadName: "You",
-    session: null,
+    session: session === null ? null : laneSession(session),
     topicId: null,
     decisionId: null,
     model: null,
@@ -172,7 +183,7 @@ export function laneView(lane: RosterEntry, ownerName: string): LaneView {
     scheduleId: null,
     attachment: null,
     tries: null,
-    waitsFor: null,
+    waitsFor: session !== null && lane.needsYou ? owner(ownerName) : null,
     handover: null,
     reminder: null,
     after: null,

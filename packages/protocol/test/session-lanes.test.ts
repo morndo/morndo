@@ -98,6 +98,11 @@ describe("session lanes on the agent channel", () => {
     expect(z.safeParse(args, { ...createArgs, title: "a\u0001b" }).success).toBe(false);
     expect(z.safeParse(args, { ...createArgs, title: "n".repeat(201) }).success).toBe(false);
     expect(z.safeParse(args, { ...createArgs, title: "" }).success).toBe(false);
+    const { cwd: _cwd, ...withoutFolder } = createArgs;
+    const omitted = z.safeParse(args, withoutFolder);
+    expect(omitted.success, "session.create may omit cwd; the node makes the lane folder").toBe(true);
+    if (omitted.success) expect("cwd" in (omitted.data as object)).toBe(false);
+    expect(z.safeParse(args, { ...createArgs, cwd: "work/notes" }).success).toBe(false);
     expect(z.safeParse(result, { sessionId: SID, laneId: LANE }).success).toBe(true);
     // A send of 600 KiB still fits the op schema. The frame budget, not the schema, refuses it as too_large.
     const send = argsOf["session.send"];
@@ -169,6 +174,21 @@ describe("session lanes on the agent channel", () => {
     expect(kind(AgentFrames, { ...end, reason: "later" })).toBe("malformed");
     expect(kind(AgentFrames, { ...part, n: 2 })).toBe("malformed");
     expect(kind(AgentFrames, { ...part, of: 0 })).toBe("malformed");
+  });
+
+  // Hub relay round 05's ruling: the daemon's event time travels with the event. A node from before it sends none.
+  it("carries the daemon's event time on ev.session, and still takes an event without one", () => {
+    const at = "2026-11-29T06:12:30.123Z";
+    const timed = decodeValue(AgentFrames, { v: 1, t: "ev.session", subId: "sub-1", seq: 3, event: { type: "state", state: "idle" }, at });
+    expect(timed.kind).toBe("ok");
+    if (timed.kind === "ok") expect(timed.frame).toMatchObject({ t: "ev.session", seq: 3, at });
+    const plain = decodeValue(AgentFrames, { v: 1, t: "ev.session", subId: "sub-1", seq: 3, event: { type: "state", state: "idle" } });
+    expect(plain.kind).toBe("ok");
+    if (plain.kind === "ok") expect("at" in plain.frame).toBe(false);
+    expect(kind(AgentFrames, { v: 1, t: "ev.session", subId: "sub-1", seq: 3, event: {}, at: "2026-11-29T06:12:30+01:00" })).toBe("ok");
+    for (const bad of ["yesterday", "2026-11-29 06:12:30Z", 1764396750123]) {
+      expect(kind(AgentFrames, { v: 1, t: "ev.session", subId: "sub-1", seq: 3, event: {}, at: bad }), String(bad)).toBe("malformed");
+    }
   });
 
   it("keeps sessions, caps and sessiond on the messages that carry them", () => {

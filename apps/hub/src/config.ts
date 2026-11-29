@@ -14,7 +14,7 @@ export type Config = {
   tmuxSession: string | null;      // only this session's panes; null = all
   claudeDir: string | null;        // Claude Code's config dir (sessions, transcripts); null = don't read conversations
   webDir: string;
-  officeName: string | null;       // the workspace name the app shows; default: the machine's host name
+  officeName: string | null;       // the workspace's name, and the principal's name on me. Unset: the workspace uses the host name and me is You
   pollMs: number;
   quietAfterMs: number;
   managerWindow: string;           // the window name of the manager's pane

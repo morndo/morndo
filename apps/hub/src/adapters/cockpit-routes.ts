@@ -3,10 +3,12 @@
 import { hostname } from "node:os";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { mayCommand, type AccessPolicy, type RosterEntry } from "@morndo/domain";
+import type { SessionLaneListing } from "../application/ports.ts";
+import type { CommandOutcome } from "../application/session-commands.ts";
 import type { ErrorCode } from "@morndo/cockpit-api";
 import type { Authenticated } from "../application/access-service.ts";
 import {
-  COCKPIT_CONTRACT_VERSION, briefView, cockpitLaneId, cockpitProblem, decisionsView, laneView, modelsView, officeNameOf, openAskCount, sidebarView, skillsView,
+  COCKPIT_CONTRACT_VERSION, briefView, cockpitLaneId, cockpitProblem, decisionsView, laneView, modelsView, officeNameOf, openAskCount, principalName, sidebarView, skillsView,
   timeZoneOf, workspaceView,
 } from "../application/cockpit.ts";
 import { log } from "./log.ts";
@@ -20,9 +22,13 @@ export type CockpitHttp = {
   timeZone: () => unknown;
   now: () => number;
   lanes: () => readonly RosterEntry[];
+  sessionOf: (id: string) => SessionLaneListing | null;
+  /** A session lane the roster does not show yet (one lane.file opened a moment ago), by its cockpit id. */
+  sessionLane?: (id: string) => { entry: RosterEntry; session: SessionLaneListing } | null;
   managerWindow: string;
   asks: () => readonly { status: string }[];
   headers: Record<string, string>;
+  command: (body: Record<string, unknown>, key: string | null) => Promise<CommandOutcome>;
 };
 
 export function handleCockpit(req: IncomingMessage, res: ServerResponse, path: string, http: CockpitHttp): void {
@@ -63,21 +69,22 @@ function serve(req: IncomingMessage, res: ServerResponse, path: string, http: Co
     refuse(res, http.headers, 404, "notFound", "No such cockpit route.");
     return;
   }
-  const office = officeNameOf(http.officeName, hostname());
+  const place = officeNameOf(http.officeName, hostname());
+  const person = principalName(http.officeName);
   const zone = timeZoneOf(http.timeZone());
-  if (parts.length === 1) return one(req, res, http, method, parts[0] ?? "", office, zone, who);
-  if (parts.length === 2) return two(res, http, method, parts[0] ?? "", parts[1] ?? "", office);
+  if (parts.length === 1) return one(req, res, http, method, parts[0] ?? "", place, person, zone, who);
+  if (parts.length === 2) return two(res, http, method, parts[0] ?? "", parts[1] ?? "", person);
   refuse(res, http.headers, 404, "notFound", "No such cockpit route.");
 }
 
 function one(
-  req: IncomingMessage, res: ServerResponse, http: CockpitHttp, method: string, head: string, office: string, zone: string,
+  req: IncomingMessage, res: ServerResponse, http: CockpitHttp, method: string, head: string, place: string, person: string, zone: string,
   who: Authenticated,
 ): void {
   const read = method === "GET" || method === "HEAD";
   if (head === "workspace") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for the workspace.");
-    return send(res, http.headers, 200, workspaceView({ officeName: office, timezone: zone }));
+    return send(res, http.headers, 200, workspaceView({ officeName: place, ownerName: person, timezone: zone }));
   }
   if (head === "sidebar") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for the sidebar.");
@@ -101,11 +108,12 @@ function one(
   }
   if (head === "actions") {
     if (method !== "POST") return refuse(res, http.headers, 405, "methodNotAllowed", "Use POST for a command.");
-    req.resume();
     if (!mayCommand(who.session, http.now(), http.policy())) {
+      req.resume();
       return refuse(res, http.headers, 403, "step_up_required", "This command needs a fresh passkey.");
     }
-    return refuse(res, http.headers, 400, "badRequest", "The hub does not carry out cockpit commands yet.");
+    void runAction(req, res, http);
+    return;
   }
   refuse(res, http.headers, 404, "notFound", "No such cockpit route.");
 }
@@ -115,8 +123,11 @@ function two(res: ServerResponse, http: CockpitHttp, method: string, head: strin
   if (head === "lanes") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for a lane.");
     const lane = http.lanes().find(entry => cockpitLaneId(entry.id) === id);
-    if (!lane) return refuse(res, http.headers, 404, "notFound", "No lane with that id.");
-    return send(res, http.headers, 200, laneView(lane, office));
+    if (lane) return send(res, http.headers, 200, laneView(lane, office, http.sessionOf(lane.id)));
+    // A lane lane.file opened is served before the next poll puts it on the roster (round 07).
+    const filed = http.sessionLane?.(id) ?? null;
+    if (filed) return send(res, http.headers, 200, laneView(filed.entry, office, filed.session));
+    return refuse(res, http.headers, 404, "notFound", "No lane with that id.");
   }
   if (head === "decisions") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for a decision.");
@@ -141,6 +152,78 @@ function segmentsOf(path: string): string[] | null {
     decoded.push(text);
   }
   return decoded;
+}
+
+const SESSION_COMMANDS = new Set(["lane.file", "lane.act", "lane.undoFile"]);
+
+async function runAction(req: IncomingMessage, res: ServerResponse, http: CockpitHttp): Promise<void> {
+  try {
+    const read = await readJson(req);
+    if (!read.ok) {
+      // The caller's to fix, not the hub's failure. A body past the cap is answered first, and the connection closes
+      // once the rest of it has been read and dropped (round 07).
+      refuse(res, read.status === 413 ? { ...http.headers, Connection: "close" } : http.headers, read.status, read.code, read.detail);
+      return;
+    }
+    const body = read.value;
+    const type = isRecord(body) && typeof body.type === "string" ? body.type : "";
+    if (!SESSION_COMMANDS.has(type)) {
+      refuse(res, http.headers, 400, "badRequest", "The hub does not carry out cockpit commands yet.");
+      return;
+    }
+    const done = await http.command(body as Record<string, unknown>, headerText(req, "idempotency-key"));
+    // The contract's CommandResult (R7a). lane.file names the lane it opened; the hub keeps no receipt or events here.
+    if (done.ok) send(res, http.headers, 200, { receipt: null, ok: true, events: [], laneId: done.laneId, message: null });
+    else refuse(res, http.headers, done.status, done.code, done.detail);
+  } catch (error) {
+    log.error("cockpit command failed", error);
+    if (!res.headersSent) refuse(res, http.headers, 500, "internal", "The cockpit could not finish the request.");
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function headerText(req: IncomingMessage, name: string): string | null {
+  const raw = req.headers[name];
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+const BODY_MAX = 1_000_000;
+// What of a body past the cap is still read (and dropped) so its answer reaches the caller; past that, it is cut off.
+const DRAIN_MAX = 8 * 1024 * 1024;
+
+type Read = { ok: true; value: unknown } | { ok: false; status: 400 | 413; code: "badRequest" | "payloadTooLarge"; detail: string };
+
+function readJson(req: IncomingMessage): Promise<Read> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let over = false;
+    req.on("data", (chunk: Buffer) => {
+      size += chunk.length;
+      if (over) {
+        if (size > BODY_MAX + DRAIN_MAX) req.destroy();
+        return;
+      }
+      if (size > BODY_MAX) {
+        over = true;
+        chunks.length = 0;
+        resolve({ ok: false, status: 413, code: "payloadTooLarge", detail: "The command is larger than the hub takes." });
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      if (over) return;
+      if (chunks.length === 0) { resolve({ ok: true, value: {} }); return; }
+      try { resolve({ ok: true, value: JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown }); }
+      catch { resolve({ ok: false, status: 400, code: "badRequest", detail: "The command is not JSON." }); }
+    });
+    req.on("error", reject);
+  });
 }
 
 function send(res: ServerResponse, headers: Record<string, string>, status: number, body: unknown): void {

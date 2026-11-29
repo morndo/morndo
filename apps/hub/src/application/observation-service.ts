@@ -10,7 +10,7 @@ import { menuIdentity, menuOnScreen, type SessionInfo } from "@morndo/node-ops";
 import { mapLimit } from "@morndo/service-kit";
 import { followTranscript, olderPage, type FileRef, type TranscriptCursor } from "../adapters/claude-sessions.ts";
 import { log } from "../adapters/log.ts";
-import { SourceUnavailable, type LaneReport, type LaneStatuses, type NodeStates, type RemoteFiles, type Sessions, type Tmux, type TranscriptSource } from "./ports.ts";
+import { SourceUnavailable, type LaneReport, type LaneStatuses, type NodeStates, type RemoteFiles, type SessionLaneListing, type Sessions, type Tmux, type TranscriptSource } from "./ports.ts";
 
 // How many of one node's transcripts are asked at once: each is a round trip to the node through the fleet.
 const FOLLOW_PARALLEL = 4;
@@ -22,6 +22,9 @@ type Followed = { sessionId: string; cursor: TranscriptCursor; conversation: Con
 type NodeRound = { screens: Map<string, string | null>; added: Map<string, { follow: Followed; messages: Message[] }>; rebuilt: Set<string> };
 
 export type Snapshot = { epoch: string; seq: number; workers: RosterEntry[] };
+// The hub's session lanes (ADR-0046, hub relay R5): rows the roster lists beside the tmux panes. They are not screens
+// and not transcripts: their state and their open actions come from the lane's own follow.
+export type SessionLaneRows = { rows(): Promise<{ id: string; name: string; location: string; node: string; offline: boolean; conflict: boolean; session: SessionLaneListing }[]> };
 export type OlderResult = { messages: Message[]; done: boolean; missing?: true };
 const MISSING: OlderResult = { messages: [], done: false, missing: true };
 const OLDER_COPY_WAIT_MS = 1000;                       // an older page waits this long for its files' copies, at most
@@ -76,6 +79,8 @@ export class ObservationService {
   #working = new Set<string>();                        // nodes whose round is still running
   #arrived: NodeRound[] = [];                          // rounds done and not yet applied
   #listing: Listing = [];                              // the last listing that came
+  #sessionMeta = new Map<string, SessionLaneListing>(); // session lane id → its state and open actions, as of this poll
+  #sessionLanes: SessionLaneRows | null = null;
   #conflicted = new Set<string>();                     // workers whose name the lane registry has in conflict
   #fleet: "ok" | "unavailable" = "ok";
   #lanes: LaneStatuses | null;
@@ -98,8 +103,13 @@ export class ObservationService {
     this.#engineNode = o.engineNode ?? null;
   }
 
+  // The hub's session lanes join the roster from the next poll on (the HTTP adapter makes them, after this service).
+  attachSessionLanes(lanes: SessionLaneRows): void { this.#sessionLanes = lanes; }
+
   history(id: string, n = 150): Message[] { return this.#followed.get(id)?.conversation.latest(n) ?? []; }
+  // A session lane is not transcript-followed: the board reads its open actions from the session lanes themselves.
   openQuestions(id: string): Message[] { return this.#followed.get(id)?.conversation.openQuestionMessages() ?? []; }
+  sessionOf(id: string): SessionLaneListing | null { return this.#sessionMeta.get(id) ?? null; }
   session(id: string): SessionInfo | undefined { return this.#panes.get(id); }
 
   // An older page of a worker's conversation (ADR-0008 phase D, O9): read from its transcript on demand for the
@@ -201,6 +211,7 @@ export class ObservationService {
     try {
       const now = this.#now();
       const listing = await this.#list();
+      this.#sessionMeta = new Map(listing.flatMap(w => w.session ? [[w.id, w.session] as const] : []));
       this.#nodeOf = new Map(listing.map(w => [w.id, w.node]));
       const bodies = this.#roster.observeListing(listing.map(w => ({ id: workerId(w.id), name: w.name, location: w.location, node: w.node, offline: w.offline })), now);
       await this.#refreshSessions(now);
@@ -214,16 +225,21 @@ export class ObservationService {
       const rebuilt = new Set<string>();
       for (const round of this.#arrived.splice(0)) this.#apply(round, bodies, changedScreens, newMessages, rebuilt, governed);
       bodies.push(...this.#applyGoverned(governed, this.#now()));
+      bodies.push(...this.#applySessions(this.#now()));
       bodies.push(...this.#roster.tick(this.#now()));
       for (const w of this.#roster.entries()) {
         const f = this.#followed.get(w.id);
         const screen = this.#roster.screen(w.id) ?? "";
-        const open = f?.conversation.openQuestionMessages().map(m => m.questionId ?? m.id) ?? [];
+        const meta = this.#sessionMeta.get(w.id);
+        const open = meta ? meta.asks.map(ask => ask.actionId) : f?.conversation.openQuestionMessages().map(m => m.questionId ?? m.id) ?? [];
+        const waiting = meta
+          ? meta.asks.length > 0 || meta.pending > 0 || meta.state === "waiting"
+          : needsYou({ openQuestions: f?.conversation.openQuestions ?? 0, menuOnScreen: menuOnScreen(screen) });
         bodies.push(...this.#roster.observeDetails(w.id, {
           title: f?.title ?? null,
           lastMessageAt: f?.conversation.lastAt ?? null,
-          needsYou: needsYou({ openQuestions: f?.conversation.openQuestions ?? 0, menuOnScreen: menuOnScreen(screen) }),
-          waitingOn: waitingOn({ openQuestionIds: open, menu: menuIdentity(screen) }),
+          needsYou: waiting,
+          waitingOn: waitingOn({ openQuestionIds: open, menu: meta ? null : menuIdentity(screen) }),
         }));
       }
       const events = bodies.map(b => this.feed.append(b, now));
@@ -247,7 +263,8 @@ export class ObservationService {
   // again (fleet core §7: "the hub shows fleet unavailable"). Legacy: a failure is the poll's, as before.
   async #list(): Promise<Listing> {
     try {
-      const listing = await this.#tmux.listWorkers();
+      const [panes, sessions] = await Promise.all([this.#tmux.listWorkers(), this.#sessionLanes?.rows() ?? Promise.resolve([])]);
+      const listing: Listing = [...panes, ...sessions];
       this.#listing = listing;
       this.#conflicted = new Set(listing.filter(w => w.conflict).map(w => w.id));
       this.#setFleet("ok");
@@ -401,6 +418,17 @@ export class ObservationService {
       if (hit) out.set(w.id, hit);
     }
     return out;
+  }
+
+  // A session lane whose turn runs, or that is starting, is Working; any other state is not (R5a). It has no screen to
+  // say so.
+  #applySessions(now: number): FeedBody[] {
+    const bodies: FeedBody[] = [];
+    for (const [id, meta] of this.#sessionMeta) {
+      if (meta.state === "running" || meta.state === "starting") bodies.push(...this.#roster.holdWorking(workerId(id), now));
+      else bodies.push(...this.#roster.releaseWorking(workerId(id), now));
+    }
+    return bodies;
   }
 
   // Busy is Working, idle is Idle. The pane does not get a vote.

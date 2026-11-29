@@ -87,6 +87,31 @@ describe("a session stream after a snapshot", () => {
     }
   });
 
+  // Hub relay round 05's ruling: the daemon's time for an event is handed on with it. A fleet from before it sends none.
+  it("hands on each event's daemon time, and none for an event that came without one", async () => {
+    const at = "2026-11-29T06:12:30.123Z";
+    const srv = await serve(ws => {
+      ws.send(JSON.stringify({ t: "snapshot", node: "pc", sessionId: SID, snapshot: { session: { lastSeq: 0 } } }));
+      ws.send(JSON.stringify({ t: "ev", node: "pc", sessionId: SID, seq: 1, event: { type: "state", state: "running" }, at }));
+      ws.send(ev(2));
+    });
+    open.push(srv);
+    const seen: { seq: number; at: string | null; has: boolean }[] = [];
+    const handle = new FleetClient(srv.path).sessions({
+      node: "pc", sessionId: SID,
+      onSnapshot: () => {},
+      onEvent: row => { seen.push({ seq: row.seq, at: row.at ?? null, has: "at" in row }); },
+      onEnd: () => {},
+    });
+    try {
+      const end = Date.now() + 4000;
+      while (Date.now() < end && seen.length < 2) await delay(20);
+      expect(seen).toEqual([{ seq: 1, at, has: true }, { seq: 2, at: null, has: false }]);
+    } finally {
+      handle.close();
+    }
+  });
+
   it("does not subscribe again after the daemon says the session is gone", async () => {
     const srv = await serve((ws, _msg, n) => {
       if (n === 1) ws.send(JSON.stringify({ t: "end", node: "pc", sessionId: SID, reason: "removed" }));
@@ -105,6 +130,37 @@ describe("a session stream after a snapshot", () => {
       await delay(1200);
       expect(reasons).toEqual(["removed"]);
       expect(srv.subs).toHaveLength(1);
+    } finally {
+      handle.close();
+    }
+  });
+});
+
+// Hub relay R1: a frame the daemon sends whole reaches the relay whole. One event can be as large as one message from
+// its node (LIMITS.partMessageBytes, 32 MiB), a tool's whole input; the events socket's 8 MiB cap would close the
+// stream on it, and every reconnect would ask for that event again.
+describe("a large session event", () => {
+  it("hands on an event bigger than the events socket's frames, whole", async () => {
+    const big = "y".repeat(12 * 1024 * 1024);
+    const srv = await serve(ws => {
+      ws.send(JSON.stringify({ t: "snapshot", node: "pc", sessionId: SID, snapshot: { session: { lastSeq: 0 } } }));
+      ws.send(JSON.stringify({ t: "ev", node: "pc", sessionId: SID, seq: 1, event: { type: "action.requested", action: { input: { content: big } } } }));
+    });
+    open.push(srv);
+    const sizes: number[] = [];
+    const handle = new FleetClient(srv.path).sessions({
+      node: "pc", sessionId: SID,
+      onSnapshot: () => {},
+      onEvent: row => {
+        const action = (row.event as { action?: { input?: { content?: string } } }).action;
+        sizes.push(action?.input?.content?.length ?? 0);
+      },
+      onEnd: () => {},
+    });
+    try {
+      const end = Date.now() + 8000;
+      while (Date.now() < end && sizes.length === 0) await delay(20);
+      expect({ sizes, subscribes: srv.subs.length }).toEqual({ sizes: [big.length], subscribes: 1 });
     } finally {
       handle.close();
     }
