@@ -199,6 +199,7 @@ struct Inflight {
     tag: Vec<u8>,
     data: Vec<u8>,
     reply: Option<Reply>,
+    user: bool,
 }
 
 struct Sub {
@@ -1155,10 +1156,20 @@ impl Actor {
         if self.link.is_none() || self.cursor.offset < self.caught_up_to {
             return;
         }
+        if !self.has_unrecorded_send()
+            && let Eng::Claude(engine) = &mut self.eng
+            && !engine.turn_running()
+        {
+            // An in-flight send that never made the keeper log cannot be recovered with its stop.
+            engine.clear_deferred_interrupt();
+        }
         let owed = self.eng.obligations();
         let keys: HashSet<String> = owed.iter().map(|o| format!("{o:?}")).collect();
         self.issued.retain(|key| keys.contains(key));
         for obligation in owed {
+            if self.stopping && matches!(obligation, Obligation::Interrupt { .. }) {
+                continue;
+            }
             let key = format!("{obligation:?}");
             if self.issued.contains(&key) {
                 continue;
@@ -1177,6 +1188,10 @@ impl Actor {
     /// Whether everything the keeper had logged when the link was made has been read.
     fn caught_up(&self) -> bool {
         self.link.is_none() || self.cursor.offset >= self.caught_up_to
+    }
+
+    fn has_unrecorded_send(&self) -> bool {
+        !self.held.is_empty() || self.inflight.iter().any(|flight| flight.user)
     }
 
     /// Takes the answers that waited for the catch-up after a restart.
@@ -1218,11 +1233,13 @@ impl Actor {
             }
             return;
         };
+        let user = matches!(tag, Tag::User { .. });
         let (tag, data) = (tag.encode(), line.into_bytes());
         self.inflight.push_back(Inflight {
             tag: tag.clone(),
             data: data.clone(),
             reply,
+            user,
         });
         if link.tx.send(ToKeeper::Write { tag, data }).is_err()
             && let Some(flight) = self.inflight.pop_back()
@@ -1357,23 +1374,7 @@ impl Actor {
             }
             Cmd::Send { text, by, reply } => self.send(text, by, reply),
             Cmd::Answer { params, by, reply } => self.answer(params, by, reply),
-            Cmd::Interrupt { by, reply } => {
-                let outcome = self.claude().map(|_| ()).and_then(|()| self.require_open());
-                match outcome {
-                    Err(e) => {
-                        let _ = reply.send(Err(e));
-                    }
-                    Ok(()) => {
-                        let id = self.next_request_id("int");
-                        let frame = json!({"type": "control_request", "request_id": id, "request": {"subtype": "interrupt"}});
-                        self.write(
-                            Tag::Interrupt { by: Some(by) },
-                            format!("{frame}\n"),
-                            Some(reply),
-                        );
-                    }
-                }
-            }
+            Cmd::Interrupt { by, reply } => self.interrupt(by, reply),
             Cmd::SetModel { model, reply } => {
                 let outcome = self.claude().map(|_| ()).and_then(|()| self.require_open());
                 match outcome {
@@ -1549,6 +1550,57 @@ impl Actor {
             }
             let _ = reply.send(Ok(json!({})));
         }
+    }
+
+    fn interrupt(&mut self, by: String, reply: Reply) {
+        if let Err(error) = self.require_open() {
+            let _ = reply.send(Err(error));
+            return;
+        }
+        let unrecorded = self.has_unrecorded_send();
+        let Eng::Claude(engine) = &mut self.eng else {
+            let _ = reply.send(Err(err(
+                ErrorCode::WrongEngine,
+                "this method is for claude sessions",
+            )));
+            return;
+        };
+        if engine.has_deferred_interrupt() || (!engine.turn_running() && !unrecorded) {
+            let _ = reply.send(Ok(json!({})));
+            return;
+        }
+        if engine.turn_started() {
+            let request_id = self.next_request_id("int");
+            let (tag, line) = Obligation::Interrupt { request_id, by }.line();
+            self.write(tag, line, Some(reply));
+            return;
+        }
+
+        // Record acceptance before replying so a restarted daemon still owes this interrupt.
+        engine.defer_interrupt(self.cursor.offset, by);
+        let checkpoint = self.eng.checkpoint();
+        let outcome = self.log.append(Batch {
+            cursor: Some(self.cursor),
+            checkpoint: Some(checkpoint.clone()),
+            durable: true,
+            ..Batch::default()
+        });
+        let result = match outcome {
+            Ok(_) => {
+                self.saved_checkpoint = checkpoint;
+                Ok(json!({}))
+            }
+            Err(error) => {
+                if let Eng::Claude(engine) = &mut self.eng {
+                    engine.clear_deferred_interrupt();
+                }
+                Err(err(
+                    ErrorCode::Internal,
+                    format!("cannot keep the interrupt: {error}"),
+                ))
+            }
+        };
+        let _ = reply.send(result);
     }
 
     fn answer(&mut self, params: AnswerParams, by: String, reply: Reply) {
