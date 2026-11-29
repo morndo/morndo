@@ -15,7 +15,7 @@
 //   lanes only there, and the relay's initialize needs one.
 import { basename } from "node:path";
 import { FleetUnavailable, type FleetClient, type FleetEvent } from "@morndo/fleet-client";
-import { parseSessionLaneId } from "@morndo/protocol";
+import { parseSessionLaneId, sessionTitle } from "@morndo/protocol";
 import { cockpitLaneId } from "./cockpit.ts";
 import type { SessionLaneListing } from "./ports.ts";
 import { sessionAskOf, type SessionAnswer, type SessionAsk } from "./session-asks.ts";
@@ -203,6 +203,23 @@ export class SessionLanes {
     if (this.#sessiond.size === 0) await this.#readNodes();
     for (const node of this.#sessiond.keys()) if (this.#hostNow(node)) return true;
     return false;
+  }
+
+  /** Whether this node is a session host now: the fleet has it online, and its daemon answers. */
+  isHost(node: string): boolean { return this.#hostNow(node); }
+
+  /**
+   * The session lane named `title` on `node`, by its lane id, as the node's inventory lists it or the fleet's registry
+   * holds it; null when it has none. A retry of a create in doubt asks it for the lane its first try made (round 08).
+   */
+  async laneNamed(node: string, title: string): Promise<string | null> {
+    const name = sessionTitle(title);
+    for (const row of this.#lanes.values()) if (row.node === node && row.title === name && !this.#removed.has(row.sessionId)) return row.laneId;
+    try {
+      const lane = (await this.#client.lanes()).find(l => l.name === name && l.node === node);
+      const ref = lane?.workerId ? parseSessionLaneId(lane.workerId) : null;
+      return ref && ref.node === node && lane?.workerId ? lane.workerId : null;
+    } catch { return null; }
   }
 
   // Connected to the fleet now, and its daemon answers: an offline node's last health still says up.
