@@ -1,0 +1,873 @@
+// The node's client of morndo-sessiond (ADR-0046). One JSON-RPC connection per person, plus one named
+// `morndo-node` for the agent's own inventory and subscriptions. The socket is the daemon's own default: never a
+// flag, and this process never binds it.
+import { accessSync, constants, existsSync, lstatSync, realpathSync, statSync, watch, type FSWatcher } from "node:fs";
+import { createConnection, type Socket } from "node:net";
+import { dirname, join } from "node:path";
+import { deniedBy, denyConfigFromEnv, denyRoots, resolvedRoots } from "@morndo/node-ops";
+import { formatSessionLaneId, LIMITS, OP_RESULTS, parseBody, sessionTitle, type AgentMessage, type FleetMessage, type OpArgs, type OpResult, type SessionSummary } from "@morndo/protocol";
+import type { Spool } from "../relay/spool.ts";
+import { effect, fail, ok, read, type OpTable, type Outcome } from "../ops/executor.ts";
+
+const PROTOCOL = "1.3.0";
+const NODE_CLIENT = "morndo-node";
+const IDLE_MS = 10 * 60 * 1000;
+const MAX_LINKS = 32;
+const RETRY_CEILING_MS = 30_000;
+// While the socket file is there, a refused dial is the daemon still starting, not a long outage. Try again shortly.
+const PRESENT_RETRY_MS = 200;
+// A daemon that accepted the connection and stopped answering must not hold the inventory. Every call ends on its own.
+const DAEMON_CALL_MS = 1000;
+const UNKNOWN_SESSION = -32001;
+const SESSION_READS = ["session.list", "session.get", "session.history", "session.item", "session.action"] as const;
+// Inventory sessions stay well inside the 512 KiB frame, with room left for the tmux panes.
+const SESSIONS_BUDGET = 200_000;
+
+// The session reads are what let a node show sessions. A policy with none of them gets no sessions cap,
+// no inventory rows, and no session.sub.
+export function sessionsPermitted(ops: readonly string[]): boolean {
+  return SESSION_READS.some(op => ops.includes(op));
+}
+
+// `unit` is in [0, 1). A socket that is there and refusing waits 200 ms. A missing socket waits from 1 s to 30 s, full jitter.
+export function retryDelayMs(present: boolean, fails: number, unit: number): { wait: number; fails: number } {
+  if (present) return { wait: PRESENT_RETRY_MS, fails };
+  const ceiling = Math.min(RETRY_CEILING_MS, 1000 * 2 ** Math.min(fails, 15));
+  const span = Math.max(0, ceiling - 1000);
+  const wait = 1000 + Math.floor(unit * (span + (span > 0 ? 1 : 0)));
+  return { wait: Math.min(ceiling, wait), fails: Math.min(fails + 1, 15) };
+}
+
+// The directory of the /tmp fallback. The daemon creates it mode 0700 and owned by this user. A symlink is not it.
+export function runtimeDirPrivate(dir: string): boolean {
+  try {
+    const st = lstatSync(dir);
+    if (st.isSymbolicLink() || !st.isDirectory()) return false;
+    const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
+    if (uid !== undefined && st.uid !== uid) return false;
+    return (st.mode & 0o777) === 0o700;
+  } catch {
+    return false;
+  }
+}
+
+// A path the caller named, or one under XDG_RUNTIME_DIR or TMPDIR, is the one they asked for. The /tmp fallback is
+// dialed only when that directory is this user's and mode 0700.
+export function sessionSocketTrusted(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.MORNDO_SESSIOND_SOCKET) return true;
+  if (env.XDG_RUNTIME_DIR) return true;
+  if (process.platform === "darwin" && env.TMPDIR) return true;
+  return runtimeDirPrivate(dirname(sessionSocketPath(env)));
+}
+
+export type SessiondHealth = { state: "up"; version: string } | { state: "down"; reason: string } | { state: "stuck"; reason: string } | { state: "absent" };
+
+type Note = (method: string, params: Record<string, unknown>, by: string) => void;
+
+class DaemonError extends Error {
+  kind: "rpc" | "dropped" | "down" | "bad_args";
+  rpcCode?: number;
+  constructor(kind: "rpc" | "dropped" | "down" | "bad_args", message: string, rpcCode?: number) {
+    super(message);
+    this.name = "DaemonError";
+    this.kind = kind;
+    if (rpcCode !== undefined) this.rpcCode = rpcCode;
+  }
+}
+
+export function sessionSocketPath(env: NodeJS.ProcessEnv = process.env): string {
+  const named = env.MORNDO_SESSIOND_SOCKET;
+  if (named !== undefined && named !== "") return named;
+  if (env.XDG_RUNTIME_DIR) return join(env.XDG_RUNTIME_DIR, "morndo-sessions", "sessiond.sock");
+  if (process.platform === "darwin" && env.TMPDIR) return join(env.TMPDIR, "morndo-sessions", "sessiond.sock");
+  return join("/tmp", `morndo-${process.getuid?.() ?? 0}`, "sessiond.sock");
+}
+
+function canRun(path: string): boolean {
+  try { accessSync(path, constants.X_OK); return true; } catch { return false; }
+}
+
+// Installed where the updater puts the link, or at a path this node's own config names. The process PATH is not
+// consulted: a service unit does not have one worth trusting.
+export function sessiondInstalled(home: string, configured?: string): boolean {
+  if (typeof configured === "string" && configured !== "" && canRun(configured)) return true;
+  return canRun(join(home, ".local", "bin", "morndo-sessiond"));
+}
+
+// One session title must not make the inventory frame fail. Control characters become spaces, and the result is cut
+// to the window-name length. A title a create sets is still checked whole, before the session exists.
+export function inventoryTitle(title: string): string {
+  return sessionTitle(title);
+}
+
+function fitWord(value: string, max: number): string | undefined {
+  const cleaned = Array.from(value.replace(/\p{Cc}/gu, "").trim()).slice(0, max).join("");
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
+function fitLabel(value: string): string | undefined {
+  const cut = Array.from(value).slice(0, 200).join("");
+  return cut.length > 0 ? cut : undefined;
+}
+
+function fitAccount(value: string): string | undefined {
+  return /^[a-z0-9][a-z0-9-]{0,31}$/.test(value) ? value : undefined;
+}
+
+function loginShell(): string {
+  const shell = process.env.SHELL?.trim();
+  return shell && shell.startsWith("/") ? shell : "/bin/sh";
+}
+
+function realDir(path: string): string | null {
+  try {
+    const real = realpathSync(path);
+    return statSync(real).isDirectory() ? real : null;
+  } catch { return null; }
+}
+
+type Waiter = { resolve: (v: unknown) => void; reject: (e: DaemonError) => void };
+
+// The daemon's create and get results are `{ session: SessionInfo }`. The test daemon returns the session itself.
+function sessionRecord(raw: unknown): Record<string, unknown> {
+  if (!raw || typeof raw !== "object") return {};
+  const body = raw as Record<string, unknown>;
+  const nested = body.session;
+  if (nested && typeof nested === "object" && typeof (nested as { sessionId?: unknown }).sessionId === "string") return nested as Record<string, unknown>;
+  return body;
+}
+
+function sessionIdOf(raw: unknown): string {
+  const id = sessionRecord(raw).sessionId;
+  return typeof id === "string" ? id : "";
+}
+
+class Link {
+  readonly name: string;
+  version = "";
+  #socket: Socket;
+  #raw = Buffer.alloc(0);
+  #next = 0;
+  #wait = new Map<number, Waiter>();
+  #idle: ReturnType<typeof setTimeout> | null = null;
+  #intentional = false;
+  #alive = true;
+  #onNote: Note;
+  #onDrop: (link: Link) => void;
+  #onIdle: (link: Link) => void;
+
+  private constructor(socket: Socket, name: string, onNote: Note, onDrop: (link: Link) => void, onIdle: (link: Link) => void) {
+    this.#socket = socket;
+    this.name = name;
+    this.#onNote = onNote;
+    this.#onDrop = onDrop;
+    this.#onIdle = onIdle;
+  }
+
+  static open(path: string, name: string, onNote: Note, onDrop: (link: Link) => void, onIdle: (link: Link) => void): Promise<Link> {
+    return new Promise((resolve, reject) => {
+      const socket = createConnection(path);
+      let settled = false;
+      const failOpen = (message: string) => {
+        if (settled) return;
+        settled = true;
+        socket.destroy();
+        reject(new DaemonError("down", message));
+      };
+      socket.setTimeout(3000, () => failOpen("the session daemon did not answer"));
+      socket.on("error", () => failOpen("the session daemon is not answering"));
+      socket.on("close", () => failOpen("the session daemon is not answering"));
+      const link = new Link(socket, name, onNote, onDrop, onIdle);
+      link.#arm();
+      socket.on("connect", () => {
+        void link.call("initialize", { protocolVersion: PROTOCOL, client: { name, version: "0.0.0" } }).then(result => {
+          if (settled) return;
+          const major = result && typeof result === "object" && "protocolVersion" in result ? String((result as { protocolVersion?: unknown }).protocolVersion).split(".")[0] : "";
+          const version = result && typeof result === "object" && "server" in result ? (result as { server?: { version?: unknown } }).server?.version : undefined;
+          if (major !== "1" || typeof version !== "string" || version === "") {
+            failOpen("the session daemon speaks another protocol");
+            return;
+          }
+          settled = true;
+          socket.setTimeout(0);
+          link.version = version;
+          link.touch();
+          resolve(link);
+        }).catch((e: unknown) => failOpen(e instanceof Error ? e.message : "the session daemon is not answering"));
+      });
+    });
+  }
+
+  get alive(): boolean { return this.#alive && !this.#socket.destroyed; }
+
+  touch(): void {
+    if (this.#idle) clearTimeout(this.#idle);
+    this.#idle = setTimeout(() => { this.#idle = null; this.#onIdle(this); }, IDLE_MS);
+  }
+
+  call(method: string, params: Record<string, unknown>): Promise<unknown> {
+    this.touch();
+    const id = ++this.#next;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (!this.#wait.has(id)) return;
+        this.#wait.delete(id);
+        reject(new DaemonError("down", "the session daemon accepted the connection and stopped answering"));
+      }, DAEMON_CALL_MS);
+      const finish = (run: () => void) => { clearTimeout(timer); run(); };
+      this.#wait.set(id, {
+        resolve: value => finish(() => resolve(value)),
+        reject: error => finish(() => reject(error)),
+      });
+      try { this.#socket.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`); }
+      catch { this.#lost(); }
+    });
+  }
+
+  close(): void {
+    this.#intentional = true;
+    if (this.#idle) clearTimeout(this.#idle);
+    this.#alive = false;
+    this.#socket.destroy();
+    this.#lost();
+  }
+
+  #arm(): void {
+    this.#socket.on("data", (chunk: Buffer) => {
+      const data = Buffer.from(chunk);
+      this.#raw = this.#raw.length === 0 ? data : Buffer.concat([this.#raw, data]);
+      let nl = this.#raw.indexOf(0x0a);
+      while (nl >= 0) {
+        const line = this.#raw.subarray(0, nl).toString("utf8");
+        this.#raw = Buffer.from(this.#raw.subarray(nl + 1));
+        if (line.trim()) this.#line(line);
+        nl = this.#raw.indexOf(0x0a);
+      }
+    });
+    this.#socket.on("close", () => {
+      const intentional = this.#intentional;
+      this.#alive = false;
+      this.#lost();
+      if (!intentional) this.#onDrop(this);
+    });
+  }
+
+  #line(line: string): void {
+    let msg: { id?: unknown; method?: unknown; params?: unknown; result?: unknown; error?: { code?: unknown; message?: unknown } };
+    try { msg = JSON.parse(line) as typeof msg; } catch { return; }
+    if (typeof msg.method === "string") {
+      const params = msg.params && typeof msg.params === "object" && !Array.isArray(msg.params) ? msg.params as Record<string, unknown> : {};
+      this.#onNote(msg.method, params, this.name);
+    }
+    if (typeof msg.id !== "number") return;
+    const waiter = this.#wait.get(msg.id);
+    if (!waiter) return;
+    this.#wait.delete(msg.id);
+    if (msg.error) {
+      const code = typeof msg.error.code === "number" ? msg.error.code : -32000;
+      waiter.reject(new DaemonError("rpc", typeof msg.error.message === "string" ? msg.error.message : "the session daemon refused", code));
+      return;
+    }
+    waiter.resolve(msg.result);
+  }
+
+  #lost(): void {
+    for (const waiter of this.#wait.values()) waiter.reject(new DaemonError("dropped", "the session daemon connection dropped"));
+    this.#wait.clear();
+  }
+}
+
+type Queued = { seq: number; event: Record<string, unknown>; bytes: number };
+type LiveSub = {
+  subId: string; sessionId: string; credit: number; lastSent: number; active: boolean; queue: Queued[]; queuedBytes: number;
+  replaying: boolean; replayReady: boolean; replayUntil: number;
+};
+
+export type SessionDaemonOptions = {
+  node: string; home: string; stateDir: string; sessiond?: string; log: { warn(m: string, e?: unknown): void };
+  protected?: readonly string[]; reads?: boolean;
+};
+
+export class SessionDaemon {
+  #node: string;
+  #home: string;
+  #stateDir: string;
+  #sessiond: string | undefined;
+  #rows: SessionSummary[] = [];
+  #log: SessionDaemonOptions["log"];
+  #links = new Map<string, Link>();
+  #order: string[] = [];
+  #opening = new Map<string, Promise<Link>>();
+  #state: SessiondHealth = { state: "absent" };
+  #version = "";
+  #known = false;
+  #watching = false;
+  #fails = 0;
+  #timer: ReturnType<typeof setTimeout> | null = null;
+  #watch: FSWatcher | null = null;
+  #subs = new Map<string, LiveSub>();
+  // The last seq handed to the lane log, per session. A replay at or below it is the same event.
+  #handed = new Map<string, number>();
+  #titles = new Map<string, string>();
+  #accounts = new Map<string, string>();
+  #activeAt = new Map<string, string>();
+  #ended = new Set<string>();
+  #requests = new Map<string, number>();
+  #watched = new Set<string>();
+  #protected: readonly string[];
+  #reads: boolean;
+  #omitted = 0;
+  #spool: Pick<Spool, "append"> | null = null;
+  #kick: () => void = () => {};
+  #emit: (m: AgentMessage) => void = () => {};
+  #pulse: () => void = () => {};
+  #now: () => number = () => Date.now();
+
+  constructor(o: SessionDaemonOptions) {
+    this.#node = o.node;
+    this.#home = o.home;
+    this.#stateDir = o.stateDir;
+    this.#sessiond = o.sessiond;
+    this.#log = o.log;
+    this.#protected = o.protected ?? [];
+    this.#reads = o.reads ?? true;
+  }
+
+  sessionsOmitted(): number { return this.#omitted; }
+
+  health(): SessiondHealth | undefined { return this.#known ? this.#state : undefined; }
+
+  attach(o: { spool: Pick<Spool, "append">; kick: () => void; emit: (m: AgentMessage) => void; pulse: () => void; now: () => number }): void {
+    this.#spool = o.spool;
+    this.#kick = o.kick;
+    this.#emit = o.emit;
+    this.#pulse = o.pulse;
+    this.#now = o.now;
+  }
+
+  watch(): void {
+    this.#watching = true;
+    this.#armWatch();
+    void this.#ensure();
+  }
+
+  stop(): void {
+    this.#watching = false;
+    if (this.#timer) clearTimeout(this.#timer);
+    this.#watch?.close();
+    this.#watch = null;
+    for (const link of this.#links.values()) link.close();
+    this.#links.clear();
+    this.#order = [];
+  }
+
+  ops(): Pick<OpTable,
+    "session.create" | "session.list" | "session.get" | "session.send" | "session.answer" | "session.interrupt" |
+    "session.stop" | "session.restart" | "session.remove" | "session.setModel" | "session.setPermissionMode" |
+    "session.history" | "session.item" | "session.action" | "session.input" | "session.resize"> {
+    const run = async <T>(personId: string, method: string, params: Record<string, unknown>): Promise<T> => {
+      try {
+        const link = await this.#link(personId);
+        return await link.call(method, params) as T;
+      } catch (e) { throw e instanceof DaemonError ? e : new DaemonError("down", "the session daemon is not answering"); }
+    };
+    const mapped = (e: unknown) => {
+      const err = e instanceof DaemonError ? e : new DaemonError("down", "the session daemon is not answering");
+      if (err.kind === "rpc") return { ok: false as const, error: { code: "rejected" as const, executed: "no" as const, message: err.message, detail: { rpcCode: err.rpcCode ?? -32000 } } };
+      if (err.kind === "bad_args") return fail("bad_args", err.message);
+      if (err.kind === "dropped") return fail("internal", err.message);
+      return fail("unavailable", err.message);
+    };
+    const personOf = (as: { personId: string }) => {
+      if (as.personId === NODE_CLIENT) throw new DaemonError("bad_args", "morndo-node is the agent's session link, not a person");
+      return as.personId;
+    };
+    return {
+      "session.list": read(async a => {
+        try {
+          const listed = await run<{ sessions?: Record<string, unknown>[] }>(personOf(a.as), "session.list", {});
+          return ok<"session.list">({ sessions: (listed.sessions ?? []).map(s => this.#summary(s)) });
+        } catch (e) { return mapped(e); }
+      }),
+      "session.get": read(async a => {
+        try { return ok<"session.get">(this.#summary(sessionRecord(await run(personOf(a.as), "session.get", { sessionId: a.sessionId })))); }
+        catch (e) { return mapped(e); }
+      }),
+      "session.history": read(async a => {
+        try {
+          const params: Record<string, unknown> = { sessionId: a.sessionId, ...(a.before === undefined ? {} : { before: a.before }), ...(a.limit === undefined ? {} : { limit: a.limit }) };
+          const history = await run<{ items?: unknown[]; more?: boolean }>(personOf(a.as), "session.history", params);
+          return ok<"session.history">({ items: history.items ?? [], more: history.more === true });
+        } catch (e) { return mapped(e); }
+      }),
+      "session.item": read(async a => {
+        try {
+          const raw = await run(personOf(a.as), "session.item", { sessionId: a.sessionId, itemId: a.itemId });
+          const result = parseBody(OP_RESULTS["session.item"], raw);
+          if (!result) return fail("internal", "the session daemon's item does not fit session.item");
+          return ok<"session.item">(result);
+        } catch (e) { return mapped(e); }
+      }),
+      "session.input": effect(a => `session:${a.sessionId}`, async a => this.#ok(a.as.personId, "session.input", { sessionId: a.sessionId, data: a.data })),
+      "session.resize": effect(a => `session:${a.sessionId}`, async a => this.#ok(a.as.personId, "session.resize", { sessionId: a.sessionId, cols: a.cols, rows: a.rows })),
+      "session.create": effect(a => `session:${a.title}`, async a => this.#create(a)),
+      "session.send": effect(a => `session:${a.sessionId}`, async a => this.#ok(a.as.personId, "session.send", { sessionId: a.sessionId, text: a.text })),
+      "session.answer": effect(a => `session:${a.sessionId}`, async a => this.#ok(a.as.personId, "session.answer", { sessionId: a.sessionId, actionId: a.actionId, answer: a.answer })),
+      "session.interrupt": effect(a => `session:${a.sessionId}`, async a => this.#ok(a.as.personId, "session.interrupt", { sessionId: a.sessionId })),
+      "session.stop": effect(a => `session:${a.sessionId}`, async a => {
+        if (this.#held(a.sessionId)) return fail("denied", "this node's policy protects that lane from lane.stop");
+        return this.#ok(a.as.personId, "session.stop", { sessionId: a.sessionId, ...(a.force === undefined ? {} : { force: a.force }) });
+      }),
+      "session.restart": effect(a => `session:${a.sessionId}`, async a => this.#ok(a.as.personId, "session.restart", { sessionId: a.sessionId })),
+      "session.remove": effect(a => `session:${a.sessionId}`, async a => {
+        if (this.#held(a.sessionId)) return fail("denied", "this node's policy protects that lane from lane.stop");
+        const out = await this.#ok(a.as.personId, "session.remove", { sessionId: a.sessionId });
+        if (out.ok) this.#endSession(a.sessionId, "removed");
+        return out;
+      }),
+      "session.setModel": effect(a => `session:${a.sessionId}`, async a => {
+        if (this.#held(a.sessionId)) return fail("denied", "this node's policy protects that lane from lane.stop");
+        return this.#ok(a.as.personId, "session.setModel", { sessionId: a.sessionId, model: a.model });
+      }),
+      "session.setPermissionMode": effect(a => `session:${a.sessionId}`, async a => {
+        if (this.#held(a.sessionId)) return fail("denied", "this node's policy protects that lane from lane.stop");
+        return this.#ok(a.as.personId, "session.setPermissionMode", { sessionId: a.sessionId, mode: a.mode });
+      }),
+      "session.action": read(async a => {
+        try { return ok<"session.action">(await run<OpResult["session.action"]>(personOf(a.as), "session.action", { sessionId: a.sessionId, actionId: a.actionId })); }
+        catch (e) { return mapped(e); }
+      }),
+    };
+  }
+
+  async summaries(): Promise<SessionSummary[]> {
+    if (!this.#reads) { this.#omitted = 0; return []; }
+    if (this.#state.state === "absent") return [];
+    if (this.#state.state === "down") return this.#rows;
+    try {
+      const listed = await (await this.#link(NODE_CLIENT)).call("session.list", {}) as { sessions?: Record<string, unknown>[] };
+      const rows = (listed.sessions ?? []).map(s => this.#summary(s));
+      if (this.#state.state === "stuck") this.#publish({ state: "up", version: this.#version || "0" });
+      const ended = new Set(rows.filter(r => r.state === "exited" || r.state === "failed").map(r => r.sessionId));
+      for (const id of ended) { this.#ended.add(id); this.#watched.delete(id); }
+      const live = rows.filter(r => !ended.has(r.sessionId));
+      live.sort((a, b) => this.#activity(b).localeCompare(this.#activity(a)));
+      const kept: SessionSummary[] = [];
+      let bytes = 2;
+      for (const row of live) {
+        const n = Buffer.byteLength(JSON.stringify(row));
+        const extra = kept.length === 0 ? n : n + 1;
+        if (kept.length > 0 && bytes + extra > SESSIONS_BUDGET) break;
+        kept.push(row);
+        bytes += extra;
+      }
+      this.#omitted = live.length - kept.length;
+      this.#rows = kept;
+      const ids = new Set(rows.map(r => r.sessionId));
+      for (const id of [...this.#watched]) if (id !== "" && !ids.has(id)) this.#endSession(id, "removed");
+      for (const row of live) if (!this.#watched.has(row.sessionId)) void this.#watchSession(row.sessionId, row.title);
+      return kept;
+    } catch (e) {
+      if (e instanceof DaemonError && e.kind === "down" && e.message.includes("stopped answering")) {
+        this.#publish({ state: "stuck", reason: e.message });
+        this.#rows = this.#rows.map(r => ({ ...r, state: "stuck" }));
+      }
+      return this.#rows;
+    }
+  }
+
+  async onFleet(msg: Extract<FleetMessage, { t: "session.sub" | "session.credit" | "session.unsub" }>): Promise<void> {
+    if (!this.#reads) return;
+    if (msg.t === "session.sub") {
+      for (const [id, old] of [...this.#subs]) {
+        if (old.sessionId !== msg.sessionId) continue;
+        old.active = false;
+        this.#subs.delete(id);
+      }
+      const sub: LiveSub = {
+        subId: msg.subId, sessionId: msg.sessionId, credit: msg.credit, lastSent: (msg.fromSeq ?? 1) - 1, active: true, queue: [], queuedBytes: 0,
+        replaying: msg.fromSeq !== undefined, replayReady: msg.fromSeq === undefined, replayUntil: 0,
+      };
+      this.#subs.set(msg.subId, sub);
+      try {
+        const link = await this.#link(NODE_CLIENT);
+        if (msg.fromSeq !== undefined) {
+          const got = await link.call("session.get", { sessionId: msg.sessionId });
+          const last = sessionRecord(got).lastSeq;
+          sub.replayUntil = typeof last === "number" ? last : 0;
+          sub.replayReady = true;
+        }
+        const params: Record<string, unknown> = { sessionId: msg.sessionId, ...(msg.fromSeq === undefined ? {} : { fromSeq: msg.fromSeq }) };
+        const result = await link.call("session.subscribe", params) as { mode?: string; snapshot?: unknown };
+        if (result.mode === "snapshot") {
+          sub.replaying = false;
+          const snap = result.snapshot as { session?: { lastSeq?: unknown; pendingActions?: unknown } } | undefined;
+          const floor = typeof snap?.session?.lastSeq === "number" ? snap.session.lastSeq : 0;
+          sub.lastSent = floor;
+          if (typeof snap?.session?.pendingActions === "number") this.#requests.set(msg.sessionId, snap.session.pendingActions);
+          this.#emit({ v: 1, t: "ev.session.snapshot", subId: msg.subId, snapshot: result.snapshot ?? {} });
+        }
+      } catch (e) {
+        const gone = e instanceof DaemonError && e.kind === "rpc" && e.rpcCode === UNKNOWN_SESSION;
+        const reason = gone ? "removed" : e instanceof DaemonError && e.kind === "rpc" ? "resync" : "daemon_restart";
+        sub.active = false;
+        if (gone) this.#watched.delete(msg.sessionId);
+        this.#emit({ v: 1, t: "ev.session.end", subId: msg.subId, reason });
+      }
+      return;
+    }
+    if (msg.t === "session.credit") {
+      const sub = this.#subs.get(msg.subId);
+      if (!sub || !sub.active) return;
+      sub.credit += msg.n;
+      this.#flush(sub);
+      return;
+    }
+    const sub = this.#subs.get(msg.subId);
+    if (!sub) return;
+    sub.active = false;
+    this.#subs.delete(msg.subId);
+    const keep = [...this.#subs.values()].some(s => s.sessionId === sub.sessionId && s.active) || this.#watched.has(sub.sessionId);
+    if (!keep) {
+      try { await (await this.#link(NODE_CLIENT)).call("session.unsubscribe", { sessionId: sub.sessionId }); } catch { /* already gone */ }
+    }
+    this.#emit({ v: 1, t: "ev.session.end", subId: msg.subId, reason: "unsubscribed" });
+  }
+
+  async #ok<O extends "session.send" | "session.answer" | "session.interrupt" | "session.stop" | "session.restart" | "session.remove" | "session.setModel" | "session.setPermissionMode" | "session.input" | "session.resize">(
+    personId: string, method: string, params: Record<string, unknown>,
+  ): Promise<Outcome<O>> {
+    if (personId === NODE_CLIENT) return fail("bad_args", "morndo-node is the agent's session link, not a person");
+    try {
+      await (await this.#link(personId)).call(method, params);
+      return { ok: true, result: { ok: true } } as Outcome<O>;
+    } catch (e) {
+      const err = e instanceof DaemonError ? e : new DaemonError("down", "the session daemon is not answering");
+      if (err.kind === "rpc") return { ok: false as const, error: { code: "rejected" as const, executed: "no" as const, message: err.message, detail: { rpcCode: err.rpcCode ?? -32000 } } };
+      if (err.kind === "dropped") return fail("internal", err.message);
+      return fail("unavailable", err.message);
+    }
+  }
+
+  async #create(a: OpArgs["session.create"]): Promise<Outcome<"session.create">> {
+    if (a.as.personId === NODE_CLIENT) return fail("bad_args", "morndo-node is the agent's session link, not a person");
+    const cwd = realDir(a.cwd);
+    if (!cwd) return fail("bad_args", "cwd is not a directory on this node");
+    const deny = resolvedRoots(denyRoots(this.#home, this.#stateDir, denyConfigFromEnv(process.env)));
+    if (deniedBy(cwd, deny)) return fail("denied", "lanes may not start in that directory");
+    let env: { CLAUDE_CONFIG_DIR: string } | undefined;
+    if (a.account !== undefined) {
+      if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(a.account)) return fail("bad_args", "no such account on this node");
+      if (a.account !== "main") {
+        const dir = join(this.#home, ".claude-accounts", a.account);
+        if (!realDir(dir)) return fail("bad_args", "no such account on this node");
+        env = { CLAUDE_CONFIG_DIR: dir };
+      }
+    }
+    const claude = a.model !== undefined || a.effort !== undefined || a.permissionMode !== undefined
+      ? { ...(a.model !== undefined ? { model: a.model } : {}), ...(a.effort !== undefined ? { effort: a.effort } : {}), ...(a.permissionMode !== undefined ? { permissionMode: a.permissionMode } : {}) }
+      : undefined;
+    const params: Record<string, unknown> = {
+      engine: a.engine, cwd, title: a.title,
+      ...(a.account !== undefined ? { account: a.account } : {}),
+      ...(env ? { env } : {}),
+      ...(claude ? { claude } : {}),
+      ...(a.engine === "pty" ? { pty: { cols: a.cols ?? 80, rows: a.rows ?? 24, command: [loginShell(), "-l"] } } : {}),
+    };
+    let created: Record<string, unknown>;
+    try { created = await (await this.#link(a.as.personId)).call("session.create", params) as Record<string, unknown>; }
+    catch (e) {
+      const err = e instanceof DaemonError ? e : new DaemonError("down", "the session daemon is not answering");
+      if (err.kind === "rpc") return { ok: false as const, error: { code: "rejected" as const, executed: "no" as const, message: err.message, detail: { rpcCode: err.rpcCode ?? -32000 } } };
+      if (err.kind === "dropped") return fail("internal", err.message);
+      return fail("unavailable", err.message);
+    }
+    const sessionId = sessionIdOf(created);
+    if (!sessionId) return fail("internal", "the session daemon did not name the session");
+    const title = inventoryTitle(a.title);
+    this.#titles.set(sessionId, title);
+    if (a.account !== undefined) this.#accounts.set(sessionId, a.account);
+    if (a.prompt !== undefined) {
+      try { await (await this.#link(a.as.personId)).call("session.send", { sessionId, text: a.prompt }); }
+      catch (e) {
+        const err = e instanceof DaemonError ? e : new DaemonError("dropped", "the session daemon connection dropped");
+        if (err.kind === "rpc") return { ok: false as const, error: { code: "rejected" as const, executed: "maybe" as const, message: err.message, detail: { rpcCode: err.rpcCode ?? -32000 } } };
+        return fail("internal", err.message);
+      }
+    }
+    await this.#watchSession(sessionId, title);
+    return ok<"session.create">({ sessionId, laneId: formatSessionLaneId(this.#node, sessionId) });
+  }
+
+  async #watchSession(sessionId: string, title: string): Promise<void> {
+    this.#titles.set(sessionId, inventoryTitle(title));
+    if (this.#watched.has(sessionId)) return;
+    this.#watched.add(sessionId);
+    if ([...this.#subs.values()].some(s => s.sessionId === sessionId && s.active)) return;
+    try {
+      const result = await (await this.#link(NODE_CLIENT)).call("session.subscribe", { sessionId }) as { snapshot?: { session?: { pendingActions?: unknown } } };
+      const pending = result.snapshot?.session?.pendingActions;
+      if (typeof pending === "number") this.#requests.set(sessionId, pending);
+    } catch { this.#watched.delete(sessionId); }
+  }
+
+  #summary(raw: unknown): SessionSummary {
+    const s = sessionRecord(raw);
+    const sessionId = typeof s.sessionId === "string" ? s.sessionId : "";
+    const title = inventoryTitle(typeof s.title === "string" ? s.title : "");
+    if (sessionId) this.#titles.set(sessionId, title);
+    const claude = s.claude && typeof s.claude === "object" ? s.claude as Record<string, unknown> : {};
+    const modelRaw = typeof s.model === "string" ? s.model : typeof claude.model === "string" ? claude.model : undefined;
+    const model = typeof modelRaw === "string" ? fitWord(modelRaw, 128) : undefined;
+    const accountRaw = typeof s.account === "string" ? s.account : typeof claude.account === "string" ? claude.account : (sessionId === "" ? undefined : this.#accounts.get(sessionId));
+    const account = typeof accountRaw === "string" ? fitAccount(accountRaw) : undefined;
+    const waitingRaw = typeof s.waitingSince === "string" ? s.waitingSince : typeof claude.waitingSince === "string" ? claude.waitingSince : undefined;
+    const waitingSince = typeof waitingRaw === "string" ? fitLabel(waitingRaw) : undefined;
+    const state = fitLabel(typeof s.state === "string" ? s.state : "") ?? "idle";
+    const created = fitLabel(typeof s.createdAt === "string" ? s.createdAt : "") ?? new Date(0).toISOString();
+    const cwd = typeof s.cwd === "string" && s.cwd.startsWith("/") && !s.cwd.includes("\0") ? s.cwd : "/";
+    return {
+      sessionId, laneId: sessionId === "" ? "" : formatSessionLaneId(this.#node, sessionId), title,
+      engine: s.engine === "pty" ? "pty" : "claude", cwd, state,
+      pendingActions: typeof s.pendingActions === "number" && s.pendingActions >= 0 ? s.pendingActions : 0,
+      createdAt: created,
+      ...(model !== undefined ? { model } : {}),
+      ...(account !== undefined ? { account } : {}),
+      ...(waitingSince !== undefined ? { waitingSince } : {}),
+    };
+  }
+
+  async #link(name: string): Promise<Link> {
+    const had = this.#links.get(name);
+    if (had?.alive) { this.#touch(name); return had; }
+    const pending = this.#opening.get(name);
+    if (pending) return pending;
+    const opening = this.#open(name);
+    this.#opening.set(name, opening);
+    try { return await opening; } finally { this.#opening.delete(name); }
+  }
+
+  async #open(name: string): Promise<Link> {
+    if (!sessionSocketTrusted()) throw new DaemonError("down", "the session socket directory is not private");
+    while (this.#links.size >= MAX_LINKS) {
+      const oldest = this.#order.find(n => n !== name && n !== NODE_CLIENT);
+      if (oldest === undefined) break;
+      this.#drop(oldest, true);
+    }
+    const link = await Link.open(sessionSocketPath(), name, (method, params, by) => this.#note(by, method, params), link => this.#dropped(link), link => this.#idle(link));
+    this.#links.set(name, link);
+    this.#touch(name);
+    this.#version = link.version;
+    this.#fails = 0;
+    if (this.#timer) { clearTimeout(this.#timer); this.#timer = null; }
+    if (name === NODE_CLIENT) this.#publish({ state: "up", version: link.version });
+    else if (this.#state.state !== "up") {
+      // A person's call got through while the node's own link was still backing off. Say so, and subscribe now.
+      this.#publish({ state: "up", version: link.version });
+      void this.#ensure();
+    }
+    return link;
+  }
+
+  #touch(name: string): void {
+    this.#order = this.#order.filter(n => n !== name);
+    this.#order.push(name);
+    this.#links.get(name)?.touch();
+  }
+
+  #idle(link: Link): void {
+    if (link.name === NODE_CLIENT) { link.touch(); return; }
+    this.#drop(link.name, true);
+  }
+
+  #drop(name: string, intentional: boolean): void {
+    const link = this.#links.get(name);
+    this.#links.delete(name);
+    this.#order = this.#order.filter(n => n !== name);
+    if (intentional) link?.close();
+  }
+
+  #dropped(link: Link): void {
+    if (this.#links.get(link.name) !== link) return;
+    this.#links.delete(link.name);
+    this.#order = this.#order.filter(n => n !== link.name);
+    if (link.name !== NODE_CLIENT) return;
+    for (const sub of this.#subs.values()) {
+      if (!sub.active) continue;
+      sub.active = false;
+      this.#emit({ v: 1, t: "ev.session.end", subId: sub.subId, reason: "daemon_restart" });
+    }
+    this.#watched.clear();
+    this.#publish({ state: "down", reason: "the session daemon is not answering" });
+    this.#schedule();
+  }
+
+  #note(by: string, method: string, params: Record<string, unknown>): void {
+    if (by !== NODE_CLIENT) return;
+    if (method === "session.resync") {
+      const sessionId = typeof params.sessionId === "string" ? params.sessionId : "";
+      for (const [id, sub] of [...this.#subs]) {
+        if (sub.sessionId !== sessionId) continue;
+        sub.active = false;
+        this.#subs.delete(id);
+        this.#emit({ v: 1, t: "ev.session.end", subId: sub.subId, reason: "resync" });
+      }
+      this.#watched.delete(sessionId);
+      void this.#watchSession(sessionId, this.#titles.get(sessionId) ?? "session");
+      return;
+    }
+    if (method !== "session.event") return;
+    const sessionId = typeof params.sessionId === "string" ? params.sessionId : "";
+    const seq = typeof params.seq === "number" ? params.seq : 0;
+    if (sessionId) this.#activeAt.set(sessionId, new Date(this.#now()).toISOString());
+    const event = params.event && typeof params.event === "object" ? params.event as Record<string, unknown> : {};
+    if (!this.#replay(sessionId, seq)) this.#lane(sessionId, seq, event);
+    for (const sub of this.#subs.values()) {
+      if (sub.sessionId !== sessionId || !sub.active || seq <= sub.lastSent) continue;
+      const bytes = Buffer.byteLength(JSON.stringify(event));
+      if (sub.queue.length >= 2000 || sub.queuedBytes + bytes > LIMITS.eventsBufferBytes) {
+        sub.queue = [];
+        sub.queuedBytes = 0;
+        sub.active = false;
+        this.#emit({ v: 1, t: "ev.session.end", subId: sub.subId, reason: "resync" });
+        continue;
+      }
+      sub.queue.push({ seq, event, bytes });
+      sub.queuedBytes += bytes;
+      this.#flush(sub);
+    }
+  }
+
+  #flush(sub: LiveSub): void {
+    sub.queue.sort((a, b) => a.seq - b.seq);
+    while (sub.credit > 0 && sub.queue.length > 0) {
+      const next = sub.queue[0];
+      if (!next || next.seq <= sub.lastSent) {
+        const dropped = sub.queue.shift();
+        if (dropped) sub.queuedBytes -= dropped.bytes;
+        continue;
+      }
+      if (sub.lastSent > 0 && next.seq !== sub.lastSent + 1) break;
+      sub.queue.shift();
+      sub.queuedBytes -= next.bytes;
+      sub.credit -= 1;
+      sub.lastSent = next.seq;
+      this.#emit({ v: 1, t: "ev.session", subId: sub.subId, seq: next.seq, event: next.event });
+    }
+  }
+
+  #replay(sessionId: string, seq: number): boolean {
+    let skip = false;
+    for (const sub of this.#subs.values()) {
+      if (sub.sessionId !== sessionId || !sub.active || !sub.replaying) continue;
+      // session.get has not answered yet. A live event is handed once; its seq blocks the replay copy.
+      if (!sub.replayReady) continue;
+      if (seq <= sub.replayUntil) skip = true;
+      else sub.replaying = false;
+    }
+    return skip;
+  }
+
+  #activity(row: SessionSummary): string {
+    return this.#activeAt.get(row.sessionId) ?? row.waitingSince ?? row.createdAt;
+  }
+
+  #held(sessionId: string): boolean {
+    const title = this.#titles.get(sessionId);
+    return title !== undefined && this.#protected.includes(title);
+  }
+
+  #endSession(sessionId: string, reason: "removed"): void {
+    for (const [id, sub] of [...this.#subs]) {
+      if (sub.sessionId !== sessionId) continue;
+      sub.active = false;
+      this.#subs.delete(id);
+      this.#emit({ v: 1, t: "ev.session.end", subId: sub.subId, reason });
+    }
+    this.#watched.delete(sessionId);
+    this.#requests.delete(sessionId);
+  }
+
+  #lane(sessionId: string, seq: number, event: Record<string, unknown>): void {
+    if (this.#ended.has(sessionId)) return;
+    const last = this.#handed.get(sessionId) ?? 0;
+    if (seq > 0 && seq <= last) return;
+    if (seq > 0) this.#handed.set(sessionId, seq);
+    const window = this.#titles.get(sessionId) ?? "";
+    const type = event.type;
+    let path: "/lane" | "/hook/stop" | "/hook/failure" | null = null;
+    let body: unknown = {};
+    if (type === "action.requested") {
+      const n = (this.#requests.get(sessionId) ?? 0) + 1;
+      this.#requests.set(sessionId, n);
+      if (n !== 1) return;
+      path = "/lane";
+      body = { event: "needs_input", sessionId };
+    } else if (type === "action.resolved") {
+      const had = this.#requests.get(sessionId) ?? 0;
+      if (had === 0) return;
+      const n = had - 1;
+      this.#requests.set(sessionId, n);
+      if (n !== 0) return;
+      path = "/lane";
+      body = { event: "answered", sessionId };
+    } else if (type === "turn.completed") {
+      path = "/hook/stop";
+      const result = typeof event.result === "string" ? event.result : "";
+      body = { last_assistant_message: result, session_id: sessionId, sessionLane: true };
+    }
+    else if (type === "state" && event.state === "failed") path = "/hook/failure";
+    if (!path || !this.#spool) return;
+    const appended = this.#spool.append({ path, at: this.#now(), session: sessionId, window, body });
+    if (appended.ok) this.#kick();
+  }
+
+  async #ensure(): Promise<void> {
+    if (!this.#watching) return;
+    try {
+      await this.#link(NODE_CLIENT);
+    } catch (e) {
+      if (!sessiondInstalled(this.#home, this.#sessiond)) { this.#publish({ state: "absent" }); return; }
+      const reason = e instanceof Error && e.message ? e.message : "the session daemon is not answering";
+      this.#publish({ state: "down", reason });
+      this.#schedule();
+    }
+  }
+
+  // The socket appearing is not the daemon answering. Dial now; "up" is published only after initialize.
+  #prompt(): void {
+    if (!this.#watching || this.#state.state === "up") return;
+    if (this.#timer) { clearTimeout(this.#timer); this.#timer = null; }
+    void this.#ensure();
+  }
+
+  #schedule(): void {
+    if (!this.#watching) return;
+    if (this.#timer) clearTimeout(this.#timer);
+    // The socket is back: the next dial is soon, not after the outage backoff. A missing socket keeps that backoff.
+    const next = retryDelayMs(existsSync(sessionSocketPath()), this.#fails, Math.random());
+    this.#fails = next.fails;
+    const wait = next.wait;
+    this.#timer = setTimeout(() => { this.#timer = null; void this.#ensure(); }, wait);
+  }
+
+  #publish(next: SessiondHealth): void {
+    const same = this.#known && JSON.stringify(this.#state) === JSON.stringify(next);
+    this.#known = true;
+    this.#state = next;
+    if (!same) this.#pulse();
+  }
+
+  #armWatch(): void {
+    const path = sessionSocketPath();
+    const dir = dirname(path);
+    if (!existsSync(dir)) return;
+    try {
+      this.#watch?.close();
+      this.#watch = watch(dir, () => {
+        if (!existsSync(path)) return;
+        this.#prompt();
+      });
+    } catch (e) { this.#log.warn("could not watch the session daemon socket directory", e); }
+  }
+}

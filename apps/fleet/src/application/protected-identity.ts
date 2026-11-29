@@ -27,6 +27,18 @@ export class ProtectedIdentity {
     }
   }
 
+  // A session lane whose title is protected keeps its folder protected the same way a pane's working directory does.
+  observeSessions(node: string, sessions: readonly unknown[]): void {
+    for (const row of sessions) {
+      if (row === null || typeof row !== "object") continue;
+      const s = row as { title?: unknown; cwd?: unknown; sessionId?: unknown };
+      if (typeof s.title !== "string" || !this.#names.has(s.title)) continue;
+      if (typeof s.sessionId === "string" && s.sessionId !== "") this.#sessions.add(s.sessionId);
+      if (typeof s.cwd !== "string" || s.cwd === "") continue;
+      this.#cwds.set(`${node}\n${s.cwd}`, { node, cwd: s.cwd });
+    }
+  }
+
   // Remember the worker ID of each lane whose name is protected (a fleet that restarts still has the registry's rows).
   seed<T extends { name: string; node: string; workerId: string | null }>(lanes: readonly T[]): void {
     for (const lane of lanes) if (this.#names.has(lane.name) && lane.workerId !== null) this.#workers.add(lane.workerId);

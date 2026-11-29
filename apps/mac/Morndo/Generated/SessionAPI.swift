@@ -239,6 +239,8 @@ extension SessionAPI {
 
     /// What `session.create` takes.
     struct CreateParams: Codable, Hashable, Sendable {
+        /// The account this session belongs to. `main` names the default config folder (no `CLAUDE_CONFIG_DIR`).
+        var account: String? = nil
         /// Options of the claude engine.
         var claude: ClaudeOptions? = nil
         /// The working directory; it must exist.
@@ -246,7 +248,8 @@ extension SessionAPI {
         /// The engine to run.
         var engine: Engine
         /// Environment variables added to the daemon's for the process. The values reach the process and
-        /// nothing else: they are not stored and never sent to a client.
+        /// nothing else: they are not stored and never sent to a client. `CLAUDE_CONFIG_DIR` is the exception
+        /// the daemon keeps: it is the account's config folder, not a secret, and a restart needs it.
         var env: [String: String]? = nil
         /// Options of the terminal engine; required for it.
         var pty: PtyOptions? = nil
@@ -1161,6 +1164,9 @@ extension SessionAPI {
     /// A session as `session.list`, `session.get` and `session.create` describe it. It never names an
     /// environment value.
     struct SessionInfo: Codable, Hashable, Sendable {
+        /// The account the session was created for (`main`, or a named account). Absent on a record from before
+        /// this was stored.
+        var account: String? = nil
         /// The claude engine's details.
         var claude: ClaudeInfo? = nil
         /// When the session was created.
@@ -1183,6 +1189,8 @@ extension SessionAPI {
         var state: SessionState
         /// A name for people.
         var title: String
+        /// When the session entered `waiting`, and still is. Cleared when it leaves that state.
+        var waitingSince: Timestamp? = nil
     }
 
     /// Params of the methods that take only a session.

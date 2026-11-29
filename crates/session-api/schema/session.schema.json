@@ -321,6 +321,13 @@
     "CreateParams": {
       "description": "What `session.create` takes.",
       "properties": {
+        "account": {
+          "description": "The account this session belongs to. `main` names the default config folder (no `CLAUDE_CONFIG_DIR`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "claude": {
           "anyOf": [
             {
@@ -344,7 +351,7 @@
           "additionalProperties": {
             "type": "string"
           },
-          "description": "Environment variables added to the daemon's for the process. The values reach the process and\nnothing else: they are not stored and never sent to a client.",
+          "description": "Environment variables added to the daemon's for the process. The values reach the process and\nnothing else: they are not stored and never sent to a client. `CLAUDE_CONFIG_DIR` is the exception\nthe daemon keeps: it is the account's config folder, not a secret, and a restart needs it.",
           "type": [
             "object",
             "null"
@@ -2141,6 +2148,13 @@
     "SessionInfo": {
       "description": "A session as `session.list`, `session.get` and `session.create` describe it. It never names an\nenvironment value.",
       "properties": {
+        "account": {
+          "description": "The account the session was created for (`main`, or a named account). Absent on a record from before\nthis was stored.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "claude": {
           "anyOf": [
             {
@@ -2207,6 +2221,17 @@
         "title": {
           "description": "A name for people.",
           "type": "string"
+        },
+        "waitingSince": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the session entered `waiting`, and still is. Cleared when it leaves that state."
         }
       },
       "required": [

@@ -284,7 +284,19 @@ fn initial_info(meta: &Meta) -> SessionInfo {
                 .as_ref()
                 .and_then(|c| c.permission_mode.clone()),
         }),
+        account: meta.account.clone(),
+        waiting_since: None,
     }
+}
+
+/// The launch environment a restart can rebuild. Only the account's config folder is kept; a secret
+/// that was in the original environment is not, and `None` means the main account.
+fn launch_env(meta: &Meta) -> BTreeMap<String, String> {
+    let mut env = BTreeMap::new();
+    if let Some(dir) = &meta.claude_config_dir {
+        env.insert("CLAUDE_CONFIG_DIR".into(), dir.clone());
+    }
+    env
 }
 
 fn resync_line(session_id: &str, last_seq: u64) -> Arc<str> {
@@ -331,6 +343,9 @@ pub async fn create(
         created_at,
         params: stored,
         env_names: env.keys().cloned().collect(),
+        account: params.account.clone(),
+        // The account's config folder. Every other value stays out of the record.
+        claude_config_dir: env.get("CLAUDE_CONFIG_DIR").cloned(),
         run: 1,
         short,
     };
@@ -450,6 +465,7 @@ pub async fn recover(ctx: Arc<Context>, dir: SessionDir) -> anyhow::Result<Sessi
     let (msg_tx, msg_rx) = mpsc::channel(8);
     let id = meta.session_id.clone();
     let engine = meta.engine;
+    let env = launch_env(&meta);
     let mut actor = Actor {
         ctx,
         dir,
@@ -470,7 +486,7 @@ pub async fn recover(ctx: Arc<Context>, dir: SessionDir) -> anyhow::Result<Sessi
         stopping: false,
         waiting_answers: Vec::new(),
         issued: HashSet::new(),
-        env: BTreeMap::new(),
+        env,
         request_counter: 0,
         restart_reply: None,
         start_deadline: None,

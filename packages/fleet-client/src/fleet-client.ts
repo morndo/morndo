@@ -245,6 +245,24 @@ export class FleetClient {
     throw new FleetUnavailable(`POST /v1/op ${op}: not an op answer`, true);
   }
 
+  // A session op (ADR-0046). `opts.personId` is who asks: it replaces any `as` in `args`. The answer is the fleet's
+  // op envelope, the same shape `op()` returns.
+  async sessionOp(
+    target: { node: string } | { workerId: string } | { lane: string },
+    op: string,
+    args: object,
+    opts: { personId: string; key?: string; timeoutMs?: number },
+  ): Promise<unknown> {
+    const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    const body = {
+      ...target, op,
+      args: { ...(args as Record<string, unknown>), as: { personId: opts.personId } },
+      timeoutMs,
+      ...(opts.key !== undefined ? { key: opts.key } : {}),
+    };
+    return (await this.#outcome("POST", "/v1/op", body, timeoutMs + ANSWER_SLACK_MS)).value;
+  }
+
   // A message to a lane through the delivery queue on its node (fleet clients §4, §8): the delivery once stored. Its id is
   // the client's own, namespaced like a key ("kira:…"), and its idempotency: the same id with the same target and text
   // answers the same delivery. No answer throws FleetUnavailable: `reached: false` when nothing left this process (nothing
@@ -460,6 +478,68 @@ export class FleetClient {
       stopped = true;
       if (timer) clearTimeout(timer);
       socket?.terminate();
+    };
+  }
+
+  // One session's stream (ADR-0046, WS /v1/sessions). A dropped socket subscribes again from the last seq handed on,
+  // plus one. A snapshot that names the session's lastSeq moves that floor, so events it already holds are not handed
+  // again. `removed` ends the stream. `close` stops the reconnects.
+  sessions(o: {
+    node: string; sessionId: string; fromSeq?: number;
+    onSnapshot: (snapshot: unknown) => void;
+    onEvent: (ev: { seq: number; event: unknown }) => void;
+    onEnd: (end: { reason: string }) => void;
+  }): { close(): void; lastSeq(): number | null } {
+    let stopped = false;
+    let socket: WebSocket | null = null;
+    let timer: NodeJS.Timeout | null = null;
+    let failures = 0;
+    let lastSeq: number | null = null;
+    const connect = () => {
+      if (stopped) return;
+      const ws = new WebSocket("ws://fleet/v1/sessions", { maxPayload: MAX_ANSWER_BYTES, headers: this.#headers, createConnection: () => createConnection(this.#socketPath) });
+      socket = ws;
+      ws.on("open", () => {
+        failures = 0;
+        const fromSeq = lastSeq === null ? o.fromSeq : lastSeq + 1;
+        ws.send(JSON.stringify({
+          t: "sub", node: o.node, sessionId: o.sessionId,
+          ...(fromSeq === undefined ? {} : { fromSeq }),
+        }));
+      });
+      ws.on("message", (raw: Buffer) => {
+        let v: unknown;
+        try { v = JSON.parse(raw.toString("utf8")); } catch { this.#log.warn("fleet sessions: a frame that isn't JSON, ignored"); return; }
+        if (!isRecord(v) || typeof v.t !== "string") return;
+        try {
+          if (v.t === "snapshot") {
+            const snap = isRecord(v.snapshot) && isRecord(v.snapshot.session) ? v.snapshot.session : null;
+            const floor = snap && typeof snap.lastSeq === "number" ? snap.lastSeq : null;
+            if (floor !== null && (lastSeq === null || floor > lastSeq)) lastSeq = floor;
+            o.onSnapshot(v.snapshot);
+          } else if (v.t === "ev" && typeof v.seq === "number") {
+            if (lastSeq !== null && v.seq <= lastSeq) return;
+            lastSeq = v.seq;
+            o.onEvent({ seq: v.seq, event: v.event });
+          } else if (v.t === "end") {
+            const reason = typeof v.reason === "string" ? v.reason : "resync";
+            if (reason === "removed") { stopped = true; ws.close(); }
+            o.onEnd({ reason });
+          }
+        } catch (e) { this.#log.error("fleet sessions: a listener failed", e); }
+      });
+      ws.on("error", e => this.#log.warn(`fleet sessions: ${e.message}`));
+      ws.on("close", () => {
+        socket = null;
+        if (stopped) return;
+        const base = RECONNECT_MS[Math.min(failures++, RECONNECT_MS.length - 1)] ?? 30_000;
+        timer = setTimeout(connect, base / 2 + Math.random() * (base / 2));
+      });
+    };
+    connect();
+    return {
+      close: () => { stopped = true; if (timer) clearTimeout(timer); socket?.terminate(); },
+      lastSeq: () => lastSeq,
     };
   }
 

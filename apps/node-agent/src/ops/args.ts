@@ -77,4 +77,20 @@ export const CHECK: Checkers = {
   // Updates §5.4: the arguments as the fleet checked them (a Version). The node's handler starts the updater's
   // apply unit (update-ops.ts); without CAP_UPDATE the fleet sends the op none of this.
   "update.apply": decoded("update.apply"),
+  "session.create": decoded("session.create"),
+  "session.list": decoded("session.list"),
+  "session.get": decoded("session.get"),
+  "session.send": decoded("session.send"),
+  "session.answer": decoded("session.answer"),
+  "session.interrupt": decoded("session.interrupt"),
+  "session.stop": decoded("session.stop"),
+  "session.restart": decoded("session.restart"),
+  "session.remove": decoded("session.remove"),
+  "session.setModel": decoded("session.setModel"),
+  "session.setPermissionMode": decoded("session.setPermissionMode"),
+  "session.history": decoded("session.history"),
+  "session.item": decoded("session.item"),
+  "session.action": decoded("session.action"),
+  "session.input": decoded("session.input"),
+  "session.resize": decoded("session.resize"),
 };

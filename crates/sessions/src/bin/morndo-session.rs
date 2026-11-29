@@ -255,6 +255,7 @@ async fn run() {
                 cwd: cwd.to_string_lossy().into_owned(),
                 title,
                 env: (!vars.is_empty()).then_some(vars),
+                account: None,
                 claude: matches!(engine, EngineArg::Claude).then(|| session_api::ClaudeOptions {
                     model,
                     permission_mode,

@@ -7,7 +7,10 @@ import { afterEach } from "vitest";
 import type { FleetConfig } from "../../src/config.ts";
 import { createLogger } from "../../src/adapters/log.ts";
 import type { BucketConfig } from "../../src/adapters/rate-limit.ts";
+import { installSameProcessFrames } from "./same-process-frames.ts";
 import { startFleet, type Fleet, type FleetOptions } from "../../src/serve.ts";
+
+installSameProcessFrames();
 import { FakeAgent, type AgentKey } from "./fake-agent.ts";
 import { tempDir } from "./temp.ts";
 
