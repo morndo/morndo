@@ -64,6 +64,9 @@ Evidence gathered on 27 November (`.keryx/runs/mac-foundation/evidence/`, kept o
    a pending action with a stable id, shown to every client, answered by any of them; the first answer wins and the
    others are told who answered. Messages go to the engine's input and never wait behind a dialog. What a lane is
    waiting for, and for whom, is data.
+   `session.interrupt` accepts a stop while a sent message is waiting for Claude Code to start its turn. The daemon
+   keeps the message in the transcript and forwards one interrupt when Claude Code starts the turn. An idle interrupt
+   succeeds without affecting the next send.
 4. **Claude Code lanes run in its structured mode on the owner's subscription.** The terminal view stays: a lane can be
    handed over to Claude Code's own terminal UI on the same conversation (`--resume`) and back, with the workspace-trust
    dialog settled for the lane's folder beforehand.

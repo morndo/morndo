@@ -89,6 +89,13 @@ pub enum Obligation {
         /// Its subtype, named in the reply.
         subtype: String,
     },
+    /// The interrupt a client requested before the turn started.
+    Interrupt {
+        /// The request id to use.
+        request_id: String,
+        /// The first client that asked.
+        by: String,
+    },
 }
 
 impl Obligation {
@@ -113,6 +120,15 @@ impl Obligation {
                     "{}\n",
                     json!({"type": "control_response", "response": {"subtype": "error", "request_id": request_id,
                         "error": format!("morndo-sessiond does not support control requests of type {subtype}")}})
+                ),
+            ),
+            Obligation::Interrupt { request_id, by } => (
+                Tag::Interrupt {
+                    by: Some(by.clone()),
+                },
+                format!(
+                    "{}\n",
+                    json!({"type": "control_request", "request_id": request_id, "request": {"subtype": "interrupt"}})
                 ),
             ),
         }
@@ -148,6 +164,11 @@ pub struct Checkpoint {
     pub awaiting: BTreeMap<String, Awaiting>,
     /// Whether the CLI is running a turn or has one queued, as its own signals say.
     pub running: bool,
+    /// Whether the CLI has shown activity for the current turn. Missing in older checkpoints.
+    #[serde(default)]
+    turn_started: Option<bool>,
+    #[serde(default)]
+    deferred_interrupt: Option<DeferredInterrupt>,
     /// How many sends no result has accounted for yet.
     pub outstanding: u32,
     /// The `uuid`s of those sends that carry one.
@@ -178,6 +199,13 @@ pub struct Checkpoint {
     pub failed: bool,
     /// The state last reported.
     pub state: SessionState,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct DeferredInterrupt {
+    request_id: String,
+    by: String,
+    written: bool,
 }
 
 /// What a request the runtime sent is for.
@@ -211,6 +239,8 @@ impl Checkpoint {
             unsupported: Vec::new(),
             awaiting: BTreeMap::new(),
             running: false,
+            turn_started: Some(false),
+            deferred_interrupt: None,
             outstanding: 0,
             uuids: Vec::new(),
             aborted: false,
@@ -264,6 +294,27 @@ impl ClaudeEngine {
         self.cp.running
     }
 
+    pub(crate) fn turn_started(&self) -> bool {
+        // A live turn adopted from an older daemon may have no further start frames to replay.
+        self.cp.turn_started.unwrap_or(self.cp.running)
+    }
+
+    pub(crate) fn has_deferred_interrupt(&self) -> bool {
+        self.cp.deferred_interrupt.is_some()
+    }
+
+    pub(crate) fn defer_interrupt(&mut self, offset: u64, by: String) {
+        self.cp.deferred_interrupt = Some(DeferredInterrupt {
+            request_id: format!("early-int-{}-{offset}", self.cp.run),
+            by,
+            written: false,
+        });
+    }
+
+    pub(crate) fn clear_deferred_interrupt(&mut self) {
+        self.cp.deferred_interrupt = None;
+    }
+
     /// Whether the message with this `uuid` has been written to the process.
     pub fn has_sent(&self, uuid: &str) -> bool {
         self.cp.sent_uuids.iter().any(|u| u == uuid)
@@ -283,6 +334,15 @@ impl ClaudeEngine {
         if !self.cp.init_written {
             owed.push(Obligation::Initialize {
                 request_id: format!("init-{}", self.cp.run),
+            });
+        }
+        if let Some(stop) = &self.cp.deferred_interrupt
+            && self.turn_started()
+            && !stop.written
+        {
+            owed.push(Obligation::Interrupt {
+                request_id: stop.request_id.clone(),
+                by: stop.by.clone(),
             });
         }
         for (request_id, subtype) in &self.cp.unsupported {
@@ -310,7 +370,10 @@ impl ClaudeEngine {
                 }
             }
             Channel::Stdin => self.stdin_record(offset, record, &mut events),
-            Channel::CloseStdin => self.cp.stdin_closed = true,
+            Channel::CloseStdin => {
+                self.cp.stdin_closed = true;
+                self.clear_deferred_interrupt();
+            }
             Channel::Start => {
                 self.cp.started = true;
                 if let Ok(start) = serde_json::from_slice::<StartRecord>(&record.data) {
@@ -326,6 +389,8 @@ impl ClaudeEngine {
                 self.cancel_open(&mut events);
                 self.cp.interrupted = self.cp.running || self.cp.aborted;
                 self.cp.running = false;
+                self.cp.turn_started = Some(false);
+                self.clear_deferred_interrupt();
                 self.cp.outstanding = 0;
                 self.cp.uuids.clear();
                 self.cp.exited = true;
@@ -398,6 +463,9 @@ impl ClaudeEngine {
                         self.cp.sent_uuids.remove(0);
                     }
                 }
+                if !self.cp.running {
+                    self.cp.turn_started = Some(false);
+                }
                 self.cp.running = true;
                 self.cp.aborted = false;
                 events.push(Event::ItemCompleted {
@@ -411,6 +479,12 @@ impl ClaudeEngine {
                 });
             }
             Tag::Interrupt { by } => {
+                if let Some(stop) = &mut self.cp.deferred_interrupt
+                    && serde_json::from_slice::<Value>(&record.data)
+                        .is_ok_and(|frame| frame["request_id"] == stop.request_id)
+                {
+                    stop.written = true;
+                }
                 self.cp.interrupted_by = by.clone();
                 // A stop ends the turn. A request still open is cancelled here, so the hub is not left waiting.
                 self.cancel_open(events);
@@ -495,8 +569,18 @@ impl ClaudeEngine {
                     self.cp.unsupported.retain(|(open, _)| open != id);
                 }
             }
-            "command_lifecycle"
-            | "keep_alive"
+            "command_lifecycle" => {
+                if frame["state"] == "started"
+                    && self
+                        .cp
+                        .uuids
+                        .first()
+                        .is_some_and(|id| frame["command_uuid"] == *id)
+                {
+                    self.cp.turn_started = Some(true);
+                }
+            }
+            "keep_alive"
             | "tool_progress"
             | "auth_status"
             | "tool_use_summary"
@@ -526,6 +610,7 @@ impl ClaudeEngine {
     fn activity(&mut self) {
         if !self.cp.exited {
             self.cp.running = true;
+            self.cp.turn_started = Some(true);
         }
     }
 
@@ -615,6 +700,9 @@ impl ClaudeEngine {
                     Some((format!("compaction:{}-{offset}", self.cp.run), trigger));
             }
             Some("init") => {
+                if self.cp.running {
+                    self.cp.turn_started = Some(true);
+                }
                 self.cp.permission_mode = frame["permissionMode"].as_str().map(str::to_owned);
                 events.push(Event::ClaudeInit {
                     model: frame["model"].as_str().unwrap_or_default().to_owned(),
@@ -655,6 +743,9 @@ impl ClaudeEngine {
                     });
                 }
                 if let Some(status) = frame["status"].as_str() {
+                    if status == "requesting" && self.cp.running {
+                        self.cp.turn_started = Some(true);
+                    }
                     events.push(Event::ClaudeStatus {
                         status: status.to_owned(),
                     });
@@ -902,6 +993,8 @@ impl ClaudeEngine {
     fn result(&mut self, frame: &Value, events: &mut Vec<Event>) {
         // The turn is over. A request still open was not answered, so it is cancelled with the result.
         self.cancel_open(events);
+        self.cp.turn_started = Some(false);
+        self.clear_deferred_interrupt();
         let subtype = frame["subtype"].as_str().unwrap_or("unknown").to_owned();
         if let Some((item_id, trigger)) = self.cp.compaction.take() {
             events.push(Event::ItemCompleted {
