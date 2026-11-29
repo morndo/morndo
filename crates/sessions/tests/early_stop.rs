@@ -7,6 +7,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use session_api::{Event, Item};
 use sessions::client::{Client, Events};
+use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::time::{sleep, timeout};
 
@@ -48,6 +49,23 @@ async fn wait_for_file(path: &Path) {
     .unwrap_or_else(|_| panic!("fixture did not create {path:?}"));
 }
 
+// The socket file appears when the daemon binds, a moment before it listens, so a connect in between is refused.
+// The daemon's ready line comes once its accept loop runs; wait for that line instead of for the file.
+async fn wait_for_ready(child: &mut Child) {
+    let stdout = child.stdout.take().expect("the daemon's stdout");
+    let mut lines = BufReader::new(stdout).lines();
+    timeout(WAIT, async {
+        while let Some(line) = lines.next_line().await.expect("read the daemon's stdout") {
+            if serde_json::from_str::<Value>(&line).is_ok_and(|value| value["ready"] == true) {
+                return;
+            }
+        }
+        panic!("the daemon closed its stdout before it was ready");
+    })
+    .await
+    .unwrap_or_else(|_| panic!("the daemon did not say it was ready"));
+}
+
 async fn connect(socket: &Path, name: &str) -> (Client, Events) {
     let (client, events, _) = timeout(WAIT, Client::connect(socket, name))
         .await
@@ -84,13 +102,13 @@ impl Session {
             .env_clear()
             .env("PATH", std::env::var_os("PATH").expect("PATH for Node"))
             .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
             .kill_on_drop(true)
             .spawn()
             .expect("start the test daemon");
-        let daemon = Daemon { child, dir };
+        let mut daemon = Daemon { child, dir };
+        wait_for_ready(&mut daemon.child).await;
         let socket = daemon.dir.join("r/sessiond.sock");
-        wait_for_file(&socket).await;
         let (client, events) = connect(&socket, SENDER).await;
         let created = rpc(
             &client,
