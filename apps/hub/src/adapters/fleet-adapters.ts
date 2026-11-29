@@ -10,13 +10,14 @@ import { mkdirSync, rmSync } from "node:fs";
 import { open, readFile, rm } from "node:fs/promises";
 import { basename, join } from "node:path";
 import type { Frame, SendProblem, SessionInfo } from "@morndo/node-ops";
-import { JobViewSchema, LIMITS, SEND_PROBLEMS, parseWorkerId, type Expect, type JobView, type OpArgs, type OpResult, type Pane } from "@morndo/protocol";
+import { JobViewSchema, LIMITS, SEND_PROBLEMS, parseSessionLaneId, parseWorkerId, type Expect, type JobView, type OpArgs, type OpResult, type Pane } from "@morndo/protocol";
 import { NoticeOutbox, type NoticeDelivery } from "../application/job-notice-outbox.ts";
 import { JobResync } from "../application/job-resync.ts";
 import {
   SEND_REFUSALS, SendInDoubt, SourceUnavailable,
-  type HubPorts, type NodeStates, type RemoteFiles, type SendOutcome, type SendRefused, type SendStatus, type Sessions, type Terminal, type Tmux, type TranscriptSource, type UploadSink,
+  type HubPorts, type NodeStates, type RemoteFiles, type SendOutcome, type SendRefused, type SendStatus, type SessionLaneListing, type Sessions, type Terminal, type Tmux, type TranscriptSource, type UploadSink,
 } from "../application/ports.ts";
+import { offersStructuredLanes } from "../application/session-offer.ts";
 import { FleetOpFailed, FleetUnavailable, type FleetClient, type FleetEvent, type FleetLane, type NodeStatus, type OpAnswer } from "@morndo/fleet-client";
 import { log } from "./log.ts";
 import { stagedUploadName } from "./uploads.ts";
@@ -181,6 +182,60 @@ export function fleetPorts(client: FleetClient, o: { files: LocalFileStore | nul
   // Polling skips a node the fleet doesn't call online, at once (spec §3.1); a node not heard of yet is asked.
   const polled = (node: string) => { const s = view.status(node); return s === null || s === "online"; };
 
+  // A session lane's open actions. The inventory only counts them. One snapshot, then the subscription closes, so a
+  // later poll cannot miss an action that arrived between events. A node that does not offer session lanes is never asked.
+  function sessiondOffers(health: unknown): boolean {
+    if (!isRecord(health) || !isRecord(health.sessiond) || typeof health.sessiond.state !== "string") return false;
+    return offersStructuredLanes({ sessiond: { state: health.sessiond.state } });
+  }
+  function sessionLife(state: string, pending: number): SessionLaneListing["state"] {
+    const known = state === "starting" || state === "idle" || state === "running" || state === "waiting" || state === "exited" || state === "failed";
+    if (known && !(state === "idle" && pending > 0)) return state;
+    return pending > 0 ? "waiting" : "idle";
+  }
+  function sessionSnapshot(node: string, sessionId: string): Promise<unknown> {
+    return new Promise(resolve => {
+      let settled = false;
+      let sub: { close(): void } | null = null;
+      const finish = (value: unknown) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        sub?.close();
+        resolve(value);
+      };
+      const timer = setTimeout(() => finish(null), 800);
+      try {
+        sub = client.sessions({
+          node, sessionId,
+          onSnapshot: snapshot => finish(snapshot),
+          onEvent: () => {},
+          onEnd: () => finish(null),
+        });
+      } catch { finish(null); }
+    });
+  }
+  function sessionListing(node: string, sessionId: string, snap: unknown): { location: string; session: SessionLaneListing } {
+    const session = isRecord(snap) && isRecord(snap.session) ? snap.session : null;
+    const raw = isRecord(snap) && Array.isArray(snap.pendingActions) ? snap.pendingActions : [];
+    const asks = raw.flatMap(item => {
+      if (!isRecord(item) || typeof item.actionId !== "string") return [];
+      const title = typeof item.title === "string" && item.title.length > 0 ? item.title : "A question";
+      const at = typeof item.requestedAt === "string" ? Date.parse(item.requestedAt) : Number.NaN;
+      return [{ actionId: item.actionId, title, at: Number.isFinite(at) ? at : 0 }];
+    });
+    const pending = session && typeof session.pendingActions === "number" ? session.pendingActions : asks.length;
+    const cwd = session && typeof session.cwd === "string" ? session.cwd : "";
+    const state = session && typeof session.state === "string" ? session.state : "";
+    return {
+      location: basename(cwd) || "session",
+      session: {
+        engine: session?.engine === "pty" ? "pty" : "claude",
+        host: node, sessionId, state: sessionLife(state, pending), pending, asks,
+      },
+    };
+  }
+
   const tmux: Tmux = {
     // Every window of every node, from each node's inventory, with its node (spec §4): two windows of one name are both
     // listed, and `conflict` is the lane registry's word on that name. An inventory that is missing, or behind the registry
@@ -215,6 +270,19 @@ export function fleetPorts(client: FleetClient, o: { files: LocalFileStore | nul
       for (const l of lanes) {
         if (l.workerId !== null && !view.has(l.node) && parseWorkerId(l.workerId)?.node === l.node) listed.push(worker(l.workerId, l.name, "", l.node));
       }
+      const offered = new Map(nodes.map(n => [n.name, sessiondOffers(n.health)]));
+      const sessionRows = await Promise.all(lanes.map(async lane => {
+        if (lane.workerId === null || !offered.get(lane.node)) return null;
+        const parsed = parseSessionLaneId(lane.workerId);
+        if (parsed === null || parsed.node !== lane.node) return null;
+        const snap = await sessionSnapshot(lane.node, parsed.sessionId);
+        const row = sessionListing(parsed.node, parsed.sessionId, snap);
+        return {
+          id: lane.workerId, name: lane.name, location: row.location, node: lane.node,
+          offline: view.status(lane.node) !== "online", conflict: view.conflicted(lane.name), session: row.session,
+        };
+      }));
+      for (const row of sessionRows) if (row) listed.push(row);
       return listed;
     },
     async capture(id) { return (await tmux.captureMany([id])).get(id) ?? null; },

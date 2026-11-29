@@ -8,7 +8,7 @@
 // - Events: the fleet's `delivery` messages, each the latest state of one delivery (spec §4.4); `onOpen` after every
 //   (re)subscription, since one sent meanwhile isn't replayed.
 import { FleetMismatch, FleetOpFailed, FleetUnavailable, type FleetClient } from "@morndo/fleet-client";
-import type { Delivery } from "@morndo/protocol";
+import { parseSessionLaneId, type Delivery } from "@morndo/protocol";
 import type { CancelAnswer, DeliverAnswer, Deliveries } from "../application/ports.ts";
 
 const STATES = new Set<string>(["queued", "typed", "held", "delivered", "uncertain", "given_up"]);
@@ -30,6 +30,24 @@ const answered = (d: unknown): DeliverAnswer => (isDelivery(d) ? { ok: true, del
 export function fleetDeliveries(client: FleetClient): Deliveries {
   return {
     async deliver(d) {
+      // A session lane is not a tmux window. The text goes to that session. A name the registry does not
+      // have, or a lane whose worker id is a pane, stays on the delivery queue.
+      let workerId: string | null = null;
+      try {
+        const lanes = await client.lanes().catch(() => client.lanes());
+        workerId = lanes.find(lane => lane.name === d.lane)?.workerId ?? null;
+      } catch { workerId = null; }
+      const session = workerId === null ? null : parseSessionLaneId(workerId);
+      if (session) {
+        try {
+          const value = await client.sessionOp({ node: session.node }, "session.send", {
+            sessionId: session.sessionId, text: d.text,
+          }, { personId: "owner", key: d.id });
+          if (!isRecord(value) || value.ok !== true) return { ok: false, refused: "bad_args" };
+          const now = Date.now();
+          return answered({ id: d.id, node: session.node, target: { lane: d.lane }, state: "delivered", queuedAt: now, notAfter: now });
+        } catch (e) { return failed(e); }
+      }
       try { return answered(await client.deliver({ id: d.id, lane: d.lane, text: d.text, ...(d.ttlMs === undefined ? {} : { ttlMs: d.ttlMs }) })); }
       catch (e) { return failed(e); }
     },

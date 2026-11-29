@@ -1,9 +1,10 @@
 // Cockpit views from the hub's own records. The router only chooses a route and sends what these return.
 import { createHash } from "node:crypto";
-import type { RosterEntry } from "@morndo/domain";
 import type {
-  ApiError, BriefView, DecisionQueueView, ErrorCode, LaneState, LaneView, ModelsView, SidebarView, SkillsView, WorkspaceView,
+  ApiError, BriefView, DecisionQueueView, ErrorCode, LaneSession, LaneState, LaneView, ModelsView, SidebarView, SkillsView, WorkspaceView,
 } from "@morndo/cockpit-api";
+import type { RosterEntry } from "@morndo/domain";
+import type { SessionLaneListing } from "./ports.ts";
 
 // The schema's x-contract-version. The cockpit tests compare an answer with the package. This process does not read the schema file.
 export const COCKPIT_CONTRACT_VERSION = "1.4.0";
@@ -155,8 +156,12 @@ function stamp(ms: number): string {
   return new Date(Number.isFinite(ms) ? ms : 0).toISOString();
 }
 
-// A tmux lane has no session record, so session is null. Fields the hub does not keep are empty.
-export function laneView(lane: RosterEntry, ownerName: string): LaneView {
+function laneSession(session: SessionLaneListing): LaneSession {
+  return { engine: session.engine, host: session.host, sessionId: session.sessionId, state: session.state };
+}
+
+// A tmux lane has no session record, so session is null. A session lane that needs you waits for the principal.
+export function laneView(lane: RosterEntry, ownerName: string, session: SessionLaneListing | null = null): LaneView {
   return {
     id: cockpitLaneId(lane.id),
     title: lane.name,
@@ -164,7 +169,7 @@ export function laneView(lane: RosterEntry, ownerName: string): LaneView {
     stateWord: stateWord(lane),
     lead: owner(ownerName),
     leadName: "You",
-    session: null,
+    session: session === null ? null : laneSession(session),
     topicId: null,
     decisionId: null,
     model: null,
@@ -172,7 +177,7 @@ export function laneView(lane: RosterEntry, ownerName: string): LaneView {
     scheduleId: null,
     attachment: null,
     tries: null,
-    waitsFor: null,
+    waitsFor: session !== null && lane.needsYou ? owner(ownerName) : null,
     handover: null,
     reminder: null,
     after: null,

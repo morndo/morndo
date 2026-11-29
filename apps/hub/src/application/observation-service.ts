@@ -10,7 +10,7 @@ import { menuIdentity, menuOnScreen, type SessionInfo } from "@morndo/node-ops";
 import { mapLimit } from "@morndo/service-kit";
 import { followTranscript, olderPage, type FileRef, type TranscriptCursor } from "../adapters/claude-sessions.ts";
 import { log } from "../adapters/log.ts";
-import { SourceUnavailable, type LaneReport, type LaneStatuses, type NodeStates, type RemoteFiles, type Sessions, type Tmux, type TranscriptSource } from "./ports.ts";
+import { SourceUnavailable, type LaneReport, type LaneStatuses, type NodeStates, type RemoteFiles, type SessionLaneListing, type Sessions, type Tmux, type TranscriptSource } from "./ports.ts";
 
 // How many of one node's transcripts are asked at once: each is a round trip to the node through the fleet.
 const FOLLOW_PARALLEL = 4;
@@ -76,6 +76,7 @@ export class ObservationService {
   #working = new Set<string>();                        // nodes whose round is still running
   #arrived: NodeRound[] = [];                          // rounds done and not yet applied
   #listing: Listing = [];                              // the last listing that came
+  #sessionMeta = new Map<string, SessionLaneListing>(); // session lane id → the snapshot's open actions
   #conflicted = new Set<string>();                     // workers whose name the lane registry has in conflict
   #fleet: "ok" | "unavailable" = "ok";
   #lanes: LaneStatuses | null;
@@ -99,7 +100,17 @@ export class ObservationService {
   }
 
   history(id: string, n = 150): Message[] { return this.#followed.get(id)?.conversation.latest(n) ?? []; }
-  openQuestions(id: string): Message[] { return this.#followed.get(id)?.conversation.openQuestionMessages() ?? []; }
+  // A session lane is not transcript-followed. Its open actions are the asks the board reads.
+  openQuestions(id: string): Message[] {
+    const meta = this.#sessionMeta.get(id);
+    if (meta) return meta.asks.map(ask => ({
+      id: ask.actionId, at: ask.at, author: { kind: "agent", name: "session" }, kind: "question",
+      text: ask.title, questionId: ask.actionId,
+      questions: [{ question: ask.title, header: null, options: [], multiSelect: false }],
+    }));
+    return this.#followed.get(id)?.conversation.openQuestionMessages() ?? [];
+  }
+  sessionOf(id: string): SessionLaneListing | null { return this.#sessionMeta.get(id) ?? null; }
   session(id: string): SessionInfo | undefined { return this.#panes.get(id); }
 
   // An older page of a worker's conversation (ADR-0008 phase D, O9): read from its transcript on demand for the
@@ -201,6 +212,7 @@ export class ObservationService {
     try {
       const now = this.#now();
       const listing = await this.#list();
+      this.#sessionMeta = new Map(listing.flatMap(w => w.session ? [[w.id, w.session] as const] : []));
       this.#nodeOf = new Map(listing.map(w => [w.id, w.node]));
       const bodies = this.#roster.observeListing(listing.map(w => ({ id: workerId(w.id), name: w.name, location: w.location, node: w.node, offline: w.offline })), now);
       await this.#refreshSessions(now);
@@ -218,12 +230,16 @@ export class ObservationService {
       for (const w of this.#roster.entries()) {
         const f = this.#followed.get(w.id);
         const screen = this.#roster.screen(w.id) ?? "";
-        const open = f?.conversation.openQuestionMessages().map(m => m.questionId ?? m.id) ?? [];
+        const meta = this.#sessionMeta.get(w.id);
+        const open = meta ? meta.asks.map(ask => ask.actionId) : f?.conversation.openQuestionMessages().map(m => m.questionId ?? m.id) ?? [];
+        const waiting = meta
+          ? meta.asks.length > 0 || meta.pending > 0 || meta.state === "waiting"
+          : needsYou({ openQuestions: f?.conversation.openQuestions ?? 0, menuOnScreen: menuOnScreen(screen) });
         bodies.push(...this.#roster.observeDetails(w.id, {
           title: f?.title ?? null,
           lastMessageAt: f?.conversation.lastAt ?? null,
-          needsYou: needsYou({ openQuestions: f?.conversation.openQuestions ?? 0, menuOnScreen: menuOnScreen(screen) }),
-          waitingOn: waitingOn({ openQuestionIds: open, menu: menuIdentity(screen) }),
+          needsYou: waiting,
+          waitingOn: waitingOn({ openQuestionIds: open, menu: meta ? null : menuIdentity(screen) }),
         }));
       }
       const events = bodies.map(b => this.feed.append(b, now));

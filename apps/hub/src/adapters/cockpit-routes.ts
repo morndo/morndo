@@ -3,6 +3,7 @@
 import { hostname } from "node:os";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { mayCommand, type AccessPolicy, type RosterEntry } from "@morndo/domain";
+import type { SessionLaneListing } from "../application/ports.ts";
 import type { ErrorCode } from "@morndo/cockpit-api";
 import type { Authenticated } from "../application/access-service.ts";
 import {
@@ -20,9 +21,11 @@ export type CockpitHttp = {
   timeZone: () => unknown;
   now: () => number;
   lanes: () => readonly RosterEntry[];
+  sessionOf: (id: string) => SessionLaneListing | null;
   managerWindow: string;
   asks: () => readonly { status: string }[];
   headers: Record<string, string>;
+  command: (body: unknown, key: string | null) => Promise<{ ok: true } | { ok: false; status: number; detail: string }>;
 };
 
 export function handleCockpit(req: IncomingMessage, res: ServerResponse, path: string, http: CockpitHttp): void {
@@ -101,11 +104,12 @@ function one(
   }
   if (head === "actions") {
     if (method !== "POST") return refuse(res, http.headers, 405, "methodNotAllowed", "Use POST for a command.");
-    req.resume();
     if (!mayCommand(who.session, http.now(), http.policy())) {
+      req.resume();
       return refuse(res, http.headers, 403, "step_up_required", "This command needs a fresh passkey.");
     }
-    return refuse(res, http.headers, 400, "badRequest", "The hub does not carry out cockpit commands yet.");
+    void runAction(req, res, http);
+    return;
   }
   refuse(res, http.headers, 404, "notFound", "No such cockpit route.");
 }
@@ -116,7 +120,7 @@ function two(res: ServerResponse, http: CockpitHttp, method: string, head: strin
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for a lane.");
     const lane = http.lanes().find(entry => cockpitLaneId(entry.id) === id);
     if (!lane) return refuse(res, http.headers, 404, "notFound", "No lane with that id.");
-    return send(res, http.headers, 200, laneView(lane, office));
+    return send(res, http.headers, 200, laneView(lane, office, http.sessionOf(lane.id)));
   }
   if (head === "decisions") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for a decision.");
@@ -141,6 +145,53 @@ function segmentsOf(path: string): string[] | null {
     decoded.push(text);
   }
   return decoded;
+}
+
+const SESSION_COMMANDS = new Set(["lane.file", "lane.act", "lane.undoFile"]);
+
+async function runAction(req: IncomingMessage, res: ServerResponse, http: CockpitHttp): Promise<void> {
+  try {
+    const body = await readJson(req);
+    const type = isRecord(body) && typeof body.type === "string" ? body.type : "";
+    if (!SESSION_COMMANDS.has(type)) {
+      refuse(res, http.headers, 400, "badRequest", "The hub does not carry out cockpit commands yet.");
+      return;
+    }
+    const done = await http.command(body, headerText(req, "idempotency-key"));
+    if (done.ok) send(res, http.headers, 200, { ok: true });
+    else refuse(res, http.headers, done.status, "badRequest", done.detail);
+  } catch (error) {
+    log.error("cockpit command failed", error);
+    if (!res.headersSent) refuse(res, http.headers, 500, "internal", "The cockpit could not finish the request.");
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function headerText(req: IncomingMessage, name: string): string | null {
+  const raw = req.headers[name];
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+function readJson(req: IncomingMessage): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    req.on("data", (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > 1_000_000) { reject(new Error("cockpit command is too large")); req.destroy(); return; }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      if (chunks.length === 0) { resolve({}); return; }
+      try { resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown); }
+      catch (error) { reject(error instanceof Error ? error : new Error("cockpit command is not JSON")); }
+    });
+    req.on("error", reject);
+  });
 }
 
 function send(res: ServerResponse, headers: Record<string, string>, status: number, body: unknown): void {

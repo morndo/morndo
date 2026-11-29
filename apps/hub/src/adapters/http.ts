@@ -14,8 +14,10 @@ import { catchUp } from "../application/catchup.ts";
 import { chats, digest } from "../application/chats.ts";
 import { CockpitFeed, COCKPIT_PING_MS, COCKPIT_SOCKETS_PER_DEVICE, offerCockpitFrame, sidebarWorkerIds } from "../application/cockpit-feed.ts";
 import { appSignInQuery } from "../application/app-signin.ts";
-import { COCKPIT_CONTRACT_VERSION, cockpitErrorCode, cockpitProblem } from "../application/cockpit.ts";
+import { COCKPIT_CONTRACT_VERSION, cockpitErrorCode, cockpitProblem, officeNameOf } from "../application/cockpit.ts";
+import { startCockpitSessions, type CockpitSessions } from "../application/cockpit-sessions.ts";
 import { handleCockpit, writeCockpitError } from "./cockpit-routes.ts";
+import { relayCockpitSessions } from "./session-relay.ts";
 import type { PresenceService } from "../application/presence-service.ts";
 import type { Config } from "../config.ts";
 import type { HubIdentity } from "./identity.ts";
@@ -237,6 +239,7 @@ export function startHttp(p: {
   signin?: SignInService | null;                                            // ADR-0039: sign-in from the app; null: no fleet
 }) {
   const { config, identity, access, observation, steering, escalations, remote } = p;
+  let sessions: CockpitSessions | null = null;
   const files = p.files ?? null;
   const inbox = p.inbox ?? null;
   const limits = p.limits ?? LIMITS;
@@ -672,6 +675,8 @@ export function startHttp(p: {
         timeZone: () => p.store.setting<unknown>("time_zone"),
         now: clock,
         lanes: () => observation.snapshot().workers,
+        sessionOf: id => observation.sessionOf(id),
+        command: (body, key) => sessions?.command(body, key) ?? Promise.resolve({ ok: false as const, status: 400, detail: "The hub does not carry out cockpit commands yet." }),
         managerWindow: config.managerWindow,
         asks: () => escalations.board().items,
         headers: secureHeaders(),
@@ -939,7 +944,7 @@ export function startHttp(p: {
       const r = await escalations.answer(a, answer[1] ?? "", choice, body.requestId, body.seen);
       if (r.ok) return json(res, 200, r);
       const status = r.problem === "step_up" ? 403 : r.problem === "unknown" || r.problem === "no_pane" ? 404 : 409;
-      return json(res, status, { error: r.problem, item: r.item });
+      return json(res, status, { error: r.problem, item: r.item, ...(r.rpcCode === undefined ? {} : { rpcCode: r.rpcCode }) });
     }
     // ADR-0013: which provider and model does each role's work. Reading is a look; saving is a Command (AC7) and goes
     // through the engine layer's CLI. 503 with its words when the CLI can't answer.
@@ -1194,6 +1199,18 @@ export function startHttp(p: {
 
   // ---- live feed over WebSocket (ws README: noServer + authenticate in "upgrade"; ping/pong heartbeat)
   const wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 });
+  // The session relay carries a session.action whole. The feed's 16 KiB cap would close it.
+  const relayWss = new WebSocketServer({ noServer: true, maxPayload: 32 * 1024 * 1024 });
+  const sessionsReady = (async () => {
+    if (!config.fleetSocket) return;
+    try {
+      const hub = await startCockpitSessions(config.fleetSocket, () => officeNameOf(config.officeName, hostname()));
+      sessions = hub;
+      escalations.bindSessionAnswer(ask => hub.answer(ask));
+    } catch (error) {
+      log.warn(`cockpit sessions: the fleet could not be read (${(error as Error).message})`);
+    }
+  })();
   type Conn = { id: string; ws: WebSocket; auth: Authenticated; cookie: string; watching: string | null; alive: boolean };
   const conns = new Set<Conn>();
   // Beside /api/feed. A missing Origin is allowed: the Mac app sends none, and a browser always sends one on a
@@ -1272,6 +1289,24 @@ export function startHttp(p: {
           if (resumed === "reset") offerCockpitFrame(ws, JSON.stringify({ type: "feed.reset" }));
           else for (const event of resumed) offerCockpitFrame(ws, JSON.stringify(redactFeed(event)));
         } catch { /* the socket is going away */ }
+      });
+    }
+    if (url.pathname === "/api/cockpit/sessions") {
+      if (!proxyOk(req)) return deny(403, "Forbidden");
+      const bearer = presentedBearer(req);
+      const who = bearer !== undefined ? (bearer ? access.authenticate(bearer, true) : null) : access.authenticate(cookieValue(req, COOKIE), true);
+      if (!who) return deny(401, "Unauthorized");
+      if (url.searchParams.has("as")) return deny(400, "Bad Request");
+      if (bearer === undefined && req.headers.origin !== undefined && req.headers.origin !== config.origin) return deny(403, "Forbidden");
+      let open = 0;
+      for (const conn of cockpitConns) if (conn.endpointId === who.endpoint.id) open += 1;
+      if (open >= COCKPIT_SOCKETS_PER_DEVICE) return deny(429, "Too Many Requests");
+      return relayWss.handleUpgrade(req, socket, head, ws => {
+        const conn: CockpitConn = { ws, endpointId: who.endpoint.id, alive: true, stop: () => {} };
+        cockpitConns.add(conn);
+        ws.on("close", () => { cockpitConns.delete(conn); });
+        if (sessions) relayCockpitSessions(ws, sessions);
+        else ws.close(1011, "No session host is connected.");
       });
     }
     if (url.pathname !== "/api/feed") return deny(404, "Not Found");
@@ -1558,10 +1593,11 @@ export function startHttp(p: {
     for (const c of remoteConns) holds(c, false);           // AC4: its terminal and desktop connections end too
   });
 
-  const ready = new Promise<void>((resolve, reject) => {
+  const listening = new Promise<void>((resolve, reject) => {
     server.once("listening", () => resolve());
     server.once("error", reject);
   });
+  const ready = Promise.all([listening, sessionsReady]).then(() => undefined);
   server.listen(config.port, "127.0.0.1");
   return {
     server,
@@ -1576,7 +1612,8 @@ export function startHttp(p: {
       for (const c of cockpitConns) { c.stop(); c.ws.terminate(); }
       cockpitConns.clear();
       for (const c of remoteConns) c.ws.terminate();
-      wss.close(); remoteWss.close(); server.close(() => resolve());
+      sessions?.close();
+      wss.close(); relayWss.close(); remoteWss.close(); server.close(() => resolve());
       // close() alone waits for a connection that hasn't sent its request yet (a browser's preconnect) until Node's
       // 60 s header timeout, so stopping the service hung a minute; at shutdown every connection goes
       // (https://nodejs.org/api/http.html#servercloseallconnections, Node 18.2+).

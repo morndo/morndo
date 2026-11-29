@@ -10,7 +10,7 @@ import {
 } from "@morndo/domain";
 import type { BriefSighting } from "./brief-service.ts";
 import { memoryAsk } from "./memory-asks.ts";
-import { menuEscalationId } from "@morndo/protocol";
+import { menuEscalationId, parseSessionLaneId } from "@morndo/protocol";
 import type { LedgerItem, LedgerRead } from "../adapters/ledger.ts";
 import { isLedgerId, parseAnswer, parseTap, tapLine, wordsLine, type ButtonOption } from "../adapters/manager-protocol.ts";
 import type { ManagerDeliveryRow, SendRow, Store } from "../adapters/store.ts";
@@ -45,10 +45,12 @@ export type Board = { items: EscalationView[]; ledger: { configured: boolean; ok
 // `duplicate`: a repeat of an answer in doubt that its node had typed after all; `at` is when, on that node's clock.
 export type AnswerResult =
   | { ok: true; item: EscalationView | null; duplicate?: true; at?: number }
-  | { ok: false; problem: AnswerRefusal | SendProblem | SendRefused | "node_offline" | "lane_conflict" | "step_up" | "in_progress" | "too_long" | "changed" | "uncertain" | "answer_in_doubt" | "not_delivered"; item: EscalationView | null };
+  | { ok: false; problem: AnswerRefusal | SendProblem | SendRefused | "node_offline" | "lane_conflict" | "step_up" | "in_progress" | "too_long" | "changed" | "uncertain" | "answer_in_doubt" | "not_delivered"; item: EscalationView | null; rpcCode?: number };
 // How a row in doubt is settled with its node: SteeringService's settle (a duplicate, uncertain, or null: the node never
 // started it, so it is judged anew). Without a fleet nobody else knows: uncertain.
 export type SettleInDoubt = (key: string, workerId: string) => Promise<SendResult | null>;
+// A session lane's answer. The fleet hears it as session.answer. A refusal carries the daemon's rpc code.
+export type SessionAskAnswer = (ask: { sessionId: string; actionId: string; text: string; title: string }) => Promise<{ ok: true } | { ok: false; rpcCode: number }>;
 
 // What the escalation service needs of Memory (ADR-0031 round 2): the pending Notes whose Asks it files, and the
 // app's answer to one. A getter, because the hub builds Memory after Decisions; absent, nothing changes.
@@ -156,6 +158,9 @@ export class EscalationService {
   #signin: (() => SignInAsks | null) | null;
   // How long a worker's ask is held from the principal (N2): the constructor's override, else WORKER_ASK_GRACE_MS.
   #workerGraceMs: number;
+  // A session lane's ask is answered with session.answer. The id stays here so a second tap does not ask again.
+  #answerSession: SessionAskAnswer | null = null;
+  #sessionAnswered = new Set<string>();
 
   constructor(p: {
     watch: Watch; ledger: (() => LedgerRead) | null; store: Store; managerName: string;
@@ -209,6 +214,9 @@ export class EscalationService {
   }
 
   subscribe(fn: (b: Board) => void) { this.#listeners.add(fn); return () => this.#listeners.delete(fn); }
+
+  // The fleet client arrives after this service is built. Absent, a session ask has nowhere to go.
+  bindSessionAnswer(answer: SessionAskAnswer): void { this.#answerSession = answer; }
 
   // The board as kept, with each Decision's own provenance via: what the hub records and stores, for callers that
   // count and log rather than show one client (notifications, the brief service). What a client is shown goes through
@@ -552,7 +560,9 @@ export class EscalationService {
       const isManager = w.name === this.#managerName;
       const asker = { kind: isManager ? "manager" as const : "worker" as const, name: isManager ? "Manager" : w.name, workerId: w.id };
       // N2: a worker's ask is held from the principal until the grace has passed since it was asked; the manager's never is.
-      const held = (askedAt: number) => asker.kind === "worker" && now - askedAt < this.#workerGraceMs;
+      // A session lane's ask is the principal's at once. There is no pane for the manager to answer first.
+      const sessionLane = parseSessionLaneId(w.id) !== null;
+      const held = (askedAt: number) => !sessionLane && asker.kind === "worker" && now - askedAt < this.#workerGraceMs;
       const questions = this.#watch.openQuestions(w.id);
       const read = this.#watch.screen(w.id);              // undefined: never read, offline or failed; no news about its menu
       const screen = read ?? "";
@@ -565,7 +575,8 @@ export class EscalationService {
         const first = parts[0];
         out.push({
           ask: {
-            ...base, id: escalationId(`q-${q.questionId ?? q.id}`), title: first?.question ?? q.text,
+            ...base, answerBy: sessionLane ? "words" as const : "screen" as const,
+            id: escalationId(`q-${q.questionId ?? q.id}`), title: first?.question ?? q.text,
             context: parts.length > 1 ? parts.slice(1).map(p => `- ${p.question}`).join("\n") : null, contextKind: "markdown",
             options: (first?.options ?? []).map((o, i) => ({ key: String(i + 1), label: o.label, detail: o.description })),
             askedAt: q.at, messageId: q.id,
@@ -628,6 +639,8 @@ export class EscalationService {
     if (this.#inFlight.has(id)) return { ok: false, problem: "in_progress", item: this.#view(id, a.endpoint.id) };
     this.#inFlight.set(id, null);
     try {
+      // A session answer already given. A new request id would miss #seen, and the daemon must not be asked again.
+      if (this.#sessionAnswered.has(id)) return { ok: false, problem: "changed", item: this.#view(id, a.endpoint.id), rpcCode: -32010 };
       // A repeat of this request's answer in doubt first: whatever became of the ask since — gone from the board, or
       // asked again — it must learn what became of that answer (its row names the answer: this escalation, this choice,
       // as asked when the row was written; round 3.5 of the PR #55 review). Typed there, it is that earlier version's
@@ -672,6 +685,16 @@ export class EscalationService {
       if (!e.asker.workerId) {
         const conflict = e.asker.kind === "manager" && this.#watch.workers().some(w => w.name === this.#managerName && w.conflict);
         return { ok: false, problem: conflict ? "lane_conflict" : "no_pane", item: this.#view(id, a.endpoint.id) };
+      }
+      const sessionLane = parseSessionLaneId(e.asker.workerId);
+      if (sessionLane && this.#answerSession) {
+        const text = choice.kind === "words" ? choice.text : "";
+        const answered = await this.#answerSession({
+          sessionId: sessionLane.sessionId, actionId: e.messageId ?? "", text, title: e.title,
+        });
+        this.#sessionAnswered.add(id);
+        if (!answered.ok) return { ok: false, problem: "changed", item: this.#view(id, a.endpoint.id), rpcCode: answered.rpcCode };
+        return this.#delivered(a, id, choice, key, null);
       }
       // ... and one queued for the manager before the switch went off, still in doubt: it may be queued (E8, ruling 49).
       if (this.#queue?.sendingOf(`hub:${askPrefix(e.id, e)}`).length) {
