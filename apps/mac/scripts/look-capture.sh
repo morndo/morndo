@@ -7,7 +7,8 @@
 # usage: apps/mac/scripts/look-capture.sh <derived-data-dir> <out-dir> [xcodebuild test args...]
 # Needs what ui-test.sh needs, and the screen: the frames are what is on it. With MORNDO_SESSIONS_BIN set (a folder with
 # morndo-sessiond and morndo-keeper), it also starts a session daemon whose agent is the scripted apps/mac/scripts/
-# look-claude.mjs and a stand-in on it, for the chat captures; both are stopped, and their folder removed, at the end.
+# look-claude.mjs and two stand-ins on it (go-to-market and development), for the lane captures; all are stopped, and
+# their folder removed, at the end.
 # LOOK_XCTESTRUN=<file.xctestrun> runs an already built app and test bundle instead of building this tree (the before).
 set -eu
 DERIVED="${1:?derived data dir}"; OUT="${2:?out dir}"; shift 2
@@ -15,8 +16,9 @@ ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
 WORK="$(mktemp -d)"
-LOOK_ROOT=""; DAEMON=""; STANDIN=""; LOOK_HUB=""
+LOOK_ROOT=""; DAEMON=""; STANDIN=""; STANDIN_DEV=""; LOOK_HUB=""; LOOK_HUB_DEV=""
 cleanup() {
+  [ -n "$STANDIN_DEV" ] && kill "$STANDIN_DEV" 2>/dev/null || true
   [ -n "$STANDIN" ] && kill "$STANDIN" 2>/dev/null || true
   [ -n "$STANDIN" ] && sleep 2
   [ -n "$DAEMON" ] && kill "$DAEMON" 2>/dev/null || true
@@ -47,6 +49,11 @@ if [ -n "${MORNDO_SESSIONS_BIN:-}" ]; then
     > "$LOOK_ROOT/standin.out" 2>&1 &
   STANDIN=$!
   LOOK_HUB="$(wait_line "$LOOK_ROOT/standin.out" 's/.*listening on \(http[^ ]*\).*/\1/p')" || { echo "the stand-in did not start" >&2; exit 1; }
+  mkdir -p "$LOOK_ROOT/lanes-dev"
+  node "$ROOT/apps/cockpit-standin/src/main.ts" --module dev --port 0 --sessiond-socket "$SOCKET" --session-cwd "$LOOK_ROOT/lanes-dev" \
+    > "$LOOK_ROOT/standin-dev.out" 2>&1 &
+  STANDIN_DEV=$!
+  LOOK_HUB_DEV="$(wait_line "$LOOK_ROOT/standin-dev.out" 's/.*listening on \(http[^ ]*\).*/\1/p')" || { echo "the development stand-in did not start" >&2; exit 1; }
 fi
 
 STATUS=0
@@ -56,13 +63,13 @@ if [ -n "${LOOK_XCTESTRUN:-}" ]; then
   POOL_PID=$!
   POOL="$(wait_line "$POOL_OUT" 's/.*"pool":"\([^"]*\)".*/\1/p')" || { echo "the stand-in pool did not start" >&2; exit 1; }
   TEST_RUNNER_MORNDO_STANDIN_POOL="$POOL" TEST_RUNNER_MORNDO_NODE="$(command -v node)" TEST_RUNNER_MORNDO_LOOK_DIR="$OUT" \
-    TEST_RUNNER_MORNDO_LOOK_HUB="$LOOK_HUB" xcodebuild test-without-building -xctestrun "$LOOK_XCTESTRUN" -destination 'platform=macOS' \
+    TEST_RUNNER_MORNDO_LOOK_HUB="$LOOK_HUB" TEST_RUNNER_MORNDO_LOOK_HUB_DEV="$LOOK_HUB_DEV" xcodebuild test-without-building -xctestrun "$LOOK_XCTESTRUN" -destination 'platform=macOS' \
     -only-testing:MorndoUITests/LookCaptureTests -only-testing:MorndoUITests/LookChatCaptureTests \
     -only-testing:MorndoUITests/LookNewLaneCaptureTests -only-testing:MorndoUITests/LookDecisionCaptureTests \
     -resultBundlePath "$WORK/look.xcresult" "$@" || STATUS=$?
   kill "$POOL_PID" 2>/dev/null || true
 else
-  TEST_RUNNER_MORNDO_LOOK_DIR="$OUT" TEST_RUNNER_MORNDO_LOOK_HUB="$LOOK_HUB" "$ROOT/apps/mac/scripts/ui-test.sh" "$DERIVED" \
+  TEST_RUNNER_MORNDO_LOOK_DIR="$OUT" TEST_RUNNER_MORNDO_LOOK_HUB="$LOOK_HUB" TEST_RUNNER_MORNDO_LOOK_HUB_DEV="$LOOK_HUB_DEV" "$ROOT/apps/mac/scripts/ui-test.sh" "$DERIVED" \
     -only-testing:MorndoUITests/LookCaptureTests -only-testing:MorndoUITests/LookChatCaptureTests \
     -only-testing:MorndoUITests/LookNewLaneCaptureTests -only-testing:MorndoUITests/LookDecisionCaptureTests \
     -resultBundlePath "$WORK/look.xcresult" "$@" || STATUS=$?
