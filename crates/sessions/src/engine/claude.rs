@@ -89,13 +89,26 @@ pub enum Obligation {
         /// Its subtype, named in the reply.
         subtype: String,
     },
-    /// The interrupt a client requested before the turn started.
+    /// A stop held until its turn started, or its one repeat.
     Interrupt {
         /// The request id to use.
         request_id: String,
         /// The first client that asked.
         by: String,
     },
+}
+
+/// What a stop asked for now does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopPlan {
+    /// A turn runs: the interrupt goes to it now.
+    Now,
+    /// A sent message's turn has not started, and no other turn runs: the stop is held until it starts.
+    Hold,
+    /// A stop is already held for the turn that has not started: nothing changes.
+    Held,
+    /// No turn runs or waits to start: there is nothing to stop.
+    Nothing,
 }
 
 impl Obligation {
@@ -167,6 +180,7 @@ pub struct Checkpoint {
     /// Whether the CLI has shown activity for the current turn. Missing in older checkpoints.
     #[serde(default)]
     turn_started: Option<bool>,
+    /// A stop held for a turn that had not started when it came, until that turn ends.
     #[serde(default)]
     deferred_interrupt: Option<DeferredInterrupt>,
     /// How many sends no result has accounted for yet.
@@ -205,7 +219,28 @@ pub struct Checkpoint {
 struct DeferredInterrupt {
     request_id: String,
     by: String,
+    /// Whether the stop reached the process. From then on it is spent: a later stop is sent as any other.
     written: bool,
+    /// Whether Claude Code answered the written stop. Missing in older checkpoints.
+    #[serde(default)]
+    answered: bool,
+    /// The one repeat, owed when output still streams after Claude Code answered the stop. Missing in older checkpoints.
+    #[serde(default)]
+    repeat: Repeat,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Repeat {
+    #[default]
+    None,
+    Owed,
+    Written,
+}
+
+/// The request id of a held stop's one repeat.
+fn repeat_id(request_id: &str) -> String {
+    format!("{request_id}-again")
 }
 
 /// What a request the runtime sent is for.
@@ -299,8 +334,14 @@ impl ClaudeEngine {
         self.cp.turn_started.unwrap_or(self.cp.running)
     }
 
-    pub(crate) fn has_deferred_interrupt(&self) -> bool {
-        self.cp.deferred_interrupt.is_some()
+    /// What a stop asked for now does. `unrecorded_send` says a message was accepted that the log does not hold yet.
+    pub fn stop_plan(&self, unrecorded_send: bool) -> StopPlan {
+        match &self.cp.deferred_interrupt {
+            Some(stop) if !stop.written => StopPlan::Held,
+            _ if self.turn_started() => StopPlan::Now,
+            _ if self.cp.running || unrecorded_send => StopPlan::Hold,
+            _ => StopPlan::Nothing,
+        }
     }
 
     pub(crate) fn defer_interrupt(&mut self, offset: u64, by: String) {
@@ -308,6 +349,8 @@ impl ClaudeEngine {
             request_id: format!("early-int-{}-{offset}", self.cp.run),
             by,
             written: false,
+            answered: false,
+            repeat: Repeat::None,
         });
     }
 
@@ -336,14 +379,18 @@ impl ClaudeEngine {
                 request_id: format!("init-{}", self.cp.run),
             });
         }
-        if let Some(stop) = &self.cp.deferred_interrupt
-            && self.turn_started()
-            && !stop.written
-        {
-            owed.push(Obligation::Interrupt {
-                request_id: stop.request_id.clone(),
-                by: stop.by.clone(),
-            });
+        if let Some(stop) = &self.cp.deferred_interrupt {
+            if !stop.written && self.turn_started() {
+                owed.push(Obligation::Interrupt {
+                    request_id: stop.request_id.clone(),
+                    by: stop.by.clone(),
+                });
+            } else if stop.repeat == Repeat::Owed {
+                owed.push(Obligation::Interrupt {
+                    request_id: repeat_id(&stop.request_id),
+                    by: stop.by.clone(),
+                });
+            }
         }
         for (request_id, subtype) in &self.cp.unsupported {
             owed.push(Obligation::ReplyUnsupported {
@@ -479,16 +526,27 @@ impl ClaudeEngine {
                 });
             }
             Tag::Interrupt { by } => {
+                let id = serde_json::from_slice::<Value>(&record.data)
+                    .ok()
+                    .and_then(|frame| frame["request_id"].as_str().map(str::to_owned));
+                let mut repeat = false;
                 if let Some(stop) = &mut self.cp.deferred_interrupt
-                    && serde_json::from_slice::<Value>(&record.data)
-                        .is_ok_and(|frame| frame["request_id"] == stop.request_id)
+                    && let Some(id) = id
                 {
-                    stop.written = true;
+                    if id == stop.request_id {
+                        stop.written = true;
+                    } else if id == repeat_id(&stop.request_id) {
+                        stop.repeat = Repeat::Written;
+                        repeat = true;
+                    }
                 }
                 self.cp.interrupted_by = by.clone();
                 // A stop ends the turn. A request still open is cancelled here, so the hub is not left waiting.
                 self.cancel_open(events);
-                events.push(Event::Interrupted { by });
+                // The repeat is the same stop again, already reported when it was first written.
+                if !repeat {
+                    events.push(Event::Interrupted { by });
+                }
             }
             Tag::Answer {
                 action_id,
@@ -614,6 +672,17 @@ impl ClaudeEngine {
         }
     }
 
+    /// Output that streams after Claude Code answered a held stop: it took the stop before it could act on it, so the
+    /// stop is owed once more.
+    fn output_after_stop(&mut self) {
+        if let Some(stop) = &mut self.cp.deferred_interrupt
+            && stop.answered
+            && stop.repeat == Repeat::None
+        {
+            stop.repeat = Repeat::Owed;
+        }
+    }
+
     /// A stand-in message id for a stream that has no `message_start`.
     fn orphan_message(&mut self, offset: u64) -> Option<String> {
         let id = format!("stream-{}-{offset}", self.cp.run);
@@ -638,6 +707,10 @@ impl ClaudeEngine {
                 return;
             }
             let body = &response["response"];
+            // A process that resumes its cut-off turn by itself says so here, before any output.
+            if body["session_state"] == "running" {
+                self.activity();
+            }
             self.cp.subscription_type = body["account"]["subscriptionType"]
                 .as_str()
                 .map(str::to_owned);
@@ -662,6 +735,12 @@ impl ClaudeEngine {
                 subscription_type: self.cp.subscription_type.clone(),
                 permission_mode: body["current_permission_mode"].as_str().map(str::to_owned),
             });
+        } else if let Some(stop) = &mut self.cp.deferred_interrupt
+            && stop.written
+            && stop.request_id == id
+        {
+            // Claude Code took the held stop; output after this means it could not act on it yet.
+            stop.answered = true;
         } else if let Some(awaited) = self.cp.awaiting.remove(id) {
             if !ok {
                 events.push(notice(
@@ -743,31 +822,43 @@ impl ClaudeEngine {
                     });
                 }
                 if let Some(status) = frame["status"].as_str() {
-                    if status == "requesting" && self.cp.running {
-                        self.cp.turn_started = Some(true);
+                    // a request in flight is a running turn, whoever started it
+                    if status == "requesting" {
+                        self.activity();
                     }
                     events.push(Event::ClaudeStatus {
                         status: status.to_owned(),
                     });
                 }
             }
-            Some("api_retry") => events.push(Event::ClaudeRetry {
-                attempt: frame["attempt"].as_u64().unwrap_or(0) as u32,
-                max_retries: frame["max_retries"].as_u64().unwrap_or(0) as u32,
-                delay_ms: frame["retry_delay_ms"].as_f64().unwrap_or(0.0).max(0.0) as u64,
-                error_status: frame["error_status"].as_u64().map(|n| n as u32),
-                error: match &frame["error"] {
-                    Value::Null => None,
-                    Value::String(text) => Some(text.clone()),
-                    other => Some(other.to_string()),
-                },
-            }),
+            Some("api_retry") => {
+                // a request being retried is in flight too
+                self.activity();
+                events.push(Event::ClaudeRetry {
+                    attempt: frame["attempt"].as_u64().unwrap_or(0) as u32,
+                    max_retries: frame["max_retries"].as_u64().unwrap_or(0) as u32,
+                    delay_ms: frame["retry_delay_ms"].as_f64().unwrap_or(0.0).max(0.0) as u64,
+                    error_status: frame["error_status"].as_u64().map(|n| n as u32),
+                    error: match &frame["error"] {
+                        Value::Null => None,
+                        Value::String(text) => Some(text.clone()),
+                        other => Some(other.to_string()),
+                    },
+                });
+            }
             _ => {}
         }
     }
 
     fn stream_event(&mut self, offset: u64, frame: &Value, events: &mut Vec<Event>) {
         self.activity();
+        // A new message or block streams; the end of one cut short by a stop does not count.
+        if matches!(
+            frame["event"]["type"].as_str(),
+            Some("message_start" | "content_block_start" | "content_block_delta")
+        ) {
+            self.output_after_stop();
+        }
         if !frame["parent_tool_use_id"].is_null() {
             return; // a sub-agent's stream; its finished messages arrive as items
         }

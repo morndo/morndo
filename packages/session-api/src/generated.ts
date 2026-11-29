@@ -710,6 +710,13 @@ export type Item =
       truncated?: boolean;
     };
 /**
+ * What a `session.interrupt` did.
+ *
+ * This interface was referenced by `SessionSchemaRoot`'s JSON-Schema
+ * via the `definition` "InterruptOutcome".
+ */
+export type InterruptOutcome = "now" | "at-start" | "nothing";
+/**
  * The kind of an item that is being streamed.
  *
  * This interface was referenced by `SessionSchemaRoot`'s JSON-Schema
@@ -1872,6 +1879,18 @@ export interface InputParams {
    * The session.
    */
   sessionId: string;
+}
+/**
+ * `session.interrupt` result: what the stop did.
+ *
+ * This interface was referenced by `SessionSchemaRoot`'s JSON-Schema
+ * via the `definition` "InterruptResult".
+ */
+export interface InterruptResult {
+  /**
+   * What the stop did. Every server of protocol 1.4.0 or later sends it; an earlier one answered `{}`.
+   */
+  stopped?: InterruptOutcome | null;
 }
 /**
  * `session.item` params.

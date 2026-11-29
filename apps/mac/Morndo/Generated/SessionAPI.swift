@@ -668,6 +668,43 @@ extension SessionAPI {
         var sessionId: String
     }
 
+    /// What a `session.interrupt` did.
+    enum InterruptOutcome: Codable, Hashable, Sendable {
+        case now
+        case atStart
+        case nothing
+        case unknown(String)
+
+        init(from decoder: any Decoder) throws {
+            let tag = try decoder.singleValueContainer().decode(String.self)
+            switch tag {
+            case "now": self = .now
+            case "at-start": self = .atStart
+            case "nothing": self = .nothing
+            default: self = .unknown(tag)
+            }
+        }
+
+        func encode(to encoder: any Encoder) throws {
+            var container = encoder.singleValueContainer()
+            switch self {
+            case .now:
+                try container.encode("now")
+            case .atStart:
+                try container.encode("at-start")
+            case .nothing:
+                try container.encode("nothing")
+            case .unknown(let tag): try container.encode(tag)
+            }
+        }
+    }
+
+    /// `session.interrupt` result: what the stop did.
+    struct InterruptResult: Codable, Hashable, Sendable {
+        /// What the stop did. Every server of protocol 1.4.0 or later sends it; an earlier one answered `{}`.
+        var stopped: InterruptOutcome? = nil
+    }
+
     /// A message a client sent, or a subagent's prompt.
     struct ItemUser: Codable, Hashable, Sendable {
         /// The client name of the connection that sent it; null for a subagent's prompt and anything else Claude
