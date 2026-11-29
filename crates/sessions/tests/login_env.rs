@@ -617,7 +617,9 @@ fn a_restart_after_the_daemon_restarts_uses_the_stored_config_folder() {
         .to_owned();
     assert!(
         wait_until(Duration::from_secs(8), || {
-            fs::read_to_string(&runs).map(|t| t.lines().count() >= 1).unwrap_or(false)
+            fs::read_to_string(&runs)
+                .map(|t| t.lines().count() >= 1)
+                .unwrap_or(false)
         }),
         "the first launch did not record its config folder"
     );
@@ -651,7 +653,9 @@ fn a_restart_after_the_daemon_restarts_uses_the_stored_config_folder() {
         .expect("session.restart");
     assert!(
         wait_until(Duration::from_secs(8), || {
-            fs::read_to_string(&runs).map(|t| t.lines().count() >= 2).unwrap_or(false)
+            fs::read_to_string(&runs)
+                .map(|t| t.lines().count() >= 2)
+                .unwrap_or(false)
         }),
         "the restart after the daemon came back did not launch the CLI"
     );
