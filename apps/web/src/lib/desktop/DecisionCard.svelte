@@ -151,6 +151,11 @@
   </header>
   {#if showTitle}<h3 class="title">{view.title}</h3>{/if}
   {/if}
+  {#if view.answerBy !== "screen" && view.context && view.contextKind === "screen"}
+    <!-- What it will run, as the phone card shows it: a session permission's input, whole, above its Allow and Deny
+         (hub relay round 08). -->
+    <pre class="screen input" data-shown-input>{view.context}</pre>
+  {/if}
   {#if item.status === "open" && view.notice}<p class="sub" role="status">{view.notice}</p>{/if}
   {#if open && session.stale}
     <p class="restated" role="status">{whom[0] ? whom[0].toUpperCase() + whom.slice(1) : whom} restated this brief. <button type="button" class="link" onclick={() => session.showNew()}>Show the new version</button></p>
@@ -332,6 +337,8 @@
     margin: 0; max-height: 220px; overflow: auto; padding: 8px 10px; border-radius: 6px; background: var(--term-bg); color: var(--term-fg);
     font: 12px/17px var(--mono); white-space: pre;
   }
+  /* All of it in view: no scroll box, and a long line wraps rather than run past the card's edge. */
+  .screen.input { max-height: none; overflow: visible; white-space: pre-wrap; overflow-wrap: anywhere; }
   .note { margin: 0; font: 400 13px/18px var(--font); color: var(--muted); }
   .err { margin: 0; font: 400 13px/18px var(--font); color: var(--bad-fg); }
   .top { display: flex; align-items: center; gap: 8px; min-width: 0; }
