@@ -35,6 +35,12 @@ export type FakeSessiond = {
   direct(method: string, params: Record<string, unknown>, by?: string): Promise<unknown>;
   failNext(method: string, error: { code: number; message: string }): void;
   dropNext(method: string): void;
+  /** The next call of `method` is carried out, then the connection drops before its reply. */
+  dropAfterNext(method: string): void;
+  /** The next call of `method` is never answered (and never carried out). */
+  stallNext(method: string): void;
+  /** Runs before the next call of `method` is answered, refused or dropped, with its params. */
+  beforeNext(method: string, f: (params: Record<string, unknown>) => void): void;
   push(sessionId: string, event: Record<string, unknown>): number;
   close(): Promise<void>;
 };
@@ -63,6 +69,9 @@ export async function startFakeSessiond(socketPath: string, o: { refuse?: boolea
   const subscribers = new Map<string, Set<Socket>>();
   const fail = new Map<string, { code: number; message: string }>();
   const drop = new Set<string>();
+  const dropAfter = new Set<string>();
+  const stall = new Set<string>();
+  const before = new Map<string, (params: Record<string, unknown>) => void>();
   let dials = 0;
   let closed = false;
   let afterReply: (() => void) | null = null;
@@ -75,6 +84,9 @@ export async function startFakeSessiond(socketPath: string, o: { refuse?: boolea
     direct: (method, params, by) => rpc(socketPath, method, params, by),
     failNext: (method, error) => { fail.set(method, error); },
     dropNext: method => { drop.add(method); },
+    dropAfterNext: method => { dropAfter.add(method); },
+    stallNext: method => { stall.add(method); },
+    beforeNext: (method, f) => { before.set(method, f); },
     push(sessionId, event) {
       const s = sessions.get(sessionId);
       if (!s) throw new Error(`no session ${sessionId}`);
@@ -136,7 +148,11 @@ export async function startFakeSessiond(socketPath: string, o: { refuse?: boolea
     }
     calls.push({ method, params, id, by: conn.name });
     if (id === null) return;
+    const first = before.get(method);
+    if (first) { before.delete(method); first(params); }
+    if (stall.delete(method)) return;
     if (drop.delete(method)) { conn.socket.destroy(); return; }
+    if (dropAfter.delete(method)) { dispatch(conn, method, params); conn.socket.destroy(); return; }
     const error = fail.get(method);
     if (error) { fail.delete(method); write(conn.socket, { jsonrpc: "2.0", id, error }); return; }
     afterReply = null;

@@ -2,8 +2,9 @@
 // refusal below is the op's own code; today the executor answers unknown_op because the ops are not wired.
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { delimiter, join, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parsePolicy } from "../src/config.ts";
 import type { Reply } from "../src/ops/executor.ts";
@@ -328,6 +329,75 @@ describe("session ops against the daemon", () => {
     }
     expect({ work: existsSync(work), lookalike: existsSync(lookalike), inRoot: existsSync(inRoot) }).toEqual({ work: true, lookalike: true, inRoot: true });
     expect(daemon.calls.filter(c => c.method === "session.remove")).toHaveLength(3);
+  });
+
+  // Hub relay round 07 (F10, the folder ruling): the node never deletes a folder recursively. A create the daemon
+  // refused takes its folder with it only while that folder is empty.
+  it("keeps the folder of a refused create when something is in it, and removes it when it is empty", async () => {
+    const { daemon, h } = await world();
+    daemon.failNext("session.create", { code: -32602, message: "the scripted daemon refuses" });
+    const empty = await h.call("session.create", { as: AS, title: "refused", engine: "claude" }, { key: "hub:refused-empty" });
+    const emptyDir = createdCwd(daemon);
+    daemon.beforeNext("session.create", params => { writeFileSync(join(String(params.cwd), "kept.md"), "work\n"); });
+    daemon.failNext("session.create", { code: -32602, message: "the scripted daemon refuses" });
+    const full = await h.call("session.create", { as: AS, title: "refused-full", engine: "claude" }, { key: "hub:refused-full" });
+    const fullDir = daemon.calls.filter(c => c.method === "session.create").map(c => String(c.params.cwd))[1] ?? "";
+    expect({
+      answers: [empty, full].map(r => (r.ok ? "ok" : `${r.error.code}/${r.error.executed}`)),
+      empty: emptyDir !== null && existsSync(emptyDir),
+      full: existsSync(fullDir) && existsSync(join(fullDir, "kept.md")),
+    }).toEqual({ answers: ["rejected/no", "rejected/no"], empty: false, full: true });
+  });
+
+  // F10: a create whose daemon link dropped may have made the session: its folder stays, the answer is in doubt, and
+  // the same key again answers what became of it.
+  it("keeps the folder of a create whose link dropped, answers in doubt, and answers the session it made to the same key", async () => {
+    const { daemon, h } = await world();
+    daemon.dropAfterNext("session.create");
+    const first = await h.call("session.create", { as: AS, title: "dropped", engine: "claude" }, { key: "hub:dropped" });
+    const cwd = createdCwd(daemon);
+    const made = (await daemon.direct("session.list", {}) as { sessions?: { sessionId: string; cwd: string }[] }).sessions ?? [];
+    const again = await h.call("session.create", { as: AS, title: "dropped", engine: "claude" }, { key: "hub:dropped" });
+    expect({
+      first: first.ok ? "ok" : `${first.error.code}/${first.error.executed}`,
+      kept: cwd !== null && existsSync(cwd),
+      again: again.ok ? (again.result as { sessionId?: unknown }).sessionId : `${again.error.code}/${again.error.executed}`,
+      creates: daemon.calls.filter(c => c.method === "session.create").length,
+    }).toEqual({
+      first: "internal/maybe", kept: true, again: made.find(s => s.cwd === cwd)?.sessionId ?? "no session", creates: 1,
+    });
+  });
+
+  // F10: a create the daemon never answered may have run as well; once the daemon shows no session in its folder, the
+  // same key creates it, and the empty folder from the first try goes.
+  it("keeps the folder of a create the daemon never answered, and creates the session when the same key comes again", async () => {
+    const { daemon, h } = await world();
+    daemon.stallNext("session.create");
+    const first = await h.call("session.create", { as: AS, title: "stalled", engine: "claude" }, { key: "hub:stalled" });
+    const firstDir = createdCwd(daemon);
+    const kept = firstDir !== null && existsSync(firstDir);
+    const again = await h.call("session.create", { as: AS, title: "stalled", engine: "claude" }, { key: "hub:stalled" });
+    const dirs = daemon.calls.filter(c => c.method === "session.create").map(c => String(c.params.cwd));
+    expect({
+      first: first.ok ? "ok" : `${first.error.code}/${first.error.executed}`,
+      kept,
+      again: again.ok ? "ok" : `${again.error.code}/${again.error.executed}`,
+      firstGone: firstDir !== null && !existsSync(firstDir),
+      creates: dirs.length,
+    }).toEqual({ first: "internal/maybe", kept: true, again: "ok", firstGone: true, creates: 2 });
+  });
+
+  // F10's guard: nothing under apps/node-agent/src/sessions deletes a folder recursively. A removal there is rmdir of
+  // a folder without the recursive option: rm and rmSync (which delete a folder only with it), rimraf, a recursive
+  // rmdir and a shell's rm -r all fail it.
+  it("deletes no folder recursively anywhere in the node's session code", () => {
+    const dir = fileURLToPath(new URL("../src/sessions/", import.meta.url));
+    const recursive = /\brmSync\s*\(|\brm\s*\(|\brimraf\b|\brmdir(?:Sync)?\s*\([^)]*recursive|\brm\s+-[a-zA-Z]*[rR]/;
+    const found = readdirSync(dir, { recursive: true }).map(String).filter(f => f.endsWith(".ts")).flatMap(f => {
+      const source = readFileSync(join(dir, f), "utf8");
+      return recursive.test(source) ? [f] : [];
+    });
+    expect(found).toEqual([]);
   });
 
   it("still refuses a named folder that is missing or denied", async () => {
