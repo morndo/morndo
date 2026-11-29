@@ -329,8 +329,8 @@ async fn es3_stop_when_idle_is_a_no_op() {
 
     assert_eq!(
         answer,
-        json!({}),
-        "the idle interrupt keeps its existing reply"
+        json!({"stopped": "nothing"}),
+        "the idle interrupt answers that it stopped nothing"
     );
     assert!(
         !session.seen[..after_idle_stop].iter().any(turn_completed),
