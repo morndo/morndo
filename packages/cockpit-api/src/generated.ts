@@ -2403,9 +2403,13 @@ export interface AppTokenRequest {
    */
   codeVerifier: string;
   /**
-   * Name of the Mac.
+   * Name the app sent. The hub records the name the person approved on the sheet.
    */
   deviceName: string;
+  /**
+   * Install id of this Mac. The same id on a later sign-in replaces that Mac. Absent when the app has none.
+   */
+  installId?: string | null;
 }
 /**
  * Artwork for the cockpit.

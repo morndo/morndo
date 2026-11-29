@@ -326,6 +326,16 @@ export const MIGRATIONS: readonly Migration[] = [
       if (!hasColumn(db, "endpoints", "approved_credential_id")) db.exec("ALTER TABLE endpoints ADD COLUMN approved_credential_id TEXT");
     },
   },
+  {
+    // The Mac's install id, so signing that Mac in again replaces it. Nullable: a phone has none, and an older hub's
+    // INSERT leaves it null.
+    version: 31,
+    name: "app install id: a later sign-in of the same Mac replaces that endpoint",
+    compat: "additive",
+    up: db => {
+      if (!hasColumn(db, "endpoints", "install_id")) db.exec("ALTER TABLE endpoints ADD COLUMN install_id TEXT");
+    },
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

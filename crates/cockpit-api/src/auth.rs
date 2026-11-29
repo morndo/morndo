@@ -20,8 +20,11 @@ pub struct AppTokenRequest {
     pub code: String,
     /// PKCE verifier for that code.
     pub code_verifier: String,
-    /// Name of the Mac.
+    /// Name the app sent. The hub records the name the person approved on the sheet.
     pub device_name: String,
+    /// Install id of this Mac. The same id on a later sign-in replaces that Mac. Absent when the app has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_id: Option<String>,
 }
 
 /// The device token, the app endpoint it belongs to, and the hub's access policy.

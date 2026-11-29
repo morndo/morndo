@@ -489,8 +489,15 @@
           "type": "string"
         },
         "deviceName": {
-          "description": "Name of the Mac.",
+          "description": "Name the app sent. The hub records the name the person approved on the sheet.",
           "type": "string"
+        },
+        "installId": {
+          "description": "Install id of this Mac. The same id on a later sign-in replaces that Mac. Absent when the app has none.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

@@ -34,8 +34,10 @@ export function handleCockpit(req: IncomingMessage, res: ServerResponse, path: s
   }
 }
 
-export function writeCockpitError(res: ServerResponse, headers: Record<string, string>, status: number, code: ErrorCode, detail: string): void {
-  refuse(res, headers, status, code, detail);
+export function writeCockpitError(
+  res: ServerResponse, headers: Record<string, string>, status: number, code: ErrorCode, detail: string, extra: Record<string, string> = {},
+): void {
+  refuse(res, { ...headers, ...extra }, status, code, detail);
 }
 
 function serve(req: IncomingMessage, res: ServerResponse, path: string, http: CockpitHttp): void {

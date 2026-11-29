@@ -545,6 +545,14 @@ export class Store {
     return (this.db.prepare("SELECT * FROM endpoints WHERE kind = 'app' AND approved_credential_id = ? AND revoked_at IS NULL").all(credentialId) as Row[])
       .map(r => this.#endpoint(r));
   }
+  // Active Macs that signed in with this install id. The column is not part of the domain row.
+  appsByInstall(installId: string): Endpoint[] {
+    return (this.db.prepare("SELECT * FROM endpoints WHERE kind = 'app' AND install_id = ? AND revoked_at IS NULL").all(installId) as Row[])
+      .map(r => this.#endpoint(r));
+  }
+  setInstallId(id: string, installId: string): void {
+    this.db.prepare("UPDATE endpoints SET install_id = ? WHERE id = ?").run(installId, id);
+  }
   endpoints(): Endpoint[] {
     return (this.db.prepare("SELECT * FROM endpoints ORDER BY paired_at").all() as Row[]).map(r => this.#endpoint(r));
   }
