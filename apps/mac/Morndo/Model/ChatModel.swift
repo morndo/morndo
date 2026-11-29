@@ -43,9 +43,14 @@ final class ChatModel {
 
     func dismissFailure() { actionFailure = nil }
 
+    /// The engines the workspace connected, for the composers' engine menus.
+    func loadEngines() async {
+        if engines.isEmpty, let models = try? await hub.read(Cockpit.ModelsView.self, "/models") { engines = models.items }
+    }
+
     func load() async {
         guard let place else { return }
-        if engines.isEmpty, let models = try? await hub.read(Cockpit.ModelsView.self, "/models") { engines = models.items }
+        await loadEngines()
         do {
             let loaded = try await hub.read(Cockpit.ThreadView.self, "/threads/\(place.threadId)")
             // The answer may arrive after the person moved on.

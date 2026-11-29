@@ -77,7 +77,9 @@ changing viewers or leaving the hub.
 
 Open a lane from the sidebar. The conversation follows the newest item until you scroll up. Use **Show earlier**
 to load older items and **Jump to latest** to resume following. Return sends a message, Shift-Return inserts a line
-break, and ⌘. interrupts the current turn. If a send fails, its text stays in the composer for retry.
+break, and ⌘. interrupts the current turn; while a turn runs and the composer is empty, its round button is Stop. If a
+send fails, its text stays in the composer for retry. Each tool call is one line in words that opens to what it did (the
+diff, the command and its output); paths show relative to the lane's folder.
 
 New lanes can use Claude Code or a terminal. Claude Code questions and approvals stay above the composer while
 you work. Cut approval requests load their full input before allowing approval. Terminal lanes use SwiftTerm to
@@ -106,3 +108,10 @@ The look rounds compare the app with the mock-up frames (1360 x 860). Two kinds 
   `outreach-wave-2`), so the sidebar's glass shows what is behind the window. The test skips itself unless the runner
   gets `TEST_RUNNER_MORNDO_LOOK_DIR`; Xcode's UI test runner may not write outside its container, so the frames travel as
   attachments of the test result and the script exports them.
+- A lane's chat, real: with `MORNDO_SESSIONS_BIN` set, the same script starts a session daemon whose agent is
+  `scripts/look-claude.mjs` (a scripted Claude Code that plays one made-up lane: thinking, markdown with a code block, a
+  tool call of each kind, a question, a permission for an edit, a slow last answer) and a stand-in on it, and
+  `MorndoUITests/LookChatCaptureTests` saves frames 20 and up: the open question, the conversation's top, the open
+  permission with its diff, the running turn (Stop), the finished one, an edit opened to its diff, the lane's chat
+  floating and kept as a sidebar. `LOOK_XCTESTRUN=<file.xctestrun>` runs another build's app and tests the same way
+  (`xcodebuild build-for-testing` of an earlier commit with this test added), for the before frames.

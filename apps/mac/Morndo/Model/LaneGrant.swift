@@ -8,6 +8,21 @@ enum LaneGrant {
         return lines.joined(separator: "\n")
     }
 
+    /// What "Always allow" grants, short enough for its button: "Write notes/**", "accept edits". Nil when the
+    /// suggestions say nothing a person can read, or say too much for a button (the full sentence goes beside it).
+    static func short(_ suggestions: [SessionAPI.JSONValue?]?) -> String? {
+        let grants: [String] = (suggestions ?? []).compactMap { value in
+            guard case .object(let fields)? = value else { return nil }
+            switch text(fields["type"]) {
+            case "setMode": return text(fields["mode"]).map { mode in LaneApproval.label(mode.replacingOccurrences(of: "acceptEdits", with: "accept edits")) }
+            case "addRules": return rules(fields["rules"]).first.map(LaneApproval.label)
+            default: return nil
+            }
+        }
+        guard grants.count == 1, let grant = grants.first, grant.count <= 28 else { return nil }
+        return grant
+    }
+
     private static func sentence(_ value: SessionAPI.JSONValue) -> String? {
         guard case .object(let fields) = value else { return nil }
         let destination = place(text(fields["destination"]))

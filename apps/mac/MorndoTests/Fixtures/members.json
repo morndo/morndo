@@ -1,0 +1,14 @@
+{
+  "invitations": [],
+  "items": [
+    {
+      "access": [],
+      "email": null,
+      "invitedAt": null,
+      "joinedAt": "2026-11-01T09:00:00+01:00",
+      "owner": false,
+      "person": {"kind": "person", "id": "p-lea", "name": "Lea Brandt", "shortName": "Lea", "avatar": "L", "engine": null, "record": null, "role": null, "skill": null, "state": null, "text": null, "word": null},
+      "role": "GTM associate"
+    }
+  ]
+}

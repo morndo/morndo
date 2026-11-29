@@ -39,6 +39,9 @@ struct BriefPage: View {
 
             column {
                 under(view)
+                // The composer, where the mock-up's frame shows it at rest (its dock floats at the window's foot there,
+                // under the summary): here it stands in the page, so it covers no card and moves with the page.
+                composer
                 VStack(alignment: .leading, spacing: Tokens.Space.sp9) {
                     decisionsCard(view)
                     if !view.burns.isEmpty { burnsCard(view) }
@@ -49,9 +52,18 @@ struct BriefPage: View {
                 .padding(.top, Tokens.Space.sp8)
                 .padding(.bottom, Tokens.Space.sp9)
             }
-            // The mock-up ends the brief with a floating composer ("Tell Morndo what to do", Add files or links, the
-            // engine, a round send button). It comes with the chat round of the look slice (L2), with the chat's own.
         }
+    }
+
+    /// While the chat floats open the composer steps aside and keeps its room, so the page does not move (`.dock`,
+    /// visibility hidden).
+    private var composer: some View {
+        let floating = model.chatOpen && !model.chatDocked
+        return BriefComposer(model: model)
+            .padding(.top, 56)
+            .opacity(floating ? 0 : 1)
+            .allowsHitTesting(!floating)
+            .accessibilityHidden(floating)
     }
 
     /// The centred column the cards sit in: 940 points at most, with room at the sides.
@@ -200,6 +212,47 @@ struct BriefPage: View {
 }
 
 // MARK: - Pieces
+
+/// The brief's composer (`.dock`): "Tell Morndo what to do", the words become a lane filed where it belongs; 720 points
+/// wide at most, centred.
+struct BriefComposer: View {
+    @Bindable var model: AppModel
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(spacing: 8) {
+            if let failure = model.directionFailure {
+                FailureLine(words: failure, id: "brief.composer.failure") { model.dismissDirectionFailure() }
+                    .clipShape(RoundedRectangle(cornerRadius: Tokens.Radius.rLg))
+            }
+            ComposerFrame(
+                focused: focused,
+                addWords: "Add files or links",
+                addID: "brief.add",
+                onAddLink: { model.directionDraft = ComposerLink.appending($0, to: model.directionDraft) },
+                button: .send(enabled: !model.directionDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !model.filingDirection),
+                sendID: "brief.send", stopID: "brief.stop",
+                onSend: { Task { await model.fileDirection() } }
+            ) {
+                TextField("Tell Morndo what to do", text: $model.directionDraft, axis: .vertical)
+                    .textFieldStyle(.plain)
+                    .font(Fonts.sans(Tokens.FontSize.fsLg))
+                    .foregroundStyle(Palette.text)
+                    .lineLimit(1...4)
+                    .focused($focused)
+                    .onSubmit { Task { await model.fileDirection() } }
+                    .padding(.vertical, 9)
+                    .accessibilityIdentifier("brief.composer")
+            } engine: {
+                EngineMenu(chat: model.chat, small: false, id: "brief.model")
+            }
+            .shadow(color: .black.opacity(0.45), radius: 18, y: 10)
+        }
+        .frame(maxWidth: 720)
+        .frame(maxWidth: .infinity)
+        .task { if model.chat.engines.isEmpty { await model.chat.loadEngines() } }
+    }
+}
 
 struct BriefFailureLine: View {
     static let scrollID = "brief.failure.scroll"

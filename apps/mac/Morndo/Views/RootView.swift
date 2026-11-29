@@ -100,6 +100,19 @@ struct PagePane: View {
     }
 
     var body: some View {
+        HStack(spacing: 0) {
+            page
+            if model.chatDocked && model.chatOpen {
+                // Kept as a sidebar: beside the page at the workspace's chat width, the page narrower (`--chat-w`).
+                ChatPanel(model: model, docked: true)
+                    .frame(width: CGFloat(model.workspace?.layout.chatWidth ?? 380))
+                    .transition(.move(edge: .trailing))
+            }
+        }
+        .animation(.easeOut(duration: Tokens.Duration.tMove), value: model.chatDocked && model.chatOpen)
+    }
+
+    private var page: some View {
         ZStack(alignment: .bottomTrailing) {
             VStack(spacing: 0) {
                 Toolbar(model: model)
@@ -121,13 +134,13 @@ struct PagePane: View {
                               id: "shell.link-check", actionID: "notice.link-check.dismiss")
                 }
                 if let lane = model.lane {
-                    LanePage(lane: lane).id(lane.id)
+                    LanePage(lane: lane, topic: model.laneTopic(lane.id), me: model.workspace?.me, people: model.people).id(lane.id)
                 } else {
                     otherPage
                 }
             }
             .background(Palette.bg)
-            if model.chatOpen {
+            if model.chatOpen && !model.chatDocked {
                 FloatingChat(model: model)
                     .transition(.scale(scale: 0.96, anchor: .bottomTrailing).combined(with: .opacity))
             }
@@ -206,27 +219,31 @@ struct Toolbar: View {
             Breadcrumb(parts: model.breadcrumb)
                 .padding(.leading, Tokens.Space.sp3)
             Spacer(minLength: 8)
-            Button { model.toggleChat() } label: {
-                HStack(spacing: 7) {
-                    IconView(name: "chat", size: 13)
-                    Text("Chat").font(Fonts.sans(Tokens.FontSize.fsUi, weight: 500))
-                }
-                .foregroundStyle(model.chatOpen ? Palette.text : Palette.text2)
-                .padding(.leading, 10).padding(.trailing, 12)
-                .frame(height: 30)
-                .background(RoundedRectangle(cornerRadius: Tokens.Radius.rSm).fill(model.chatOpen ? Palette.fill : Palette.surface))
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Chat")
-            .accessibilityValue(model.chatOpen ? "open" : "closed")
-            .accessibilityIdentifier("toolbar.chat")
+            if !model.chatDocked { chatButton }
         }
         .padding(.leading, Tokens.Space.sp2)
         .padding(.trailing, Tokens.Space.sp3)
         .frame(height: Tokens.Size.hBar)
         .background(WindowDragArea())
         .landmark("shell.toolbar")
+    }
+
+    private var chatButton: some View {
+        Button { model.toggleChat() } label: {
+            HStack(spacing: 7) {
+                IconView(name: "chat", size: 13)
+                Text("Chat").font(Fonts.sans(Tokens.FontSize.fsUi, weight: 500))
+            }
+            .foregroundStyle(model.chatOpen ? Palette.text : Palette.text2)
+            .padding(.leading, 10).padding(.trailing, 12)
+            .frame(height: 30)
+            .background(RoundedRectangle(cornerRadius: Tokens.Radius.rSm).fill(model.chatOpen ? Palette.fill : Palette.surface))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Chat")
+        .accessibilityValue(model.chatOpen ? "open" : "closed")
+        .accessibilityIdentifier("toolbar.chat")
     }
 }
 

@@ -52,8 +52,16 @@ final class AppModel {
     private var armComposerOnSheetClose = false
     private var composerClaim = 0
     private(set) var workspace: Cockpit.WorkspaceView?
+    /// Everyone in the workspace (`/members`), when this reader may read it (only the owner may); empty otherwise.
+    private(set) var members: [Cockpit.Member] = []
     private(set) var connection: HubConnection = .connected
     private(set) var chatOpen = false
+    /// The chat kept as a sidebar beside the page, as the workspace's setting says (`chatMode`), until the hub says.
+    private var chatDockedHere: Bool?
+    /// The words of the brief's composer, and whether they are on their way to the hub.
+    var directionDraft = ""
+    private(set) var filingDirection = false
+    private(set) var directionFailure: String?
     private(set) var paletteOpen = false
     private(set) var toast: String?
     /// Said quietly when a link names a place the viewer may not open, or that is not there.
@@ -165,6 +173,7 @@ final class AppModel {
         palette = PaletteModel(hub: next)
         decision = nil
         workspace = nil
+        members = []
         workspaceReadFailure = nil
         feedUpgradeStatus = nil
         connection = .connected
@@ -232,13 +241,29 @@ final class AppModel {
 
     // MARK: Reading
 
+    /// The workspace's people, to name who answered or wrote: the reader and the members.
+    var people: PersonNames { PersonNames(me: workspace?.me, members: members) }
+
+    private func loadMembers() async {
+        let session = self.session
+        guard let view = try? await hub.read(Cockpit.MembersView.self, "/members"), self.session == session else { return }
+        members = view.items
+    }
+
     private func loadWorkspace() async {
+        // The members come on their own: the first reads, and the feed that follows them, keep their pace.
+        Task { await self.loadMembers() }
         let session = self.session
         do {
             let next = try await hub.read(Cockpit.WorkspaceView.self, "/workspace")
             guard self.session == session else { return }
             workspace = next
             workspaceReadFailure = nil
+            if chatDocked && !chatOpen {
+                chat.open(page)
+                chatOpen = true
+                Task { await chat.load() }
+            }
         } catch {
             guard self.session == session else { return }
             workspaceReadFailure = (error as? HubFailure) ?? .unreachable("workspace read failed")
@@ -286,8 +311,11 @@ final class AppModel {
         var tasks: [Task<Void, Never>] = []
         if views.contains(.sidebar) { tasks.append(request(.sidebar) {
             async let sidebar: Void = self.sidebar.load()
+            // Members changing comes to the sidebar (FeedRouter); the names follow.
+            async let members: Void = self.loadMembers()
             await self.lane?.load()
             await sidebar
+            await members
         }) }
         if views.contains(.brief) { tasks.append(request(.brief) { await self.brief.load() }) }
         if views.contains(.queue), page == .decide { tasks.append(request(.queue) { await self.queue.load() }) }
@@ -512,7 +540,8 @@ final class AppModel {
         closeOverlays()
         lane?.close()
         if case .lane(let id) = next {
-            let opened = LaneModel(hub: hub, id: id) { [weak self] in self?.laneUnavailable($0) }
+            let opened = LaneModel(hub: hub, id: id, onUnavailable: { [weak self] in self?.laneUnavailable($0) },
+                                   people: { [weak self] in self?.people ?? PersonNames() })
             if let kept = keptDrafts[id] { opened.draft = kept }
             lane = opened
         } else {
@@ -544,9 +573,16 @@ final class AppModel {
     }
 
     private func closeOverlays() {
-        chatOpen = false
         paletteOpen = false
         newLaneOpen = false
+        // A chat kept as a sidebar stays, on the new page's thread.
+        if chatDocked {
+            chat.open(page)
+            chatOpen = true
+            Task { await chat.load() }
+        } else {
+            chatOpen = false
+        }
     }
 
     /// A pin: a page, a skill macro (opens New lane with the skill filled in), or a link.
@@ -565,12 +601,44 @@ final class AppModel {
         case .brief: ["Brief"] + (brief.view.flatMap { Clock.longDay($0.at) }.map { [$0] } ?? [])
         case .decision: decision?.breadcrumb ?? ["Decide", "Decision"]
         case .topic(let id): [module.name, sidebar.view?.groups.first(where: { $0.id == id })?.name ?? page.title]
-        case .lane(let id): [module.name, sidebar.view?.groups.flatMap(\.lanes).first(where: { $0.id == id })?.title ?? page.title]
+        // "Partnerships / Outreach, wave 2: retail": the lane's topic (or the Manager), then its short title.
+        case .lane(let id): [laneTopic(id) ?? "Manager", laneTitle(id) ?? page.title]
         default: [module.name, page.title]
         }
     }
 
+    /// The topic a lane is filed under, as the sidebar names it.
+    func laneTopic(_ id: Cockpit.LaneId) -> String? {
+        sidebar.view?.groups.first { $0.lanes.contains { $0.id == id } }?.name
+    }
+
+    /// A lane's title as its page shows it: the open lane's own, else the sidebar's, cut short the same way.
+    func laneTitle(_ id: Cockpit.LaneId) -> String? {
+        if let lane, lane.id == id, lane.view != nil { return lane.title }
+        let row = sidebar.view.flatMap { tree in (tree.managerLanes + tree.groups.flatMap(\.lanes)).first { $0.id == id } }
+        return row.map { LaneTitle.short($0.title) }
+    }
+
     // MARK: Chat and palette
+
+    /// Whether the chat stays open as a sidebar beside the page (the mock-up's "Keep as a sidebar").
+    var chatDocked: Bool { chatDockedHere ?? (workspace?.chatMode == .sidebar) }
+
+    /// Keeps the chat as a sidebar, or lets it float again; the workspace remembers the choice.
+    func setChatDocked(_ docked: Bool) {
+        chatDockedHere = docked
+        if docked {
+            paletteOpen = false
+            chat.open(page)
+            chatOpen = true
+            Task { await chat.load() }
+        }
+        Task {
+            _ = try? await hub.send(.prefsSet(.init(chatMode: docked ? .sidebar : .floating)))
+            chatDockedHere = nil
+            await refresh(.workspace)
+        }
+    }
 
     func toggleChat() {
         if chatOpen { chatOpen = false; return }
@@ -580,7 +648,10 @@ final class AppModel {
         Task { await chat.load() }
     }
 
-    func closeChat() { chatOpen = false }
+    func closeChat() {
+        if chatDocked { setChatDocked(false) }
+        chatOpen = false
+    }
 
     /// Opens the chat on the thread of a page (the decision page's "Change something").
     func openChat(on place: Page) {
@@ -606,7 +677,7 @@ final class AppModel {
     @discardableResult
     func escape() -> Bool {
         if paletteOpen { paletteOpen = false; return true }
-        if chatOpen { chatOpen = false; return true }
+        if chatOpen && !chatDocked { chatOpen = false; return true }
         return false
     }
 
@@ -626,6 +697,37 @@ final class AppModel {
         case .pickedEngine, .needsWords, .failed, .busy:
             break
         }
+    }
+
+    /// The brief's composer: the words become a lane, filed where they belong, as the palette files them.
+    func fileDirection() async {
+        let text = directionDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !filingDirection else { return }
+        let current = session
+        filingDirection = true
+        directionFailure = nil
+        defer { if current == session { filingDirection = false } }
+        do {
+            let result = try await hub.send(.laneFile(.init(model: chat.engine, text: text)))
+            guard current == session else { return }
+            if directionDraft.trimmingCharacters(in: .whitespacesAndNewlines) == text { directionDraft = "" }
+            show(toast: result?.receipt.map(receiptWords) ?? "Filed. It shows in the sidebar.")
+            await refresh([.sidebar, .brief])
+        } catch {
+            guard current == session else { return }
+            directionFailure = (error as? HubFailure)?.words(record: "lane") ?? "The hub cannot be reached."
+        }
+    }
+
+    func dismissDirectionFailure() { directionFailure = nil }
+
+    /// "Filed under Partnerships. Sender leads."
+    private func receiptWords(_ receipt: Cockpit.Receipt) -> String {
+        if let place = receipt.filedUnder, place.kind == .topic, let id = place.id,
+           let topic = sidebar.view?.groups.first(where: { $0.id.rawValue == id })?.name {
+            return "Filed under \(topic). \(receipt.lead.shortName) leads."
+        }
+        return "Filed. The Manager keeps it until it knows where it belongs."
     }
 
     func openNewLane(text: String = "") {

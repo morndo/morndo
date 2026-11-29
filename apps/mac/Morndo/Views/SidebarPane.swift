@@ -380,7 +380,8 @@ private struct LaneRow: View {
                     HStack(spacing: 8) {
                         // The column the sign stands in; the sign itself is drawn beside the button.
                         Color.clear.frame(width: 16, height: 16)
-                        Text(lane.title)
+                        // The short title the lane's page shows (look slice, LD2); VoiceOver hears it whole.
+                        Text(LaneTitle.short(lane.title))
                             .font(Fonts.sans(Tokens.FontSize.fsSm, weight: current ? 600 : 400))
                             .lineLimit(1)
                             .truncationMode(.tail)
@@ -430,7 +431,7 @@ private struct LaneSign: View {
 }
 
 /// A ring turning while a lane starts (`.spin`).
-private struct Spinner: View {
+struct Spinner: View {
     let color: Color
     @State private var turning = false
 
