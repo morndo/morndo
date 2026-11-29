@@ -91,3 +91,18 @@ notice. If access is revoked while a lane is open, the app clears the lane and r
 `scripts/standin-proxy.mjs` (a controllable proxy in front of a stand-in: pause, resume, down, up, feed off) and
 `scripts/standin-clocked.mjs` (a stand-in whose demo clock starts at a chosen time) are started by
 `MorndoUITests/Round3Support.swift` and stopped when the test ends.
+
+## Look captures
+
+The look rounds compare the app with the mock-up frames (1360 x 860). Two kinds of capture:
+
+- Drawn, debug builds only: `MORNDO_DEBUG_SCRIPT=<steps> MORNDO_DEBUG_DIR=<dir>` draws the window after each step of a
+  comma list: `brief`, `decide`, `decision:<id>`, `chat`, `palette`, `type:<text>`, `close`, `approve:<id>`,
+  `open:<place>` (`brief`, `decide`, `manager`, `settings`, `skills`, `drafts`, `decision/<id>`, `lane/<id>`,
+  `topic/<id>`, with `gtm/` or `dev/` before it for a module), `newlane` and `change` (Change something on the open
+  decision). It needs no screen recording, and it cannot show what lies behind the window.
+- Real: `scripts/look-capture.sh <derived-data-dir> <out-dir>` runs `MorndoUITests/LookCaptureTests` and saves
+  screenshots of Morndo's own window in each state (the stand-in's go-to-market workspace, decision `d1`, lane
+  `outreach-wave-2`), so the sidebar's glass shows what is behind the window. The test skips itself unless the runner
+  gets `TEST_RUNNER_MORNDO_LOOK_DIR`; Xcode's UI test runner may not write outside its container, so the frames travel as
+  attachments of the test result and the script exports them.

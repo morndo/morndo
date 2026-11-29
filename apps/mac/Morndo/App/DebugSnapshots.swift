@@ -1,9 +1,17 @@
 #if DEBUG
 import AppKit
+import SwiftUI
 
-/// Debug builds only: with MORNDO_DEBUG_SCRIPT set (a comma list of "brief", "decide", "decision:<id>", "chat",
-/// "palette", "type:<text>"), the app walks through those steps and, after each, writes the window's own content to
-/// $MORNDO_DEBUG_DIR/<n>.png. It draws the window's view hierarchy itself, so it needs no screen access.
+/// Debug builds only: with MORNDO_DEBUG_SCRIPT set (a comma list of steps), the app walks through those steps and,
+/// after each, writes the window's own content to $MORNDO_DEBUG_DIR/<n>-<step>.png. It draws the window's view
+/// hierarchy itself, so it needs no screen access; a sheet open on the window is drawn in its place. What lies behind
+/// the window (the sidebar's glass) is not in the window's own content: the frame's slate stands in for it, and
+/// MorndoUITests/LookCaptureTests takes real captures of it.
+///
+/// Steps: "brief", "decide", "decision:<id>", "chat", "palette", "type:<text>", "close", "approve:<id>",
+/// "open:<place>" (any place the app opens: brief, decide, decision/<id>, lane/<id>, topic/<id>, manager, settings,
+/// skills, drafts, with gtm/ or dev/ before it for a module), "newlane" (New lane) and "change" (Change something on
+/// the open decision).
 @MainActor
 enum DebugSnapshots {
     static func runIfRequested(model: AppModel) {
@@ -20,22 +28,81 @@ enum DebugSnapshots {
                 case step == "chat": model.toggleChat()
                 case step == "palette": model.openPalette()
                 case step.hasPrefix("type:"): model.palette.query = String(step.dropFirst(5))
-                case step == "close": _ = model.escape()
+                case step == "close": if model.newLaneOpen { model.newLaneOpen = false } else { _ = model.escape() }
                 case step.hasPrefix("approve:"): await model.brief.approve(Cockpit.DecisionId(String(step.dropFirst(8))))
+                case step.hasPrefix("open:"):
+                    if let place = place(String(step.dropFirst(5))) {
+                        if let module = place.module, module != model.module { await model.switchModule(to: module) }
+                        model.navigate(to: place.page)
+                    }
+                case step == "newlane": model.openNewLane()
+                case step == "change":
+                    if let decision = model.decision {
+                        decision.dismissFailure()
+                        model.openChat(on: decision.page)
+                    }
                 default: break
                 }
                 try? await Task.sleep(for: .seconds(2))
-                write(to: "\(dir)/\(index)-\(step.replacingOccurrences(of: ":", with: "-")).png")
+                write(to: "\(dir)/\(index)-\(step.replacingOccurrences(of: ":", with: "-").replacingOccurrences(of: "/", with: "-")).png")
             }
             if env["MORNDO_DEBUG_QUIT"] != nil { NSApplication.shared.terminate(nil) }
         }
     }
 
+    /// The place an `open:` step names, and the module it names if any.
+    static func place(_ text: String) -> (module: AppModel.Module?, page: Page)? {
+        var parts = text.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        var module: AppModel.Module?
+        if let first = parts.first, let named = AppModel.Module(rawValue: first) {
+            module = named
+            parts.removeFirst()
+        }
+        let page: Page? = switch (parts.first ?? "", parts.count) {
+        case ("brief", 1): .brief
+        case ("decide", 1): .decide
+        case ("manager", 1): .manager
+        case ("settings", 1): .settings
+        case ("skills", 1): .skills
+        case ("drafts", 1): .drafts
+        case ("decision", 2) where !parts[1].isEmpty: .decision(Cockpit.DecisionId(parts[1]))
+        case ("lane", 2) where !parts[1].isEmpty: .lane(Cockpit.LaneId(parts[1]))
+        case ("topic", 2) where !parts[1].isEmpty: .topic(Cockpit.TopicId(parts[1]))
+        default: nil
+        }
+        return page.map { (module, $0) }
+    }
+
     private static func write(to path: String) {
-        guard let view = NSApplication.shared.windows.first(where: { $0.isVisible })?.contentView?.superview ?? NSApplication.shared.windows.first?.contentView,
-              let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+        guard let window = NSApplication.shared.windows.first(where: { $0.isVisible && $0.sheetParent == nil && $0.frame.width >= 400 }),
+              let frameView = window.contentView?.superview ?? window.contentView,
+              let base = cached(frameView) else { return }
+        var layers: [(NSBitmapImageRep, NSPoint)] = [(base, .zero)]
+        if let sheet = window.attachedSheet, let sheetView = sheet.contentView?.superview ?? sheet.contentView, let rep = cached(sheetView) {
+            layers.append((rep, NSPoint(x: sheet.frame.minX - window.frame.minX, y: sheet.frame.minY - window.frame.minY)))
+        }
+        let size = frameView.bounds.size
+        let scale = window.backingScaleFactor
+        guard let out = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: Int(size.width * scale), pixelsHigh: Int(size.height * scale), bitsPerSample: 8,
+            samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ) else { return }
+        out.size = size
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: out)
+        NSColor(Palette.frame).setFill()
+        NSRect(origin: .zero, size: size).fill()
+        for (rep, origin) in layers {
+            rep.draw(in: NSRect(origin: origin, size: rep.size), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        try? out.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+    }
+
+    private static func cached(_ view: NSView) -> NSBitmapImageRep? {
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return nil }
         view.cacheDisplay(in: view.bounds, to: rep)
-        try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+        return rep
     }
 }
 #endif
