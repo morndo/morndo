@@ -33,6 +33,7 @@ pub fn document() -> Value {
         SessionResult,
         SubscribeParams,
         SendParams,
+        InterruptResult,
         SetModelParams,
         SetPermissionModeParams,
         InputParams,

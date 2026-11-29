@@ -458,15 +458,21 @@ fn rate_limits_and_retries_are_events() {
         other => panic!("{other:?}"),
     }
     let retry = rig.out(json!({"type": "system", "subtype": "api_retry", "attempt": 1, "max_retries": 10, "retry_delay_ms": 500, "error_status": 529, "error": "overloaded"}));
+    // a retry is a request in flight: the turn runs, whoever started it
     assert_eq!(
         retry,
-        vec![Event::ClaudeRetry {
-            attempt: 1,
-            max_retries: 10,
-            delay_ms: 500,
-            error_status: Some(529),
-            error: Some("overloaded".into())
-        }]
+        vec![
+            Event::ClaudeRetry {
+                attempt: 1,
+                max_retries: 10,
+                delay_ms: 500,
+                error_status: Some(529),
+                error: Some("overloaded".into())
+            },
+            Event::State {
+                state: SessionState::Running
+            }
+        ]
     );
 }
 

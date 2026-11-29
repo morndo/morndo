@@ -13,8 +13,8 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use session_api::{
     AnswerParams, ClaudeInfo, CreateParams, Engine, ErrorCode, ErrorObject, Event, EventEnvelope,
-    Item, NoticeLevel, RequestId, Response, SessionInfo, SessionState, SubscribeMode,
-    SubscribeResult, Timestamp,
+    InterruptOutcome, InterruptResult, Item, NoticeLevel, RequestId, Response, SessionInfo,
+    SessionState, SubscribeMode, SubscribeResult, Timestamp,
 };
 use tokio::io::AsyncWriteExt;
 use tokio::net::UnixStream;
@@ -23,7 +23,7 @@ use tokio::sync::{mpsc, oneshot};
 use super::launch::{self, Context};
 use super::outq::OutQueue;
 use crate::engine::answer::{AnswerError, map_answer};
-use crate::engine::claude::{ClaudeEngine, Obligation, Tag};
+use crate::engine::claude::{ClaudeEngine, Obligation, StopPlan, Tag};
 use crate::engine::pty::PtyEngine;
 use crate::keeper::log::{Channel, LogReader, Record};
 use crate::keeper::proto::{FromKeeper, SpawnSpec, ToKeeper};
@@ -199,6 +199,33 @@ struct Inflight {
     tag: Vec<u8>,
     data: Vec<u8>,
     reply: Option<Reply>,
+    /// What the reply says once the write is in the keeper's log.
+    done: Value,
+    user: bool,
+}
+
+/// A command that waits until a reconnected keeper's backlog has been read, so it is not decided on an old record.
+/// They are taken in the order they came: a stop that came before a message is decided before the message counts.
+enum AfterCatchUp {
+    Send(String, String, Reply),
+    Answer(AnswerParams, String, Reply),
+    Interrupt(String, Reply),
+}
+
+impl AfterCatchUp {
+    fn refuse(self, message: &str) {
+        let (Self::Send(_, _, reply) | Self::Answer(_, _, reply) | Self::Interrupt(_, reply)) =
+            self;
+        let _ = reply.send(Err(err(ErrorCode::NotRunning, message)));
+    }
+}
+
+/// The answer to `session.interrupt`.
+fn stopped(outcome: InterruptOutcome) -> Value {
+    serde_json::to_value(InterruptResult {
+        stopped: Some(outcome),
+    })
+    .unwrap_or(Value::Null)
 }
 
 struct Sub {
@@ -216,7 +243,7 @@ struct Pending {
     events: Vec<Event>,
     cursor: Option<LogCursor>,
     durable: bool,
-    acks: Vec<Reply>,
+    acks: Vec<(Reply, Value)>,
     started: bool,
 }
 
@@ -253,7 +280,7 @@ struct Actor {
     resolving: HashSet<String>,
     held: Vec<Held>,
     stopping: bool,
-    waiting_answers: Vec<(AnswerParams, String, Reply)>,
+    after_catch_up: Vec<AfterCatchUp>,
     issued: HashSet<String>,
     env: BTreeMap<String, String>,
     request_counter: u64,
@@ -384,7 +411,7 @@ pub async fn create(
         resolving: HashSet::new(),
         held: Vec::new(),
         stopping: false,
-        waiting_answers: Vec::new(),
+        after_catch_up: Vec::new(),
         issued: HashSet::new(),
         env,
         request_counter: 0,
@@ -484,7 +511,7 @@ pub async fn recover(ctx: Arc<Context>, dir: SessionDir) -> anyhow::Result<Sessi
         resolving: HashSet::new(),
         held: held_messages,
         stopping: false,
-        waiting_answers: Vec::new(),
+        after_catch_up: Vec::new(),
         issued: HashSet::new(),
         env,
         request_counter: 0,
@@ -956,9 +983,10 @@ impl Actor {
                 .inflight
                 .front()
                 .is_some_and(|f| f.tag == record.tag && f.data == record.data)
-            && let Some(reply) = self.inflight.pop_front().and_then(|f| f.reply)
+            && let Some(flight) = self.inflight.pop_front()
+            && let Some(reply) = flight.reply
         {
-            pending.acks.push(reply);
+            pending.acks.push((reply, flight.done));
         }
         if record.channel == Channel::Start {
             pending.started = true;
@@ -1029,8 +1057,8 @@ impl Actor {
                 ),
             }
         }
-        for reply in pending.acks.drain(..) {
-            let _ = reply.send(Ok(json!({})));
+        for (reply, done) in pending.acks.drain(..) {
+            let _ = reply.send(Ok(done));
         }
         self.resolving
             .retain(|id| self.projection.pending().iter().any(|a| &a.action_id == id));
@@ -1109,8 +1137,8 @@ impl Actor {
                 let _ = reply.send(Err(err(ErrorCode::NotRunning, "the session was restarted")));
             }
         }
-        for (_, _, reply) in std::mem::take(&mut self.waiting_answers) {
-            let _ = reply.send(Err(err(ErrorCode::NotRunning, "the session was restarted")));
+        for command in std::mem::take(&mut self.after_catch_up) {
+            command.refuse("the session was restarted");
         }
     }
 
@@ -1123,8 +1151,8 @@ impl Actor {
                 let _ = reply.send(Err(err(ErrorCode::NotRunning, "the session ended")));
             }
         }
-        for (_, _, reply) in std::mem::take(&mut self.waiting_answers) {
-            let _ = reply.send(Err(err(ErrorCode::NotRunning, "the session ended")));
+        for command in std::mem::take(&mut self.after_catch_up) {
+            command.refuse("the session ended");
         }
         self.resolving.clear();
         self.answer_restart();
@@ -1155,10 +1183,20 @@ impl Actor {
         if self.link.is_none() || self.cursor.offset < self.caught_up_to {
             return;
         }
+        if !self.has_unrecorded_send()
+            && let Eng::Claude(engine) = &mut self.eng
+            && !engine.turn_running()
+        {
+            // An in-flight send that never made the keeper log cannot be recovered with its stop.
+            engine.clear_deferred_interrupt();
+        }
         let owed = self.eng.obligations();
         let keys: HashSet<String> = owed.iter().map(|o| format!("{o:?}")).collect();
         self.issued.retain(|key| keys.contains(key));
         for obligation in owed {
+            if self.stopping && matches!(obligation, Obligation::Interrupt { .. }) {
+                continue;
+            }
             let key = format!("{obligation:?}");
             if self.issued.contains(&key) {
                 continue;
@@ -1170,7 +1208,7 @@ impl Actor {
             }
             self.write(tag, line, None);
         }
-        self.flush_answers();
+        self.flush_after_catch_up();
         self.release_held();
     }
 
@@ -1179,13 +1217,21 @@ impl Actor {
         self.link.is_none() || self.cursor.offset >= self.caught_up_to
     }
 
-    /// Takes the answers that waited for the catch-up after a restart.
-    fn flush_answers(&mut self) {
-        if self.waiting_answers.is_empty() || !self.caught_up() {
+    fn has_unrecorded_send(&self) -> bool {
+        !self.held.is_empty() || self.inflight.iter().any(|flight| flight.user)
+    }
+
+    /// Takes the messages, answers and stops that waited for the catch-up after a restart, in the order they came.
+    fn flush_after_catch_up(&mut self) {
+        if self.after_catch_up.is_empty() || !self.caught_up() {
             return;
         }
-        for (params, by, reply) in std::mem::take(&mut self.waiting_answers) {
-            self.answer(params, by, reply);
+        for command in std::mem::take(&mut self.after_catch_up) {
+            match command {
+                AfterCatchUp::Send(text, by, reply) => self.send(text, by, reply),
+                AfterCatchUp::Answer(params, by, reply) => self.answer(params, by, reply),
+                AfterCatchUp::Interrupt(by, reply) => self.interrupt(by, reply),
+            }
         }
     }
 
@@ -1209,6 +1255,11 @@ impl Actor {
     // ---- writing to the process
 
     fn write(&mut self, tag: Tag, line: String, reply: Option<Reply>) {
+        self.write_answering(tag, line, reply, json!({}));
+    }
+
+    /// Writes to the process; `reply`, once the write is in the keeper's log, gets `done`.
+    fn write_answering(&mut self, tag: Tag, line: String, reply: Option<Reply>, done: Value) {
         let Some(link) = &self.link else {
             if let Some(reply) = reply {
                 let _ = reply.send(Err(err(
@@ -1218,11 +1269,14 @@ impl Actor {
             }
             return;
         };
+        let user = matches!(tag, Tag::User { .. });
         let (tag, data) = (tag.encode(), line.into_bytes());
         self.inflight.push_back(Inflight {
             tag: tag.clone(),
             data: data.clone(),
             reply,
+            done,
+            user,
         });
         if link.tx.send(ToKeeper::Write { tag, data }).is_err()
             && let Some(flight) = self.inflight.pop_back()
@@ -1357,23 +1411,7 @@ impl Actor {
             }
             Cmd::Send { text, by, reply } => self.send(text, by, reply),
             Cmd::Answer { params, by, reply } => self.answer(params, by, reply),
-            Cmd::Interrupt { by, reply } => {
-                let outcome = self.claude().map(|_| ()).and_then(|()| self.require_open());
-                match outcome {
-                    Err(e) => {
-                        let _ = reply.send(Err(e));
-                    }
-                    Ok(()) => {
-                        let id = self.next_request_id("int");
-                        let frame = json!({"type": "control_request", "request_id": id, "request": {"subtype": "interrupt"}});
-                        self.write(
-                            Tag::Interrupt { by: Some(by) },
-                            format!("{frame}\n"),
-                            Some(reply),
-                        );
-                    }
-                }
-            }
+            Cmd::Interrupt { by, reply } => self.interrupt(by, reply),
             Cmd::SetModel { model, reply } => {
                 let outcome = self.claude().map(|_| ()).and_then(|()| self.require_open());
                 match outcome {
@@ -1506,6 +1544,12 @@ impl Actor {
     }
 
     fn send(&mut self, text: String, by: String, reply: Reply) {
+        if !self.caught_up() {
+            // a stop that came first waits for the backlog too, and must be decided before this message counts
+            self.after_catch_up
+                .push(AfterCatchUp::Send(text, by, reply));
+            return;
+        }
         let outcome = self.claude().map(|e| e.input_closed()).and_then(|closed| {
             if closed || self.is_final() || self.stopping {
                 Err(err(ErrorCode::NotRunning, "the session is not running"))
@@ -1551,10 +1595,74 @@ impl Actor {
         }
     }
 
+    fn interrupt(&mut self, by: String, reply: Reply) {
+        if !self.caught_up() {
+            // a turn the keeper logged while no daemon read it must count first: wait until the backlog is read
+            self.after_catch_up.push(AfterCatchUp::Interrupt(by, reply));
+            return;
+        }
+        if let Err(error) = self.require_open() {
+            let _ = reply.send(Err(error));
+            return;
+        }
+        let unrecorded = self.has_unrecorded_send();
+        let Eng::Claude(engine) = &mut self.eng else {
+            let _ = reply.send(Err(err(
+                ErrorCode::WrongEngine,
+                "this method is for claude sessions",
+            )));
+            return;
+        };
+        match engine.stop_plan(unrecorded) {
+            StopPlan::Nothing => {
+                let _ = reply.send(Ok(stopped(InterruptOutcome::Nothing)));
+                return;
+            }
+            StopPlan::Held => {
+                let _ = reply.send(Ok(stopped(InterruptOutcome::AtStart)));
+                return;
+            }
+            StopPlan::Now => {
+                let request_id = self.next_request_id("int");
+                let (tag, line) = Obligation::Interrupt { request_id, by }.line();
+                self.write_answering(tag, line, Some(reply), stopped(InterruptOutcome::Now));
+                return;
+            }
+            StopPlan::Hold => {}
+        }
+
+        // Record acceptance before replying so a restarted daemon still owes this interrupt.
+        engine.defer_interrupt(self.cursor.offset, by);
+        let checkpoint = self.eng.checkpoint();
+        let outcome = self.log.append(Batch {
+            cursor: Some(self.cursor),
+            checkpoint: Some(checkpoint.clone()),
+            durable: true,
+            ..Batch::default()
+        });
+        let result = match outcome {
+            Ok(_) => {
+                self.saved_checkpoint = checkpoint;
+                Ok(stopped(InterruptOutcome::AtStart))
+            }
+            Err(error) => {
+                if let Eng::Claude(engine) = &mut self.eng {
+                    engine.clear_deferred_interrupt();
+                }
+                Err(err(
+                    ErrorCode::Internal,
+                    format!("cannot keep the interrupt: {error}"),
+                ))
+            }
+        };
+        let _ = reply.send(result);
+    }
+
     fn answer(&mut self, params: AnswerParams, by: String, reply: Reply) {
         if !self.caught_up() {
             // an answer the keeper logged before a crash must count first: wait until the backlog is read
-            self.waiting_answers.push((params, by, reply));
+            self.after_catch_up
+                .push(AfterCatchUp::Answer(params, by, reply));
             return;
         }
         let gone = || {

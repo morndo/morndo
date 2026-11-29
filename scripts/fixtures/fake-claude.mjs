@@ -14,7 +14,7 @@
 // prove what the runtime sent. It never writes the value of an environment variable anywhere, only whether it is set
 // and its SHA-256.
 
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -230,6 +230,11 @@ const scenarios = {
     await streamText(`echo: ${turn.text}`);
     await result("success", `echo: ${turn.text}`);
   },
+  async "hold-start"() {
+    // Give the daemon a chance to act on the start before the test releases assistant output.
+    while (!turn.aborted && !existsSync(`${base}.release-output`)) await sleep(10);
+    if (!turn.aborted) await scenarios.echo();
+  },
   async permissionfold() {
     // a permission whose answer is awaited while more messages arrive: they are folded into this turn
     const input = { file_path: `${process.cwd()}/fold.txt`, content: "x\n" };
@@ -324,6 +329,16 @@ const scenarios = {
     await streamText(`content intact: ${intact}`);
     await result("success", `content intact: ${intact}`);
   },
+  async "start-with"() {
+    // a turn that began with the one start signal the test chose (see runTurn); it answers once <id>.go-output exists
+    await gate("go-output");
+    if (!turn.aborted) await scenarios.echo();
+  },
+  async "deaf-start"() {
+    // the same, after ignoring the first interrupt (see onLine); its answer then streams slowly, one tick per 150 ms
+    await gate("go-output");
+    if (!turn.aborted) await scenarios.count(30);
+  },
   async bigresults(arg) {
     // many large tool results, so the conversation grows past what one snapshot line may hold
     const n = Number(arg ?? 45);
@@ -338,14 +353,79 @@ const scenarios = {
 };
 
 const textOf = msg => { const c = msg.message?.content; return typeof c === "string" ? c : (c ?? []).filter(x => x.type === "text").map(x => x.text).join(""); };
+
+// Turns the tests start one signal at a time. "SCENARIO start-with <signal>" and "SCENARIO deaf-start <signal>" write
+// <id>.waiting-start, wait for <id>.go-start, send only that start signal, then a rate_limit_event as a fence the test
+// can wait for, and write <id>.signalled. A deaf-start turn ignores the first interrupt it gets, the way an agent does
+// that takes an interrupt before it can act on it: answered as when idle, written down as <id>.ignored. A process started
+// with --resume and CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1 while <id>.resume names a signal resumes its cut-off turn by
+// itself, with no user message, as Claude Code 2.1.332 did in recorded run 3: "handshake" sends command_lifecycle
+// "started" for a command the runtime never sent and answers initialize with session_state "running"; any other signal
+// answers "idle" and then starts the turn with that signal alone. Either way it sends the fence, writes <id>.resumed and
+// answers once <id>.go-resumed exists. With --model=hold-handshake, initialize waits for <id>.go-handshake after writing
+// <id>.waiting-handshake.
+const START_SIGNALS = {
+  init: () => systemInit(),
+  requesting: () => out({ type: "system", subtype: "status", status: "requesting", ...common() }),
+  lifecycle: () => out({ type: "command_lifecycle", command_uuid: turn?.uuids?.[0] ?? uuid(), state: "started", ...common() }),
+  retry: () => out({ type: "system", subtype: "api_retry", attempt: 1, max_retries: 10, retry_delay_ms: 500, error_status: 529, error: "overloaded", ...common() }),
+};
+const CHOSEN_START = new Set(["start-with", "deaf-start"]);
+async function gate(name) {
+  while (!turn?.aborted && !existsSync(`${base}.${name}`)) await sleep(10);
+  rmSync(`${base}.${name}`, { force: true });
+}
+async function fence(marker) {
+  await out({ type: "rate_limit_event", rate_limit_info: { status: "allowed", rateLimitType: "five_hour", resetsAt: 1796043600, unifiedWindows: { five_hour: { utilization: 0.1, resetsAt: 1796043600, status: "allowed" } } }, ...common() });
+  writeFileSync(`${base}.${marker}`, "");
+}
+function resumedSignal() {
+  const path = `${base}.resume`;
+  if (!resume || process.env.CLAUDE_CODE_RESUME_INTERRUPTED_TURN !== "1" || !existsSync(path)) return undefined;
+  const signal = readFileSync(path, "utf8").trim();
+  rmSync(path, { force: true });
+  return signal;
+}
+async function runResumed(signal) {
+  if (signal !== "handshake") {
+    busy = true;
+    turn = { aborted: false, text: "", uuids: [], folded: [] };
+    await START_SIGNALS[signal]?.();
+  }
+  await fence("resumed");
+  try {
+    await gate("go-resumed");
+    if (!turn.aborted) { await streamText("The resumed turn went on."); await result("success", "The resumed turn went on."); }
+  } finally {
+    turn = null; busy = false;
+    const next = queue.splice(0);
+    if (next.length) void runTurn(next);
+  }
+}
+
 async function runTurn(msgs) {
   busy = true;
   const text = msgs.map(textOf).join("\n");
-  turn = { aborted: false, text, uuids: msgs.map(m => m.uuid).filter(Boolean), folded: [] };
-  await systemInit();
-  await out({ type: "system", subtype: "status", status: "requesting", ...common() });
   const m = /^SCENARIO\s+(\S+)(?:\s+(\S+))?/.exec(text.trim());
   const name = m && Object.hasOwn(scenarios, m[1]) ? m[1] : "echo";
+  if (name === "hold-start") {
+    // The send has reached the CLI, but interrupt still sees no active turn.
+    writeFileSync(`${base}.held-start`, "");
+    while (!existsSync(`${base}.release-start`)) await sleep(10);
+  }
+  if (CHOSEN_START.has(name)) {
+    writeFileSync(`${base}.waiting-start`, "");
+    await gate("go-start");
+  }
+  turn = { aborted: false, text, uuids: msgs.map(m => m.uuid).filter(Boolean), folded: [] };
+  if (CHOSEN_START.has(name)) {
+    turn.deaf = name === "deaf-start";
+    await START_SIGNALS[m?.[2]]?.();
+    await fence("signalled");
+  } else {
+    await systemInit();
+    await out({ type: "system", subtype: "status", status: "requesting", ...common() });
+  }
   try { await scenarios[name](m?.[2]); }
   finally {
     turn = null; busy = false;
@@ -366,15 +446,33 @@ async function onLine(line) {
     if (req.subtype === "initialize") {
       const slow = /^slow-start-(\d+)s$/.exec(flag("--model") ?? "");
       if (slow) await sleep(Number(slow[1]) * 1000);
+      if (model === "hold-handshake") {
+        writeFileSync(`${base}.waiting-handshake`, "");
+        while (!existsSync(`${base}.go-handshake`)) await sleep(10);
+      }
+      const resumed = resumedSignal();
+      if (resumed === "handshake") {
+        busy = true;
+        turn = { aborted: false, text: "", uuids: [], folded: [] };
+        await out({ type: "command_lifecycle", command_uuid: uuid(), state: "started", ...common() });
+      }
       initialized = true;
       await out({ type: "control_response", response: { subtype: "success", request_id: msg.request_id, response: {
         account: { email: "owner@example.test", organization: "Example Org", subscriptionType: "Claude Max", apiProvider: "firstParty" },
         models: [{ value: "default" }, { value: "opus" }, { value: "sonnet" }, { value: "haiku" }], current_permission_mode: permissionMode,
         capabilities: CAPABILITIES, claude_code_version: "2.1.332-fake", session_state: busy ? "running" : "idle", pending_permission_requests: [], pid: process.pid,
       } } });
+      if (resumed) void runResumed(resumed);
       return;
     }
     if (req.subtype === "interrupt") {
+      if (turn?.deaf) {
+        // a deaf-start turn takes this interrupt before it can act on it: answered as when idle, and it runs on
+        turn.deaf = false;
+        await out({ type: "control_response", response: { subtype: "success", request_id: msg.request_id, response: { still_queued: [] } } });
+        writeFileSync(`${base}.ignored`, "");
+        return;
+      }
       if (turn) {
         turn.aborted = true;
         for (const [rid, p] of pending) { pending.delete(rid); p.resolve({ behavior: "deny", message: "interrupted" }); }

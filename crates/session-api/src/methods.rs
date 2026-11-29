@@ -95,6 +95,29 @@ pub struct SendParams {
     pub text: String,
 }
 
+/// `session.interrupt` result: what the stop did.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct InterruptResult {
+    /// What the stop did. Every server of protocol 1.4.0 or later sends it; an earlier one answered `{}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<InterruptOutcome>,
+}
+
+/// What a `session.interrupt` did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum InterruptOutcome {
+    /// A turn was running, and the interrupt went to it now. A message queued behind it runs next.
+    Now,
+    /// A sent message's turn had not started and no other turn was running. The stop is kept and goes to that turn the
+    /// moment it starts; a second stop for the same turn changes nothing.
+    AtStart,
+    /// No turn was running and no sent message was waiting for its turn. Nothing was sent, and no `interrupted` event
+    /// was made.
+    Nothing,
+}
+
 /// `session.setModel` params.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
