@@ -240,6 +240,38 @@ describe("the session subscription socket", () => {
     b.close();
   });
 
+  // Hub relay round 05's ruling: the daemon's time for each event reaches every client, live and in a joiner's replay.
+  it("passes each event's daemon time to its clients, and to a joiner caught up from the ring", async () => {
+    const fleet = await startTestFleet();
+    const agent = await fleet.online("pc", { caps: CAPS });
+    const a = await openSessions(fleet.config.socketPath);
+    a.send({ t: "sub", node: "pc", sessionId: SID });
+    const end = Date.now() + 2000;
+    let sub: Record<string, unknown> | undefined;
+    while (Date.now() < end && !sub) {
+      sub = frames(agent).find(m => m.t === "session.sub" && m.sessionId === SID);
+      if (!sub) await delay(20);
+    }
+    const subId = String(sub?.subId);
+    const at = "2026-11-29T06:12:30.123Z";
+    agent.send({ v: 1, t: "ev.session.snapshot", subId, snapshot: { session: { lastSeq: 0 } } });
+    agent.send({ v: 1, t: "ev.session", subId, seq: 1, event: { type: "state", state: "running" }, at });
+    agent.send({ v: 1, t: "ev.session", subId, seq: 2, event: { type: "state", state: "idle" } });
+    const until = Date.now() + 2000;
+    while (Date.now() < until && !a.received.some(m => m.t === "ev" && m.seq === 2)) await delay(20);
+    const b = await openSessions(fleet.config.socketPath);
+    b.send({ t: "sub", node: "pc", sessionId: SID, fromSeq: 1 });
+    const later = Date.now() + 2000;
+    while (Date.now() < later && !b.received.some(m => m.t === "ev" && m.seq === 2)) await delay(20);
+    const times = (sock: { received: Record<string, unknown>[] }) => sock.received.filter(m => m.t === "ev").map(m => ({ seq: m.seq, at: m.at ?? null }));
+    expect({ live: times(a), joiner: times(b) }).toEqual({
+      live: [{ seq: 1, at }, { seq: 2, at: null }],
+      joiner: [{ seq: 1, at }, { seq: 2, at: null }],
+    });
+    a.close();
+    b.close();
+  });
+
   it("grants the node more credit as its clients drain", async () => {
     const fleet = await startTestFleet();
     const agent = await fleet.online("pc", { caps: CAPS });

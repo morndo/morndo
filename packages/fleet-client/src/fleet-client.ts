@@ -98,6 +98,9 @@ function dialing(): { agent: Agent; code(): string } {
   return { agent, code: () => seen.code };
 }
 const MAX_ANSWER_BYTES = 8 << 20;           // the largest JSON answer read: every node's lanes, say
+// One frame of a session stream: an event can be as large as one message from its node (LIMITS.partMessageBytes, a
+// tool's whole input, say), and the fleet passes it whole with the stream's own fields around it.
+const MAX_SESSION_FRAME_BYTES = LIMITS.partMessageBytes + (1 << 20);
 const DEFAULT_TIMEOUT_MS = 5000;
 // The fleet answers an op's deadline itself (`timeout`, counted from when it queued the op); the client waits that long
 // plus this, so a slow node is the fleet's `timeout`, and only a fleet that doesn't answer at all is FleetUnavailable.
@@ -483,11 +486,12 @@ export class FleetClient {
 
   // One session's stream (ADR-0046, WS /v1/sessions). A dropped socket subscribes again from the last seq handed on,
   // plus one. A snapshot that names the session's lastSeq moves that floor, so events it already holds are not handed
-  // again. `removed` ends the stream. `close` stops the reconnects.
+  // again. `removed` ends the stream. `close` stops the reconnects. An event's `at` is the daemon's time for it, as
+  // the node and the fleet passed it on; absent when a node from before it sent none.
   sessions(o: {
     node: string; sessionId: string; fromSeq?: number;
     onSnapshot: (snapshot: unknown) => void;
-    onEvent: (ev: { seq: number; event: unknown }) => void;
+    onEvent: (ev: { seq: number; event: unknown; at?: string }) => void;
     onEnd: (end: { reason: string }) => void;
   }): { close(): void; lastSeq(): number | null } {
     let stopped = false;
@@ -497,7 +501,7 @@ export class FleetClient {
     let lastSeq: number | null = null;
     const connect = () => {
       if (stopped) return;
-      const ws = new WebSocket("ws://fleet/v1/sessions", { maxPayload: MAX_ANSWER_BYTES, headers: this.#headers, createConnection: () => createConnection(this.#socketPath) });
+      const ws = new WebSocket("ws://fleet/v1/sessions", { maxPayload: MAX_SESSION_FRAME_BYTES, headers: this.#headers, createConnection: () => createConnection(this.#socketPath) });
       socket = ws;
       ws.on("open", () => {
         failures = 0;
@@ -520,7 +524,7 @@ export class FleetClient {
           } else if (v.t === "ev" && typeof v.seq === "number") {
             if (lastSeq !== null && v.seq <= lastSeq) return;
             lastSeq = v.seq;
-            o.onEvent({ seq: v.seq, event: v.event });
+            o.onEvent({ seq: v.seq, event: v.event, ...(typeof v.at === "string" ? { at: v.at } : {}) });
           } else if (v.t === "end") {
             const reason = typeof v.reason === "string" ? v.reason : "resync";
             if (reason === "removed") { stopped = true; ws.close(); }
