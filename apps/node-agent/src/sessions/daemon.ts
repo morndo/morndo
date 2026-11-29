@@ -2,11 +2,11 @@
 // `morndo-node` for the agent's own inventory and subscriptions. The socket is the daemon's own default: never a
 // flag, and this process never binds it.
 import { randomBytes } from "node:crypto";
-import { accessSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, realpathSync, rmSync, statSync, watch, type FSWatcher } from "node:fs";
+import { accessSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, realpathSync, rmdirSync, rmSync, statSync, watch, type FSWatcher } from "node:fs";
 import { createConnection, type Socket } from "node:net";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { deniedBy, denyConfigFromEnv, denyRoots, resolvedRoots } from "@morndo/node-ops";
-import { formatSessionLaneId, LIMITS, OP_RESULTS, parseBody, sessionTitle, type AgentMessage, type FleetMessage, type OpArgs, type OpResult, type SessionSummary } from "@morndo/protocol";
+import { formatSessionLaneId, LIMITS, OP_RESULTS, parseBody, SESSION_EVENT_AT, sessionTitle, type AgentMessage, type FleetMessage, type OpArgs, type OpResult, type SessionSummary } from "@morndo/protocol";
 import type { Spool } from "../relay/spool.ts";
 import { effect, fail, ok, read, type OpTable, type Outcome } from "../ops/executor.ts";
 
@@ -23,6 +23,8 @@ const UNKNOWN_SESSION = -32001;
 const SESSION_READS = ["session.list", "session.get", "session.history", "session.item", "session.action"] as const;
 // Inventory sessions stay well inside the 512 KiB frame, with room left for the tmux panes.
 const SESSIONS_BUDGET = 200_000;
+// The name #freshLaneDir gives a lane folder it makes: 8 random bytes, hex.
+const MADE_DIR = /^[0-9a-f]{16}$/;
 
 // The session reads are what let a node show sessions. A policy with none of them gets no sessions cap,
 // no inventory rows, and no session.sub.
@@ -129,6 +131,12 @@ function realDir(path: string): string | null {
 
 function dropDir(dir: string): void {
   try { rmSync(dir, { recursive: true, force: true }); } catch { /* already gone */ }
+}
+
+// A lane folder goes with its lane only while it holds nothing: rmdir refuses a folder with anything in it, so the
+// person's work is kept (hub relay round 05, ruled on test 40). Never a recursive delete.
+function dropIfEmpty(dir: string): void {
+  try { rmdirSync(dir); } catch { /* not empty, or already gone: kept as it is */ }
 }
 
 type Waiter = { resolve: (v: unknown) => void; reject: (e: DaemonError) => void };
@@ -282,7 +290,8 @@ class Link {
   }
 }
 
-type Queued = { seq: number; event: Record<string, unknown>; bytes: number };
+// `at`: the daemon's time for the event (its envelope's), passed on to the fleet when it reads as one.
+type Queued = { seq: number; event: Record<string, unknown>; at: string | undefined; bytes: number };
 type LiveSub = {
   subId: string; sessionId: string; credit: number; lastSent: number; active: boolean; queue: Queued[]; queuedBytes: number;
   replaying: boolean; replayReady: boolean; replayUntil: number;
@@ -429,8 +438,12 @@ export class SessionDaemon {
       "session.restart": effect(a => `session:${a.sessionId}`, async a => this.#ok(a.as.personId, "session.restart", { sessionId: a.sessionId })),
       "session.remove": effect(a => `session:${a.sessionId}`, async a => {
         if (this.#held(a.sessionId)) return fail("denied", "this node's policy protects that lane from lane.stop");
+        const folder = await this.#madeFolder(a.sessionId);
         const out = await this.#ok(a.as.personId, "session.remove", { sessionId: a.sessionId });
-        if (out.ok) this.#endSession(a.sessionId, "removed");
+        if (out.ok) {
+          this.#endSession(a.sessionId, "removed");
+          if (folder !== null) dropIfEmpty(folder);
+        }
         return out;
       }),
       "session.setModel": effect(a => `session:${a.sessionId}`, async a => {
@@ -452,33 +465,47 @@ export class SessionDaemon {
     if (!this.#reads) { this.#omitted = 0; return []; }
     if (this.#state.state === "absent") return [];
     if (this.#state.state === "down") return this.#rows;
+    // Only what was followed before the list was asked can be missing from it: a session made meanwhile is not.
+    const followed = new Set([...this.#watched, ...[...this.#subs.values()].filter(sub => sub.active).map(sub => sub.sessionId)]);
     try {
       const listed = await (await this.#link(NODE_CLIENT)).call("session.list", {}) as { sessions?: Record<string, unknown>[] };
       const rows = (listed.sessions ?? []).map(s => this.#summary(s));
       if (this.#state.state === "stuck") this.#publish({ state: "up", version: this.#version || "0" });
-      const ended = new Set(rows.filter(r => r.state === "exited" || r.state === "failed").map(r => r.sessionId));
-      for (const id of ended) { this.#ended.add(id); this.#watched.delete(id); }
-      const live = rows.filter(r => !ended.has(r.sessionId));
-      live.sort((a, b) => this.#activity(b).localeCompare(this.#activity(a)));
+      const isEnded = (r: SessionSummary) => r.state === "exited" || r.state === "failed";
+      const ended = rows.filter(isEnded);
+      for (const row of ended) { this.#ended.add(row.sessionId); this.#watched.delete(row.sessionId); }
+      const live = rows.filter(r => !isEnded(r));
+      // A session restarted since it ended: its lane events count again.
+      for (const row of live) this.#ended.delete(row.sessionId);
+      const newest = (a: SessionSummary, b: SessionSummary) => this.#activity(b).localeCompare(this.#activity(a));
+      live.sort(newest);
+      ended.sort(newest);
+      // Hub relay R5a: live sessions first, newest activity first, then the sessions that ended, most recent first,
+      // while they fit. A stopped lane stays a lane, and can restart, until it is removed. An ended session past the
+      // frame cap is no longer recent: it is not counted as one left out.
       const kept: SessionSummary[] = [];
       let bytes = 2;
-      for (const row of live) {
+      let keptLive = 0;
+      for (const row of [...live, ...ended]) {
         const n = Buffer.byteLength(JSON.stringify(row));
         const extra = kept.length === 0 ? n : n + 1;
         if (kept.length > 0 && bytes + extra > SESSIONS_BUDGET) break;
         kept.push(row);
         bytes += extra;
+        if (!isEnded(row)) keptLive += 1;
       }
-      this.#omitted = live.length - kept.length;
+      this.#omitted = live.length - keptLive;
       this.#rows = kept;
       const ids = new Set(rows.map(r => r.sessionId));
-      for (const id of [...this.#watched]) if (id !== "" && !ids.has(id)) this.#endSession(id, "removed");
+      // A session the daemon no longer has ends its subscriptions, whether the node watched it or a client followed it.
+      for (const id of followed) if (id !== "" && !ids.has(id)) this.#endSession(id, "removed");
       for (const row of live) if (!this.#watched.has(row.sessionId)) void this.#watchSession(row.sessionId, row.title);
       return kept;
     } catch (e) {
       if (e instanceof DaemonError && e.kind === "down" && e.message.includes("stopped answering")) {
         this.#publish({ state: "stuck", reason: e.message });
-        this.#rows = this.#rows.map(r => ({ ...r, state: "stuck" }));
+        // A session that had ended stays ended: only a live one can be stuck behind the daemon.
+        this.#rows = this.#rows.map(r => (r.state === "exited" || r.state === "failed" ? r : { ...r, state: "stuck" }));
       }
       return this.#rows;
     }
@@ -597,6 +624,20 @@ export class SessionDaemon {
       return { cwd, made: true };
     }
     return { code: "bad_args", message: "the lanes root is not a directory on this node" };
+  }
+
+  // The folder a session runs in, when this node made it: directly under its lanes root, named as #freshLaneDir names
+  // one. Null for a folder the caller named, and when the daemon cannot say.
+  async #madeFolder(sessionId: string): Promise<string | null> {
+    try {
+      const got = await (await this.#link(NODE_CLIENT)).call("session.get", { sessionId });
+      const cwd = sessionRecord(got).cwd;
+      if (typeof cwd !== "string" || !cwd.startsWith("/")) return null;
+      const real = realDir(cwd);
+      const root = realDir(this.#lanesRoot ?? join(this.#home, "Morndo", "lanes"));
+      if (real === null || root === null || dirname(real) !== root || !MADE_DIR.test(basename(real))) return null;
+      return real;
+    } catch { return null; }
   }
 
   async #create(a: OpArgs["session.create"]): Promise<Outcome<"session.create">> {
@@ -777,6 +818,7 @@ export class SessionDaemon {
     const seq = typeof params.seq === "number" ? params.seq : 0;
     if (sessionId) this.#activeAt.set(sessionId, new Date(this.#now()).toISOString());
     const event = params.event && typeof params.event === "object" ? params.event as Record<string, unknown> : {};
+    const at = typeof params.at === "string" && params.at.length <= 64 && SESSION_EVENT_AT.test(params.at) ? params.at : undefined;
     if (!this.#replay(sessionId, seq)) this.#lane(sessionId, seq, event);
     for (const sub of this.#subs.values()) {
       if (sub.sessionId !== sessionId || !sub.active || seq <= sub.lastSent) continue;
@@ -788,7 +830,7 @@ export class SessionDaemon {
         this.#emit({ v: 1, t: "ev.session.end", subId: sub.subId, reason: "resync" });
         continue;
       }
-      sub.queue.push({ seq, event, bytes });
+      sub.queue.push({ seq, event, at, bytes });
       sub.queuedBytes += bytes;
       this.#flush(sub);
     }
@@ -808,7 +850,7 @@ export class SessionDaemon {
       sub.queuedBytes -= next.bytes;
       sub.credit -= 1;
       sub.lastSent = next.seq;
-      this.#emit({ v: 1, t: "ev.session", subId: sub.subId, seq: next.seq, event: next.event });
+      this.#emit({ v: 1, t: "ev.session", subId: sub.subId, seq: next.seq, event: next.event, ...(next.at === undefined ? {} : { at: next.at }) });
     }
   }
 

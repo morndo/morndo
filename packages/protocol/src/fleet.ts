@@ -909,7 +909,13 @@ export const SessionSub = z.object({
 export const SessionCredit = z.object({ v, t: z.literal("session.credit"), subId: subId(), n: z.int().check(z.gte(1)) });
 export const SessionUnsub = z.object({ v, t: z.literal("session.unsub"), subId: subId() });
 export const EvSessionSnapshot = z.object({ v, t: z.literal("ev.session.snapshot"), subId: subId(), snapshot: z.unknown() });
-export const EvSession = z.object({ v, t: z.literal("ev.session"), subId: subId(), seq: z.int().check(z.gte(1)), event: z.record(z.string(), z.unknown()) });
+// `at`: when the daemon recorded the event (its envelope's RFC 3339 time, UTC or with an offset). Optional: a node from
+// before it sends none, and the hub then stamps its own clock.
+export const SESSION_EVENT_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+export const EvSession = z.object({
+  v, t: z.literal("ev.session"), subId: subId(), seq: z.int().check(z.gte(1)), event: z.record(z.string(), z.unknown()),
+  at: z.exactOptional(z.string().check(z.regex(SESSION_EVENT_AT))),
+});
 export const EvSessionEnd = z.object({
   v, t: z.literal("ev.session.end"), subId: subId(), reason: z.enum(["resync", "removed", "daemon_restart", "unsubscribed"]),
 });
