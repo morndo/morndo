@@ -68,7 +68,15 @@ The Mac signs in through the system sheet at the web app's `/pair/app` (an S256 
 | GET | `/api/cockpit/threads/{id}` | 404 until the Manager's record |
 | WS | `/api/cockpit/feed?after=` | a reset, then a lane change when the roster changes one the sidebar shows |
 | WS | `/api/cockpit/sessions` | the session relay for a lane the roster has. The fleet and the relay carry the principal as `owner`; the workspace's me names them |
-| POST | `/api/cockpit/actions` | `lane.file`, `lane.act` and `lane.undoFile` go to the session host. Every other command is refused, and nothing is done |
+| POST | `/api/cockpit/actions` | `lane.file`, `lane.act` and `lane.undoFile` go to the session host and answer a CommandResult. Every other command is refused, and nothing is done |
+
+### Session lanes (ADR-0046)
+
+With `MORNDO_FLEET_SOCKET` set, the roster lists each node's session lanes beside its tmux lanes: live sessions, and the ones that ended, which stay (exited, and restartable) until they are removed. The hub follows each live lane on one long-lived fleet stream: a running lane reads working, and an open action sets it waiting for you. Each open action is an ask on the board, answered with the session's own kind of answer (Allow or Deny, Approve or Reject, or the first question's choices). An ask of several questions is answered in the lane: the board's answer covers only the question it shows, and the session refuses it. A board answer counts once the session takes it, and a refused one leaves the ask open. A delivery to a session lane is `session.send`; one the node may have made is in doubt, never refused. The hub starts without the fleet and serves session lanes once the fleet answers.
+
+The relay speaks the session protocol, one JSON-RPC message per WebSocket text frame. A cookie needs this hub's Origin; the Mac's bearer needs none. A refused upgrade carries `Date`, `cockpit-contract` and an ApiError. Events reach the client as the protocol's envelope (`sessionId`, `seq`, `at`, `event`), `at` being the daemon's own time for the event. A subscribe with `fromSeq` replays from that seq when the hub still holds it, and answers with a snapshot when it does not; subscribing again on one socket ends the earlier subscription. A write the fleet keys carries `relay:<session>:<connection>:<request id>`, so a retry of one request on one connection acts once. Every op that acts needs the step-up `POST /api/cockpit/actions` needs, and terminal input a passkey from the last 5 minutes; a refusal is JSON-RPC error -32052 with `data.code` `step_up_required`. The caller's session is checked on every message and at every ping, every 30 seconds: one that expired, signed out or was revoked closes the socket 4401, and a client that misses a ping is dropped. The socket closes 1012 when a node's session daemon stops answering, so the app takes a fresh snapshot.
+
+Redaction on the relay blanks API-key shapes in every frame: snapshots, history pages, items, actions and the completed item an event carries. A terminal's own bytes (a pty's output and its screen's escape codes, base64) pass as they are. What a session streams in pieces is redacted piece by piece, so a key cut across two streamed pieces reaches the client in those two pieces; the completed item and the snapshot carry it blanked.
 
 ## Desktop app (ADR-0006)
 

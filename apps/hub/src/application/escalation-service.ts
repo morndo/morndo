@@ -19,6 +19,7 @@ import type { Authenticated } from "./access-service.ts";
 import { SendInDoubt, type SendOutcome, type SendRefused } from "./ports.ts";
 import { cleanText, keepInDoubt, settleOutcome, type SendResult } from "./steering-service.ts";
 import type { ManagerQueue, QueueView } from "./manager-queue.ts";
+import { sessionAnswerOf, sessionAskView, type SessionAnswer, type SessionAsk } from "./session-asks.ts";
 import { log } from "../adapters/log.ts";
 
 // What the service reads from Observation: who runs where, their conversations and screens.
@@ -49,8 +50,18 @@ export type AnswerResult =
 // How a row in doubt is settled with its node: SteeringService's settle (a duplicate, uncertain, or null: the node never
 // started it, so it is judged anew). Without a fleet nobody else knows: uncertain.
 export type SettleInDoubt = (key: string, workerId: string) => Promise<SendResult | null>;
-// A session lane's answer. The fleet hears it as session.answer. A refusal carries the daemon's rpc code.
-export type SessionAskAnswer = (ask: { sessionId: string; actionId: string; text: string; title: string }) => Promise<{ ok: true } | { ok: false; rpcCode: number }>;
+// A session lane's open actions and the answer to one (hub relay R6, R6a): the board shows each open action of each
+// session lane in the roster, and answers it with session.answer as the principal, never by typing into a pane.
+export type SessionAskSource = {
+  asks(laneId: string): SessionAsk[];
+  answerAsk(laneId: string, actionId: string, answer: SessionAnswer, key: string): Promise<
+    { ok: true } | { ok: false; executed: "no" | "maybe"; rpcCode: number | null }>;
+};
+// The fleet's key rule (apps/fleet op-body.ts). A board answer's key that does not fit it is hashed into one that does.
+const FLEET_KEY = /^[a-z]{1,16}:[\x21-\x7e]{1,239}$/;
+const fleetKey = (raw: string) => (FLEET_KEY.test(`hub:${raw}`) ? `hub:${raw}` : `hub:h${createHash("sha256").update(raw).digest("hex").slice(0, 40)}`);
+// The session's own word for an action it no longer waits on: resolved, withdrawn or unknown.
+const ACTION_GONE = -32010;
 
 // What the escalation service needs of Memory (ADR-0031 round 2): the pending Notes whose Asks it files, and the
 // app's answer to one. A getter, because the hub builds Memory after Decisions; absent, nothing changes.
@@ -158,9 +169,8 @@ export class EscalationService {
   #signin: (() => SignInAsks | null) | null;
   // How long a worker's ask is held from the principal (N2): the constructor's override, else WORKER_ASK_GRACE_MS.
   #workerGraceMs: number;
-  // A session lane's ask is answered with session.answer. The id stays here so a second tap does not ask again.
-  #answerSession: SessionAskAnswer | null = null;
-  #sessionAnswered = new Set<string>();
+  // The session lanes' open actions and their answers (hub relay R6a). Null without a fleet: no session lane asks.
+  #sessions: SessionAskSource | null = null;
 
   constructor(p: {
     watch: Watch; ledger: (() => LedgerRead) | null; store: Store; managerName: string;
@@ -215,8 +225,9 @@ export class EscalationService {
 
   subscribe(fn: (b: Board) => void) { this.#listeners.add(fn); return () => this.#listeners.delete(fn); }
 
-  // The fleet client arrives after this service is built. Absent, a session ask has nowhere to go.
-  bindSessionAnswer(answer: SessionAskAnswer): void { this.#answerSession = answer; }
+  // The fleet's session lanes arrive after this service is built (the HTTP adapter makes them). Absent, the board has
+  // no session lane asks.
+  bindSessions(source: SessionAskSource): void { this.#sessions = source; }
 
   // The board as kept, with each Decision's own provenance via: what the hub records and stores, for callers that
   // count and log rather than show one client (notifications, the brief service). What a client is shown goes through
@@ -559,24 +570,38 @@ export class EscalationService {
     for (const w of this.#watch.workers()) {
       const isManager = w.name === this.#managerName;
       const asker = { kind: isManager ? "manager" as const : "worker" as const, name: isManager ? "Manager" : w.name, workerId: w.id };
-      // N2: a worker's ask is held from the principal until the grace has passed since it was asked; the manager's never is.
-      // A session lane's ask is the principal's at once. There is no pane for the manager to answer first.
-      const sessionLane = parseSessionLaneId(w.id) !== null;
-      const held = (askedAt: number) => !sessionLane && asker.kind === "worker" && now - askedAt < this.#workerGraceMs;
-      const questions = this.#watch.openQuestions(w.id);
-      const read = this.#watch.screen(w.id);              // undefined: never read, offline or failed; no news about its menu
-      const screen = read ?? "";
       const base = { asker, need: "decision" as const, answerBy: "screen" as const, recommendation: null, ifNoAnswer: null,
         deadline: null, blocking: false, project: null, tracking: "source" as const,
         shortTitle: null, summary: null, minutes: null, link: null, details: null };
+      // A session lane's asks are its open actions, from the lane's follow, each answered by its own kind (R6a). They
+      // are the principal's at once (no pane for the manager to answer first, so no N2 grace), and there is no screen
+      // to read.
+      if (parseSessionLaneId(w.id) !== null) {
+        for (const action of this.#sessions?.asks(w.id) ?? []) {
+          const view = sessionAskView(action);
+          out.push({
+            ask: {
+              ...base, answerBy: "tap" as const, id: escalationId(`q-${action.actionId}`), title: view.title,
+              context: view.context, contextKind: "markdown", options: view.options,
+              askedAt: action.requestedAt > 0 ? action.requestedAt : now, messageId: action.actionId,
+            },
+            source: { kind: "open" }, answered: null,
+          });
+        }
+        continue;
+      }
+      // N2: a worker's ask is held from the principal until the grace has passed since it was asked; the manager's never is.
+      const held = (askedAt: number) => asker.kind === "worker" && now - askedAt < this.#workerGraceMs;
+      const questions = this.#watch.openQuestions(w.id);
+      const read = this.#watch.screen(w.id);              // undefined: never read, offline or failed; no news about its menu
+      const screen = read ?? "";
       for (const q of questions) {
         if (held(q.at)) continue;                          // N2: open less than WORKER_ASK_GRACE_MS, so not for the principal yet
         const parts = q.questions ?? [];
         const first = parts[0];
         out.push({
           ask: {
-            ...base, answerBy: sessionLane ? "words" as const : "screen" as const,
-            id: escalationId(`q-${q.questionId ?? q.id}`), title: first?.question ?? q.text,
+            ...base, id: escalationId(`q-${q.questionId ?? q.id}`), title: first?.question ?? q.text,
             context: parts.length > 1 ? parts.slice(1).map(p => `- ${p.question}`).join("\n") : null, contextKind: "markdown",
             options: (first?.options ?? []).map((o, i) => ({ key: String(i + 1), label: o.label, detail: o.description })),
             askedAt: q.at, messageId: q.id,
@@ -639,8 +664,9 @@ export class EscalationService {
     if (this.#inFlight.has(id)) return { ok: false, problem: "in_progress", item: this.#view(id, a.endpoint.id) };
     this.#inFlight.set(id, null);
     try {
-      // A session answer already given. A new request id would miss #seen, and the daemon must not be asked again.
-      if (this.#sessionAnswered.has(id)) return { ok: false, problem: "changed", item: this.#view(id, a.endpoint.id), rpcCode: -32010 };
+      // A session lane's ask is the session's to judge (R6a): answered only once it takes the answer, open on a refusal.
+      const asker = this.#x.get(id)?.asker.workerId ?? null;
+      if (asker !== null && parseSessionLaneId(asker) !== null && this.#sessions) return await this.#answerSession(a, id, choice, key, seen);
       // A repeat of this request's answer in doubt first: whatever became of the ask since — gone from the board, or
       // asked again — it must learn what became of that answer (its row names the answer: this escalation, this choice,
       // as asked when the row was written; round 3.5 of the PR #55 review). Typed there, it is that earlier version's
@@ -686,16 +712,6 @@ export class EscalationService {
         const conflict = e.asker.kind === "manager" && this.#watch.workers().some(w => w.name === this.#managerName && w.conflict);
         return { ok: false, problem: conflict ? "lane_conflict" : "no_pane", item: this.#view(id, a.endpoint.id) };
       }
-      const sessionLane = parseSessionLaneId(e.asker.workerId);
-      if (sessionLane && this.#answerSession) {
-        const text = choice.kind === "words" ? choice.text : "";
-        const answered = await this.#answerSession({
-          sessionId: sessionLane.sessionId, actionId: e.messageId ?? "", text, title: e.title,
-        });
-        this.#sessionAnswered.add(id);
-        if (!answered.ok) return { ok: false, problem: "changed", item: this.#view(id, a.endpoint.id), rpcCode: answered.rpcCode };
-        return this.#delivered(a, id, choice, key, null);
-      }
       // ... and one queued for the manager before the switch went off, still in doubt: it may be queued (E8, ruling 49).
       if (this.#queue?.sendingOf(`hub:${askPrefix(e.id, e)}`).length) {
         log.warn(`answer to ${id} refused: an answer to it through the manager's queue is in doubt; nothing is typed directly`);
@@ -735,6 +751,39 @@ export class EscalationService {
       for (const c of held) this.#applyDelivery(c.row, c.view);
       if (held.length > 0) this.#notify();
     }
+  }
+
+  // A session lane's ask, answered with session.answer as the principal (hub relay R6, R6a). The answer fits the
+  // action's kind (sessionAnswerOf); it is the principal's Decision only once the session took it, so a refusal leaves
+  // the ask open and the next answer is the session's to judge again. An ask the session no longer waits on, answered
+  // here or in the lane, answers the session's own -32010. One choice for one asking is one key, so a repeat after a
+  // lost answer gets the node's outcome of the first.
+  async #answerSession(a: Authenticated, id: string, choice: Choice, key: string, seen: string | undefined): Promise<AnswerResult> {
+    const sessions = this.#sessions;
+    const item = () => this.#view(id, a.endpoint.id);
+    this.poll();
+    const c = this.#x.check(id, choice, this.#now());
+    if (!c.ok) {
+      if (c.error === "already_answered" || c.error === "settled") return { ok: false, problem: "changed", item: item(), rpcCode: ACTION_GONE };
+      return { ok: false, problem: c.error, item: item() };
+    }
+    const e = c.value;
+    if (seen !== undefined && seen !== this.#version(e)) return { ok: false, problem: "changed", item: item() };
+    const laneId = e.asker.workerId;
+    const actionId = e.messageId;
+    const action = laneId && actionId ? sessions?.asks(laneId).find(x => x.actionId === actionId) ?? null : null;
+    if (!sessions || !laneId || !actionId || !action) return { ok: false, problem: "changed", item: item(), rpcCode: ACTION_GONE };
+    const answer = sessionAnswerOf(action, choice);
+    if (!answer) return { ok: false, problem: "bad_option", item: item() };
+    const out = await sessions.answerAsk(laneId, actionId, answer, fleetKey(answerKey(e.id, e, choice)));
+    if (out.ok) {
+      const label = choice.kind === "option" ? e.options.find(o => o.key === choice.key)?.label ?? null : null;
+      return this.#delivered(a, id, choice, key, label);
+    }
+    log.warn(`answer to ${id} not taken by its session${out.rpcCode === null ? "" : ` (${out.rpcCode})`}`);
+    if (out.rpcCode === ACTION_GONE) return { ok: false, problem: "changed", item: item(), rpcCode: ACTION_GONE };
+    if (out.rpcCode !== null) return { ok: false, problem: "not_a_choice", item: item(), rpcCode: out.rpcCode };
+    return { ok: false, problem: out.executed === "maybe" ? "uncertain" : "node_offline", item: item() };
   }
 
   // The principal's answer to a Memory note's Ask (ADR-0031 round 2; M4, M5, M8): approve or reject, decided by Memory
