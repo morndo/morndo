@@ -98,6 +98,10 @@ enum KeyboardFocus {
 /// The page, with its toolbar: only the content scrolls.
 struct PagePane: View {
     @Bindable var model: AppModel
+    /// The page's size (without a chat kept beside it), for the decide bar's room beside the floating chat.
+    @State private var pageSize: CGSize = .zero
+    /// The decide bar's height with its foot, for the chat that stands above it on a narrow page.
+    @State private var barHeight: CGFloat = 0
 
     private func noticeAction(for notice: AppModel.Notice) -> (String, () -> Void) {
         switch notice {
@@ -148,7 +152,7 @@ struct PagePane: View {
             }
             .background(Palette.bg)
             if model.chatOpen && !model.chatDocked {
-                FloatingChat(model: model)
+                FloatingChat(model: model, bottom: chatBottom)
                     .transition(.scale(scale: 0.96, anchor: .bottomTrailing).combined(with: .opacity))
             }
             if let toast = model.toast, !model.paletteOpen {
@@ -160,6 +164,21 @@ struct PagePane: View {
         }
         .animation(.easeOut(duration: Tokens.Duration.tMove), value: model.chatOpen)
         .clipped()
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { pageSize = $0 }
+    }
+
+    /// Where the decide bar stands: at the column's foot, ending left of the chat while it floats open.
+    private var barPlacement: DecisionLayout.BarPlacement {
+        DecisionLayout.bar(page: pageSize.width, chatFloating: model.chatOpen && !model.chatDocked)
+    }
+
+    /// The floating chat's distance from the page's foot: 14, or above the decide bar where the page is too narrow for
+    /// the two side by side.
+    private var chatBottom: CGFloat {
+        guard case .decision = model.page, model.decision?.view != nil, barPlacement.chatAbove, barHeight > 0 else {
+            return DecisionLayout.chatInset
+        }
+        return barHeight + DecisionLayout.gap
     }
 
     private var otherPage: some View {
@@ -174,7 +193,10 @@ struct PagePane: View {
                 if model.page == .brief, place != nil { proxy.scrollTo(BriefFailureLine.scrollID) }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if case .decision = model.page, let decision = model.decision { DecisionBar(model: model, decision: decision) }
+                if case .decision = model.page, let decision = model.decision {
+                    DecisionBar(model: model, decision: decision, placement: barPlacement)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0 }
+                }
             }
             .accessibilityIdentifier("shell.content")
         }

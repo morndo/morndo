@@ -640,6 +640,7 @@ final class AppModel {
         if chatOpen { chatOpen = false; return }
         paletteOpen = false
         chat.open(page)
+        chat.stopChange(focus: false)
         chatOpen = true
         Task { await chat.load() }
     }
@@ -649,10 +650,13 @@ final class AppModel {
         chatOpen = false
     }
 
-    /// Opens the chat on the thread of a page (the decision page's "Change something").
-    func openChat(on place: Page) {
+    /// The decision page's Change something: the decision's chat beside the decision (kept as a sidebar, or floating with
+    /// the decide bar ending left of it), its composer writing the decision's change request, with the keyboard.
+    func changeSomething(on decision: DecisionModel) {
+        decision.dismissFailure()
         paletteOpen = false
-        chat.open(place)
+        chat.open(decision.page)
+        chat.startChange(decision.id)
         chatOpen = true
         Task { await chat.load() }
     }
@@ -680,17 +684,17 @@ final class AppModel {
         return false
     }
 
-    /// Return in the palette. A lane filed (or a skill run) is said in a receipt with a way to open it, and the palette
-    /// stays open for the next one: Escape closes it.
-    func runPalette() async {
+    /// Return in the palette, or a click on one of its rows. A lane filed (or a skill run) is said in a receipt with a
+    /// way to open it, and the palette stays open for the next one: Escape closes it.
+    func runPalette(row: String? = nil) async {
         let current = session
-        let outcome = await palette.run()
+        let outcome = if let row { await palette.run(row: row) } else { await palette.run() }
         guard current == session else { return }
         switch outcome {
         case .filed, .ranSkill:
             show(toast: palette.receipt.map(receiptWords) ?? "Filed as its own lane. It shows in the sidebar.", lane: palette.filedLane)
             await refresh([.sidebar, .brief])
-        case .choseEngine, .choseTopic, .needsWords, .failed, .busy:
+        case .choseEngine, .choseTopic, .needsWords, .failed, .busy, .unavailable, .noSkill:
             break
         }
     }

@@ -10,9 +10,19 @@ enum PaletteSection: Int, Sendable, CaseIterable {
     var order: Int { rawValue }
 }
 
+/// What runs the lanes that follow.
+enum PaletteEngine: Hashable, Sendable {
+    /// Morndo picks: the lane goes without a model and the hub chooses.
+    case auto
+    /// One of the hub's models that the session runtime runs.
+    case model(Cockpit.ModelId)
+    /// The session runtime's terminal lanes (`engine: pty`): a shell, named by the words.
+    case terminal
+}
+
 enum PaletteAction: Equatable, Sendable {
-    /// An engine for the lanes that follow; nil is Auto, which lets the hub choose.
-    case chooseEngine(Cockpit.ModelId?)
+    /// An engine for the lanes that follow.
+    case chooseEngine(PaletteEngine)
     /// Talk to one topic only: the lanes that follow are filed under it.
     case chooseTopic(Cockpit.TopicId)
     case runSkill(Cockpit.SkillId)
@@ -26,6 +36,10 @@ enum PaletteSignIn: Equatable, Sendable {
     case needed(String)
     /// Auto's "Default", or a word this reader does not know.
     case word(String)
+    /// An engine the session runtime cannot run: it says so in place of its sign-in state.
+    case notInLanes
+
+    static let notInLanesWords = "Not in lanes yet"
 }
 
 struct PaletteRow: Identifiable, Equatable, Sendable {
@@ -39,6 +53,8 @@ struct PaletteRow: Identifiable, Equatable, Sendable {
     /// A topic's icon.
     var icon: String?
     var signIn: PaletteSignIn?
+    /// False for an engine the session runtime cannot run: the row shows, and no click, Tab, arrow or Return chooses it.
+    var enabled = true
     var action: PaletteAction
 }
 
@@ -75,6 +91,10 @@ enum PaletteOutcome: Equatable, Sendable {
     case filed, ranSkill, choseEngine, choseTopic, needsWords, failed
     /// A second Return while the first is still with the hub.
     case busy
+    /// A row that cannot be chosen (an engine the lanes cannot run): nothing happened.
+    case unavailable
+    /// "/" with no skill that matches: nothing was sent.
+    case noSkill
 }
 
 @MainActor @Observable
@@ -87,15 +107,22 @@ final class PaletteModel {
     private(set) var receipt: Cockpit.Receipt?
     /// The lane the last Return filed.
     private(set) var filedLane: Cockpit.LaneId?
-    /// The engine for the next lane; nil is Auto.
-    private(set) var engine: Cockpit.ModelId?
+    /// What runs the next lane.
+    private(set) var engine: PaletteEngine = .auto
     /// The topic the next lane is filed under; nil lets the hub file it under the right group.
     private(set) var topic: Cockpit.TopicId?
 
     var query = "" {
-        didSet { if query != oldValue { selection = 0 } }
+        didSet {
+            guard query != oldValue else { return }
+            picked = false
+            selection = firstChoosable(in: visibleRows) ?? 0
+        }
     }
-    var selection = 0
+    /// The row Return acts on while the rows show a selection (`showsSelection`).
+    private(set) var selection = 0
+    /// Whether the arrow keys picked a row since the words last changed. Until they do, Return files the words.
+    private(set) var picked = false
 
     private var models: [Cockpit.Model] = []
     private var skills: [Cockpit.Skill] = []
@@ -116,9 +143,10 @@ final class PaletteModel {
         self.groups = groups
         failure = nil
         topic = page.flatMap { id in groups.contains { $0.id == id } ? id : nil }
-        query = text
-        selection = 0
         rebuild()
+        query = text
+        picked = false
+        selection = firstChoosable(in: visibleRows) ?? 0
     }
 
     /// Reads what the rows show: the engines with their sign-in state and the skills first, then each topic's agents.
@@ -133,9 +161,20 @@ final class PaletteModel {
         settle()
     }
 
+    /// The rows changed under the selection (the hub's engines and agents came): it stays on its row if that row can
+    /// still be chosen, else it goes to the first row that can.
     private func settle() {
+        let before = visibleRows
+        let selected = before.indices.contains(selection) ? before[selection].id : nil
         rebuild()
-        selection = min(selection, max(0, visibleRows.count - 1))
+        let visible = visibleRows
+        if let selected, let index = visible.firstIndex(where: { $0.id == selected }), visible[index].enabled {
+            selection = index
+            return
+        }
+        let first = firstChoosable(in: visible)
+        selection = first ?? 0
+        if first == nil { picked = false }
     }
 
     /// The agents each topic's page lists (`TopicView.crew`, agents only); a page the hub does not give is left out.
@@ -155,12 +194,15 @@ final class PaletteModel {
 
     private func rebuild() {
         var built = [PaletteRow(id: "engine-auto", section: .engines, title: "Auto", detail: words.auto, signIn: .word("Default"),
-                                action: .chooseEngine(nil))]
+                                action: .chooseEngine(.auto))]
         for model in models where !Self.isAuto(model) {
+            let runs = Self.runsInLanes(model.id)
             built.append(PaletteRow(id: "engine-\(model.id)", section: .engines, title: model.name, detail: model.vendor,
-                                    badge: String(model.name.prefix(2)), signIn: Self.signIn(model.state),
-                                    action: .chooseEngine(model.id)))
+                                    badge: String(model.name.prefix(2)), signIn: runs ? Self.signIn(model.state) : .notInLanes,
+                                    enabled: runs, action: .chooseEngine(.model(model.id))))
         }
+        built.append(PaletteRow(id: "engine-terminal", section: .engines, title: "Terminal", detail: "A shell you type in",
+                                badge: ">_", action: .chooseEngine(.terminal)))
         for group in groups {
             let names = agents[group.id] ?? []
             built.append(PaletteRow(id: "topic-\(group.id)", section: .topics, title: group.name,
@@ -178,6 +220,14 @@ final class PaletteModel {
     /// The hub's own Auto entry is Auto's row, drawn once and first.
     private static func isAuto(_ model: Cockpit.Model) -> Bool {
         model.id.rawValue.lowercased() == "auto"
+    }
+
+    /// Whether a lane filed with this model runs in it. The session runtime has two engines (ADR-0046): `claude`, the
+    /// Claude Code CLI, and `pty`, a terminal. A lane goes with `engine: claude` whatever model it names, so only the
+    /// hub's Claude Code (development) and Claude (go-to-market) say what will run; any other model would run in Claude
+    /// Code under its name.
+    static func runsInLanes(_ id: Cockpit.ModelId) -> Bool {
+        ["claude-code", "claude"].contains(id.rawValue.lowercased())
     }
 
     static func signIn(_ state: Cockpit.ModelState?) -> PaletteSignIn? {
@@ -202,6 +252,18 @@ final class PaletteModel {
 
     // MARK: What the palette shows
 
+    private var typedWords: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    /// "/" and what follows: the rows are the skills, and Return runs the selected one.
+    var isCommand: Bool { typedWords.hasPrefix("/") }
+
+    /// Whether Return files the words: there are words, they are not a "/" command, and no arrow key picked a row since
+    /// they changed.
+    var returnFiles: Bool { !typedWords.isEmpty && !isCommand && !picked }
+
+    /// Whether a row carries the selection and the return key: not while Return files the words.
+    var showsSelection: Bool { !returnFiles }
+
     /// The rows for what is typed: everything at rest; "/" lists the skills by their command; other words keep the rows
     /// that carry them, in each section the rows whose name carries them first.
     var visibleRows: [PaletteRow] {
@@ -221,10 +283,17 @@ final class PaletteModel {
         }
     }
 
+    private func firstChoosable(in rows: [PaletteRow]) -> Int? {
+        rows.firstIndex(where: \.enabled)
+    }
+
     /// The pill at the field's end: the chosen engine's name.
     var engineName: String {
-        guard let engine else { return "Auto" }
-        return rows.first { $0.action == .chooseEngine(engine) }?.title ?? engine.rawValue
+        switch engine {
+        case .auto: "Auto"
+        case .terminal: "Terminal"
+        case .model(let id): rows.first { $0.action == .chooseEngine(engine) }?.title ?? id.rawValue
+        }
     }
 
     var topicName: String? {
@@ -232,7 +301,12 @@ final class PaletteModel {
     }
 
     var placeholder: String {
-        topic == nil ? "Say what you want done, or type / for a skill" : "Say what you want done"
+        switch (engine, topic) {
+        case (.terminal, nil): "Name the terminal lane, or type / for a skill"
+        case (.terminal, _): "Name the terminal lane"
+        case (_, nil): "Say what you want done, or type / for a skill"
+        default: "Say what you want done"
+        }
     }
 
     var hint: String {
@@ -240,67 +314,127 @@ final class PaletteModel {
         return "Each message becomes its own lane, filed under \(place). Send several in a row; they do not mix."
     }
 
+    /// Up and Down. While Return files the words, the first press picks the first row that can be chosen; then the
+    /// selection moves over the rows that can be chosen and stops at the ends, and Up from the first goes back to the
+    /// words.
     func move(by delta: Int) {
-        let count = visibleRows.count
-        guard count > 0 else { selection = 0; return }
-        selection = min(count - 1, max(0, selection + delta))
+        let visible = visibleRows
+        let choosable = visible.indices.filter { visible[$0].enabled }
+        guard let first = choosable.first else { return }
+        if returnFiles {
+            picked = true
+            selection = first
+            return
+        }
+        if picked, delta < 0, selection == first {
+            picked = false
+            return
+        }
+        let at = choosable.firstIndex(of: selection) ?? 0
+        selection = choosable[min(choosable.count - 1, max(0, at + delta))]
     }
 
-    /// Tab: the next engine (Shift-Tab the one before), round to Auto again. The selection follows it when its row shows.
+    /// Tab: the next engine the lanes run (Shift-Tab the one before), round to Auto again; an engine they cannot run is
+    /// passed over. The selection follows it when its row shows and the rows carry the selection.
     func nextEngine(by step: Int = 1) {
-        let ids: [Cockpit.ModelId?] = rows.compactMap { row -> Cockpit.ModelId?? in
-            if case .chooseEngine(let id) = row.action { return .some(id) } else { return nil }
+        let engines: [PaletteEngine] = rows.compactMap { row in
+            guard row.enabled, case .chooseEngine(let engine) = row.action else { return nil }
+            return engine
         }
-        guard !ids.isEmpty else { return }
-        let at = ids.firstIndex(of: engine) ?? 0
-        engine = ids[((at + step) % ids.count + ids.count) % ids.count]
-        if let index = visibleRows.firstIndex(where: { $0.action == .chooseEngine(engine) }) { selection = index }
+        guard !engines.isEmpty else { return }
+        let at = engines.firstIndex(of: engine) ?? 0
+        engine = engines[((at + step) % engines.count + engines.count) % engines.count]
+        if showsSelection, let index = visibleRows.firstIndex(where: { $0.action == .chooseEngine(engine) }) { selection = index }
     }
 
     func clearTopic() { topic = nil }
 
     func dismissFailure() { failure = nil }
 
-    // MARK: Return
+    // MARK: Return and clicks
 
-    /// Return. On a row the words only found it, so the row's choice is made (an engine, a topic) or its skill runs;
-    /// with no row for the words, they are filed as a lane with the chosen engine and topic.
+    /// Return. Words that are not a "/" command are filed as their own lane with the chosen engine and topic, unless an
+    /// arrow key picked a row since they changed. With "/" the selected skill runs. Otherwise (nothing typed, or a row
+    /// picked) the selected row's choice is made.
     func run() async -> PaletteOutcome {
         guard !running else { return .busy }
         running = true
         defer { running = false }
+        if returnFiles { return await fileLane() }
         let visible = visibleRows
-        if visible.indices.contains(selection) {
-            switch visible[selection].action {
-            case .chooseEngine(let id):
-                engine = id
-                failure = nil
-                query = ""
-                return .choseEngine
-            case .chooseTopic(let id):
-                topic = id
-                failure = nil
-                query = ""
-                return .choseTopic
-            case .runSkill(let id):
-                return await runSkill(id)
+        if isCommand {
+            guard visible.indices.contains(selection), case .runSkill = visible[selection].action else {
+                failure = "No skill matches \(typedWords.split(separator: " ").first.map(String.init) ?? typedWords)."
+                return .noSkill
             }
+            return await act(visible[selection])
         }
+        if visible.indices.contains(selection) { return await act(visible[selection]) }
         return await fileLane()
     }
 
-    /// The typed words as their own lane. A lane always runs in the session runtime's agent engine (Claude Code, as the
-    /// sheet before this filed it); the chosen engine goes as the model, and Auto sends none, so the hub chooses.
+    /// A click on a row: its choice is made, or its skill runs, whatever is typed. A row that cannot be chosen does
+    /// nothing.
+    func run(row id: String) async -> PaletteOutcome {
+        guard !running else { return .busy }
+        let visible = visibleRows
+        guard let index = visible.firstIndex(where: { $0.id == id }) else { return .needsWords }
+        guard visible[index].enabled else { return .unavailable }
+        running = true
+        defer { running = false }
+        selection = index
+        return await act(visible[index])
+    }
+
+    /// A row's choice: an engine or a topic for the lanes that follow (the words only found it, and are cleared; the
+    /// selection stays on the row), or its skill run.
+    private func act(_ row: PaletteRow) async -> PaletteOutcome {
+        guard row.enabled else { return .unavailable }
+        switch row.action {
+        case .chooseEngine(let chosen):
+            engine = chosen
+            failure = nil
+            query = ""
+            selection = visibleRows.firstIndex { $0.id == row.id } ?? selection
+            return .choseEngine
+        case .chooseTopic(let id):
+            topic = id
+            failure = nil
+            query = ""
+            selection = visibleRows.firstIndex { $0.id == row.id } ?? selection
+            return .choseTopic
+        case .runSkill(let id):
+            return await runSkill(id)
+        }
+    }
+
+    /// The typed words as their own lane. Auto and a model run in the session runtime's agent engine (Claude Code); the
+    /// model goes along, and Auto sends none, so the hub chooses. Terminal opens a terminal lane named by the words. A
+    /// model the lanes cannot run is never sent.
     private func fileLane() async -> PaletteOutcome {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return .needsWords }
-        return await send(.laneFile(.init(engine: .claude, model: engine, text: text, topicId: topic)), typed: text, outcome: .filed)
+        let command: Cockpit.CommandLaneFile
+        switch engine {
+        case .auto:
+            command = .init(engine: .claude, text: text, topicId: topic)
+        case .model(let id):
+            guard Self.runsInLanes(id) else {
+                failure = "\(engineName) does not run in lanes yet. Tab chooses another."
+                return .failed
+            }
+            command = .init(engine: .claude, model: id, text: text, topicId: topic)
+        case .terminal:
+            command = .init(engine: .pty, text: text, topicId: topic)
+        }
+        return await send(.laneFile(command), typed: text, outcome: .filed)
     }
 
     private func runSkill(_ id: Cockpit.SkillId) async -> PaletteOutcome {
         let typed = query.trimmingCharacters(in: .whitespaces)
         let rest = typed.hasPrefix("/") ? typed.drop { $0 != " " }.trimmingCharacters(in: .whitespaces) : ""
-        return await send(.skillRun(.init(model: engine, skill: id, text: rest.isEmpty ? nil : rest, topicId: topic)), typed: typed, outcome: .ranSkill)
+        let model: Cockpit.ModelId? = if case .model(let id) = engine, Self.runsInLanes(id) { id } else { nil }
+        return await send(.skillRun(.init(model: model, skill: id, text: rest.isEmpty ? nil : rest, topicId: topic)), typed: typed, outcome: .ranSkill)
     }
 
     private func send(_ command: Cockpit.Command, typed: String, outcome: PaletteOutcome) async -> PaletteOutcome {

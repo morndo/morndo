@@ -1,16 +1,20 @@
 import SwiftUI
 
 /// The chat floats as a card at the bottom right, 440 by 720 points, without pushing the page. Escape, its X or
-/// changing page closes it (docs/design/cockpit/README.md, "Chat"). Kept as a sidebar, it stays beside the page.
+/// changing page closes it (docs/design/cockpit/README.md, "Chat"). Kept as a sidebar, it stays beside the page. On a
+/// decision too narrow for the decide bar beside it, it stands above the bar (`bottom`).
 struct FloatingChat: View {
     let model: AppModel
+    var bottom: CGFloat = DecisionLayout.chatInset
 
     var body: some View {
         GeometryReader { proxy in
             ChatPanel(model: model)
-                .frame(width: min(440, proxy.size.width - 28), height: min(720, proxy.size.height - 72))
+                .frame(width: min(DecisionLayout.chatWidth, proxy.size.width - 28),
+                       height: max(0, min(720, proxy.size.height - 58 - bottom)))
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                .padding(14)
+                .padding([.top, .leading, .trailing], DecisionLayout.chatInset)
+                .padding(.bottom, bottom)
         }
     }
 }
@@ -52,7 +56,17 @@ struct ChatPanel: View {
         .shadow(color: .black.opacity(docked ? 0 : 0.62), radius: 40, y: 28)
         .shadow(color: .black.opacity(docked ? 0 : 0.4), radius: 6, y: 2)
         .landmark("chat.panel", label: "Chat")
-        .onAppear { composing = true }
+        .onAppear { takeKeyboard() }
+        .onChange(of: chat.focusRequest) { _, _ in takeKeyboard() }
+    }
+
+    /// The composer takes the keyboard, and asks again a moment later: the click that opened the chat (Change something
+    /// on the decide bar) may still be handing the keyboard around as the chat appears.
+    private func takeKeyboard() {
+        composing = true
+        for delay in [0.05, 0.3] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { composing = true }
+        }
     }
 
     /// What the chat is about, in one line under it, then keep as a sidebar and close (`.chat header`).
@@ -131,6 +145,9 @@ struct ChatPanel: View {
                         MessageRow(message: message, mine: message.author.id == model.workspace?.me.id)
                             .id(message.id)
                     }
+                    if let request = changeRequest {
+                        ChangeRequestRow(text: request)
+                    }
                     if chat.actionFailure == nil, let failure = chat.readFailure {
                         Text(failure).font(Fonts.sans(Tokens.FontSize.fsSm)).foregroundStyle(Palette.warn)
                             .accessibilityIdentifier("chat.failure")
@@ -145,8 +162,16 @@ struct ChatPanel: View {
             .onChange(of: chat.messages.last?.id) { _, last in
                 if let last { withAnimation { proxy.scrollTo(last, anchor: .bottom) } }
             }
+            .onChange(of: changeRequest) { _, request in
+                if request != nil { withAnimation { proxy.scrollTo(ChangeRequestRow.id, anchor: .bottom) } }
+            }
         }
         .frame(maxHeight: .infinity)
+    }
+
+    /// The open decision's change request, shown in its chat after the messages.
+    private var changeRequest: String? {
+        chat.changeRequest(of: model.decision?.view, me: model.workspace?.me.id)
     }
 
     @ViewBuilder private var suggestions: some View {
@@ -181,7 +206,7 @@ struct ChatPanel: View {
             sendID: "chat.send", stopID: "chat.stop",
             onSend: { Task { await chat.send() } }
         ) {
-            TextField(chat.thread?.placeholder ?? "Tell Morndo what to do", text: $chat.draft, axis: .vertical)
+            TextField(chat.placeholder, text: $chat.draft, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(Fonts.sans(Tokens.FontSize.fsMd))
                 .foregroundStyle(Palette.text)
@@ -191,8 +216,64 @@ struct ChatPanel: View {
                 .padding(.vertical, 8)
                 .accessibilityIdentifier("chat.composer")
         } engine: {
-            EngineMenu(chat: chat)
+            if chat.changing != nil {
+                ChangeChip { chat.stopChange() }
+            } else {
+                EngineMenu(chat: chat)
+            }
         }
+    }
+}
+
+/// In the composer's engine place while it writes a change request: what Send does, and its x to ask instead.
+private struct ChangeChip: View {
+    let ask: () -> Void
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Text("Change request")
+                .font(Fonts.sans(Tokens.FontSize.fsSm, weight: 500)).foregroundStyle(Palette.text2)
+                .lineLimit(1)
+            Button(action: ask) {
+                IconView(name: "x", size: 12).foregroundStyle(Palette.muted).frame(width: 14, height: 14).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.trailing, -3)
+            .help("Ask about this decision instead")
+            .accessibilityLabel("Ask about this decision instead")
+            .accessibilityIdentifier("chat.change.ask")
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 24)
+        .background(Capsule().fill(Palette.fill))
+        .fixedSize()
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Change request")
+        .accessibilityIdentifier("chat.change")
+    }
+}
+
+/// The decision's change request, in the reader's own bubble (`.said`), with what it is under it.
+private struct ChangeRequestRow: View {
+    static let id = "chat.changeRequest"
+    let text: String
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 5) {
+            Text(text)
+                .font(Fonts.sans(Tokens.FontSize.fsMd)).foregroundStyle(Palette.text)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 13).padding(.vertical, 9)
+                .background(RoundedRectangle(cornerRadius: Tokens.Radius.rXl).fill(Palette.fill))
+            Text("Sent as a change request")
+                .font(Fonts.sans(Tokens.FontSize.fs2xs)).foregroundStyle(Palette.muted)
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.leading, 56)
+        .id(Self.id)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Your change request: \(text)")
+        .accessibilityIdentifier(Self.id)
     }
 }
 

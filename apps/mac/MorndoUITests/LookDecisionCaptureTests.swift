@@ -2,12 +2,12 @@
 // screenshots of Morndo's own window. It runs only when the runner is given a folder (TEST_RUNNER_MORNDO_LOOK_DIR, set by
 // apps/mac/scripts/look-capture.sh); without it the test skips itself.
 //
-// States, as attachments: 50-59 the decision page (d1 with the chat closed, the chat floating, Change something, words
-// typed and sent, the chat kept as a sidebar, Change something beside it, the chat floating in a narrow window, and the
-// development module's decision), 60-65 New lane in go-to-market and 70-73 in development (at rest, words typed, an
-// arrow key after them, Tab twice; in go-to-market also a click on an engine the lanes cannot run, and "/" with an arrow
-// key). The same test takes the before and the after; a state a build cannot reach is left out and named in the log.
-// Made-up names and text only.
+// States, as attachments: 49 decision d1 approved (a test of its own), 50-59 the decision page (d1 with the chat
+// closed, the chat floating, Change something, words typed and sent, the chat kept as a sidebar, Change something beside
+// it, the chat floating in a narrow window, and the development module's decision), 60-65 New lane in go-to-market and
+// 70-73 in development (at rest, words typed that find a row, an arrow key after them, Tab twice; in go-to-market also a
+// click on an engine the lanes cannot run, and "/" with an arrow key). The same tests take the before and the after; a
+// state a build cannot reach is left out and named in the log. Made-up names and text only.
 
 import XCTest
 
@@ -26,6 +26,23 @@ final class LookDecisionCaptureTests: XCTestCase {
         try await devDecision(capture, hub: dev)
         try await palette(capture, hub: try await Pool.fresh("gtm"), flag: "--hub-url", prefix: "")
         try await palette(capture, hub: try await Pool.fresh("dev"), flag: "--hub-url-dev", prefix: "dev-")
+        capture.finish()
+    }
+
+    /// Decision d1 approved: where its state reads (49), apart so a build can take it alone.
+    @MainActor func testCaptureASettledDecision() async throws {
+        guard let folder = ProcessInfo.processInfo.environment["MORNDO_LOOK_DIR"], !folder.isEmpty else {
+            throw XCTSkip("Set TEST_RUNNER_MORNDO_LOOK_DIR to capture a settled decision")
+        }
+        let capture = DecisionCapture(folder: URL(fileURLWithPath: folder), test: self)
+        let app = launch("--hub-url", try await Pool.fresh("gtm"), open: "decision/d1")
+        if capture.find(app, "decision.approve", for: "decision-approved", timeout: 20) != nil {
+            app.el("decision.approve").click()
+            if capture.find(app, "decision.undo", for: "decision-approved", timeout: 8) != nil {
+                try await capture.take(app, "decision-approved", settle: 1.5)
+            }
+        }
+        app.terminate()
         capture.finish()
     }
 
@@ -108,7 +125,8 @@ final class LookDecisionCaptureTests: XCTestCase {
         guard capture.find(app, "palette.field", for: prefix + "palette") != nil else { app.terminate(); return }
         try await Task.sleep(for: .seconds(1))
         try await capture.take(app, prefix + "palette")
-        app.typeText(prefix.isEmpty ? "Draft three subject lines for the spring webinar invite" : "Add a retry to the export job when the upload times out")
+        // Words that find a row (a skill by its one line, a project by its agents): Return files them all the same.
+        app.typeText(prefix.isEmpty ? "weekly update" : "review")
         try await capture.take(app, prefix + "palette-typed")
         app.typeKey(.downArrow, modifierFlags: [])
         try await capture.take(app, prefix + "palette-arrow")
@@ -133,7 +151,7 @@ final class LookDecisionCaptureTests: XCTestCase {
 /// Saves window screenshots, each state under its own number, and says which states it could not reach.
 @MainActor
 private final class DecisionCapture {
-    static let numbers = ["decision": 50, "decision-chat": 51, "decision-change": 52, "decision-change-typed": 53,
+    static let numbers = ["decision-approved": 49, "decision": 50, "decision-chat": 51, "decision-change": 52, "decision-change-typed": 53,
                           "decision-change-sent": 54, "decision-docked": 55, "decision-change-docked": 56,
                           "decision-chat-narrow": 57, "dev-decision": 58, "dev-decision-change": 59,
                           "palette": 60, "palette-typed": 61, "palette-arrow": 62, "palette-tab": 63, "palette-unavailable": 64,

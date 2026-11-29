@@ -6,14 +6,17 @@ struct PillButtonStyle: ButtonStyle {
     enum Kind { case ink, quiet }
     var kind: Kind = .quiet
     var small = false
+    /// A height and sides of its own (the decide bar's 38-point buttons), instead of the control sizes.
+    var height: CGFloat?
+    var sides: CGFloat?
 
     func makeBody(configuration: Configuration) -> some View {
         HoverReader { hovering in
             configuration.label
                 .font(Fonts.sans(small ? Tokens.FontSize.fsXs : Tokens.FontSize.fsUi, weight: kind == .ink ? 600 : 500))
                 .foregroundStyle(kind == .ink ? Palette.inkFg : Palette.text)
-                .padding(.horizontal, small ? 11 : 15)
-                .frame(height: small ? Tokens.Size.hCtlS : Tokens.Size.hCtl)
+                .padding(.horizontal, sides ?? (small ? 11 : 15))
+                .frame(height: height ?? (small ? Tokens.Size.hCtlS : Tokens.Size.hCtl))
                 .background(Capsule().fill(background(hovering: hovering)))
                 .scaleEffect(configuration.isPressed ? 0.97 : 1)
                 .animation(.easeOut(duration: Tokens.Duration.tFast), value: configuration.isPressed)

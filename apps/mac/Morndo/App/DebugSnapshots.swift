@@ -37,10 +37,7 @@ enum DebugSnapshots {
                     }
                 case step == "newlane": model.openPalette()
                 case step == "change":
-                    if let decision = model.decision {
-                        decision.dismissFailure()
-                        model.openChat(on: decision.page)
-                    }
+                    if let decision = model.decision { model.changeSomething(on: decision) }
                 default: break
                 }
                 try? await Task.sleep(for: .seconds(2))
