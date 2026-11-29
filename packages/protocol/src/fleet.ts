@@ -261,7 +261,8 @@ export type OpResult = {
   "signin.cancel": z.output<typeof SignInCancelResult>;
   "session.create": { sessionId: string; laneId: string };
   "session.list": { sessions: SessionSummary[] };
-  "session.get": SessionSummary;
+  // `session`: the daemon's own SessionInfo, whole, as the session protocol's session.get answers it (hub relay round 07).
+  "session.get": SessionSummary & { session?: { sessionId: string; lastSeq: number; [key: string]: unknown } };
   "session.send": { ok: true };
   "session.answer": { ok: true };
   "session.interrupt": { ok: true };
@@ -684,7 +685,9 @@ export const OP_RESULTS = {
   "signin.cancel": SignInCancelResult,
   "session.create": z.object({ sessionId: sessionId(), laneId: sessionLaneId() }),
   "session.list": z.object({ sessions: z.array(SessionSummarySchema) }),
-  "session.get": SessionSummarySchema,
+  "session.get": z.extend(SessionSummarySchema, {
+    session: z.exactOptional(z.looseObject({ sessionId: sessionId(), lastSeq: count() })),
+  }),
   "session.send": sessionOk,
   "session.answer": sessionOk,
   "session.interrupt": sessionOk,
