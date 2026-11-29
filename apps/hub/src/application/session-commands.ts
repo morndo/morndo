@@ -9,6 +9,11 @@
 // - A lane lane.file opened is a lane at once (round 07): the session lanes take it from session.create's answer, so
 //   its page, lane.act and the relay serve it before the node's next inventory lists it.
 // - lane.file starts a lane only on a session host: a node the fleet has online now, whose session daemon answers.
+// - A lane.file whose create is in doubt keeps the node it went to and what it asked, for as long as a key's outcome
+//   is kept (round 08, R7a). A retry with the same key asks that node again, with the same arguments, so the node
+//   answers what became of the first try (its done key settles it), and never another node. With that node gone, the
+//   retry answers in doubt. The fleet refuses the title once the first try's lane holds it (name_taken): that lane,
+//   on that node, is the answer.
 import { createHash, randomUUID } from "node:crypto";
 import type { ErrorCode } from "@morndo/cockpit-api";
 import { parseSessionLaneId } from "@morndo/protocol";
@@ -70,10 +75,14 @@ function failed(out: Extract<OpOutcome, { ok: false }>, what: string): CommandOu
   return refused(409, "conflict", out.message);
 }
 
+// A create in doubt: where it went and what it asked.
+type Placed = { at: number; print: string; node: string; args: Record<string, unknown>; title: string; engine: "claude" | "pty" };
+
 export class SessionCommands {
   #lanes: SessionLanes;
   #now: () => number;
   #done = new Map<string, { at: number; print: string; outcome: CommandOutcome }>();
+  #placed = new Map<string, Placed>();                // by key: a lane.file whose create is in doubt
   #running = new Map<string, { print: string; outcome: Promise<CommandOutcome> }>();
   #filed = new Map<string, number>();                 // titles this hub filed lately, until the fleet lists them
 
@@ -88,11 +97,14 @@ export class SessionCommands {
     const print = fingerprint(body);
     const now = this.#now();
     for (const [k, row] of this.#done) if (now - row.at > DONE_KEEP_MS) this.#done.delete(k);
+    for (const [k, row] of this.#placed) if (now - row.at > DONE_KEEP_MS) this.#placed.delete(k);
     const kept = this.#done.get(key);
     if (kept) return kept.print === print ? kept.outcome : refused(409, "idempotencyKeyReused", "This Idempotency-Key was used for another command.");
+    const placed = this.#placed.get(key);
+    if (placed && placed.print !== print) return refused(409, "idempotencyKeyReused", "This Idempotency-Key was used for another command.");
     const running = this.#running.get(key);
     if (running) return running.print === print ? running.outcome : refused(409, "idempotencyKeyReused", "This Idempotency-Key was used for another command.");
-    const outcome = this.#dispatch(body, key);
+    const outcome = this.#dispatch(body, key, print);
     this.#running.set(key, { print, outcome });
     try {
       const done = await outcome;
@@ -106,14 +118,16 @@ export class SessionCommands {
     }
   }
 
-  async #dispatch(body: Record<string, unknown>, key: string): Promise<CommandOutcome> {
-    if (body.type === "lane.file") return this.#file(body, key);
+  async #dispatch(body: Record<string, unknown>, key: string, print: string): Promise<CommandOutcome> {
+    if (body.type === "lane.file") return this.#file(body, key, print);
     if (body.type === "lane.act") return this.#act(body, key);
     if (body.type === "lane.undoFile") return this.#undo(body, key);
     return refused(400, "badRequest", "The hub does not carry out that command.");
   }
 
-  async #file(body: Record<string, unknown>, key: string): Promise<CommandOutcome> {
+  async #file(body: Record<string, unknown>, key: string, print: string): Promise<CommandOutcome> {
+    const placed = this.#placed.get(key);
+    if (placed) return this.#again(placed, key);
     // No engine, or the palette's Auto, is Claude Code (N7).
     const engine = body.engine === undefined || body.engine === null || body.engine === "claude" || body.engine === "auto" ? "claude"
       : body.engine === "pty" ? "pty" : null;
@@ -131,15 +145,57 @@ export class SessionCommands {
       const title = numberedTitle(base, n);
       if (taken.has(title)) continue;
       tries += 1;
-      const out = await this.#lanes.op(node, "session.create", { title, engine, ...(engine === "claude" ? { prompt: text } : {}) }, { key, timeoutMs: CREATE_MS });
+      const args = { title, engine, ...(engine === "claude" ? { prompt: text } : {}) };
+      this.#place(key, { at: this.#now(), print, node, args, title, engine });
+      const out = await this.#lanes.op(node, "session.create", args, { key, timeoutMs: CREATE_MS });
       if (!out.ok && out.code === "name_taken") { taken.add(title); continue; }
-      if (!out.ok) return failed(out, "opened the lane");
-      const laneId = this.#lanes.noteCreated(node, out.result, { title, engine })
-        ?? (isRecord(out.result) && typeof out.result.laneId === "string" && parseSessionLaneId(out.result.laneId) ? out.result.laneId : null);
-      this.#filed.set(title, this.#now());
-      return { ok: true, laneId: laneId === null ? null : cockpitLaneId(laneId) };
+      if (!out.ok) {
+        if (out.executed === "no") this.#placed.delete(key);
+        return failed(out, "opened the lane");
+      }
+      this.#placed.delete(key);
+      return this.#opened(node, out.result, title, engine);
     }
+    this.#placed.delete(key);
     return refused(409, "conflict", "Every title for this lane is taken. Name it differently.");
+  }
+
+  #place(key: string, placed: Placed): void {
+    this.#placed.delete(key);
+    this.#placed.set(key, placed);
+    while (this.#placed.size > DONE_MAX) { const first = this.#placed.keys().next().value; if (first === undefined) break; this.#placed.delete(first); }
+  }
+
+  // A retry of a create in doubt (round 08): to the node the first try went to, with its arguments and key, and to no
+  // other node. That node's done key settles the first try (apps/node-agent's session.create): the lane it made, or a
+  // create now if it made none. Its answer stays in doubt for another retry until one settles it.
+  async #again(placed: Placed, key: string): Promise<CommandOutcome> {
+    if (!this.#lanes.isHost(placed.node)) {
+      return refused(409, "conflict", `The first try went to ${placed.node}, which is not connected now. Look at the lane list before you try again.`);
+    }
+    const out = await this.#lanes.op(placed.node, "session.create", placed.args, { key, timeoutMs: CREATE_MS });
+    if (out.ok) {
+      this.#placed.delete(key);
+      return this.#opened(placed.node, out.result, placed.title, placed.engine);
+    }
+    if (out.code === "name_taken") {
+      // The fleet holds the title: the first try's lane has it on that node, or the first try is still being started.
+      const laneId = await this.#lanes.laneNamed(placed.node, placed.title);
+      if (laneId !== null) {
+        this.#placed.delete(key);
+        this.#filed.set(placed.title, this.#now());
+        return { ok: true, laneId: cockpitLaneId(laneId) };
+      }
+      return refused(409, "conflict", `The first try on ${placed.node} may still be starting. Look at the lane list before you try again.`);
+    }
+    return failed(out, "opened the lane");
+  }
+
+  #opened(node: string, result: unknown, title: string, engine: "claude" | "pty"): CommandOutcome {
+    const laneId = this.#lanes.noteCreated(node, result, { title, engine })
+      ?? (isRecord(result) && typeof result.laneId === "string" && parseSessionLaneId(result.laneId) ? result.laneId : null);
+    this.#filed.set(title, this.#now());
+    return { ok: true, laneId: laneId === null ? null : cockpitLaneId(laneId) };
   }
 
   async #act(body: Record<string, unknown>, key: string): Promise<CommandOutcome> {
