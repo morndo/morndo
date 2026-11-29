@@ -244,7 +244,7 @@ struct BriefComposer: View {
                     .padding(.vertical, 9)
                     .accessibilityIdentifier("brief.composer")
             } engine: {
-                EngineMenu(chat: model.chat, small: false, id: "brief.model")
+                DirectionEngineMenu(model: model)
             }
             .shadow(color: .black.opacity(0.45), radius: 18, y: 10)
         }
@@ -301,7 +301,7 @@ private struct Hero: View {
                                 Image(nsImage: image)
                                     .resizable()
                                     .scaledToFill()
-                                    .transition(.opacity)
+                                    .motionTransition(.picture)
                             }
                         }
                         .clipped()
@@ -458,7 +458,7 @@ private struct DecisionCard: View {
                             .disabled(model.brief.acting)
                     }
                 }
-                .transition(.opacity.combined(with: .move(edge: .top)))
+                .motionTransition(.briefNote)
             } else {
                 HStack(spacing: 8) {
                     Button("Open brief") { model.navigate(to: .decision(decision.id)) }
@@ -473,7 +473,7 @@ private struct DecisionCard: View {
                 }
             }
         }
-        .animation(.easeOut(duration: 0.3), value: settled)
+        .motionAnimation(.briefNote, value: settled)
         .landmark("brief.decision.\(decision.id)", label: decision.title)
     }
 }

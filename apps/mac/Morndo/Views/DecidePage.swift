@@ -491,7 +491,7 @@ struct DecisionBar: View {
             .padding(.horizontal, DecisionLayout.side)
             .padding(.bottom, 16)
             .frame(maxWidth: .infinity)
-            .animation(.easeOut(duration: Tokens.Duration.tMove), value: placement)
+            .motionAnimation(.decisionBar, value: placement)
         }
     }
 

@@ -238,13 +238,14 @@ struct ToolLine: View {
     let lane: LaneModel
     let folder: String?
     @State private var open = false
+    @Environment(\.motion) private var motion
 
     private var agent: Bool { tool.summary.kind == .agent }
     private var identifier: String { "lane.item.\(tool.entry.id)" }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Button { withAnimation(.easeOut(duration: Tokens.Duration.tFast)) { open.toggle() } } label: {
+            Button { Motion.perform(.disclosure, motion) { open.toggle() } } label: {
                 QuietRow(icon: QuietIcon.of(tool.summary.kind), note: tool.summary.note, working: tool.running && !agent, open: open) {
                     words
                 }
@@ -266,7 +267,7 @@ struct ToolLine: View {
             if open {
                 ToolDetail(tool: tool, lane: lane, folder: folder)
                     .padding(.leading, 24).padding(.top, 4).padding(.bottom, 6)
-                    .transition(.opacity)
+                    .motionTransition(.disclosure)
             }
         }
         .landmark(agent ? "lane.subagent.\(tool.call.toolUseId)" : identifier, label: agent ? tool.summary.words : label)
@@ -664,6 +665,7 @@ struct ThinkingLine: View {
     let folder: String?
     let live: Bool
     @State private var open = false
+    @Environment(\.motion) private var motion
 
     private var title: String {
         if let seconds = lane.thinkingSeconds[entry.id] { return "Thought for \(seconds) s" }
@@ -672,7 +674,7 @@ struct ThinkingLine: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Button { withAnimation(.easeOut(duration: Tokens.Duration.tFast)) { open.toggle() } } label: {
+            Button { Motion.perform(.disclosure, motion) { open.toggle() } } label: {
                 QuietRow(icon: .symbol("lightbulb"), working: live && lane.state == .running && lane.thinkingSeconds[entry.id] == nil, open: open) {
                     Text(title).foregroundStyle(Palette.muted)
                 }

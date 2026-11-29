@@ -14,6 +14,32 @@ import SwiftUI
 /// opens it) and "change" (Change something on the open decision).
 @MainActor
 enum DebugSnapshots {
+    /// With MORNDO_DEBUG_PRESS_DIR set, the first press of the mouse starts a burst of the window's own content, written to
+    /// that folder as rm-press-<MORNDO_DEBUG_PRESS_MODE>-NN.png, 80 milliseconds apart (the press motion's frames: a UI
+    /// test cannot take a screenshot while it holds the mouse down).
+    private static var pressMonitor: Any?
+
+    static func recordPressIfRequested() {
+        let env = ProcessInfo.processInfo.environment
+        guard pressMonitor == nil, let dir = env["MORNDO_DEBUG_PRESS_DIR"] else { return }
+        let mode = env["MORNDO_DEBUG_PRESS_MODE"] ?? "off"
+        let count = Int(env["MORNDO_DEBUG_PRESS_FRAMES"] ?? "") ?? 14
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        var recording = false
+        pressMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { event in
+            if !recording {
+                recording = true
+                Task { @MainActor in
+                    for index in 0..<count {
+                        write(to: String(format: "%@/rm-press-%@-%02d.png", dir, mode, index))
+                        try? await Task.sleep(for: .milliseconds(80))
+                    }
+                }
+            }
+            return event
+        }
+    }
+
     static func runIfRequested(model: AppModel) {
         let env = ProcessInfo.processInfo.environment
         guard let script = env["MORNDO_DEBUG_SCRIPT"], let dir = env["MORNDO_DEBUG_DIR"] else { return }

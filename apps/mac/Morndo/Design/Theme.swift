@@ -28,6 +28,9 @@ enum Palette {
     static let muted = Color(Tokens.Color.muted)
     static let faint = Color(Tokens.Color.faint)
     static let ink = Color(Tokens.Color.ink)
+    /// A pressed button when Reduce Motion leaves it its size: the tint alone shows the press.
+    static let inkPressed = Color(RGBA.mix(Tokens.Color.ink, RGBA(red: 0, green: 0, blue: 0, alpha: 1), 0.3))
+    static let fillPressed = Color(RGBA(red: 255, green: 255, blue: 255, alpha: 0.2))
     static let inkHover = Color(Tokens.Color.inkHover)
     static let inkFg = Color(Tokens.Color.inkFg)
     static let ok = Color(Tokens.Color.ok)

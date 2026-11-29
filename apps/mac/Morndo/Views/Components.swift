@@ -9,6 +9,7 @@ struct PillButtonStyle: ButtonStyle {
     /// A height and sides of its own (the decide bar's 38-point buttons), instead of the control sizes.
     var height: CGFloat?
     var sides: CGFloat?
+    @Environment(\.motion) private var motion
 
     func makeBody(configuration: Configuration) -> some View {
         HoverReader { hovering in
@@ -17,17 +18,18 @@ struct PillButtonStyle: ButtonStyle {
                 .foregroundStyle(kind == .ink ? Palette.inkFg : Palette.text)
                 .padding(.horizontal, sides ?? (small ? 11 : 15))
                 .frame(height: height ?? (small ? Tokens.Size.hCtlS : Tokens.Size.hCtl))
-                .background(Capsule().fill(background(hovering: hovering)))
-                .scaleEffect(configuration.isPressed ? 0.97 : 1)
-                .animation(.easeOut(duration: Tokens.Duration.tFast), value: configuration.isPressed)
+                .background(Capsule().fill(background(hovering: hovering, pressed: configuration.isPressed)))
+                .motionPress(configuration.isPressed)
                 .contentShape(Capsule())
         }
     }
 
-    private func background(hovering: Bool) -> Color {
-        switch kind {
-        case .ink: hovering ? Palette.inkHover : Palette.ink
-        case .quiet: hovering ? Palette.fillHover : Palette.fill
+    private func background(hovering: Bool, pressed: Bool) -> Color {
+        // With Reduce Motion on a press does not shrink the button; its tint shows it.
+        let tinted = pressed && Motion.plan(.press, motion).pressTint
+        return switch kind {
+        case .ink: tinted ? Palette.inkPressed : (hovering ? Palette.inkHover : Palette.ink)
+        case .quiet: tinted ? Palette.fillPressed : (hovering ? Palette.fillHover : Palette.fill)
         }
     }
 }

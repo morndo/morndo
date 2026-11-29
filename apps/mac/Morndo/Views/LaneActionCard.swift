@@ -365,6 +365,7 @@ struct DecideBar<Buttons: View>: View {
 struct BarButtonStyle: ButtonStyle {
     var kind: PillButtonStyle.Kind = .quiet
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.motion) private var motion
 
     func makeBody(configuration: Configuration) -> some View {
         HoverReader { hovering in
@@ -374,11 +375,18 @@ struct BarButtonStyle: ButtonStyle {
                 .lineLimit(1)
                 .padding(.horizontal, 17)
                 .frame(height: Tokens.Size.hCtlL)
-                .background(Capsule().fill(kind == .ink ? (hovering ? Palette.inkHover : Palette.ink) : (hovering ? Palette.fillHover : Palette.fill)))
+                .background(Capsule().fill(fill(hovering: hovering, pressed: configuration.isPressed)))
                 .opacity(enabled ? 1 : 0.45)
-                .scaleEffect(configuration.isPressed ? 0.97 : 1)
-                .animation(.easeOut(duration: Tokens.Duration.tFast), value: configuration.isPressed)
+                .motionPress(configuration.isPressed)
                 .contentShape(Capsule())
+        }
+    }
+
+    private func fill(hovering: Bool, pressed: Bool) -> Color {
+        let tinted = pressed && Motion.plan(.press, motion).pressTint
+        return switch kind {
+        case .ink: tinted ? Palette.inkPressed : (hovering ? Palette.inkHover : Palette.ink)
+        case .quiet: tinted ? Palette.fillPressed : (hovering ? Palette.fillHover : Palette.fill)
         }
     }
 }
