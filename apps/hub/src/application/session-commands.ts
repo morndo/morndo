@@ -30,6 +30,9 @@ const DONE_KEEP_MS = 24 * 3_600_000;
 const DONE_MAX = 2000;
 const STOP_WAIT_MS = 20_000;
 const CREATE_MS = 30_000;
+// How long a retry waits for the node's inventory to list the lane whose title the fleet holds: the fleet reserves a
+// title after an answer for that inventory (apps/fleet router.ts), which a node sends every 2 s.
+const INVENTORY_WAIT_MS = 4_000;
 const ENDED = new Set(["exited", "failed"]);
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -179,8 +182,13 @@ export class SessionCommands {
       return this.#opened(placed.node, out.result, placed.title, placed.engine);
     }
     if (out.code === "name_taken") {
-      // The fleet holds the title: the first try's lane has it on that node, or the first try is still being started.
-      const laneId = await this.#lanes.laneNamed(placed.node, placed.title);
+      // The fleet holds the title: the first try's lane has it on that node, or the fleet keeps it for the node's next
+      // inventory to list that lane. That inventory gets a moment to come.
+      let laneId = await this.#lanes.laneNamed(placed.node, placed.title);
+      for (const end = Date.now() + INVENTORY_WAIT_MS; laneId === null && Date.now() < end;) {
+        await delay(250);
+        laneId = await this.#lanes.laneNamed(placed.node, placed.title);
+      }
       if (laneId !== null) {
         this.#placed.delete(key);
         this.#filed.set(placed.title, this.#now());
