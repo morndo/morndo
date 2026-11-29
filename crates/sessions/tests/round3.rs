@@ -440,11 +440,17 @@ fn a_bare_status_frame_with_a_permission_mode_changes_the_mode() {
     );
     assert!(rig.out(json!({"type": "system", "subtype": "status", "status": null, "permissionMode": "default"})).is_empty(), "no change, no event");
     let both = rig.out(json!({"type": "system", "subtype": "status", "status": "requesting", "permissionMode": "default"}));
+    // a request in flight is a running turn, whoever started it
     assert_eq!(
         both,
-        vec![Event::ClaudeStatus {
-            status: "requesting".into()
-        }]
+        vec![
+            Event::ClaudeStatus {
+                status: "requesting".into()
+            },
+            Event::State {
+                state: SessionState::Running
+            }
+        ]
     );
     let changed = rig.out(json!({"type": "system", "subtype": "status", "status": "requesting", "permissionMode": "plan"}));
     assert_eq!(changed.len(), 2);

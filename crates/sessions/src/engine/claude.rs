@@ -89,6 +89,26 @@ pub enum Obligation {
         /// Its subtype, named in the reply.
         subtype: String,
     },
+    /// A stop held until its turn started, or its one repeat.
+    Interrupt {
+        /// The request id to use.
+        request_id: String,
+        /// The first client that asked.
+        by: String,
+    },
+}
+
+/// What a stop asked for now does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopPlan {
+    /// A turn runs: the interrupt goes to it now.
+    Now,
+    /// A sent message's turn has not started, and no other turn runs: the stop is held until it starts.
+    Hold,
+    /// A stop is already held for the turn that has not started: nothing changes.
+    Held,
+    /// No turn runs or waits to start: there is nothing to stop.
+    Nothing,
 }
 
 impl Obligation {
@@ -113,6 +133,15 @@ impl Obligation {
                     "{}\n",
                     json!({"type": "control_response", "response": {"subtype": "error", "request_id": request_id,
                         "error": format!("morndo-sessiond does not support control requests of type {subtype}")}})
+                ),
+            ),
+            Obligation::Interrupt { request_id, by } => (
+                Tag::Interrupt {
+                    by: Some(by.clone()),
+                },
+                format!(
+                    "{}\n",
+                    json!({"type": "control_request", "request_id": request_id, "request": {"subtype": "interrupt"}})
                 ),
             ),
         }
@@ -148,6 +177,12 @@ pub struct Checkpoint {
     pub awaiting: BTreeMap<String, Awaiting>,
     /// Whether the CLI is running a turn or has one queued, as its own signals say.
     pub running: bool,
+    /// Whether the CLI has shown activity for the current turn. Missing in older checkpoints.
+    #[serde(default)]
+    turn_started: Option<bool>,
+    /// A stop held for a turn that had not started when it came, until that turn ends.
+    #[serde(default)]
+    deferred_interrupt: Option<DeferredInterrupt>,
     /// How many sends no result has accounted for yet.
     pub outstanding: u32,
     /// The `uuid`s of those sends that carry one.
@@ -178,6 +213,34 @@ pub struct Checkpoint {
     pub failed: bool,
     /// The state last reported.
     pub state: SessionState,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct DeferredInterrupt {
+    request_id: String,
+    by: String,
+    /// Whether the stop reached the process. From then on it is spent: a later stop is sent as any other.
+    written: bool,
+    /// Whether Claude Code answered the written stop. Missing in older checkpoints.
+    #[serde(default)]
+    answered: bool,
+    /// The one repeat, owed when output still streams after Claude Code answered the stop. Missing in older checkpoints.
+    #[serde(default)]
+    repeat: Repeat,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Repeat {
+    #[default]
+    None,
+    Owed,
+    Written,
+}
+
+/// The request id of a held stop's one repeat.
+fn repeat_id(request_id: &str) -> String {
+    format!("{request_id}-again")
 }
 
 /// What a request the runtime sent is for.
@@ -211,6 +274,8 @@ impl Checkpoint {
             unsupported: Vec::new(),
             awaiting: BTreeMap::new(),
             running: false,
+            turn_started: Some(false),
+            deferred_interrupt: None,
             outstanding: 0,
             uuids: Vec::new(),
             aborted: false,
@@ -264,6 +329,42 @@ impl ClaudeEngine {
         self.cp.running
     }
 
+    pub(crate) fn turn_started(&self) -> bool {
+        // A live turn adopted from an older daemon may have no further start frames to replay.
+        self.cp.turn_started.unwrap_or(self.cp.running)
+    }
+
+    /// What a stop asked for now does. `unrecorded_send` says a message was accepted that the log does not hold yet.
+    pub fn stop_plan(&self, unrecorded_send: bool) -> StopPlan {
+        match &self.cp.deferred_interrupt {
+            Some(stop) if !stop.written => StopPlan::Held,
+            _ if self.turn_started() => StopPlan::Now,
+            // A stop is held for the turn of a message a client sent. A turn the CLI says waits, while no such message
+            // is pending, is not one: a stop held for it would wait for the next message and stop that instead.
+            _ if self.message_pending() || unrecorded_send => StopPlan::Hold,
+            _ => StopPlan::Nothing,
+        }
+    }
+
+    /// Whether a message the runtime wrote has not been taken by a result yet.
+    fn message_pending(&self) -> bool {
+        self.cp.outstanding > 0 || !self.cp.uuids.is_empty()
+    }
+
+    pub(crate) fn defer_interrupt(&mut self, offset: u64, by: String) {
+        self.cp.deferred_interrupt = Some(DeferredInterrupt {
+            request_id: format!("early-int-{}-{offset}", self.cp.run),
+            by,
+            written: false,
+            answered: false,
+            repeat: Repeat::None,
+        });
+    }
+
+    pub(crate) fn clear_deferred_interrupt(&mut self) {
+        self.cp.deferred_interrupt = None;
+    }
+
     /// Whether the message with this `uuid` has been written to the process.
     pub fn has_sent(&self, uuid: &str) -> bool {
         self.cp.sent_uuids.iter().any(|u| u == uuid)
@@ -284,6 +385,19 @@ impl ClaudeEngine {
             owed.push(Obligation::Initialize {
                 request_id: format!("init-{}", self.cp.run),
             });
+        }
+        if let Some(stop) = &self.cp.deferred_interrupt {
+            if !stop.written && self.turn_started() {
+                owed.push(Obligation::Interrupt {
+                    request_id: stop.request_id.clone(),
+                    by: stop.by.clone(),
+                });
+            } else if stop.repeat == Repeat::Owed {
+                owed.push(Obligation::Interrupt {
+                    request_id: repeat_id(&stop.request_id),
+                    by: stop.by.clone(),
+                });
+            }
         }
         for (request_id, subtype) in &self.cp.unsupported {
             owed.push(Obligation::ReplyUnsupported {
@@ -310,7 +424,10 @@ impl ClaudeEngine {
                 }
             }
             Channel::Stdin => self.stdin_record(offset, record, &mut events),
-            Channel::CloseStdin => self.cp.stdin_closed = true,
+            Channel::CloseStdin => {
+                self.cp.stdin_closed = true;
+                self.clear_deferred_interrupt();
+            }
             Channel::Start => {
                 self.cp.started = true;
                 if let Ok(start) = serde_json::from_slice::<StartRecord>(&record.data) {
@@ -326,6 +443,8 @@ impl ClaudeEngine {
                 self.cancel_open(&mut events);
                 self.cp.interrupted = self.cp.running || self.cp.aborted;
                 self.cp.running = false;
+                self.cp.turn_started = Some(false);
+                self.clear_deferred_interrupt();
                 self.cp.outstanding = 0;
                 self.cp.uuids.clear();
                 self.cp.exited = true;
@@ -398,6 +517,9 @@ impl ClaudeEngine {
                         self.cp.sent_uuids.remove(0);
                     }
                 }
+                if !self.cp.running {
+                    self.cp.turn_started = Some(false);
+                }
                 self.cp.running = true;
                 self.cp.aborted = false;
                 events.push(Event::ItemCompleted {
@@ -411,10 +533,27 @@ impl ClaudeEngine {
                 });
             }
             Tag::Interrupt { by } => {
+                let id = serde_json::from_slice::<Value>(&record.data)
+                    .ok()
+                    .and_then(|frame| frame["request_id"].as_str().map(str::to_owned));
+                let mut repeat = false;
+                if let Some(stop) = &mut self.cp.deferred_interrupt
+                    && let Some(id) = id
+                {
+                    if id == stop.request_id {
+                        stop.written = true;
+                    } else if id == repeat_id(&stop.request_id) {
+                        stop.repeat = Repeat::Written;
+                        repeat = true;
+                    }
+                }
                 self.cp.interrupted_by = by.clone();
                 // A stop ends the turn. A request still open is cancelled here, so the hub is not left waiting.
                 self.cancel_open(events);
-                events.push(Event::Interrupted { by });
+                // The repeat is the same stop again, already reported when it was first written.
+                if !repeat {
+                    events.push(Event::Interrupted { by });
+                }
             }
             Tag::Answer {
                 action_id,
@@ -495,8 +634,18 @@ impl ClaudeEngine {
                     self.cp.unsupported.retain(|(open, _)| open != id);
                 }
             }
-            "command_lifecycle"
-            | "keep_alive"
+            "command_lifecycle" => {
+                if frame["state"] == "started"
+                    && self
+                        .cp
+                        .uuids
+                        .first()
+                        .is_some_and(|id| frame["command_uuid"] == *id)
+                {
+                    self.cp.turn_started = Some(true);
+                }
+            }
+            "keep_alive"
             | "tool_progress"
             | "auth_status"
             | "tool_use_summary"
@@ -526,6 +675,18 @@ impl ClaudeEngine {
     fn activity(&mut self) {
         if !self.cp.exited {
             self.cp.running = true;
+            self.cp.turn_started = Some(true);
+        }
+    }
+
+    /// Output that streams after Claude Code answered a held stop: it took the stop before it could act on it, so the
+    /// stop is owed once more.
+    fn output_after_stop(&mut self) {
+        if let Some(stop) = &mut self.cp.deferred_interrupt
+            && stop.answered
+            && stop.repeat == Repeat::None
+        {
+            stop.repeat = Repeat::Owed;
         }
     }
 
@@ -553,6 +714,10 @@ impl ClaudeEngine {
                 return;
             }
             let body = &response["response"];
+            // A process that resumes its cut-off turn by itself says so here, before any output.
+            if body["session_state"] == "running" {
+                self.activity();
+            }
             self.cp.subscription_type = body["account"]["subscriptionType"]
                 .as_str()
                 .map(str::to_owned);
@@ -577,6 +742,12 @@ impl ClaudeEngine {
                 subscription_type: self.cp.subscription_type.clone(),
                 permission_mode: body["current_permission_mode"].as_str().map(str::to_owned),
             });
+        } else if let Some(stop) = &mut self.cp.deferred_interrupt
+            && stop.written
+            && stop.request_id == id
+        {
+            // Claude Code took the held stop; output after this means it could not act on it yet.
+            stop.answered = true;
         } else if let Some(awaited) = self.cp.awaiting.remove(id) {
             if !ok {
                 events.push(notice(
@@ -615,6 +786,9 @@ impl ClaudeEngine {
                     Some((format!("compaction:{}-{offset}", self.cp.run), trigger));
             }
             Some("init") => {
+                if self.cp.running {
+                    self.cp.turn_started = Some(true);
+                }
                 self.cp.permission_mode = frame["permissionMode"].as_str().map(str::to_owned);
                 events.push(Event::ClaudeInit {
                     model: frame["model"].as_str().unwrap_or_default().to_owned(),
@@ -655,28 +829,43 @@ impl ClaudeEngine {
                     });
                 }
                 if let Some(status) = frame["status"].as_str() {
+                    // a request in flight is a running turn, whoever started it
+                    if status == "requesting" {
+                        self.activity();
+                    }
                     events.push(Event::ClaudeStatus {
                         status: status.to_owned(),
                     });
                 }
             }
-            Some("api_retry") => events.push(Event::ClaudeRetry {
-                attempt: frame["attempt"].as_u64().unwrap_or(0) as u32,
-                max_retries: frame["max_retries"].as_u64().unwrap_or(0) as u32,
-                delay_ms: frame["retry_delay_ms"].as_f64().unwrap_or(0.0).max(0.0) as u64,
-                error_status: frame["error_status"].as_u64().map(|n| n as u32),
-                error: match &frame["error"] {
-                    Value::Null => None,
-                    Value::String(text) => Some(text.clone()),
-                    other => Some(other.to_string()),
-                },
-            }),
+            Some("api_retry") => {
+                // a request being retried is in flight too
+                self.activity();
+                events.push(Event::ClaudeRetry {
+                    attempt: frame["attempt"].as_u64().unwrap_or(0) as u32,
+                    max_retries: frame["max_retries"].as_u64().unwrap_or(0) as u32,
+                    delay_ms: frame["retry_delay_ms"].as_f64().unwrap_or(0.0).max(0.0) as u64,
+                    error_status: frame["error_status"].as_u64().map(|n| n as u32),
+                    error: match &frame["error"] {
+                        Value::Null => None,
+                        Value::String(text) => Some(text.clone()),
+                        other => Some(other.to_string()),
+                    },
+                });
+            }
             _ => {}
         }
     }
 
     fn stream_event(&mut self, offset: u64, frame: &Value, events: &mut Vec<Event>) {
         self.activity();
+        // A new message or block streams; the end of one cut short by a stop does not count.
+        if matches!(
+            frame["event"]["type"].as_str(),
+            Some("message_start" | "content_block_start" | "content_block_delta")
+        ) {
+            self.output_after_stop();
+        }
         if !frame["parent_tool_use_id"].is_null() {
             return; // a sub-agent's stream; its finished messages arrive as items
         }
@@ -902,6 +1091,8 @@ impl ClaudeEngine {
     fn result(&mut self, frame: &Value, events: &mut Vec<Event>) {
         // The turn is over. A request still open was not answered, so it is cancelled with the result.
         self.cancel_open(events);
+        self.cp.turn_started = Some(false);
+        self.clear_deferred_interrupt();
         let subtype = frame["subtype"].as_str().unwrap_or("unknown").to_owned();
         if let Some((item_id, trigger)) = self.cp.compaction.take() {
             events.push(Event::ItemCompleted {
