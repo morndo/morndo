@@ -433,16 +433,13 @@ private struct LaneSign: View {
 /// A ring turning while a lane starts (`.spin`).
 struct Spinner: View {
     let color: Color
-    @State private var turning = false
 
     var body: some View {
         Circle()
             .trim(from: 0, to: 0.75)
             .stroke(color, style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
             .frame(width: 9, height: 9)
-            .rotationEffect(.degrees(turning ? 360 : 0))
-            .animation(.linear(duration: 0.8).repeatForever(autoreverses: false), value: turning)
-            .onAppear { turning = true }
+            .motionSpin()
             .accessibilityHidden(true)
     }
 }

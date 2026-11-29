@@ -17,7 +17,7 @@ struct RootView: View {
                         // The frame around the sidebar: the window's 8 points at the left and 4 before the page.
                         SidebarPane(model: model)
                             .frame(width: model.sidebarWidth + SidebarFrame.inset)
-                            .transition(.move(edge: .leading))
+                            .motionTransition(.sidebar)
                     }
                     PagePane(model: model)
                 }
@@ -36,7 +36,7 @@ struct RootView: View {
             }
             if model.paletteOpen {
                 PaletteView(model: model)
-                    .transition(.opacity)
+                    .motionTransition(.palette)
                 // A lane filed from the palette says so above its veil, where the page's receipts stand.
                 if let toast = model.toast {
                     ToastView(text: toast, open: model.toastLane == nil ? nil : { model.openToastLane() }) { model.dismissToast() }
@@ -48,7 +48,7 @@ struct RootView: View {
             }
         }
         .ignoresSafeArea()
-        .animation(.easeOut(duration: Tokens.Duration.tMove), value: model.sidebarVisible)
+        .motionAnimation(.sidebar, value: model.sidebarVisible)
         .sheet(isPresented: $model.addressSheetOpen) { AddressSheet(model: model) }
         .onAppear { keys.install(model) }
     }
@@ -117,10 +117,10 @@ struct PagePane: View {
                 // Kept as a sidebar: beside the page at the workspace's chat width, the page narrower (`--chat-w`).
                 ChatPanel(model: model, docked: true)
                     .frame(width: CGFloat(model.workspace?.layout.chatWidth ?? 380))
-                    .transition(.move(edge: .trailing))
+                    .motionTransition(.dockedChat)
             }
         }
-        .animation(.easeOut(duration: Tokens.Duration.tMove), value: model.chatDocked && model.chatOpen)
+        .motionAnimation(.dockedChat, value: model.chatDocked && model.chatOpen)
     }
 
     private var page: some View {
@@ -153,7 +153,7 @@ struct PagePane: View {
             .background(Palette.bg)
             if model.chatOpen && !model.chatDocked {
                 FloatingChat(model: model, bottom: chatBottom)
-                    .transition(.scale(scale: 0.96, anchor: .bottomTrailing).combined(with: .opacity))
+                    .motionTransition(.floatingChat)
             }
             if let toast = model.toast, !model.paletteOpen {
                 ToastView(text: toast, open: model.toastLane == nil ? nil : { model.openToastLane() }) { model.dismissToast() }
@@ -162,7 +162,7 @@ struct PagePane: View {
                     .allowsHitTesting(true)
             }
         }
-        .animation(.easeOut(duration: Tokens.Duration.tMove), value: model.chatOpen)
+        .motionAnimation(.floatingChat, value: model.chatOpen)
         .clipped()
         .onGeometryChange(for: CGSize.self) { $0.size } action: { pageSize = $0 }
     }

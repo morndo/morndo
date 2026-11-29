@@ -24,6 +24,7 @@ struct ChatPanel: View {
     /// Kept as a sidebar: full height beside the page, no card around it, no close button.
     var docked = false
     @FocusState private var composing: Bool
+    @Environment(\.motion) private var motion
 
     private var chat: ChatModel { model.chat }
 
@@ -160,10 +161,10 @@ struct ChatPanel: View {
             }
             .scrollIndicators(.never)
             .onChange(of: chat.messages.last?.id) { _, last in
-                if let last { withAnimation { proxy.scrollTo(last, anchor: .bottom) } }
+                if let last { Motion.perform(.chatScroll, motion) { proxy.scrollTo(last, anchor: .bottom) } }
             }
             .onChange(of: changeRequest) { _, request in
-                if request != nil { withAnimation { proxy.scrollTo(ChangeRequestRow.id, anchor: .bottom) } }
+                if request != nil { Motion.perform(.chatScroll, motion) { proxy.scrollTo(ChangeRequestRow.id, anchor: .bottom) } }
             }
         }
         .frame(maxHeight: .infinity)
@@ -295,6 +296,22 @@ struct EngineMenu: View {
 
     private var name: String {
         chat.engines.first { $0.id == chat.engine }?.name ?? "Auto"
+    }
+}
+
+/// The brief composer's model menu: the palette's engines without Terminal. The ones the lanes cannot run are listed and
+/// greyed ("Not in lanes yet"); the lane is filed with the one chosen, and Auto lets the hub choose.
+struct DirectionEngineMenu: View {
+    let model: AppModel
+
+    var body: some View {
+        EngineButton(name: model.directionEngineName, small: false, id: "brief.model") {
+            ForEach(model.directionChoices, id: \.engine) { choice in
+                Button(choice.title) { model.chooseDirectionEngine(choice) }
+                    .disabled(!choice.enabled)
+            }
+        }
+        .accessibilityLabel("Model \(model.directionEngineName)")
     }
 }
 

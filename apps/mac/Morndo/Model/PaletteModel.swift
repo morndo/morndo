@@ -414,20 +414,39 @@ final class PaletteModel {
     private func fileLane() async -> PaletteOutcome {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return .needsWords }
-        let command: Cockpit.CommandLaneFile
-        switch engine {
-        case .auto:
-            command = .init(engine: .claude, text: text, topicId: topic)
-        case .model(let id):
-            guard Self.runsInLanes(id) else {
-                failure = "\(engineName) does not run in lanes yet. Tab chooses another."
-                return .failed
-            }
-            command = .init(engine: .claude, model: id, text: text, topicId: topic)
-        case .terminal:
-            command = .init(engine: .pty, text: text, topicId: topic)
+        guard let command = Self.laneCommand(engine: engine, text: text, topic: topic) else {
+            failure = "\(engineName) does not run in lanes yet. Tab chooses another."
+            return .failed
         }
         return await send(.laneFile(command), typed: text, outcome: .filed)
+    }
+
+    /// What files a lane: Auto and a model run in the session runtime's agent engine (Claude Code), the model going
+    /// along and Auto sending none so the hub chooses; Terminal opens a terminal lane named by the words. nil for a
+    /// model the lanes cannot run: it is never sent. The brief's composer files its lanes the same way.
+    static func laneCommand(engine: PaletteEngine, text: String, topic: Cockpit.TopicId?) -> Cockpit.CommandLaneFile? {
+        switch engine {
+        case .auto: .init(engine: .claude, text: text, topicId: topic)
+        case .model(let id): runsInLanes(id) ? .init(engine: .claude, model: id, text: text, topicId: topic) : nil
+        case .terminal: .init(engine: .pty, text: text, topicId: topic)
+        }
+    }
+
+    /// What a model menu offers for the lanes the hub's models can start: Auto first, then each of the hub's models in
+    /// its order, the ones the lanes cannot run shown but not choosable. Terminal is a palette row only.
+    struct EngineChoice: Equatable, Sendable {
+        var engine: PaletteEngine
+        var name: String
+        var enabled: Bool
+
+        /// The menu's line for it: a model the lanes cannot run says so.
+        var title: String { enabled ? name : "\(name) \u{2014} \(PaletteSignIn.notInLanesWords)" }
+    }
+
+    static func engineChoices(of models: [Cockpit.Model]) -> [EngineChoice] {
+        [EngineChoice(engine: .auto, name: "Auto", enabled: true)] + models.filter { !isAuto($0) }.map {
+            EngineChoice(engine: .model($0.id), name: $0.name, enabled: runsInLanes($0.id))
+        }
     }
 
     private func runSkill(_ id: Cockpit.SkillId) async -> PaletteOutcome {

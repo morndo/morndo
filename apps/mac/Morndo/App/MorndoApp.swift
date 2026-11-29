@@ -45,11 +45,13 @@ struct MorndoApp: App {
                     .frame(minWidth: 860, minHeight: 560)
                     .background(WindowConfigurator(size: options.windowSize, store: store, restore: !options.resetState))
                     .preferredColorScheme(.dark)
+                    .motionScope()
                     .onOpenURL { url in Task { await model.open(url: url) } }
                     .onChange(of: model.waitingLanes, initial: true) { _, _ in attention.update(model) }
                     .task {
                         await model.start()
                         #if DEBUG
+                        DebugSnapshots.recordPressIfRequested()
                         DebugSnapshots.runIfRequested(model: model)
                         #endif
                     }

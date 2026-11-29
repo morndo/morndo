@@ -56,6 +56,8 @@ final class AppModel {
     private var chatDockedHere: Bool?
     /// The words of the brief's composer, and whether they are on their way to the hub.
     var directionDraft = ""
+    /// What runs the lane the brief's composer files: Auto (the hub chooses), or one of the hub's models the lanes can run.
+    var directionEngine: PaletteEngine = .auto
     private(set) var filingDirection = false
     private(set) var directionFailure: String?
     private(set) var paletteOpen = false
@@ -708,7 +710,11 @@ final class AppModel {
         directionFailure = nil
         defer { if current == session { filingDirection = false } }
         do {
-            let result = try await hub.send(.laneFile(.init(model: chat.engine, text: text)))
+            guard let command = PaletteModel.laneCommand(engine: directionEngine, text: text, topic: nil) else {
+                directionFailure = "\(directionEngineName) does not run in lanes yet. Choose another."
+                return
+            }
+            let result = try await hub.send(.laneFile(command))
             guard current == session else { return }
             if directionDraft.trimmingCharacters(in: .whitespacesAndNewlines) == text { directionDraft = "" }
             show(toast: result?.receipt.map(receiptWords) ?? "Filed. It shows in the sidebar.")
@@ -720,6 +726,24 @@ final class AppModel {
     }
 
     func dismissDirectionFailure() { directionFailure = nil }
+
+    /// The models the brief's composer offers, as the palette does.
+    var directionChoices: [PaletteModel.EngineChoice] { PaletteModel.engineChoices(of: chat.engines) }
+
+    /// The chosen engine's name, for the composer's menu.
+    var directionEngineName: String {
+        switch directionEngine {
+        case .auto: "Auto"
+        case .terminal: "Terminal"
+        case .model(let id): chat.engines.first { $0.id == id }?.name ?? id.rawValue
+        }
+    }
+
+    /// A choice of the composer's menu; one the lanes cannot run chooses nothing.
+    func chooseDirectionEngine(_ choice: PaletteModel.EngineChoice) {
+        guard choice.enabled else { return }
+        directionEngine = choice.engine
+    }
 
     /// "Filed under Partnerships. Sender leads."
     private func receiptWords(_ receipt: Cockpit.Receipt) -> String {
