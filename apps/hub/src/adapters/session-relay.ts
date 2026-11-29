@@ -156,7 +156,7 @@ export function relayCockpitSessions(ws: WebSocket, o: RelayOptions): { close(co
     subs.set(sessionId, sub);
     const current = () => subs.get(sessionId) === sub && !closed;
     const fromSeq = typeof raw === "number" ? Math.max(1, raw) : null;
-    sub.attached = from.subscribe(sessionId, fromSeq, {
+    const attached = from.subscribe(sessionId, fromSeq, {
       answer: (result: SubscribeResult) => {
         if (!current()) return;
         sub.live = true;
@@ -180,6 +180,11 @@ export function relayCockpitSessions(ws: WebSocket, o: RelayOptions): { close(co
         if (hasId) fail(id, code, message);
       },
     });
+    // The follow writes the answer and the replay before subscribe returns. A socket closed while it did (over its
+    // output limit) ended this subscription before it had its handle: it is detached here, or the follow would keep
+    // it, and the socket under it, for good (round 07).
+    if (current()) sub.attached = attached;
+    else attached.detach();
   };
 
   const forward = (from: SessionLanes, id: unknown, hasId: boolean, method: string, sessionId: string, node: string, params: Record<string, unknown>) => {
@@ -192,6 +197,13 @@ export function relayCockpitSessions(ws: WebSocket, o: RelayOptions): { close(co
       // R3: the lane may have left while the op was out. Its answer is not delivered as data.
       if (!from.lane(sessionId)) { if (hasId) fail(id, FORBIDDEN, CANNOT); return; }
       if (!hasId) return;
+      if (out.ok && method === "session.get") {
+        // The protocol's {session: SessionInfo}: the daemon's own record, which the node passes on under `session`.
+        const whole = isRecord(out.result) && isRecord(out.result.session) ? out.result.session : null;
+        if (whole) reply(id, { session: whole });
+        else fail(id, -32603, "The session host did not send the session.");
+        return;
+      }
       if (out.ok) { reply(id, out.result); return; }
       if (out.rpcCode !== null) { fail(id, out.rpcCode, out.message); return; }
       if (out.executed === "maybe") {

@@ -19,7 +19,8 @@ import type { Authenticated } from "./access-service.ts";
 import { SendInDoubt, type SendOutcome, type SendRefused } from "./ports.ts";
 import { cleanText, keepInDoubt, settleOutcome, type SendResult } from "./steering-service.ts";
 import type { ManagerQueue, QueueView } from "./manager-queue.ts";
-import { sessionAnswerOf, sessionAskView, type SessionAnswer, type SessionAsk } from "./session-asks.ts";
+import { cockpitLaneId } from "./cockpit.ts";
+import { sessionAnswerOf, sessionAskRefusal, sessionAskView, type SessionAnswer, type SessionAsk } from "./session-asks.ts";
 import { log } from "../adapters/log.ts";
 
 // What the service reads from Observation: who runs where, their conversations and screens.
@@ -35,8 +36,10 @@ export type Watch = {
 // `notice`: a sentence on an open card: its answer through the queue never reached the manager, or reached it late.
 // `brief`, `briefVersion`, `draftedBy`: the brief the ask was filed from (ADR-0023), its version, and who drafted a
 // forwarded one; null, 0 and null for a plain ask.
+// `laneId`: the cockpit id of the session lane an ask is answered in (hub relay round 07: an ask of several questions,
+// a permission too long for the board), so a client can open it. Absent for every other ask.
 export type EscalationView = Escalation & {
-  answerable: AnswerRefusal | null; version: string; waiting?: string; notice?: string;
+  answerable: AnswerRefusal | null; version: string; waiting?: string; notice?: string; laneId?: string;
   brief: DecisionBrief | null; briefVersion: number; draftedBy: string | null;
 };
 type ButtonMessage = { message: Message; body: string; options: ButtonOption[] };
@@ -44,9 +47,10 @@ type ButtonMessage = { message: Message; body: string; options: ButtonOption[] }
 type PaneTap = { key: string; label: string; at: number };
 export type Board = { items: EscalationView[]; ledger: { configured: boolean; ok: boolean; at: number | null } };
 // `duplicate`: a repeat of an answer in doubt that its node had typed after all; `at` is when, on that node's clock.
+// `message`: the refusal in the person's words, when the hub has some for it.
 export type AnswerResult =
   | { ok: true; item: EscalationView | null; duplicate?: true; at?: number }
-  | { ok: false; problem: AnswerRefusal | SendProblem | SendRefused | "node_offline" | "lane_conflict" | "step_up" | "in_progress" | "too_long" | "changed" | "uncertain" | "answer_in_doubt" | "not_delivered"; item: EscalationView | null; rpcCode?: number };
+  | { ok: false; problem: AnswerRefusal | SendProblem | SendRefused | "node_offline" | "lane_conflict" | "step_up" | "in_progress" | "too_long" | "changed" | "uncertain" | "answer_in_doubt" | "not_delivered"; item: EscalationView | null; rpcCode?: number; message?: string };
 // How a row in doubt is settled with its node: SteeringService's settle (a duplicate, uncertain, or null: the node never
 // started it, so it is judged anew). Without a fleet nobody else knows: uncertain.
 export type SettleInDoubt = (key: string, workerId: string) => Promise<SendResult | null>;
@@ -171,6 +175,8 @@ export class EscalationService {
   #workerGraceMs: number;
   // The session lanes' open actions and their answers (hub relay R6a). Null without a fleet: no session lane asks.
   #sessions: SessionAskSource | null = null;
+  // The session lane each ask answered in the lane belongs to, by escalation id, as the last poll saw it (round 07).
+  #inLane = new Map<string, string>();
 
   constructor(p: {
     watch: Watch; ledger: (() => LedgerRead) | null; store: Store; managerName: string;
@@ -236,7 +242,7 @@ export class EscalationService {
     const now = this.#now();
     const l = this.#lastLedger;
     return {
-      items: this.#x.list().map(e => ({ ...e, answerable: refusal(e, now), version: this.#version(e), ...this.#waiting(e), ...this.#notice(e), ...this.#briefView(e.id) })),
+      items: this.#x.list().map(e => ({ ...e, answerable: refusal(e, now), version: this.#version(e), ...this.#waiting(e), ...this.#notice(e), ...this.#lane(e), ...this.#briefView(e.id) })),
       ledger: { configured: this.#ledger !== null, ok: l?.ok ?? false, at: l?.at ?? null },
     };
   }
@@ -254,7 +260,12 @@ export class EscalationService {
   #view(id: string, viewer: EndpointId): EscalationView | null {
     const e = this.#x.get(id);
     if (!e) return null;
-    return this.#forViewer({ ...e, answerable: refusal(e, this.#now()), version: this.#version(e), ...this.#waiting(e), ...this.#notice(e), ...this.#briefView(e.id) }, viewer);
+    return this.#forViewer({ ...e, answerable: refusal(e, this.#now()), version: this.#version(e), ...this.#waiting(e), ...this.#notice(e), ...this.#lane(e), ...this.#briefView(e.id) }, viewer);
+  }
+  // The lane an open ask is answered in, when it is one of those (round 07).
+  #lane(e: Escalation): { laneId?: string } {
+    const laneId = e.status === "open" ? this.#inLane.get(e.id) : undefined;
+    return laneId === undefined ? {} : { laneId };
   }
   #briefView(id: string): { brief: DecisionBrief | null; briefVersion: number; draftedBy: string | null } {
     const b = this.#briefOf.get(id);
@@ -567,6 +578,7 @@ export class EscalationService {
   // it has been open that long, and until then it is on no board and raises no Notification. The manager's own asks are immediate.
   #workerSightings(now: number): Sighting[] {
     const out: Sighting[] = [];
+    this.#inLane.clear();
     for (const w of this.#watch.workers()) {
       const isManager = w.name === this.#managerName;
       const asker = { kind: isManager ? "manager" as const : "worker" as const, name: isManager ? "Manager" : w.name, workerId: w.id };
@@ -575,14 +587,17 @@ export class EscalationService {
         shortTitle: null, summary: null, minutes: null, link: null, details: null };
       // A session lane's asks are its open actions, from the lane's follow, each answered by its own kind (R6a). They
       // are the principal's at once (no pane for the manager to answer first, so no N2 grace), and there is no screen
-      // to read.
+      // to read. One the board does not answer (round 07: several questions, a permission too long to show) names
+      // its lane.
       if (parseSessionLaneId(w.id) !== null) {
         for (const action of this.#sessions?.asks(w.id) ?? []) {
           const view = sessionAskView(action);
+          const id = escalationId(`q-${action.actionId}`);
+          if (view.inLane) this.#inLane.set(id, cockpitLaneId(w.id));
           out.push({
             ask: {
-              ...base, answerBy: "tap" as const, id: escalationId(`q-${action.actionId}`), title: view.title,
-              context: view.context, contextKind: "markdown", options: view.options,
+              ...base, answerBy: view.answerBy, id, title: view.title,
+              context: view.context, contextKind: view.contextKind, options: view.options,
               askedAt: action.requestedAt > 0 ? action.requestedAt : now, messageId: action.actionId,
             },
             source: { kind: "open" }, answered: null,
@@ -765,7 +780,11 @@ export class EscalationService {
     const c = this.#x.check(id, choice, this.#now());
     if (!c.ok) {
       if (c.error === "already_answered" || c.error === "settled") return { ok: false, problem: "changed", item: item(), rpcCode: ACTION_GONE };
-      return { ok: false, problem: c.error, item: item() };
+      // An ask the board does not answer (several questions): refused here, and nothing reaches the session (round 07).
+      const asked = this.#x.get(id);
+      const pending = asked?.asker.workerId && asked.messageId ? sessions?.asks(asked.asker.workerId).find(x => x.actionId === asked.messageId) ?? null : null;
+      const message = pending ? sessionAskRefusal(pending) : null;
+      return { ok: false, problem: c.error, item: item(), ...(message === null ? {} : { message }) };
     }
     const e = c.value;
     if (seen !== undefined && seen !== this.#version(e)) return { ok: false, problem: "changed", item: item() };

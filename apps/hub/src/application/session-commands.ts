@@ -6,6 +6,9 @@
 // - A command already carried out for a key answers what it answered then; two requests with one key at once wait for
 //   the one command. A key used again for another command is refused, as the contract's idempotencyKeyReused.
 // - A lane's title is the first line of its text, cleaned, and unique among the lanes the hub and the fleet know.
+// - A lane lane.file opened is a lane at once (round 07): the session lanes take it from session.create's answer, so
+//   its page, lane.act and the relay serve it before the node's next inventory lists it.
+// - lane.file starts a lane only on a session host: a node the fleet has online now, whose session daemon answers.
 import { createHash, randomUUID } from "node:crypto";
 import type { ErrorCode } from "@morndo/cockpit-api";
 import { parseSessionLaneId } from "@morndo/protocol";
@@ -131,7 +134,8 @@ export class SessionCommands {
       const out = await this.#lanes.op(node, "session.create", { title, engine, ...(engine === "claude" ? { prompt: text } : {}) }, { key, timeoutMs: CREATE_MS });
       if (!out.ok && out.code === "name_taken") { taken.add(title); continue; }
       if (!out.ok) return failed(out, "opened the lane");
-      const laneId = isRecord(out.result) && typeof out.result.laneId === "string" && parseSessionLaneId(out.result.laneId) ? out.result.laneId : null;
+      const laneId = this.#lanes.noteCreated(node, out.result, { title, engine })
+        ?? (isRecord(out.result) && typeof out.result.laneId === "string" && parseSessionLaneId(out.result.laneId) ? out.result.laneId : null);
       this.#filed.set(title, this.#now());
       return { ok: true, laneId: laneId === null ? null : cockpitLaneId(laneId) };
     }

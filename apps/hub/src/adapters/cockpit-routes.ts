@@ -23,6 +23,8 @@ export type CockpitHttp = {
   now: () => number;
   lanes: () => readonly RosterEntry[];
   sessionOf: (id: string) => SessionLaneListing | null;
+  /** A session lane the roster does not show yet (one lane.file opened a moment ago), by its cockpit id. */
+  sessionLane?: (id: string) => { entry: RosterEntry; session: SessionLaneListing } | null;
   managerWindow: string;
   asks: () => readonly { status: string }[];
   headers: Record<string, string>;
@@ -121,8 +123,11 @@ function two(res: ServerResponse, http: CockpitHttp, method: string, head: strin
   if (head === "lanes") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for a lane.");
     const lane = http.lanes().find(entry => cockpitLaneId(entry.id) === id);
-    if (!lane) return refuse(res, http.headers, 404, "notFound", "No lane with that id.");
-    return send(res, http.headers, 200, laneView(lane, office, http.sessionOf(lane.id)));
+    if (lane) return send(res, http.headers, 200, laneView(lane, office, http.sessionOf(lane.id)));
+    // A lane lane.file opened is served before the next poll puts it on the roster (round 07).
+    const filed = http.sessionLane?.(id) ?? null;
+    if (filed) return send(res, http.headers, 200, laneView(filed.entry, office, filed.session));
+    return refuse(res, http.headers, 404, "notFound", "No lane with that id.");
   }
   if (head === "decisions") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for a decision.");
@@ -153,7 +158,14 @@ const SESSION_COMMANDS = new Set(["lane.file", "lane.act", "lane.undoFile"]);
 
 async function runAction(req: IncomingMessage, res: ServerResponse, http: CockpitHttp): Promise<void> {
   try {
-    const body = await readJson(req);
+    const read = await readJson(req);
+    if (!read.ok) {
+      // The caller's to fix, not the hub's failure. A body past the cap is answered first, and the connection closes
+      // once the rest of it has been read and dropped (round 07).
+      refuse(res, read.status === 413 ? { ...http.headers, Connection: "close" } : http.headers, read.status, read.code, read.detail);
+      return;
+    }
+    const body = read.value;
     const type = isRecord(body) && typeof body.type === "string" ? body.type : "";
     if (!SESSION_COMMANDS.has(type)) {
       refuse(res, http.headers, 400, "badRequest", "The hub does not carry out cockpit commands yet.");
@@ -179,19 +191,36 @@ function headerText(req: IncomingMessage, name: string): string | null {
   return typeof value === "string" && value.length > 0 ? value : null;
 }
 
-function readJson(req: IncomingMessage): Promise<unknown> {
+const BODY_MAX = 1_000_000;
+// What of a body past the cap is still read (and dropped) so its answer reaches the caller; past that, it is cut off.
+const DRAIN_MAX = 8 * 1024 * 1024;
+
+type Read = { ok: true; value: unknown } | { ok: false; status: 400 | 413; code: "badRequest" | "payloadTooLarge"; detail: string };
+
+function readJson(req: IncomingMessage): Promise<Read> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
+    let over = false;
     req.on("data", (chunk: Buffer) => {
       size += chunk.length;
-      if (size > 1_000_000) { reject(new Error("cockpit command is too large")); req.destroy(); return; }
+      if (over) {
+        if (size > BODY_MAX + DRAIN_MAX) req.destroy();
+        return;
+      }
+      if (size > BODY_MAX) {
+        over = true;
+        chunks.length = 0;
+        resolve({ ok: false, status: 413, code: "payloadTooLarge", detail: "The command is larger than the hub takes." });
+        return;
+      }
       chunks.push(chunk);
     });
     req.on("end", () => {
-      if (chunks.length === 0) { resolve({}); return; }
-      try { resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown); }
-      catch (error) { reject(error instanceof Error ? error : new Error("cockpit command is not JSON")); }
+      if (over) return;
+      if (chunks.length === 0) { resolve({ ok: true, value: {} }); return; }
+      try { resolve({ ok: true, value: JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown }); }
+      catch { resolve({ ok: false, status: 400, code: "badRequest", detail: "The command is not JSON." }); }
     });
     req.on("error", reject);
   });

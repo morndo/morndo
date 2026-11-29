@@ -51,7 +51,7 @@ import { BRIEF_TEMPLATE } from "./brief-template.ts";
 import { bridgeDesktop } from "./rfb.ts";
 import { servingHeaders, type Files } from "./files.ts";
 import type { Inbox } from "./uploads.ts";
-import { MAX_UPLOAD_BYTES, unreachable } from "@morndo/domain";
+import { MAX_UPLOAD_BYTES, unreachable, workerId } from "@morndo/domain";
 import {
   AnswerBody, AppPairVerifyBody, AppStepUpBody, AppStepUpVerifyBody, AppTokenBody, BoardActionBody, BoardCreateBody, CancelBody, ClientFeedFrames, ClientTerminalFrames, EnginesSaveBody, IdentityProveBody,
   LinkDecisionBody, LIMITS as PROTO_LIMITS, MemoryInvalidateBody, MemoryRememberBody, NarrowCommand, PairCheckBody, PairOptionsBody, PasskeyVerifyBody, PolicyBody, PriorityCommand, PushSubscriptionBody,
@@ -689,6 +689,18 @@ export function startHttp(p: {
         now: clock,
         lanes: () => observation.snapshot().workers,
         sessionOf: id => observation.sessionOf(id),
+        // A lane lane.file opened a moment ago, before the next poll puts it on the roster (round 07).
+        sessionLane: id => {
+          const row = sessionLanes?.filedRow(id) ?? null;
+          if (!row) return null;
+          return {
+            entry: {
+              id: workerId(row.id), name: row.name, location: row.location, node: row.node, offline: row.offline,
+              state: "quiet", changedAt: clock(), title: null, lastMessageAt: null, needsYou: row.session.pending > 0, waitingOn: null,
+            },
+            session: row.session,
+          };
+        },
         command: (body, key) => sessionCommands?.run(body, key) ?? Promise.resolve({ ok: false as const, status: 400, code: "badRequest" as const, detail: "The hub does not carry out cockpit commands yet." }),
         managerWindow: config.managerWindow,
         asks: () => escalations.board().items,
@@ -957,7 +969,7 @@ export function startHttp(p: {
       const r = await escalations.answer(a, answer[1] ?? "", choice, body.requestId, body.seen);
       if (r.ok) return json(res, 200, r);
       const status = r.problem === "step_up" ? 403 : r.problem === "unknown" || r.problem === "no_pane" ? 404 : 409;
-      return json(res, status, { error: r.problem, item: r.item, ...(r.rpcCode === undefined ? {} : { rpcCode: r.rpcCode }) });
+      return json(res, status, { error: r.problem, item: r.item, ...(r.rpcCode === undefined ? {} : { rpcCode: r.rpcCode }), ...(r.message === undefined ? {} : { message: r.message }) });
     }
     // ADR-0013: which provider and model does each role's work. Reading is a look; saving is a Command (AC7) and goes
     // through the engine layer's CLI. 503 with its words when the CLI can't answer.

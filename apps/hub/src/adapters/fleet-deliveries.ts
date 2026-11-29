@@ -38,11 +38,15 @@ export function fleetDeliveries(client: FleetClient): Deliveries {
   return {
     async deliver(d) {
       // A session lane is not a tmux window. The text goes to that session. A name the registry does not
-      // have, or a lane whose worker id is a pane, stays on the delivery queue.
+      // have, or a lane whose worker id is a pane, stays on the delivery queue. A name more than one lane has, or that
+      // the registry has in conflict, is refused lane_conflict, as the queue refuses it, and reaches no session
+      // (round 07): its first row is not the lane meant.
       let workerId: string | null = null;
       try {
         const lanes = await client.lanes().catch(() => client.lanes());
-        workerId = lanes.find(lane => lane.name === d.lane)?.workerId ?? null;
+        const named = lanes.filter(lane => lane.name === d.lane);
+        if (named.length > 1 || named.some(lane => lane.conflict)) return { ok: false, refused: "lane_conflict" };
+        workerId = named[0]?.workerId ?? null;
       } catch { workerId = null; }
       const session = workerId === null ? null : parseSessionLaneId(workerId);
       if (session) {
