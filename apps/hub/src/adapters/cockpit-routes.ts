@@ -2,8 +2,9 @@
 // and refuses what the hub does not do. The cockpit tests check the answer against the contract.
 import { hostname } from "node:os";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { RosterEntry } from "@morndo/domain";
+import { mayCommand, type AccessPolicy, type RosterEntry } from "@morndo/domain";
 import type { ErrorCode } from "@morndo/cockpit-api";
+import type { Authenticated } from "../application/access-service.ts";
 import {
   COCKPIT_CONTRACT_VERSION, briefView, cockpitLaneId, cockpitProblem, decisionsView, laneView, modelsView, officeNameOf, openAskCount, sidebarView, skillsView,
   timeZoneOf, workspaceView,
@@ -12,8 +13,9 @@ import { log } from "./log.ts";
 import { redactFeed } from "./view-redact.ts";
 
 export type CockpitHttp = {
-  caller: () => unknown;
+  caller: () => Authenticated | null;
   originOk: boolean;
+  policy: () => AccessPolicy;
   officeName: string | null;
   timeZone: () => unknown;
   now: () => number;
@@ -25,20 +27,23 @@ export type CockpitHttp = {
 
 export function handleCockpit(req: IncomingMessage, res: ServerResponse, path: string, http: CockpitHttp): void {
   try {
-    serve(req, res, path, http, http.caller() !== null);
+    serve(req, res, path, http);
   } catch (error) {
     log.error("cockpit request failed", error);
     if (!res.headersSent) refuse(res, http.headers, 500, "internal", "The cockpit could not finish the request.");
   }
 }
 
-export function writeCockpitError(res: ServerResponse, headers: Record<string, string>, status: number, code: ErrorCode, detail: string): void {
-  refuse(res, headers, status, code, detail);
+export function writeCockpitError(
+  res: ServerResponse, headers: Record<string, string>, status: number, code: ErrorCode, detail: string, extra: Record<string, string> = {},
+): void {
+  refuse(res, { ...headers, ...extra }, status, code, detail);
 }
 
-function serve(req: IncomingMessage, res: ServerResponse, path: string, http: CockpitHttp, signedIn: boolean): void {
-  if (!signedIn) {
-    refuse(res, http.headers, 401, "forbidden", "Sign in again to open the cockpit.");
+function serve(req: IncomingMessage, res: ServerResponse, path: string, http: CockpitHttp): void {
+  const who = http.caller();
+  if (!who) {
+    refuse(res, http.headers, 401, "unauthorized", "Sign in again to open the cockpit.");
     return;
   }
   const url = new URL(req.url ?? "/", "http://hub");
@@ -60,13 +65,14 @@ function serve(req: IncomingMessage, res: ServerResponse, path: string, http: Co
   }
   const office = officeNameOf(http.officeName, hostname());
   const zone = timeZoneOf(http.timeZone());
-  if (parts.length === 1) return one(req, res, http, method, parts[0] ?? "", office, zone);
+  if (parts.length === 1) return one(req, res, http, method, parts[0] ?? "", office, zone, who);
   if (parts.length === 2) return two(res, http, method, parts[0] ?? "", parts[1] ?? "", office);
   refuse(res, http.headers, 404, "notFound", "No such cockpit route.");
 }
 
 function one(
   req: IncomingMessage, res: ServerResponse, http: CockpitHttp, method: string, head: string, office: string, zone: string,
+  who: Authenticated,
 ): void {
   const read = method === "GET" || method === "HEAD";
   if (head === "workspace") {
@@ -95,8 +101,10 @@ function one(
   }
   if (head === "actions") {
     if (method !== "POST") return refuse(res, http.headers, 405, "methodNotAllowed", "Use POST for a command.");
-    // The body is drained and ignored. No command is applied.
     req.resume();
+    if (!mayCommand(who.session, http.now(), http.policy())) {
+      return refuse(res, http.headers, 403, "step_up_required", "This command needs a fresh passkey.");
+    }
     return refuse(res, http.headers, 400, "badRequest", "The hub does not carry out cockpit commands yet.");
   }
   refuse(res, http.headers, 404, "notFound", "No such cockpit route.");

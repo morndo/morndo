@@ -15,7 +15,7 @@
     onSignedOut: () => void; onClose: () => void;
   } = $props();
 
-  type Device = { id: string; name: string; pairedAt: number; lastSeenAt: number | null; revokedAt: number | null; current: boolean };
+  type Device = { id: string; name: string; pairedAt: number; lastSeenAt: number | null; revokedAt: number | null; current: boolean; approvedBy?: string | null };
   let tab = $state("security");
   $effect.pre(() => { tab = initialTab; });
   let devices = $state<Device[]>([]);
@@ -48,7 +48,7 @@
           <Laptop size={20} />
           <div>
             <strong>{d.name}{#if d.current} <span class="tag">this device</span>{/if}</strong>
-            <p>Paired {when(d.pairedAt)} · last seen {when(d.lastSeenAt)}{d.revokedAt ? ` · revoked ${when(d.revokedAt)}` : ""}</p>
+            <p>Paired {when(d.pairedAt)} · last seen {when(d.lastSeenAt)}{d.approvedBy ? ` · approved by ${d.approvedBy}` : ""}{d.revokedAt ? ` · revoked ${when(d.revokedAt)}` : ""}</p>
           </div>
           {#if !d.revokedAt}
             {#if confirming === d.id}

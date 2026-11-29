@@ -272,6 +272,40 @@ extension Cockpit {
         var title: String
     }
 
+    /// The sheet's step-up page for the session that asked.
+    struct AppStepUp: Codable, Hashable, Sendable {
+        /// `<hub>/step-up/app?flow=<id>&state=<the app's state>`.
+        var url: String
+    }
+
+    /// The app's state, echoed on the step-up page and in its callback.
+    struct AppStepUpRequest: Codable, Hashable, Sendable {
+        /// State the app sent with the step-up.
+        var state: String
+    }
+
+    /// The device token, the app endpoint it belongs to, and the hub's access policy.
+    struct AppToken: Codable, Hashable, Sendable {
+        /// The app endpoint this token signs in.
+        var endpointId: String
+        /// The hub's access policy.
+        var policy: SessionPolicy
+        /// Device token. It is shown in this response and nowhere else.
+        var token: String
+    }
+
+    /// The one-time code from the sign-in sheet, its PKCE verifier, and the Mac's name.
+    struct AppTokenRequest: Codable, Hashable, Sendable {
+        /// One-time code from the sign-in sheet.
+        var code: String
+        /// PKCE verifier for that code.
+        var codeVerifier: String
+        /// Name the app sent. The hub records the name the person approved on the sheet.
+        var deviceName: String
+        /// Install id of this Mac. The same id on a later sign-in replaces that Mac. Absent when the app has none.
+        var installId: String? = nil
+    }
+
     /// Artwork for the cockpit.
     struct Artwork: Codable, Hashable, Sendable {
         /// Alt for this record.
@@ -1420,7 +1454,7 @@ extension Cockpit {
         var items: [Draft]
     }
 
-    /// Stable application code for a failed request.
+    /// Stable application code for a failed request. 1.4.0 adds unauthorized (signed out, revoked, or the device token expired) and step_up_required (the command needs a fresh passkey). Both are reader-fallback values: a reader that does not know one keeps the response.
     enum ErrorCode: Codable, Hashable, Sendable {
         case badRequest
         case notFound
@@ -1434,6 +1468,8 @@ extension Cockpit {
         case `internal`
         case idempotencyKeyReused
         case rateLimited
+        case unauthorized
+        case stepUpRequired
         /// A value a newer hub sends that this reader does not know.
         case unknown(String)
 
@@ -1452,6 +1488,8 @@ extension Cockpit {
             case "internal": self = .`internal`
             case "idempotencyKeyReused": self = .idempotencyKeyReused
             case "rateLimited": self = .rateLimited
+            case "unauthorized": self = .unauthorized
+            case "step_up_required": self = .stepUpRequired
             default: self = .unknown(value)
             }
         }
@@ -1471,6 +1509,8 @@ extension Cockpit {
             case .`internal`: try container.encode("internal")
             case .idempotencyKeyReused: try container.encode("idempotencyKeyReused")
             case .rateLimited: try container.encode("rateLimited")
+            case .unauthorized: try container.encode("unauthorized")
+            case .stepUpRequired: try container.encode("step_up_required")
             case .unknown(let value): try container.encode(value)
             }
         }
@@ -4950,6 +4990,14 @@ extension Cockpit {
             case .unknown(let value): try container.encode(value)
             }
         }
+    }
+
+    /// How long a sign-in lasts, and how fresh a passkey check must be before a command.
+    struct SessionPolicy: Codable, Hashable, Sendable {
+        /// How long a sign-in lasts.
+        var stay: String
+        /// How fresh a passkey check must be before a command.
+        var stepUp: String
     }
 
     /// Life cycle of a lane's session.

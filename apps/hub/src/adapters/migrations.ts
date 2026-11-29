@@ -315,6 +315,27 @@ export const MIGRATIONS: readonly Migration[] = [
       if (!hasColumn(db, "agent_tokens", "last_unbound_at")) db.exec("ALTER TABLE agent_tokens ADD COLUMN last_unbound_at INTEGER");
     },
   },
+  {
+    // The Mac app is its own endpoint (H3). It stores the passkey that approved it in approved_credential_id, and a
+    // distinct credential_id, so the phone that registered that passkey keeps the unique column login looks up.
+    version: 30,
+    name: "app devices: a Mac signed in through the sheet is its own endpoint and keeps the passkey that approved it",
+    compat: "additive",
+    up: db => {
+      if (!hasColumn(db, "endpoints", "kind")) db.exec("ALTER TABLE endpoints ADD COLUMN kind TEXT NOT NULL DEFAULT 'phone'");
+      if (!hasColumn(db, "endpoints", "approved_credential_id")) db.exec("ALTER TABLE endpoints ADD COLUMN approved_credential_id TEXT");
+    },
+  },
+  {
+    // The Mac's install id, so signing that Mac in again replaces it. Nullable: a phone has none, and an older hub's
+    // INSERT leaves it null.
+    version: 31,
+    name: "app install id: a later sign-in of the same Mac replaces that endpoint",
+    compat: "additive",
+    up: db => {
+      if (!hasColumn(db, "endpoints", "install_id")) db.exec("ALTER TABLE endpoints ADD COLUMN install_id TEXT");
+    },
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

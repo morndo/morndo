@@ -6,7 +6,7 @@ import type {
 } from "@morndo/cockpit-api";
 
 // The schema's x-contract-version. The cockpit tests compare an answer with the package. This process does not read the schema file.
-export const COCKPIT_CONTRACT_VERSION = "1.3.0";
+export const COCKPIT_CONTRACT_VERSION = "1.4.0";
 
 const ID_MAX = 200;
 const HASH_HEX = 8;
@@ -60,7 +60,6 @@ export function timeZoneOf(value: unknown): string {
   return typeof value === "string" && value.trim() !== "" ? value.trim() : "UTC";
 }
 
-// ErrorCode has no unauthorized value. A signed-out caller is 401 with the closest code, forbidden.
 const TITLES: Record<ErrorCode, string> = {
   badRequest: "Bad request",
   notFound: "Not found",
@@ -74,6 +73,8 @@ const TITLES: Record<ErrorCode, string> = {
   internal: "Internal error",
   idempotencyKeyReused: "Idempotency key reused",
   rateLimited: "Too many requests",
+  unauthorized: "Unauthorized",
+  step_up_required: "Step up required",
 };
 
 export function cockpitErrorCode(status: number): ErrorCode {
@@ -82,7 +83,8 @@ export function cockpitErrorCode(status: number): ErrorCode {
   if (status === 405) return "methodNotAllowed";
   if (status === 409) return "conflict";
   if (status === 429) return "rateLimited";
-  if (status === 401 || status === 403) return "forbidden";
+  if (status === 401) return "unauthorized";
+  if (status === 403) return "forbidden";
   return "internal";
 }
 

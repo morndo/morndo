@@ -3,6 +3,7 @@
 // CSP with hashes of the app's inline scripts, small bodies, rate limits on the passkey endpoints.
 import { createHash, randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import type { AuthenticationResponseJSON } from "@simplewebauthn/server";
 import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
 import { extname, join, normalize, sep } from "node:path";
 import { hostname } from "node:os";
@@ -12,7 +13,8 @@ import { Flight, HoldWatch, productStamp } from "@morndo/service-kit";
 import { catchUp } from "../application/catchup.ts";
 import { chats, digest } from "../application/chats.ts";
 import { CockpitFeed, COCKPIT_PING_MS, COCKPIT_SOCKETS_PER_DEVICE, offerCockpitFrame, sidebarWorkerIds } from "../application/cockpit-feed.ts";
-import { cockpitErrorCode } from "../application/cockpit.ts";
+import { appSignInQuery } from "../application/app-signin.ts";
+import { COCKPIT_CONTRACT_VERSION, cockpitErrorCode, cockpitProblem } from "../application/cockpit.ts";
 import { handleCockpit, writeCockpitError } from "./cockpit-routes.ts";
 import type { PresenceService } from "../application/presence-service.ts";
 import type { Config } from "../config.ts";
@@ -45,7 +47,7 @@ import { servingHeaders, type Files } from "./files.ts";
 import type { Inbox } from "./uploads.ts";
 import { MAX_UPLOAD_BYTES, unreachable } from "@morndo/domain";
 import {
-  AnswerBody, BoardActionBody, BoardCreateBody, CancelBody, ClientFeedFrames, ClientTerminalFrames, EnginesSaveBody, IdentityProveBody,
+  AnswerBody, AppPairVerifyBody, AppStepUpBody, AppStepUpVerifyBody, AppTokenBody, BoardActionBody, BoardCreateBody, CancelBody, ClientFeedFrames, ClientTerminalFrames, EnginesSaveBody, IdentityProveBody,
   LinkDecisionBody, LIMITS as PROTO_LIMITS, MemoryInvalidateBody, MemoryRememberBody, NarrowCommand, PairCheckBody, PairOptionsBody, PasskeyVerifyBody, PolicyBody, PriorityCommand, PushSubscriptionBody,
   RevokeCommand, RoleCommand, RequestSignInBody, SendBody, SignInCodeBody, StartSignInBody, TranscriptionCancelBody, TranscriptionCreateBody, UPLOAD_NAME_HEADER, UpdatesApplyBody, UpdatesResumeBody, UpdatesRollbackBody, UsageForgetBody, UsageLeaseBody, UsageLimitBody, UsagePoolBody, UsageReadingsBody, UsageReportBody, UsageSeatClearBody,
   decode, isWorkerOrLegacyId, parseBody, type CommandKind, type FrameOf, type Output, type Schema,
@@ -269,6 +271,10 @@ export function startHttp(p: {
   const refusesWhenHeld = (method: string, path: string) => {
     if (method === "GET" || method === "HEAD" || method === "OPTIONS") return false;
     if (path.endsWith("/revoke") || path.endsWith("/narrow")) return false;
+    // Exchanging a sign-in code creates a device. A hold refuses it, as it refuses a pairing.
+    if (path === "/api/cockpit/auth/token") return true;
+    // The Mac's step-up is the same ceremony as the web's, which a hold already lets through.
+    if (path.startsWith("/api/pair/app/step-up/")) return false;
     // Cockpit answers are ApiError. This slice's commands do nothing, so the hold must not answer them
     // with the web's `{error}` body. A later slice that carries a command out refuses it while held.
     if (path === "/api/cockpit" || path.startsWith("/api/cockpit/")) return false;
@@ -297,9 +303,20 @@ export function startHttp(p: {
   // A check the app makes on its own (a poll, not the principal acting) says so, and doesn't keep the Session from
   // going idle (AC5; review M3).
   const auth = (req: IncomingMessage) => access.authenticate(cookieValue(req, COOKIE), req.headers["x-morndo-background"] !== "1");
-  // The cockpit caller. Today this is the device cookie, the same session check as /api, including a background
-  // read that must not keep the session awake. H3's device bearer joins this function and takes that same check.
-  const cockpitCaller = (req: IncomingMessage) => access.authenticate(cookieValue(req, COOKIE), req.headers["x-morndo-background"] !== "1");
+  // A bearer is the Mac app's device token. Present, it is the only credential: a bad one does not fall back to a
+  // cookie. Absent, the device cookie is the caller. A background read does not keep either session awake.
+  const presentedBearer = (req: IncomingMessage): string | undefined => {
+    const header = req.headers.authorization;
+    if (header === undefined) return undefined;
+    const raw = Array.isArray(header) ? header[0] ?? "" : header;
+    return /^Bearer\s+(\S+)\s*$/i.exec(raw)?.[1] ?? "";
+  };
+  const cockpitCaller = (req: IncomingMessage) => {
+    const use = req.headers["x-morndo-background"] !== "1";
+    const bearer = presentedBearer(req);
+    if (bearer !== undefined) return bearer ? access.authenticate(bearer, use) : null;
+    return access.authenticate(cookieValue(req, COOKIE), use);
+  };
   // A session gets the full check. So does a request that never passed a proxy and whose socket is loopback.
   // A missing identity header is not loopback: a tagged device or a public request gets ready only (design section 6.4).
   function health(req: IncomingMessage, res: ServerResponse) {
@@ -332,8 +349,80 @@ export function startHttp(p: {
   };
 
   const deviceView = (a: Authenticated | null) => (e: ReturnType<AccessService["devices"]>[number]) => ({
-    id: e.id, name: e.name, pairedAt: e.pairedAt, lastSeenAt: e.lastSeenAt, revokedAt: e.revokedAt, current: a?.endpoint.id === e.id,
+    id: e.id, name: e.name, kind: e.kind === "app" ? "app" : "phone",
+    approvedBy: e.kind === "app" ? (p.store.endpointByCredential(e.credential.id)?.name ?? null) : null,
+    pairedAt: e.pairedAt, lastSeenAt: e.lastSeenAt, revokedAt: e.revokedAt, current: a?.endpoint.id === e.id,
   });
+
+  // The one-time code is exchanged here and nowhere else. The token is written into this response and into no log.
+  // A refusal spends the same bucket a guessed agent token spends. The bucket is looked at before the code is tried.
+  const exchangeAppToken = async (req: IncomingMessage, res: ServerResponse) => {
+    limited(buckets.agentRefusals.peek(callerOf(req)));
+    const body = await readBody(req, AppTokenBody);
+    const traded = access.exchangeAppCode({
+      code: body.code, codeVerifier: body.codeVerifier, deviceName: body.deviceName,
+      ...(body.installId !== undefined ? { installId: body.installId } : {}),
+    });
+    if (traded.ok) {
+      const body = JSON.stringify({ token: traded.token, endpointId: traded.endpointId, policy: traded.policy });
+      res.writeHead(200, {
+        ...secureHeaders(), "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store",
+        "cockpit-contract": COCKPIT_CONTRACT_VERSION,
+      });
+      res.end(body);
+      return;
+    }
+    const taken = buckets.agentRefusals.take(callerOf(req));
+    if (!taken.ok) throw new HttpError(429, "rate_limited", { "Retry-After": String(taken.retryAfterSeconds) });
+    if (traded.reason === "too_many_endpoints") {
+      writeCockpitError(res, secureHeaders(), 409, "limitReached", "Six devices are paired already. Revoke one first under Devices.");
+      return;
+    }
+    writeCockpitError(res, secureHeaders(), 400, "badRequest", "The sign-in code was refused.");
+  };
+  // The page opens the callback itself. A fetch cannot follow a redirect to a custom scheme, and the code must not
+  // pass through the response redactor.
+  const writeCallback = (res: ServerResponse, callback: string) => {
+    res.writeHead(200, { ...secureHeaders(), "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+    res.end(JSON.stringify({ callback }));
+  };
+  // Bearer only, with the cockpit caller's refusals: a cookie, a foreign Origin, or ?as= does not start a step-up.
+  const startAppStepUp = async (req: IncomingMessage, res: ServerResponse) => {
+    const requestUrl = new URL(req.url ?? "/", "http://hub");
+    const header = presentedBearer(req);
+    const use = req.headers["x-morndo-background"] !== "1";
+    const caller = header !== undefined
+      ? (header ? access.authenticate(header, use) : null)
+      : access.authenticate(cookieValue(req, COOKIE), use);
+    if (!caller) {
+      writeCockpitError(res, secureHeaders(), 401, "unauthorized", "Sign in again to open the cockpit.");
+      return;
+    }
+    if (requestUrl.searchParams.has("as")) {
+      writeCockpitError(res, secureHeaders(), 400, "badRequest", "The hub has one principal and does not act as someone else.");
+      return;
+    }
+    if (header === undefined && req.headers.origin !== config.origin) {
+      writeCockpitError(res, secureHeaders(), 403, "forbidden", "This request's Origin is not the hub.");
+      return;
+    }
+    if (header === undefined || header === "") {
+      writeCockpitError(res, secureHeaders(), 401, "unauthorized", "Sign in again to open the cockpit.");
+      return;
+    }
+    const body = await readBody(req, AppStepUpBody);
+    const started = await access.startAppStepUp(caller, body.state);
+    if ("refused" in started) {
+      writeCockpitError(res, secureHeaders(), 400, "badRequest", "The step-up could not start.");
+      return;
+    }
+    const url = `${config.origin}/step-up/app?${new URLSearchParams({ flow: started.flowId, state: body.state }).toString()}`;
+    res.writeHead(200, {
+      ...secureHeaders(), "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store",
+      "cockpit-contract": COCKPIT_CONTRACT_VERSION,
+    });
+    res.end(JSON.stringify({ url }));
+  };
 
   // ADR-0015: the agents' side of the board. No cookie, no Origin, no proxy identity: a bearer token issued from the
   // console is the whole identity (agent-access.ts), and a worker token says which lane it acts as (X-Morndo-Lane).
@@ -573,9 +662,12 @@ export function startHttp(p: {
     // Reads stay ahead of the Origin rule: the Mac app sends no Origin. A cookie write is checked inside
     // handleCockpit. Errors here are ApiError, so they never fall through to the web's `{error}` body.
     if (path === "/api/cockpit" || path.startsWith("/api/cockpit/")) {
+      if (path === "/api/cockpit/auth/token" && method === "POST") return exchangeAppToken(req, res);
+      if (path === "/api/cockpit/auth/step-up" && method === "POST") return startAppStepUp(req, res);
       return handleCockpit(req, res, path, {
         caller: () => cockpitCaller(req),
-        originOk: originOk(req),
+        originOk: presentedBearer(req) !== undefined || originOk(req),
+        policy: () => access.policy(),
         officeName: config.officeName,
         timeZone: () => p.store.setting<unknown>("time_zone"),
         now: clock,
@@ -638,6 +730,31 @@ export function startHttp(p: {
       const r = await access.pairVerify(body.flowId, body.response as never);
       if ("refused" in r) return json(res, 400, { error: r.refused });
       return json(res, 200, { endpoint: { id: r.endpoint.id, name: r.endpoint.name }, fingerprint: identity.fingerprint }, { "Set-Cookie": setCookie(r.cookieSecret) }, path);
+    }
+    if (path === "/api/pair/app/options" && method === "GET") {
+      const query = appSignInQuery(new URL(req.url ?? "/", "http://hub").searchParams);
+      if (!query) throw new HttpError(400, "bad_request");
+      const offered = await access.appPairOptions(query);
+      return "refused" in offered ? json(res, 400, { error: offered.refused }, {}, path) : json(res, 200, offered, {}, path);
+    }
+    if (path === "/api/pair/app/verify" && method === "POST") {
+      const body = await readBody(req, AppPairVerifyBody);
+      const issued = await access.issueAppCode({ flowId: body.flowId, response: body.response as unknown as AuthenticationResponseJSON });
+      if ("refused" in issued) return json(res, 400, { error: issued.refused }, {}, path);
+      writeCallback(res, issued.callback);
+      return;
+    }
+    if (path === "/api/pair/app/step-up/options" && method === "GET") {
+      const flow = new URL(req.url ?? "/", "http://hub").searchParams.get("flow") ?? "";
+      const offered = access.appStepUpOptions(flow);
+      return "refused" in offered ? json(res, 400, { error: offered.refused }, {}, path) : json(res, 200, offered, {}, path);
+    }
+    if (path === "/api/pair/app/step-up/verify" && method === "POST") {
+      const body = await readBody(req, AppStepUpVerifyBody);
+      const verified = await access.verifyAppStepUp(body.flow, body.response as unknown as AuthenticationResponseJSON);
+      if ("refused" in verified) return json(res, 400, { error: verified.refused }, {}, path);
+      writeCallback(res, verified.callback);
+      return;
     }
     if (path === "/api/login/options" && method === "POST") return json(res, 200, await access.loginOptions(), {}, path);
     if (path === "/api/login/verify" && method === "POST") {
@@ -1066,7 +1183,8 @@ export function startHttp(p: {
       if (status === 500) log.error(`${req.method ?? "?"} request failed`, e);            // no URL: it may be what failed to parse
       if (!res.headersSent && (path === "/api/cockpit" || path.startsWith("/api/cockpit/"))) {
         const detail = status === 500 ? "The cockpit could not finish the request." : (e instanceof Error ? e.message : "The cockpit could not finish the request.");
-        writeCockpitError(res, secureHeaders(), status, cockpitErrorCode(status), detail);
+        const extra = e instanceof HttpError ? e.headers : {};
+        writeCockpitError(res, secureHeaders(), status, cockpitErrorCode(status), detail, extra);
         return;
       }
       if (!res.headersSent) json(res, status, { error: status === 500 ? "internal error" : (e as Error).message }, e instanceof HttpError ? e.headers : {});
@@ -1115,11 +1233,17 @@ export function startHttp(p: {
     if (url.pathname === "/api/terminal" || url.pathname === "/api/desktop") return upgradeRemote(req, socket, head, url, deny);
     if (url.pathname === "/api/cockpit/feed") {
       if (!proxyOk(req)) return deny(403, "Forbidden");
-      const cookie = cookieValue(req, COOKIE) ?? "";
-      const who = cockpitCaller(req);
-      if (!who) return deny(401, "Unauthorized");
+      const bearer = presentedBearer(req);
+      const use = req.headers["x-morndo-background"] !== "1";
+      const secret = bearer !== undefined ? bearer : (cookieValue(req, COOKIE) ?? "");
+      const who = bearer !== undefined ? (bearer ? access.authenticate(bearer, use) : null) : access.authenticate(cookieValue(req, COOKIE), use);
+      if (!who) {
+        const problem = JSON.stringify(cockpitProblem(401, "unauthorized", "Sign in again to open the cockpit."));
+        socket.end(`HTTP/1.1 401 Unauthorized\r\ncontent-type: application/json\r\ncontent-length: ${Buffer.byteLength(problem)}\r\nconnection: close\r\n\r\n${problem}`);
+        return;
+      }
       if (url.searchParams.has("as")) return deny(400, "Bad Request");
-      if (req.headers.origin !== undefined && req.headers.origin !== config.origin) return deny(403, "Forbidden");
+      if (bearer === undefined && req.headers.origin !== undefined && req.headers.origin !== config.origin) return deny(403, "Forbidden");
       let open = 0;
       for (const conn of cockpitConns) if (conn.endpointId === who.endpoint.id) open += 1;
       if (open >= COCKPIT_SOCKETS_PER_DEVICE) return deny(429, "Too Many Requests");
@@ -1130,7 +1254,7 @@ export function startHttp(p: {
         const conn: CockpitConn = { ws, endpointId: who.endpoint.id, alive: true, stop: () => {} };
         const every = setInterval(() => {
           if (ws.readyState !== ws.OPEN) return;
-          if (!access.authenticate(cookie, false)) { ws.close(4401, "session ended"); return; }
+          if (!access.authenticate(secret, false)) { ws.close(4401, "session ended"); return; }
           if (!conn.alive) { ws.terminate(); return; }
           conn.alive = false;
           ws.ping();

@@ -4,6 +4,8 @@
 
 The hub now serves the first cockpit routes from its own records: `GET /api/cockpit/workspace`, `/sidebar`, `/lanes/{id}`, `/brief`, `/decisions`, `/models` and `/skills`, `WS /api/cockpit/feed`, and `POST /api/cockpit/actions` (refused until a command is supported). A thread or a decision by id is 404. Those answers follow `packages/cockpit-api`.
 
+Contract 1.4.0 adds two error codes, `unauthorized` and `step_up_required`, the token exchange and the step-up start, on the major-1 snapshot (`schema/released/1.json` stays the baseline; both codes are reader-fallback enum values). The Mac's sign-in sheet is the web app's `/pair/app` page.
+
 Open the mockups in any browser. Each is one self-contained file:
 
 | File | What it shows |
