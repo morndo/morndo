@@ -23,19 +23,16 @@ struct BriefPage: View {
 
     private func sheet(_ view: Cockpit.BriefView) -> some View {
         VStack(spacing: 0) {
-            // The picture, between the date and the time set in vertical rails.
-            HStack(spacing: 0) {
-                Spacer(minLength: 0)
-                HStack(alignment: .center, spacing: 0) {
-                    Rail(text: (Clock.dayMonthYear(view.at) ?? "").uppercased(), flipped: true)
-                        .frame(width: 72)
-                    Hero(view: view, model: model)
-                        .frame(maxWidth: 940)
-                    Rail(text: Clock.twelveHour(view.at) ?? "", flipped: false)
-                        .frame(width: 72)
-                }
-                .frame(maxWidth: 940 + 144)
-                Spacer(minLength: 0)
+            // The picture, between the date and the time set in vertical rails: the picture is 940 points at most and
+            // each rail stands in the middle of the room left beside it, 72 points at least (`.sheet`).
+            HStack(alignment: .center, spacing: 0) {
+                Rail(text: (Clock.dayMonthYear(view.at) ?? "").uppercased(), flipped: true)
+                    .frame(minWidth: 72, maxWidth: .infinity)
+                Hero(view: view, model: model)
+                    .frame(maxWidth: 940)
+                    .layoutPriority(1)
+                Rail(text: Clock.twelveHour(view.at) ?? "", flipped: false)
+                    .frame(minWidth: 72, maxWidth: .infinity)
             }
             .padding(.top, 14)
             .landmark("brief.masthead", label: "\(view.title), \(Clock.dayMonthYear(view.at) ?? "") \(Clock.twelveHour(view.at) ?? "")\(view.edition.map { ", edition \($0.used) of \($0.of)" } ?? "")")
@@ -52,6 +49,8 @@ struct BriefPage: View {
                 .padding(.top, Tokens.Space.sp8)
                 .padding(.bottom, Tokens.Space.sp9)
             }
+            // The mock-up ends the brief with a floating composer ("Tell Morndo what to do", Add files or links, the
+            // engine, a round send button). It comes with the chat round of the look slice (L2), with the chat's own.
         }
     }
 
@@ -72,6 +71,8 @@ struct BriefPage: View {
             VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
                 Text(view.lede)
                     .style(Styles.lede)
+                    // Half the extra line space above the first line and below the last, as CSS sets a line box.
+                    .padding(.vertical, Styles.lede.lineSpacing / 2)
                     .frame(maxWidth: 430, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("brief.lede")
@@ -85,12 +86,15 @@ struct BriefPage: View {
                 .accessibilityIdentifier("brief.next")
             }
             Spacer(minLength: 12)
-            VStack(alignment: .trailing, spacing: 0) {
+            // The caption: the picture's title, then the hub's credit ("Generated for Morndo, in the manner of ..."),
+            // which wraps in the 300-point column as the mock-up's does.
+            VStack(alignment: .trailing, spacing: Styles.credit.lineSpacing) {
                 Text(view.artwork.title)
-                Text(view.artwork.manner)
+                Text(view.artwork.credit)
             }
             .style(Styles.credit)
             .multilineTextAlignment(.trailing)
+            .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: 300, alignment: .trailing)
             .accessibilityHidden(true)
         }
@@ -249,15 +253,9 @@ private struct Hero: View {
                         }
                         .clipped()
                     LinearGradient(colors: [Color(red: 9 / 255, green: 16 / 255, blue: 18 / 255).opacity(0.5), Color(red: 9 / 255, green: 16 / 255, blue: 18 / 255).opacity(0.12), .clear], startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.55))
+                    // Nothing else is written on the picture: the edition is said to VoiceOver with the masthead.
                     Masthead(title: view.title)
                         .padding(.top, 34)
-                    if let edition = view.edition {
-                        Text("Edition \(edition.used) of \(edition.of)")
-                            .font(Fonts.mono(Tokens.FontSize.fs2xs)).foregroundStyle(Palette.sun.opacity(0.85))
-                            .padding(10)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-                            .accessibilityIdentifier("brief.edition")
-                    }
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: Tokens.Radius.rXs))

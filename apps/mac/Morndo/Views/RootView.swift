@@ -14,8 +14,9 @@ struct RootView: View {
             } else {
                 HStack(spacing: 0) {
                     if model.sidebarVisible {
+                        // The frame around the sidebar: the window's 8 points at the left and 4 before the page.
                         SidebarPane(model: model)
-                            .frame(width: model.sidebarWidth)
+                            .frame(width: model.sidebarWidth + SidebarFrame.inset)
                             .transition(.move(edge: .leading))
                     }
                     PagePane(model: model)
@@ -29,7 +30,7 @@ struct RootView: View {
                             onNudge: { model.nudgeSidebar(by: $0) }
                         )
                         .frame(width: 10)
-                        .offset(x: model.sidebarWidth - 5)
+                        .offset(x: model.sidebarWidth + SidebarFrame.inset - 5)
                     }
                 }
             }
@@ -54,6 +55,7 @@ final class KeyMonitor {
     func install(_ model: AppModel) {
         guard monitor == nil else { return }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            if event.keyCode == 48 { KeyboardFocus.noteTab() }
             if event.keyCode == 53, model.escape() { return nil }
             if !model.paletteOpen, !model.newLaneOpen, !model.addressSheetOpen,
                event.charactersIgnoringModifiers == ".", event.modifierFlags.contains(.command),
@@ -63,6 +65,26 @@ final class KeyMonitor {
             }
             return event
         }
+    }
+}
+
+/// Where the keyboard is when nobody put it anywhere. With keyboard navigation on, AppKit hands it to the window's first
+/// control (the workspace menu) when the window opens and whenever the field that held it goes away (the palette, the
+/// chat), and rings that control unasked; the mock-up, a web page, leaves it with the page. Tab still moves it there.
+@MainActor
+enum KeyboardFocus {
+    private static var lastTab: ContinuousClock.Instant?
+
+    static func noteTab() { lastTab = .now }
+
+    /// Whether the keyboard has just been moved by Tab or Shift-Tab.
+    static var movedByTab: Bool { lastTab.map { ContinuousClock.now - $0 < .milliseconds(600) } ?? false }
+
+    /// The window takes the keyboard back from a control that got it without Tab. A sheet's keyboard, and a field
+    /// someone is typing in, are left alone.
+    static func release() {
+        guard let window = NSApp.keyWindow, window.sheetParent == nil, !(window.firstResponder is NSText) else { return }
+        window.makeFirstResponder(nil)
     }
 }
 

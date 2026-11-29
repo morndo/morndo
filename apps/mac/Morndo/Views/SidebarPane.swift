@@ -1,14 +1,54 @@
 import AppKit
 import SwiftUI
 
+/// Where the sidebar's frame sits in the window (docs/design/cockpit/src/shell.html, `.app` and `.pane`): the window
+/// keeps 8 points of frame at its left edge and 4 between the sidebar and the page, so at the standard width the frame
+/// is 248 points wide and the sidebar 236 of them. The window's buttons stand in the strip at the top, where macOS puts
+/// them; the mock-up, drawn in a browser, has none.
+enum SidebarFrame {
+    static let leading = Tokens.Space.sp2
+    static let trailing = Tokens.Space.sp1
+    /// The frame's width beyond the sidebar's own.
+    static let inset = leading + trailing
+    /// The strip the window's buttons stand in.
+    static let titlebar = 32.0
+}
+
 /// The left frame: the workspace, the pins, the tree and the account (docs/design/cockpit/README.md, "The sidebar").
-/// A row is one icon and one name; a colour mark says where you are needed, once, at the deepest visible level.
+/// It stands on the system's sidebar material under a veil of the frame's slate, as Dia's sidebar does (LD1). A row is
+/// one sign and one name; a colour mark says where you are needed, once, at the deepest visible level.
 struct SidebarPane: View {
     let model: AppModel
 
+    private var ink: SidebarInk { SidebarInk(theme: model.workspace?.workspace.theme) }
+
     var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Color.clear.frame(height: SidebarFrame.titlebar)
+            side
+                .padding(.horizontal, Tokens.Space.sp1)
+                .padding(.bottom, 2)
+        }
+        .frame(maxHeight: .infinity, alignment: .top)
+        .landmark("shell.sidebar", label: "Workspace")
+        .padding(.leading, SidebarFrame.leading)
+        .padding(.trailing, SidebarFrame.trailing)
+        .padding(.bottom, Tokens.Space.sp2)
+        .background(alignment: .top) {
+            ZStack(alignment: .top) {
+                SidebarGlass(ink: ink)
+                // The strip with the window's buttons moves the window, as a title bar does.
+                WindowDragArea().frame(height: SidebarFrame.titlebar)
+            }
+        }
+        .foregroundStyle(Palette.coolText)
+        .environment(\.sidebarInk, ink)
+    }
+
+    /// The sidebar proper (`.side`): its parts 14 points apart, the tree the only part that scrolls.
+    private var side: some View {
         VStack(alignment: .leading, spacing: 14) {
-            workspaceRow
+            WorkspaceMenu(model: model)
             if model.sidebar.view != nil {
                 pinGrid
                 if let failure = model.sidebar.actionFailure {
@@ -22,42 +62,22 @@ struct SidebarPane: View {
                     .accessibilityIdentifier("sidebar.failure")
                 }
                 ScrollView {
-                    tree.padding(.vertical, 2).padding(.horizontal, 4)
+                    tree.padding(.vertical, 2).padding(.horizontal, Tokens.Space.sp1)
                         .background(NoBounce())
                 }
                 .scrollIndicators(.never)
-                .padding(.horizontal, -4)
-                Spacer(minLength: 0)
+                .padding(.horizontal, -Tokens.Space.sp1)
                 AccountRow(model: model)
             } else {
                 Spacer(minLength: 0)
                 Text(model.sidebar.failure ?? "Loading\u{2026}")
-                    .font(Fonts.sans(Tokens.FontSize.fsSm)).foregroundStyle(Palette.coolMuted)
+                    .font(Fonts.sans(Tokens.FontSize.fsSm)).foregroundStyle(ink.muted)
                     .padding(.horizontal, 8)
                 Spacer(minLength: 0)
                 AccountRow(model: model)
             }
         }
-        .padding(.horizontal, 8)
-        .padding(.bottom, 6)
         .frame(maxHeight: .infinity, alignment: .top)
-        .background(Palette.frame)
-        .foregroundStyle(Palette.coolText)
-        .landmark("shell.sidebar", label: "Workspace")
-    }
-
-    // MARK: Workspace
-
-    private var workspaceRow: some View {
-        HStack(spacing: 0) {
-            // The window's traffic lights sit here.
-            Color.clear.frame(width: 70, height: 48)
-            WorkspaceMenu(model: model)
-        }
-        .frame(height: 48)
-        .background(WindowDragArea())
-        .padding(.horizontal, -8)
-        .padding(.leading, 8)
     }
 
     // MARK: Pins
@@ -83,66 +103,110 @@ struct SidebarPane: View {
 
     // MARK: Tree
 
+    /// The Manager on top with the lanes it has not placed yet, New lane, then the topics (projects in development),
+    /// each with its lanes when it is open (`#tree`).
     private var tree: some View {
         VStack(alignment: .leading, spacing: 2) {
-            SidebarRow(id: "sidebar.manager", icon: "mark", name: "Manager", word: "Always here", current: model.page == .manager) { model.navigate(to: .manager) }
-            ForEach(model.sidebar.view?.managerLanes ?? [], id: \.id) { lane in
-                laneRow(lane, in: nil)
-                    .padding(.leading, 14)
+            ManagerRow(current: model.page == .manager) { model.navigate(to: .manager) }
+            if let lanes = model.sidebar.view?.managerLanes, !lanes.isEmpty {
+                kids(lanes, in: nil)
             }
-            SidebarRow(id: "sidebar.newLane", icon: "plus", name: "New lane", trailing: "\u{2318}K", muted: true) { model.openNewLane() }
+            SidebarRow(id: "sidebar.newLane", icon: "plus", name: "New lane", style: .quiet, trailing: .keys("\u{2318}K")) { model.openNewLane() }
+            if let view = model.sidebar.view, !view.groups.isEmpty {
+                SectionHead(title: SidebarModel.sectionTitle(kindWord: view.kindWord, module: model.module))
+            }
             ForEach(model.sidebar.view?.groups ?? [], id: \.id) { group in
-                groupRow(group)
-                if model.sidebar.isExpanded(group.id) {
-                    ForEach(group.lanes, id: \.id) { lane in
-                        laneRow(lane, in: group.id)
-                            .padding(.leading, 14)
+                VStack(alignment: .leading, spacing: 1) {
+                    groupRow(group)
+                    if model.sidebar.isExpanded(group.id), !group.lanes.isEmpty {
+                        kids(group.lanes, in: group.id)
                     }
                 }
             }
         }
     }
 
-    private func groupRow(_ group: Cockpit.SidebarGroup) -> some View {
-        ZStack(alignment: .trailing) {
-            SidebarRow(id: "sidebar.group.\(group.id)", icon: group.icon, name: group.name, word: group.stateWord, value: model.sidebar.isExpanded(group.id) ? "expanded" : "collapsed", muted: false) {
-                model.sidebar.toggle(group.id)
-            }
-            .contextMenu { Button("Open \(group.name)") { model.navigate(to: .topic(group.id)) } }
-            MarkDot(mark: model.sidebar.mark(forGroup: group.id), id: group.id.rawValue, word: group.stateWord)
+    /// A topic's lanes (`.kids`): every lane starts in the same column, under the first letter of the topic's name.
+    private func kids(_ lanes: [Cockpit.SidebarLane], in group: Cockpit.TopicId?) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            ForEach(lanes, id: \.id) { lane in laneRow(lane, in: group) }
         }
+        .padding(.leading, 25)
+        .padding(.bottom, Tokens.Space.sp2)
+    }
+
+    private func groupRow(_ group: Cockpit.SidebarGroup) -> some View {
+        let mark = model.sidebar.mark(forGroup: group.id)
+        return SidebarRow(
+            id: "sidebar.group.\(group.id)", icon: group.icon, name: group.name, word: group.stateWord,
+            value: model.sidebar.isExpanded(group.id) ? "expanded" : "collapsed",
+            trailing: mark.map { .mark($0, id: group.id.rawValue, word: group.stateWord) },
+            expanded: model.sidebar.isExpanded(group.id)
+        ) {
+            model.sidebar.toggle(group.id)
+        }
+        .contextMenu { Button("Open \(group.name)") { model.navigate(to: .topic(group.id)) } }
     }
 
     private func laneRow(_ lane: Cockpit.SidebarLane, in group: Cockpit.TopicId?) -> some View {
         let mark = group.map { model.sidebar.mark(forLane: lane.id, in: $0) } ?? model.sidebar.mark(forManagerLane: lane)
-        return ZStack(alignment: .trailing) {
-            SidebarRow(id: "sidebar.lane.\(lane.id)", icon: "elbow", name: lane.title, word: lane.stateWord, current: model.page == .lane(lane.id), muted: true) {
-                model.navigate(to: .lane(lane.id))
-            }
-            MarkDot(mark: mark, id: lane.id.rawValue, word: lane.stateWord)
+        return LaneRow(lane: lane, mark: mark, current: model.page == .lane(lane.id)) {
+            model.navigate(to: .lane(lane.id))
         }
     }
 }
 
-/// One pin: an icon over its label. Only the Decide pin carries a count.
+/// The frame behind the sidebar: the system's sidebar material with the veil of the frame's slate over it, or the plain
+/// frame when Glass is off.
+struct SidebarGlass: View {
+    let ink: SidebarInk
+
+    var body: some View {
+        ZStack {
+            if ink.isOn { SidebarMaterial() }
+            Palette.frame.opacity(ink.isOn ? ink.veil : 1)
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// AppKit's material for the background of window sidebars, blended with what lies behind the window (the desktop or
+/// other windows), and dimmed with the window when it is not active (NSVisualEffectView: `material` `.sidebar`,
+/// `blendingMode` `.behindWindow`, `state` `.followsWindowActiveState`).
+struct SidebarMaterial: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .sidebar
+        view.blendingMode = .behindWindow
+        view.state = .followsWindowActiveState
+        return view
+    }
+
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
+}
+
+/// One pin: an 18-point icon over its label, in a tile 54 points high. Only the Decide pin carries a count.
 private struct PinTile: View {
     let pin: Cockpit.Pin
     let current: Bool
     let action: () -> Void
+    @Environment(\.sidebarInk) private var ink
 
     var body: some View {
         Button(action: action) {
             HoverReader { hovering in
                 VStack(spacing: 5) {
-                    SafeIcon(name: pin.icon, size: 16)
+                    SafeIcon(name: pin.icon, size: 18)
                     Text(pin.label)
                         .font(Fonts.sans(Tokens.FontSize.fs2xs, weight: 500))
+                        .tracking(-0.012 * Tokens.FontSize.fs2xs)
                         .lineLimit(1)
+                        .padding(.horizontal, 1)
                 }
                 .foregroundStyle(current ? Palette.coolText : Palette.coolText2)
                 .frame(maxWidth: .infinity)
                 .frame(height: 54)
-                .background(RoundedRectangle(cornerRadius: Tokens.Radius.rMd).fill(current ? Palette.tileOn : (hovering ? Palette.tileOn.opacity(0.45) : Palette.tile)))
+                .background(RoundedRectangle(cornerRadius: Tokens.Radius.rMd).fill(current ? ink.tileOn : (hovering ? ink.tileHover : ink.tile)))
                 .overlay(alignment: .topTrailing) {
                     if pin.badge, let count = pin.badgeCount, count > 0 {
                         Text("\(count)")
@@ -155,6 +219,7 @@ private struct PinTile: View {
                             .accessibilityHidden(true)
                     }
                 }
+                .contentShape(Rectangle())
             }
         }
         .buttonStyle(.plain)
@@ -177,66 +242,243 @@ struct SafeIcon: View {
     }
 }
 
-/// A row of the tree: one icon, one name. The state word shows on hover and is read aloud; nothing else is on the row.
+/// A row of the tree (`.row`): one icon, one name, 32 points high. The state word shows when the row is pointed at and
+/// is read aloud; at the right end only the mark of a closed topic, or a key hint.
 struct SidebarRow: View {
+    enum Style { case normal, quiet }
+    enum Trailing {
+        case keys(String)
+        case mark(SidebarModel.Mark, id: String, word: String)
+    }
+
     let id: String
     let icon: String
     let name: String
     var word: String?
     var value: String?
-    var trailing: String?
+    var style = Style.normal
+    var trailing: Trailing?
     var current = false
-    var muted = false
+    /// A topic's row folds its lanes: pointed at, its icon turns into the arrow that says so (open or folded).
+    var expanded: Bool?
     let action: () -> Void
+    @Environment(\.sidebarInk) private var ink
+
+    var body: some View {
+        // The mark stays its own element beside the button, so VoiceOver reads what it means.
+        ZStack(alignment: .trailing) {
+            Button(action: action) {
+                HoverReader { hovering in
+                    HStack(spacing: 9) {
+                        ZStack {
+                            SafeIcon(name: icon, size: 16)
+                                .opacity(hovering && expanded != nil ? 0 : 1)
+                            if hovering, let expanded {
+                                IconView(name: "down", size: 13)
+                                    .rotationEffect(.degrees(expanded ? 0 : -90))
+                                    .foregroundStyle(ink.muted)
+                            }
+                        }
+                        .frame(width: 16, height: 16)
+                        Text(name)
+                            .font(Fonts.sans(Tokens.FontSize.fsUi, weight: current ? 600 : (style == .quiet ? 400 : 500)))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if hovering, let word {
+                            Text(word)
+                                .font(Fonts.sans(Tokens.FontSize.fs2xs))
+                                .foregroundStyle(Palette.coolText2)
+                                .lineLimit(1)
+                        }
+                        if case .keys(let keys) = trailing {
+                            Text(keys).font(Fonts.sans(Tokens.FontSize.fs2xs)).foregroundStyle(hovering ? Palette.coolText2 : ink.muted)
+                        } else if case .mark = trailing {
+                            // Room for the mark drawn beside the button: 9 points after the word, then the 7-point dot.
+                            Color.clear.frame(width: 7, height: 7)
+                        }
+                    }
+                    .foregroundStyle(foreground(hovering: hovering))
+                    .padding(.horizontal, Tokens.Space.sp2)
+                    .frame(height: Tokens.Size.hRow)
+                    .background(RoundedRectangle(cornerRadius: Tokens.Radius.rSm).fill(current ? ink.rowOn : (hovering ? ink.rowHover : .clear)))
+                    .contentShape(Rectangle())
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(name)
+            .accessibilityValue(value ?? "")
+            .accessibilityIdentifier(id)
+            if case .mark(let mark, let markID, let word) = trailing {
+                MarkDot(mark: mark, id: markID, word: word)
+                    .padding(.trailing, Tokens.Space.sp2)
+            }
+        }
+    }
+
+    private func foreground(hovering: Bool) -> Color {
+        if current { return Palette.coolText }
+        switch style {
+        case .normal: return Palette.coolText2
+        case .quiet: return hovering ? Palette.coolText : ink.muted
+        }
+    }
+}
+
+/// The Manager, pinned on top of the tree (`.mgr`): its mark, its name in the bright ink, "Always here" when pointed at,
+/// and the pin that says it cannot be moved.
+private struct ManagerRow: View {
+    let current: Bool
+    let action: () -> Void
+    @Environment(\.sidebarInk) private var ink
 
     var body: some View {
         Button(action: action) {
             HoverReader { hovering in
                 HStack(spacing: 9) {
-                    SafeIcon(name: icon, size: 16)
-                    Text(name)
-                        .font(Fonts.sans(Tokens.FontSize.fsUi, weight: current ? 600 : (muted ? 400 : 500)))
+                    IconView(name: "mark", size: 16)
+                    Text("Manager")
+                        .font(Fonts.sans(Tokens.FontSize.fsUi, weight: 600))
                         .lineLimit(1)
-                        .truncationMode(.tail)
-                    Spacer(minLength: 4)
-                    if hovering, let word {
-                        Text(word)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if hovering {
+                        Text("Always here")
                             .font(Fonts.sans(Tokens.FontSize.fs2xs))
                             .foregroundStyle(Palette.coolText2)
                             .lineLimit(1)
-                            .padding(.trailing, 16)
-                    } else if let trailing {
-                        Text(trailing).font(Fonts.sans(Tokens.FontSize.fs2xs)).foregroundStyle(Palette.coolMuted)
                     }
+                    IconView(name: "pin", size: 13)
+                        .foregroundStyle(hovering ? Palette.coolText2 : ink.muted)
                 }
-                .foregroundStyle(current ? Palette.coolText : (muted && !hovering ? Palette.coolText2 : Palette.coolText2))
+                .foregroundStyle(Palette.coolText)
                 .padding(.horizontal, Tokens.Space.sp2)
                 .frame(height: Tokens.Size.hRow)
-                .background(RoundedRectangle(cornerRadius: Tokens.Radius.rSm).fill(current ? Palette.rowOn : (hovering ? Palette.rowHover : .clear)))
+                .background(RoundedRectangle(cornerRadius: Tokens.Radius.rSm).fill(current ? ink.rowOn : (hovering ? ink.rowHover : .clear)))
                 .contentShape(Rectangle())
             }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(name)
-        .accessibilityValue(value ?? "")
-        .accessibilityIdentifier(id)
+        .accessibilityLabel("Manager")
+        .accessibilityValue("Always here")
+        .accessibilityIdentifier("sidebar.manager")
+    }
+}
+
+/// A lane under its topic (`.kid`): 28 points high, its state where the icon would be (stuck, waiting or working in
+/// colour, a quiet dot otherwise, a turning ring while it starts), then its title. Pointed at, it says who leads it.
+private struct LaneRow: View {
+    let lane: Cockpit.SidebarLane
+    let mark: SidebarModel.Mark?
+    let current: Bool
+    let action: () -> Void
+    @Environment(\.sidebarInk) private var ink
+
+    var body: some View {
+        ZStack(alignment: .leading) {
+            Button(action: action) {
+                HoverReader { hovering in
+                    HStack(spacing: 8) {
+                        // The column the sign stands in; the sign itself is drawn beside the button.
+                        Color.clear.frame(width: 16, height: 16)
+                        Text(lane.title)
+                            .font(Fonts.sans(Tokens.FontSize.fsSm, weight: current ? 600 : 400))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if hovering {
+                            Text(SidebarModel.leads(lane))
+                                .font(Fonts.sans(Tokens.FontSize.fs2xs))
+                                .foregroundStyle(Palette.coolText2)
+                                .lineLimit(1)
+                                .layoutPriority(1)
+                        }
+                    }
+                    // A lane that needs someone is a step brighter, as is one pointed at.
+                    .foregroundStyle(current || hovering || mark == .stuck || mark == .waiting ? Palette.coolText : Palette.coolText2)
+                    .padding(.horizontal, Tokens.Space.sp2)
+                    .frame(height: 28)
+                    .background(RoundedRectangle(cornerRadius: Tokens.Radius.rSm).fill(current ? ink.rowOn : (hovering ? ink.rowHover : .clear)))
+                    .contentShape(Rectangle())
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(lane.title)
+            .accessibilityIdentifier("sidebar.lane.\(lane.id)")
+            LaneSign(lane: lane, mark: mark)
+                .frame(width: 16, height: 16)
+                .padding(.leading, Tokens.Space.sp2)
+        }
+    }
+}
+
+/// A lane's state in the icon's place: its colour mark where it has one, a turning ring while it starts, a quiet dot
+/// otherwise.
+private struct LaneSign: View {
+    let lane: Cockpit.SidebarLane
+    let mark: SidebarModel.Mark?
+    @Environment(\.sidebarInk) private var ink
+
+    var body: some View {
+        if let mark {
+            MarkDot(mark: mark, id: lane.id.rawValue, word: lane.stateWord)
+        } else if lane.state == .new {
+            Spinner(color: ink.muted)
+        } else {
+            Dot(color: ink.muted)
+        }
+    }
+}
+
+/// A ring turning while a lane starts (`.spin`).
+private struct Spinner: View {
+    let color: Color
+    @State private var turning = false
+
+    var body: some View {
+        Circle()
+            .trim(from: 0, to: 0.75)
+            .stroke(color, style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+            .frame(width: 9, height: 9)
+            .rotationEffect(.degrees(turning ? 360 : 0))
+            .animation(.linear(duration: 0.8).repeatForever(autoreverses: false), value: turning)
+            .onAppear { turning = true }
+            .accessibilityHidden(true)
+    }
+}
+
+/// "Topics" (or "Projects"): the tree's section name under a hairline (`.side #tree h2`).
+private struct SectionHead: View {
+    let title: String
+    @Environment(\.sidebarInk) private var ink
+
+    var body: some View {
+        Text(title)
+            .font(Fonts.sans(Tokens.FontSize.fs2xs, weight: 600))
+            .foregroundStyle(ink.muted)
+            .frame(height: Tokens.FontSize.fs2xs * Tokens.LineHeight.lhUi)
+            .padding(.horizontal, Tokens.Space.sp2)
+            .padding(.top, 16)
+            .padding(.bottom, Tokens.Space.sp1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .overlay(alignment: .top) {
+                Rectangle().fill(Color.white.opacity(0.09)).frame(height: 1).padding(.horizontal, Tokens.Space.sp2)
+            }
+            .padding(.top, 10)
+            .accessibilityAddTraits(.isHeader)
     }
 }
 
 /// The colour mark of a row: stuck, waiting or working. Its own element, so a screen reader reads what it means: it is
 /// an AppKit view because only that gives the mark's words as its value, which is what assistive tools read.
 private struct MarkDot: View {
-    let mark: SidebarModel.Mark?
+    let mark: SidebarModel.Mark
     let id: String
     let word: String
 
     var body: some View {
-        if let mark {
-            MarkIndicator(color: NSColor(StatusColor.color(for: mark)), word: word, value: mark.rawValue, id: "sidebar.mark.\(id)")
-                .frame(width: 7, height: 7)
-                .padding(.trailing, 12)
-                .allowsHitTesting(false)
-        }
+        MarkIndicator(color: NSColor(StatusColor.color(for: mark)), word: word, value: mark.rawValue, id: "sidebar.mark.\(id)")
+            .frame(width: 7, height: 7)
+            .allowsHitTesting(false)
     }
 }
 
@@ -267,9 +509,15 @@ private struct MarkIndicator: NSViewRepresentable {
     }
 }
 
-/// The workspace's name, and the menu that switches between the modules.
+/// The workspace's name with the module beside it in grey, and the chevron at the row's right end (`.ws`): the menu that
+/// switches between the modules.
 private struct WorkspaceMenu: View {
     let model: AppModel
+    @Environment(\.sidebarInk) private var ink
+    @FocusState private var focused: Bool
+
+    private var name: String { model.workspace?.workspace.name ?? "Morndo" }
+    private var moduleName: String { model.workspace?.module.name ?? model.module.name }
 
     var body: some View {
         Menu {
@@ -285,58 +533,110 @@ private struct WorkspaceMenu: View {
             }
             Button("Hub Address\u{2026}") { model.addressSheetOpen = true }
         } label: {
-            HStack(spacing: 8) {
-                IconView(name: "mark", size: 18)
-                Text(model.workspace?.workspace.name ?? "Morndo")
-                    .font(Fonts.sans(Tokens.FontSize.fsMd, weight: 600))
-                    .lineLimit(1)
-                IconView(name: "down", size: 11).foregroundStyle(Palette.coolMuted)
-                Spacer(minLength: 0)
-            }
-            .foregroundStyle(Palette.textHi)
-            .contentShape(Rectangle())
-        }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .accessibilityLabel("Workspace \(model.workspace?.workspace.name ?? "Morndo"), \(model.module.name). Switch module")
-        .accessibilityIdentifier("toolbar.workspace")
-    }
-}
-
-/// The account at the bottom: who you are, and the hub's address.
-private struct AccountRow: View {
-    let model: AppModel
-
-    var body: some View {
-        Menu {
-            Button("Hub Address\u{2026}") { model.addressSheetOpen = true }
-            Divider()
-            Button("Quit Morndo") { NSApplication.shared.terminate(nil) }
-        } label: {
             HoverReader { hovering in
                 HStack(spacing: 9) {
-                    Text(initial)
-                        .font(Fonts.sans(Tokens.FontSize.fsXs, weight: 600))
-                        .frame(width: 24, height: 24)
-                        .background(RoundedRectangle(cornerRadius: Tokens.Radius.rSm).fill(Palette.tileOn))
-                    Text(name).font(Fonts.sans(Tokens.FontSize.fsUi, weight: 500)).lineLimit(1)
-                    Spacer(minLength: 0)
+                    IconView(name: "mark", size: 18)
+                        .foregroundStyle(Palette.textHi)
+                    HStack(alignment: .firstTextBaseline, spacing: 7) {
+                        Text(name)
+                            .font(Fonts.sans(Tokens.FontSize.fsMd, weight: 600))
+                            .tracking(-0.005 * Tokens.FontSize.fsMd)
+                            .foregroundStyle(Palette.textHi)
+                            .layoutPriority(1)
+                        Text(moduleName)
+                            .font(Fonts.sans(Tokens.FontSize.fs2xs, weight: 500))
+                            .foregroundStyle(ink.muted)
+                    }
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    IconView(name: "down", size: 13)
+                        .foregroundStyle(ink.muted)
                 }
-                .foregroundStyle(Palette.coolText2)
                 .padding(.horizontal, Tokens.Space.sp2)
-                .frame(height: 40)
-                .background(RoundedRectangle(cornerRadius: Tokens.Radius.rSm).fill(hovering ? Palette.rowHover : .clear))
+                .frame(height: 34)
+                .background(RoundedRectangle(cornerRadius: Tokens.Radius.rSm).fill(hovering ? ink.rowHover : .clear))
                 .contentShape(Rectangle())
             }
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
-        .accessibilityLabel("Account \(name)")
-        .accessibilityIdentifier("sidebar.account")
+        // The window's first control: the keyboard lands here when nothing holds it, and only Tab should leave it here.
+        .focused($focused)
+        .onChange(of: focused) { _, now in
+            guard now, !KeyboardFocus.movedByTab else { return }
+            DispatchQueue.main.async { if focused { KeyboardFocus.release() } }
+        }
+        .accessibilityLabel("Workspace \(name), \(moduleName). Switch module")
+        .accessibilityIdentifier("toolbar.workspace")
+    }
+}
+
+/// The account at the bottom (`.me`): the person glyph in a rounded square and the name (its menu holds the hub's
+/// address), then Usage and Settings.
+private struct AccountRow: View {
+    let model: AppModel
+    @Environment(\.sidebarInk) private var ink
+
+    var body: some View {
+        HStack(spacing: 2) {
+            Menu {
+                Button("Hub Address\u{2026}") { model.addressSheetOpen = true }
+                Divider()
+                Button("Quit Morndo") { NSApplication.shared.terminate(nil) }
+            } label: {
+                HoverReader { hovering in
+                    HStack(spacing: 9) {
+                        IconView(name: "user", size: 13)
+                            .foregroundStyle(Palette.inkFg)
+                            .frame(width: 24, height: 24)
+                            .background(RoundedRectangle(cornerRadius: Tokens.Radius.rSm).fill(ink.tileOn))
+                        Text(name)
+                            .font(Fonts.sans(Tokens.FontSize.fsUi, weight: 500))
+                            .foregroundStyle(Palette.coolText)
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .padding(.horizontal, Tokens.Space.sp2)
+                    .frame(height: 40)
+                    .background(RoundedRectangle(cornerRadius: Tokens.Radius.rSm).fill(hovering ? ink.rowHover : .clear))
+                    .contentShape(Rectangle())
+                }
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .accessibilityLabel("Account \(name)")
+            .accessibilityIdentifier("sidebar.account")
+            Button { model.navigate(to: .elsewhere(kind: "usage", id: nil)) } label: { IconView(name: "usage") }
+                .buttonStyle(SidebarIconButtonStyle(ink: ink))
+                .help("Usage")
+                .accessibilityLabel("Usage")
+                .accessibilityIdentifier("sidebar.usage")
+            Button { model.navigate(to: .settings) } label: { IconView(name: "sliders") }
+                .buttonStyle(SidebarIconButtonStyle(ink: ink, active: model.page == .settings))
+                .help("Settings")
+                .accessibilityLabel("Settings")
+                .accessibilityIdentifier("sidebar.settings")
+        }
+        .frame(height: 40)
     }
 
     private var name: String { model.workspace?.me.name ?? "Account" }
-    private var initial: String { String(name.prefix(1)) }
+}
+
+/// A 30-point icon button on the sidebar (`.ib`): quiet until pointed at, then a light behind it.
+private struct SidebarIconButtonStyle: ButtonStyle {
+    let ink: SidebarInk
+    var active = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        HoverReader { hovering in
+            configuration.label
+                .foregroundStyle(hovering || active ? Palette.coolText : ink.muted)
+                .frame(width: 30, height: 30)
+                .background(RoundedRectangle(cornerRadius: Tokens.Radius.rSm).fill(active ? ink.rowOn : (hovering || configuration.isPressed ? Palette.fill : .clear)))
+                .contentShape(Rectangle())
+        }
+    }
 }
