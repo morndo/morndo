@@ -64,6 +64,8 @@ final class LaneModel {
     private(set) var lifecyclePending = false
     /// Bumped after Start so the composer takes the keyboard once it is on screen.
     private(set) var composerFocusNonce = 0
+    /// Bumped by the page's "Answer in the chat": the chat's conversation goes to its end and its requests to the first.
+    private(set) var answerNonce = 0
     var draft = LaneDraft()
 
     init(hub: any Hub, id: Cockpit.LaneId, onUnavailable: @escaping @MainActor (LaneModel) -> Void = { _ in },
@@ -78,6 +80,9 @@ final class LaneModel {
     /// The hub's time now, or this Mac's before the hub has said.
     var hubNow: Date { hub.hubNow ?? Date() }
     var terminal: Bool { view?.session?.engine == .pty }
+    /// A lane run by a coding agent: its page is the overview and its conversation is the chat's (look round 06, LD2a).
+    /// A terminal lane keeps its terminal on the page; a lane without a session keeps the hub's thread in the chat.
+    var converses: Bool { view?.session != nil && !terminal }
     var canType: Bool { attached && !ending && state != .starting }
     var ending: Bool { state == .exited || state == .failed }
     var canInterrupt: Bool { attached && !terminal && (state == .running || state == .waiting) }
@@ -254,8 +259,13 @@ final class LaneModel {
         switch event {
         case .state(let update):
             state = update.state
-        case .exited:
+        case .exited(let exit):
             if !ending { state = .exited }
+            // How it ended, for the page's "It stopped." (the snapshot carries it; the live event too).
+            if var info = session {
+                info.exit = SessionAPI.ExitInfo(at: at, code: exit.code, signal: exit.signal)
+                session = info
+            }
         case .turnCompleted:
             turn += 1
         case .actionRequested(let request):
@@ -381,6 +391,9 @@ final class LaneModel {
     }
 
     func armComposer() { composerFocusNonce += 1 }
+
+    /// "Answer in the chat": the chat shows the newest of the conversation and the first open ask.
+    func requestAnswer() { answerNonce += 1 }
 
     func history() async {
         guard older, !paging, let relay, let session = view?.session?.sessionId,

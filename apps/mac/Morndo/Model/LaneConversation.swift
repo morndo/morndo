@@ -383,6 +383,15 @@ struct PersonNames: Equatable, Sendable {
     static func titleCased(_ id: String) -> String {
         LaneApproval.label(id.split(separator: "-").map { $0.capitalized }.joined(separator: " "))
     }
+
+    /// A person's id, as the relay names the client that sent a message ("lea-brandt"), and not a service's.
+    static func looksLikePerson(_ id: String) -> Bool {
+        let parts = id.split(separator: "-")
+        guard parts.count >= 2, parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy(\.isLetter) }) else { return false }
+        return !["hub", "standin", "cockpit", "morndo", "manager", "agent", "server", "node", "pool", "test"].contains { word in
+            parts.contains { $0.lowercased() == word }
+        }
+    }
 }
 
 /// Who wrote a part of the conversation.

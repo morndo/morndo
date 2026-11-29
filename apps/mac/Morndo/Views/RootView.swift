@@ -43,7 +43,7 @@ struct RootView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                         .padding(.bottom, 24)
                         .padding(.leading, model.sidebarVisible && !model.needsAddress ? model.sidebarWidth + SidebarFrame.inset : 0)
-                        .padding(.trailing, model.chatDocked && model.chatOpen ? CGFloat(model.workspace?.layout.chatWidth ?? 380) : 0)
+                        .padding(.trailing, model.chatDocked && model.chatOpen ? model.dockedChatWidth() : 0)
                 }
             }
         }
@@ -102,6 +102,8 @@ struct PagePane: View {
     @State private var pageSize: CGSize = .zero
     /// The decide bar's height with its foot, for the chat that stands above it on a narrow page.
     @State private var barHeight: CGFloat = 0
+    /// The page and a chat kept beside it, together: the room the docked chat shares with the page.
+    @State private var paneWidth: CGFloat = 0
 
     private func noticeAction(for notice: AppModel.Notice) -> (String, () -> Void) {
         switch notice {
@@ -114,13 +116,15 @@ struct PagePane: View {
         HStack(spacing: 0) {
             page
             if model.chatDocked && model.chatOpen {
-                // Kept as a sidebar: beside the page at the workspace's chat width, the page narrower (`--chat-w`).
+                // Kept as a sidebar: beside the page at the workspace's chat width, the page narrower (`--chat-w`); on a
+                // coding-agent lane as wide as its conversation needs (`ChatWidth`).
                 ChatPanel(model: model, docked: true)
-                    .frame(width: CGFloat(model.workspace?.layout.chatWidth ?? 380))
+                    .frame(width: model.dockedChatWidth(room: paneWidth > 0 ? paneWidth : nil))
                     .motionTransition(.dockedChat)
             }
         }
         .motionAnimation(.dockedChat, value: model.chatDocked && model.chatOpen)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { paneWidth = $0 }
     }
 
     private var page: some View {
@@ -145,7 +149,10 @@ struct PagePane: View {
                               id: "shell.link-check", actionID: "notice.link-check.dismiss")
                 }
                 if let lane = model.lane {
-                    LanePage(lane: lane, topic: model.laneTopic(lane.id), me: model.workspace?.me, people: model.people).id(lane.id)
+                    LanePage(lane: lane, topic: model.laneTopic(lane.id), me: model.workspace?.me, people: model.people,
+                             chatShowsLane: model.chatOpen && model.conversationLane === lane,
+                             answer: { model.answerInChat() })
+                        .id(lane.id)
                 } else {
                     otherPage
                 }

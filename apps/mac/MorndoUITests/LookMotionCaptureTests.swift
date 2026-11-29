@@ -183,6 +183,10 @@ final class LookMotionCaptureTests: XCTestCase {
         if !row.waitForExistence(timeout: 4) { app.el("sidebar.group.content").click() }
         waitExists(row)
         row.click()
+        // Look round 06: the conversation is the chat panel's.
+        waitExists(app.el("lane.page"))
+        app.el("toolbar.chat").click()
+        waitExists(app.el("chat.panel"))
         waitExists(app.el("lane.action.allow"), timeout: 15)
         app.el("lane.action.allow").click()
         let deadline = Date().addingTimeInterval(10)

@@ -67,26 +67,9 @@ struct LaneActionCard: View {
 
     // MARK: Permission
 
+    /// The bar's one sentence, in the words the lane's page says the ask with (`LaneAsk`).
     private var sentence: String {
-        switch action.kind {
-        case .question:
-            let count = request?.questions?.count ?? 0
-            return count > 1 ? "\(who) has \(count) questions before going on." : "\(who) has a question before going on."
-        case .plan: return "\(who) has a plan. Approve it to start, or send it back with what to change."
-        case .permission: break
-        default: return "\(who) asks for something."
-        }
-        let path = (text("file_path") ?? text("notebook_path") ?? text("path")).map { LaneApproval.label(LanePaths.relative($0, to: lane.folder)) }
-        switch action.toolName {
-        case "Edit", "MultiEdit", "NotebookEdit": return "\(who) wants to edit \(path ?? "a file")."
-        case "Write": return "\(who) wants to write \(path ?? "a file")."
-        case "Bash": return "\(who) wants to run this command."
-        case "Read": return "\(who) wants to read \(path ?? "a file")."
-        case "Glob", "Grep", "LS": return "\(who) wants to look through \(path ?? "the lane's folder")."
-        case "WebFetch": return "\(who) wants to open \(text("url").map(ToolWords.site) ?? "a web page")."
-        case "WebSearch": return "\(who) wants to search the web\(text("query").map { " for \u{201C}\(ToolWords.oneLine($0, limit: 60))\u{201D}" } ?? "")."
-        default: return "\(who) wants to use \(LaneApproval.label(action.toolName))\(target.map { " on \(LaneApproval.label($0))" } ?? "")."
-        }
+        LaneAsk.sentence(action, input: request?.input ?? .object([:]), questions: request?.questions?.count ?? 0, who: who, folder: lane.folder)
     }
 
     private var alwaysAllow: Bool {

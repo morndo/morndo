@@ -11,7 +11,8 @@ import SwiftUI
 /// Steps: "brief", "decide", "decision:<id>", "chat", "palette", "type:<text>", "close", "approve:<id>",
 /// "open:<place>" (any place the app opens: brief, decide, decision/<id>, lane/<id>, topic/<id>, manager, settings,
 /// skills, drafts, with gtm/ or dev/ before it for a module), "newlane" (New lane, the palette as the sidebar's row
-/// opens it) and "change" (Change something on the open decision).
+/// opens it), "change" (Change something on the open decision), "answer" (the lane page's "Answer in the chat") and
+/// "dock" (the chat kept as a sidebar, or floating again).
 @MainActor
 enum DebugSnapshots {
     /// With MORNDO_DEBUG_PRESS_DIR set, the first press of the mouse starts a burst of the window's own content, written to
@@ -64,6 +65,8 @@ enum DebugSnapshots {
                 case step == "newlane": model.openPalette()
                 case step == "change":
                     if let decision = model.decision { model.changeSomething(on: decision) }
+                case step == "answer": model.answerInChat()
+                case step == "dock": model.setChatDocked(!model.chatDocked)
                 default: break
                 }
                 try? await Task.sleep(for: .seconds(2))
