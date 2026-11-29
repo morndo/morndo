@@ -2,7 +2,8 @@ import SwiftUI
 
 /// The chat floats as a card at the bottom right, 440 by 720 points, without pushing the page. Escape, its X or
 /// changing page closes it (docs/design/cockpit/README.md, "Chat"). Kept as a sidebar, it stays beside the page. On a
-/// decision too narrow for the decide bar beside it, it stands above the bar (`bottom`).
+/// decision too narrow for the decide bar beside it, it stands above the bar (`bottom`). On a coding-agent lane it holds
+/// the lane's conversation and is as wide as that needs (`ChatWidth`).
 struct FloatingChat: View {
     let model: AppModel
     var bottom: CGFloat = DecisionLayout.chatInset
@@ -10,7 +11,7 @@ struct FloatingChat: View {
     var body: some View {
         GeometryReader { proxy in
             ChatPanel(model: model)
-                .frame(width: min(DecisionLayout.chatWidth, proxy.size.width - 28),
+                .frame(width: ChatWidth.floating(lane: model.conversationLane != nil, page: proxy.size.width),
                        height: max(0, min(720, proxy.size.height - 58 - bottom)))
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                 .padding([.top, .leading, .trailing], DecisionLayout.chatInset)
@@ -29,16 +30,24 @@ struct ChatPanel: View {
     private var chat: ChatModel { model.chat }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            header
-            reading
-            messages
-            if let words = chat.actionFailure {
-                FailureLine(words: words, id: "chat.failure") { chat.dismissFailure() }
+        Group {
+            if let lane = model.conversationLane {
+                LaneChat(model: model, lane: lane, docked: docked)
+            } else {
+                VStack(alignment: .leading, spacing: 14) {
+                    ChatHeader(model: model, docked: docked, title: title, sub: sub)
+                    reading
+                    messages
+                    if let words = chat.actionFailure {
+                        FailureLine(words: words, id: "chat.failure") { chat.dismissFailure() }
+                    }
+                    composer
+                }
+                .onAppear { takeKeyboard() }
+                .onChange(of: chat.focusRequest) { _, _ in takeKeyboard() }
             }
-            composer
         }
-        .padding(.top, docked ? 8 : 14).padding(.horizontal, 16).padding(.bottom, 16)
+        .padding(.top, docked ? 8 : 14).padding(.horizontal, ChatWidth.panelSides).padding(.bottom, 16)
         .background {
             if docked {
                 Palette.raised
@@ -57,8 +66,6 @@ struct ChatPanel: View {
         .shadow(color: .black.opacity(docked ? 0 : 0.62), radius: 40, y: 28)
         .shadow(color: .black.opacity(docked ? 0 : 0.4), radius: 6, y: 2)
         .landmark("chat.panel", label: "Chat")
-        .onAppear { takeKeyboard() }
-        .onChange(of: chat.focusRequest) { _, _ in takeKeyboard() }
     }
 
     /// The composer takes the keyboard, and asks again a moment later: the click that opened the chat (Change something
@@ -67,36 +74,6 @@ struct ChatPanel: View {
         composing = true
         for delay in [0.05, 0.3] {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { composing = true }
-        }
-    }
-
-    /// What the chat is about, in one line under it, then keep as a sidebar and close (`.chat header`).
-    private var header: some View {
-        HStack(alignment: .top, spacing: 8) {
-            VStack(alignment: .leading, spacing: 0) {
-                Text(title)
-                    .font(Fonts.sans(Tokens.FontSize.fsUi, weight: 600)).foregroundStyle(Palette.text)
-                    .lineLimit(1)
-                    .frame(height: 28)
-                    .accessibilityIdentifier("chat.title")
-                if let sub {
-                    Text(sub).font(Fonts.sans(Tokens.FontSize.fsXs)).foregroundStyle(Palette.muted).padding(.top, -3)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("chat.sub")
-                }
-            }
-            Spacer(minLength: 0)
-            Button { model.setChatDocked(!docked) } label: { IconView(name: docked ? "float" : "dock") }
-                .buttonStyle(IconButtonStyle())
-                .help(docked ? "Let the chat float" : "Keep as a sidebar")
-                .accessibilityLabel(docked ? "Let the chat float" : "Keep the chat as a sidebar")
-                .accessibilityIdentifier("chat.dock")
-            if !docked {
-                Button { model.closeChat() } label: { IconView(name: "x") }
-                    .buttonStyle(IconButtonStyle())
-                    .accessibilityLabel("Close chat")
-                    .accessibilityIdentifier("chat.close")
-            }
         }
     }
 
@@ -222,6 +199,181 @@ struct ChatPanel: View {
             } else {
                 EngineMenu(chat: chat)
             }
+        }
+    }
+}
+
+/// What the chat is about, in one line under it, then keep as a sidebar and close (`.chat header`).
+private struct ChatHeader: View {
+    let model: AppModel
+    let docked: Bool
+    let title: String
+    let sub: String?
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(title)
+                    .font(Fonts.sans(Tokens.FontSize.fsUi, weight: 600)).foregroundStyle(Palette.text)
+                    .lineLimit(1)
+                    .frame(height: 28)
+                    .accessibilityIdentifier("chat.title")
+                if let sub {
+                    Text(sub).font(Fonts.sans(Tokens.FontSize.fsXs)).foregroundStyle(Palette.muted).padding(.top, -3)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("chat.sub")
+                }
+            }
+            Spacer(minLength: 0)
+            Button { model.setChatDocked(!docked) } label: { IconView(name: docked ? "float" : "dock") }
+                .buttonStyle(IconButtonStyle())
+                .help(docked ? "Let the chat float" : "Keep as a sidebar")
+                .accessibilityLabel(docked ? "Let the chat float" : "Keep the chat as a sidebar")
+                .accessibilityIdentifier("chat.dock")
+            if !docked {
+                Button { model.closeChat() } label: { IconView(name: "x") }
+                    .buttonStyle(IconButtonStyle())
+                    .accessibilityLabel("Close chat")
+                    .accessibilityIdentifier("chat.close")
+            }
+        }
+    }
+}
+
+/// A coding-agent lane's whole conversation, in the chat panel (look round 06, LD2a): thinking, tool lines, diffs, code,
+/// the permission, question and plan bars above the composer, and the composer with the engine and Stop. The page shows
+/// the lane's overview; asks are answered here, where their input is shown.
+struct LaneChat: View {
+    let model: AppModel
+    @Bindable var lane: LaneModel
+    let docked: Bool
+
+    var body: some View {
+        let agent = LaneOverview.agentName(lane.view)
+        VStack(alignment: .leading, spacing: 12) {
+            ChatHeader(model: model, docked: docked, title: lane.title,
+                       sub: "You and \(agent), in \(LaneOverview.engine). Nothing else lives here.")
+            if let failure = lane.failure {
+                FailureLine(words: failure, id: "lane.failure") { lane.dismissFailure() }
+                    .clipShape(RoundedRectangle(cornerRadius: Tokens.Radius.rLg))
+            }
+            if lane.attached {
+                LaneTimeline(lane: lane, conversation: lane.conversation(me: model.workspace?.me, people: model.people))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ProgressView().controlSize(.small)
+                    .accessibilityLabel("Connecting to session")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            LaneDock(lane: lane, agent: agent)
+        }
+    }
+}
+
+/// Under the conversation, above the composer: the open requests in the decide bar's style, what the composer has to
+/// say, and the composer (`.composer.s`) with the engine and, while a turn runs and nothing is typed, Stop.
+struct LaneDock: View {
+    @Bindable var lane: LaneModel
+    let agent: String
+    @State private var editorHeight: CGFloat = LaneEditor.minHeight
+    @State private var focused = false
+    @Environment(\.motion) private var motion
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if !lane.actions.isEmpty {
+                ScrollViewReader { proxy in
+                    Bounded(height: 380) { actionStack }
+                        .onChange(of: lane.answerNonce) { _, _ in
+                            // "Answer in the chat": the first open ask in view.
+                            guard let first = lane.actions.first?.actionId else { return }
+                            Motion.perform(.chatScroll, motion) { proxy.scrollTo(first, anchor: .top) }
+                        }
+                }
+            }
+            if lane.ending {
+                HStack(spacing: 12) {
+                    Dot(color: Palette.bad)
+                    Text("This lane stopped. Restart it to go on; the conversation stays.")
+                        .font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.text2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    Button("Restart") { Task { await lane.changeLife("restart") } }
+                        .buttonStyle(PillButtonStyle(kind: .ink, small: true))
+                        .disabled(lane.lifecyclePending || lane.isOffline)
+                        .accessibilityIdentifier("lane.restart")
+                }
+                .padding(.leading, 14).padding(.trailing, 8).padding(.vertical, 8)
+                .background(RoundedRectangle(cornerRadius: Tokens.Radius.rLg).fill(Palette.surface))
+            }
+            notes
+            ComposerFrame(
+                size: .small,
+                focused: focused,
+                addID: "lane.add",
+                onAddLink: { lane.draft.text = ComposerLink.appending($0, to: lane.draft.text) },
+                button: ComposerButton.state(text: lane.draft.text, canType: lane.canType, sending: lane.draft.sending,
+                                             running: lane.canInterrupt, offline: lane.isOffline),
+                sendID: "lane.send", stopID: "lane.stop",
+                onSend: { Task { await lane.send() } },
+                onStop: { Task { await lane.interrupt() } }
+            ) {
+                LaneEditor(text: $lane.draft.text, height: $editorHeight, focused: $focused,
+                           placeholder: lane.ending ? "This lane stopped" : "Message this lane",
+                           enabled: lane.canType, focusNonce: lane.composerFocusNonce) {
+                    Task { await lane.send() }
+                }
+                .frame(height: editorHeight)
+            } engine: {
+                EngineButton(name: lane.terminal ? "Terminal" : LaneOverview.engine, small: true, id: "lane.model") {
+                    if lane.models.isEmpty {
+                        Text(lane.session?.claude?.model.map { "Model: \($0)" } ?? LaneOverview.engine)
+                    } else {
+                        ForEach(lane.models, id: \.value) { model in
+                            Button(model.displayName ?? model.value) { Task { await lane.setModel(model.value) } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var actionStack: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(lane.actions, id: \.actionId) { action in
+                LaneActionCard(lane: lane, action: action, agent: agent)
+                    .id(action.actionId)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    @ViewBuilder private var notes: some View {
+        if lane.draft.failed {
+            HStack(spacing: 8) {
+                Dot(color: Palette.warn)
+                Text("The message did not go out. It is kept in the composer.").foregroundStyle(Palette.text2)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                Button("Retry") { Task { await lane.send() } }
+                    .buttonStyle(PillButtonStyle(kind: .quiet, small: true))
+                    .disabled(!lane.canType || lane.isOffline)
+                    .accessibilityIdentifier("lane.retry")
+                Button("Dismiss") { lane.draft.dismiss() }
+                    .buttonStyle(PillButtonStyle(kind: .quiet, small: true))
+                    .accessibilityIdentifier("lane.draft.dismiss")
+            }
+            .font(Fonts.sans(Tokens.FontSize.fsUi))
+            .padding(.horizontal, 6)
+        } else if lane.queued {
+            HStack(spacing: 7) {
+                Image(systemName: "clock").font(.system(size: 11)).accessibilityHidden(true)
+                Text("Queued for the next turn")
+            }
+            .font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.muted)
+            .padding(.horizontal, 6)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("lane.queued")
         }
     }
 }

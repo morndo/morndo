@@ -12,16 +12,16 @@ enum TimelineFollow {
     }
 }
 
-/// The conversation of a lane, under its header, in the page's one column; it follows the newest line until the reader
-/// scrolls up.
-struct LaneTimeline<Header: View>: View {
+/// The conversation of a lane, in the chat panel (look round 06, LD2a); it follows the newest line until the reader
+/// scrolls up. "Answer in the chat" brings it back to its newest.
+struct LaneTimeline: View {
     let lane: LaneModel
     let conversation: LaneConversation
-    @ViewBuilder var header: Header
     @State private var position = ScrollPosition()
     @State private var followsEnd = true
     @State private var userScrolling = false
     @State private var anchor: Viewport?
+    @Environment(\.motion) private var motion
 
     private struct Viewport: Equatable {
         let height: CGFloat
@@ -34,8 +34,10 @@ struct LaneTimeline<Header: View>: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 26) {
-                header
+            // An eager stack: a lazy one estimates the rows it has not drawn, and with a few very tall turns (a long
+            // message) beside short ones its estimate never settled once the reader scrolled: its height flipped
+            // between two values on every pass and the window stopped answering. Every row's height is exact here.
+            VStack(alignment: .leading, spacing: 17) {
                 if lane.older {
                     Button(lane.paging ? "Loading\u{2026}" : "Show earlier") {
                         followsEnd = false
@@ -55,13 +57,20 @@ struct LaneTimeline<Header: View>: View {
                                      live: group.id == conversation.groups.last?.id && (lane.state == .running || lane.state == .waiting))
                 }
             }
-            .padding(.horizontal, 36).padding(.top, Tokens.Space.sp8).padding(.bottom, Tokens.Space.sp6)
-            .frame(maxWidth: ConversationMetrics.column + 72, alignment: .leading)
-            .frame(maxWidth: .infinity)
+            // The chat's thread (`.thread`): 17 points between turns, the panel's own sides. A short conversation still
+            // fills the visible height, from the top: the first offset is anchored at the bottom, and over content shorter
+            // than the view that anchor left the content's clicks and accessibility at another offset than its drawing.
+            .padding(.vertical, 2)
+            .frame(maxWidth: .infinity, minHeight: viewport.visible, alignment: .topLeading)
             .background(NoBounce())
         }
+        .scrollIndicators(.automatic)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .scrollPosition($position)
+        .onChange(of: lane.answerNonce) { _, _ in
+            followsEnd = true
+            Motion.perform(.chatScroll, motion) { position.scrollTo(edge: .bottom) }
+        }
         .onScrollPhaseChange { _, phase in
             userScrolling = phase == .interacting || phase == .decelerating
             if userScrolling { followsEnd = viewport.remaining < 28 }

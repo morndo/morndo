@@ -21,7 +21,7 @@ struct LaneMarkdown: View {
     }
 
     let source: String
-    /// The reading size: 16 on the lane page, 14 in the chat panel.
+    /// The reading size: 14 in the chat panel, where a lane's conversation lives; 16 is the page's reading size.
     var size: CGFloat = Tokens.FontSize.fsLg
     var color: Color = Palette.prose
 

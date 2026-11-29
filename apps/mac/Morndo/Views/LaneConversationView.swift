@@ -1,18 +1,16 @@
 import SwiftUI
 
-/// The sizes of a lane's conversation on the page: the mock-up's chat (`.msg`) at the page's reading size, 16 instead
-/// of 14, everything else in the same proportion (avatar 24 → 28, name 13 → 15, time 11.5 → 13).
+/// The sizes of a lane's conversation, which lives in the chat panel (look round 06, LD2a): the mock-up's chat (`.msg`):
+/// a 24-point avatar and 10 to the words, the name 13 semibold, the time 11.5, the words 14 at 1.55; a quiet line 13.
 enum ConversationMetrics {
-    /// The page's column: the mock-up's document (`.doc`, 832 with 36 at each side).
-    static let column: CGFloat = 760
-    static let avatar: CGFloat = 28
-    static let gutter: CGFloat = 12
+    static let avatar: CGFloat = 24
+    static let gutter: CGFloat = 10
     static var indent: CGFloat { avatar + gutter }
-    static let text: CGFloat = Tokens.FontSize.fsLg
-    static let name: CGFloat = 15
-    static let time: CGFloat = 13
+    static let text: CGFloat = Tokens.FontSize.fsMd
+    static let name: CGFloat = Tokens.FontSize.fsUi
+    static let time: CGFloat = Tokens.FontSize.fs2xs
     /// A quiet line: a tool call, thinking, a note.
-    static let quiet: CGFloat = Tokens.FontSize.fsMd
+    static let quiet: CGFloat = Tokens.FontSize.fsUi
 }
 
 /// A rounded square with an agent's letter, or a round one with a person's (`.av`, `.av.person`).
@@ -49,7 +47,7 @@ struct ConversationTurn: View {
     let live: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 3) {
             if group.author.kind != .system {
                 HStack(spacing: ConversationMetrics.gutter) {
                     ConversationAvatar(author: group.author)
@@ -111,7 +109,7 @@ struct ConversationBlock: View {
             }
             .landmark("lane.item.\(entry.id)", label: words)
         case .text(let entry):
-            let markdown = LaneMarkdown(source: LanePaths.scrub(entry.text, folder: folder))
+            let markdown = LaneMarkdown(source: LanePaths.scrub(entry.text, folder: folder), size: ConversationMetrics.text)
             VStack(alignment: .leading, spacing: 6) {
                 markdown
                 ShowAll(entry: entry, lane: lane)
@@ -265,8 +263,10 @@ struct ToolLine: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if open {
+                // The detail takes the turn's whole column (an 80-column diff fits the chat's width, `ChatWidth`); a
+                // subagent's own work stays nested under its line.
                 ToolDetail(tool: tool, lane: lane, folder: folder)
-                    .padding(.leading, 24).padding(.top, 4).padding(.bottom, 6)
+                    .padding(.leading, agent ? 24 : 0).padding(.top, 4).padding(.bottom, 6)
                     .motionTransition(.disclosure)
             }
         }
@@ -485,14 +485,14 @@ private struct DiffRow: View {
         HStack(alignment: .firstTextBaseline, spacing: 0) {
             Text(line.kind == .added ? "+" : line.kind == .removed ? "\u{2212}" : " ")
                 .foregroundStyle(line.kind == .added ? Palette.ok : line.kind == .removed ? Palette.bad : Palette.faint)
-                .frame(width: 26)
+                .frame(width: ChatWidth.diffGutter)
             Text(verbatim: line.text.isEmpty ? " " : LaneApproval.label(line.text))
                 .foregroundStyle(line.kind == .same ? Palette.muted : Palette.text)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .font(Fonts.mono(Tokens.FontSize.fsSm))
+        .font(Fonts.mono(ChatWidth.diffSize))
         .lineSpacing(3)
-        .padding(.trailing, 12).padding(.vertical, 1)
+        .padding(.trailing, ChatWidth.diffTrailing).padding(.vertical, 1)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(tint)
     }

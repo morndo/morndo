@@ -645,6 +645,32 @@ final class AppModel {
         chat.stopChange(focus: false)
         chatOpen = true
         Task { await chat.load() }
+        // On a coding-agent lane the chat is the lane's conversation: its composer takes the keyboard, as the chat's does.
+        if conversationLane != nil { scheduleComposerFocus() }
+    }
+
+    /// The open lane when the chat holds its conversation: a lane run by a coding agent (look round 06, LD2a). Other
+    /// pages, a lane without a session and a terminal lane keep the hub's thread in the chat.
+    var conversationLane: LaneModel? { lane.flatMap { $0.converses ? $0 : nil } }
+
+    /// The page's "Answer in the chat": the chat opens (floating, or kept as a sidebar as the workspace keeps it) on the
+    /// lane's conversation at its newest, with the first open ask in view. The page never answers an ask itself.
+    func answerInChat() {
+        guard let lane = conversationLane else { return }
+        paletteOpen = false
+        if !chatOpen {
+            chat.open(page)
+            chat.stopChange(focus: false)
+            chatOpen = true
+            Task { await chat.load() }
+        }
+        lane.requestAnswer()
+    }
+
+    /// The chat's width kept as a sidebar: the workspace's (`--chat-w`), or on a coding-agent lane at least the width its
+    /// conversation needs while the window keeps the page's minimum beside it (`room`: the page and the chat together).
+    func dockedChatWidth(room: CGFloat? = nil) -> CGFloat {
+        ChatWidth.docked(lane: conversationLane != nil, workspace: CGFloat(workspace?.layout.chatWidth ?? 380), room: room)
     }
 
     func closeChat() {

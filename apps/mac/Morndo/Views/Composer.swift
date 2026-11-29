@@ -3,8 +3,8 @@ import SwiftUI
 
 /// The composer, as the mock-up draws it (`.composer`; look slice, LD2): a field of its own in the field colour with
 /// 16-point corners, the words on top and a row of tools under them: a plus, the engine with its chevron, and a round
-/// button that sends, or stops the turn while one runs and there is nothing to send. The lane page, the brief and the
-/// chat all use it; the chat's is the small one (`.composer.s`).
+/// button that sends, or stops the turn while one runs and there is nothing to send. The brief and the chat (a thread's,
+/// or a coding-agent lane's conversation) use it; the chat's is the small one (`.composer.s`).
 struct ComposerFrame<Field: View, Engine: View>: View {
     enum Size { case regular, small }
 
@@ -182,9 +182,10 @@ struct LaneEditor: NSViewRepresentable {
     var focusNonce: Int
     var send: () -> Void
 
-    static let font = Fonts.nsFont(Fonts.sansRegular, size: Tokens.FontSize.fsLg, weight: 400, optical: false)
-    static let minHeight: CGFloat = 40
-    static let maxHeight: CGFloat = 196
+    /// The chat panel's composer (`.composer.s`): 14-point words, one line at the small field's 34 points.
+    static let font = Fonts.nsFont(Fonts.sansRegular, size: Tokens.FontSize.fsMd, weight: 400, optical: false)
+    static let minHeight: CGFloat = 34
+    static let maxHeight: CGFloat = 176
 
     func makeNSView(context: Context) -> NSScrollView {
         let editor = Editor()
@@ -196,7 +197,7 @@ struct LaneEditor: NSViewRepresentable {
         editor.autoresizingMask = [.width]
         editor.textContainer?.widthTracksTextView = true
         editor.textContainer?.lineFragmentPadding = 0
-        editor.textContainerInset = NSSize(width: 0, height: 9)
+        editor.textContainerInset = NSSize(width: 0, height: 8)
         editor.font = Self.font
         editor.textColor = NSColor(Palette.text)
         editor.insertionPointColor = NSColor(Palette.text)

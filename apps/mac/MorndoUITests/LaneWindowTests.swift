@@ -36,6 +36,10 @@ final class LaneWindowTests: XCTestCase {
         waitExists(open, timeout: 8)
         open.click()
         waitGone(app.el("palette"), timeout: 8)
+        // Look round 06: the lane's composer is the chat's; ⌘J opens it.
+        waitExists(app.el("lane.page"), timeout: 10)
+        app.typeKey("j", modifierFlags: .command)
+        waitExists(app.el("chat.panel"))
         let composer = app.el("lane.composer")
         waitExists(composer, timeout: 10)
         let deadline = Date().addingTimeInterval(2)
@@ -63,6 +67,9 @@ final class LaneWindowTests: XCTestCase {
         waitExists(row)
         row.click()
         waitExists(app.el("lane.page"))
+        // Look round 06: the conversation and its requests are the chat panel's.
+        app.el("toolbar.chat").click()
+        waitExists(app.el("chat.panel"))
         waitExists(app.el("lane.action.allow"), timeout: 10)
         let composer = app.el("lane.composer")
         composer.click()
