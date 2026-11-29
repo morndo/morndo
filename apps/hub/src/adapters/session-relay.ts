@@ -1,19 +1,43 @@
-// The Mac app's session socket, one JSON-RPC text frame per message, over the fleet (ADR-0046).
-// The stand-in's method set. create, list, stop, restart and remove are not on this socket.
-// An action's `by` and a message's author stay the id `owner`. The workspace's me names the principal.
-import type { WebSocket, RawData } from "ws";
-import type { CockpitSessions } from "../application/cockpit-sessions.ts";
+// The Mac app's session relay (ADR-0046; hub relay R1..R4, R1a..R1c): one JSON-RPC 2.0 message per WebSocket text
+// frame, the stand-in's method set and error codes, over the hub's session lanes. create, list, stop, restart and
+// remove are not on this socket: lane life goes through cockpit commands.
+// - The principal is `owner` on every op, whatever name initialize gave (R2).
+// - A session is readable and workable only while the roster shows its lane: checked before the fleet is asked, on the
+//   reply and on every event; otherwise -32050, and the fleet is not asked. A lane that leaves sends one
+//   session.unsubscribed (forbidden) (R3).
+// - Events go out as the protocol's envelope, {sessionId, seq, at, event}; a subscribe with fromSeq is a replay from
+//   what the hub holds, else a snapshot (R1b; session-follow.ts). Subscribing again on the same socket ends the
+//   earlier subscription.
+// - A write the fleet keys carries relay:<session>:<connection>:<request id> (R1a, round 05's ruling): a client's
+//   retry of one request on one connection is one op; another connection is another key, and a write left unanswered
+//   stays "maybe" for the person to retry.
+// - Every op that acts passes the step-up rule POST /actions applies, terminal input under the terminal's 5-minute
+//   window (R1c); the caller's device session is checked on every message and at every ping, and one that expired,
+//   signed out or was revoked closes the socket 4401. A client that misses a ping is dropped.
+// - Every frame passes the relay's redaction (view-redact.ts).
+import { createHash, randomBytes } from "node:crypto";
+import type { RawData, WebSocket } from "ws";
+import type { Authenticated } from "../application/access-service.ts";
+import type { Attached, Envelope, SubscribeResult } from "../application/session-follow.ts";
+import type { OpOutcome, SessionLanes } from "../application/session-lanes.ts";
+import { redactSessionFrame } from "./view-redact.ts";
 
 const OUTPUT_LIMIT = 32 * 1024 * 1024;
-const MAX_PENDING = 128;
-const NO_HOST = -32051;
+const MAX_PENDING = 128;               // calls written before initialize has answered
+const MAX_IN_FLIGHT = 256;             // calls waiting on the fleet once it has
+const MAX_SUBSCRIPTIONS = 256;
+const OP_TIMEOUT_MS = 20_000;          // under the Mac core's 30 s call timeout
 const FORBIDDEN = -32050;
+const NO_HOST = -32051;
+const STEP_UP = -32052;
 const RESTART = "The session host restarted. Reconnect to resume.";
-const METHODS = new Set([
-  "session.get", "session.subscribe", "session.unsubscribe", "session.history", "session.item", "session.action",
-  "session.send", "session.answer", "session.interrupt", "session.input", "session.resize",
-  "session.setModel", "session.setPermissionMode",
-]);
+const CANNOT = "This person cannot use that session.";
+
+const READS = new Set(["session.get", "session.history", "session.item", "session.action"]);
+// Writes the fleet keys (KEYED_OPS). session.input and session.resize are keystrokes: never keyed, never retried.
+const KEYED = new Set(["session.send", "session.answer", "session.interrupt", "session.setModel", "session.setPermissionMode"]);
+const KEYSTROKES = new Set(["session.input", "session.resize"]);
+const METHODS = new Set([...READS, ...KEYED, ...KEYSTROKES, "session.subscribe", "session.unsubscribe"]);
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
@@ -24,89 +48,190 @@ function utf8(data: RawData): string {
   return Buffer.concat(data).toString("utf8");
 }
 
-function lastSeq(snapshot: unknown): number {
-  if (!isRecord(snapshot) || !isRecord(snapshot.session) || typeof snapshot.session.lastSeq !== "number") return 0;
-  return snapshot.session.lastSeq;
+/** The client's request id as the last part of a fleet key: printable ASCII the fleet takes, or a digest of it. */
+export function requestPart(id: unknown): string {
+  if (typeof id === "number" && Number.isSafeInteger(id)) return String(id);
+  if (typeof id === "string" && /^[\x21-\x7e]{1,64}$/.test(id)) return id;
+  if (id === undefined || id === null) return `n${randomBytes(8).toString("hex")}`;
+  return `h${createHash("sha256").update(JSON.stringify(id)).digest("hex").slice(0, 32)}`;
 }
 
-type Sub = { node: string; close(): void; ended: boolean };
+/** A relay write's fleet key (R1a, round 05's ruling): relay:<session id>:<connection id>:<request id>. */
+export function relayKey(sessionId: string, connection: string, id: unknown): string {
+  return `relay:${sessionId}:${connection}:${requestPart(id)}`;
+}
 
-/** Serve one cockpit session socket. Returns the function that drops it. */
-export function relayCockpitSessions(ws: WebSocket, hub: CockpitSessions): () => void {
+export type RelayCaller = {
+  /** The caller's device session now, or null once it ended (expired, signed out, revoked). `use` keeps it awake. */
+  check(use: boolean): Authenticated | null;
+  /** Whether this session may act now; `terminal`: input to a terminal, under the terminal's own window. */
+  mayAct(who: Authenticated, terminal: boolean): boolean;
+};
+
+export type RelayOptions = {
+  lanes: SessionLanes | null;
+  caller: RelayCaller;
+  /** The heartbeat and the caller's re-check: the cockpit's ping interval. */
+  pingMs: number;
+  /** The hub's version, on initialize. */
+  version: string;
+};
+
+type Sub = { node: string; id: unknown; hasId: boolean; live: boolean; attached: Attached | null };
+
+/** Serve one relay socket. `close` ends it from outside (a revoked device: 4401). */
+export function relayCockpitSessions(ws: WebSocket, o: RelayOptions): { close(code: number, reason: string): void } {
+  const lanes = o.lanes;
+  const connection = randomBytes(6).toString("hex");
   const subs = new Map<string, Sub>();
-  let ready = false;
+  let state: "new" | "opening" | "ready" | "refused" = "new";
   let handshake: Promise<boolean> | null = null;
-  let waiting = 0;
-  const send = (line: string) => {
-    if (ws.readyState !== ws.OPEN) return;
-    if (ws.bufferedAmount > OUTPUT_LIMIT) { ws.close(1013, "Reconnect to resume"); return; }
-    ws.send(line);
-  };
-  const reply = (frame: unknown) => send(JSON.stringify(frame));
-  const fail = (id: unknown, code: number, message: string) => reply({ jsonrpc: "2.0", id: id ?? null, error: { code, message } });
-  const endSub = (sessionId: string) => {
-    const sub = subs.get(sessionId);
-    if (!sub || sub.ended) return;
-    sub.ended = true;
-    sub.close();
-    subs.delete(sessionId);
-    send(JSON.stringify({ jsonrpc: "2.0", method: "session.unsubscribed", params: { sessionId, reason: "forbidden" } }));
-  };
-  const stopGone = hub.onGone(sessionId => endSub(sessionId));
-  const stopHost = hub.onHostDown(node => {
-    const touched = [...subs.values()].some(sub => sub.node === node);
-    if (subs.size === 0 || touched) ws.close(1012, RESTART);
-  });
+  let queued = 0;
+  let inFlight = 0;
+  let alive = true;
+  let closed = false;
 
-  const forward = (id: unknown, hasId: boolean, method: string, params: Record<string, unknown>) => {
-    const sessionId = typeof params.sessionId === "string" ? params.sessionId : "";
-    const live = hub.live(sessionId);
-    if (!live) { if (hasId) fail(id, FORBIDDEN, "This person cannot use that session."); return; }
-    if (method === "session.unsubscribe") {
-      subs.get(sessionId)?.close();
+  const send = (frame: unknown) => {
+    if (closed || ws.readyState !== ws.OPEN) return;
+    if (ws.bufferedAmount > OUTPUT_LIMIT) { shut(1013, "Reconnect to resume"); return; }
+    try { ws.send(JSON.stringify(redactSessionFrame(frame))); }
+    catch { ws.terminate(); }
+  };
+  const reply = (id: unknown, result: unknown) => send({ jsonrpc: "2.0", id: id ?? null, result });
+  const fail = (id: unknown, code: number, message: string, data?: unknown) =>
+    send({ jsonrpc: "2.0", id: id ?? null, error: { code, message, ...(data === undefined ? {} : { data }) } });
+  const endSubs = () => {
+    for (const sub of subs.values()) sub.attached?.detach();
+    subs.clear();
+  };
+  const shut = (code: number, reason: string) => {
+    if (closed) return;
+    closed = true;
+    endSubs();
+    try { ws.close(code, reason); } catch { ws.terminate(); }
+  };
+
+  // A lane that left: one forbidden notice to a subscription that was answered, -32050 to one still waiting (R3).
+  const stopGone = lanes?.onGone(sessionId => {
+    const sub = subs.get(sessionId);
+    if (!sub) return;
+    subs.delete(sessionId);
+    sub.attached?.detach();
+    if (sub.live) send({ jsonrpc: "2.0", method: "session.unsubscribed", params: { sessionId, reason: "forbidden" } });
+    else if (sub.hasId) fail(sub.id, FORBIDDEN, CANNOT);
+  }) ?? (() => {});
+  // R4: the node's daemon left up. The app takes a fresh snapshot on 1012.
+  const stopHost = lanes?.onHostDown(node => {
+    if (subs.size === 0 || [...subs.values()].some(sub => sub.node === node)) shut(1012, RESTART);
+  }) ?? (() => {});
+
+  // The heartbeat, and the caller's re-check at each beat (R1c).
+  const beat = setInterval(() => {
+    if (closed || ws.readyState !== ws.OPEN) return;
+    if (!o.caller.check(false)) { shut(4401, "session ended"); return; }
+    if (!alive) { closed = true; endSubs(); ws.terminate(); return; }
+    alive = false;
+    try { ws.ping(); } catch { /* the socket is going away */ }
+  }, o.pingMs);
+  beat.unref?.();
+  ws.on("pong", () => { alive = true; });
+
+  const subscribe = (from: SessionLanes, id: unknown, hasId: boolean, sessionId: string, node: string, params: Record<string, unknown>) => {
+    const raw = params.fromSeq;
+    if (raw !== undefined && raw !== null && !(typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 0)) {
+      if (hasId) fail(id, -32602, "fromSeq must be a sequence number.");
+      return;
+    }
+    const earlier = subs.get(sessionId);
+    if (earlier) {
+      // The same socket subscribes again: the earlier subscription ends, and nothing more reaches it.
       subs.delete(sessionId);
-      if (hasId) reply({ jsonrpc: "2.0", id, result: { ok: true } });
+      earlier.attached?.detach();
+      if (!earlier.live && earlier.hasId) fail(earlier.id, -32000, "Another subscribe to this session replaced this one.");
+    } else if (subs.size >= MAX_SUBSCRIPTIONS) {
+      if (hasId) fail(id, -32603, "Too many subscriptions on this connection.");
       return;
     }
-    if (method === "session.subscribe") {
-      const sub = hub.watch(live.node, sessionId, {
-        snapshot: snapshot => {
-          if (!hub.live(sessionId)) { endSub(sessionId); if (hasId) fail(id, FORBIDDEN, "This person cannot use that session."); return; }
-          if (hasId) reply({
-            jsonrpc: "2.0", id,
-            result: { mode: "snapshot", snapshot, nextSeq: lastSeq(snapshot) + 1 },
-          });
-        },
-        event: event => {
-          if (!hub.live(sessionId)) { endSub(sessionId); return; }
-          send(JSON.stringify({ jsonrpc: "2.0", method: "session.event", params: event }));
-        },
-        end: reason => {
-          if (reason === "removed" || !hub.live(sessionId)) endSub(sessionId);
-          else if (reason === "resync") ws.close(1012, RESTART);
-        },
-      });
-      subs.set(sessionId, { node: live.node, close: () => sub.close(), ended: false });
-      return;
-    }
-    void hub.call(live.node, method, params).then(value => {
-      if (!hub.live(sessionId)) { endSub(sessionId); if (hasId) fail(id, FORBIDDEN, "This person cannot use that session."); return; }
+    const sub: Sub = { node, id, hasId, live: false, attached: null };
+    subs.set(sessionId, sub);
+    const current = () => subs.get(sessionId) === sub && !closed;
+    const fromSeq = typeof raw === "number" ? Math.max(1, raw) : null;
+    sub.attached = from.subscribe(sessionId, fromSeq, {
+      answer: (result: SubscribeResult) => {
+        if (!current()) return;
+        sub.live = true;
+        if (hasId) reply(id, result.mode === "snapshot"
+          ? { mode: "snapshot", snapshot: result.snapshot, nextSeq: result.nextSeq }
+          : { mode: "replay", nextSeq: result.nextSeq });
+      },
+      event: (envelope: Envelope) => {
+        // R3, on every event: a lane the roster no longer shows sends nothing more (its notice comes from onGone).
+        if (!current() || !from.lane(sessionId)) return;
+        send({ jsonrpc: "2.0", method: "session.event", params: envelope });
+      },
+      resync: (lastSeq: number) => {
+        if (!current()) return;
+        subs.delete(sessionId);
+        send({ jsonrpc: "2.0", method: "session.resync", params: { sessionId, lastSeq } });
+      },
+      fail: (code: number, message: string) => {
+        if (!current()) return;
+        subs.delete(sessionId);
+        if (hasId) fail(id, code, message);
+      },
+    });
+  };
+
+  const forward = (from: SessionLanes, id: unknown, hasId: boolean, method: string, sessionId: string, node: string, params: Record<string, unknown>) => {
+    if (inFlight >= MAX_IN_FLIGHT) { if (hasId) fail(id, -32603, "Too many outstanding session calls."); return; }
+    inFlight += 1;
+    const key = KEYED.has(method) ? relayKey(sessionId, connection, hasId ? id : undefined) : undefined;
+    void from.op(node, method, params, { ...(key === undefined ? {} : { key }), timeoutMs: OP_TIMEOUT_MS }).then((out: OpOutcome) => {
+      inFlight -= 1;
+      if (closed) return;
+      // R3: the lane may have left while the op was out. Its answer is not delivered as data.
+      if (!from.lane(sessionId)) { if (hasId) fail(id, FORBIDDEN, CANNOT); return; }
       if (!hasId) return;
-      if (isRecord(value) && value.ok === true && "result" in value) reply({ jsonrpc: "2.0", id, result: value.result });
-      else {
-        const code = isRecord(value) && isRecord(value.error) && isRecord(value.error.detail) && typeof value.error.detail.rpcCode === "number"
-          ? value.error.detail.rpcCode : -32000;
-        const message = isRecord(value) && isRecord(value.error) && typeof value.error.message === "string" ? value.error.message : "The session host refused.";
-        fail(id, code, message);
+      if (out.ok) { reply(id, out.result); return; }
+      if (out.rpcCode !== null) { fail(id, out.rpcCode, out.message); return; }
+      if (out.executed === "maybe") {
+        fail(id, -32000, "The session host may have done this and did not say. Look at the session before you try again.", { executed: "maybe" });
+        return;
       }
-    }).catch(() => { if (hasId) fail(id, NO_HOST, "No session host is connected."); });
+      if (out.code === "unavailable" || out.code === "node_offline" || out.code === "timeout") { fail(id, NO_HOST, "No session host is connected."); return; }
+      fail(id, -32000, out.message);
+    }, () => { inFlight -= 1; if (hasId) fail(id, NO_HOST, "No session host is connected."); });
+  };
+
+  const dispatch = (id: unknown, hasId: boolean, method: string, params: Record<string, unknown>) => {
+    if (closed) return;
+    if (!lanes) { if (hasId) fail(id, NO_HOST, "No session host is connected."); return; }
+    const sessionId = typeof params.sessionId === "string" ? params.sessionId : "";
+    const lane = lanes.lane(sessionId);
+    if (!lane) { if (hasId) fail(id, FORBIDDEN, CANNOT); return; }
+    if (method === "session.unsubscribe") {
+      const sub = subs.get(sessionId);
+      subs.delete(sessionId);
+      sub?.attached?.detach();
+      if (sub && !sub.live && sub.hasId) fail(sub.id, -32000, "The subscription was ended before it was answered.");
+      if (hasId) reply(id, {});
+      return;
+    }
+    if (KEYED.has(method) || KEYSTROKES.has(method)) {
+      const who = o.caller.check(false);
+      if (!who) { shut(4401, "session ended"); return; }
+      if (!o.caller.mayAct(who, method === "session.input")) {
+        if (hasId) fail(id, STEP_UP, "This needs a fresh passkey. Confirm it in Morndo and try again.", { code: "step_up_required" });
+        return;
+      }
+    }
+    if (method === "session.subscribe") { subscribe(lanes, id, hasId, sessionId, lane.node, params); return; }
+    forward(lanes, id, hasId, method, sessionId, lane.node, params);
   };
 
   ws.on("message", (data, binary) => {
-    if (binary || (typeof data !== "string" && !Buffer.isBuffer(data) && !(data instanceof ArrayBuffer) && !Array.isArray(data))) {
-      fail(null, -32600, "Use a JSON-RPC text frame.");
-      return;
-    }
+    if (closed) return;
+    if (binary) { fail(null, -32600, "Use a JSON-RPC text frame."); return; }
     let value: unknown;
     try { value = JSON.parse(utf8(data)) as unknown; } catch { fail(null, -32700, "The frame is not JSON."); return; }
     if (!isRecord(value) || value.jsonrpc !== "2.0" || typeof value.method !== "string") {
@@ -114,9 +239,11 @@ export function relayCockpitSessions(ws: WebSocket, hub: CockpitSessions): () =>
       return;
     }
     const method = value.method;
-    const id = value.id ?? null;
     const hasId = Object.hasOwn(value, "id");
+    const id = hasId ? value.id ?? null : null;
     const error = (code: number, message: string) => { if (hasId) fail(id, code, message); };
+    // R1c: the caller's device session, on every message. A write the person makes keeps it awake.
+    if (!o.caller.check(KEYED.has(method) || KEYSTROKES.has(method))) { shut(4401, "session ended"); return; }
     if (method !== "initialize" && !METHODS.has(method)) { error(-32601, "Unknown method."); return; }
     if (value.params != null && !isRecord(value.params)) { error(-32602, "params must be an object."); return; }
     const params = isRecord(value.params) ? value.params : {};
@@ -126,31 +253,36 @@ export function relayCockpitSessions(ws: WebSocket, hub: CockpitSessions): () =>
         error(-32602, "initialize needs a protocol version and a client version.");
         return;
       }
-      handshake = hub.hostUp().then(up => {
-        if (!up) { if (hasId) fail(id, NO_HOST, "No session host is connected."); return false; }
-        if (hasId) reply({ jsonrpc: "2.0", id, result: { protocolVersion: "1.0", engines: ["claude", "pty"], server: { name: "Morndo", version } } });
-        ready = true;
+      if (state === "opening" || state === "ready") { error(-32600, "This connection is initialized already."); return; }
+      state = "opening";
+      handshake = (lanes ? lanes.hostUp() : Promise.resolve(false)).then(up => {
+        if (closed) return false;
+        if (!up) { state = "refused"; error(NO_HOST, "No session host is connected."); return false; }
+        state = "ready";
+        if (hasId) reply(id, { protocolVersion: "1.0", engines: ["claude", "pty"], server: { name: "Morndo", version: o.version } });
         return true;
-      }).catch(() => { if (hasId) fail(id, NO_HOST, "No session host is connected."); return false; });
+      }, () => { state = "refused"; error(NO_HOST, "No session host is connected."); return false; });
       return;
     }
-    const go = () => forward(id, hasId, method, params);
-    if (ready) { go(); return; }
-    if (!handshake) { error(-32600, "Initialize the connection before calling session methods."); return; }
-    if (waiting >= MAX_PENDING) { error(-32603, "Too many outstanding session calls."); return; }
-    waiting += 1;
+    if (state === "ready") { dispatch(id, hasId, method, params); return; }
+    if (state !== "opening" || !handshake) { error(-32600, "Initialize the connection before calling session methods."); return; }
+    if (queued >= MAX_PENDING) { error(-32603, "Too many outstanding session calls."); return; }
+    queued += 1;
     void handshake.then(ok => {
-      waiting -= 1;
-      if (ok) go();
+      queued -= 1;
+      if (closed) return;
+      if (ok) dispatch(id, hasId, method, params);
       else error(NO_HOST, "No session host is connected.");
     });
   });
   ws.on("error", () => ws.terminate());
   ws.once("close", () => {
+    closed = true;
+    clearInterval(beat);
     stopGone();
     stopHost();
-    for (const sub of subs.values()) sub.close();
-    subs.clear();
+    endSubs();
   });
-  return () => { if (ws.readyState === ws.OPEN) ws.close(); };
+  try { ws.ping(); } catch { /* the socket is going away */ }
+  return { close: (code, reason) => shut(code, reason) };
 }

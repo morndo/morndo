@@ -4,6 +4,7 @@ import { hostname } from "node:os";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { mayCommand, type AccessPolicy, type RosterEntry } from "@morndo/domain";
 import type { SessionLaneListing } from "../application/ports.ts";
+import type { CommandOutcome } from "../application/session-commands.ts";
 import type { ErrorCode } from "@morndo/cockpit-api";
 import type { Authenticated } from "../application/access-service.ts";
 import {
@@ -25,7 +26,7 @@ export type CockpitHttp = {
   managerWindow: string;
   asks: () => readonly { status: string }[];
   headers: Record<string, string>;
-  command: (body: unknown, key: string | null) => Promise<{ ok: true } | { ok: false; status: number; detail: string }>;
+  command: (body: Record<string, unknown>, key: string | null) => Promise<CommandOutcome>;
 };
 
 export function handleCockpit(req: IncomingMessage, res: ServerResponse, path: string, http: CockpitHttp): void {
@@ -158,9 +159,10 @@ async function runAction(req: IncomingMessage, res: ServerResponse, http: Cockpi
       refuse(res, http.headers, 400, "badRequest", "The hub does not carry out cockpit commands yet.");
       return;
     }
-    const done = await http.command(body, headerText(req, "idempotency-key"));
-    if (done.ok) send(res, http.headers, 200, { ok: true });
-    else refuse(res, http.headers, done.status, "badRequest", done.detail);
+    const done = await http.command(body as Record<string, unknown>, headerText(req, "idempotency-key"));
+    // The contract's CommandResult (R7a). lane.file names the lane it opened; the hub keeps no receipt or events here.
+    if (done.ok) send(res, http.headers, 200, { receipt: null, ok: true, events: [], laneId: done.laneId, message: null });
+    else refuse(res, http.headers, done.status, done.code, done.detail);
   } catch (error) {
     log.error("cockpit command failed", error);
     if (!res.headersSent) refuse(res, http.headers, 500, "internal", "The cockpit could not finish the request.");

@@ -1,0 +1,366 @@
+// The hub's session lanes over the fleet (ADR-0046; hub relay R1..R10 and round 05's R1a..R8a). One principal, owner.
+// - The roster is each node's inventory sessions on a node whose session daemon is installed (offersStructuredLanes):
+//   live sessions and the recently ended ones the node still lists, so a stopped lane stays a lane until it is removed
+//   (R5a). A lane leaves when its node stops listing it, when the fleet says the session was removed, or when its
+//   node no longer offers session lanes; the relay is told once (R3).
+// - Each live lane is followed on one long-lived fleet stream (session-follow.ts, R6a). An ended lane is followed only
+//   while a relay client reads it.
+// - Every op goes to the fleet as the principal. The roster is the events socket's replay of each node's inventory:
+//   an inventory.get would be a fleet op of its own.
+import { basename } from "node:path";
+import { FleetUnavailable, type FleetClient, type FleetEvent } from "@morndo/fleet-client";
+import { parseSessionLaneId } from "@morndo/protocol";
+import { cockpitLaneId } from "./cockpit.ts";
+import type { SessionLaneListing } from "./ports.ts";
+import { sessionAskOf, type SessionAnswer, type SessionAsk } from "./session-asks.ts";
+import { SessionFollow, type Attached, type FollowSink } from "./session-follow.ts";
+import { offersStructuredLanes } from "./session-offer.ts";
+
+export const PRINCIPAL = "owner";
+// How long the hub's start waits for the fleet's first inventory, and a poll for a new lane's first snapshot.
+const FIRST_LOOK_MS = 1000;
+// A lane that ended is followed this long after its last relay client left, in case the client comes straight back.
+const ENDED_FOLLOW_MS = 30_000;
+const OP_TIMEOUT_MS = 10_000;
+
+type Life = SessionLaneListing["state"];
+const LIVES = new Set<string>(["starting", "idle", "running", "waiting", "exited", "failed"]);
+const ENDED = new Set<string>(["exited", "failed"]);
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const text = (v: unknown): string | null => (typeof v === "string" ? v : null);
+
+/** A session lane as its node's inventory lists it. */
+export type SessionLane = {
+  node: string; sessionId: string; laneId: string; title: string; engine: "claude" | "pty"; state: string; pending: number; cwd: string;
+};
+
+/** A session lane as the roster lists it, beside the tmux panes (R5). */
+export type SessionRow = {
+  id: string; name: string; location: string; node: string; offline: boolean; conflict: boolean; session: SessionLaneListing;
+};
+
+/** The fleet's answer to an op. `executed: "maybe"`: it may have run. */
+export type OpOutcome =
+  | { ok: true; result: unknown }
+  | { ok: false; code: string; executed: "no" | "maybe"; message: string; rpcCode: number | null };
+
+/** One of the six states the cockpit's lane view carries. Any other reads idle; an open action reads waiting. */
+export function lifeOf(state: string, pending: number): Life {
+  if (LIVES.has(state) && !(state === "idle" && pending > 0)) return state as Life;
+  return pending > 0 ? "waiting" : "idle";
+}
+
+function rowOf(node: string, raw: unknown): SessionLane | null {
+  if (!isRecord(raw)) return null;
+  const sessionId = text(raw.sessionId);
+  const laneId = text(raw.laneId);
+  const parsed = laneId === null ? null : parseSessionLaneId(laneId);
+  if (sessionId === null || laneId === null || parsed === null || parsed.node !== node || parsed.sessionId !== sessionId) return null;
+  return {
+    node, sessionId, laneId, title: text(raw.title) ?? "session", engine: raw.engine === "pty" ? "pty" : "claude",
+    state: text(raw.state) ?? "", pending: typeof raw.pendingActions === "number" ? raw.pendingActions : 0, cwd: text(raw.cwd) ?? "",
+  };
+}
+
+/** The fleet's op envelope, read. A body of another shape came from a fleet that took the op: it may have run. */
+export function opOutcome(value: unknown): OpOutcome {
+  if (isRecord(value) && value.ok === true && "result" in value) return { ok: true, result: value.result };
+  const error = isRecord(value) && value.ok === false && isRecord(value.error) ? value.error : null;
+  if (!error) return { ok: false, code: "internal", executed: "maybe", message: "The fleet's answer did not read.", rpcCode: null };
+  const detail = isRecord(error.detail) ? error.detail : {};
+  return {
+    ok: false, code: text(error.code) ?? "internal", executed: error.executed === "no" ? "no" : "maybe",
+    message: text(error.message) ?? "The session host refused.",
+    rpcCode: typeof detail.rpcCode === "number" && Number.isInteger(detail.rpcCode) ? detail.rpcCode : null,
+  };
+}
+
+function safely(f: () => void): void {
+  try { f(); } catch { /* one listener's failure stops no other */ }
+}
+
+export class SessionLanes {
+  #client: FleetClient;
+  #now: () => number;
+  #lanes = new Map<string, SessionLane>();          // session id → the latest inventory row
+  #visible = new Set<string>();                       // session ids the roster shows now
+  #removed = new Map<string, string>();               // session id → node: the fleet said removed; its node may still list it
+  #sessiond = new Map<string, string>();              // node → its session daemon's state
+  #status = new Map<string, string>();                // node → online, stale or offline
+  #conflicted = new Set<string>();                    // lane names the registry has in conflict
+  #follows = new Map<string, SessionFollow>();
+  #idle = new Map<string, ReturnType<typeof setTimeout>>();
+  #gone = new Set<(sessionId: string) => void>();
+  #hostDown = new Set<(node: string) => void>();
+  #stopEvents: () => void = () => {};
+  #firstLook: (() => void) | null = null;
+  #stopped = false;
+
+  constructor(o: { client: FleetClient; now?: () => number }) {
+    this.#client = o.client;
+    this.#now = o.now ?? Date.now;
+  }
+
+  /** Subscribes to the fleet's events. Resolves on the first inventory, or after a moment when the fleet is late. */
+  start(firstLookMs = FIRST_LOOK_MS): Promise<void> {
+    const first = new Promise<void>(resolve => {
+      const timer = setTimeout(() => { this.#firstLook = null; resolve(); }, firstLookMs);
+      timer.unref?.();
+      this.#firstLook = () => { clearTimeout(timer); this.#firstLook = null; resolve(); };
+    });
+    // Each open of the events socket, the first and every reconnect, reads the nodes again: their health and status
+    // replay on the socket too, but a node the fleet no longer has only shows in the list.
+    this.#stopEvents = this.#client.events(e => this.#onEvent(e), { onOpen: () => this.#readNodes() });
+    return first;
+  }
+
+  stop(): void {
+    this.#stopped = true;
+    this.#stopEvents();
+    for (const timer of this.#idle.values()) clearTimeout(timer);
+    this.#idle.clear();
+    for (const follow of this.#follows.values()) follow.close();
+    this.#follows.clear();
+    this.#firstLook?.();
+  }
+
+  onGone(listener: (sessionId: string) => void): () => void { this.#gone.add(listener); return () => { this.#gone.delete(listener); }; }
+  onHostDown(listener: (node: string) => void): () => void { this.#hostDown.add(listener); return () => { this.#hostDown.delete(listener); }; }
+
+  /** The lane of this session while the roster shows it, else null. */
+  lane(sessionId: string): SessionLane | null {
+    return this.#visible.has(sessionId) ? this.#lanes.get(sessionId) ?? null : null;
+  }
+
+  byCockpitId(id: string): SessionLane | null {
+    for (const sessionId of this.#visible) {
+      const row = this.#lanes.get(sessionId);
+      if (row && cockpitLaneId(row.laneId) === id) return row;
+    }
+    return null;
+  }
+
+  /** The titles the roster shows now. */
+  titles(): string[] {
+    return [...this.#visible].flatMap(id => { const row = this.#lanes.get(id); return row ? [row.title] : []; });
+  }
+
+  /** The state a lane is in now, as its follow or its inventory row says. */
+  stateOf(sessionId: string): string | null {
+    const row = this.lane(sessionId);
+    if (!row) return null;
+    const follow = this.#follows.get(sessionId);
+    return (follow?.ready ? follow.state : null) ?? row.state;
+  }
+
+  /** A node to start a session lane on: one whose session daemon answers, else one that offers them at all. */
+  nodeForCreate(): string | null {
+    for (const [node, state] of this.#sessiond) if (state === "up") return node;
+    for (const [node, state] of this.#sessiond) if (offersStructuredLanes({ sessiond: { state } })) return node;
+    return null;
+  }
+
+  /** Whether some node's session daemon answers. Asks the fleet when nothing is known of any node yet. */
+  async hostUp(): Promise<boolean> {
+    if (this.#sessiond.size === 0) await this.#readNodes();
+    for (const state of this.#sessiond.values()) if (state === "up") return true;
+    return false;
+  }
+
+  /** The roster's session lanes. A lane followed only a moment ago gets that moment for its first snapshot. */
+  async rows(waitMs = FIRST_LOOK_MS): Promise<SessionRow[]> {
+    await Promise.all([...this.#visible].map(id => this.#follows.get(id)?.whenReady(waitMs) ?? Promise.resolve()));
+    return [...this.#visible].flatMap(id => {
+      const row = this.#lanes.get(id);
+      if (!row) return [];
+      const status = this.#status.get(row.node);
+      return [{
+        id: row.laneId, name: row.title, location: basename(row.cwd) || "session", node: row.node,
+        offline: status !== undefined && status !== "online", conflict: this.#conflicted.has(row.title), session: this.#listing(row),
+      }];
+    });
+  }
+
+  /** The open actions of a lane the roster shows, as the board puts them (R6a). */
+  asks(laneId: string): SessionAsk[] {
+    const ref = parseSessionLaneId(laneId);
+    const row = ref ? this.lane(ref.sessionId) : null;
+    const follow = row ? this.#follows.get(row.sessionId) : undefined;
+    if (!row || !follow?.ready) return [];
+    return follow.pending().flatMap(action => { const ask = sessionAskOf(action); return ask ? [ask] : []; });
+  }
+
+  /** The board's answer to an open action, as the principal (R6). The key is the board's, one per choice per asking. */
+  async answerAsk(laneId: string, actionId: string, answer: SessionAnswer, key: string): Promise<OpOutcome> {
+    const ref = parseSessionLaneId(laneId);
+    const row = ref ? this.lane(ref.sessionId) : null;
+    if (!row) return { ok: false, code: "rejected", executed: "no", message: "The lane has left.", rpcCode: -32010 };
+    return this.op(row.node, "session.answer", { sessionId: row.sessionId, actionId, answer }, { key });
+  }
+
+  /** A relay client's subscription, served from the lane's follow (R1b). */
+  subscribe(sessionId: string, fromSeq: number | null, sink: FollowSink): Attached {
+    const row = this.lane(sessionId);
+    if (!row) {
+      sink.fail(-32050, "This person cannot use that session.");
+      return { detach() {} };
+    }
+    const timer = this.#idle.get(sessionId);
+    if (timer) { clearTimeout(timer); this.#idle.delete(sessionId); }
+    return this.#follow(row).attach(fromSeq, sink);
+  }
+
+  /** One session op, as the principal. */
+  async op(node: string, op: string, args: Record<string, unknown>, o: { key?: string; timeoutMs?: number } = {}): Promise<OpOutcome> {
+    try {
+      return opOutcome(await this.#client.sessionOp({ node }, op, args, {
+        personId: PRINCIPAL, timeoutMs: o.timeoutMs ?? OP_TIMEOUT_MS, ...(o.key === undefined ? {} : { key: o.key }),
+      }));
+    } catch (e) {
+      const reached = !(e instanceof FleetUnavailable) || e.reached;
+      return { ok: false, code: "unavailable", executed: reached ? "maybe" : "no", message: "The fleet did not answer.", rpcCode: null };
+    }
+  }
+
+  /** The fleet's lane registry names, for a new lane's title; null when the fleet cannot be asked. */
+  async registeredNames(): Promise<string[] | null> {
+    try { return (await this.#client.lanes()).map(lane => lane.name); } catch { return null; }
+  }
+
+  #listing(row: SessionLane): SessionLaneListing {
+    const follow = this.#follows.get(row.sessionId);
+    const actions = follow?.ready ? this.asks(row.laneId) : [];
+    const pending = follow?.ready ? follow.pending().length : row.pending;
+    const state = (follow?.ready ? follow.state : null) ?? row.state;
+    return {
+      engine: row.engine, host: row.node, sessionId: row.sessionId, state: lifeOf(state, pending), pending,
+      asks: actions.map(ask => ({ actionId: ask.actionId, title: ask.title, at: ask.requestedAt })),
+    };
+  }
+
+  #onEvent(e: FleetEvent): void {
+    if (this.#stopped) return;
+    if (e.t === "inventory" && isRecord(e.body)) {
+      // A frame without sessions has none: the node lists no session lane now.
+      this.#setRows(e.node, e.body.sessions);
+      this.#firstLook?.();
+    } else if (e.t === "health") this.#noteHealth(e.node, e.body);
+    else if (e.t === "status" && isRecord(e.body) && typeof e.body.status === "string") this.#status.set(e.node, e.body.status);
+    else if (e.t === "conflict" && isRecord(e.body) && typeof e.body.name === "string" && Array.isArray(e.body.nodes)) {
+      if (e.body.nodes.length > 0) this.#conflicted.add(e.body.name); else this.#conflicted.delete(e.body.name);
+    }
+  }
+
+  async #readNodes(): Promise<void> {
+    try {
+      const nodes = await this.#client.nodes();
+      const names = new Set(nodes.map(n => n.name));
+      for (const n of nodes) {
+        this.#status.set(n.name, n.status);
+        this.#noteHealth(n.name, n.health);
+      }
+      // A node the fleet no longer has (revoked) lists nothing.
+      for (const row of [...this.#lanes.values()]) if (!names.has(row.node)) this.#setRows(row.node, []);
+      if (nodes.length === 0) this.#firstLook?.();
+    } catch { /* the events socket keeps trying, and every reconnect reads the nodes again */ }
+    try {
+      const lanes = await this.#client.lanes();
+      this.#conflicted = new Set(lanes.filter(l => l.conflict).map(l => l.name));
+    } catch { /* conflict events keep it current meanwhile */ }
+  }
+
+  #setRows(node: string, raw: unknown): void {
+    const next = new Map<string, SessionLane>();
+    if (Array.isArray(raw)) for (const item of raw) {
+      const row = rowOf(node, item);
+      if (row) next.set(row.sessionId, row);
+    }
+    for (const [id, row] of [...this.#lanes]) if (row.node === node && !next.has(id)) this.#lanes.delete(id);
+    for (const [id, row] of next) this.#lanes.set(id, row);
+    // Once its node stops listing a removed session, nothing more is kept of it.
+    for (const [id, at] of [...this.#removed]) if (at === node && !next.has(id)) this.#removed.delete(id);
+    this.#sync();
+  }
+
+  #noteHealth(node: string, health: unknown): void {
+    const state = isRecord(health) && isRecord(health.sessiond) && typeof health.sessiond.state === "string" ? health.sessiond.state : null;
+    if (state === null) return;
+    const prev = this.#sessiond.get(node);
+    this.#sessiond.set(node, state);
+    // R4: the relay closes 1012 when the node's daemon leaves up, so the app takes a fresh snapshot.
+    if (prev === "up" && (state === "down" || state === "stuck")) for (const listener of [...this.#hostDown]) safely(() => listener(node));
+    this.#sync();
+  }
+
+  #offered(node: string): boolean {
+    const state = this.#sessiond.get(node);
+    return state !== undefined && offersStructuredLanes({ sessiond: { state } });
+  }
+
+  // The roster as the inventory, the health and the fleet's word on removals make it now: a lane that left is told to
+  // every listener once and is no longer followed; a live lane is followed.
+  #sync(): void {
+    const shown = new Set<string>();
+    for (const [id, row] of this.#lanes) if (!this.#removed.has(id) && this.#offered(row.node)) shown.add(id);
+    for (const id of [...this.#visible]) {
+      if (shown.has(id)) continue;
+      this.#visible.delete(id);
+      this.#unfollow(id);
+      for (const listener of [...this.#gone]) safely(() => listener(id));
+    }
+    for (const id of shown) {
+      this.#visible.add(id);
+      const row = this.#lanes.get(id);
+      if (!row) continue;
+      if (!ENDED.has(row.state)) {
+        const timer = this.#idle.get(id);
+        if (timer) { clearTimeout(timer); this.#idle.delete(id); }
+        this.#follow(row);
+      } else this.#idleLater(id);
+    }
+  }
+
+  #follow(row: SessionLane): SessionFollow {
+    const had = this.#follows.get(row.sessionId);
+    if (had && !had.closed) return had;
+    const follow = new SessionFollow({
+      node: row.node, sessionId: row.sessionId, now: this.#now,
+      open: h => this.#client.sessions({
+        node: row.node, sessionId: row.sessionId,
+        onSnapshot: snapshot => h.onSnapshot(snapshot), onEvent: ev => h.onEvent(ev), onEnd: end => h.onEnd(end),
+      }),
+      onRemoved: () => {
+        if (this.#follows.get(row.sessionId) === follow) this.#follows.delete(row.sessionId);
+        this.#removed.set(row.sessionId, row.node);
+        this.#sync();
+      },
+      onIdle: () => this.#idleLater(row.sessionId),
+    });
+    this.#follows.set(row.sessionId, follow);
+    return follow;
+  }
+
+  // A lane that ended, with nobody reading it, stops being followed a little later.
+  #idleLater(sessionId: string): void {
+    const follow = this.#follows.get(sessionId);
+    if (!follow || follow.sinks > 0 || this.#idle.has(sessionId)) return;
+    const timer = setTimeout(() => {
+      this.#idle.delete(sessionId);
+      const now = this.#follows.get(sessionId);
+      const row = this.#lanes.get(sessionId);
+      if (!now || now.sinks > 0) return;
+      const state = (now.ready ? now.state : null) ?? row?.state ?? "";
+      if (row && !ENDED.has(state)) return;
+      this.#unfollow(sessionId);
+    }, ENDED_FOLLOW_MS);
+    timer.unref?.();
+    this.#idle.set(sessionId, timer);
+  }
+
+  #unfollow(sessionId: string): void {
+    const timer = this.#idle.get(sessionId);
+    if (timer) { clearTimeout(timer); this.#idle.delete(sessionId); }
+    this.#follows.get(sessionId)?.close();
+    this.#follows.delete(sessionId);
+  }
+}
