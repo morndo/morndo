@@ -40,6 +40,16 @@ function keyedProtocol(version: string): boolean {
   const [major, minor] = version.split(".").map(Number);
   return major === 1 && minor !== undefined && minor >= 5;
 }
+
+// A daemon call's params with the op's key as its idempotency key. A daemon from before keys reads past it.
+function keyed(params: Record<string, unknown>, key: string | undefined): Record<string, unknown> {
+  return key === undefined ? params : { ...params, idempotencyKey: key };
+}
+
+// The key of a create's first prompt: the create's own, so a create settled later sends the prompt at most once.
+function promptKey(key: string | undefined): string | undefined {
+  return key === undefined ? undefined : `${key}:prompt`;
+}
 const UNKNOWN_SESSION = -32001;
 const SESSION_READS = ["session.list", "session.get", "session.history", "session.item", "session.action"] as const;
 // Inventory sessions stay well inside the 512 KiB frame, with room left for the tmux panes.
@@ -104,9 +114,6 @@ class DaemonError extends Error {
     if (rpcCode !== undefined) this.rpcCode = rpcCode;
   }
 }
-
-// A session.send left `started` is settled from the session once this has passed, so a later batch is not held for days.
-export const SEND_UNKNOWN_MS = 15_000;
 
 // One call on the session socket, then the link is closed. The switch command uses it on this machine.
 export async function withSession<T>(socketPath: string, run: (call: (method: string, params: Record<string, unknown>) => Promise<unknown>) => Promise<T>): Promise<T> {
@@ -177,18 +184,6 @@ function dropIfEmpty(dir: string): void {
 type Waiter = { resolve: (v: unknown) => void; reject: (e: DaemonError) => void; written: () => boolean };
 
 // The daemon's create and get results are `{ session: SessionInfo }`. The test daemon returns the session itself.
-// This send is the history line that carries its own id or marker. The same words from an earlier message are not it.
-function sendIsThis(row: Record<string, unknown>, key: string, text: string, startedAt: number | undefined, copies: number): boolean {
-  const marker = typeof row.marker === "string" ? row.marker : "";
-  const id = typeof row.id === "string" ? row.id : "";
-  const itemId = typeof row.itemId === "string" ? row.itemId : "";
-  if (marker === key || id === key || itemId === key) return true;
-  if (row.text !== text) return false;
-  const at = typeof row.at === "number" ? row.at : typeof row.at === "string" ? Date.parse(row.at) : Number.NaN;
-  if (Number.isFinite(at)) return startedAt !== undefined && at >= startedAt;
-  return copies === 1;
-}
-
 // What an acting call that failed answers. The daemon's refusal ran nothing (rejected, executed "no"). A request that
 // was on the socket when its connection dropped or its answer did not come may have been carried out: internal, "maybe",
 // and the done key stays started. Only a request that never left is unavailable, executed "no".
@@ -517,19 +512,32 @@ export class SessionDaemon {
       "session.input": effect(a => `session:${a.sessionId}`, async (a, ctx) => this.#ok(a.as.personId, "session.input", { sessionId: a.sessionId, data: a.data }, actBudget(ACT_CALL_MS, ctx))),
       "session.resize": effect(a => `session:${a.sessionId}`, async (a, ctx) => this.#ok(a.as.personId, "session.resize", { sessionId: a.sessionId, cols: a.cols, rows: a.rows }, actBudget(ACT_CALL_MS, ctx))),
       "session.create": effect(a => `session:${a.title}`, async (a, ctx) => this.#create(a, ctx), async (a, key) => this.#settleCreate(a, key)),
+      // The op's key is the daemon call's idempotency key, and a try in doubt is settled by asking the daemon about it.
       "session.send": effect(
         a => `session:${a.sessionId}`,
-        async (a, ctx) => this.#ok(a.as.personId, "session.send", { sessionId: a.sessionId, text: a.text }, actBudget(ACT_CALL_MS, ctx)),
-        async (a, key, startedAt) => this.#settleSend(a, key, startedAt),
+        async (a, ctx) => this.#ok(a.as.personId, "session.send", keyed({ sessionId: a.sessionId, text: a.text }, ctx.key), actBudget(ACT_CALL_MS, ctx)),
+        async (a, key) => this.#settleKeyed(a.as.personId, "session.send", { sessionId: a.sessionId, text: a.text }, key, ACT_CALL_MS),
       ),
-      "session.answer": effect(a => `session:${a.sessionId}`, async (a, ctx) => this.#ok(a.as.personId, "session.answer", { sessionId: a.sessionId, actionId: a.actionId, answer: a.answer }, actBudget(ACT_CALL_MS, ctx))),
-      "session.interrupt": effect(a => `session:${a.sessionId}`, async (a, ctx) => this.#ok(a.as.personId, "session.interrupt", { sessionId: a.sessionId }, actBudget(ACT_CALL_MS, ctx))),
+      "session.answer": effect(
+        a => `session:${a.sessionId}`,
+        async (a, ctx) => this.#ok(a.as.personId, "session.answer", keyed({ sessionId: a.sessionId, actionId: a.actionId, answer: a.answer }, ctx.key), actBudget(ACT_CALL_MS, ctx)),
+        async (a, key) => this.#settleKeyed(a.as.personId, "session.answer", { sessionId: a.sessionId, actionId: a.actionId, answer: a.answer }, key, ACT_CALL_MS),
+      ),
+      "session.interrupt": effect(
+        a => `session:${a.sessionId}`,
+        async (a, ctx) => this.#ok(a.as.personId, "session.interrupt", keyed({ sessionId: a.sessionId }, ctx.key), actBudget(ACT_CALL_MS, ctx)),
+        async (a, key) => this.#settleKeyed(a.as.personId, "session.interrupt", { sessionId: a.sessionId }, key, ACT_CALL_MS),
+      ),
       "session.stop": effect(a => `session:${a.sessionId}`, async (a, ctx) => {
         if (this.#held(a.sessionId)) return fail("denied", "this node's policy protects that lane from lane.stop");
         return this.#ok(a.as.personId, "session.stop", { sessionId: a.sessionId, ...(a.force === undefined ? {} : { force: a.force }) }, actBudget(ACT_CALL_MS, ctx));
       }),
       // The daemon answers a restart once the agent CLI is up.
-      "session.restart": effect(a => `session:${a.sessionId}`, async (a, ctx) => this.#ok(a.as.personId, "session.restart", { sessionId: a.sessionId }, actBudget(START_CALL_MS, ctx))),
+      "session.restart": effect(
+        a => `session:${a.sessionId}`,
+        async (a, ctx) => this.#ok(a.as.personId, "session.restart", keyed({ sessionId: a.sessionId }, ctx.key), actBudget(START_CALL_MS, ctx)),
+        async (a, key) => this.#settleKeyed(a.as.personId, "session.restart", { sessionId: a.sessionId }, key, START_CALL_MS),
+      ),
       "session.remove": effect(a => `session:${a.sessionId}`, async (a, ctx) => {
         // The fleet refuses release from every caller. The switch stops and removes on this machine, through
         // the session daemon, and never asks the node for release.
@@ -800,7 +808,7 @@ export class SessionDaemon {
     if (made && key !== undefined) this.#noteCreating(key, { cwd });
     let created: Record<string, unknown>;
     // The daemon answers a create once the session is made.
-    try { created = await link.call("session.create", params, actBudget(START_CALL_MS, ctx)) as Record<string, unknown>; }
+    try { created = await link.call("session.create", keyed(params, key), actBudget(START_CALL_MS, ctx)) as Record<string, unknown>; }
     catch (e) {
       const err = e instanceof DaemonError ? e : new DaemonError("dropped", "the session daemon connection dropped");
       if (err.kind === "rpc" || err.kind === "down") {
@@ -814,6 +822,13 @@ export class SessionDaemon {
     }
     const sessionId = sessionIdOf(created);
     if (!sessionId) return fail("internal", "the session daemon did not name the session it made");
+    // A key the daemon already made a session for answers that session, in the folder its first try had: this try's
+    // folder is not used, and goes while it is empty.
+    const madeIn = sessionRecord(created).cwd;
+    if (made && typeof madeIn === "string" && madeIn !== cwd && realDir(madeIn) !== cwd) {
+      dropIfEmpty(cwd);
+      return this.#made(a, key, madeIn, sessionId);
+    }
     return this.#made(a, key, cwd, sessionId);
   }
 
@@ -833,8 +848,14 @@ export class SessionDaemon {
   // whose prompt may or may not have reached it, stays uncertain; so does one this node made no folder for.
   async #settleCreate(a: OpArgs["session.create"], key: string): Promise<Settled<"session.create"> | null> {
     const noted = this.#creating.get(key);
-    if (!noted) return null;
-    if (noted.sessionId !== undefined) return a.prompt === undefined ? { state: "made", outcome: await this.#made(a, key, noted.cwd, noted.sessionId) } : null;
+    // No note (this node restarted, or the note was pushed out): a daemon that takes keys answers the create's key with
+    // the session it made, so the create can run again under it.
+    if (!noted) return (await this.#takesKeys(a.as.personId)) ? { state: "none" } : null;
+    // Made, and its first prompt may or may not have gone: the prompt's own key lets it be sent again, once.
+    if (noted.sessionId !== undefined) {
+      if (a.prompt === undefined || await this.#takesKeys(a.as.personId)) return { state: "made", outcome: await this.#made(a, key, noted.cwd, noted.sessionId) };
+      return null;
+    }
     let listed: { sessions?: unknown[] };
     try { listed = await (await this.#link(NODE_CLIENT)).call("session.list", {}) as { sessions?: unknown[] }; }
     catch { return null; }
@@ -849,6 +870,13 @@ export class SessionDaemon {
     return { state: "made", outcome: await this.#made(a, key, noted.cwd, sessionId) };
   }
 
+  // Whether the person's daemon takes idempotency keys; false when it cannot be asked.
+  async #takesKeys(personId: string): Promise<boolean> {
+    if (personId === NODE_CLIENT) return false;
+    try { return keyedProtocol((await this.#link(personId)).protocol); }
+    catch { return false; }
+  }
+
   // The steps after the daemon made the session: its title and account, its first prompt, its follow.
   async #made(a: OpArgs["session.create"], key: string | undefined, cwd: string, sessionId: string): Promise<Outcome<"session.create">> {
     if (key !== undefined) this.#noteCreating(key, { cwd, sessionId });
@@ -856,7 +884,7 @@ export class SessionDaemon {
     this.#titles.set(sessionId, title);
     if (a.account !== undefined) this.#accounts.set(sessionId, a.account);
     if (a.prompt !== undefined) {
-      try { await (await this.#link(a.as.personId)).call("session.send", { sessionId, text: a.prompt }, ACT_CALL_MS); }
+      try { await (await this.#link(a.as.personId)).call("session.send", keyed({ sessionId, text: a.prompt }, promptKey(key)), ACT_CALL_MS); }
       catch (e) {
         const err = e instanceof DaemonError ? e : new DaemonError("dropped", "the session daemon connection dropped");
         if (err.kind === "rpc") return { ok: false as const, error: { code: "rejected" as const, executed: "maybe" as const, message: err.message, detail: { rpcCode: err.rpcCode ?? -32000 } } };
@@ -906,24 +934,24 @@ export class SessionDaemon {
     } catch { /* the command also reads MORNDO_SESSIOND_SOCKET */ }
   }
 
-  // A started session.send, asked again: the session's history says whether the text landed. A young key whose
-  // history cannot yet say stays unknown. Once SEND_UNKNOWN_MS has passed, an absent text is released so the
-  // batch can go once.
-  async #settleSend(a: OpArgs["session.send"], key: string, startedAt?: number): Promise<Settled<"session.send"> | null> {
-    const age = startedAt === undefined ? SEND_UNKNOWN_MS : Date.now() - startedAt;
-    let history: unknown;
-    try { history = await (await this.#link(NODE_CLIENT)).call("session.history", { sessionId: a.sessionId, limit: 40 }); }
-    catch { return age >= SEND_UNKNOWN_MS ? { state: "none" } : null; }
-    const body = sessionRecord(history);
-    const items = Array.isArray(body.items) ? body.items : [];
-    const users = items.flatMap(item => {
-      const row = sessionRecord(item);
-      return row.kind === "user" ? [row] : [];
-    });
-    const copies = users.filter(row => row.text === a.text).length;
-    const found = users.some(row => sendIsThis(row, key, a.text, startedAt, copies));
-    if (found) return { state: "made", outcome: ok<"session.send">({ ok: true }) };
-    return age >= SEND_UNKNOWN_MS ? { state: "none" } : null;
+  // A repeat of a key whose first try is in doubt asks the daemon about that key: the same call again, with the key.
+  // The daemon answers the first outcome without acting again, or, when the first try never reached it, acts now, once.
+  // A refusal means the first try did nothing either: the op runs again, and is refused as itself. A daemon from before
+  // keys would act again, so against one the try stays in doubt; so does one that does not answer.
+  async #settleKeyed<O extends "session.send" | "session.answer" | "session.interrupt" | "session.restart">(
+    personId: string, method: O, params: Record<string, unknown>, key: string, budgetMs: number,
+  ): Promise<Settled<O> | null> {
+    if (personId === NODE_CLIENT) return null;
+    let link: Link;
+    try { link = await this.#link(personId); }
+    catch { return null; }
+    if (!keyedProtocol(link.protocol)) return null;
+    try {
+      await link.call(method, { ...params, idempotencyKey: key }, budgetMs);
+      return { state: "made", outcome: { ok: true, result: { ok: true } } as Outcome<O> };
+    } catch (e) {
+      return e instanceof DaemonError && e.kind === "rpc" ? { state: "none" } : null;
+    }
   }
 
   async #watchSession(sessionId: string, title: string): Promise<void> {
