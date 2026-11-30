@@ -47,6 +47,26 @@ private struct CommentsOnStandin {
     }
 }
 
+extension XCUIApplication {
+    /// Scrolls the page until the element stands inside it, clear of its edges: on macOS a click does not scroll to what
+    /// it clicks.
+    @MainActor func reveal(_ element: XCUIElement) {
+        let page = el("shell.content")
+        guard page.waitForExistence(timeout: 4), element.waitForExistence(timeout: 4) else { return }
+        var step: CGFloat = -60
+        for _ in 0..<40 {
+            let shown = page.frame.insetBy(dx: 0, dy: 40)
+            let frame = element.frame
+            if frame.minY >= shown.minY, frame.maxY <= shown.maxY || frame.height > shown.height { return }
+            let down = frame.maxY > shown.maxY
+            page.scroll(byDeltaX: 0, deltaY: down ? step : -step)
+            let moved = element.frame.minY - frame.minY
+            // Content that moved the wrong way: the other sign scrolls the way it should.
+            if (down && moved > 0) || (!down && moved < 0) { step = -step }
+        }
+    }
+}
+
 private var brightmoor: [String: Any] { ["kind": "item", "item": ["kind": "deal", "id": "Brightmoor Retail", "label": "Brightmoor Retail"]] }
 
 final class CommentModeTests: XCTestCase {
@@ -106,6 +126,7 @@ final class CommentModeTests: XCTestCase {
         app.el("toolbar.comment").click()
         let deal = app.el("comment.target.item.deal.Brightmoor Retail")
         waitExists(deal)
+        app.reveal(deal)
         deal.hover()
         waitText(app.el("comment.badge"), contains: "Deal")
         deal.click()
@@ -139,6 +160,7 @@ final class CommentModeTests: XCTestCase {
         let pill = app.el("comment.section.funnel")
         waitExists(pill)
         XCTAssertTrue(pill.label.contains("Comment on this section"), "the pill says so (got “\(pill.label)”)")
+        app.reveal(pill)
         pill.click()
         waitText(app.el("comment.box.title"), contains: "Section \u{B7} Funnel")
         waitText(app.el("comment.box.to"), contains: "Manager")
@@ -167,6 +189,7 @@ final class CommentModeTests: XCTestCase {
         app.el("toolbar.comment").click()
         let words = app.el("comment.words.insight")
         waitExists(words)
+        app.reveal(words)
         // A double-click selects the line's first word, “Only”.
         words.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5)).doubleClick()
         let bubble = app.el("comment.bubble")
@@ -193,6 +216,7 @@ final class CommentModeTests: XCTestCase {
         waitGone(app.el("comment.bar"))
         waitGone(app.el("comment.box"))
         waitExists(app.el("comment.marker.\(id)"))
+        app.reveal(app.el("comment.marker.\(id)"))
         app.el("comment.marker.\(id)").click()
         waitText(app.el("comment.box.quote"), contains: "Only")
     }
@@ -208,6 +232,7 @@ final class CommentModeTests: XCTestCase {
         // Outside the mode the item's count opens its thread.
         let pin = app.el("comment.pin.item.deal.Brightmoor Retail")
         waitText(pin, contains: "2")
+        app.reveal(pin)
         pin.click()
         waitText(app.el("comment.box.message.1"), contains: "I\u{2019}ll check this.")
         let field = app.el("comment.box.field")
@@ -359,12 +384,14 @@ final class CommentModeTests: XCTestCase {
         app.el("toolbar.comment").click()
         let check = app.el("comment.target.item.check.check-5")
         waitExists(check)
+        app.reveal(check)
         check.click()
         waitText(app.el("comment.box.to"), contains: "Builder")
         app.typeKey(.escape, modifierFlags: [])
         waitGone(app.el("comment.box"))
         let words = app.el("comment.words.detail")
         waitExists(words)
+        app.reveal(words)
         words.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.2)).doubleClick()
         waitExists(app.el("comment.bubble"))
         app.el("comment.bubble").click()
