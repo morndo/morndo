@@ -118,7 +118,7 @@ struct TerminalColorsTests {
 /// A hub with one terminal lane, as the session runtime serves it: the test delivers what the relay would (the
 /// connection, the snapshot, events) and reads what the lane sent through it.
 final class TerminalStandIn: Hub, @unchecked Sendable {
-    static let laneId = "lane-shell"
+    static let laneId: Cockpit.LaneId = "lane-shell"
     static let sessionId = "session-shell"
 
     let relay = Relay()
@@ -135,7 +135,7 @@ final class TerminalStandIn: Hub, @unchecked Sendable {
     func get(_ path: String) async throws -> Data {
         guard path == "/lanes/\(Self.laneId)" else { throw HubFailure.http(status: 404, problem: nil) }
         var lane = Fixture.json("lane-session")
-        lane["id"] = Self.laneId
+        lane["id"] = Self.laneId.rawValue
         lane["title"] = "A shell for checks"
         lane["session"] = ["engine": "pty", "host": "local", "sessionId": Self.sessionId, "state": "running"]
         return try JSONSerialization.data(withJSONObject: lane)
@@ -464,7 +464,7 @@ struct TerminalLaneTests {
         #expect(TerminalPane(lane: pane.lane) == .ended("The terminal has ended."))
         await TerminalBox.reattach(pane.lane)
         let sent = pane.hub.commands
-        #expect(sent.contains { $0["type"] as? String == "lane.act" && $0["act"] as? String == "restart" && $0["laneId"] as? String == TerminalStandIn.laneId },
+        #expect(sent.contains { $0["type"] as? String == "lane.act" && $0["act"] as? String == "restart" && $0["laneId"] as? String == TerminalStandIn.laneId.rawValue },
                 "Reattach asks the hub to start the lane's pane again: \(sent)")
     }
 }
