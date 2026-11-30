@@ -19,7 +19,14 @@ const PAGE = `<!doctype html><html><head><meta charset="utf-8"><style>html,body{
   mount(Phone, { target: document.body, props: { device: "demo", office: "Test office", verifiedAt: Date.now(), policy: { stay: "7d", stepUp: "1h" }, onSignedOut: () => {} } });
 </script></body></html>`;
 
-type Control = { answers: unknown[]; send(frame: unknown): void };
+type Control = {
+  answers: unknown[];
+  reads: unknown[];
+  replays: number[];
+  send(frame: unknown): void;
+  drop(): Promise<void>;
+  event(event: unknown): void;
+};
 
 let web: Web;
 beforeAll(async () => { web = await startWeb(PAGE); }, 60_000);
@@ -32,9 +39,10 @@ function permission(actionId: string, toolName: string, input: Record<string, un
   };
 }
 
-async function open(tab: Page, pending: unknown, live?: unknown): Promise<Control> {
-  const control: Control = { answers: [], send() {} };
+async function open(tab: Page, pending: unknown, live?: unknown, read?: (attempt: number) => object | undefined): Promise<Control> {
+  const control: Control = { answers: [], reads: [], replays: [], send() {}, async drop() {}, event() {} };
   let seq = 1;
+  control.event = event => control.send({ jsonrpc: "2.0", method: "session.event", params: { sessionId: SESSION, seq: seq++, at: CLOCK, event } });
   await tab.routeWebSocket(url => url.pathname === "/api/feed", ws => ws.onMessage(raw => {
     const frame = JSON.parse(String(raw)) as { t: string; n?: number };
     if (frame.t === "hello") ws.send(JSON.stringify({ t: "snapshot", epoch: "demo", seq: 0, workers: [] }));
@@ -43,16 +51,25 @@ async function open(tab: Page, pending: unknown, live?: unknown): Promise<Contro
   await tab.routeWebSocket(url => url.pathname === "/api/cockpit/sessions", (ws: WebSocketRoute) => {
     const say = (frame: unknown) => ws.send(JSON.stringify(frame));
     control.send = say;
+    control.drop = () => ws.close({ code: 1011 });
     ws.onMessage(raw => {
-      const f = JSON.parse(String(raw)) as { id?: number; method?: string; params?: { answer?: { kind?: string; inputSha256?: string } } };
+      const f = JSON.parse(String(raw)) as { id?: number; method?: string; params?: { fromSeq?: number; answer?: { kind?: string; inputSha256?: string } } };
       if (f.method === "initialize") say({ jsonrpc: "2.0", id: f.id, result: { protocolVersion: "1.0.0", engines: ["claude"], server: { name: "Demo hub", version: "1.0.0" } } });
-      if (f.method === "session.subscribe") say({ jsonrpc: "2.0", id: f.id, result: {
+      if (f.method === "session.subscribe" && f.params?.fromSeq !== undefined) {
+        control.replays.push(f.params.fromSeq);
+        say({ jsonrpc: "2.0", id: f.id, result: { mode: "replay", nextSeq: f.params.fromSeq } });
+      } else if (f.method === "session.subscribe") say({ jsonrpc: "2.0", id: f.id, result: {
         mode: "snapshot", nextSeq: 1, snapshot: {
           session: { sessionId: SESSION, title: "Harbour notes", cwd: "/work/demo/harbour", engine: "claude", state: "waiting", createdAt: CLOCK, lastSeq: 0, pendingActions: pending ? 1 : 0 },
           items: live ? [{ itemId: "m-open", kind: "assistant", complete: true, text: "The lane is open." }] : [],
           pendingActions: pending ? [pending] : [],
         },
       } });
+      if (f.method === "session.action") {
+        control.reads.push(f.params);
+        const reply = read?.(control.reads.length);
+        if (reply) say({ jsonrpc: "2.0", id: f.id, ...reply });
+      }
       if (f.method === "session.answer") {
         const answer = f.params?.answer;
         control.answers.push(answer);
@@ -69,13 +86,74 @@ async function open(tab: Page, pending: unknown, live?: unknown): Promise<Contro
   await tab.goto(new URL(`/?lane=${LANE}`, web.url).href);
   await tab.getByRole("region", { name: "Session lane" }).waitFor({ timeout: 8_000 });
   await tab.getByText(live ? "The lane is open." : "Waiting for you").waitFor({ timeout: 8_000 });
-  if (live) {
-    control.send({ jsonrpc: "2.0", method: "session.event", params: {
-      sessionId: SESSION, seq: seq++, at: CLOCK, event: { type: "action.requested", action: live },
-    } });
-  }
+  if (live) control.event({ type: "action.requested", action: live });
   return control;
 }
+
+it("reads a cut permission again when a dropped connection resumes with replay", { timeout: 35_000 }, async () => {
+  const tab = await web.browser.newPage({ viewport: { width: 390, height: 844 } });
+  try {
+    const whole = permission("write-replay", "Write", { file_path: PATH, content: "Entire harbour draft" });
+    const cut = { ...whole, truncated: true, input: {} };
+    const control = await open(tab, null, cut, attempt => attempt === 1 ? undefined : { result: { action: whole } });
+    const params = { sessionId: SESSION, actionId: whole.actionId };
+    await expect.poll(() => control.reads).toEqual([params]);
+    expect(await tab.getByRole("button", { name: "Allow", exact: true }).count()).toBe(0);
+    await control.drop();
+    await expect.poll(() => control.replays).toEqual([2]);
+    await expect.poll(() => control.reads).toEqual([params, params]);
+    expect(await tab.getByLabel("Request input").innerText()).toContain("Entire harbour draft");
+    await tab.getByRole("button", { name: "Allow", exact: true }).click();
+    await expect.poll(() => control.answers).toEqual([{ kind: "allow", inputSha256: SHA }]);
+  } finally {
+    await tab.close();
+  }
+});
+
+it("offers a manual retry for a failed whole-plan read", { timeout: 35_000 }, async () => {
+  const tab = await web.browser.newPage({ viewport: { width: 390, height: 844 } });
+  try {
+    const whole = {
+      actionId: "plan-retry", kind: "plan", title: "Approve the plan?", toolName: "ExitPlanMode", toolUseId: "tool-plan-retry",
+      requestedAt: CLOCK, plan: "Update the sample index.", input: {}, truncated: false, inputSha256: SHA,
+    };
+    const control = await open(tab, { ...whole, truncated: true, plan: "" }, undefined, attempt => attempt === 1
+      ? { error: { code: -32051, message: "The session host is unavailable." } }
+      : { result: { action: whole } });
+    await expect.poll(() => control.reads.length).toBe(1);
+    expect(await tab.getByRole("button", { name: "Approve", exact: true }).count()).toBe(0);
+    const retry = tab.getByRole("button", { name: "Retry reading the request" });
+    await expect.poll(() => retry.isVisible()).toBe(true);
+    await retry.click();
+    expect(await tab.getByLabel("Request input").innerText()).toBe(whole.plan);
+    await tab.getByRole("button", { name: "Approve", exact: true }).click();
+    await expect.poll(() => control.answers).toEqual([{ kind: "approvePlan", inputSha256: SHA }]);
+  } finally {
+    await tab.close();
+  }
+});
+
+it("replaces a request in the conversation with its resolution", { timeout: 35_000 }, async () => {
+  const tab = await web.browser.newPage({ viewport: { width: 390, height: 844 } });
+  try {
+    const first = permission("write-first", "Write", { file_path: PATH, content: "First draft" });
+    const control = await open(tab, null, first);
+    const request = tab.locator('[data-action-id="write-first"]');
+    await request.waitFor();
+    control.event({ type: "item.completed", item: { itemId: "reply", kind: "assistant", text: "The next note.", complete: true } });
+    control.event({ type: "action.requested", action: permission("write-next", "Write", { file_path: PATH, content: "Next draft" }) });
+    control.event({ type: "action.resolved", actionId: first.actionId, resolution: "allowed", by: "owner" });
+    const note = tab.getByText("Answered by you.", { exact: true });
+    await note.waitFor();
+    expect(await request.count()).toBe(0);
+    const reply = await tab.locator('[data-session-item="reply"]').elementHandle();
+    expect(await note.evaluate((el, later) => Boolean(later && el.compareDocumentPosition(later) & 4), reply)).toBe(true);
+    const next = await tab.locator('[data-action-id="write-next"]').elementHandle();
+    expect(await note.evaluate((el, later) => Boolean(later && el.compareDocumentPosition(later) & 4), next)).toBe(true);
+  } finally {
+    await tab.close();
+  }
+});
 
 it("lays out a Write's full path and writes hidden characters out of a Bash command", async () => {
   const context = await web.browser.newContext({ viewport: { width: 390, height: 844 } });
