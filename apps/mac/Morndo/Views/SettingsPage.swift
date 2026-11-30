@@ -291,9 +291,9 @@ private struct GlassSlider: View {
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0)
-                .onChanged { drag in dragging = position(drag.location.x, near: drag.startLocation) }
+                .onChanged { drag in dragging = position(drag.location.x) }
                 .onEnded { drag in
-                    let final = position(drag.location.x, near: drag.startLocation)
+                    let final = position(drag.location.x)
                     dragging = nil
                     change(final)
                 })
@@ -314,7 +314,7 @@ private struct GlassSlider: View {
     @State private var width: CGFloat = 360
 
     /// The value under the pointer; it settles on the default when it comes within 4.
-    private func position(_ x: CGFloat, near start: CGPoint) -> Int {
+    private func position(_ x: CGFloat) -> Int {
         let travel = max(1, width - 18)
         let raw = Int(((x - 9) / travel * 100).rounded())
         let clamped = min(100, max(0, raw))
