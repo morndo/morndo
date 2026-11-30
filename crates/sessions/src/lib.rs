@@ -16,6 +16,7 @@ macro_rules! log {
 
 pub mod client;
 pub mod daemon;
+mod disk;
 pub mod engine;
 pub mod keeper;
 pub mod projection;

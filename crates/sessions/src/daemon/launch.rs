@@ -311,13 +311,14 @@ pub fn spawn_spec(
                 cols: 80,
                 rows: 24,
             });
+            // A session made before the caps were enforced keeps its stored size: its next run is held to them.
             SpawnSpec {
                 kind: SpawnKind::Pty,
                 argv: pty.command,
                 cwd: params.cwd.clone(),
                 env,
-                cols: pty.cols,
-                rows: pty.rows,
+                cols: pty.cols.clamp(1, crate::screen::MAX_COLS),
+                rows: pty.rows.clamp(1, crate::screen::MAX_ROWS),
                 line_framing: false,
                 scrub: Vec::new(),
             }

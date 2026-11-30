@@ -89,6 +89,10 @@ fn error(code: ErrorCode, message: impl Into<String>) -> ErrorObject {
     code.with(message)
 }
 
+fn check_key(key: Option<&str>) -> Result<(), ErrorObject> {
+    validate::idempotency_key(key).map_err(|m| error(ErrorCode::InvalidParams, m))
+}
+
 fn params<T: DeserializeOwned>(value: Value) -> Result<T, ErrorObject> {
     serde_json::from_value(value)
         .map_err(|e| error(ErrorCode::InvalidParams, format!("invalid params: {e}")))
@@ -308,6 +312,7 @@ async fn dispatch(
         }
         "session.create" => {
             let p: CreateParams = params(value)?;
+            check_key(p.idempotency_key.as_deref())?;
             ok(to_value(&SessionResult {
                 session: daemon.create(p).await?,
             }))
@@ -341,6 +346,7 @@ async fn dispatch(
         }
         "session.send" => {
             let p: SendParams = params(value)?;
+            check_key(p.idempotency_key.as_deref())?;
             let handle = daemon.get(&p.session_id).await?;
             claude_only(&handle)?;
             if p.text.trim().is_empty() {
@@ -351,6 +357,7 @@ async fn dispatch(
                 .call(|reply| Cmd::Send {
                     text: p.text,
                     by,
+                    key: p.idempotency_key,
                     reply,
                 })
                 .await
@@ -358,6 +365,7 @@ async fn dispatch(
         }
         "session.answer" => {
             let p: AnswerParams = params(value)?;
+            check_key(p.idempotency_key.as_deref())?;
             let handle = daemon.get(&p.session_id).await?;
             claude_only(&handle)?;
             let by = conn.name();
@@ -371,12 +379,17 @@ async fn dispatch(
                 .map(Some)
         }
         "session.interrupt" => {
-            let p: SessionParams = params(value)?;
+            let p: InterruptParams = params(value)?;
+            check_key(p.idempotency_key.as_deref())?;
             let handle = daemon.get(&p.session_id).await?;
             claude_only(&handle)?;
             let by = conn.name();
             handle
-                .call(|reply| Cmd::Interrupt { by, reply })
+                .call(|reply| Cmd::Interrupt {
+                    by,
+                    key: p.idempotency_key,
+                    reply,
+                })
                 .await
                 .map(Some)
         }
@@ -434,6 +447,9 @@ async fn dispatch(
                     "a terminal needs at least one column and one row",
                 ));
             }
+            if !crate::screen::size_fits(p.cols, p.rows) {
+                return Err(error(ErrorCode::InvalidParams, super::too_big()));
+            }
             handle
                 .call(|reply| Cmd::Resize {
                     cols: p.cols,
@@ -457,9 +473,14 @@ async fn dispatch(
         }
         "session.restart" => {
             let p: RestartParams = params(value)?;
+            check_key(p.idempotency_key.as_deref())?;
             let handle = daemon.get(&p.session_id).await?;
             handle
-                .call(|reply| Cmd::Restart { env: p.env, reply })
+                .call(|reply| Cmd::Restart {
+                    env: p.env,
+                    key: p.idempotency_key,
+                    reply,
+                })
                 .await
                 .map(Some)
         }
