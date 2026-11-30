@@ -1368,10 +1368,11 @@ export function startHttp(p: {
       if (heldNow()) return false;
       const { id, worker, text, endpointId, sessionId, createdAt, directManagerId, bindManager } = delivery;
       const queue = p.queue;
-      if (!worker && !directManagerId && queue && (queue.on || queue.row(id))) {
+      const queued = queue?.row(id);
+      if (!worker && !directManagerId && queue && (queue.on || queued)) {
         const to = { workerId: namedManager()?.id ?? `lane:${config.managerWindow}` };
         if (queue.view(id)) return to;
-        if (!queue.on) return false;
+        if (!queue.on || queued?.commentTarget === "window-queue") return false;
         const result = await queue.put({
           deliveryId: id, kind: "command", escalationId: null, ask: null, choice: null,
           endpointId, sessionId, requestId: id, queuedAt: createdAt,
@@ -1392,7 +1393,7 @@ export function startHttp(p: {
         return sent?.ok === true && { workerId: lane.id };
       }
       const result = await steering.sendComment(lane.id, lane.name, id, text, { endpointId, sessionId }, createdAt);
-      if (firstDirectManager && !result.ok && result.problem !== "duplicate" && result.problem !== "uncertain") bindManager(null);
+      if (firstDirectManager && !result.ok && !p.store.send(id)) bindManager(null);
       return result.ok || result.problem === "duplicate";
     },
     publish: event => offerCockpitEvent(cockpitFeed.comment(event)),

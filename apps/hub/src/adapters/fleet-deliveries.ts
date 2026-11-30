@@ -53,6 +53,7 @@ export function fleetDeliveries(client: FleetClient, now: () => number = Date.no
     routed: (id) => (fresh(sessionSent, id) ? "session" : null),
     async deliver(d) {
       unstored.delete(d.id);
+      if (d.commentRoute?.target === "window-queue") return { ok: false, inDoubt: true };
       // A session lane is not a tmux window. The text goes to that session. A name the registry does not
       // have, or a lane whose worker id is a pane, stays on the delivery queue. A name more than one lane has, or that
       // the registry has in conflict, is refused lane_conflict, as the queue refuses it, and reaches no session
@@ -87,14 +88,14 @@ export function fleetDeliveries(client: FleetClient, now: () => number = Date.no
       if (d.commentRoute) {
         // A session send and a queued window delivery use separate idempotency stores. Keep retries on
         // the first transport, including across hub restarts and Manager moves.
-        const target = workerId;
+        const target = session && workerId ? workerId : "window-queue";
         const previous = d.commentRoute.target;
-        if (target === null) { unstored.add(d.id); return { ok: false, inDoubt: true }; }
         if (previous !== "unbound" && previous !== target) return { ok: false, inDoubt: true };
         if (previous === "unbound") d.commentRoute.bind(target);
-        // Address a window by worker id. The fleet's lane-name endpoint may have switched to a session since lanes().
+        // Keep the Manager's lane name on the queue so a comment never follows a renamed pane. The fleet may see a
+        // session claimant by the time this request arrives. After an ambiguous reply, the queue can only read its status.
         if (!session) {
-          try { return answered(await client.deliver({ id: d.id, workerId: target, text: d.text, ...(d.ttlMs === undefined ? {} : { ttlMs: d.ttlMs }) })); }
+          try { return answered(await client.deliver({ id: d.id, lane: d.lane, text: d.text, ...(d.ttlMs === undefined ? {} : { ttlMs: d.ttlMs }) })); }
           catch (e) {
             const result = failed(e);
             if (!result.ok && "refused" in result && previous === "unbound") d.commentRoute.release(target);
