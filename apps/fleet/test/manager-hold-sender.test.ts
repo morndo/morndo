@@ -79,13 +79,13 @@ describe("who a session delivery is from", () => {
     expect(agent.reqs.some(r => r.op === "session.remove")).toBe(false);
 
     const node = client(fleet.config.socketPath, { "x-morndo-client": "node" });
-    const allowed = await node.post("/v1/op", {
+    const forged = await node.post("/v1/op", {
       node: "pc", op: "session.remove",
       args: { as: { personId: "owner" }, sessionId: SID, release: true },
       key: `node:manager-release-${SID}-trip`,
     });
-    expect(allowed?.body).toMatchObject({ ok: true });
-    expect(agent.reqs.some(r => r.op === "session.remove")).toBe(true);
+    expect(forged?.body).toMatchObject({ ok: false, error: { code: "not_allowed", executed: "no" } });
+    expect(agent.reqs.some(r => r.op === "session.remove")).toBe(false);
   });
 });
 

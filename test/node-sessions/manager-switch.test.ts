@@ -9,9 +9,8 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterAll, describe, expect, it } from "vitest";
-import { FleetOpFailed } from "@morndo/fleet-client";
 import {
-  AGENT_MAIN, FAKE_CLAUDE, cleanEnv, joinAgent, shellLane, startFleet, stopAll, tempDir, tmuxServer, until,
+  AGENT_MAIN, FAKE_CLAUDE, cleanEnv, joinAgent, shellLane, startFleet, startHub, stopAll, tempDir, tmuxServer, until,
   type Agent, type Fleet, type TmuxServer,
 } from "../fleet-harness.ts";
 import { sessionsBin } from "./bin.ts";
@@ -28,9 +27,12 @@ const CLAUDE_BIN = process.env.MORNDO_CLAUDE_BIN;
 
 type Running = { child: ChildProcess; text: () => string; fault: () => string; exited: Promise<number> };
 
-function startCommand(args: string[], home: string, socket: string): Running {
+function startCommand(args: string[], home: string, socket: string, sessiond: string): Running {
   const child = spawn(process.execPath, ["--no-warnings", AGENT_MAIN, ...args], {
-    env: cleanEnv(home, { MORNDO_FLEET_SOCKET: socket, ...(CLAUDE_BIN ? { MORNDO_CLAUDE_BIN: CLAUDE_BIN } : {}) }),
+    env: cleanEnv(home, {
+      MORNDO_FLEET_SOCKET: socket, MORNDO_SESSIOND_SOCKET: sessiond,
+      ...(CLAUDE_BIN ? { MORNDO_CLAUDE_BIN: CLAUDE_BIN } : {}),
+    }),
   });
   let out = "";
   let err = "";
@@ -126,6 +128,16 @@ function pidOf(got: unknown): number {
   const inner = outer.session ?? outer;
   const pid = typeof inner === "object" && inner !== null ? (inner as { pid?: unknown }).pid : undefined;
   return typeof pid === "number" && pid > 1 ? pid : 0;
+}
+
+function userTexts(got: unknown): string[] {
+  const body = typeof got === "object" && got !== null ? got as { items?: unknown } : {};
+  const items = Array.isArray(body.items) ? body.items : [];
+  return items.flatMap(item => {
+    if (typeof item !== "object" || item === null) return [];
+    const row = item as { kind?: unknown; text?: unknown };
+    return row.kind === "user" && typeof row.text === "string" ? [row.text] : [];
+  });
 }
 
 function sessionBody(got: unknown): { sessionId: string; cwd: string } {
@@ -256,9 +268,13 @@ describe("the manager switch command", () => {
       return named.length === 1 && named[0]?.conflict === false && pane && !named[0]?.workerId?.includes(".session.") ? pane : false;
     }, 20_000);
 
-    const toSession = startCommand(["manager", "session", "--wait", "30"], agent.home, fleet.socketPath);
+    const hub = await startHub(fleet, { pollMs: 200 });
+    const toSession = startCommand(["manager", "session", "--wait", "30"], agent.home, fleet.socketPath, daemon.socketPath);
     started.command = toSession.child;
     await untilShown("the command to ask for the window to close", () => toSession.text().includes("Waiting for the manager window to close."), 20_000);
+    const during = await hub.post("/api/manager/send", { text: "through the switch", requestId: "11111111-1111-4111-8111-111111111111", seen: "none" });
+    expect([200, 409], JSON.stringify(during.body)).toContain(during.status);
+    if (during.status === 409) expect(during.body.error).toBe("uncertain");
     tmux.run("kill-window", "-t", lane.paneId);
     const sessionCode = await toSession.exited;
     started.command = null;
@@ -276,6 +292,10 @@ describe("the manager switch command", () => {
     const body = sessionBody(await daemon.call("session.get", { sessionId }));
     expect(body.sessionId).toBe(sessionId);
     expect(realpathSync(body.cwd)).toBe(folder);
+    await untilShown("the hub's message once in the session", async () => {
+      const history = await daemon.call("session.history", { sessionId, limit: 40 }).catch(() => null);
+      return userTexts(history).filter(text => text === "through the switch").length === 1;
+    }, 20_000);
 
     if (CLAUDE_BIN) {
       const watch = started.watch = watchSession(daemon.socketPath, sessionId);
@@ -320,6 +340,14 @@ describe("the manager switch command", () => {
       watch.stop();
       started.watch = null;
     } else {
+      const card = "note\n[buttons harbour] a=Approve | b=Decline";
+      const cardSent = await fleet.client.sessionOp({ node: NODE }, "session.send", { sessionId, text: card }, { personId: "owner", key: "hub:switch-card" });
+      expect(isOk(cardSent), JSON.stringify(cardSent)).toBe(true);
+      await untilShown("the harbour decision", async () => {
+        const board = await hub.get("/api/escalations");
+        const items = Array.isArray(board.body.items) ? board.body.items as { id?: string; status?: string }[] : [];
+        return items.some(item => item.id === "harbour" && item.status === "open");
+      }, 20_000);
       const asked = await fleet.client.sessionOp({ node: NODE }, "session.send", { sessionId, text: "SCENARIO permission" }, { personId: "owner", key: "hub:switch-ask" });
       expect(isOk(asked), JSON.stringify(asked)).toBe(true);
       const action = await nextSessionEvent(daemon.socketPath, sessionId, "action.requested");
@@ -333,15 +361,12 @@ describe("the manager switch command", () => {
       expect(second?.state).toBe("delivered");
     }
 
-    const back = startCommand(["manager", "window", "--wait", "45"], agent.home, fleet.socketPath);
+    const back = startCommand(["manager", "window", "--wait", "45"], agent.home, fleet.socketPath, daemon.socketPath);
     started.command = back.child;
     await untilShown("the command to hold the queue", () => back.text().includes("Holding the manager queue."), 20_000);
-    let held: unknown = null;
-    try {
-      await fleet.client.deliver({ id: "hub:switch-queued", lane: "manager", text: "the queued line" });
-    } catch (e) { held = e; }
-    expect(held).toBeInstanceOf(FleetOpFailed);
-    expect((held as FleetOpFailed).error.executed).not.toBe("no");
+    const queued = await hub.post("/api/manager/send", { text: "the queued line", requestId: "22222222-2222-4222-8222-222222222222", seen: "none" });
+    expect([200, 409], JSON.stringify(queued.body)).toContain(queued.status);
+    if (queued.status === 409) expect(queued.body.error).toBe("uncertain");
     const windowCode = await back.exited;
     started.command = null;
     expect(windowCode, `${back.text()}\n${back.fault()}`).toBe(0);
@@ -358,8 +383,6 @@ describe("the manager switch command", () => {
       await deliverToManager(fleet.client, tmux, "qa:manager", logPath, "hub:switch-pane-ask", PANE_ASK);
       await untilShown("the word on the pane", () => wordBelowQuestion(paneScreen(tmux, "qa:manager")), 120_000);
     }
-    const typed = await fleet.client.deliver({ id: "hub:switch-queued", lane: "manager", text: "the queued line" });
-    expect(["queued", "typed", "delivered"]).toContain(typed.state);
     if (!CLAUDE_BIN) {
       await untilShown("the queued line typed once", () => submitted(folder).filter((line) => line === "the queued line").length === 1, 20_000);
       const again = await fleet.client.deliver({ id: "hub:switch-morning", lane: "manager", text: "the morning note" });
@@ -369,5 +392,5 @@ describe("the manager switch command", () => {
     expect(existsSync(folder)).toBe(true);
     if (lane.transcript) expect(existsSync(lane.transcript)).toBe(true);
     expect(await fleet.client.delivery("hub:switch-morning")).not.toBeNull();
-  }, CLAUDE_BIN ? 600_000 : 120_000);
+  }, CLAUDE_BIN ? 600_000 : 180_000);
 });

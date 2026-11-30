@@ -14,6 +14,7 @@ export const AS = { personId: "ada-lane" };
 export type RunLine = { argv?: string[]; cwd?: string };
 export type Office = {
   daemon: LiveDaemon;
+  home: string;
   work: string;
   ask(op: string, args: Record<string, unknown>, key?: string): Promise<Msg>;
   stop(): Promise<void>;
@@ -83,7 +84,7 @@ export async function startOffice(): Promise<Office> {
   }
   const live = fleet;
   return {
-    daemon, work,
+    daemon, home, work,
     ask(op, args, key) {
       const id = `r${++n}`;
       const from = live.received.length;

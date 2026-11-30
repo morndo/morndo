@@ -92,12 +92,16 @@ export class Deliveries {
 
   get stickyLanes(): readonly string[] { return this.#stickyLanes; }
 
-  hold(lane: string): void {
+  hold(lane: string): boolean {
+    if (!this.#stickyLanes.includes(lane)) return false;
+    const live = this.#held.get(lane);
+    if (live && live.until > this.#now()) return true;
     const resolved = this.#lanes.resolve(lane);
     const workerId = resolved.kind === "ok" ? resolved.workerId : null;
     const until = this.#now() + HOLD_LIMIT_MS;
     this.#held.set(lane, { workerId, until });
     this.#holds.write(lane, workerId, until);
+    return true;
   }
   release(lane: string): void {
     this.#held.delete(lane);
@@ -219,6 +223,7 @@ export class Deliveries {
 
   prune(): number {
     this.#pruneBook();
+    for (const row of this.#holds.all()) if (row.untilMs <= this.#now()) this.release(row.lane);
     return this.#store.prune(this.#now() - LIMITS.deliveryKeepMs);
   }
 

@@ -144,6 +144,19 @@ for (const width of [1400, 390]) {
       await staysPut(page.tab, phone ? "Chats" : "Home");
     } finally { await page.close(); }
   });
+
+  it(`Chats with the Manager session selected opens its lane at ${phone ? "phone" : "desktop"} width`, { timeout: 40_000 }, async () => {
+    const page = await open(width, [sessionManager]);
+    try {
+      await staysPut(page.tab, phone ? "Chats" : "Home");
+      if (phone) await page.tab.getByRole("button", { name: "Home" }).click();
+      await page.tab.getByRole("button", { name: "Chats" }).click();
+      await showsLane(page.tab);
+      if (phone) await page.tab.getByRole("button", { name: "Back to chats" }).click();
+      else await page.tab.goBack();
+      await staysPut(page.tab, phone ? "Chats" : "Home");
+    } finally { await page.close(); }
+  });
 }
 
 it("a usage push, an activity push and an alert push do not open the Manager lane", { timeout: 40_000 }, async () => {

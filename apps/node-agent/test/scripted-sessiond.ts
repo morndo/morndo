@@ -30,7 +30,7 @@ function reply(socket: Socket, id: number, result: unknown): void {
   socket.write(`${JSON.stringify({ jsonrpc: "2.0", id, result })}\n`);
 }
 
-export function scripted(): Promise<{ path: string; calls: RpcCall[]; close(): Promise<void> }> {
+export function scripted(replyFor?: (method: string, params: Record<string, unknown>) => unknown): Promise<{ path: string; calls: RpcCall[]; close(): Promise<void> }> {
   const dir = scratch();
   const path = join(dir, "sessiond.sock");
   const calls: RpcCall[] = [];
@@ -55,7 +55,8 @@ export function scripted(): Promise<{ path: string; calls: RpcCall[]; close(): P
         }
         calls.push({ method: msg.method, params });
         const sessionId = typeof params.sessionId === "string" ? params.sessionId : "11111111-1111-4111-8111-111111111111";
-        reply(socket, id, { ok: true, sessionId, snapshot: { session: { pendingActions: 0 } } });
+        const custom = replyFor?.(msg.method, params);
+        reply(socket, id, custom !== undefined ? custom : { ok: true, sessionId, snapshot: { session: { pendingActions: 0 } } });
       }
     });
   });
@@ -67,11 +68,15 @@ export function scripted(): Promise<{ path: string; calls: RpcCall[]; close(): P
   });
 }
 
-export function daemonAt(path: string, extra: { protected?: string[]; windows?: () => readonly string[] } = {}): SessionDaemon {
+export function daemonAt(path: string, extra: { protected?: string[]; windows?: () => readonly string[]; home?: string; stateDir?: string; reads?: boolean } = {}): SessionDaemon {
   process.env.MORNDO_SESSIOND_SOCKET = path;
-  const home = scratch();
+  const home = extra.home ?? scratch();
+  const rest: { protected?: string[]; windows?: () => readonly string[]; reads?: boolean } = {};
+  if (extra.protected) rest.protected = extra.protected;
+  if (extra.windows) rest.windows = extra.windows;
+  if (extra.reads !== undefined) rest.reads = extra.reads;
   const daemon = new SessionDaemon({
-    node: "pc", home, stateDir: join(home, "state"), log: { warn() {} }, ...extra,
+    node: "pc", home, stateDir: extra.stateDir ?? join(home, "state"), log: { warn() {} }, ...rest,
   });
   stops.push(async () => { daemon.stop(); });
   return daemon;

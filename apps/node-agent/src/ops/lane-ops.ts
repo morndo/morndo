@@ -227,6 +227,8 @@ export function laneOps(d: LaneDeps): Pick<OpTable, "lane.start" | "lane.stop"> 
       // window. A launch command that already names `{account}` takes the account as a word, as before.
       const plain = a.role === undefined && a.engine === undefined;
       const templated = d.policy.launch.command.some(word => word.includes("{account}"));
+      const MODE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
+      if (plain && a.permissionMode !== undefined && !MODE.test(a.permissionMode)) return fail("bad_args", "no such permission mode");
       let configDir: string | null = null;
       let asked: OpArgs["lane.start"] = a;
       if (plain && a.account !== undefined && a.account !== "main" && !templated) {
@@ -240,7 +242,8 @@ export function laneOps(d: LaneDeps): Pick<OpTable, "lane.start" | "lane.stop"> 
       // What it runs (lane-engine.ts): the node's launch, or an engine by role or by name. A refusal started nothing.
       const picked = await laneLaunch(d.policy, asked, layer);
       if ("refused" in picked) return { ok: false, error: picked.refused };
-      const { command } = picked;
+      const mode = plain && a.permissionMode !== undefined && MODE.test(a.permissionMode) ? a.permissionMode : undefined;
+      const command = mode && !picked.command.includes("--permission-mode") ? [...picked.command, "--permission-mode", mode] : picked.command;
       const exists = await sessionExists();
       // Host before the deadline check. A failure here started nothing, so the key is released.
       if (!exists) {

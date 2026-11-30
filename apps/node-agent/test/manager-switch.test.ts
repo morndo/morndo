@@ -211,4 +211,63 @@ describe("switchManager", () => {
     expect(out.ok, JSON.stringify(out)).toBe(true);
     expect(w.calls).toContain(`create:${SID}:${FOLDER}`);
   });
+
+  it("waits out a running turn, interrupts it, and only then releases the session", async () => {
+    const w = world();
+    w.setClaims([sessionClaim()]);
+    let state = "running";
+    let t = 0;
+    const order: string[] = [];
+    w.now = () => t;
+    w.sleep = async (ms) => { t += ms; };
+    const asked = {
+      sessionState: async () => state,
+      interrupt: async () => { order.push("interrupt"); state = "idle"; },
+    };
+    Object.assign(w, asked);
+    w.releaseSession = async () => {
+      order.push(state === "running" ? "release-while-running" : "release-idle");
+      w.setClaims([windowClaim()]);
+      return { ok: true };
+    };
+    const out = await switchManager({ direction: "window", name: "manager", dryRun: false, waitMs: 2_000 }, w);
+    expect(out.ok, JSON.stringify(out)).toBe(true);
+    expect(order).toEqual(["interrupt", "release-idle"]);
+  });
+
+  it("moves the pane's permission mode to the session and back", async () => {
+    const seen: { permissionMode?: string }[] = [];
+    const w = world({
+      createSession: async (a) => {
+        const mode = (a as { permissionMode?: string }).permissionMode;
+        seen.push(mode === undefined ? {} : { permissionMode: mode });
+        return { ok: true, sessionId: a.resume };
+      },
+      startWindow: async (a) => {
+        const mode = (a as { permissionMode?: string }).permissionMode;
+        seen.push(mode === undefined ? {} : { permissionMode: mode });
+        return { ok: true };
+      },
+    });
+    w.setClaims([{ ...windowClaim(), permissionMode: "acceptEdits" } as Claimant]);
+    let phase = 0;
+    w.sleep = async () => {
+      phase += 1;
+      if (phase === 1) w.setClaims([]);
+      else w.setClaims([{ ...sessionClaim(), permissionMode: "acceptEdits" } as Claimant]);
+      w.setListed(false);
+    };
+    const toSession = await switchManager({ direction: "session", name: "manager", dryRun: false, waitMs: 2_000 }, w);
+    expect(toSession.ok, JSON.stringify(toSession)).toBe(true);
+    expect(seen[0]).toEqual({ permissionMode: "acceptEdits" });
+    w.setClaims([{ ...sessionClaim(), permissionMode: "acceptEdits" } as Claimant]);
+    phase = 0;
+    w.sleep = async () => {
+      phase += 1;
+      if (phase > 0) w.setClaims([{ ...windowClaim(), workerId: "pc.3fa2c1d0.2", permissionMode: "acceptEdits" } as Claimant]);
+    };
+    const toWindow = await switchManager({ direction: "window", name: "manager", dryRun: false, waitMs: 2_000 }, w);
+    expect(toWindow.ok, JSON.stringify(toWindow)).toBe(true);
+    expect(seen.at(-1)).toEqual({ permissionMode: "acceptEdits" });
+  });
 });

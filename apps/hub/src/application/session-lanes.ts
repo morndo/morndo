@@ -14,6 +14,7 @@
 // - A session host is a node the fleet has online now whose session daemon answers (R4, round 07): lane.file starts
 //   lanes only there, and the relay's initialize needs one.
 import { basename } from "node:path";
+import type { Message } from "@morndo/domain";
 import { FleetUnavailable, type FleetClient, type FleetEvent } from "@morndo/fleet-client";
 import { parseSessionLaneId, sessionTitle } from "@morndo/protocol";
 import { cockpitLaneId } from "./cockpit.ts";
@@ -184,6 +185,20 @@ export class SessionLanes {
   /** The titles the roster shows now. */
   titles(): string[] {
     return [...this.#visible].flatMap(id => { const row = this.#lanes.get(id); return row ? [row.title] : []; });
+  }
+
+  /** The protected manager title. A cockpit lane is never given it. */
+  protectedTitle(): string { return this.#manager; }
+
+  /** The session's conversation, from the text this hub already relays. */
+  conversation(laneId: string): Message[] {
+    const row = [...this.#lanes.values()].find(lane => lane.laneId === laneId);
+    const follow = row ? this.#follows.get(row.sessionId) : undefined;
+    if (!row || !follow) return [];
+    return follow.lines().map(line => ({
+      id: line.id, at: line.at, kind: "text" as const, text: line.text,
+      author: line.role === "agent" ? { kind: "agent" as const, name: row.title || "manager" } : { kind: "principal" as const, name: "You" },
+    }));
   }
 
   /** The state a lane is in now, as its follow or its inventory row says. */

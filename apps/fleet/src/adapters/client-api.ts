@@ -277,7 +277,10 @@ export async function startClientApi(socketPath: string, d: ClientApiDeps): Prom
     if (s.length === 2 && first === "manager-hold") {
       const lane = second ?? "";
       if (!lane || lane.length > 200) throw new HttpError(400, "not a lane name");
-      if (method === "GET") return json(res, 200, { held: d.deliveries.holding(lane) });
+      if (method === "GET") {
+        if (scope.kind === "worker") return json(res, 404, { error: "no_such_lane" });
+        return json(res, 200, { held: d.deliveries.holding(lane) });
+      }
       if (method === "POST") {
         if (scope.kind === "worker") {
           const message = "holding the manager queue is not allowed on the worker socket";
@@ -292,9 +295,9 @@ export async function startClientApi(socketPath: string, d: ClientApiDeps): Prom
         }
         const held = isHold(body);
         if (held === null) throw new HttpError(400, "held must be true or false");
-        if (held) d.deliveries.hold(lane);
-        else d.deliveries.release(lane);
-        return json(res, 200, { held });
+        if (held) return json(res, 200, { held: d.deliveries.hold(lane) });
+        d.deliveries.release(lane);
+        return json(res, 200, { held: false });
       }
     }
     if (method === "GET" && s.length === 1 && first === "alerts") {
@@ -325,6 +328,14 @@ export async function startClientApi(socketPath: string, d: ClientApiDeps): Prom
       const b = parsed.body;
       let args = b.args;
       if (scope.kind === "worker") {
+        if (b.op === "lane.start") {
+          const account = (b.args as { account?: unknown }).account;
+          if (typeof account === "string" && account !== "" && account !== "main") {
+            const message = "an op can add nothing else";
+            noteRefused("op.lane.start", targetNode(b.target), message, req);
+            return json(res, 200, { ok: false, error: opError("bad_args", message), store: null, storeSeq: null });
+          }
+        }
         const verdict = workerOpVerdict(scope.policy, { target: b.target, op: b.op, args: b.args }, look);
         if (!verdict.ok) {
           noteRefused(`op.${b.op}`, targetNode(b.target), verdict.reason, req);
@@ -353,13 +364,10 @@ export async function startClientApi(socketPath: string, d: ClientApiDeps): Prom
       if (b.op === "lane.deliver" || b.op === "delivery.cancel") {
         return json(res, 400, { ok: false, error: opError("bad_args", `${b.op} is not sent as an op: use /v1/deliveries`), store: null, storeSeq: null });
       }
-      // Releasing a session ends the protected manager. Only the switch command on this machine asks for it,
-      // with its own key. The cockpit, the hub, and the worker socket do not.
+      // Releasing a session ends the protected manager. The switch command does it on this machine, through
+      // the session daemon. No caller of this API may, whatever name or key it sends.
       if (b.op === "session.remove" && b.args.release === true) {
-        const key = typeof b.key === "string" ? b.key : "";
-        if (clientOf(req) !== "node" || !key.startsWith("node:manager-release-")) {
-          return json(res, 200, { ok: false, error: opError("not_allowed", "releasing a session is the switch command's, on the manager's own machine"), store: null, storeSeq: null });
-        }
+        return json(res, 200, { ok: false, error: opError("not_allowed", "releasing a session is the switch command's, on the manager's own machine"), store: null, storeSeq: null });
       }
       // Cancel follows the job, not the node the caller named. The token stays in the args the owning node checks.
       if (b.op === "job.noticeResult") {

@@ -263,6 +263,14 @@
   }
   function go(t: Tab) {
     if (deciding) stopDeciding();
+    // Chats, pressed while the Manager is a session, opens that lane. The first look stays the chats list.
+    if (t === "chats" && !lanes.target) {
+      const manager = feed.workers.find(w => w.name === MANAGER && w.cockpitLaneId && isSessionLaneId(w.id));
+      if (manager?.cockpitLaneId) {
+        sessionOpened = manager.id;
+        lanes.open(manager.cockpitLaneId);
+      }
+    }
     tab = t;
     scrollTo(0, 0);
   }

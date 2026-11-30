@@ -76,11 +76,6 @@ export class ManagerQueue {
   // Delivery ids whose put() is still waiting on the fleet, in this process, and how many: the app sends a message again
   // under the same id when one attempt goes unanswered, so two put()s of one id may overlap.
   #inFlight = new Map<string, number>();
-  // Text of a delivery this process asked for and the fleet stored nothing of (the queue was held, the session was not
-  // running, or the name was not one claimant). The row has no text. A poll asks again, and the same id is delivered once.
-  // A true maybe is not here: it may already have been sent. A row written without this process's put() is not here, and
-  // the poll still drops it. Lost when this process stops.
-  #retry = new Map<string, { text: string; ttlMs?: number }>();
   #unreadable = new Set<string>();             // delivery ids whose answer didn't read, said once each
 
   constructor(p: { store: Store; deliveries: Deliveries; lane: string; on: boolean; now?: () => number; pollMs?: number }) {
@@ -117,7 +112,8 @@ export class ManagerQueue {
   // heard as usual, and view() has the latest). `ttlMs`: how long it may wait to be typed (absent: the fleet's 24 hours).
   async put(d: NewDelivery, text: string, ttlMs?: number): Promise<PutResult> {
     const known = this.#store.managerDelivery(d.deliveryId);
-    if (!known) this.#store.saveManagerDelivery({ ...d, state: "sending", updatedAt: this.#now() });
+    if (known?.retry === "session") return this.#alreadyInSession(known);
+    if (!known) this.#store.saveManagerDelivery({ ...d, state: "sending", updatedAt: this.#now(), body: text, ttlMs: ttlMs ?? null });
     this.#inFlight.set(d.deliveryId, (this.#inFlight.get(d.deliveryId) ?? 0) + 1);
     let r: Awaited<ReturnType<Deliveries["deliver"]>>;
     try {
@@ -128,7 +124,7 @@ export class ManagerQueue {
       else this.#inFlight.delete(d.deliveryId);
     }
     if (r.ok) {
-      this.#retry.delete(d.deliveryId);
+      this.#remember(d.deliveryId, text, ttlMs, this.#deliveries.routed?.(d.deliveryId) === "session" ? "session" : null);
       this.#apply(r.delivery, false);
       const row = this.#store.managerDelivery(d.deliveryId);
       if (!row) return { ok: false, problem: "internal" };                          // pruned meanwhile: never in practice
@@ -139,12 +135,12 @@ export class ManagerQueue {
       const heard = this.#latest.get(d.deliveryId);
       const row = this.#store.managerDelivery(d.deliveryId);
       if (heard && row && row.state !== "sending") return { ok: true, row, view: this.view(d.deliveryId) ?? viewOf(heard), delivery: heard };
-      if (this.#deliveries.unstored?.(d.deliveryId)) this.#retry.set(d.deliveryId, { text, ...(ttlMs === undefined ? {} : { ttlMs }) });
-      else this.#retry.delete(d.deliveryId);
+      const kind = this.#deliveries.unstored?.(d.deliveryId) ? "unstored" : "maybe";
+      this.#remember(d.deliveryId, text, ttlMs, kind);
       log.warn(`${d.deliveryId}: the fleet took it and never answered; it may be queued, and a repeat asks again`);
       return { ok: false, problem: "uncertain" };
     }
-    this.#retry.delete(d.deliveryId);
+    this.#remember(d.deliveryId, null, undefined, null);
     // Nothing queued now. A row from an earlier attempt that is still "sending" may be queued (it was in doubt):
     // this refusal (the fleet gone, the node offline) is not the last word, so the caller stays uncertain.
     if (known?.state === "sending") {
@@ -180,7 +176,7 @@ export class ManagerQueue {
     });
   }
   // A message's row given up while the switch is off: the hub types it directly now (nothing of it was typed).
-  forget(id: string) { this.#retry.delete(id); this.#store.dropManagerDelivery(id); this.#views.delete(id); this.#latest.delete(id); }
+  forget(id: string) { this.#store.dropManagerDelivery(id); this.#views.delete(id); this.#latest.delete(id); }
 
   // Withdraws a delivery still queued (spec §4.3 delivery.cancel). One typed already can't be (already_typed): it is
   // followed to its end. A row still "sending" whose delivery the fleet doesn't know (its cancel answered 404
@@ -215,7 +211,8 @@ export class ManagerQueue {
   // stays: the fleet mirrors a delivery only once the node has answered, and a node that stored it and went offline
   // has no mirror until that replay.
   async #sendingNeverArrived(row: ManagerDeliveryRow): Promise<boolean> {
-    if (row.state !== "sending" || this.#inFlight.has(row.deliveryId) || this.#retry.has(row.deliveryId)) return false;
+    if (row.state !== "sending" || this.#inFlight.has(row.deliveryId)) return false;
+    if (row.retry === "unstored" || row.retry === "maybe" || row.retry === "session" || row.body) return false;
     if (this.#now() - row.updatedAt <= SENDING_DROP_AFTER_MS) return false;
     const online = await this.#deliveries.laneNodeOnline(this.lane);
     return !this.#stopped && online === true;                            // stopped: the store may be closed, drop nothing
@@ -236,7 +233,11 @@ export class ManagerQueue {
         }
         this.#unreadable.delete(row.deliveryId);
         if (d === null) {
-          if (this.#retry.has(row.deliveryId)) { await this.#putAgain(row.deliveryId); continue; }
+          if (this.#inFlight.has(row.deliveryId)) continue;
+          if (row.retry === "session") { this.#store.setManagerDeliveryState(row.deliveryId, "delivered", this.#now()); continue; }
+          if (row.body && (row.retry === "unstored" || row.retry === "maybe")) { await this.#putAgain(row); continue; }
+          // A crash after the row was saved and before the answer was classed: ask again once the drop window has passed.
+          if (row.body && row.retry == null && this.#now() - row.updatedAt >= SENDING_DROP_AFTER_MS) { await this.#putAgain(row); continue; }
           if (await this.#sendingNeverArrived(row)) this.#store.dropManagerDelivery(row.deliveryId);
           continue;
         }
@@ -301,21 +302,46 @@ export class ManagerQueue {
     }
   }
 
-  // Asks again for a delivery the fleet stored nothing of. The same id, so a send that did land is answered once.
-  async #putAgain(id: string): Promise<void> {
-    const saved = this.#retry.get(id);
-    if (!saved || this.#stopped || this.#inFlight.has(id)) return;
-    this.#inFlight.set(id, 1);
+  // The session already has this id. A later put, including one after a restart, does not paste it.
+  #alreadyInSession(known: ManagerDeliveryRow): PutResult {
+    if (known.state === "sending") this.#store.setManagerDeliveryState(known.deliveryId, "delivered", this.#now());
+    const row = this.#store.managerDelivery(known.deliveryId);
+    if (!row) return { ok: false, problem: "internal" };
+    const delivery: Delivery = {
+      id: row.deliveryId, node: "session", target: { lane: this.lane }, state: "delivered", queuedAt: row.queuedAt, notAfter: row.queuedAt,
+    };
+    return { ok: true, row, view: this.view(row.deliveryId) ?? viewOf(delivery), delivery };
+  }
+
+  #remember(id: string, text: string | null, ttlMs: number | undefined, retry: "unstored" | "maybe" | "session" | null): void {
+    const row = this.#store.managerDelivery(id);
+    if (!row) return;
+    this.#store.setManagerDeliveryRetry(id, retry, text ?? row.body ?? null, ttlMs ?? row.ttlMs ?? null);
+  }
+
+  // Asks again for a delivery the fleet stored nothing of, or whose answer was a true maybe. The same id, so a send
+  // that did land is answered once. The text is on the row, so a queue built after a restart can ask.
+  async #putAgain(row: ManagerDeliveryRow): Promise<void> {
+    const text = row.body;
+    if (!text || this.#stopped || this.#inFlight.has(row.deliveryId)) return;
+    this.#inFlight.set(row.deliveryId, 1);
     let r: Awaited<ReturnType<Deliveries["deliver"]>>;
     try {
-      r = await this.#deliveries.deliver({ id, lane: this.lane, text: saved.text, ...(saved.ttlMs === undefined ? {} : { ttlMs: saved.ttlMs }) });
+      r = await this.#deliveries.deliver({ id: row.deliveryId, lane: this.lane, text, ...(row.ttlMs == null ? {} : { ttlMs: row.ttlMs }) });
     } finally {
-      this.#inFlight.delete(id);
+      this.#inFlight.delete(row.deliveryId);
     }
     if (this.#stopped) return;
-    if (r.ok) { this.#retry.delete(id); this.#apply(r.delivery, true); return; }
-    if ("inDoubt" in r && this.#deliveries.unstored?.(id)) return;
-    this.#retry.delete(id);
+    if (r.ok) {
+      this.#remember(row.deliveryId, text, row.ttlMs ?? undefined, this.#deliveries.routed?.(row.deliveryId) === "session" ? "session" : null);
+      this.#apply(r.delivery, true);
+      return;
+    }
+    if ("inDoubt" in r) {
+      this.#remember(row.deliveryId, text, row.ttlMs ?? undefined, this.#deliveries.unstored?.(row.deliveryId) ? "unstored" : "maybe");
+      return;
+    }
+    this.#remember(row.deliveryId, null, undefined, null);
   }
 
   #safeApply(d: Delivery) {
@@ -330,7 +356,6 @@ export class ManagerQueue {
     if (!row) return;
     const before = this.view(d.id);
     if (before && RANK[d.state] < RANK[before.state] && !(before.state === "held" && d.state === "typed")) return;
-    this.#retry.delete(d.id);
     this.#latest.set(d.id, d);
     const view = viewOf(d);
     if (before && before.state === view.state && before.reason === view.reason) { this.#views.set(d.id, view); return; }

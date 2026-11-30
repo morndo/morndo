@@ -142,7 +142,8 @@ export class SessionCommands {
     const base = laneTitle(text);
     const now = this.#now();
     for (const [title, at] of this.#filed) if (now - at > 60_000) this.#filed.delete(title);
-    const taken = new Set([...this.#lanes.titles(), ...(await this.#lanes.registeredNames() ?? []), ...this.#filed.keys()]);
+    const reserved = this.#lanes.protectedTitle?.() ?? "manager";
+    const taken = new Set([reserved, ...this.#lanes.titles(), ...(await this.#lanes.registeredNames() ?? []), ...this.#filed.keys()]);
     let tries = 0;
     for (let n = 1; tries < TITLE_TRIES; n++) {
       const title = numberedTitle(base, n);

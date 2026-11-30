@@ -23,4 +23,17 @@ describe("sessions on this node", () => {
     expect(info?.account).toBe("harbor");
     expect(info?.cwd).toBe("/work/harbor");
   });
+
+  it("reads the permission mode the session file names", () => {
+    const home = mkdtempSync(join(tmpdir(), "morndo-mode-"));
+    dirs.push(home);
+    const dir = join(home, ".claude", "sessions");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, `${process.pid}.json`), JSON.stringify({
+      sessionId: SID, pid: process.pid, tmux: "main:@0.%7", cwd: "/work/harbor", status: "idle",
+      permissionMode: "acceptEdits", updatedAt: 1,
+    }));
+    const info = nodeSessions(home).byPane().get("%7");
+    expect((info as { permissionMode?: string } | undefined)?.permissionMode).toBe("acceptEdits");
+  });
 });

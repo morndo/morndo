@@ -32,9 +32,11 @@ describe("session.create of a protected title", () => {
     expect(calls.map(c => c.method)).toEqual([]);
   });
 
-  it("goes ahead when no window of that name is listed", async () => {
+  it("is refused when no window is listed, unless the switch on this machine is creating it", async () => {
     const out = await create([]);
-    expect(out.ok, JSON.stringify(out)).toBe(true);
-    expect(calls.map(c => c.method)).toContain("session.create");
+    expect(out.ok, JSON.stringify(out)).toBe(false);
+    if (out.ok) return;
+    expect(out.error.code).toBe("denied");
+    expect(calls.map(c => c.method)).toEqual([]);
   });
 });

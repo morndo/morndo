@@ -24,7 +24,7 @@ const VERSION = /^[\x21-\x7e]{1,64}$/;
 // command); null for a value the protocol doesn't know. A file whose process is gone is no session at all (byPane).
 // `engine`: set only for a lane of the engine layer (engine-sessions.ts), the name of the engine that runs it; `aliases`: the
 // other ids the lane's own hooks name it by.
-export type SessionInfo = { sessionId: string; name: string | null; pane: string; cwd: string; version: string | null; pid: number; status: SessionStatus | null; engine?: string; aliases?: string[]; account?: string };
+export type SessionInfo = { sessionId: string; name: string | null; pane: string; cwd: string; version: string | null; pid: number; status: SessionStatus | null; engine?: string; aliases?: string[]; account?: string; permissionMode?: string };
 const STATUSES = new Set<string>(SESSION_STATUSES);
 
 export function sessionRegistry(configDir: string) {
@@ -46,10 +46,12 @@ export function sessionRegistry(configDir: string) {
         const pid = Number(d.pid);
         if (!pane || typeof d.sessionId !== "string" || !processAlive(pid)) continue;
         const prev = out.get(pane);
+        const mode = permissionModeOf(d);
         const info: SessionInfo = {
           sessionId: d.sessionId, name: typeof d.name === "string" ? d.name : null, pane, pid,
           cwd: text(d.cwd), version: typeof d.version === "string" && VERSION.test(d.version) ? d.version : null,
           status: typeof d.status === "string" && STATUSES.has(d.status) ? d.status as SessionStatus : null,
+          ...(mode !== undefined ? { permissionMode: mode } : {}),
         };
         if (!prev || Number(d.updatedAt ?? 0) > 0) out.set(pane, info);
       }
@@ -91,6 +93,11 @@ export function sessionRegistry(configDir: string) {
 }
 
 const ACCOUNT_NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
+const PERMISSION_MODE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
+function permissionModeOf(d: Record<string, unknown>): string | undefined {
+  const raw = typeof d.permissionMode === "string" ? d.permissionMode : typeof d.permission_mode === "string" ? d.permission_mode : "";
+  return PERMISSION_MODE.test(raw) ? raw : undefined;
+}
 
 // Claude Code's own registry, and each account dir this node knows (`~/.claude-accounts/<name>`). A pane listed in
 // the main registry stays the main account. An account name that is not a short word is skipped.

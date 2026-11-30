@@ -39,7 +39,7 @@ export function stableJson(v: unknown): string {
 // timeout or the request id.
 export const EFFECT_FIELDS: { readonly [O in OpName]?: readonly string[] } = {
   "pane.send": ["workerId", "text"],
-  "lane.start": ["name", "cwd", "account", "resume", "prompt"],
+  "lane.start": ["name", "cwd", "account", "resume", "prompt", "permissionMode"],
   "lane.stop": ["name", "mode"],
   "worktree.add": ["repo", "name", "base"],
   "file.put": ["upload", "offset"],
@@ -135,6 +135,13 @@ export class DoneKeys {
   release(key: string): void {
     if (this.#disabled) return;
     this.#db.prepare("DELETE FROM done_keys WHERE key = ? AND state = 'started'").run(key);
+  }
+
+  // When a started key was written, so a repeat can settle it once a short wait has passed.
+  startedAt(key: string): number | null {
+    if (this.#disabled) return null;
+    const r = this.#db.prepare("SELECT state, at FROM done_keys WHERE key = ?").get(key) as { state: string; at: number } | undefined;
+    return r?.state === "started" ? r.at : null;
   }
 
   status(key: string): KeyStatus {
