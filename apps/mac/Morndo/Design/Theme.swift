@@ -200,11 +200,12 @@ final class DisplayOptionsWatcher {
 }
 
 extension RGBA {
-    /// The relative luminance WCAG defines, of the colour's red, green and blue in 0 to 255.
+    /// The relative luminance WCAG 2 defines (sRGB's 0.04045 knee), of the colour's red, green and blue in 0 to 255.
+    /// The one helper for every contrast check in the app: the sidebar's glass and the terminal's colours.
     var luminance: Double {
         func linear(_ value: Double) -> Double {
             let c = min(1, max(0, value / 255))
-            return c <= 0.03928 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+            return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
         }
         return 0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue)
     }
