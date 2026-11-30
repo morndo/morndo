@@ -117,6 +117,62 @@ impl HubClient {
         }))
     }
 
+    async fn exchange(
+        &self,
+        body: serde_json::Value,
+    ) -> Result<Arc<TokenExchange>, TokenExchangeError> {
+        let url = self
+            .config
+            .url("/api/cockpit/auth/token", true)
+            .map_err(|_| TokenExchangeError::Unavailable)?;
+        let request = self
+            .config
+            .private_http
+            .post(url)
+            .header("content-type", "application/json")
+            .body(body.to_string());
+        let request = authorize(request, self.config.bearer().as_deref());
+        let offset = self.offset.clone();
+        runtime()
+            .spawn(async move {
+                let response = request
+                    .send()
+                    .await
+                    .map_err(|_| TokenExchangeError::Unavailable)?;
+                update_clock(&response, &offset);
+                let status = response.status();
+                if !status.is_success() {
+                    return Err(TokenExchangeError::Refused {
+                        status: status.as_u16(),
+                    });
+                }
+                let body = response
+                    .bytes()
+                    .await
+                    .map_err(|_| TokenExchangeError::Unavailable)?;
+                TokenExchange::decode(&body)
+            })
+            .await
+            .map_err(|_| TokenExchangeError::Unavailable)?
+    }
+
+    /// A JSON POST to a sign-in route, with the bearer and on the hub's origin only; never retried (each one is a new
+    /// step-up or the same sign-out).
+    async fn post_private(&self, path: &str, body: serde_json::Value) -> Result<Vec<u8>, HubError> {
+        let bearer = self.config.bearer();
+        let url = self.config.url(path, true)?;
+        let request = self
+            .config
+            .private_http
+            .post(url)
+            .header("content-type", "application/json")
+            .body(body.to_string());
+        runtime()
+            .spawn(HubClient::send(request, self.offset.clone(), bearer))
+            .await
+            .map_err(joined)?
+    }
+
     async fn read(&self, path: String, timeout: Option<Duration>) -> Result<Vec<u8>, HubError> {
         let bearer = self.config.bearer();
         let url = self.config.url(&path, bearer.is_some())?;
@@ -292,42 +348,53 @@ impl HubClient {
         code_verifier: String,
         device_name: String,
     ) -> Result<Arc<TokenExchange>, TokenExchangeError> {
-        let url = self
-            .config
-            .url("/api/cockpit/auth/token", true)
-            .map_err(|_| TokenExchangeError::Unavailable)?;
-        let request = self
-            .config
-            .private_http
-            .post(url)
-            .header("content-type", "application/json")
-            .body(
-                json!({"code":code,"codeVerifier":code_verifier,"deviceName":device_name})
-                    .to_string(),
-            );
-        let request = authorize(request, self.config.bearer().as_deref());
-        let offset = self.offset.clone();
-        runtime()
-            .spawn(async move {
-                let response = request
-                    .send()
-                    .await
-                    .map_err(|_| TokenExchangeError::Unavailable)?;
-                update_clock(&response, &offset);
-                let status = response.status();
-                if !status.is_success() {
-                    return Err(TokenExchangeError::Refused {
-                        status: status.as_u16(),
-                    });
-                }
-                let body = response
-                    .bytes()
-                    .await
-                    .map_err(|_| TokenExchangeError::Unavailable)?;
-                TokenExchange::decode(&body)
-            })
+        self.exchange(json!({"code":code,"codeVerifier":code_verifier,"deviceName":device_name}))
             .await
-            .map_err(|_| TokenExchangeError::Unavailable)?
+    }
+
+    /// As `exchange_app_token`, with this install's id: the app sends it on the sheet's query and with the exchange
+    /// (ADR-0044), and the hub refuses a code whose sheet named another install.
+    pub async fn exchange_app_token_for_install(
+        &self,
+        code: String,
+        code_verifier: String,
+        device_name: String,
+        install_id: String,
+    ) -> Result<Arc<TokenExchange>, TokenExchangeError> {
+        self.exchange(json!({
+            "code":code,"codeVerifier":code_verifier,"deviceName":device_name,"installId":install_id
+        }))
+        .await
+    }
+
+    /// Asks the hub for a step-up of this device session (`POST /api/cockpit/auth/step-up` with the bearer) and answers
+    /// the page the sheet opens. A page that is not on the hub's own origin is refused: the sheet opens nothing else.
+    pub async fn start_app_step_up(&self, state: String) -> Result<String, HubError> {
+        #[derive(serde::Deserialize)]
+        struct Page {
+            url: String,
+        }
+        let body = self
+            .post_private("/api/cockpit/auth/step-up", json!({ "state": state }))
+            .await?;
+        let off_origin = || HubError::InvalidUrl {
+            message: "the step-up page is not on the hub's origin".into(),
+        };
+        let page: Page = serde_json::from_slice(&body).map_err(|_| off_origin())?;
+        let url = Url::parse(&page.url).map_err(|_| off_origin())?;
+        let hub = self.config.url("/", true)?;
+        if !matches!(url.scheme(), "http" | "https") || url.origin() != hub.origin() {
+            return Err(off_origin());
+        }
+        Ok(url.into())
+    }
+
+    /// Ends this device session on the hub (`POST /api/cockpit/auth/sign-out` with the bearer). The token stays installed
+    /// until `clear_device_token`; the app forgets it either way.
+    pub async fn sign_out_app(&self) -> Result<(), HubError> {
+        self.post_private("/api/cockpit/auth/sign-out", json!({}))
+            .await
+            .map(|_| ())
     }
 
     /// Opens a relay using this client's hub, backoff and device token.
