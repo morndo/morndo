@@ -30,6 +30,7 @@ use crate::keeper::proto::{FromKeeper, SpawnSpec, ToKeeper};
 use crate::projection::Projection;
 use crate::store::eventlog::{Batch, EventLog, EventPos, LogCursor, RangeReader};
 use crate::store::held::{self, Held};
+use crate::store::lenient::lenient;
 use crate::store::meta::{self, Meta, SessionDir};
 
 /// The result of a command.
@@ -478,14 +479,35 @@ pub async fn recover(ctx: Arc<Context>, dir: SessionDir) -> anyhow::Result<Sessi
         run: meta.run,
         offset: 0,
     });
-    let eng = match (meta.engine, recovered.checkpoint.clone()) {
+    // A checkpoint part a later runtime wrote keeps its starting value, as an unreadable line is skipped: the session
+    // lives on under this runtime (PLAN S30).
+    let (eng, unknown_parts) = match (meta.engine, recovered.checkpoint.as_ref()) {
         (Engine::Claude, Some(cp)) => {
-            Eng::Claude(ClaudeEngine::restore(serde_json::from_value(cp)?))
+            let base = ClaudeEngine::new(cursor.run).checkpoint().clone();
+            let (cp, unknown) = lenient(cp, base);
+            (Eng::Claude(ClaudeEngine::restore(cp)), unknown)
         }
-        (Engine::Claude, None) => Eng::Claude(ClaudeEngine::new(cursor.run)),
-        (Engine::Pty, Some(cp)) => Eng::Pty(PtyEngine::restore(serde_json::from_value(cp)?)),
-        (Engine::Pty, None) => Eng::Pty(PtyEngine::new()),
+        (Engine::Claude, None) => (Eng::Claude(ClaudeEngine::new(cursor.run)), Vec::new()),
+        (Engine::Pty, Some(cp)) => {
+            let (cp, unknown) = lenient(cp, PtyEngine::new().checkpoint().clone());
+            (Eng::Pty(PtyEngine::restore(cp)), unknown)
+        }
+        (Engine::Pty, None) => (Eng::Pty(PtyEngine::new()), Vec::new()),
     };
+    let mut later = Vec::new();
+    if recovered.unreadable > 0 {
+        later.push(format!("{} line(s) of its event log", recovered.unreadable));
+    }
+    if !unknown_parts.is_empty() {
+        later.push(format!("its checkpoint's {}", unknown_parts.join(", ")));
+    }
+    if !later.is_empty() {
+        crate::log!(
+            "sessiond: session {}: {} came from a later runtime; they stay on disk and are skipped",
+            meta.session_id,
+            later.join(" and ")
+        );
+    }
     let held_messages = held::load(&dir);
     let info = Arc::new(RwLock::new(projection.info()));
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
