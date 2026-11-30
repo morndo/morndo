@@ -3,3 +3,5 @@ export { definitionFor, loadFixtures, threadIdFromFile, type FixtureFile } from 
 export { commandErrors, contractVersion, validate, type ValidationErr, type ValidationOk, type ValidationResult } from "./validate.ts";
 
 export { parseFeedFrame, parseResponse, type ReaderValue, type UnknownFeedEvent } from "./reader.ts";
+
+export * from "./comments.ts";

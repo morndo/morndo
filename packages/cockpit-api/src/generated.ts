@@ -167,29 +167,49 @@ export type ScheduleId = string;
  */
 export type Command =
   | {
+      page: CommentPage;
+      recipientId?: PersonId | null;
+      target: CommentTarget;
+      text: string;
+      type: "comment.create";
+    }
+  | {
+      commentId: CommentId;
+      text: string;
+      type: "comment.reply";
+    }
+  | {
+      commentId: CommentId;
+      type: "comment.resolve";
+    }
+  | {
+      commentId: CommentId;
+      type: "comment.reopen";
+    }
+  | {
       /**
-       * Identifier of the associated decision.
+       * Identifier of a decision.
        */
       decisionId: string;
       type: "decision.approve";
     }
   | {
       /**
-       * Identifier of the associated decision.
+       * Identifier of a decision.
        */
       decisionId: string;
       type: "decision.decline";
     }
   | {
       /**
-       * Identifier of the associated decision.
+       * Identifier of a decision.
        */
       decisionId: string;
       type: "decision.undo";
     }
   | {
       /**
-       * Identifier of the associated decision.
+       * Identifier of a decision.
        */
       decisionId: string;
       /**
@@ -567,12 +587,92 @@ export type Command =
       type: "recent.visit";
     };
 /**
+ * A page with its own list of comments.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "CommentPage".
+ */
+export type CommentPage =
+  | {
+      kind: "brief";
+    }
+  | {
+      kind: "manager";
+    }
+  | {
+      kind: "drafts";
+    }
+  | {
+      kind: "pulls";
+    }
+  | {
+      kind: "decisions";
+    }
+  | {
+      id: TopicId;
+      kind: "topic";
+    }
+  | {
+      id: LaneId;
+      kind: "lane";
+    }
+  | {
+      id: DecisionId;
+      kind: "decision";
+    };
+/**
+ * Identifier of a decision.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "DecisionId".
+ */
+export type DecisionId = string;
+/**
  * Identifier of an actor, whether a person or an agent.
  *
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
  * via the `definition` "PersonId".
  */
 export type PersonId = string;
+/**
+ * What the comment points at, also usable when the item has since moved or changed.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "CommentTarget".
+ */
+export type CommentTarget =
+  | {
+      item: CommentItem;
+      kind: "item";
+    }
+  | {
+      item: CommentItem;
+      kind: "words";
+      words: CommentWords;
+    }
+  | {
+      kind: "section";
+      /**
+       * The section heading when the comment was written.
+       */
+      label: string;
+      sectionId: string;
+    };
+/**
+ * The kind of item shown on a commentable page.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "CommentItemKind".
+ */
+export type CommentItemKind =
+  "deal" | "task" | "decision" | "draft" | "step" | "chart" | "pull" | "briefLine" | "lane" | "check" | "blocker";
+/**
+ * Identifier of a page comment.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "CommentId".
+ */
+export type CommentId = string;
 /**
  * Identifier of a selectable model.
  *
@@ -602,6 +702,18 @@ export type KnownThemeId = "ink" | "ember" | "sand" | "moss" | "tide" | "sky" | 
  */
 export type DailyLimit = 5 | 20 | 60;
 /**
+ * Identifier of a message in a comment thread.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "CommentMessageId".
+ */
+export type CommentMessageId = string;
+/**
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "CommentState".
+ */
+export type CommentState = "open" | "resolved";
+/**
  * A sequenced event on the resumable workspace feed.
  *
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
@@ -619,8 +731,13 @@ export type FeedEvent = {
 } & FeedEvent1;
 export type FeedEvent1 =
   | {
+      commentId: CommentId;
+      page: CommentPage;
+      type: "comment.changed";
+    }
+  | {
       /**
-       * Identifier of the associated decision.
+       * Identifier of a decision.
        */
       decisionId: string;
       /**
@@ -839,13 +956,6 @@ export type FeedEvent1 =
       type: "members.changed";
     };
 /**
- * Identifier of a decision.
- *
- * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
- * via the `definition` "DecisionId".
- */
-export type DecisionId = string;
-/**
  * Identifier of a sidebar pin.
  *
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
@@ -943,6 +1053,11 @@ export type ErrorCode =
  * via the `definition` "Event".
  */
 export type Event =
+  | {
+      commentId: CommentId;
+      page: CommentPage;
+      type: "comment.changed";
+    }
   | {
       /**
        * Identifier of a decision.
@@ -1188,8 +1303,13 @@ export type FeedEvent2 = {
   seq: number;
 } & (
   | {
+      commentId: CommentId;
+      page: CommentPage;
+      type: "comment.changed";
+    }
+  | {
       /**
-       * Identifier of the associated decision.
+       * Identifier of a decision.
        */
       decisionId: string;
       /**
@@ -3544,6 +3664,38 @@ export interface Money9 {
   currency: string;
 }
 /**
+ * An item as identified on its page.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "CommentItem".
+ */
+export interface CommentItem {
+  id: string;
+  kind: CommentItemKind;
+  /**
+   * The item's visible label when the comment was written.
+   */
+  label: string;
+}
+/**
+ * Words selected within a named text field on an item.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "CommentWords".
+ */
+export interface CommentWords {
+  /**
+   * Exclusive UTF-16 offset in the field.
+   */
+  end: number;
+  field: string;
+  quote: string;
+  /**
+   * Inclusive UTF-16 offset in the field.
+   */
+  start: number;
+}
+/**
  * Context supplied by a composer when sending a message.
  *
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
@@ -3666,6 +3818,10 @@ export interface TargetInput1 {
  */
 export interface CommandResult {
   /**
+   * Updated thread, present for a comment command.
+   */
+  comment?: CommentView | null;
+  /**
    * Events for this record.
    */
   events: FeedEvent[];
@@ -3685,6 +3841,38 @@ export interface CommandResult {
    * Receipt for this record.
    */
   receipt: Receipt | null;
+}
+/**
+ * A comment with its complete thread. The first message is the original comment.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "CommentView".
+ */
+export interface CommentView {
+  at: Timestamp;
+  author: Actor1;
+  id: CommentId;
+  messages: CommentMessage[];
+  page: CommentPage;
+  recipient: Actor1;
+  state: CommentState;
+  target: CommentTarget;
+  /**
+   * The selected field changed or disappeared since the comment was created.
+   */
+  wordsChanged: boolean;
+}
+/**
+ * One turn by a person or agent, in the order it was added to the thread.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "CommentMessage".
+ */
+export interface CommentMessage {
+  at: Timestamp;
+  author: Actor1;
+  id: CommentMessageId;
+  text: string;
 }
 /**
  * Message for this record.
@@ -4081,6 +4269,16 @@ export interface Actor4 {
    * Word for this record.
    */
   word: string | null;
+}
+/**
+ * A page's comments, open first and newest first within each state.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "CommentsView".
+ */
+export interface CommentsView {
+  items: CommentView[];
+  page: CommentPage;
 }
 /**
  * Connection for the cockpit.

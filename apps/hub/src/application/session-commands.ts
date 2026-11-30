@@ -60,7 +60,7 @@ export function numberedTitle(title: string, n: number): string {
 }
 
 // The same command, whatever the order of its fields: what a repeat of a key is compared by.
-function fingerprint(body: Record<string, unknown>): string {
+export function commandFingerprint(body: Record<string, unknown>): string {
   const stable = (v: unknown): string => {
     if (Array.isArray(v)) return `[${v.map(stable).join(",")}]`;
     if (isRecord(v)) return `{${Object.keys(v).sort().map(k => `${JSON.stringify(k)}:${stable(v[k])}`).join(",")}}`;
@@ -97,7 +97,7 @@ export class SessionCommands {
   /** lane.file, lane.act or lane.undoFile; anything else is not this service's. */
   async run(body: Record<string, unknown>, idempotencyKey: string | null): Promise<CommandOutcome> {
     const key = cockpitKey(idempotencyKey);
-    const print = fingerprint(body);
+    const print = commandFingerprint(body);
     const now = this.#now();
     for (const [k, row] of this.#done) if (now - row.at > DONE_KEEP_MS) this.#done.delete(k);
     for (const [k, row] of this.#placed) if (now - row.at > DONE_KEEP_MS) this.#placed.delete(k);

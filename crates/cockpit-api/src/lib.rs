@@ -9,6 +9,7 @@ pub mod actor;
 pub mod auth;
 pub mod brief;
 pub mod command;
+pub mod comment;
 pub mod decision;
 pub mod drafts;
 pub mod error;
@@ -39,6 +40,10 @@ pub use brief::{
     OvernightAction, OvernightOutcome, SpendLine,
 };
 pub use command::{Attachment, Command, CommandResult};
+pub use comment::{
+    CommentItem, CommentItemKind, CommentMessage, CommentPage, CommentState, CommentTarget,
+    CommentView, CommentWords, CommentsView,
+};
 pub use decision::{
     BudgetChange, DecisionQueueView, DecisionState, DecisionView, GoalChange, GoalField,
     GuardrailChange, NextStep, PriorityChange, Proof, Provenance, QueueItem, Scenario, Stat,

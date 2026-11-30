@@ -1347,6 +1347,101 @@
         {
           "additionalProperties": false,
           "properties": {
+            "page": {
+              "$ref": "#/$defs/CommentPage"
+            },
+            "recipientId": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PersonId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "target": {
+              "$ref": "#/$defs/CommentTarget"
+            },
+            "text": {
+              "maxLength": 4000,
+              "minLength": 1,
+              "type": "string"
+            },
+            "type": {
+              "const": "comment.create",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "page",
+            "target",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "commentId": {
+              "$ref": "#/$defs/CommentId"
+            },
+            "text": {
+              "maxLength": 4000,
+              "minLength": 1,
+              "type": "string"
+            },
+            "type": {
+              "const": "comment.reply",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "commentId",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "commentId": {
+              "$ref": "#/$defs/CommentId"
+            },
+            "type": {
+              "const": "comment.resolve",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "commentId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "commentId": {
+              "$ref": "#/$defs/CommentId"
+            },
+            "type": {
+              "const": "comment.reopen",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "commentId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "decisionId": {
               "$ref": "#/$defs/DecisionId",
               "description": "Identifier of the associated decision."
@@ -2340,6 +2435,17 @@
     "CommandResult": {
       "description": "Receipt and sequenced updates produced by an accepted command.",
       "properties": {
+        "comment": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CommentView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Updated thread, present for a comment command."
+        },
         "events": {
           "description": "Events for this record.",
           "items": {
@@ -2391,6 +2497,383 @@
         "events",
         "laneId",
         "message"
+      ],
+      "type": "object"
+    },
+    "CommentId": {
+      "description": "Identifier of a page comment.",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,199}$",
+      "type": "string"
+    },
+    "CommentItem": {
+      "additionalProperties": false,
+      "description": "An item as identified on its page.",
+      "properties": {
+        "id": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/CommentItemKind"
+        },
+        "label": {
+          "description": "The item's visible label when the comment was written.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "id",
+        "label"
+      ],
+      "type": "object"
+    },
+    "CommentItemKind": {
+      "description": "The kind of item shown on a commentable page.",
+      "enum": [
+        "deal",
+        "task",
+        "decision",
+        "draft",
+        "step",
+        "chart",
+        "pull",
+        "briefLine",
+        "lane",
+        "check",
+        "blocker"
+      ],
+      "type": "string"
+    },
+    "CommentMessage": {
+      "description": "One turn by a person or agent, in the order it was added to the thread.",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "author": {
+          "$ref": "#/$defs/Actor"
+        },
+        "id": {
+          "$ref": "#/$defs/CommentMessageId"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "author",
+        "at",
+        "text"
+      ],
+      "type": "object"
+    },
+    "CommentMessageId": {
+      "description": "Identifier of a message in a comment thread.",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,199}$",
+      "type": "string"
+    },
+    "CommentPage": {
+      "description": "A page with its own list of comments.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "brief",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "manager",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "drafts",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "pulls",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "decisions",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/TopicId"
+            },
+            "kind": {
+              "const": "topic",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/LaneId"
+            },
+            "kind": {
+              "const": "lane",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/DecisionId"
+            },
+            "kind": {
+              "const": "decision",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "CommentState": {
+      "enum": [
+        "open",
+        "resolved"
+      ],
+      "type": "string"
+    },
+    "CommentTarget": {
+      "description": "What the comment points at, also usable when the item has since moved or changed.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "item": {
+              "$ref": "#/$defs/CommentItem"
+            },
+            "kind": {
+              "const": "item",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "item"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "item": {
+              "$ref": "#/$defs/CommentItem"
+            },
+            "kind": {
+              "const": "words",
+              "type": "string"
+            },
+            "words": {
+              "$ref": "#/$defs/CommentWords"
+            }
+          },
+          "required": [
+            "kind",
+            "item",
+            "words"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "section",
+              "type": "string"
+            },
+            "label": {
+              "description": "The section heading when the comment was written.",
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "sectionId": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "sectionId",
+            "label"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "CommentView": {
+      "description": "A comment with its complete thread. The first message is the original comment.",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "author": {
+          "$ref": "#/$defs/Actor"
+        },
+        "id": {
+          "$ref": "#/$defs/CommentId"
+        },
+        "messages": {
+          "items": {
+            "$ref": "#/$defs/CommentMessage"
+          },
+          "type": "array"
+        },
+        "page": {
+          "$ref": "#/$defs/CommentPage"
+        },
+        "recipient": {
+          "$ref": "#/$defs/Actor"
+        },
+        "state": {
+          "$ref": "#/$defs/CommentState"
+        },
+        "target": {
+          "$ref": "#/$defs/CommentTarget"
+        },
+        "wordsChanged": {
+          "description": "The selected field changed or disappeared since the comment was created.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "page",
+        "target",
+        "author",
+        "at",
+        "recipient",
+        "state",
+        "wordsChanged",
+        "messages"
+      ],
+      "type": "object"
+    },
+    "CommentWords": {
+      "additionalProperties": false,
+      "description": "Words selected within a named text field on an item.",
+      "properties": {
+        "end": {
+          "description": "Exclusive UTF-16 offset in the field.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "field": {
+          "pattern": "^[a-zA-Z][a-zA-Z0-9]{0,63}$",
+          "type": "string"
+        },
+        "quote": {
+          "maxLength": 4000,
+          "minLength": 1,
+          "type": "string"
+        },
+        "start": {
+          "description": "Inclusive UTF-16 offset in the field.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "field",
+        "start",
+        "end",
+        "quote"
+      ],
+      "type": "object"
+    },
+    "CommentsView": {
+      "description": "A page's comments, open first and newest first within each state.",
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/$defs/CommentView"
+          },
+          "type": "array"
+        },
+        "page": {
+          "$ref": "#/$defs/CommentPage"
+        }
+      },
+      "required": [
+        "page",
+        "items"
       ],
       "type": "object"
     },
@@ -3254,6 +3737,27 @@
       "description": "A change notification delivered to cockpit readers.",
       "oneOf": [
         {
+          "description": "Re-read the comment and its page list after a state or thread change.",
+          "properties": {
+            "commentId": {
+              "$ref": "#/$defs/CommentId"
+            },
+            "page": {
+              "$ref": "#/$defs/CommentPage"
+            },
+            "type": {
+              "const": "comment.changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "commentId",
+            "page"
+          ],
+          "type": "object"
+        },
+        {
           "properties": {
             "decisionId": {
               "$ref": "#/$defs/DecisionId",
@@ -3973,6 +4477,27 @@
       "$comment": "cockpit-reader:tag:type",
       "description": "A sequenced event on the resumable workspace feed.",
       "oneOf": [
+        {
+          "description": "Re-read the comment and its page list after a state or thread change.",
+          "properties": {
+            "commentId": {
+              "$ref": "#/$defs/CommentId"
+            },
+            "page": {
+              "$ref": "#/$defs/CommentPage"
+            },
+            "type": {
+              "const": "comment.changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "commentId",
+            "page"
+          ],
+          "type": "object"
+        },
         {
           "properties": {
             "decisionId": {
@@ -12802,5 +13327,5 @@
   },
   "$id": "urn:morndo:cockpit-api:1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "x-contract-version": "1.4.0"
+  "x-contract-version": "1.5.0"
 }

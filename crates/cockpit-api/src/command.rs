@@ -12,6 +12,7 @@ use crate::input::{self, Known};
 use crate::present::Present;
 use crate::settings::{ChatMode, DailyLimit, Decider, DecisionRule, LayoutPatch, ThemePatch};
 use crate::thread::{LabelKind, Message};
+use crate::{CommentId, CommentPage, CommentTarget, CommentView};
 use crate::{ConnectionId, InvitationId, ModelId, ModuleId, PullId, Target};
 
 /// A file or link dropped onto a topic, or attached to a filed lane.
@@ -45,6 +46,27 @@ pub struct AttachmentInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all_fields = "camelCase", deny_unknown_fields)]
 pub enum Command {
+    #[serde(rename = "comment.create")]
+    CommentCreate {
+        page: CommentPage,
+        target: CommentTarget,
+        #[serde(default)]
+        recipient_id: Option<PersonId>,
+        #[schemars(schema_with = "input::text_schema")]
+        #[serde(deserialize_with = "input::text")]
+        text: String,
+    },
+    #[serde(rename = "comment.reply")]
+    CommentReply {
+        comment_id: CommentId,
+        #[schemars(schema_with = "input::text_schema")]
+        #[serde(deserialize_with = "input::text")]
+        text: String,
+    },
+    #[serde(rename = "comment.resolve")]
+    CommentResolve { comment_id: CommentId },
+    #[serde(rename = "comment.reopen")]
+    CommentReopen { comment_id: CommentId },
     #[serde(rename = "decision.approve")]
     DecisionApprove {
         /// Identifier of the associated decision.
@@ -364,6 +386,9 @@ pub enum Command {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandResult {
+    /// Updated thread, present for a comment command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comment: Option<CommentView>,
     /// Receipt for this record.
     pub receipt: Present<Receipt>,
     /// Ok for this record.
