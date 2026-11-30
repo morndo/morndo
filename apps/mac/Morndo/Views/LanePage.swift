@@ -30,16 +30,7 @@ struct LanePage: View {
                     PlannedLane(view: view, metrics: metrics)
                 }
             } else if lane.view != nil, lane.terminal {
-                header
-                    .padding(.horizontal, 36).padding(.vertical, Tokens.Space.sp5)
-                    .frame(maxWidth: OverviewMetrics.column + 72, alignment: .leading)
-                    .frame(maxWidth: .infinity)
-                if lane.attached {
-                    LaneTerminal(lane: lane)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    connecting
-                }
+                TerminalLanePage(lane: lane, topic: topic)
             } else if lane.view != nil {
                 let overview = lane.overview(me: me, people: people)
                 OverviewScroll { metrics in
@@ -179,6 +170,15 @@ struct LaneHeader: View {
                 Text("\u{B7}")
                 Text(engine).accessibilityIdentifier("lane.engine")
             }
+            if let terminalTitle {
+                // The title the terminal's program set, in the mono face as the mock-up sets code-shaped words (`.mono`).
+                Text("\u{B7}")
+                Text(verbatim: terminalTitle)
+                    .font(Fonts.mono(Tokens.FontSize.fsXs * 0.94)).tracking(-0.12)
+                    .lineLimit(1).truncationMode(.middle)
+                    .help(terminalTitle)
+                    .accessibilityIdentifier("lane.terminal.title")
+            }
             if engine == nil, let lead = lane.view?.lead, !lead.name.isEmpty {
                 // A lane without a session says who leads it, as the mock-up's does ("Sender leads").
                 Text("\u{B7}")
@@ -195,6 +195,12 @@ struct LaneHeader: View {
     private var engine: String? {
         guard lane.attached else { return nil }
         return LaneOverview.engineName(lane.view?.session?.engine)
+    }
+
+    /// The title a terminal lane's program set, while its pane is live.
+    private var terminalTitle: String? {
+        guard lane.terminal, lane.attached, !lane.ending else { return nil }
+        return lane.terminalTitle
     }
 
     private var opened: String? {

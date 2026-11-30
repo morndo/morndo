@@ -1,0 +1,72 @@
+// Look captures of the terminal inside a lane, not a check (mac-foundation-terminal): real screenshots of Morndo's own
+// window with a terminal lane open and a short colourful run in it, typed through the lane, in go-to-market and in
+// development, in Ink and in moss, at 1360 x 860. The mock-up draws no terminal, so the frames go beside the build before
+// the terminal slice rather than beside a mock-up. It runs only when the runner is given a folder
+// (TEST_RUNNER_MORNDO_LOOK_DIR) and the pool a session runtime (MORNDO_SESSIONS_BIN); without the folder the test skips
+// itself. It reaches the terminal only by what the build before the slice has too (`--open`, `lane.terminal`), so one test
+// takes the before and the after.
+//
+// States, as attachments: 91 go-to-market in Ink, 92 in moss, 93 development in Ink, 94 in moss. The shell is started
+// clean (`zsh -f`) with a plain prompt, so no one's own prompt shows. Made-up names and text only.
+
+import XCTest
+
+final class LookTerminalCaptureTests: XCTestCase {
+    override func setUp() { continueAfterFailure = true }
+
+    @MainActor func testCaptureTheTerminal() async throws {
+        guard ProcessInfo.processInfo.environment["MORNDO_LOOK_DIR"]?.isEmpty == false else {
+            throw XCTSkip("Set TEST_RUNNER_MORNDO_LOOK_DIR to capture the terminal")
+        }
+        var number = 91
+        for module in ["gtm", "dev"] {
+            for theme in ["ink", "moss"] {
+                try await capture(module: module, theme: theme, name: String(format: "%02d-terminal-%@-%@", number, module, theme))
+                number += 1
+            }
+        }
+    }
+
+    /// One frame: a fresh stand-in in the module and the workspace colour, a terminal lane filed on it, opened, and the run.
+    @MainActor private func capture(module: String, theme: String, name: String) async throws {
+        let hub = try await Pool.fresh(module, sessions: true)
+        let standin = Standin(base: hub)
+        if theme != "ink" { try await standin.act(["type": "prefs.set", "theme": ["id": theme]]) }
+        let dev = module == "dev"
+        let result = try await standin.act(["type": "lane.file", "text": dev ? "Run the basket tests" : "Check the price list",
+                                            "topicId": dev ? "web" : "content", "engine": "pty"])
+        guard let laneId = result["laneId"] as? String else { return XCTFail("\(name): no lane filed: \(result)") }
+        let app = XCUIApplication()
+        app.launchArguments = [dev ? "--hub-url-dev" : "--hub-url", hub.absoluteString, "--window-size", "1360x860", "--reset-state",
+                               "--defaults-suite", "com.morndo.Morndo.look", "--open", "lane/\(laneId)"]
+        app.launch()
+        app.activate()
+        let terminal = app.el("lane.terminal")
+        guard terminal.waitForExistence(timeout: 25) else {
+            app.terminate()
+            return XCTFail("\(name): the terminal never showed")
+        }
+        try await Task.sleep(for: .seconds(1.5))
+        terminal.click()
+        // A clean shell with a plain prompt, then a few files and a test run with a failure: blue folders, green passes,
+        // a red failure and its diff.
+        terminal.typeText("exec env -i HOME=\"$HOME\" PATH=\"$PATH\" TERM=\"$TERM\" LANG=en_US.UTF-8 zsh -f\r")
+        try await Task.sleep(for: .seconds(1.5))
+        terminal.typeText("PROMPT='%1~ %# '; mkdir -p src tests docs; touch README.md package.json\r")
+        terminal.typeText("printf 'export const total = (prices) => prices.reduce((sum, price) => sum + price, 0)\\n' > src/total.mjs\r")
+        terminal.typeText("printf \"import test from 'node:test'\\nimport assert from 'node:assert/strict'\\nimport { total } from '../src/total.mjs'\\n\" > tests/total.test.mjs\r")
+        terminal.typeText("printf \"test('adds the prices', () => assert.equal(total([12, 30]), 42))\\ntest('an empty basket is nothing', () => assert.equal(total([]), 0))\\ntest('keeps the cents', () => assert.equal(total([0.1, 0.2]), 0.3))\\n\" >> tests/total.test.mjs\r")
+        terminal.typeText("clear; ls -G; node --test tests/total.test.mjs\r")
+        let end = Date().addingTimeInterval(20)
+        while Date() < end, !((terminal.value as? String) ?? "").contains("fail 1") {
+            try await Task.sleep(for: .milliseconds(300))
+        }
+        try await Task.sleep(for: .seconds(1))
+        let png = app.windows.firstMatch.screenshot().pngRepresentation
+        let attachment = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        app.terminate()
+    }
+}
