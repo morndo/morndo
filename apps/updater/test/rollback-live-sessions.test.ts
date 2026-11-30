@@ -52,7 +52,7 @@ async function machine(): Promise<{ home: string; services: FakeServices; run(ar
   };
 }
 
-function listen(sessions: number): Promise<{ socket: string; close(): Promise<void> }> {
+function listen(sessions: number, states: string[] = []): Promise<{ socket: string; close(): Promise<void> }> {
   const socket = `/tmp/m06s-${process.pid}-${(n += 1)}.sock`;
   rmSync(socket, { force: true });
   const server: Server = createServer(conn => {
@@ -65,7 +65,7 @@ function listen(sessions: number): Promise<{ socket: string; close(): Promise<vo
         buf = buf.slice(nl + 1);
         const msg = JSON.parse(line) as { id: number; method: string };
         const result = msg.method === "session.list"
-          ? { sessions: Array.from({ length: sessions }, (_, i) => ({ sessionId: `s${i}` })) }
+          ? { sessions: Array.from({ length: sessions }, (_, i) => ({ sessionId: `s${i}`, ...(states[i] === undefined ? {} : { state: states[i] }) })) }
           : { protocolVersion: "1.0", server: { name: "morndo-sessiond", version: "0.1.0" }, engines: ["claude"] };
         conn.write(`${JSON.stringify({ jsonrpc: "2.0", id: msg.id, result })}\n`);
         nl = buf.indexOf("\n");
@@ -101,6 +101,18 @@ describe("a manual rollback while sessions run (S25)", () => {
       expect(r.err).toMatch(/--force/);
       expect(r.code).toBe(64);
       expect(w.services.calls.some(c => c.op === "runApply")).toBe(false);
+    } finally {
+      await daemon.close();
+    }
+  });
+
+  it("does not count an exited session as one that would end", async () => {
+    const w = await machine();
+    const daemon = await listen(2, ["exited", "failed"]);
+    try {
+      const r = await w.run(["update", "--rollback", "--yes"], { MORNDO_SESSIOND_SOCKET: daemon.socket });
+      expect(r.err).not.toMatch(/would end/);
+      expect(w.services.calls.some(c => c.op === "runApply" && c.version === "rollback")).toBe(true);
     } finally {
       await daemon.close();
     }

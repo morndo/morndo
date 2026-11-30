@@ -65,7 +65,9 @@ export class SessionFollow {
   #ringBytes = 0;
   #lastSeq = 0;
   #pending = new Map<string, PendingAction>();
-  #lines = new Map<string, SpokenLine>();
+  // Each line with its place in the conversation: the order the daemon gave, then the order they came after it.
+  #lines = new Map<string, SpokenLine & { n: number }>();
+  #lineN = 0;
   #state: string | null = null;
   #sinks = new Set<Sink>();
   #ready: (() => void)[] = [];
@@ -210,8 +212,11 @@ export class SessionFollow {
     for (const item of Array.isArray(raw.pendingActions) ? raw.pendingActions : []) {
       if (isRecord(item) && typeof item.actionId === "string") this.#pending.set(item.actionId, item as PendingAction);
     }
+    // The snapshot lists the conversation oldest first: that order stands, and a line already held keeps its time.
+    const before = this.#lines;
     this.#lines = new Map();
-    for (const item of Array.isArray(raw.items) ? raw.items : []) this.#keepLine(item, this.#now());
+    this.#lineN = 0;
+    for (const item of Array.isArray(raw.items) ? raw.items : []) this.#keepLine(item, this.#now(), before);
     this.#state = typeof session.state === "string" ? session.state : null;
     for (const h of this.#ring) this.#apply(h.env.event);
     // A client that misses events this snapshot now stands for subscribes again; the others carry on.
@@ -262,7 +267,7 @@ export class SessionFollow {
 
   /** The main conversation, assistant text and the person's, from the snapshot and item.completed. */
   lines(): SpokenLine[] {
-    return [...this.#lines.values()].sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    return [...this.#lines.values()].sort((a, b) => a.at - b.at || a.n - b.n).map(({ n: _n, ...line }) => line);
   }
 
   // What an event changes in the open actions, the state, and the conversation.
@@ -279,7 +284,7 @@ export class SessionFollow {
   }
 
   // A complete assistant line, or a person's line, in the main conversation. A subagent's line stays under its call.
-  #keepLine(item: unknown, at: number): void {
+  #keepLine(item: unknown, at: number, earlier?: ReadonlyMap<string, SpokenLine>): void {
     if (!isRecord(item)) return;
     const id = typeof item.itemId === "string" ? item.itemId : "";
     const text = typeof item.text === "string" ? item.text : "";
@@ -289,11 +294,12 @@ export class SessionFollow {
     const role = item.kind === "assistant" ? "agent" : item.kind === "user" ? "principal" : null;
     if (role === null) return;
     const had = this.#lines.get(id);
-    this.#lines.set(id, { id, at: had?.at ?? at, role, text });
+    const was = had ?? earlier?.get(id);
+    this.#lines.set(id, { id, at: was?.at ?? at, role, text, n: had?.n ?? this.#lineN++ });
     while (this.#lines.size > CONVERSATION_CAP) {
-      let oldest: SpokenLine | null = null;
+      let oldest: (SpokenLine & { n: number }) | null = null;
       for (const line of this.#lines.values()) {
-        if (oldest === null || line.at < oldest.at || (line.at === oldest.at && line.id < oldest.id)) oldest = line;
+        if (oldest === null || line.at < oldest.at || (line.at === oldest.at && line.n < oldest.n)) oldest = line;
       }
       if (oldest === null) break;
       this.#lines.delete(oldest.id);
