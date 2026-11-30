@@ -238,6 +238,17 @@
     const pick = feed.roster.find(w => w.name === last) ?? manager ?? feed.roster[0];
     if (pick) selected = pick.id;
   });
+  // A Manager that is a session opens its structured lane on the first look, and again when the name comes back as
+  // one. Leaving the lane does not open it again.
+  let sessionOpened = $state("");
+  $effect(() => {
+    const w = feed.workers.find(worker => worker.id === selected);
+    const laneId = w?.cockpitLaneId;
+    if (!w || w.name !== "manager" || !laneId || !isSessionLaneId(w.id)) return;
+    if (sessionOpened === w.id || lanes.target) return;
+    sessionOpened = w.id;
+    lanes.open(laneId);
+  });
   $effect(() => {
     if (lanes.target) {
       feed.watch(null);

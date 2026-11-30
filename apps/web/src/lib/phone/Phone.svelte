@@ -8,6 +8,7 @@
   import { goto, pushState, replaceState } from "$app/navigation";
   import { page } from "$app/state";
   import { isSessionLaneId } from "@morndo/protocol";
+  import { MANAGER } from "../manager.ts";
   import { LiveFeed } from "../feed.svelte.ts";
   import { loadSessionLane, SessionLaneLocation } from "../session/lane-location.svelte.ts";
   import LinkedNotice from "../LinkedNotice.svelte";
@@ -99,6 +100,15 @@
   $effect(() => { try { localStorage.setItem(TAB_KEY, tab); } catch { /* this page only */ } });
   let deciding = $state(false);                              // the decision cards, full screen, over the tab
   const lanes = new SessionLaneLocation();
+  let sessionOpened = $state("");
+  // The structured lane, once, when the Manager is a session: on the first look, and when a chat follows the name onto one.
+  function openManagerSession(w: { id: string; name: string; cockpitLaneId?: string } | undefined) {
+    const laneId = w?.cockpitLaneId;
+    if (!w || w.name !== MANAGER || !laneId || !isSessionLaneId(w.id)) return;
+    if (sessionOpened === w.id || lanes.target) return;
+    sessionOpened = w.id;
+    lanes.open(laneId);
+  }
   let chat = $state<string | null>(null);                    // the open conversation, by worker id
   let settings = $state(false);
   // The cards open once the feed has said what waits (the roster, the board, the read marks), so a run holds the real
@@ -291,10 +301,16 @@
   let chatName: string | null = null;
   $effect(() => { if (chatWorker) chatName = chatWorker.name; });
   $effect(() => {
+    if (!feed.primed || chat !== null || lanes.target) return;
+    openManagerSession(feed.roster.find(w => w.name === MANAGER));
+  });
+  $effect(() => {
     const next = keptChat(chat, feed.roster, feed.primed, chatName);
-    if (next === chat) return;
-    chat = next;
-    chatScreen = false;
+    if (next !== chat) {
+      chat = next;
+      chatScreen = false;
+    }
+    if (next !== null) openManagerSession(feed.roster.find(w => w.id === next));
   });
   // The cards still to come follow the live feed (answered, settled or read elsewhere, or new).
   $effect(() => { void session.cards; void feed.primed; if (deciding) session.follow(); });
