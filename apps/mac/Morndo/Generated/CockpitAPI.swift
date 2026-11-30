@@ -1258,6 +1258,7 @@ extension Cockpit {
         }
     }
 
+    /// Whether a comment's thread is open to replies or resolved.
     enum CommentState: Codable, Hashable, Sendable {
         case open
         case resolved

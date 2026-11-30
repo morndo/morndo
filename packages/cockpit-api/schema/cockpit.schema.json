@@ -2699,6 +2699,7 @@
       ]
     },
     "CommentState": {
+      "description": "Whether a comment's thread is open to replies or resolved.",
       "enum": [
         "open",
         "resolved"

@@ -709,6 +709,8 @@ export type DailyLimit = 5 | 20 | 60;
  */
 export type CommentMessageId = string;
 /**
+ * Whether a comment's thread is open to replies or resolved.
+ *
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
  * via the `definition` "CommentState".
  */

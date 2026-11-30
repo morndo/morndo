@@ -92,6 +92,7 @@ pub enum CommentTarget {
     },
 }
 
+/// Whether a comment's thread is open to replies or resolved.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum CommentState {
