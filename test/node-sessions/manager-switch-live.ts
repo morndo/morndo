@@ -13,6 +13,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { inputBoxOnScreen } from "@morndo/node-ops";
 import type { FleetClient } from "@morndo/fleet-client";
 import { FAKE_CLAUDE, tempDir, until, type TmuxServer } from "../fleet-harness.ts";
+import { assertStandInClaude } from "../stand-in-home.ts";
 
 const PROTOCOL = "1.3.0";
 const TRUST_TEXT = /trust this folder|trust the files in this folder/i;
@@ -237,6 +238,7 @@ export async function openStandInWindow(tmux: TmuxServer, client: FleetClient, n
   const dir = tempDir("morndo-lane-");
   writeFileSync(join(dir, "untrusted"), "");
   const claude = join(agentHome, ".claude");
+  assertStandInClaude(claude);
   const paneId = openPane(tmux, dir, [
     process.execPath, "--no-warnings", FAKE_CLAUDE, dir, `--claude=${claude}`, "--session=auto", "--tmux-session=qa",
   ]);
@@ -253,11 +255,59 @@ export function claudeEnvNames(): string[] {
 }
 
 const cliFolders: string[] = [];
+const cliCwds: string[] = [];
 let reported = false;
 let bridged: { agentHome: string; folder: string } | null = null;
 
 function rememberCliFolder(folder: string): void {
   if (folder !== "" && !cliFolders.includes(folder)) cliFolders.push(folder);
+}
+
+function rememberCwd(folder: string): void {
+  let real = folder;
+  try { real = realpathSync(folder); } catch { /* the path as given */ }
+  if (!cliCwds.includes(real)) cliCwds.push(real);
+  rememberCliFolder(real);
+}
+
+function processAlive(pid: number): boolean {
+  try { process.kill(pid, 0); return true; }
+  catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
+}
+
+// The real CLI's own writes for these working directories: the transcript folder of each, and a session
+// file whose cwd is one of them once its process has ended. Nothing else under the account home.
+export function removeAccountCliWrites(accountHome: string, cwds: readonly string[]): void {
+  const wanted = new Set<string>();
+  for (const cwd of cwds) for (const name of folderNames(cwd)) wanted.add(name);
+  if (wanted.size === 0) return;
+  const projects = join(accountHome, ".claude", "projects");
+  for (const cwd of cwds) {
+    for (const enc of folderEncodings(cwd)) rmSync(join(projects, enc), { recursive: true, force: true });
+  }
+  const sessions = join(accountHome, ".claude", "sessions");
+  if (!existsSync(sessions)) return;
+  let names: string[] = [];
+  try { names = readdirSync(sessions); } catch { return; }
+  for (const name of names) {
+    if (!name.endsWith(".json")) continue;
+    const file = join(sessions, name);
+    let cwd = "";
+    let pid = 0;
+    try {
+      const data = JSON.parse(readFileSync(file, "utf8")) as { cwd?: unknown; pid?: unknown };
+      if (typeof data.cwd !== "string" || data.cwd === "") continue;
+      cwd = data.cwd;
+      if (typeof data.pid === "number") pid = data.pid;
+    } catch { continue; }
+    if ([...folderNames(cwd)].every(path => !wanted.has(path))) continue;
+    if (pid > 1 && processAlive(pid)) continue;
+    rmSync(file, { force: true });
+  }
+}
+
+export function removeDrillCliWrites(accountHome = homedir()): void {
+  removeAccountCliWrites(accountHome, cliCwds);
 }
 
 // One line at the end of a real run: the working directory and the transcript directory, so those transcripts can be purged.
@@ -351,7 +401,7 @@ function realCliArgv(bin: string): string[] {
 
 export async function openRealWindow(tmux: TmuxServer, agentHome: string, bin: string): Promise<Opened> {
   const dir = tempDir("morndo-lane-");
-  rememberCliFolder(realpathSync(dir));
+  rememberCwd(dir);
   const transcript = linkDrillTranscript(agentHome, dir);
   const paneId = openPane(tmux, dir, realCliArgv(bin));
   await acceptRealTrust(tmux, paneId, 90_000);
