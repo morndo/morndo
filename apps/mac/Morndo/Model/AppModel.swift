@@ -338,7 +338,13 @@ final class AppModel {
             signedOut: { [weak self] in self?.hubSignedOut(origin, session: session) },
             stepUp: { [weak self] in
                 guard let self else { throw HubFailure.stepUp(.failed) }
-                try await self.auth.stepUp(hub: base, origin: origin)
+                do {
+                    try await self.auth.stepUp(hub: base, origin: origin)
+                } catch let failure as HubFailure where failure.isSignedOut {
+                    // The hub ended the session while the step-up was asked for: signed out, as from any request.
+                    self.hubSignedOut(origin, session: session)
+                    throw failure
+                }
             }
         )
     }
