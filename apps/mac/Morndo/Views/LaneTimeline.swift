@@ -179,7 +179,7 @@ struct LaneTimeline: View {
         }
         .onChange(of: lane.answerNonce) { _, _ in
             toNewest(ids)
-            Motion.perform(.chatScroll, motion) { position.scrollTo(edge: .bottom) }
+            Motion.perform(.askScroll, motion) { position.scrollTo(edge: .bottom) }
         }
         .onScrollPhaseChange { _, phase in
             userScrolling = phase == .interacting || phase == .decelerating

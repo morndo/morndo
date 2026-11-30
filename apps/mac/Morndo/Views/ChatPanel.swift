@@ -26,6 +26,7 @@ struct ChatPanel: View {
     var docked = false
     @FocusState private var composing: Bool
     @Environment(\.motion) private var motion
+    @State private var scroller = ChatScroller()
 
     private var chat: ChatModel { model.chat }
 
@@ -122,6 +123,9 @@ struct ChatPanel: View {
                     ForEach(chat.messages, id: \.id) { message in
                         MessageRow(message: message, mine: message.author.id == model.workspace?.me.id)
                             .id(message.id)
+                            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(ChatScroller.space)).maxY } action: {
+                                scroller.row(message.id, bottom: $0)
+                            }
                     }
                     if let request = changeRequest {
                         ChangeRequestRow(text: request)
@@ -134,14 +138,17 @@ struct ChatPanel: View {
                 }
                 .padding(.vertical, 2)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(NoBounce())
+                .coordinateSpace(.named(ChatScroller.space))
+                .background(NoBounce { scroller.scrollView = $0 })
             }
             .scrollIndicators(.never)
+            // To someone else's new message in 180 ms; to the person's own, and to their change request, at once (LD7).
             .onChange(of: chat.messages.last?.id) { _, last in
-                if let last { Motion.perform(.chatScroll, motion) { proxy.scrollTo(last, anchor: .bottom) } }
+                guard let last else { return }
+                scroller.scroll(to: last, .scroll(toOwn: chat.newestIsMine(me: model.workspace?.me.id)), motion)
             }
             .onChange(of: changeRequest) { _, request in
-                if request != nil { Motion.perform(.chatScroll, motion) { proxy.scrollTo(ChangeRequestRow.id, anchor: .bottom) } }
+                if request != nil { Motion.perform(.sentScroll, motion) { proxy.scrollTo(ChangeRequestRow.id, anchor: .bottom) } }
             }
         }
         .frame(maxHeight: .infinity)
@@ -286,7 +293,7 @@ struct LaneDock: View {
                         .onChange(of: lane.answerNonce) { _, _ in
                             // "Answer in the chat": the first open ask in view.
                             guard let first = lane.actions.first?.actionId else { return }
-                            Motion.perform(.chatScroll, motion) { proxy.scrollTo(first, anchor: .top) }
+                            Motion.perform(.askScroll, motion) { proxy.scrollTo(first, anchor: .top) }
                         }
                 }
             }
@@ -540,5 +547,50 @@ struct FlowLayout: Layout {
             maxX = max(maxX, x - spacing)
         }
         return (CGSize(width: maxX, height: y + rowHeight), origins)
+    }
+}
+
+/// The chat's own scroll to its newest message (LD7): to someone else's in 180 ms on the strong ease-out, to the person's
+/// own at once, both through `Motion.scroll`. It waits until the new message's row is laid out, then brings the row's
+/// bottom to the bottom of what shows, where `scrollTo(_:anchor: .bottom)` brought it. The scroll view is the one under
+/// the messages (`NoBounce` hands it over); the rows' bottoms are in the content's coordinates, from its top.
+@MainActor final class ChatScroller {
+    /// The messages' coordinate space: the scroll view's content, from its top.
+    nonisolated static let space = "chat.messages"
+    /// The scroll view under the messages; a scroll asked for before it was there starts when it is.
+    weak var scrollView: NSScrollView? {
+        didSet { if pending != nil { startSoon() } }
+    }
+    private var bottoms: [Cockpit.MessageId: CGFloat] = [:]
+    private var pending: (id: Cockpit.MessageId, kind: Motion.Kind, setting: Motion.Setting)?
+
+    /// A message's row was laid out: where its bottom is in the content.
+    func row(_ id: Cockpit.MessageId, bottom: CGFloat) {
+        if bottoms.count > 400 { bottoms.removeAll() }
+        bottoms[id] = bottom
+        if pending?.id == id { startSoon() }
+    }
+
+    /// Scrolls to a message once its row is laid out, as a kind of motion does.
+    func scroll(to id: Cockpit.MessageId, _ kind: Motion.Kind, _ setting: Motion.Setting) {
+        pending = (id, kind, setting)
+        if bottoms[id] != nil { startSoon() }
+    }
+
+    /// On a later turn of the run loop, outside SwiftUI's layout.
+    private func startSoon(tries: Int = 0) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + (tries == 0 ? 0 : 1.0 / 120)) { [weak self] in self?.start(tries: tries) }
+    }
+
+    private func start(tries: Int) {
+        guard let pending, let bottom = bottoms[pending.id], let scrollView else { return }
+        // AppKit sizes the content a moment after SwiftUI lays the row out, and a scroll started before that stops where
+        // the content ended (look round 08's probe): it waits for the content to hold the row, a quarter second at most.
+        if let document = scrollView.documentView, document.frame.height < bottom, tries < 30 {
+            startSoon(tries: tries + 1)
+            return
+        }
+        self.pending = nil
+        Motion.scroll(scrollView, toY: bottom - scrollView.contentView.bounds.height, pending.kind, pending.setting)
     }
 }
