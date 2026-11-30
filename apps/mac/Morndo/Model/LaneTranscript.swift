@@ -1,8 +1,8 @@
 import Foundation
 
 struct LaneTranscript {
-    struct Entry: Identifiable, Equatable {
-        enum Kind: Equatable {
+    struct Entry: Identifiable, Equatable, Sendable {
+        enum Kind: Equatable, Sendable {
             case user, assistant, thinking, tool(SessionAPI.ItemToolUse), result(SessionAPI.ItemToolResult), notice, compaction
         }
 
@@ -53,7 +53,9 @@ struct LaneTranscript {
 
     static let outcomeMarker = "lane.action.resolvedBy"
 
-    private(set) var items: [Entry] = []
+    private(set) var items: [Entry] = [] { didSet { revision &+= 1 } }
+    /// Bumped by every change to the items: a build made from them is still good while it stands.
+    private(set) var revision = 0
     private var indices: [String: Int] = [:]
     private var noticeNumber = 0
 

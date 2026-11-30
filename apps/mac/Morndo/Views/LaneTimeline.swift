@@ -12,33 +12,57 @@ enum TimelineFollow {
     }
 }
 
-/// How much of a long conversation the chat draws (look round 07): its newest turns, and earlier ones a batch at a time as
-/// the reader nears the top, the reading position held. The stack is eager, so every turn it draws is laid out at its exact
-/// height (a lazy stack's estimate stopped settling: round 06), and the window keeps that work to what the reader can
-/// reach: a conversation of 400 turns opens as fast as one of 12.
+/// How much of a long conversation the chat draws (look round 07): its newest turns when it opens, then a stretch that
+/// moves with the reader, a dozen turns at a time, kept to `most`: earlier turns come in at the top as the reader nears
+/// it, and the latest, out of sight below, let go; and back down again. The stack is eager, so every turn it draws
+/// is laid out at its exact height (a lazy stack's estimate stopped settling: round 06), and the bound keeps that work the
+/// same however long the conversation is: a turn taken in costs what it costs at 12 turns or at 400.
 enum TimelineWindow {
     /// Turns drawn when the chat opens: more than a screen of the shortest turns.
     static let initial = 24
-    /// Turns added each time the reader nears the top.
+    /// Turns taken in each time the reader nears an end of the drawn stretch.
     static let step = 12
-    /// How close to the top, in screens, the reader comes before earlier turns are added.
+    /// The most turns drawn at once.
+    static let most = 48
+    /// How close to an end, in screens, the reader comes before the next turns come in.
     static let reach: CGFloat = 1
 
-    /// Where the drawn part starts: at the turn `first` names while it is there, else the newest `initial` turns.
-    static func start(_ ids: [String], first: String?, initial: Int = TimelineWindow.initial) -> Int {
-        if let first, let index = ids.firstIndex(of: first) { return index }
-        return max(0, ids.count - initial)
+    /// The drawn stretch: turn indices from `start` up to (not including) `end`.
+    struct Span: Equatable {
+        var start: Int
+        var end: Int
+        var count: Int { end - start }
     }
 
-    /// The turn the drawn part starts at once it takes in `step` earlier turns; nil when it already starts at the oldest.
-    static func grown(_ ids: [String], from start: Int, step: Int = TimelineWindow.step) -> String? {
-        guard start > 0, start <= ids.count else { return nil }
-        return ids[max(0, start - step)]
+    /// The stretch from the turn `first` names (else the newest `initial`) to the one `last` names (else the newest).
+    static func span(_ ids: [String], first: String?, last: String?, initial: Int = TimelineWindow.initial) -> Span {
+        let end = last.flatMap { ids.firstIndex(of: $0) }.map { $0 + 1 } ?? ids.count
+        let start = first.flatMap { ids.firstIndex(of: $0) }.flatMap { $0 < end ? $0 : nil } ?? max(0, end - initial)
+        return Span(start: start, end: end)
     }
 
-    /// Whether the reader is near enough the top for the earlier turns.
-    static func nearTop(offset: CGFloat, visible: CGFloat) -> Bool {
-        offset < max(120, visible * reach)
+    /// The stretch once it takes in `step` earlier turns; nil at the oldest.
+    static func up(_ span: Span, step: Int = TimelineWindow.step) -> Span? {
+        guard span.start > 0 else { return nil }
+        return Span(start: max(0, span.start - step), end: span.end)
+    }
+
+    /// The stretch once it takes in `step` later turns; nil at the newest.
+    static func down(_ span: Span, count: Int, step: Int = TimelineWindow.step) -> Span? {
+        guard span.end < count else { return nil }
+        return Span(start: span.start, end: min(count, span.end + step))
+    }
+
+    /// The stretch once the turns past `most` let go: the earliest (`fromStart`) or the latest; nil within `most`. Taking
+    /// in and letting go are separate moves, so each changes the drawn height and the reader's lines can be held by it.
+    static func trimmed(_ span: Span, fromStart: Bool, most: Int = TimelineWindow.most) -> Span? {
+        guard span.count > most else { return nil }
+        return fromStart ? Span(start: span.end - most, end: span.end) : Span(start: span.start, end: span.start + most)
+    }
+
+    /// Whether the reader is near enough an end (`distance` from it) for the next turns.
+    static func near(_ distance: CGFloat, visible: CGFloat) -> Bool {
+        distance < max(120, visible * reach)
     }
 }
 
@@ -52,6 +76,8 @@ struct LaneTimeline: View {
     @State private var userScrolling = false
     /// The first turn drawn (`TimelineWindow`); nil until the chat has drawn its newest turns.
     @State private var firstShown: String?
+    /// The last turn drawn; nil while the stretch reaches the newest.
+    @State private var lastShown: String?
     /// The visible height, the one part of the scroll geometry the body draws with (a short conversation fills it).
     @State private var visible: CGFloat = 0
     /// The rest of the scroll geometry, kept where a change draws nothing: read on every scroll, it would have the whole
@@ -66,15 +92,47 @@ struct LaneTimeline: View {
         let visible: CGFloat
     }
 
+    /// Where the reader was when the drawn stretch changed, and what left it: their lines stay put once it is drawn.
+    private struct Anchor {
+        enum Shift {
+            /// Earlier turns came in above (or older history); turns this high let go below in the same move (none
+            /// does today: letting go is a move of its own).
+            case up(belowRemoved: CGFloat)
+            /// Turns this high let go above, and later turns came in below.
+            case down(aboveRemoved: CGFloat)
+        }
+
+        var viewport: Viewport
+        var shift: Shift
+
+        /// The offset that keeps the reader's lines where they were, in the content as it is drawn now.
+        func target(in next: Viewport) -> CGFloat {
+            switch shift {
+            case .up(let below): max(0, viewport.offset + next.height - viewport.height + below)
+            case .down(let above): max(0, viewport.offset - above)
+            }
+        }
+    }
+
     private final class ScrollState {
         var viewport = Viewport(height: 0, offset: 0, remaining: 0, visible: 0)
-        /// Where the reader was when earlier turns were asked for: their lines stay put once those turns come in.
-        var anchor: Viewport?
+        var anchor: Anchor? { didSet { anchorWait = 0 } }
+        /// Scroll changes seen since the anchor was set without the content's height changing: the turns that came in
+        /// may, rarely, be exactly as high as those that let go, and the anchor must not hold the stretch still forever.
+        var anchorWait = 0
+        /// Each drawn turn's height, to know what a turn that lets go took up.
+        var heights: [String: CGFloat] = [:]
+        /// A move of the drawn stretch is asked for and not yet made.
+        var moving = false
+        /// Where the reader's lines were put back to, until the scroll view stands there (or a few changes have passed).
+        var holding: CGFloat?
+        var holdingWait = 0
     }
 
     var body: some View {
         let ids = conversation.groups.map(\.id)
-        let start = TimelineWindow.start(ids, first: firstShown)
+        let span = TimelineWindow.span(ids, first: firstShown, last: lastShown)
+        let start = span.start
         ScrollView {
             // An eager stack: a lazy one estimates the rows it has not drawn, and with a few very tall turns (a long
             // message) beside short ones its estimate never settled once the reader scrolled: its height flipped
@@ -84,7 +142,7 @@ struct LaneTimeline: View {
                 if lane.older && start == 0 {
                     Button(lane.paging ? "Loading\u{2026}" : "Show earlier") {
                         followsEnd = false
-                        scroll.anchor = scroll.viewport
+                        scroll.anchor = Anchor(viewport: scroll.viewport, shift: .up(belowRemoved: 0))
                         Task {
                             let count = lane.transcript.items.count
                             await lane.history()
@@ -95,10 +153,11 @@ struct LaneTimeline: View {
                     .disabled(lane.paging)
                     .accessibilityIdentifier("lane.older")
                 }
-                ForEach(conversation.groups[start...]) { group in
+                ForEach(conversation.groups[span.start..<span.end]) { group in
                     ConversationTurn(group: group, lane: lane, folder: lane.folder,
                                      live: group.id == conversation.groups.last?.id && (lane.state == .running || lane.state == .waiting))
                         .equatable()
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { scroll.heights[group.id] = $0 }
                 }
             }
             // The chat's thread (`.thread`): 17 points between turns, the panel's own sides. A short conversation still
@@ -111,16 +170,20 @@ struct LaneTimeline: View {
         .scrollIndicators(.automatic)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .scrollPosition($position)
-        // The window stays where it starts as the conversation grows at its end.
+        // The stretch stays where it starts as the conversation grows at its end; followed to its end, it keeps to the
+        // newest turns.
         .onAppear { if firstShown == nil, start < ids.count { firstShown = ids[start] } }
-        .onChange(of: ids.count) { _, _ in if firstShown == nil, start < ids.count { firstShown = ids[start] } }
+        .onChange(of: ids.count) { _, _ in
+            if firstShown == nil, start < ids.count { firstShown = ids[start] }
+            if followsEnd, lastShown == nil, ids.count - start > TimelineWindow.most { firstShown = ids[max(0, ids.count - TimelineWindow.initial)] }
+        }
         .onChange(of: lane.answerNonce) { _, _ in
-            followsEnd = true
+            toNewest(ids)
             Motion.perform(.chatScroll, motion) { position.scrollTo(edge: .bottom) }
         }
         .onScrollPhaseChange { _, phase in
             userScrolling = phase == .interacting || phase == .decelerating
-            if userScrolling { follow(scroll.viewport.remaining < 28) }
+            if userScrolling { follow(scroll.viewport.remaining < 28 && lastShown == nil) }
         }
         .onScrollGeometryChange(for: Viewport.self) { geometry in
             Viewport(height: geometry.contentSize.height,
@@ -133,23 +196,37 @@ struct LaneTimeline: View {
             #if DEBUG
             if PerfProbe.pending(.chatOpen), next.height > 0, next.visible > 0, next.remaining <= 2 { PerfProbe.reached(.chatOpen) }
             #endif
-            if userScrolling { follow(next.remaining < 28) }
+            if userScrolling { follow(next.remaining < 28 && lastShown == nil) }
             let contentChanged = previous.height != next.height
             let uncovered = TimelineFollow.uncoveredByCard(contentChanged: contentChanged,
                                                             previousVisible: previous.visible,
                                                             nextVisible: next.visible,
                                                             remaining: next.remaining)
+            if scroll.anchor != nil, !contentChanged {
+                scroll.anchorWait += 1
+                if scroll.anchorWait > 30 { scroll.anchor = nil }
+            }
+            if let holding = scroll.holding {
+                scroll.holdingWait += 1
+                if abs(next.offset - holding) < 1 || scroll.holdingWait > 8 { scroll.holding = nil }
+            }
             if !lane.paging, let anchor = scroll.anchor, contentChanged {
-                position.scrollTo(y: max(0, anchor.offset + next.height - anchor.height))
+                let target = anchor.target(in: next)
+                position.scrollTo(y: target)
                 scroll.anchor = nil
+                scroll.holding = abs(target - next.offset) < 1 ? nil : target
+                scroll.holdingWait = 0
             } else if TimelineFollow.pinToEnd(followsEnd: followsEnd, userScrolling: userScrolling,
                                               contentChanged: contentChanged, uncovered: uncovered) {
                 position.scrollTo(edge: .bottom)
-            } else if scroll.anchor == nil, next.height > next.visible, TimelineWindow.nearTop(offset: next.offset, visible: next.visible),
-                      let earlier = TimelineWindow.grown(ids, from: start) {
-                // Near the top: the earlier turns come in above, and the lines the reader is on stay where they are.
-                scroll.anchor = next
-                firstShown = earlier
+            } else if scroll.anchor == nil, !scroll.moving, next.height > next.visible {
+                // After this pass, not inside it: changing what is drawn from within a geometry change left the scroll
+                // view without further geometry changes when two came in one frame.
+                scroll.moving = true
+                DispatchQueue.main.async {
+                    scroll.moving = false
+                    move(ids, near: scroll.viewport)
+                }
             }
         }
         #if DEBUG
@@ -158,7 +235,7 @@ struct LaneTimeline: View {
         .overlay(alignment: .bottom) {
             if !followsEnd {
                 Button {
-                    followsEnd = true
+                    toNewest(ids)
                     position.scrollTo(edge: .bottom)
                 } label: {
                     HStack(spacing: 6) {
@@ -181,21 +258,81 @@ struct LaneTimeline: View {
         if followsEnd != follows { followsEnd = follows }
     }
 
+    /// Back to the newest turns, followed.
+    private func toNewest(_ ids: [String]) {
+        followsEnd = true
+        lastShown = nil
+        if !ids.isEmpty { firstShown = ids[max(0, ids.count - TimelineWindow.initial)] }
+    }
+
+    /// Near an end of the drawn stretch the next turns come in; past `most`, the turns farthest from the reader, out of
+    /// sight, let go. The lines the reader is on stay where they are (`Anchor`); a turn not yet measured never lets go.
+    private func move(_ ids: [String], near next: Viewport) {
+        guard scroll.anchor == nil, next.height > next.visible else { return }
+        let span = TimelineWindow.span(ids, first: firstShown, last: lastShown)
+        func height(_ range: Range<Int>) -> CGFloat? {
+            var total: CGFloat = 0
+            for index in range {
+                guard let height = scroll.heights[ids[index]] else { return nil }
+                total += height + 17
+            }
+            return total
+        }
+        if TimelineWindow.near(next.offset, visible: next.visible), let earlier = TimelineWindow.up(span) {
+            scroll.anchor = Anchor(viewport: next, shift: .up(belowRemoved: 0))
+            firstShown = ids[earlier.start]
+        } else if lastShown != nil, TimelineWindow.near(next.remaining, visible: next.visible),
+                  let later = TimelineWindow.down(span, count: ids.count) {
+            lastShown = later.end < ids.count ? ids[later.end - 1] : nil
+        } else if next.offset > next.remaining, let kept = TimelineWindow.trimmed(span, fromStart: true),
+                  let above = height(span.start..<min(kept.start, span.start + TimelineWindow.step)),
+                  above < next.offset - 50, above < next.remaining - 50 {
+            // The earliest let go, a dozen at a time, only while as much lies below the reader as goes above: the
+            // scroll view never has to clamp its offset, and the reader's lines are put back by the height that went.
+            scroll.anchor = Anchor(viewport: next, shift: .down(aboveRemoved: above))
+            firstShown = ids[min(kept.start, span.start + TimelineWindow.step)]
+        } else if next.offset <= next.remaining, let kept = TimelineWindow.trimmed(span, fromStart: false),
+                  let below = height(kept.end..<span.end), below < next.remaining - 50 {
+            lastShown = ids[kept.end - 1]
+        }
+    }
+
     #if DEBUG
     /// The Debug menu's sweep: up a screen a frame to the oldest line (the window taking in the earlier turns on the way),
     /// then down again to the newest (`DebugSweep`).
     private func sweep() async {
         followsEnd = false
-        var steps = 0, atTop = 0
+        let ids = conversation.groups.map(\.id)
+        var steps = 0, atTop = 0, waited = 0
         while steps < 20_000, atTop < 20 {
             steps += 1
-            atTop = scroll.viewport.offset <= 0.5 && scroll.anchor == nil ? atTop + 1 : 0
+            // A reader waits for turns coming in to be drawn: so does the sweep.
+            if scroll.anchor != nil || scroll.moving || scroll.holding != nil {
+                waited += 1
+                // Half a second without the move landing: let it go, as a reader's next scroll would.
+                if waited > 30 { scroll.holding = nil; scroll.anchor = nil; waited = 0 }
+                try? await Task.sleep(for: .milliseconds(16))
+                continue
+            }
+            waited = 0
+            let top = TimelineWindow.span(ids, first: firstShown, last: lastShown).start == 0
+            atTop = top && scroll.viewport.offset <= 0.5 ? atTop + 1 : 0
             position.scrollTo(y: max(0, scroll.viewport.offset - max(200, scroll.viewport.visible)))
             try? await Task.sleep(for: .milliseconds(16))
         }
         PerfProbe.reached(.sweepTop)
-        while steps < 40_000, scroll.viewport.remaining > 0.5 {
+        var atEnd = 0
+        while steps < 40_000, atEnd < 20 {
             steps += 1
+            if scroll.anchor != nil || scroll.moving || scroll.holding != nil {
+                waited += 1
+                // Half a second without the move landing: let it go, as a reader's next scroll would.
+                if waited > 30 { scroll.holding = nil; scroll.anchor = nil; waited = 0 }
+                try? await Task.sleep(for: .milliseconds(16))
+                continue
+            }
+            waited = 0
+            atEnd = lastShown == nil && scroll.viewport.remaining <= 0.5 ? atEnd + 1 : 0
             position.scrollTo(y: scroll.viewport.offset + max(200, scroll.viewport.visible))
             try? await Task.sleep(for: .milliseconds(16))
         }

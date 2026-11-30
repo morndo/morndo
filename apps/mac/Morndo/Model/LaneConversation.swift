@@ -168,6 +168,32 @@ struct ToolSummary: Equatable, Sendable {
     var words: String { [verb, object].compactMap { $0 }.joined(separator: " ") }
 }
 
+/// A conversation's tool rows' words, worked out once per call (look round 07): the conversation is built again for
+/// every streamed piece, and an edit's words carry its line diff's counts, so 400 turns of edits would diff 400 times
+/// a piece. A call's words are kept while its input, folder and whether it runs stay the same.
+final class ToolSummaryCache {
+    private struct Key: Hashable {
+        let id: String
+        let running: Bool
+    }
+
+    private struct Kept {
+        let input: SessionAPI.JSONValue
+        let folder: String?
+        let summary: ToolSummary
+    }
+
+    private var kept: [Key: Kept] = [:]
+
+    func summary(of call: SessionAPI.ItemToolUse, folder: String?, running: Bool) -> ToolSummary {
+        let key = Key(id: call.toolUseId, running: running)
+        if let hit = kept[key], hit.folder == folder, hit.input == call.input { return hit.summary }
+        let made = ToolWords.summary(toolName: call.toolName, input: call.input, folder: folder, running: running)
+        kept[key] = Kept(input: call.input, folder: folder, summary: made)
+        return made
+    }
+}
+
 enum ToolWords {
     /// The words for a call. `running` while it has no result yet ("Editing", "Running").
     static func summary(toolName: String, input: SessionAPI.JSONValue, folder: String?, running: Bool = false) -> ToolSummary {
@@ -421,8 +447,23 @@ struct ConversationAuthor: Equatable, Sendable {
 
 /// A lane's conversation as the page draws it (look slice, LD2): turns by author, each with an avatar, a name and a
 /// time, then what it holds: words, a quiet line per tool call, a quiet line for thinking.
-struct LaneConversation {
-    struct Tool: Equatable {
+/// What a lane's conversation is built from besides its entries' words: when all of it stands, so does the build.
+struct ConversationInputs: Equatable {
+    let revision: Int
+    let me: Cockpit.Actor?
+    let people: PersonNames
+    let view: Cockpit.LaneView?
+    let folder: String?
+    let active: Bool
+    let times: Int
+    let older: Bool
+    let started: SessionAPI.Timestamp?
+}
+
+/// A class (look round 07): a view that holds one compares it by identity, not group by group, and a lane keeps the
+/// one it built while nothing it was built from changed (`LaneModel.conversation`).
+final class LaneConversation: Sendable {
+    struct Tool: Equatable, Sendable {
         var entry: LaneTranscript.Entry
         var call: SessionAPI.ItemToolUse
         var summary: ToolSummary
@@ -436,7 +477,7 @@ struct LaneConversation {
         var failed: Bool { results.contains { if case .result(let result) = $0.kind { return result.isError }; return false } }
     }
 
-    enum Block: Identifiable, Equatable {
+    enum Block: Identifiable, Equatable, Sendable {
         /// Words of the agent (markdown), or a turn's closing words.
         case text(LaneTranscript.Entry)
         /// A person's message.
@@ -454,7 +495,7 @@ struct LaneConversation {
         }
     }
 
-    struct Group: Identifiable, Equatable {
+    struct Group: Identifiable, Equatable, Sendable {
         var id: String
         var author: ConversationAuthor
         var time: String?
@@ -469,8 +510,10 @@ struct LaneConversation {
     ///     the lane's first message for the person who asked).
     ///   - time: the time an entry was first seen, when known.
     ///   - active: whether the lane is working now; a call without a result in a lane that stopped is not going.
+    ///   - summaries: the tool rows' words already worked out (a lane keeps them across builds).
     init(_ entries: [LaneTranscript.Entry], folder: String?, agent: ConversationAuthor,
-         person: (String?) -> ConversationAuthor, time: (LaneTranscript.Entry) -> String? = { _ in nil }, active: Bool = true) {
+         person: (String?) -> ConversationAuthor, time: (LaneTranscript.Entry) -> String? = { _ in nil }, active: Bool = true,
+         summaries: ToolSummaryCache? = nil) {
         let toolIDs = Set(entries.compactMap { entry -> String? in
             if case .tool(let call) = entry.kind { return call.toolUseId }
             return nil
@@ -504,7 +547,8 @@ struct LaneConversation {
                 let going = done.isEmpty && active
                 return .tool(Tool(
                     entry: entry, call: call,
-                    summary: ToolWords.summary(toolName: call.toolName, input: call.input, folder: folder, running: going),
+                    summary: summaries?.summary(of: call, folder: folder, running: going)
+                        ?? ToolWords.summary(toolName: call.toolName, input: call.input, folder: folder, running: going),
                     results: done, children: (children[call.toolUseId] ?? []).compactMap(block), outcome: outcomes[call.toolUseId],
                     running: going
                 ))
