@@ -200,6 +200,20 @@ enum Motion {
         }
     }
 
+    // MARK: The terminal's bell
+
+    /// The bell of a lane's terminal (the terminal slice): the box's border lights in the workspace's colour at once and
+    /// fades back in under a third of a second, with no sound. With Reduce Motion on it does not flash.
+    struct Bell: Equatable, Sendable {
+        /// How long the light takes to fade.
+        var seconds: Double
+
+        static let drawn = Bell(seconds: 0.3)
+
+        /// The flash, or nil where there is none.
+        static func plan(_ setting: Setting) -> Bell? { setting.reduced ? nil : drawn }
+    }
+
     // MARK: Building
 
     /// A debug build can stretch every duration for a capture (`MORNDO_MOTION_SLOW=8` runs the motion eight times slower).
@@ -460,6 +474,12 @@ extension View {
         modifier(MotionBreathing())
     }
 
+    /// Lights the border of `shape` in `color` each time `rings` grows (the terminal's bell, `Motion.Bell`); nothing with
+    /// Reduce Motion on.
+    func motionBell<S: InsettableShape>(_ rings: Int, in shape: S, color: Color) -> some View {
+        modifier(MotionBell(rings: rings, shape: shape, color: color))
+    }
+
     /// Hands the window's Reduce Motion down to every view.
     func motionScope() -> some View {
         modifier(MotionScope())
@@ -483,5 +503,27 @@ private struct MotionBreathing: ViewModifier {
     private func start() {
         guard !setting.reduced else { inhaled = false; return }
         withAnimation(Animation.easeInOut(duration: Motion.Breath.drawn.seconds * Motion.slow).repeatForever(autoreverses: true)) { inhaled = true }
+    }
+}
+
+/// The terminal's bell on its box: each ring lights the border at once and lets it fade as `Motion.Bell` says. With
+/// Reduce Motion on there is no flash, and no overlay at all.
+private struct MotionBell<S: InsettableShape>: ViewModifier {
+    @Environment(\.motion) private var setting
+    let rings: Int
+    let shape: S
+    let color: Color
+
+    func body(content: Content) -> some View {
+        if let bell = Motion.Bell.plan(setting) {
+            content.keyframeAnimator(initialValue: 0.0, trigger: rings) { view, light in
+                view.overlay(shape.strokeBorder(color, lineWidth: 1.5).opacity(light).allowsHitTesting(false).accessibilityHidden(true))
+            } keyframes: { _ in
+                MoveKeyframe(1.0)
+                LinearKeyframe(0.0, duration: bell.seconds * Motion.slow, timingCurve: .easeOut)
+            }
+        } else {
+            content
+        }
     }
 }

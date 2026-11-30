@@ -153,7 +153,18 @@ with "Not in lanes yet" and cannot be chosen, because a lane runs in Claude Code
 files the next lanes under that topic (its page opens New lane with it chosen), and "/" lists the skills (Return runs the
 selected one). Claude Code questions and approvals stay above the chat's composer while you work. Cut approval requests load
 their full input before allowing approval. Terminal lanes (New lane's Terminal, or any client filing with the engine
-`pty`) use SwiftTerm to draw the remote PTY's saved screen and forward its keyboard input and window size.
+`pty`) use SwiftTerm to draw the remote PTY's saved screen and forward its keyboard input and window size. The terminal
+sits under the lane's header, in the page's column, as the mock-up's log box sits in a page (`.logbox`: the page's
+deepest background, a 1-point line border, the medium radius, the text inset 12 by 14, 12-point SF Mono at a line height
+of 1.65), in the workspace colour's terminal colours (`Morndo/Design/TerminalColors.swift`: the sixteen ANSI colours, the
+cursor and the selection, each at least 4.5:1 against the ground; SwiftTerm holds a program's own colours to the same).
+⌘C copies the selection and ⌘V types the pasteboard into the lane as a key would (bracketed when the program asks for
+it); in the terminal ⌘K clears the view's scroll-back and sends nothing to the pane, rather than opening the palette. The
+bell lights the box's border, the title the program sets shows in the header, and scrolled up, **Jump to bottom** brings
+the end back. While the pane is not attached the box says so in one line; once it is gone (its shell ended or failed) the
+box keeps the last screen and says so, with **Reattach** (the lane's Restart). A program cannot read or write the
+pasteboard (OSC 52). Option types what the keyboard layout puts behind it (`[ ] { } \ | @ ~` are Option chords on a German
+layout) and stays Meta on the keys that carry no text (Option-Left goes back a word, Option-Backspace deletes one).
 
 On a decision, Change something opens the decision's chat beside it with the keyboard in a composer that asks "What
 should change?"; what is sent is the decision's change request (`decision.change`), shown back in the chat. While the
@@ -246,6 +257,10 @@ The look rounds compare the app with the mock-up frames (1360 x 860). Two kinds 
   as a sidebar and Change something beside it, the chat floating in a 900 x 760 window, the development module's
   decision) and 60 to 65 and 70 to 73 (New lane at rest, with words typed, an arrow key after them, Tab twice, a click on
   an engine the lanes cannot run, "/" with an arrow key).
+- The terminal inside a lane has no capture test: typing a test run into a real terminal through UI automation proved
+  too slow and unreliable, so its frames (a short test run in go-to-market and development, in Ink and in moss) are
+  taken by a script outside the repository, beside the same run on the build before. The mock-up draws no terminal;
+  `MorndoUITests/LaneTerminalTests` keeps its behaviour under test.
 
 ## Motion and Reduce Motion
 
@@ -264,6 +279,8 @@ length; "Answer in the chat" keeps that scroll (`askScroll`). The model notes wh
 current event (`AppModel.panelTrigger`, `Motion.Trigger.current()`). With Reduce Motion on: no slide, scale or animated
 width or height, fades of 0.2 seconds at most (none for a key's move), a jump for the chat's scroll, a tint for a press,
 a still ring for the starting spinner. A lane's conversation follows its newest words without animation, as they stream.
+A lane terminal's bell lights its box's border at once and fades in 0.3 seconds (`Motion.Bell`, `.motionBell`); with
+Reduce Motion on it does not flash, and it never sounds.
 The setting is the system's (`accessibilityReduceMotion`), read once at the window's root (`motionScope()`) and handed
 down as `\.motion`. `MorndoUITests/PanelMotionTests` tells a key's move from a click's in the running app.
 `MorndoTests/MotionGuardTests` fails when a view builds one without the helper (an allow-list in that file gives each
