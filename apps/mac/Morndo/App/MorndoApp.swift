@@ -39,7 +39,8 @@ struct MorndoApp: App {
         self.store = store
         // The tokens live in the Keychain only; the sheet is Apple's web authentication session.
         let signIn = SignInModel(store: KeychainTokenStore(service: Self.keychainService(options)), sheet: Self.sheet(options),
-                                 device: Self.deviceName(options), install: InstallID.current(store), notes: store)
+                                 device: Self.deviceName(options), install: InstallID.current(store), notes: store,
+                                 pending: KeychainTokenStore(service: Self.keychainService(options) + ".pending-sign-out"))
         let model = AppModel(options: options, store: store, makeHub: CoreHub.make, signIn: signIn)
         let attention = LaneAttention()
         attention.prepare(model)

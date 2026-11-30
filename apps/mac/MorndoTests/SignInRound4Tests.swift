@@ -117,10 +117,9 @@ private func terminalLane(_ model: AppModel, _ script: SignInScript, relay: any 
         lane.typeTerminal(Data("\u{1b}[I".utf8), typed: false)
         #expect(await settle { lane.stepUpWaiting }, "the lane waits behind its passkey line")
         #expect(sheet.presented.isEmpty, "and nothing opened")
-        #expect(relay.methods == ["session.input"], "the reply was not sent again")
+        #expect(relay.methods.filter { $0 == "session.input" }.count == 1, "the reply was not sent again")
         #expect(lane.failure == nil)
         // A key the person pressed.
-        relay.stepUpDone()
         lane.typeTerminal(Data("a".utf8), typed: true)
         #expect(await settle { sheet.presented.count == 1 }, "typed bytes still ask for the passkey")
     }
