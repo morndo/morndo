@@ -29,6 +29,7 @@ final class PaletteChatTests: XCTestCase {
     @MainActor func testFloatingChat() async throws {
         let gtm = try await Pool.fresh("gtm")
         let app = launchApp(gtm: gtm)
+        try requireWindow(app, atLeast: CGSize(width: 1000, height: 850), for: "the floating chat is 440 by 720 points")
         waitExists(app.el("brief.page"))
         XCTAssertFalse(app.el("chat.panel").exists, "the chat starts closed")
         let contentBefore = app.el("shell.content").frame
