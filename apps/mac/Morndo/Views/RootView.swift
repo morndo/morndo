@@ -368,6 +368,7 @@ struct PageContent: View {
             case .manager: ManagerPage(model: model)
             case .topic: TopicPage(model: model)
             case .drafts: DraftsPage(model: model)
+            case .skills: SkillsPage(model: model)
             default: ElsewherePage(model: model)
             }
         }
