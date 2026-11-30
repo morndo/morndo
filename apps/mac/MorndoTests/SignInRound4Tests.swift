@@ -65,13 +65,14 @@ private let snapshotJSON = #"""
 """#
 
 @MainActor
-private func app(token: String? = nil, store: (any TokenStore)? = nil, notes: MemoryStore = MemoryStore(), sheet: ScriptedSheet = ScriptedSheet())
+private func app(token: String? = nil, store: (any TokenStore)? = nil, notes: MemoryStore = MemoryStore(), sheet: ScriptedSheet = ScriptedSheet(),
+                 pending: any TokenStore = MemoryTokenStore())
     async -> (AppModel, SignInScript, any TokenStore, ScriptedSheet, MemoryStore) {
     let script = SignInScript()
     let tokens = store ?? MemoryTokenStore()
     if let token { try? await tokens.save(DeviceToken(token), for: SignInFixtures.origin) }
     let options = LaunchOptions(hubURL: SignInFixtures.hub, hubURLDev: nil, viewer: nil, windowSize: nil, resetState: true)
-    let signIn = SignInModel(store: tokens, sheet: sheet, device: "Fixture Mac", install: "fixture-install", notes: notes)
+    let signIn = SignInModel(store: tokens, sheet: sheet, device: "Fixture Mac", install: "fixture-install", notes: notes, pending: pending)
     let model = AppModel(options: options, store: MemoryStore(), makeHub: { script.make($0) }, signIn: signIn,
                          signOutRetryDelays: [.milliseconds(20)])
     return (model, script, tokens, sheet, notes)
@@ -289,5 +290,55 @@ private func terminalLane(_ model: AppModel, _ script: SignInScript, relay: any 
         await model.signOut()
         script.signOut = .failure(SignInFixtures.unauthorized)
         #expect(await settle { model.signInWords == "You signed out of hub.example.test on this Mac." })
+    }
+}
+
+// MARK: 5b. An unheard sign-out survives a quit
+
+@MainActor struct PendingSignOutTests {
+    @Test func theTokenIsKeptInItsOwnItemOnlyUntilTheHubHearsTheSignOut() async throws {
+        let pending = MemoryTokenStore()
+        let (model, script, tokens, _, _) = await app(token: "fixture-token-kept-away", pending: pending)
+        await model.start()
+        script.signOut = .failure(.unreachable("fixture offline"))
+        await model.signOut()
+        #expect(pending.peek(SignInFixtures.origin) == DeviceToken("fixture-token-kept-away"), "its own item holds the token")
+        #expect(try await tokens.load(SignInFixtures.origin) == nil, "the sign-in's item is gone")
+        script.signOut = .success(())
+        #expect(await settle { pending.peek(SignInFixtures.origin) == nil }, "heard: the item goes")
+    }
+
+    @Test func aLaunchSendsEveryPendingSignOutBeforeAnythingElseAndDeletesTheItem() async throws {
+        let pending = MemoryTokenStore()
+        try await pending.save(DeviceToken("fixture-token-owed"), for: SignInFixtures.origin)
+        let (model, script, _, _, _) = await app(pending: pending)
+        await model.start()
+        #expect(script.signOuts == 1)
+        #expect(script.made.first?.token == DeviceToken("fixture-token-owed"), "the first hub made is the one that sends it")
+        #expect(pending.peek(SignInFixtures.origin) == nil)
+        #expect(script.reads == 0, "the token is used for nothing else")
+        #expect(script.made.dropFirst().allSatisfy { $0.token == nil })
+    }
+
+    @Test func aHubThatHasEndedTheSessionCountsAsHeard() async throws {
+        let pending = MemoryTokenStore()
+        try await pending.save(DeviceToken("fixture-token-owed-ended"), for: SignInFixtures.origin)
+        let (model, script, _, _, _) = await app(pending: pending)
+        script.signOut = .failure(SignInFixtures.unauthorized)
+        await model.start()
+        #expect(pending.peek(SignInFixtures.origin) == nil)
+        #expect(script.reads == 0)
+    }
+
+    @Test func aHubThatStaysSilentKeepsTheItemAndIsTriedAgain() async throws {
+        let pending = MemoryTokenStore()
+        try await pending.save(DeviceToken("fixture-token-owed-silent"), for: SignInFixtures.origin)
+        let (model, script, _, _, _) = await app(pending: pending)
+        script.signOut = .failure(.unreachable("fixture offline"))
+        await model.start()
+        #expect(pending.peek(SignInFixtures.origin) != nil)
+        #expect(await settle { script.signOuts >= 3 })
+        script.signOut = .success(())
+        #expect(await settle { pending.peek(SignInFixtures.origin) == nil })
     }
 }
