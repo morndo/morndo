@@ -27,6 +27,8 @@ struct LaunchOptions: Equatable {
     var authSheetHook: String? = nil
     /// Debug builds only, for the UI tests: the name this Mac gives the hub (`--device-name <name>`), a made-up one.
     var deviceName: String? = nil
+    /// Debug builds only, for the capture: Reduce Transparency on for this run (`--reduce-transparency`), never the system setting.
+    var reduceTransparency = false
     #endif
 
     /// A value that is missing or does not make sense is ignored, not fatal.
@@ -50,6 +52,7 @@ struct LaunchOptions: Equatable {
         options.keychainService = value("--keychain-service")
         if arguments.contains("--auth-sheet-hook") { options.authSheetHook = value("--auth-sheet-hook") ?? "callback" }
         options.deviceName = value("--device-name")
+        options.reduceTransparency = arguments.contains("--reduce-transparency")
         #endif
         return options
     }

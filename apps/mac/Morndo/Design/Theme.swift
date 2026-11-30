@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 extension Color {
@@ -65,37 +66,71 @@ enum Palette {
 }
 
 /// The sidebar's glass (docs/design/cockpit/src/shell.html, "Glass", and LD1 of the look slice): the frame lets what lies
-/// behind the window show through, as Dia's sidebar does with the desktop, under a veil of the frame's own slate. The
-/// mock-up drew the day's picture there only because a browser cannot see the desktop. On glass the sidebar's surfaces
-/// are light laid over whatever is behind them and its quiet text is a step lighter, so it stays readable.
+/// behind the window show through, as Dia's sidebar does with the desktop. The system's sidebar material leads (an
+/// `NSVisualEffectView`, `.sidebar`, behind the window: Apple's page for it says to use such a view "as background views
+/// for your app's content"), and a light tint of the frame's own colour lies over it. It is the standard material, not
+/// Liquid Glass: Apple's Materials page puts Liquid Glass in "a distinct functional layer for controls and navigation
+/// elements" that floats above the content, while this sidebar is the window's frame, and glass would add the refraction
+/// and bright edges the owner does not want. On glass the sidebar's surfaces are light laid over whatever is behind them
+/// and its quiet text is a step lighter, so it stays readable.
 struct SidebarInk: Equatable, Sendable {
     /// How much comes through, 0 (off) to 1: the workspace's Glass setting.
     var glass: Double
 
-    /// The mock-up's default in Ink, a quarter (`--glass:.25`).
+    /// The Glass the hub starts with in Ink, a quarter. The number is the hub's contract (a colour starts at a half); what
+    /// the default lets through is set by the veil below, which the contrast arithmetic of SidebarGlassTests bounds.
     static let standard = SidebarInk(glass: 0.25)
 
-    /// How much of the frame's slate lies over the material at full Glass: 92% in Ink, 55% in a colour theme, which keeps
-    /// its own colour in charge (`--veil`).
-    var veilShare: Double = 0.92
+    /// How much of the frame's tint is taken off the material per unit of Glass: 1.52 in Ink, 0.76 in a colour theme (whose
+    /// default Glass is twice as much), so both start with 62% of the frame over the material (`--veil`).
+    var veilShare: Double = 1.52
+
+    /// The least tint kept at full Glass.
+    static let veilFloor = 0.08
+
+    /// How much of a backdrop's colour reaches the surface behind the text at most, through the dark sidebar material:
+    /// an assumption of the arithmetic, one input, which the capture's pixel samples over a bright backdrop check.
+    static let materialPass = 0.5
+
+    /// Quiet text on glass: between cool-650 and cool-800, so it keeps 4.5:1 over a bright backdrop at the default.
+    static let quietOnGlass = RGBA(hex: 0xB9BCC5)
+
+    /// Reduce Transparency or Increase Contrast is on: the solid frame, and with Increase Contrast a quiet text for 7:1.
+    var highContrast = false
 
     /// The Glass the hub keeps for the workspace: the person's own, else the theme's default (a quarter in Ink, half in a colour).
     init(theme: Cockpit.Theme?) {
         guard let theme else { self = .standard; return }
         let colour = ThemeChoice(theme.id).map { $0 != .ink } ?? false
-        self.init(glass: Double(min(100, max(0, theme.effectiveGlass))) / 100, veilShare: colour ? 0.55 : 0.92)
+        self.init(glass: Double(min(100, max(0, theme.effectiveGlass))) / 100, veilShare: colour ? 0.76 : 1.52)
     }
 
-    init(glass: Double, veilShare: Double = 0.92) {
+    init(glass: Double, veilShare: Double = 1.52) {
         self.glass = min(1, max(0, glass))
         self.veilShare = veilShare
+    }
+
+    /// The same sidebar under the system's display options: both of them give the solid frame, and Increase Contrast also
+    /// lifts the quiet text (Apple: "don't use semitransparent backgrounds" with Reduce Transparency, "present a
+    /// high-contrast UI" with Increase Contrast).
+    func applying(_ options: DisplayOptions) -> SidebarInk {
+        guard options.reduceTransparency || options.increaseContrast else { return self }
+        var solid = self
+        solid.glass = 0
+        solid.highContrast = options.increaseContrast
+        return solid
     }
 
     /// Glass at 0 is off: the plain frame, its own solid surfaces (`data-glass="off"`).
     var isOn: Bool { glass > 0 }
 
-    /// The share of the frame's slate laid over the material: 100% - glass x 92% in Ink, x 55% in a colour (`--veil`).
-    var veil: Double { 1 - glass * veilShare }
+    /// The share of the frame's tint laid over the material: 100% - glass x share, never under the floor.
+    var veil: Double { isOn ? max(Self.veilFloor, 1 - glass * veilShare) : 1 }
+
+    /// What lies behind the text: the frame alone when off, else the frame's tint with what comes through the material.
+    func surface(frame: RGBA, over backdrop: RGBA) -> RGBA {
+        isOn ? RGBA.mix(frame, backdrop, (1 - veil) * Self.materialPass) : frame
+    }
 
     // The surfaces on glass, from the rule `:root:not([data-glass="off"]) .side{...}`: white at these strengths.
     private static let tileGlass = 0.075, tileOnGlass = 0.16, rowHoverGlass = 0.06, rowOnGlass = 0.15
@@ -108,8 +143,69 @@ struct SidebarInk: Equatable, Sendable {
     }
     var rowHover: Color { isOn ? .white.opacity(Self.rowHoverGlass) : Palette.rowHover }
     var rowOn: Color { isOn ? .white.opacity(Self.rowOnGlass) : Palette.rowOn }
-    /// Quiet text: cool-650 on glass, cool-700 on the plain frame.
-    var muted: Color { isOn ? Palette.coolMutedOnGlass : Palette.coolMuted }
+    /// Quiet text: a step lighter on glass, cool-700 on the plain frame, cool-800 (over 7:1) with Increase Contrast.
+    var mutedRGBA: RGBA { highContrast ? Tokens.Color.cool800 : (isOn ? Self.quietOnGlass : Tokens.Color.cool700) }
+    var muted: Color { Color(mutedRGBA) }
+}
+
+/// What the system's accessibility display settings ask of the window.
+struct DisplayOptions: Equatable, Sendable {
+    var reduceTransparency: Bool
+    var increaseContrast: Bool
+
+    /// Read from the system (`NSWorkspace`).
+    @MainActor static var system: DisplayOptions {
+        DisplayOptions(reduceTransparency: NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency,
+                       increaseContrast: NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast)
+    }
+
+    #if DEBUG
+    /// Debug builds only: `--reduce-transparency` turns Reduce Transparency on for this run, without touching the system setting.
+    func forcing(_ launch: LaunchOptions) -> DisplayOptions {
+        var next = self
+        if launch.reduceTransparency { next.reduceTransparency = true }
+        return next
+    }
+    #endif
+}
+
+/// The display options in force, following the system while the app runs (the notification NSWorkspace posts when the
+/// person changes them).
+@MainActor @Observable
+final class DisplayOptionsWatcher {
+    static let changed = NSWorkspace.accessibilityDisplayOptionsDidChangeNotification
+
+    private(set) var options: DisplayOptions
+    @ObservationIgnored nonisolated(unsafe) private var token: (any NSObjectProtocol)?
+
+    /// `read` asks the system (a test gives its own); `center` is the workspace's own by default.
+    init(read: @escaping @MainActor () -> DisplayOptions = { DisplayOptions.system }, center: NotificationCenter = NSWorkspace.shared.notificationCenter) {
+        options = read()
+        token = center.addObserver(forName: Self.changed, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.options = read() }
+        }
+    }
+
+    deinit {
+        if let token { NSWorkspace.shared.notificationCenter.removeObserver(token) }
+    }
+}
+
+extension RGBA {
+    /// The relative luminance WCAG defines, of the colour's red, green and blue in 0 to 255.
+    var luminance: Double {
+        func linear(_ value: Double) -> Double {
+            let c = min(1, max(0, value / 255))
+            return c <= 0.03928 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue)
+    }
+
+    /// WCAG's contrast ratio of two opaque colours, 1 to 21.
+    static func contrast(_ a: RGBA, _ b: RGBA) -> Double {
+        let (hi, lo) = (max(a.luminance, b.luminance), min(a.luminance, b.luminance))
+        return (hi + 0.05) / (lo + 0.05)
+    }
 }
 
 extension RGBA {
