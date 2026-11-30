@@ -212,7 +212,7 @@ export type OpArgs = {
   "session.interrupt": { as: { personId: string }; sessionId: string };
   "session.stop": { as: { personId: string }; sessionId: string; force?: boolean };
   "session.restart": { as: { personId: string }; sessionId: string };
-  "session.remove": { as: { personId: string }; sessionId: string };
+  "session.remove": { as: { personId: string }; sessionId: string; release?: boolean };
   "session.setModel": { as: { personId: string }; sessionId: string; model: string };
   "session.setPermissionMode": { as: { personId: string }; sessionId: string; mode: string };
   "session.history": { as: { personId: string }; sessionId: string; before?: string; limit?: number };
@@ -608,7 +608,7 @@ export const OP_ARGS = {
   "session.interrupt": z.object({ as: person(), sessionId: sessionId() }),
   "session.stop": z.object({ as: person(), sessionId: sessionId(), force: z.exactOptional(z.boolean()) }),
   "session.restart": z.object({ as: person(), sessionId: sessionId() }),
-  "session.remove": z.object({ as: person(), sessionId: sessionId() }),
+  "session.remove": z.object({ as: person(), sessionId: sessionId(), release: z.exactOptional(z.boolean()) }),
   "session.setModel": z.object({ as: person(), sessionId: sessionId(), model: sessionWord() }),
   "session.setPermissionMode": z.object({ as: person(), sessionId: sessionId(), mode: sessionWord() }),
   "session.history": z.object({

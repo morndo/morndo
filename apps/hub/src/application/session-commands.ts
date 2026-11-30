@@ -209,13 +209,15 @@ export class SessionCommands {
   async #act(body: Record<string, unknown>, key: string): Promise<CommandOutcome> {
     const row = typeof body.laneId === "string" ? this.#lanes.byCockpitId(body.laneId) : null;
     if (!row) return refused(404, "notFound", "No session lane with that id.");
-    const op = body.act === "stop" ? "session.stop" : body.act === "restart" ? "session.restart" : null;
-    if (op === null) return refused(400, "badRequest", "That lane action is not carried out.");
-    const out = await this.#lanes.op(row.node, op, { sessionId: row.sessionId }, { key });
+    const act = body.act === "stop" ? "session.stop" : body.act === "restart" ? "session.restart" : body.act === "release" ? "session.remove" : null;
+    if (act === null) return refused(400, "badRequest", "That lane action is not carried out.");
+    const args = act === "session.remove" ? { sessionId: row.sessionId, release: true } : { sessionId: row.sessionId };
+    const out = await this.#lanes.op(row.node, act, args, { key });
     if (out.ok) return { ok: true, laneId: cockpitLaneId(row.laneId) };
     if (out.rpcCode === -32003) return refused(409, "conflict", "The session is not running.");
     if (out.rpcCode === -32004) return refused(409, "conflict", "The session is running.");
-    return failed(out, op === "session.stop" ? "stopped the session" : "restarted the session");
+    const what = act === "session.stop" ? "stopped the session" : act === "session.remove" ? "released the session" : "restarted the session";
+    return failed(out, what);
   }
 
   // R5a: undo stops the session, waits for it to end, then removes it. The folder it ran in stays with the node.

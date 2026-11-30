@@ -56,7 +56,7 @@ export const EFFECT_FIELDS: { readonly [O in OpName]?: readonly string[] } = {
   "session.interrupt": ["sessionId"],
   "session.stop": ["sessionId", "force"],
   "session.restart": ["sessionId"],
-  "session.remove": ["sessionId"],
+  "session.remove": ["sessionId", "release"],
   "session.setModel": ["sessionId", "model"],
   "session.setPermissionMode": ["sessionId", "mode"],
 };
