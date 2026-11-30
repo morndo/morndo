@@ -232,11 +232,10 @@ The look rounds compare the app with the mock-up frames (1360 x 860). Two kinds 
   as a sidebar and Change something beside it, the chat floating in a 900 x 760 window, the development module's
   decision) and 60 to 65 and 70 to 73 (New lane at rest, with words typed, an arrow key after them, Tab twice, a click on
   an engine the lanes cannot run, "/" with an arrow key).
-- The terminal inside a lane, real: `MorndoUITests/LookTerminalCaptureTests` saves frames 91 to 94, a terminal lane with
-  a short test run typed into it, in go-to-market and development, in Ink and in moss. Its stand-ins come from the pool
-  with a session runtime (`MORNDO_SESSIONS_BIN`), so it runs on its own (`scripts/ui-test.sh` with
-  `-only-testing:MorndoUITests/LookTerminalCaptureTests` and `TEST_RUNNER_MORNDO_LOOK_DIR`). The mock-up draws no
-  terminal: the frames go beside the same test run on the build before.
+- The terminal inside a lane has no capture test: typing a test run into a real terminal through UI automation proved
+  too slow and unreliable, so its frames (a short test run in go-to-market and development, in Ink and in moss) are
+  taken by a script outside the repository, beside the same run on the build before. The mock-up draws no terminal;
+  `MorndoUITests/LaneTerminalTests` keeps its behaviour under test.
 
 ## Motion and Reduce Motion
 
