@@ -58,7 +58,6 @@ enum Palette {
     static let coolText = Color(Tokens.Color.cool900)
     static let coolText2 = Color(Tokens.Color.cool800)
     static let coolMuted = Color(Tokens.Color.cool700)
-    static let coolMutedOnGlass = Color(Tokens.Color.cool650)
     static var tile: Color { Color(theme.tile) }
     static var tileOn: Color { Color(theme.tileOn) }
     static var rowHover: Color { Color(theme.rowHover) }
@@ -152,8 +151,32 @@ struct SidebarInk: Equatable, Sendable {
     var rowHover: Color { isOn ? .white.opacity(Self.rowHoverGlass) : Palette.rowHover }
     var rowOn: Color { isOn ? .white.opacity(Self.rowOnGlass) : Palette.rowOn }
     /// Quiet text: a step lighter on glass, cool-700 on the plain frame, cool-800 (over 7:1) with Increase Contrast.
-    var mutedRGBA: RGBA { highContrast ? Tokens.Color.cool800 : (isOn ? Self.quietOnGlass : Tokens.Color.cool700) }
+    var mutedRGBA: RGBA { quiet(over: ThemeState.shared.colors.frame) }
     var muted: Color { Color(mutedRGBA) }
+
+    /// The bright backdrop the text is held against (a pale paper, the worst a desktop gives).
+    static let brightBackdrop = RGBA(hex: 0xF4F4EE)
+    /// The least contrast the text is fitted to by the model: 5:1, because the real window is brighter than the model (at full Glass the real surface measured 4.36:1 against text the model held at 4.6:1).
+    static let fittedContrast = 5.0
+
+    /// Quiet text over a frame: as `mutedRGBA` says it, and on glass brightened toward white as the veil thins, just
+    /// enough to keep 4.5:1 over a bright backdrop at any Glass.
+    func quiet(over frame: RGBA) -> RGBA {
+        if highContrast { return Tokens.Color.cool800 }
+        guard isOn else { return Tokens.Color.cool700 }
+        return brightened(Self.quietOnGlass, over: frame)
+    }
+
+    private func brightened(_ text: RGBA, over frame: RGBA) -> RGBA {
+        let surface = self.surface(frame: frame, over: Self.brightBackdrop)
+        var share = 0.0
+        var lit = text
+        while share < 1, RGBA.contrast(lit, surface) < Self.fittedContrast {
+            share += 0.01
+            lit = RGBA.mix(text, Tokens.Color.white, share)
+        }
+        return lit
+    }
 }
 
 /// What the system's accessibility display settings ask of the window.
