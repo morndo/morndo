@@ -151,7 +151,7 @@ private func signInApp(token: String? = nil, dev: URL? = nil, sheet: ScriptedShe
     let settings = MemoryStore()
     let options = LaunchOptions(hubURL: SignInFixtures.hub, hubURLDev: dev, viewer: nil, windowSize: nil, resetState: true)
     let signIn = SignInModel(store: tokens, sheet: sheet, device: "Fixture Mac", install: "fixture-install")
-    let model = AppModel(options: options, store: settings, makeHub: { script.make($0) }, signIn: signIn)
+    let model = AppModel(options: options, store: settings, makeHub: { script.make($0) }, signIn: signIn, display: .plain)
     return (model, script, tokens, sheet, settings)
 }
 

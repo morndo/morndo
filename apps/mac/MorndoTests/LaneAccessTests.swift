@@ -8,7 +8,7 @@ import Testing
         let hub = MockHub.gtm()
         let options = LaunchOptions(hubURL: URL(string: "http://127.0.0.1:5001"), hubURLDev: nil,
                                     viewer: "viewer-plum", windowSize: nil, resetState: true)
-        let model = AppModel(options: options, store: MemoryStore(), makeHub: { _ in hub })
+        let model = AppModel(options: options, store: MemoryStore(), makeHub: { _ in hub }, display: .plain)
         await model.start()
         model.navigate(to: .decide)
         model.navigate(to: .lane(id))

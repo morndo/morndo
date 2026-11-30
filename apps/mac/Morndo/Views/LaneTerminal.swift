@@ -135,16 +135,17 @@ struct LaneTerminal: NSViewRepresentable {
         /// The action of a key, while this terminal holds the keyboard of the key window; nil for anything else.
         func keyAction(for event: NSEvent) -> KeyAction? {
             guard event.type == .keyDown, let window, window.isKeyWindow, window.firstResponder === self else { return nil }
-            return Self.keyAction(event.modifierFlags, event.charactersIgnoringModifiers)
+            return Self.keyAction(event.modifierFlags, keyCode: event.keyCode)
         }
 
-        /// Command alone with C, V or K; Caps Lock changes nothing, and with Shift, Option or Control it is not ours.
-        static func keyAction(_ flags: NSEvent.ModifierFlags, _ key: String?) -> KeyAction? {
+        /// Command alone with the key at C, V or K (by its key code, so any keyboard layout has them where its letters are
+        /// not Latin); Caps Lock changes nothing, and with Shift, Option or Control it is not ours.
+        static func keyAction(_ flags: NSEvent.ModifierFlags, keyCode: UInt16) -> KeyAction? {
             guard flags.intersection([.command, .shift, .option, .control]) == .command else { return nil }
-            switch key?.lowercased() {
-            case "c": return .copy
-            case "v": return .paste
-            case "k": return .clearScrollback
+            switch keyCode {
+            case 8: return .copy
+            case 9: return .paste
+            case 40: return .clearScrollback
             default: return nil
             }
         }

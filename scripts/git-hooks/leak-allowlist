@@ -37,3 +37,4 @@ packages/domain/test/jobs.test.ts	AKIAIOSFODNN7EXAMPLE
 packages/node-ops/test/fixtures/claude-code-2.1.287/after-turn-ghost-suggestion.ansi	/home/owner/
 packages/protocol/test/fleet.test.ts	/home/u/
 scripts/bench-relay.ts	/home/user/
+crates/sessions/src/daemon/login.rs	/home/person/

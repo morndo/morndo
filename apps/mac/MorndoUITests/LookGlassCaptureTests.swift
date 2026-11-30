@@ -10,6 +10,7 @@ final class LookGlassCaptureTests: XCTestCase {
         guard let folder = ProcessInfo.processInfo.environment["MORNDO_GLASS_DIR"], !folder.isEmpty else {
             throw XCTSkip("Set TEST_RUNNER_MORNDO_GLASS_DIR to capture the glass")
         }
+        try skipWhenTheSystemReducesTransparency()
         let out = URL(fileURLWithPath: folder)
         try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
         let backdrop = Backdrop()

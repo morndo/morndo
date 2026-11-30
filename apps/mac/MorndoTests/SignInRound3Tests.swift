@@ -18,7 +18,7 @@ private func app(hub: String, dev: String? = nil, token: String? = nil, sheet: S
     if let token { try? await tokens.save(DeviceToken(token), for: HubOrigin(url)!) }
     let options = LaunchOptions(hubURL: url, hubURLDev: dev.flatMap(URL.init(string:)), viewer: nil, windowSize: nil, resetState: true, open: open)
     let signIn = SignInModel(store: tokens, sheet: sheet, device: "Fixture Mac", install: "fixture-install")
-    let model = AppModel(options: options, store: MemoryStore(), makeHub: { script.make($0) }, signIn: signIn)
+    let model = AppModel(options: options, store: MemoryStore(), makeHub: { script.make($0) }, signIn: signIn, display: .plain)
     return (model, script, tokens, sheet)
 }
 
@@ -121,7 +121,7 @@ final class GateSheet: AuthSheet {
         let options = LaunchOptions(hubURL: URL(string: "https://hub.example.test"), hubURLDev: URL(string: "https://hub.example.test/dev/"),
                                     viewer: nil, windowSize: nil, resetState: true)
         let signIn = SignInModel(store: tokens, sheet: gate, device: "Fixture Mac", install: "fixture-install")
-        let model = AppModel(options: options, store: MemoryStore(), makeHub: { script.make($0) }, signIn: signIn)
+        let model = AppModel(options: options, store: MemoryStore(), makeHub: { script.make($0) }, signIn: signIn, display: .plain)
         await model.start()
         let signing = Task { await model.signIn() }
         #expect(await settle { gate.presented.count == 1 })
@@ -145,7 +145,7 @@ final class GateSheet: AuthSheet {
         let options = LaunchOptions(hubURL: URL(string: "https://hub.example.test"), hubURLDev: URL(string: "https://hub.example.test/dev/"),
                                     viewer: nil, windowSize: nil, resetState: true)
         let signIn = SignInModel(store: tokens, sheet: gate, device: "Fixture Mac", install: "fixture-install")
-        let model = AppModel(options: options, store: MemoryStore(), makeHub: { script.make($0) }, signIn: signIn)
+        let model = AppModel(options: options, store: MemoryStore(), makeHub: { script.make($0) }, signIn: signIn, display: .plain)
         await model.start()
         let signing = Task { await model.signIn() }
         #expect(await settle { gate.presented.count == 1 })

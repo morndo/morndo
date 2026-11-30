@@ -169,7 +169,7 @@ import Testing
     private func started() async -> (AppModel, MockHub) {
         let hub = MockHub.gtm()
         let options = LaunchOptions(hubURL: URL(string: "http://127.0.0.1:5001")!, hubURLDev: nil, viewer: nil, windowSize: nil, resetState: true)
-        let model = AppModel(options: options, store: MemoryStore(), makeHub: { _ in hub })
+        let model = AppModel(options: options, store: MemoryStore(), makeHub: { _ in hub }, display: .plain)
         await model.start()
         model.navigate(to: .decision("d1"))
         await model.loadCurrentPage()

@@ -42,7 +42,7 @@ private final class RecordingRelay: LaneRelay, @unchecked Sendable {
 
     private func app(_ hub: MockHub) -> AppModel {
         let options = LaunchOptions(hubURL: gtmURL, hubURLDev: nil, viewer: nil, windowSize: nil, resetState: true)
-        return AppModel(options: options, store: MemoryStore(), makeHub: { _ in hub })
+        return AppModel(options: options, store: MemoryStore(), makeHub: { _ in hub }, display: .plain)
     }
 
     /// True once `ok` holds (the Manager's lane reads its view in the background).

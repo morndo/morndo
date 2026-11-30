@@ -48,7 +48,7 @@ struct Round4Tests {
     private func app(_ hub: any Hub, now: @escaping () -> Date = { Date() }, delays: [Duration] = [.milliseconds(40), .milliseconds(80), .milliseconds(120)]) -> AppModel {
         let options = LaunchOptions(hubURL: URL(string: "http://hub.example.test"), hubURLDev: nil, viewer: nil,
                                     windowSize: nil, resetState: true, open: nil, defaultsSuite: nil)
-        return AppModel(options: options, store: MemoryStore(), makeHub: { _ in hub }, linkNow: now, linkRetryDelays: delays)
+        return AppModel(options: options, store: MemoryStore(), makeHub: { _ in hub }, linkNow: now, linkRetryDelays: delays, display: .plain)
     }
 
     private func until(timeout: Duration = .seconds(1), _ condition: () async -> Bool) async -> Bool {

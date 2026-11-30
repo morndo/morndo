@@ -159,7 +159,7 @@ struct MotionTriggerTests {
 @MainActor struct PanelTriggerTests {
     private func app(_ trigger: Motion.Trigger) -> AppModel {
         let options = LaunchOptions(hubURL: URL(string: "http://127.0.0.1:5001")!, hubURLDev: nil, viewer: nil, windowSize: nil, resetState: true)
-        let model = AppModel(options: options, store: MemoryStore(), makeHub: { _ in MockHub.gtm() })
+        let model = AppModel(options: options, store: MemoryStore(), makeHub: { _ in MockHub.gtm() }, display: .plain)
         model.input = { trigger }
         return model
     }

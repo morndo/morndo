@@ -569,7 +569,11 @@ final class LaneModel {
     /// `typed` is false for what the terminal sent by itself (its answers to queries, focus reports): a refusal for a
     /// passkey then waits behind the lane's line, and never opens the sheet.
     func typeTerminal(_ data: Data, typed: Bool = true) {
-        guard canType, !isOffline, terminalInput.count + data.count <= 1024 * 1024 else { return }
+        guard canType, !isOffline else { return }
+        guard terminalInput.count + data.count <= 1024 * 1024 else {
+            if typed { failure = "That paste is too large for the terminal (over 1 MiB) and was not sent." }
+            return
+        }
         terminalInput.append(data)
         if typed { terminalTyped = true }
         guard !sendingInput else { return }

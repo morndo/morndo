@@ -6,6 +6,7 @@ import XCTest
 final class LookGlassWalkTests: XCTestCase {
     @MainActor func testWalkTheGlass() async throws {
         guard ProcessInfo.processInfo.environment["MORNDO_GLASS_DIR"] != nil else { throw XCTSkip("Set TEST_RUNNER_MORNDO_GLASS_DIR") }
+        try skipWhenTheSystemReducesTransparency()
         let backdrop = Backdrop()
         defer { backdrop.close() }
         var lines: [String] = []

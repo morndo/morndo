@@ -5,6 +5,15 @@
 import AppKit
 import XCTest
 
+/// Glass is measured on real pixels, and a machine with Reduce Transparency or Increase Contrast on draws the sidebar
+/// solid, so there is nothing to measure. Decided from the system's own options when the test runs; never passes silently.
+@MainActor func skipWhenTheSystemReducesTransparency() throws {
+    let workspace = NSWorkspace.shared
+    if workspace.accessibilityDisplayShouldReduceTransparency || workspace.accessibilityDisplayShouldIncreaseContrast {
+        throw XCTSkip("This machine has Reduce Transparency or Increase Contrast on, so the sidebar is drawn solid and its glass cannot be measured on real pixels.")
+    }
+}
+
 /// A borderless window of a drawn picture, behind every other window, under Morndo's.
 @MainActor
 final class Backdrop {

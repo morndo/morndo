@@ -72,8 +72,7 @@ import Testing
     @Test func theBriefIsNamedByItsDay() async {
         let model = AppModel(
             options: LaunchOptions(hubURL: URL(string: "http://127.0.0.1:5001"), hubURLDev: nil, viewer: nil, windowSize: nil, resetState: true),
-            store: MemoryStore(), makeHub: { _ in MockHub.gtm() }
-        )
+            store: MemoryStore(), makeHub: { _ in MockHub.gtm() }, display: .plain)
         #expect(model.breadcrumb == ["Brief"], "before the brief is read")
         await model.start()
         #expect(model.breadcrumb == ["Brief", "Monday 16 November"])

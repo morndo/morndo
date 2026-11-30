@@ -144,16 +144,21 @@ final class AppModel {
         options: LaunchOptions, store: any SettingsStore, makeHub: @escaping (HubEndpoint) -> any Hub,
         linkNow: @escaping () -> Date = { Date() }, linkRetryDelays: [Duration] = [.seconds(2), .seconds(8), .seconds(24)],
         themeState: ThemeState = .shared,
-        signIn: SignInModel? = nil, signOutRetryDelays: [Duration] = [.seconds(10), .seconds(60), .seconds(300)]
+        signIn: SignInModel? = nil, signOutRetryDelays: [Duration] = [.seconds(10), .seconds(60), .seconds(300)],
+        display: DisplayOptionsWatcher? = nil
     ) {
         self.themeState = themeState
         self.signOutRetryDelays = signOutRetryDelays
         self.options = options
-        #if DEBUG
-        self.display = DisplayOptionsWatcher(read: { DisplayOptions.system.forcing(options) })
-        #else
-        self.display = DisplayOptionsWatcher()
-        #endif
+        if let display {
+            self.display = display
+        } else {
+            #if DEBUG
+            self.display = DisplayOptionsWatcher(read: { DisplayOptions.system.forcing(options) })
+            #else
+            self.display = DisplayOptionsWatcher()
+            #endif
+        }
         self.store = store
         self.makeHub = makeHub
         self.auth = signIn ?? SignInModel(store: MemoryTokenStore(), sheet: UnavailableSheet(), device: "Mac", install: "")

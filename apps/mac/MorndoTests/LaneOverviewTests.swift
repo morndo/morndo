@@ -359,7 +359,7 @@ struct LaneChatWindowTests {
         let hub = MockHub.gtm()
         hub.reply("/lanes/lane-orchard-call", fixture: "lane-session", change: fixture)
         let options = LaunchOptions(hubURL: URL(string: "http://127.0.0.1:5001")!, hubURLDev: nil, viewer: nil, windowSize: nil, resetState: true)
-        let model = AppModel(options: options, store: MemoryStore(), makeHub: { _ in hub })
+        let model = AppModel(options: options, store: MemoryStore(), makeHub: { _ in hub }, display: .plain)
         await model.start()
         model.navigate(to: .lane("lane-orchard-call"))
         await model.lane?.load()
