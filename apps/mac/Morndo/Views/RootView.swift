@@ -104,6 +104,8 @@ struct PagePane: View {
     @State private var barHeight: CGFloat = 0
     /// The page and a chat kept beside it, together: the room the docked chat shares with the page.
     @State private var paneWidth: CGFloat = 0
+    /// The feed has been reconnecting for long enough to say so (`Reconnecting.grace`).
+    @State private var reconnectingSaid = false
 
     private func noticeAction(for notice: AppModel.Notice) -> (String, () -> Void) {
         switch notice {
@@ -132,10 +134,10 @@ struct PagePane: View {
             VStack(spacing: 0) {
                 Toolbar(model: model)
                 Rectangle().fill(Palette.line).frame(height: 1)
-                if let lane = model.lane, lane.isOffline || model.connection == .offline || model.connection == .reconnecting {
+                if let lane = model.lane, lane.isOffline || model.connection == .offline || (model.connection == .reconnecting && reconnectingSaid) {
                     NoticeBar(words: "Offline. Reconnecting to the session…", tone: Palette.warn,
                               action: ("Try again", { Task { await lane.load() } }), id: "shell.offline")
-                } else if let notice = model.notice {
+                } else if let notice = model.notice, notice != .reconnecting || reconnectingSaid {
                     NoticeBar(
                         words: notice.words,
                         tone: notice == .reconnecting ? Palette.warn : Palette.bad,
@@ -158,6 +160,14 @@ struct PagePane: View {
                 }
             }
             .background(Palette.bg)
+            // A reconnection that ends within the grace says nothing: the feed's first connection at every launch
+            // passes through it for a tenth of a second, and its notice flashed above the page.
+            .task(id: model.connection == .reconnecting) {
+                reconnectingSaid = false
+                guard model.connection == .reconnecting else { return }
+                try? await Task.sleep(for: Reconnecting.grace)
+                if !Task.isCancelled, model.connection == .reconnecting { reconnectingSaid = true }
+            }
             if model.chatOpen && !model.chatDocked {
                 FloatingChat(model: model, bottom: chatBottom)
                     .motionTransition(.floatingChat)
@@ -315,6 +325,12 @@ struct Breadcrumb: View {
 }
 
 /// A quiet line under the toolbar: the hub cannot be reached, or a link opened nothing; with a way to go on.
+/// How long the feed reconnects before the window says so (look round 07: at launch the first connection passes through
+/// the reconnecting state for 110 to 160 ms, which flashed "Reconnecting to the hub…" above the page every time).
+enum Reconnecting {
+    static let grace: Duration = .milliseconds(800)
+}
+
 private struct NoticeBar: View {
     let words: String
     let tone: Color
