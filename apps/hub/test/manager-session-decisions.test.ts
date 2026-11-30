@@ -166,6 +166,67 @@ describe("a Manager ask is one Decision either way", () => {
     store.close();
   });
 
+  it("repeats a closed session question to the session, and a card's repeat on the queue", async () => {
+    dir = mkdtempSync(join(tmpdir(), "morndo-esc-session-"));
+    const store = new Store(dir);
+    const ledgerPath = join(dir, "ledger.json");
+    writeFileSync(ledgerPath, JSON.stringify({ needsYou: [], needsYouClosed: [] }));
+    const sent: string[] = [];
+    const deliveries: Deliveries = {
+      async deliver(d) {
+        sent.push(d.text);
+        return { ok: true, delivery: { id: d.id, node: "pc", target: { lane: "manager" }, state: "delivered", queuedAt: T0, notAfter: T0, deliveredAt: T0 } };
+      },
+      async get() { return null; },
+      async cancel() { return { ok: false, unknown: true }; },
+      subscribe() { return () => {}; },
+      async stickyLanes() { return ["manager"]; },
+      async laneNodeOnline() { return true; },
+    };
+    const queue = new ManagerQueue({ store, deliveries, lane: "manager", on: true, now: () => T0, pollMs: 60_000 });
+    const session: Message[] = [agent("msg_10:0", T0)];
+    const answered: string[] = [];
+    let open = true;
+    const permission = sessionAskOf({
+      actionId: "perm", kind: "permission", title: "Bash", toolName: "Bash",
+      input: { command: "echo hi" }, requestedAt: new Date(T0).toISOString(),
+    });
+    const watch: Watch = {
+      workers: () => [{ id: LANE, name: "manager" }],
+      history: () => [],
+      openQuestions: () => [],
+      screen: () => undefined,
+    };
+    const s = new EscalationService({
+      watch, ledger: ledgerReader(ledgerPath, () => T0), store, managerName: "manager", now: () => T0,
+      send: async () => ({ problem: null, typedAt: 0 }), queue,
+    });
+    s.bindSessions({
+      asks: () => open && permission ? [permission] : [],
+      answerAsk: async (_lane: string, actionId: string) => { answered.push(actionId); return { ok: true }; },
+      conversation: () => session,
+    } as never);
+    s.poll();
+    const card = await s.answer(auth, "harbour", { kind: "option", key: "a" }, "r-card");
+    expect(card).toMatchObject({ ok: true });
+    const cardAgain = await s.answer(auth, "harbour", { kind: "option", key: "a" }, "r-card");
+    expect(cardAgain).toMatchObject({ ok: true });
+    expect(sent).toEqual(["[tap harbour] a (Approve)"]);
+    expect(answered).toEqual([]);
+
+    const first = await s.answer(auth, "q-perm", { kind: "option", key: "allow" }, "r-perm");
+    expect(first).toMatchObject({ ok: true });
+    expect(answered).toEqual(["perm"]);
+    open = false;
+    s.poll();
+    const again = await s.answer(auth, "q-perm", { kind: "option", key: "allow" }, "r-perm-2");
+    expect(again).toMatchObject({ ok: false, problem: "changed", rpcCode: -32010 });
+    expect(answered).toEqual(["perm"]);
+    expect(sent).toEqual(["[tap harbour] a (Approve)"]);
+    queue.stop();
+    store.close();
+  });
+
   it("keeps a card's first time across a hub restart, so an old card stays expired", () => {
     dir = mkdtempSync(join(tmpdir(), "morndo-esc-session-"));
     const store = new Store(dir);

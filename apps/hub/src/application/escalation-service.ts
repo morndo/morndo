@@ -195,6 +195,9 @@ export class EscalationService {
   #workerGraceMs: number;
   // The session lanes' open actions and their answers (hub relay R6a). Null without a fleet: no session lane asks.
   #sessions: SessionAskSource | null = null;
+  // A session's own action, recorded when it was seen. A repeat is still that action after the session has closed
+  // it. A [buttons] card is never recorded here, so its answer stays on the manager queue.
+  #sessionAsks = new Set<string>();
 
   constructor(p: {
     watch: Watch; ledger: (() => LedgerRead) | null; store: Store; managerName: string;
@@ -643,6 +646,7 @@ export class EscalationService {
         for (const action of this.#sessions?.asks(w.id) ?? []) {
           const view = sessionAskView(action);
           const id = escalationId(`q-${action.actionId}`);
+          this.#sessionAsks.add(id);
           out.push({
             ask: {
               ...asking, answerBy: view.answerBy, id, title: view.title,
@@ -728,14 +732,9 @@ export class EscalationService {
     if (this.#inFlight.has(id)) return { ok: false, problem: "in_progress", item: this.#view(id, a.endpoint.id) };
     this.#inFlight.set(id, null);
     try {
-      // A session lane's ask is the session's to judge (R6a): answered only once it takes the answer, open on a refusal.
-      const current = this.#x.get(id);
-      const asker = current?.asker.workerId ?? null;
-      const messageId = current?.messageId;
-      const sessionAction = asker !== null && this.#sessions !== null && parseSessionLaneId(asker) !== null
-        && typeof messageId === "string"
-        && this.#sessions.asks(asker).some(x => x.actionId === messageId);
-      if (sessionAction) return await this.#answerSession(a, id, choice, key, seen);
+      // A session's own action, as it was when the hub saw it (R6a): a repeat reaches the session after the
+      // session has closed it. A [buttons] card the Manager wrote is not one of those.
+      if (this.#sessionAsks.has(id) && this.#sessions) return await this.#answerSession(a, id, choice, key, seen);
       // A repeat of this request's answer in doubt first: whatever became of the ask since — gone from the board, or
       // asked again — it must learn what became of that answer (its row names the answer: this escalation, this choice,
       // as asked when the row was written; round 3.5 of the PR #55 review). Typed there, it is that earlier version's
