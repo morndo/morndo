@@ -15,13 +15,17 @@
   import { unreachable } from "@morndo/domain";
   import { backoff } from "../connection.ts";
   import { sessionState } from "../feed.svelte.ts";
+  import type { SessionTerminal, TerminalUpdate } from "../session/terminal.ts";
 
   type Frame = { cols: number; rows: number; x: number; y: number; cursor: boolean; lines: string[] };
-  let { pane, name, verifiedAt, onVerified }: { pane: string; name: string; verifiedAt: number | null; onVerified: (at: number) => void } = $props();
+  let { pane, name, verifiedAt, onVerified, sessionTerminal }: {
+    pane?: string; name: string; verifiedAt: number | null; onVerified: (at: number) => void; sessionTerminal?: SessionTerminal;
+  } = $props();
 
   let host = $state<HTMLDivElement | null>(null);
   let box = $state<HTMLDivElement | null>(null);
   let status = $state<"connecting" | "live" | "reconnecting" | "unavailable">("connecting");
+  const shownStatus = $derived(sessionTerminal?.status ?? status);
   let control = $state(false);
   let busy = $state(false);
   // Taking control always needs a passkey check from the last few minutes (AC9: the hub wants one within 5), whatever
@@ -40,9 +44,13 @@
   let destroyed = false;
   let retry: ReturnType<typeof setTimeout> | undefined;
   let attempt = 0;                                     // reconnects since the last open: the feed's backoff (phase B)
+  let resizeFrame: number | null = null;
+  let requestedSize: string | null = null;
+  let inputQueue = Promise.resolve();
+  let terminalInputGeneration = 0;
 
   const url = (wantControl: boolean) => {
-    const u = new URL(`/api/terminal?pane=${encodeURIComponent(pane)}${wantControl ? "&control=1" : ""}`, location.href);
+    const u = new URL(`/api/terminal?pane=${encodeURIComponent(pane ?? "")}${wantControl ? "&control=1" : ""}`, location.href);
     u.protocol = u.protocol === "https:" ? "wss:" : "ws:";
     return u.toString();
   };
@@ -73,6 +81,78 @@
       scale = Math.min(1, w / screen.offsetWidth, h / screen.offsetHeight);
     });
   }
+
+  function sessionFit() {
+    if (!sessionTerminal || resizeFrame !== null) return;
+    resizeFrame = requestAnimationFrame(() => {
+      resizeFrame = null;
+      const surface = host?.querySelector<HTMLElement>(".xterm-screen");
+      if (!term || !box || !surface || surface.offsetWidth < 1 || surface.offsetHeight < 1) return;
+      const width = Math.max(1, box.clientWidth - 24);
+      const height = Math.max(1, box.clientHeight - 24);
+      scale = Math.min(1, width / surface.offsetWidth, height / surface.offsetHeight);
+      if (!sessionTerminal || shownStatus !== "live") return;
+      const cols = Math.max(2, Math.min(500, Math.floor(width * term.cols / surface.offsetWidth)));
+      const rows = Math.max(1, Math.min(300, Math.floor(height * term.rows / surface.offsetHeight)));
+      const size = `${cols}x${rows}`;
+      if (size === requestedSize || (cols === term.cols && rows === term.rows)) return;
+      requestedSize = size;
+      void sessionTerminal.resize(cols, rows).catch(() => {
+        // A resize can be refused while the terminal is being watched. Taking control measures it again.
+      });
+    });
+  }
+
+  function drawSession(update: TerminalUpdate) {
+    if (!term) return;
+    switch (update.kind) {
+      case "snapshot": {
+        const screen = update.screen;
+        requestedSize = null;
+        if (screen) term.resize(screen.cols, screen.rows);
+        term.write("\x1bc");
+        if (screen) term.write(Uint8Array.from(atob(screen.vt), byte => byte.charCodeAt(0)), sessionFit);
+        else sessionFit();
+        break;
+      }
+      case "output":
+        term.write(Uint8Array.from(atob(update.data), byte => byte.charCodeAt(0)));
+        break;
+      case "resized":
+        term.resize(update.cols, update.rows);
+        if (host && box) scale = Math.min(1, (box.clientWidth - 24) / Math.max(1, host.clientWidth), (box.clientHeight - 24) / Math.max(1, host.clientHeight));
+        break;
+    }
+  }
+
+  function terminalControl(next: boolean) {
+    control = next;
+    terminalInputGeneration++;
+    if (term) term.options.disableStdin = !next;
+    if (next) term?.focus();
+  }
+
+  function sessionKeys(data: string) {
+    const generation = terminalInputGeneration;
+    inputQueue = inputQueue.then(async () => {
+      if (destroyed || !sessionTerminal || !control || generation !== terminalInputGeneration) return;
+      const bytes = new TextEncoder().encode(data);
+      let body = "";
+      for (const byte of bytes) body += String.fromCharCode(byte);
+      try { await sessionTerminal.input(btoa(body)); }
+      catch {
+        if (generation !== terminalInputGeneration) return;
+        terminalControl(false);
+        note = "The keys could not be confirmed. Take control to try again.";
+      }
+    });
+  }
+
+  $effect(() => {
+    if (!sessionTerminal) return;
+    if (shownStatus === "live") sessionFit();
+    if (shownStatus !== "live" || !controlFresh) terminalControl(false);
+  });
 
   function connect(wantControl: boolean) {
     clearTimeout(retry);
@@ -125,12 +205,21 @@
     note = null;
     try {
       if (!(verifiedAt !== null && Date.now() - verifiedAt < CONTROL_FRESH_MS)) onVerified(await stepUp());
-      connect(true);
+      if (sessionTerminal) {
+        if (destroyed || shownStatus !== "live") return;
+        terminalControl(true);
+        requestedSize = null;
+        sessionFit();
+      } else connect(true);
     } catch {
       note = "Face ID or Touch ID was cancelled; still watching.";
     } finally { busy = false; }
   }
-  function release() { note = null; connect(false); }
+  function release() {
+    note = null;
+    if (sessionTerminal) terminalControl(false);
+    else connect(false);
+  }
 
   onMount(() => {
     term = new Terminal({
@@ -139,17 +228,28 @@
       theme: { background: neutral[950], foreground: neutral[200], cursor: neutral[200], selectionBackground: neutral[700] },
     });
     if (host) term.open(host);
-    term.onData(data => { if (control && ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ t: "keys", data })); });
-    connect(false);
-    const ro = new ResizeObserver(() => fit());
+    term.onData(data => {
+      if (!control) return;
+      if (sessionTerminal) sessionKeys(data);
+      else if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ t: "keys", data }));
+    });
+    const unwatch = sessionTerminal?.watch(drawSession);
+    if (!sessionTerminal) connect(false);
+    const ro = new ResizeObserver(sessionTerminal ? sessionFit : fit);
     if (box) ro.observe(box);
-    return () => ro.disconnect();
+    return () => { ro.disconnect(); unwatch?.(); };
   });
-  onDestroy(() => { destroyed = true; clearTimeout(retry); ws?.close(); term?.dispose(); });
+  onDestroy(() => {
+    destroyed = true;
+    clearTimeout(retry);
+    if (resizeFrame !== null) cancelAnimationFrame(resizeFrame);
+    ws?.close();
+    term?.dispose();
+  });
 </script>
 
 <section class="tv" aria-label="Terminal of #{name}" bind:this={root}>
-  <ControlBar what="#{name}'s terminal" {control} {status} {busy} verifiedFresh={controlFresh} {note} onTake={take} onRelease={release}>
+  <ControlBar what="#{name}'s terminal" {control} status={shownStatus} {busy} verifiedFresh={controlFresh} {note} onTake={take} onRelease={release}>
     {#snippet extra()}
       {#if scale < 0.9}
         <button class="fs wide" onclick={full.toggle} title="The pane is {last?.cols}×{last?.rows}; shrunk to {Math.round(scale * 100)}% to fit">{#if full.on}<Minimize size={14} />Exit full screen{:else}<Maximize size={14} />Full screen to read{/if}</button>

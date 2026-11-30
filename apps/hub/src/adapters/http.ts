@@ -15,7 +15,7 @@ import { catchUp } from "../application/catchup.ts";
 import { chats, digest } from "../application/chats.ts";
 import { CockpitFeed, COCKPIT_PING_MS, COCKPIT_SOCKETS_PER_DEVICE, offerCockpitFrame, sidebarWorkerIds } from "../application/cockpit-feed.ts";
 import { appSignInQuery } from "../application/app-signin.ts";
-import { COCKPIT_CONTRACT_VERSION, cockpitErrorCode, cockpitProblem } from "../application/cockpit.ts";
+import { COCKPIT_CONTRACT_VERSION, cockpitErrorCode, cockpitLaneId, cockpitProblem } from "../application/cockpit.ts";
 import { SessionCommands } from "../application/session-commands.ts";
 import { SessionLanes } from "../application/session-lanes.ts";
 import { FleetClient } from "@morndo/fleet-client";
@@ -56,7 +56,7 @@ import {
   AnswerBody, AppPairVerifyBody, AppStepUpBody, AppStepUpVerifyBody, AppTokenBody, BoardActionBody, BoardCreateBody, CancelBody, ClientFeedFrames, ClientTerminalFrames, EnginesSaveBody, IdentityProveBody,
   LinkDecisionBody, LIMITS as PROTO_LIMITS, MemoryInvalidateBody, MemoryRememberBody, NarrowCommand, PairCheckBody, PairOptionsBody, PasskeyVerifyBody, PolicyBody, PriorityCommand, PushSubscriptionBody,
   RevokeCommand, RoleCommand, RequestSignInBody, SendBody, SignInCodeBody, StartSignInBody, TranscriptionCancelBody, TranscriptionCreateBody, UPLOAD_NAME_HEADER, UpdatesApplyBody, UpdatesResumeBody, UpdatesRollbackBody, UsageForgetBody, UsageLeaseBody, UsageLimitBody, UsagePoolBody, UsageReadingsBody, UsageReportBody, UsageSeatClearBody,
-  decode, isWorkerOrLegacyId, parseBody, type CommandKind, type FrameOf, type Output, type Schema,
+  decode, isSessionLaneId, isWorkerOrLegacyId, parseBody, type CommandKind, type FrameOf, type Output, type Schema,
 } from "@morndo/protocol";
 import { log } from "./log.ts";
 import { SCHEMA_VERSION } from "./migrations.ts";
@@ -196,6 +196,15 @@ function decodeSegment(segment: string): string | null {
 export function workerIdFromSegment(segment: string): string | null {
   const id = decodeSegment(segment);
   return id !== null && isWorkerOrLegacyId(id) ? id : null;
+}
+
+// The web uses the cockpit id for its lane URL and the worker id for the roster and board.
+function webWorker<T extends { id: string }>(worker: T): T & { cockpitLaneId?: string } {
+  return isSessionLaneId(worker.id) ? { ...worker, cockpitLaneId: cockpitLaneId(worker.id) } : worker;
+}
+
+function webFeedEvent(event: FeedEvent) {
+  return event.body.type === "WorkerAppeared" ? { ...event, body: { ...event.body, worker: webWorker(event.body.worker) } } : event;
 }
 
 function transcriptionView(row: Transcription) {
@@ -1368,7 +1377,7 @@ export function startHttp(p: {
         send({ t: "history", worker, messages, session: info ? { name: info.name, cwd: info.cwd, version: info.version } : null });
       };
       const unsubscribe = observation.subscribe({
-        events: (events: FeedEvent[]) => send({ t: "events", events }),
+        events: events => send({ t: "events", events: events.map(webFeedEvent) }),
         screen: (worker, text, at) => send({ t: "screen", worker, text, at }),
         messages: (worker, messages) => send({ t: "messages", worker, messages }),
         history: (worker, messages) => sendHistory(worker, messages),
@@ -1421,8 +1430,11 @@ export function startHttp(p: {
         switch (m.t) {
           case "hello": {
             const r = m.epoch !== undefined && m.cursor !== undefined ? observation.feed.since(m.epoch, m.cursor) : { kind: "resync" as const };
-            if (r.kind === "events") send({ t: "events", events: r.events, caughtUp: true });
-            else send({ t: "snapshot", ...observation.snapshot() });
+            if (r.kind === "events") send({ t: "events", events: r.events.map(webFeedEvent), caughtUp: true });
+            else {
+              const { workers, ...snapshot } = observation.snapshot();
+              send({ t: "snapshot", ...snapshot, workers: workers.map(webWorker) });
+            }
             send({ t: "fleet", available: observation.fleet() === "ok" });   // a resumed feed may have missed a change
             send({ t: "decisions", ...escalations.seenBy(conn.auth.endpoint.id) });
             if (p.board) send({ t: "board", ...p.board.service.view() });   // ADR-0015: whole, after every hello
@@ -1469,10 +1481,19 @@ export function startHttp(p: {
             break;
           }
           case "watch": {
-            conn.watching = m.worker;
-            const text = conn.watching ? observation.screen(conn.watching) : undefined;
-            if (conn.watching && text !== undefined) send({ t: "screen", worker: conn.watching, text, at: Date.now() });
-            if (conn.watching) sendHistory(conn.watching);
+            conn.watching = null;
+            const { worker } = m;
+            if (worker === null) break;
+            // A session lane has no pane this feed can show. Every other well-formed pane id is watched, and its
+            // history goes out at once, empty when this hub does not know the pane.
+            if (isSessionLaneId(worker)) {
+              send({ t: "watch.unavailable", worker });
+              break;
+            }
+            conn.watching = worker;
+            const text = observation.screen(worker);
+            if (text !== undefined) send({ t: "screen", worker, text, at: Date.now() });
+            sendHistory(worker);
             break;
           }
           // Catch-up (ADR-0009): what is new since the Read marks, for every conversation or the one asked for (C5);

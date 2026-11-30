@@ -1,31 +1,15 @@
 // A Command goes to the worker it was written for (AC7, ADR-0006 §4): the real Desktop client, built by Vite with the
 // Svelte plugin and run in headless Chromium. The hub is faked at the browser's edges only (fetch, the feed WebSocket,
 // the passkey prompt); the selection changes through the sidebar, as a principal would change it.
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { svelte } from "@sveltejs/vite-plugin-svelte";
-import { chromium, type Browser, type Page } from "playwright";
-import { steady } from "./harness.ts";
-import { createServer, type Plugin, type ViteDevServer } from "vite";
+import type { Page } from "playwright";
+import { startWeb, type Web } from "./harness.ts";
 import { afterAll, beforeAll, beforeEach, afterEach, describe, expect, it } from "vitest";
 
-const WEB = join(import.meta.dirname, "..");
 const PAGE = `<!doctype html><html><head><meta charset="utf-8"></head><body><script type="module">
   import { mount } from "svelte";
   import Desktop from "/src/lib/desktop/Desktop.svelte";
   mount(Desktop, { target: document.body, props: { device: "dev-1", office: "Test office", verifiedAt: null, policy: { stay: "7d", stepUp: "1h" }, desktop: false, onSignedOut: () => {} } });
 </script></body></html>`;
-
-const page = (): Plugin => ({
-  name: "composer-target-page",
-  configureServer(server) {
-    server.middlewares.use((req, res, next) => {
-      if (req.url !== "/") return next();
-      void server.transformIndexHtml("/", PAGE).then(html => { res.setHeader("content-type", "text/html"); res.end(html); }, next);
-    });
-  },
-});
 
 // The page's globals as the fake hub and the checks use them: this file is type-checked without the DOM lib.
 type Socket = new (url: string | URL, protocols?: string | string[]) => unknown;
@@ -90,35 +74,16 @@ function fakeHub() {
 
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
 
-let server: ViteDevServer;
-let browser: Browser;
-let cacheDir: string;
+let web: Web;
 let tab: Page;
 
-beforeAll(async () => {
-  cacheDir = mkdtempSync(join(tmpdir(), "morndo-composer-vite-"));
-  server = await createServer({
-    configFile: false, root: WEB, cacheDir, logLevel: "error", clearScreen: false,
-    plugins: [svelte({ configFile: false }), page()],
-    server: { host: "127.0.0.1", port: 0, hmr: false, watch: null },
-    // No dependency discovery while the page loads: a re-optimization then answers 504 and, without HMR, the page stays
-    // half-loaded. Unbundled ESM from node_modules loads fine.
-    optimizeDeps: { noDiscovery: true, include: [] },
-  });
-  await server.listen();
-  browser = steady(await chromium.launch());               // reloads a page a network change cut (harness.ts)
-}, 60_000);
-
-afterAll(async () => {
-  await browser?.close();
-  await server?.close();
-  rmSync(cacheDir, { recursive: true, force: true });
-});
+beforeAll(async () => { web = await startWeb(PAGE); }, 60_000);
+afterAll(async () => { await web?.close(); });
 
 beforeEach(async () => {
-  tab = await browser.newPage();
+  tab = await web.browser.newPage();
   await tab.addInitScript(fakeHub);
-  await tab.goto(server.resolvedUrls?.local[0] ?? "");
+  await tab.goto(web.url);
 }, 60_000);                                              // the first page load compiles the app; slow on a busy box
 afterEach(async () => { await tab.close(); });
 

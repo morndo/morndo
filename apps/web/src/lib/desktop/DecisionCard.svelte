@@ -10,6 +10,9 @@
   // An answer that may have been typed (the hub's 409 "uncertain": the manager's machine may have typed it; or no answer
   // of the hub's own) keeps its body and request id, and Check again (Try again) sends exactly those again: the hub
   // asks that machine and never types it twice (fleet core §3.1, §7).
+  import { isSessionLaneId } from "@morndo/protocol";
+  import { sessionLaneHref, useSessionLaneLink } from "../session/lane-location.svelte.ts";
+  import { plain } from "../session/plain.ts";
   import CalendarClock from "@lucide/svelte/icons/calendar-clock";
   import CheckCheck from "@lucide/svelte/icons/check-check";
   import CircleCheckBig from "@lucide/svelte/icons/circle-check-big";
@@ -41,6 +44,8 @@
     onOpen?: (item: DecisionItem) => void;
     onMemoryCode?: (noteId: string) => Promise<CodeOutcome>;
   } = $props();
+  const openSessionLane = useSessionLaneLink();
+  function followLane(event: MouseEvent) { if (item?.laneId) openSessionLane(event, item.laneId, item.messageId); }
 
   const own = new AnswerSession(item);
   const session = $derived(given ?? own);
@@ -63,8 +68,10 @@
   // Picking an option opens the confirmation inside the card: keep it in view (the chat may have it at the bottom edge).
   $effect(() => { if (session.mode !== "idle") requestAnimationFrame(() => root?.querySelector(".confirm")?.scrollIntoView({ block: "nearest" })); });
   const showTitle = $derived(!(view.context ?? "").includes(view.title.slice(0, 48)));
+  const sessionAsk = $derived(Boolean(item.laneId) || (view.asker.workerId !== null && isSessionLaneId(view.asker.workerId)));
   const byline = $derived([
-    asker,
+    sessionAsk ? `${view.asker.name} asks you` : asker,
+    sessionAsk ? item.project : null,
     ago(view.askedAt, now),
     card.minutes !== null ? `≈${card.minutes} min` : null,
     card.spend ? "Includes spend" : null,
@@ -121,20 +128,20 @@
   }
 </script>
 
-<article bind:this={root} class="dc {variant} u-{u}" data-decision={item.id} aria-label="Decision: {card.topic}">
+<article bind:this={root} class="dc {variant} u-{u}" data-decision={item.id} aria-label="Decision: {plain(card.topic)}">
   {#if variant === "panel"}
     <div class="top">
       {#if card.headline}
-        <p class="topic" id="topic-{item.id}">{card.topic}</p>
+        <p class="topic" id="topic-{item.id}">{plain(card.topic)}</p>
       {:else}
-        <h3 class="hit"><button type="button" class="headline" aria-haspopup="dialog" aria-expanded={briefOpen} id="topic-{item.id}" onclick={() => onOpen?.(item)}>{card.topic}</button></h3>
+        <h3 class="hit"><button type="button" class="headline" aria-haspopup="dialog" aria-expanded={briefOpen} id="topic-{item.id}" onclick={() => onOpen?.(item)}>{plain(card.topic)}</button></h3>
       {/if}
       {#if card.due !== null && (open || item.status === "answered")}
         <span class="chip" class:bad={u === "overdue"} class:warn={u === "soon"}><CalendarClock size={12} />{dueLabel(card.due, now)}</span>
       {/if}
     </div>
     {#if card.headline}
-      <h3 class="hit"><button type="button" class="headline" aria-haspopup="dialog" aria-expanded={briefOpen} onclick={() => onOpen?.(item)}>{card.headline}</button></h3>
+      <h3 class="hit"><button type="button" class="headline" aria-haspopup="dialog" aria-expanded={briefOpen} onclick={() => onOpen?.(item)}>{plain(card.headline)}</button></h3>
     {/if}
     <p class="byline">{byline}</p>
     {#if card.spend && card.recommended}<p class="rec"><Star size={14} aria-hidden="true" /> Recommended: {card.recommended}</p>{/if}
@@ -149,7 +156,7 @@
       {/if}
     </span>
   </header>
-  {#if showTitle}<h3 class="title">{view.title}</h3>{/if}
+  {#if showTitle}<h3 class="title">{plain(view.title)}</h3>{/if}
   {/if}
   {#if view.answerBy !== "screen" && view.context && view.contextKind === "screen"}
     <!-- What it will run, as the phone card shows it: a session permission's input, whole, above its Allow and Deny
@@ -175,9 +182,9 @@
       <CircleCheckBig size={18} />
       <div>
         <p>
-          {#if d.via === "elsewhere"}Answered on another device: <b>{d.choice.kind === "option" ? d.choice.label : "in words"}</b>
-          {:else if d.via !== "here"}Answered: <b>{d.choice.kind === "option" ? d.choice.label : "in words"}</b>
-          {:else if d.choice.kind === "option"}You chose <b>{d.choice.label}</b>
+          {#if d.via === "elsewhere"}Answered on another device: <b>{d.choice.kind === "option" ? plain(d.choice.label) : "in words"}</b>
+          {:else if d.via !== "here"}Answered: <b>{d.choice.kind === "option" ? plain(d.choice.label) : "in words"}</b>
+          {:else if d.choice.kind === "option"}You chose <b>{plain(d.choice.label)}</b>
           {:else}You answered in words{/if}
           <span class="t">· {clock(d.at)}</span>
         </p>
@@ -199,10 +206,11 @@
     <div class="state done" role="status">
       <CheckCheck size={18} />
       <div>
-        <p>Decided{#if item.decision?.choice.kind === "option"}: <b>{item.decision.choice.label}</b>{/if}{#if item.settledAt}<span class="t">· {clock(item.settledAt)}</span>{/if}</p>
+        <p>Decided{#if item.decision?.choice.kind === "option"}: <b>{plain(item.decision.choice.label)}</b>{/if}{#if item.settledAt}<span class="t">· {clock(item.settledAt)}</span>{/if}</p>
         {#if item.resolution}<p class="sub quote">{item.resolution}</p>{/if}
       </div>
     </div>
+    {#if item.laneId}<a class="btn primary" href={sessionLaneHref(item.laneId, item.messageId)} onclick={followLane}>Open the lane</a>{/if}
   {:else if item.status === "expired"}
     <div class="state done" role="status"><Hourglass size={18} /><p>Expired: nobody answered within a day.</p></div>
   {:else if session.sent}
@@ -210,12 +218,13 @@
   {:else if view.answerBy === "screen"}
     {#if view.options.length}
       <ul class="readonly">
-        {#each view.options as o (o.key)}<li><span class="n">{o.key}</span><span><b>{o.label}</b>{#if o.detail}<small>{o.detail}</small>{/if}</span></li>{/each}
+        {#each view.options as o (o.key)}<li><span class="n">{o.key}</span><span><b>{plain(o.label)}</b>{#if o.detail}<small>{plain(o.detail)}</small>{/if}</span></li>{/each}
       </ul>
     {/if}
     {#if view.context && view.contextKind === "screen"}<pre class="screen">{view.context}</pre>{/if}
     <div class="actions">
-      {#if item.laneId}<a class="btn primary" href="morndo://lane/{item.laneId}">Open the lane</a>
+      {#if item.laneId}<a class="btn primary" href={sessionLaneHref(item.laneId, item.messageId)}
+        onclick={followLane}>Open the lane</a>
       {:else if view.asker.workerId}<button class="btn primary" onclick={() => view.asker.workerId && onOpenScreen(view.asker.workerId)}><SquareTerminal size={16} />Answer in {asker}'s terminal</button>{/if}
     </div>
   {:else if session.mode === "confirm" || session.mode === "words" || session.again}
@@ -227,14 +236,15 @@
         <button type="button" class="btn" disabled={!canAnswer} onclick={() => onOpen?.(item)}>Read and decide ›</button>
       {:else if view.answerBy === "tap"}
         {#each answers as o (o.key)}
-          <button class="btn" class:primary={o.key === recommended} disabled={!canAnswer || session.stale} onclick={() => choose(o.label, { key: o.key })}
+          <button class="btn" class:primary={o.key === recommended} disabled={!canAnswer || session.stale} onclick={() => choose(plain(o.label), { key: o.key })}
             aria-describedby={variant === "panel" ? `topic-${item.id}` : undefined}
-            title={o.key === recommended ? `${o.label} (recommended)` : o.label}>
-            {#if o.key === recommended}<Star size={14} aria-hidden="true" />{/if}{o.label}
+            title={o.key === recommended ? `${plain(o.label)} (recommended)` : plain(o.label)}>
+            {#if o.key === recommended}<Star size={14} aria-hidden="true" />{/if}{plain(o.label)}
           </button>
         {/each}
         {#if canAnswer && !session.stale && !item.id.startsWith("signin-")}<button class="link" onclick={() => writeWords()}>Something else…</button>{/if}
-        {#if item.laneId}<a class="link" href="morndo://lane/{item.laneId}">Open the lane</a>{/if}
+        {#if item.laneId}<a class="link" href={sessionLaneHref(item.laneId, item.messageId)}
+        onclick={followLane}>Open the lane</a>{/if}
         {#if variant === "panel" && canAnswer}<button type="button" class="link" onclick={() => onOpen?.(item)}>{readLabel}</button>{/if}
         {#if canAskCode && revealNow.kind !== "shown"}
           <button type="button" class="link" data-memory-code-ask disabled={revealNow.kind === "asking"} onclick={askCode}>
@@ -303,7 +313,7 @@
   }
   .chip.bad { background: var(--bad-bg); color: var(--bad-fg); }
   .chip.warn { background: var(--warn-bg); color: var(--warn-fg); }
-  .title { margin: 0; font: 700 15px/22px var(--font); overflow-wrap: anywhere; }
+  .title { margin: 0; font: 700 15px/22px var(--font); overflow-wrap: anywhere; color: var(--text); }
   .panel .title { display: -webkit-box; -webkit-line-clamp: 4; line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
   .facts { margin: 0; display: grid; gap: 4px; padding: 8px 10px; border-radius: 6px; background: var(--well); }
   .facts div { display: grid; grid-template-columns: 158px minmax(0, 1fr); gap: 8px; align-items: baseline; }
@@ -313,7 +323,7 @@
   .btn {
     display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 5px 14px; border-radius: 6px; max-width: 100%;
     border: 1px solid var(--outline); background: var(--main-bg); color: var(--text); font: 700 14px/20px var(--font);
-    cursor: pointer; text-align: left;
+    cursor: pointer; text-align: left; text-decoration: none;
   }
   .btn:hover:not(:disabled) { background: var(--row-hover); border-color: var(--border-strong); }
   .btn.primary { background: var(--send); border-color: var(--send); color: var(--send-fg); }

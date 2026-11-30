@@ -19,6 +19,7 @@ import { createHash, randomBytes } from "node:crypto";
 import type { RawData, WebSocket } from "ws";
 import type { Authenticated } from "../application/access-service.ts";
 import type { Attached, Envelope, SubscribeResult } from "../application/session-follow.ts";
+import { restoreSessionAnswer } from "../application/session-asks.ts";
 import type { OpOutcome, SessionLanes } from "../application/session-lanes.ts";
 import { redactSessionFrame } from "./view-redact.ts";
 
@@ -215,9 +216,10 @@ export function relayCockpitSessions(ws: WebSocket, o: RelayOptions): { close(co
     }, () => { inFlight -= 1; if (hasId) fail(id, NO_HOST, "No session host is connected."); });
   };
 
-  const dispatch = (id: unknown, hasId: boolean, method: string, params: Record<string, unknown>) => {
+  const dispatch = (id: unknown, hasId: boolean, method: string, given: Record<string, unknown>) => {
     if (closed) return;
     if (!lanes) { if (hasId) fail(id, NO_HOST, "No session host is connected."); return; }
+    let params = given;
     const sessionId = typeof params.sessionId === "string" ? params.sessionId : "";
     const lane = lanes.lane(sessionId);
     if (!lane) { if (hasId) fail(id, FORBIDDEN, CANNOT); return; }
@@ -238,6 +240,17 @@ export function relayCockpitSessions(ws: WebSocket, o: RelayOptions): { close(co
       }
     }
     if (method === "session.subscribe") { subscribe(lanes, id, hasId, sessionId, lane.node, params); return; }
+    // The client only has the redacted question and choice text. Put an answer back to the runtime's originals
+    // before it is forwarded, and refuse a collision here so nothing is guessed (web slice W4).
+    if (method === "session.answer") {
+      const actionId = typeof params.actionId === "string" ? params.actionId : "";
+      const ask = lanes.openAsk(sessionId, actionId);
+      if (ask) {
+        const restored = restoreSessionAnswer(ask, params.answer);
+        if (!restored.ok) { if (hasId) fail(id, -32602, restored.message); return; }
+        params = { ...params, answer: restored.answer };
+      }
+    }
     forward(lanes, id, hasId, method, sessionId, lane.node, params);
   };
 

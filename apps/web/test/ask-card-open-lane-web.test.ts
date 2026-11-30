@@ -69,8 +69,8 @@ describe("the board's ask card for an ask answered in its lane", () => {
           await tab.close();
         }
       }
-      const opened = { links: 1, href: `morndo://lane/${LANE}`, allow: 0, terminal: 0, errors: [] };
-      expect(seen).toEqual({ questions: opened, long: opened });
+      const opened = { links: 1, href: `/?lane=${LANE}&action=a1`, allow: 0, terminal: 0, errors: [] };
+      expect(seen).toEqual({ questions: opened, long: { ...opened, href: `/?lane=${LANE}&action=a2` } });
     });
   }
 });
