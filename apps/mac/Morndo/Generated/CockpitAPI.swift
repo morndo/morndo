@@ -272,6 +272,12 @@ extension Cockpit {
         var title: String
     }
 
+    /// The Mac's own sign-out: its device session has ended, now or before. Signing out again answers the same.
+    struct AppSignOut: Codable, Hashable, Sendable {
+        /// Always true: the session this token named is over.
+        var ok: Bool
+    }
+
     /// The sheet's step-up page for the session that asked.
     struct AppStepUp: Codable, Hashable, Sendable {
         /// `<hub>/step-up/app?flow=<id>&state=<the app's state>`.

@@ -2334,6 +2334,18 @@ export interface FieldError {
   path: string;
 }
 /**
+ * The Mac's own sign-out: its device session has ended, now or before. Signing out again answers the same.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "AppSignOut".
+ */
+export interface AppSignOut {
+  /**
+   * Always true: the session this token named is over.
+   */
+  ok: boolean;
+}
+/**
  * The sheet's step-up page for the session that asked.
  *
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema

@@ -33,7 +33,7 @@ pub use access::{
     OtherTopicAccess,
 };
 pub use actor::{Actor, ActorKind};
-pub use auth::{AppStepUp, AppStepUpRequest, AppToken, AppTokenRequest, SessionPolicy};
+pub use auth::{AppSignOut, AppStepUp, AppStepUpRequest, AppToken, AppTokenRequest, SessionPolicy};
 pub use brief::{
     Artwork, BriefDecision, BriefTopic, BriefView, Burn, DraftsSummary, OutcomeKind,
     OvernightAction, OvernightOutcome, SpendLine,
