@@ -677,8 +677,13 @@ export class SessionDaemon {
     if ("code" in placed) return fail(placed.code, placed.message);
     const cwd = placed.cwd;
     const made = "made" in placed;
-    const claude = a.model !== undefined || a.effort !== undefined || a.permissionMode !== undefined
-      ? { ...(a.model !== undefined ? { model: a.model } : {}), ...(a.effort !== undefined ? { effort: a.effort } : {}), ...(a.permissionMode !== undefined ? { permissionMode: a.permissionMode } : {}) }
+    const claude = a.model !== undefined || a.effort !== undefined || a.permissionMode !== undefined || a.resume !== undefined
+      ? {
+        ...(a.model !== undefined ? { model: a.model } : {}),
+        ...(a.effort !== undefined ? { effort: a.effort } : {}),
+        ...(a.permissionMode !== undefined ? { permissionMode: a.permissionMode } : {}),
+        ...(a.resume !== undefined ? { resume: a.resume } : {}),
+      }
       : undefined;
     const params: Record<string, unknown> = {
       engine: a.engine, cwd, title: a.title,
