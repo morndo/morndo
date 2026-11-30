@@ -268,6 +268,7 @@ async fn run() {
                     cols,
                     rows,
                 }),
+                idempotency_key: None,
             };
             let result = unwrap(client.request("session.create", &params).await);
             println!(
@@ -337,6 +338,7 @@ async fn run() {
                             session_id: session,
                             action_id: action,
                             answer,
+                            idempotency_key: None,
                         },
                     )
                     .await,
@@ -940,6 +942,7 @@ async fn chat_command(
                 session_id: session.to_owned(),
                 action_id: action.action_id.clone(),
                 answer,
+                idempotency_key: None,
             },
         )
         .await?;

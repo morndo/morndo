@@ -38,6 +38,8 @@ struct LineRef<'a> {
     ko: Option<LogCursor>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cp: Option<&'a Value>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    keys: &'a [(String, Value)],
 }
 
 /// The line of a batch without events: only its cursor and checkpoint.
@@ -47,6 +49,8 @@ struct LineRef0<'a> {
     ko: Option<LogCursor>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cp: Option<&'a Value>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    keys: &'a [(String, Value)],
 }
 
 #[derive(Serialize, Deserialize)]
@@ -61,6 +65,8 @@ struct Line {
     ko: Option<LogCursor>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cp: Option<Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    keys: Vec<(String, Value)>,
 }
 
 /// A line as this runtime reads it.
@@ -70,6 +76,7 @@ struct ReadLine {
     event: Option<Event>,
     ko: Option<LogCursor>,
     cp: Option<Value>,
+    keys: Vec<(String, Value)>,
     /// Whether a part of the line could not be read (and was skipped).
     unreadable: bool,
 }
@@ -107,6 +114,7 @@ fn read_line(text: &str) -> Option<ReadLine> {
             event: line.event,
             ko: line.ko,
             cp: line.cp,
+            keys: line.keys,
             unreadable: false,
         });
     }
@@ -137,12 +145,19 @@ fn read_line(text: &str) -> Option<ReadLine> {
         cursor
     });
     let cp = part("cp");
+    let keys = part("keys").map_or_else(Vec::new, |value| {
+        serde_json::from_value::<Vec<(String, Value)>>(value).unwrap_or_else(|_| {
+            unreadable = true;
+            Vec::new()
+        })
+    });
     Some(ReadLine {
         seq,
         at,
         event,
         ko,
         cp,
+        keys,
         unreadable,
     })
 }
@@ -172,6 +187,8 @@ pub struct Recovered {
     /// How many lines hold a part this runtime cannot read (a later runtime wrote them). They stay on disk; their
     /// events were handed to `visit` as notices.
     pub unreadable: u64,
+    /// The idempotency keys the batches carried, oldest first, each with what its call answered.
+    pub keys: Vec<(String, Value)>,
 }
 
 /// Where one event's line sits in the log file, so it can be read back alone.
@@ -230,6 +247,7 @@ impl EventLog {
             cursor: None,
             checkpoint: None,
             unreadable: 0,
+            keys: Vec::new(),
         };
         let mut index = Vec::new();
         let mut at = 0u64;
@@ -290,6 +308,7 @@ impl EventLog {
             if line.cp.is_some() {
                 recovered.checkpoint = line.cp;
             }
+            recovered.keys.extend(line.keys);
             at += read;
         }
         if at < total {
@@ -334,6 +353,16 @@ impl EventLog {
     /// again. A failed write is cut back off the file, so a short write never leaves a torn line behind; when even
     /// that fails, the next append cuts it first and writes nothing until it has.
     pub fn append_kept(&mut self, batch: &mut Batch) -> io::Result<Vec<(EventEnvelope, EventPos)>> {
+        self.append_keyed(batch, &[])
+    }
+
+    /// Like [`EventLog::append_kept`], and the batch carries the idempotency keys of the calls whose outcome it
+    /// records, each with what the call answered, so they outlive the daemon.
+    pub fn append_keyed(
+        &mut self,
+        batch: &mut Batch,
+        keys: &[(String, Value)],
+    ) -> io::Result<Vec<(EventEnvelope, EventPos)>> {
         if self.torn {
             self.file.set_len(self.length)?;
             self.torn = false;
@@ -360,6 +389,7 @@ impl EventLog {
                 } else {
                     None
                 },
+                keys: if last { keys } else { &[] },
             };
             serde_json::to_writer(&mut bytes, &line).map_err(io::Error::other)?;
             bytes.push(b'\n');
@@ -368,12 +398,14 @@ impl EventLog {
                 len: (bytes.len() - start) as u32,
             });
         }
-        if count == 0 && (batch.cursor.is_some() || batch.checkpoint.is_some()) {
+        if count == 0 && (batch.cursor.is_some() || batch.checkpoint.is_some() || !keys.is_empty())
+        {
             serde_json::to_writer(
                 &mut bytes,
                 &LineRef0 {
                     ko: batch.cursor,
                     cp: batch.checkpoint.as_ref(),
+                    keys,
                 },
             )
             .map_err(io::Error::other)?;

@@ -17,6 +17,9 @@ pub struct Held {
     pub text: String,
     /// The client name of the connection that sent it.
     pub by: String,
+    /// The send's idempotency key, when it had one: a repeat of it finds this message and holds no second copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
 }
 
 fn path(dir: &SessionDir) -> std::path::PathBuf {

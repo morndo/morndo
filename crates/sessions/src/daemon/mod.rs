@@ -57,6 +57,8 @@ pub struct Daemon {
     create_lock: tokio::sync::Mutex<()>,
     last_created: std::sync::Mutex<i64>,
     next_connection: AtomicU64,
+    /// The session each create key made. The key is kept in that session's `meta.json`, so a daemon restart finds it.
+    created: std::sync::Mutex<std::collections::HashMap<String, String>>,
 }
 
 fn invalid(message: impl Into<String>) -> ErrorObject {
@@ -139,8 +141,22 @@ impl Daemon {
         all
     }
 
-    /// Creates a session.
+    /// The session a create key made, while it exists.
+    async fn created_by(&self, key: Option<&str>) -> Option<SessionInfo> {
+        let id = self
+            .created
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(key?)
+            .cloned()?;
+        Some(self.get(&id).await.ok()?.info())
+    }
+
+    /// Creates a session. A repeat of a create key answers the session the first create made, and makes none.
     pub async fn create(&self, mut params: CreateParams) -> Result<SessionInfo, ErrorObject> {
+        if let Some(info) = self.created_by(params.idempotency_key.as_deref()).await {
+            return Ok(info);
+        }
         let cwd = std::path::absolute(&params.cwd)
             .map_err(|e| invalid(format!("cwd is not a path: {e}")))?;
         if !cwd.is_dir() {
@@ -184,6 +200,11 @@ impl Daemon {
             }
         }
         let _creating = self.create_lock.lock().await;
+        // a repeat that came while the first create of its key was running
+        if let Some(info) = self.created_by(params.idempotency_key.as_deref()).await {
+            return Ok(info);
+        }
+        let key = params.idempotency_key.clone();
         let id = match params
             .claude
             .as_ref()
@@ -225,6 +246,12 @@ impl Daemon {
         {
             Ok(handle) => {
                 let info = handle.info();
+                if let Some(key) = key {
+                    self.created
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(key, id.clone());
+                }
                 self.sessions.write().await.insert(id, handle);
                 Ok(info)
             }
@@ -244,6 +271,10 @@ impl Daemon {
         handle.call(|reply| Cmd::Remove { reply }).await?;
         let handle = self.sessions.write().await.remove(id);
         if let Some(handle) = handle {
+            self.created
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|_, made| made != id);
             let dir = SessionDir::new(&self.ctx.data_dir, &handle.id);
             if let Ok(meta) = store_dir::read(&dir) {
                 self.shorts
@@ -441,6 +472,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         create_lock: tokio::sync::Mutex::new(()),
         last_created: std::sync::Mutex::new(0),
         next_connection: AtomicU64::new(1),
+        created: std::sync::Mutex::new(std::collections::HashMap::new()),
     });
     daemon.recover_all().await;
 
@@ -500,6 +532,12 @@ impl Daemon {
                 continue;
             }
             if let Ok(meta) = store_dir::read(&dir) {
+                if let Some(key) = meta.params.idempotency_key.clone() {
+                    self.created
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(key, meta.session_id.clone());
+                }
                 self.shorts
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())

@@ -969,6 +969,10 @@ export interface AnswerParams {
         kind: "rejectPlan";
       };
   /**
+   * Names this call, as `session.send`'s does: a repeat returns the first outcome and answers nothing again.
+   */
+  idempotencyKey?: string | null;
+  /**
    * The session.
    */
   sessionId: string;
@@ -1081,6 +1085,11 @@ export interface CreateParams {
   env?: {
     [k: string]: string | undefined;
   } | null;
+  /**
+   * Names this call. A repeat of a key returns the session the first call made and makes none, also after a daemon
+   * restart: the key is kept with that session. At most 512 bytes, no control characters.
+   */
+  idempotencyKey?: string | null;
   /**
    * Options of the terminal engine; required for it.
    */
@@ -1881,6 +1890,22 @@ export interface InputParams {
   sessionId: string;
 }
 /**
+ * `session.interrupt` params.
+ *
+ * This interface was referenced by `SessionSchemaRoot`'s JSON-Schema
+ * via the `definition` "InterruptParams".
+ */
+export interface InterruptParams {
+  /**
+   * Names this call, as `session.send`'s does: a repeat returns the first outcome and stops nothing again.
+   */
+  idempotencyKey?: string | null;
+  /**
+   * The session.
+   */
+  sessionId: string;
+}
+/**
  * `session.interrupt` result: what the stop did.
  *
  * This interface was referenced by `SessionSchemaRoot`'s JSON-Schema
@@ -2346,6 +2371,10 @@ export interface RestartParams {
     [k: string]: string | undefined;
   } | null;
   /**
+   * Names this call, as `session.send`'s does: a repeat returns the session as it is now and starts nothing again.
+   */
+  idempotencyKey?: string | null;
+  /**
    * The session.
    */
   sessionId: string;
@@ -2420,6 +2449,12 @@ export interface Cursor1 {
  * via the `definition` "SendParams".
  */
 export interface SendParams {
+  /**
+   * Names this call. A repeat of a key the session has seen returns the first outcome and sends nothing again, also
+   * after a daemon restart; the key is kept with the message it sent (the newest 4096 keys of a session). At most
+   * 512 bytes, no control characters.
+   */
+  idempotencyKey?: string | null;
   /**
    * The session.
    */
