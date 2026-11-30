@@ -26,7 +26,7 @@ final class QueueModel {
 
 @MainActor @Observable
 final class DecisionModel {
-    enum Section: Hashable, Sendable { case context, numbers, scenarios, suggestion, nextSteps }
+    enum Section: Hashable, Sendable { case context, proof, numbers, scenarios, suggestion, nextSteps }
     enum Action: Hashable, Sendable { case approve, decline, change, undo }
 
     let id: Cockpit.DecisionId
@@ -85,15 +85,24 @@ final class DecisionModel {
     }
 
     /// The sections this decision has, in the order the page shows them.
-    var sections: [Section] {
-        guard let view else { return [] }
+    var sections: [Section] { view.map(Self.sections(of:)) ?? [] }
+
+    nonisolated static func sections(of view: Cockpit.DecisionView) -> [Section] {
         var found: [Section] = []
         if view.context != nil { found.append(.context) }
+        // A development decision's proof (tests, a fresh review, the staging run, checks), from the decision's own data.
+        if let proof = view.proof, !proof.items.isEmpty || !proof.meta.isEmpty || proof.unchecked != nil { found.append(.proof) }
         if !view.numbers.isEmpty { found.append(.numbers) }
         if view.opportunity != nil || view.risk != nil { found.append(.scenarios) }
         if view.suggestion != nil { found.append(.suggestion) }
         if !view.nextSteps.isEmpty { found.append(.nextSteps) }
         return found
+    }
+
+    /// A part of a proof's line that the page sets in the monospaced face, as the mock-up does: a reference ("#412") or a
+    /// change's size ("9 files, +312 −87").
+    nonisolated static func proofPartIsCode(_ part: String) -> Bool {
+        part.trimmingCharacters(in: .whitespaces).wholeMatch(of: /#\d+/) != nil || part.firstMatch(of: /\+\d+\s*[\x{2212}-]\d+/) != nil
     }
 
     /// The buttons the page shows: none for a reader who may not decide; Undo once it is settled.

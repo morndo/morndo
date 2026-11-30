@@ -109,7 +109,11 @@ their full input before allowing approval. Terminal lanes (New lane's Terminal, 
 
 On a decision, Change something opens the decision's chat beside it with the keyboard in a composer that asks "What
 should change?"; what is sent is the decision's change request (`decision.change`), shown back in the chat. While the
-chat floats open, the decide bar ends left of it.
+chat floats open, the decide bar ends left of it. A decision that proves itself (a development decision's tests, fresh
+review, staging run and checks) shows 02 Proof from its own `proof` record: its boxes, the line under them (a reference
+and a change's size in the monospaced face) and what was not checked; a decision without one shows no proof. Every
+serif page title (a decision's, a lane's, a page the Mac app does not draw yet) has its lines balanced, as CSS's
+`text-wrap: balance` sets them (`BalancedLines`: the narrowest width that keeps its number of lines).
 
 When the hub names no agent as a coding-agent lane's lead, the agent is the one its session's engine runs (Claude for
 the engine `claude`); an engine this app does not know is named by its id as the hub sends it, never another engine's

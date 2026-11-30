@@ -359,7 +359,7 @@ struct ElsewherePage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.Space.sp4) {
-            Text(model.breadcrumb.last ?? model.page.title).style(Styles.h1)
+            PageTitle(text: model.breadcrumb.last ?? model.page.title)
             Prose(text: "This page is not in the Mac app yet. It is in the web app, with the same records.")
         }
         .frame(maxWidth: 680, alignment: .leading)

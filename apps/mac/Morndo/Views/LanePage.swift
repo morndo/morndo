@@ -152,11 +152,7 @@ struct LaneHeader: View {
                 if lane.attached { menu.frame(height: 22) }
             }
             .font(Fonts.sans(Tokens.FontSize.fsXs)).foregroundStyle(Palette.muted)
-            Text(lane.title)
-                .style(narrow ? Self.narrowTitle : Styles.h1)
-                .lineBox(size: narrow ? Tokens.FontSize.fs2xl : Tokens.FontSize.fs4xl, multiple: 1.1, serif: true)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityAddTraits(.isHeader)
+            PageTitle(text: lane.title, narrow: narrow)
                 .accessibilityIdentifier("lane.title")
         }
     }
@@ -194,10 +190,6 @@ struct LaneHeader: View {
     private func openedText(_ opened: String) -> some View {
         Text(opened).lineLimit(1).accessibilityIdentifier("lane.opened")
     }
-
-    /// The title on the narrow page: serif 28 (`.h1{font-size:var(--fs-2xl)}`).
-    static let narrowTitle = TextStyle(font: Fonts.serif(Tokens.FontSize.fs2xl), color: Palette.textHi,
-                                       lineSpacing: Fonts.lineSpacing(size: Tokens.FontSize.fs2xl, multiple: 1.1, serif: true), tracking: -0.56)
 
     /// A terminal lane names its engine where a lane without a session names its lead.
     private var engine: String? {
@@ -282,12 +274,12 @@ struct SessionOverview: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 28) {
             VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
-                LaneSectionLabel(number: 1, title: "What you asked")
+                SectionLabel(number: 1, title: "What you asked")
                 AskedBox(text: overview.request.text)
                 MetaLine(text: overview.request.meta).accessibilityIdentifier("lane.asked.meta")
             }
             VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
-                LaneSectionLabel(number: 2, title: "Where it stands")
+                SectionLabel(number: 2, title: "Where it stands")
                 StatusCard(mark: overview.status.mark, headline: overview.status.headline, detail: overview.status.detail,
                            buttonBeside: metrics.buttonBeside,
                            button: overview.status.answers ? .init(title: "Answer in the chat", id: "lane.answer",
@@ -306,7 +298,7 @@ struct SessionOverview: View {
                 }
             }
             VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
-                LaneSectionLabel(number: 3, title: "Who is on it")
+                SectionLabel(number: 3, title: "Who is on it")
                 CardGrid(count: overview.cards.count, columns: metrics.cardColumns(overview.cards.count)) { index in
                     PersonCard(card: overview.cards[index])
                 }
@@ -333,12 +325,12 @@ struct PlannedLane: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 28) {
             VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
-                LaneSectionLabel(number: 1, title: "What you asked")
+                SectionLabel(number: 1, title: "What you asked")
                 AskedBox(text: view.asked)
                 MetaLine(text: [view.askedMeta.source, view.askedMeta.note].compactMap { $0 }.joined(separator: "  \u{B7}  "))
             }
             VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
-                LaneSectionLabel(number: 2, title: "Where it stands")
+                SectionLabel(number: 2, title: "Where it stands")
                 StatusCard(mark: .dot(Self.tone(view.state)), headline: view.standing.headline, detail: view.standing.detail,
                            buttonBeside: metrics.buttonBeside)
                 if !view.steps.isEmpty {
@@ -354,7 +346,7 @@ struct PlannedLane: View {
             }
             if !view.crew.isEmpty {
                 VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
-                    LaneSectionLabel(number: 3, title: "Who is on it")
+                    SectionLabel(number: 3, title: "Who is on it")
                     CardGrid(count: view.crew.count, columns: metrics.cardColumns(min(3, view.crew.count))) { index in
                         CrewCard(actor: view.crew[index])
                     }
@@ -387,36 +379,6 @@ struct PlannedLane: View {
         case .now: .now
         default: .open
         }
-    }
-}
-
-/// A text on CSS's line box (look round 06): the extra a line box adds to the face's own line height goes between
-/// lines and, halved, above the first and below the last, as the mock-up's lines stand.
-private struct LineBox: ViewModifier {
-    let size: CGFloat
-    let multiple: CGFloat
-    var serif = false
-
-    func body(content: Content) -> some View {
-        let extra = Fonts.lineSpacing(size: size, multiple: multiple, serif: serif)
-        content.lineSpacing(extra).padding(.vertical, extra / 2)
-    }
-}
-
-private extension View {
-    func lineBox(size: CGFloat, multiple: CGFloat, serif: Bool = false) -> some View {
-        modifier(LineBox(size: size, multiple: multiple, serif: serif))
-    }
-}
-
-/// A section's name on the lane page (`.label`): its number and its serif italic name on the 21-point name's 1.15 line.
-private struct LaneSectionLabel: View {
-    let number: Int
-    let title: String
-
-    var body: some View {
-        SectionLabel(number: number, title: title)
-            .padding(.vertical, Fonts.lineSpacing(size: Tokens.FontSize.fsXl, multiple: Tokens.LineHeight.lhTight, serif: true) / 2)
     }
 }
 
