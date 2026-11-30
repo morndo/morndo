@@ -12,11 +12,15 @@ final class LaneModel {
     struct Resolution: Identifiable {
         let id: String
         let words: String
+        /// The tool call the request was about, when this app saw the request.
+        var about: String? = nil
     }
 
     let id: Cockpit.LaneId
     private let hub: any Hub
     private let onUnavailable: @MainActor (LaneModel) -> Void
+    /// The workspace's people as the window knows them now, to name who answered or wrote.
+    let people: @MainActor () -> PersonNames
     private var relay: (any LaneRelay)?
     private var generation = UUID()
     private var closed = false
@@ -45,21 +49,44 @@ final class LaneModel {
     private(set) var older = false
     private(set) var paging = false
     private(set) var screen: SessionAPI.ScreenSnapshot?
+    /// The session as the runtime describes it: its folder (paths are shown relative to it), its title, when it began.
+    private(set) var session: SessionAPI.SessionInfo?
+    /// When this app first saw each item, from the event that brought it (snapshots carry no times).
+    private(set) var times: [String: SessionAPI.Timestamp] = [:]
+    /// How long each thinking block took, in seconds, when this app saw it start and end.
+    private(set) var thinkingSeconds: [String: Int] = [:]
+    /// When this app saw a thinking block start (only then can it say how long it took).
+    private var thinkingStarted: [String: SessionAPI.Timestamp] = [:]
+    /// The models Claude Code offered when the session started, when this app saw it start.
+    private(set) var models: [SessionAPI.ServerModel] = []
     var queued: Bool { LaneQueue.showsNote(items: transcript.items, state: state) }
     private(set) var failure: String?
     private(set) var lifecyclePending = false
     /// Bumped after Start so the composer takes the keyboard once it is on screen.
     private(set) var composerFocusNonce = 0
+    /// Bumped by the page's "Answer in the chat": the chat's conversation goes to its end and its requests to the first.
+    private(set) var answerNonce = 0
     var draft = LaneDraft()
+    /// The conversation's tool rows' words, kept across the builds that every streamed piece makes.
+    let toolSummaries = ToolSummaryCache()
+    /// The conversation built last and what it was built from (`conversation(me:people:)`).
+    @ObservationIgnored var conversationKept: (inputs: ConversationInputs, conversation: LaneConversation)?
 
-    init(hub: any Hub, id: Cockpit.LaneId, onUnavailable: @escaping @MainActor (LaneModel) -> Void = { _ in }) {
+    init(hub: any Hub, id: Cockpit.LaneId, onUnavailable: @escaping @MainActor (LaneModel) -> Void = { _ in },
+         people: @escaping @MainActor () -> PersonNames = { PersonNames() }) {
         self.hub = hub
         self.id = id
+        self.people = people
         self.onUnavailable = onUnavailable
     }
 
     var isOffline: Bool { hubOffline || relayState == .offline || (relayOpened && relayState == .reconnecting) }
+    /// The hub's time now, or this Mac's before the hub has said.
+    var hubNow: Date { hub.hubNow ?? Date() }
     var terminal: Bool { view?.session?.engine == .pty }
+    /// A lane run by a coding agent: its page is the overview and its conversation is the chat's (look round 06, LD2a).
+    /// A terminal lane keeps its terminal on the page; a lane without a session keeps the hub's thread in the chat.
+    var converses: Bool { view?.session != nil && !terminal }
     var canType: Bool { attached && !ending && state != .starting }
     var ending: Bool { state == .exited || state == .failed }
     var canInterrupt: Bool { attached && !terminal && (state == .running || state == .waiting) }
@@ -141,6 +168,8 @@ final class LaneModel {
         state = nil
         resolved = []
         clearSession()
+        session = nil
+        models = []
     }
 
     private func clearSession() {
@@ -195,9 +224,13 @@ final class LaneModel {
             attached = true
             sequence = snapshot.session.lastSeq
             state = snapshot.session.state
+            session = snapshot.session
             transcript.replace(with: snapshot.items)
+            #if DEBUG
+            if let turns = DebugConversation.turns { transcript.prepend(DebugConversation.items(turns: turns)) }
+            #endif
             if !resolved.isEmpty {
-                transcript.restoreOutcomes(resolved.map(\.words), marker: LaneTranscript.outcomeMarker)
+                transcript.restoreOutcomes(resolved.map { (words: $0.words, about: $0.about) }, marker: LaneTranscript.outcomeMarker)
             }
             actions = snapshot.pendingActions.sorted { $0.requestedAt.rawValue < $1.requestedAt.rawValue }
             wholeActions = wholeActions.filter { actionID, request in
@@ -228,12 +261,18 @@ final class LaneModel {
     }
 
     func apply(_ event: SessionAPI.Event, at: SessionAPI.Timestamp = "2026-01-01T00:00:00.000Z", sessionId: String = "") {
+        noteTime(of: event, at: at)
         transcript.apply(event, at: at)
         switch event {
         case .state(let update):
             state = update.state
-        case .exited:
+        case .exited(let exit):
             if !ending { state = .exited }
+            // How it ended, for the page's "It stopped." (the snapshot carries it; the live event too).
+            if var info = session {
+                info.exit = SessionAPI.ExitInfo(at: at, code: exit.code, signal: exit.signal)
+                session = info
+            }
         case .turnCompleted:
             turn += 1
         case .actionRequested(let request):
@@ -243,17 +282,18 @@ final class LaneModel {
                 actions.append(request.action)
             }
         case .actionResolved(let result):
+            let about = actions.first { $0.actionId == result.actionId }?.toolUseId
             actions.removeAll { $0.actionId == result.actionId }
             wholeActions[result.actionId] = nil
             actionFailures.remove(result.actionId)
-            let words: String
-            switch result.resolution {
-            case .cancelled: words = "Request cancelled."
-            case .withdrawn: words = "Request withdrawn."
-            default:
-                words = result.by.map { "Answered by \(Self.person($0))." } ?? "Request answered."
+            noteResolved(id: result.actionId, words: Self.outcome(result, people: people()), about: about)
+        case .claudeReady(let ready):
+            models = ready.models
+        case .claudeSettings(let settings):
+            if let model = settings.model, var info = session {
+                info.claude = SessionAPI.ClaudeInfo(model: model, permissionMode: settings.permissionMode ?? info.claude?.permissionMode)
+                session = info
             }
-            noteResolved(id: result.actionId, words: words)
         case .output(let output):
             if let bytes = Data(base64Encoded: output.data) {
                 if let terminalSink { terminalSink(.output(bytes)) }
@@ -267,16 +307,100 @@ final class LaneModel {
         }
     }
 
-    private static func person(_ id: String) -> String {
-        LaneApproval.label(id.split(separator: "-").map { $0.capitalized }.joined(separator: " "))
+    /// Who answered a request and how, in words for the line drawn on the call it was about: "Answered by you.",
+    /// "Allowed by Lea Brandt.", named as the workspace names them.
+    static func outcome(_ result: SessionAPI.EventActionResolved, people: PersonNames = PersonNames()) -> String {
+        let who = result.by.map { " by \(people.inSentence($0))" } ?? ""
+        switch result.resolution {
+        case .cancelled: return "Request cancelled."
+        case .withdrawn: return "Request withdrawn."
+        case .allowed: return "Allowed\(who)."
+        case .denied: return "Denied\(who)."
+        case .approved: return "Plan approved\(who)."
+        case .rejected: return "Plan sent back\(who)."
+        case .answered, .unknown: return result.by.map { "Answered by \(people.inSentence($0))." } ?? "Request answered."
+        }
     }
 
-    private func noteResolved(id: String, words: String) {
-        resolved.append(Resolution(id: id, words: words))
-        transcript.recordOutcome(words, marker: LaneTranscript.outcomeMarker)
+    private func noteResolved(id: String, words: String, about: String?) {
+        resolved.append(Resolution(id: id, words: words, about: about))
+        transcript.recordOutcome(words, marker: LaneTranscript.outcomeMarker, about: about)
+    }
+
+    /// The time an item first came, and how long a thinking block took. Kept by item id across snapshots.
+    private func noteTime(of event: SessionAPI.Event, at: SessionAPI.Timestamp) {
+        let id: String?
+        switch event {
+        case .itemStarted(let start):
+            id = start.itemId
+            if start.kind == .thinking, thinkingStarted[start.itemId] == nil { thinkingStarted[start.itemId] = at }
+        case .itemDelta(let delta): id = delta.itemId
+        case .itemCompleted(let completed):
+            id = Self.itemID(completed.item)
+            if case .thinking(let thinking) = completed.item, thinkingSeconds[thinking.itemId] == nil,
+               let began = thinkingStarted[thinking.itemId].flatMap(Self.date), let ended = Self.date(at) {
+                thinkingSeconds[thinking.itemId] = max(1, Int(ended.timeIntervalSince(began).rounded()))
+            }
+        default: id = nil
+        }
+        if let id, times[id] == nil { times[id] = at }
+    }
+
+    private static func itemID(_ item: SessionAPI.Item) -> String? {
+        switch item {
+        case .user(let value): value.itemId
+        case .assistant(let value): value.itemId
+        case .thinking(let value): value.itemId
+        case .toolUse(let value): value.itemId
+        case .toolResult(let value): value.itemId
+        case .notice(let value): value.itemId
+        case .compaction(let value): value.itemId
+        case .unknown: nil
+        }
+    }
+
+    private static let fractional: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }()
+    private static let whole = ISO8601DateFormatter()
+
+    static func date(_ timestamp: SessionAPI.Timestamp) -> Date? {
+        fractional.date(from: timestamp.rawValue) ?? whole.date(from: timestamp.rawValue)
+    }
+
+    /// When an entry came: from the event that brought it, or for the conversation's first message the session's
+    /// own start.
+    func time(of entry: LaneTranscript.Entry) -> Date? {
+        if let at = times[entry.id] { return Self.date(at) }
+        if !older, let session, entry.kind == .user, entry.parent == nil,
+           transcript.items.first(where: { $0.kind == .user && $0.parent == nil })?.id == entry.id {
+            return Self.date(session.createdAt)
+        }
+        return nil
+    }
+
+    /// The lane's title (look slice, LD2): the session's own summary title when it has one, else the first line of the
+    /// first message, cut at a word.
+    var title: String {
+        let first = older ? nil : transcript.items.first { $0.kind == .user && $0.parent == nil }?.text
+        return LaneTitle.pick(sessionTitle: session?.title, firstMessage: first ?? view?.title, laneTitle: view?.title ?? "Lane")
+    }
+
+    /// The lane's folder on its host.
+    var folder: String? { session?.cwd }
+
+    func setModel(_ model: String) async {
+        guard attached, !isOffline, let relay, let session = view?.session?.sessionId else { return }
+        do { _ = try await relay.call("session.setModel", SessionAPI.SetModelParams(model: model, sessionId: session)) }
+        catch { failure = "The model could not be changed. Try again." }
     }
 
     func armComposer() { composerFocusNonce += 1 }
+
+    /// "Answer in the chat": the chat shows the newest of the conversation and the first open ask.
+    func requestAnswer() { answerNonce += 1 }
 
     func history() async {
         guard older, !paging, let relay, let session = view?.session?.sessionId,

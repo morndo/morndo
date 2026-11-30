@@ -1,0 +1,90 @@
+{
+  "session": {
+    "engine": "claude",
+    "host": "local",
+    "sessionId": "session-orchard",
+    "state": "running"
+  },
+  "id": "lane-orchard-call",
+  "topicId": "partnerships",
+  "title": "Write the call plan for the orchard partner call in notes/plan.md. Ask me which partner first.",
+  "state": "ok",
+  "stateWord": "Working",
+  "lead": {
+    "id": "notetaker",
+    "name": "Notetaker",
+    "shortName": "Notetaker",
+    "kind": "agent",
+    "avatar": "N",
+    "role": null,
+    "state": "new",
+    "word": "Leads",
+    "text": "Reading your ask",
+    "skill": null,
+    "engine": "Auto",
+    "record": null
+  },
+  "waitsFor": null,
+  "next": null,
+  "afterNext": null,
+  "decisionId": null,
+  "short": null,
+  "ask": null,
+  "shortAfter": null,
+  "recommendation": null,
+  "yours": null,
+  "checks": [],
+  "delay": null,
+  "approveLabel": null,
+  "after": null,
+  "asked": "Write the call plan for the orchard partner call in notes/plan.md. Ask me which partner first.",
+  "askedMeta": {
+    "source": "You to the Manager",
+    "note": "Filed under Partnerships. Notetaker leads."
+  },
+  "status": "The session is running.",
+  "standing": {
+    "headline": "Working",
+    "detail": "The session is running."
+  },
+  "acts": [],
+  "thumbs": [],
+  "steps": [
+    { "kind": "now", "text": "Set what done means", "who": "Notetaker", "doneAt": null },
+    { "kind": "todo", "text": "Do the work", "who": "Notetaker", "doneAt": null },
+    { "kind": "todo", "text": "Check and report back", "who": "Manager", "doneAt": null }
+  ],
+  "doneNote": "The lead sets the steps before it starts.",
+  "crew": [
+    {
+      "id": "notetaker",
+      "name": "Notetaker",
+      "shortName": "Notetaker",
+      "kind": "agent",
+      "avatar": "N",
+      "role": null,
+      "state": "new",
+      "word": "Leads",
+      "text": "Reading your ask",
+      "skill": null,
+      "engine": "Auto",
+      "record": null
+    }
+  ],
+  "made": [],
+  "handover": null,
+  "fresh": true,
+  "openedAt": "2026-11-16T09:12:00+01:00",
+  "closedAt": null,
+  "attachment": null,
+  "model": null,
+  "chain": false,
+  "reminder": null,
+  "nextAt": null,
+  "afterNextAt": null,
+  "tries": null,
+  "scheduleId": null,
+  "groupId": null,
+  "waitsOnResource": null,
+  "leadName": null
+}

@@ -20,6 +20,14 @@ struct MorndoApp: App {
         // The app restores what it needs itself (its own store), so it opts out of AppKit's restoration (evidence: the
         // unified log shows launchedByLS=0 on those launches; with this default the window opens in every launch mode).
         UserDefaults.standard.register(defaults: ["ApplePersistenceIgnoreState": true])
+        // The design's text is drawn without macOS's font smoothing (the mock-up's `-webkit-font-smoothing:
+        // antialiased`): with it, every stroke of the same face, size and weight draws about a quarter heavier (look
+        // round 07 measured the same word in the mock-up, the app, and Core Text with smoothing on and off). This is the
+        // app's own default, in its registration domain, never the system's setting; a launch can still override it.
+        UserDefaults.standard.register(defaults: ["AppleFontSmoothing": 0])
+        #if DEBUG
+        PerfProbe.startIfRequested()
+        #endif
         Fonts.register()
         let options = LaunchOptions.parse(CommandLine.arguments)
         self.options = options
@@ -45,11 +53,13 @@ struct MorndoApp: App {
                     .frame(minWidth: 860, minHeight: 560)
                     .background(WindowConfigurator(size: options.windowSize, store: store, restore: !options.resetState))
                     .preferredColorScheme(.dark)
+                    .motionScope()
                     .onOpenURL { url in Task { await model.open(url: url) } }
                     .onChange(of: model.waitingLanes, initial: true) { _, _ in attention.update(model) }
                     .task {
                         await model.start()
                         #if DEBUG
+                        DebugSnapshots.recordPressIfRequested()
                         DebugSnapshots.runIfRequested(model: model)
                         #endif
                     }
@@ -69,13 +79,25 @@ struct MorndoApp: App {
                     .keyboardShortcut("j", modifiers: .command)
             }
             CommandGroup(after: .sidebar) {
-                Button("Show or Hide Sidebar") { model.sidebarVisible.toggle() }
+                Button("Show or Hide Sidebar") { model.toggleSidebar() }
                     .keyboardShortcut("s", modifiers: [.command, .control])
             }
             CommandGroup(replacing: .appSettings) {
                 Button("Hub Address\u{2026}") { model.addressSheetOpen = true }
                     .keyboardShortcut(",", modifiers: .command)
             }
+            #if DEBUG
+            if DebugConversation.commands {
+                CommandMenu("Debug") {
+                    Button("Stream a Long Answer") {
+                        if let lane = model.conversationLane { Task { await DebugConversation.stream(into: lane) } }
+                    }
+                    .keyboardShortcut("l", modifiers: [.command, .option, .control])
+                    Button("Sweep the Conversation") { DebugSweep.shared.start() }
+                        .keyboardShortcut("w", modifiers: [.command, .option, .control])
+                }
+            }
+            #endif
         }
     }
 }

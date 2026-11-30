@@ -1,8 +1,9 @@
 # Morndo for Mac
 
 SwiftUI and AppKit over a Rust core reached through UniFFI ([ADR-0045](../../docs/adr/0045-mac-app-swiftui-over-rust-core.md)).
-The app draws the cockpit's shell, sidebar, brief, Decide and decision page, the ⌘K palette and the floating chat from the
-cockpit API; the hub (or `apps/cockpit-standin`) computes every view.
+The app draws the cockpit's shell, sidebar, brief, Decide and decision page, New lane (the ⌘K palette), every lane's page
+(the mock-up's overview) and the chat, floating or kept as a sidebar, from the cockpit API; the hub (or
+`apps/cockpit-standin`) computes every view.
 
 ## Build
 
@@ -62,6 +63,29 @@ dismiss it or act again.
 The Swift listener handles one feed signal at a time. The Rust core collapses a backlog into a request to read
 everything again. The hub address notice uses HTTP responses to distinguish a missing cockpit from a lost connection.
 
+## The hub's pages
+
+The topic or project page, Drafts, Skills and Settings are each one view of the hub (`/topics/<id>`, `/drafts`,
+`/skills`, `/settings`). Morndo reads the view when the page opens and again when the feed says it changed: a topic's
+page on topic, lane, decision, guardrail and forecast events; Drafts on `drafts.changed`; Skills on `skills.changed`;
+Settings on prefs, module and decision-right events.
+
+- A topic with a goal is the mock-up's overview: the verdict and its three numbers, the trajectory, the rows (deals,
+  channels, pages) beside Needs you, the funnel, the guardrails as meters, then the recovery plan, the details and the
+  history, closed until opened. A project is the development page: what stops it, the lanes' agents and the tasks this
+  week. A topic without a goal shows its glance.
+- The pages send the contract's commands. Needs you's approve is `decision.approve`, offered only with the hub's
+  label; once the decision is taken, the hub names it by its `done` and Undo is `decision.undo`. A stuck project's way
+  on is `lane.act` with the action's id, and an action with a target opens it. A guardrail's switch is `guardrail.set`.
+  Add key and Sign in are `connection.connect`. A skill's Run opens New lane with the skill typed. How often and
+  Between briefs are `prefs.set`. Who decides is `decisionRight.set`; handing a risky decision to the agent first asks
+  for a daily limit (5, 20 or 60). The glass is `prefs.set` with the theme's glass, and the chat's place works as Keep
+  as a sidebar does.
+- Settings has no colour themes. The Mac app draws Ink only, so a colour picked there could not show in this window.
+- The pages set CSS's line heights on the line TextKit draws (`cssLine`). TextKit rounds a face's ascent and descent
+  to whole points each (a line of 14-point Schibsted Grotesk is 18 points, not 17.28), so the spacing is taken from
+  that and a page's rhythm holds over many lines.
+
 ## Session relay
 
 `SessionRelay` opens and initializes a viewer's connection to `/api/cockpit/sessions`. Use `call` with JSON
@@ -75,13 +99,79 @@ listener backlog triggers a snapshot for the affected session. Close 1013 trigge
 the connection. A revoked or failed restored subscription reports `session.unsubscribed`. Close the relay when
 changing viewers or leaving the hub.
 
-Open a lane from the sidebar. The conversation follows the newest item until you scroll up. Use **Show earlier**
-to load older items and **Jump to latest** to resume following. Return sends a message, Shift-Return inserts a line
-break, and ⌘. interrupts the current turn. If a send fails, its text stays in the composer for retry.
+Open a lane from the sidebar. Every lane's page is the mock-up's overview: the header (the topic or project, the state,
+who leads, when it opened, the title, and the quiet "…" menu with Stop and Restart), then 01 What you asked, 02 Where it
+stands, 03 Who is on it. A lane run by a coding agent says all three from its session: the message it was filed with and
+who sent it to whom and when; its state in one sentence (working with its latest step, waiting with the ask in one line
+and **Answer in the chat**, done with its last result line, stopped or failed with Restart in the menu); the agent's own
+latest to-do list (its TodoWrite: a check, a dot, a ring, who and when each row last changed), or one quiet line when it
+wrote none; and a card for the agent (its engine and model) and one for you. A lane without a session shows what the hub
+says; a terminal lane keeps its terminal under the header.
 
-New lanes can use Claude Code or a terminal. Claude Code questions and approvals stay above the composer while
-you work. Cut approval requests load their full input before allowing approval. Terminal lanes use SwiftTerm to
-draw the remote PTY's saved screen and forward its keyboard input and window size.
+A coding-agent lane's conversation is the chat panel's: the Chat button or ⌘J opens it, and **Answer in the chat** opens it
+at the open ask, which is answered there (the page never answers one). The panel is as wide as an 80-column diff needs,
+which also keeps the permission bar's three buttons on one row: 698 points floating and at least that kept as a sidebar
+(`ChatWidth`: the panel's 16-point sides, a turn's 34-point indent, the diff's gutter and 80 columns of 12-point SF Mono);
+a narrower page takes the chat less its margins, and a sidebar yields down to the workspace's chat width where the page
+would keep less than 320 points. Under 860 points the page takes the mock-up's narrow rules (18-point sides, a 28-point
+title, a step's who under its words). The conversation follows the newest item until you scroll up. Use **Show
+earlier** to load older items and **Jump to latest** to resume following. Return sends a message, Shift-Return inserts a
+line break, and ⌘. interrupts the current turn; while a turn runs and the composer is empty, its round button is Stop. If
+a send fails, its text stays in the composer for retry. Each tool call is one line in words that opens to what it did
+(the diff, the command and its output); paths show relative to the lane's folder.
+
+New lane (the sidebar's row or ⌘K) is the mock-up's palette: say what you want done and press Return to file it as its
+own lane; the palette stays open for the next one and Escape closes it. Return files what was typed even when the words
+find a row; an arrow key picks a row, and Return then makes its choice. Tab chooses the next engine the lanes run: Auto
+(the hub chooses), the hub's Claude Code (Claude in go-to-market) and Terminal. The hub's other engines stay on the list
+with "Not in lanes yet" and cannot be chosen, because a lane runs in Claude Code whatever model it names. A topic's row
+files the next lanes under that topic (its page opens New lane with it chosen), and "/" lists the skills (Return runs the
+selected one). Claude Code questions and approvals stay above the chat's composer while you work. Cut approval requests load
+their full input before allowing approval. Terminal lanes (New lane's Terminal, or any client filing with the engine
+`pty`) use SwiftTerm to draw the remote PTY's saved screen and forward its keyboard input and window size.
+
+On a decision, Change something opens the decision's chat beside it with the keyboard in a composer that asks "What
+should change?"; what is sent is the decision's change request (`decision.change`), shown back in the chat. While the
+chat floats open, the decide bar ends left of it. A decision that proves itself (a development decision's tests, fresh
+review, staging run and checks) shows 02 Proof from its own `proof` record: its boxes, the line under them (a reference
+and a change's size in the monospaced face) and what was not checked; a decision without one shows no proof. Every
+serif page title (a decision's, a lane's, a page the Mac app does not draw yet) has its lines balanced, as CSS's
+`text-wrap: balance` sets them (`BalancedLines`: the narrowest width that keeps its number of lines).
+
+When the hub names no agent as a coding-agent lane's lead, the agent is the one its session's engine runs (Claude for
+the engine `claude`); an engine this app does not know is named by its id as the hub sends it, never another engine's
+name (`LaneOverview.agentName`, `engineName`).
+
+Long conversations: the chat draws a lane's newest 24 turns (a turn is one author's run of messages), then a stretch
+kept near 48 that moves with you a dozen turns at a time: earlier ones come in as you near the top, and the latest, out
+of sight below, let go in a move of their own; and back down. The lines you are on stay where they are, put back from
+the height each move adds or takes away (`TimelineWindow`); the stack is eager, so every turn it draws has its exact
+height. The lane keeps the conversation it built while nothing it is built from changes, and the view compares it by
+identity. A tool row's words (an edit's line counts come from a diff) are worked out once per call and kept across the
+builds every streamed piece makes (`ToolSummaryCache`). The turning ring is turned by Core Animation (`MotionRing`), so
+a ring on screen costs the main thread nothing between frames.
+
+Debug builds only: `MORNDO_DEBUG_PERF=<file>` writes the main run loop's busy portions (as Apple's hang reporting
+measures them) and timed steps to that file and as signposts (`PerfProbe`); `MORNDO_DEBUG_LONG_LANE=<n>` gives every
+session lane n made-up turns before its own; with either set, a Debug menu streams an answer into the open
+lane (Control-Option-Command-L) and sweeps its conversation to the oldest turn and back (Control-Option-Command-W), and
+the debug script's steps `sweep`, `stream` (`stream:<words>` also types the words into the composer, a key every 60 ms)
+and `wait:<seconds>` do the same without automation (`MORNDO_DEBUG_DIR=-` draws nothing after each step).
+`MorndoUITests/ConversationSpeedTests` locks round 06's freeze (tall turns beside short ones, the chat narrowed and
+scrolled: the main run loop idle again within 2 s) and, with `TEST_RUNNER_MORNDO_SPEED=1`, measures the budgets on a
+lane of 400 turns: the chat's opening (XCTOSSignpostMetric on the "Chat open" signpost), a streamed answer, scroll
+gestures and the sweep, by keys and the window's coordinates (XCTest's accessibility snapshots time out next to 400
+turns). Typing while it streams is measured by the debug script's `stream:<words>`, without automation.
+
+The Manager (its sidebar row) is the mock-up's page: its intro, Everything in motion (every open lane, the most urgent
+first, with its topic or project, lead, state and next report; a lane's title and its topic open their pages), What
+lanes share, What you told it last (each ask with when, where and where it went, and Open), and "Tell the Manager what
+to do" at its foot, which files a lane as the brief's composer does. The Decide list is the mock-up's "Yours to decide"
+card: "4 open · about 10 minutes", each decision with its topic, when it is due and why it is yours, its title and what
+it is about (from the brief's card of it), Open brief and Approve; a settled one says how it was settled.
+
+The app draws its text without macOS's font smoothing, as the design does: it registers its own default
+`AppleFontSmoothing` 0 at launch (never the system's setting).
 
 Status-only readers have no lane rows, and links to lanes outside their access return to the shell with a quiet
 notice. If access is revoked while a lane is open, the app clears the lane and returns to the previous page.
@@ -91,3 +181,73 @@ notice. If access is revoked while a lane is open, the app clears the lane and r
 `scripts/standin-proxy.mjs` (a controllable proxy in front of a stand-in: pause, resume, down, up, feed off) and
 `scripts/standin-clocked.mjs` (a stand-in whose demo clock starts at a chosen time) are started by
 `MorndoUITests/Round3Support.swift` and stopped when the test ends.
+
+## Look captures
+
+The look rounds compare the app with the mock-up frames (1360 x 860). Two kinds of capture:
+
+- Drawn, debug builds only: `MORNDO_DEBUG_SCRIPT=<steps> MORNDO_DEBUG_DIR=<dir>` draws the window after each step of a
+  comma list: `brief`, `decide`, `decision:<id>`, `chat`, `palette`, `type:<text>`, `close`, `approve:<id>`,
+  `open:<place>` (`brief`, `decide`, `manager`, `settings`, `skills`, `drafts`, `decision/<id>`, `lane/<id>`,
+  `topic/<id>`, with `gtm/` or `dev/` before it for a module), `newlane`, `change` (Change something on the open
+  decision), `answer` (the lane page's Answer in the chat) and `dock` (the chat kept as a sidebar, or floating again). It
+  needs no screen recording, and it cannot show what lies behind the window.
+- Real: `scripts/look-capture.sh <derived-data-dir> <out-dir>` runs `MorndoUITests/LookCaptureTests` and saves
+  screenshots of Morndo's own window in each state (the stand-in's go-to-market workspace, decision `d1`, lane
+  `outreach-wave-2`), so the sidebar's glass shows what is behind the window. The test skips itself unless the runner
+  gets `TEST_RUNNER_MORNDO_LOOK_DIR`; Xcode's UI test runner may not write outside its container, so the frames travel as
+  attachments of the test result and the script exports them.
+- A coding-agent lane, real: with `MORNDO_SESSIONS_BIN` set, the same script starts a session daemon whose agent is
+  `scripts/look-claude.mjs` (a scripted Claude Code that plays one made-up lane: thinking, markdown with a code block, a
+  tool call of each kind, a question, a to-do list, a permission for an edit, a slow last answer) and two stand-ins on it
+  (go-to-market and development), and `MorndoUITests/LookChatCaptureTests` saves frames 80 and up: the page while the
+  lane waits on its question and the chat at the ask, the page while it waits on the permission, the chat at the ask
+  floating and kept as a sidebar, the running turn kept as a sidebar, then the page and the chat floating, the page and
+  the chat once done and an edit opened to its diff, the page and the chat once stopped from the "…" menu; in
+  development the page at the question, its chat, and a lane without a session. On a build where the conversation is the
+  page (before look round 06) the same test takes the same states there. `LOOK_XCTESTRUN=<file.xctestrun>` runs another
+  build's app and tests the same way (`xcodebuild build-for-testing` of an earlier commit with this test added), for the
+  before frames.
+- New lane, real: `MorndoUITests/LookNewLaneCaptureTests` saves frames 30 to 34 (go-to-market) and 40 to 44
+  (development): New lane opened from the sidebar, with an ask typed, with "/" typed, with a topic chosen, and after
+  filing one lane, still open. On a build with the old sheet it takes the same states in the sheet.
+- The Manager and the Decide list, real: `MorndoUITests/LookRestCaptureTests` saves frames 16 to 19 (the go-to-market
+  Manager scrolled to its end, the development Manager at rest and at its end, the development Decide list).
+- The topic and project pages, Drafts, Skills and Settings, real: `MorndoUITests/LookPagesCaptureTests` saves frames 20
+  to 29 and 75 to 77: the go-to-market topic Partnerships and the development project Web app, each at its top and its
+  end, Drafts, Skills and Settings in both modules, at the top and the end.
+- Replying to a decision and the palette's choices, real: `MorndoUITests/LookDecisionCaptureTests` saves frames 49 to 59
+  (decision `d1` approved, with the chat closed and floating, Change something with words typed and sent, the chat kept
+  as a sidebar and Change something beside it, the chat floating in a 900 x 760 window, the development module's
+  decision) and 60 to 65 and 70 to 73 (New lane at rest, with words typed, an arrow key after them, Tab twice, a click on
+  an engine the lanes cannot run, "/" with an arrow key).
+
+## Motion and Reduce Motion
+
+`Morndo/Design/Motion.swift` is the only place that builds an animation or a transition for a view. Views ask for a kind
+of motion by name (`.motionAnimation(.sidebar, value:, by:)`, `.motionTransition(.floatingChat)`, `.motionPress(_:)`,
+`Motion.perform(.disclosure, motion) { }`), and the plan for the setting, and for what started the change, says what it
+is. With Reduce Motion off (the owner's motion rules, 29 November): a panel moved from the keyboard (⌃⌘S, ⌘J, Escape, a
+control pressed with Space) snaps, and the same move started by a click eases out in 0.18 seconds on
+`timingCurve(0.23, 1, 0.32, 1)` (the sidebar, the chat kept as a sidebar, the floating chat and the decide bar beside
+it); the chat scrolls to someone else's new message in 0.18 seconds on the same curve and is at the person's own message
+at once; the brief's
+done note fades in 0.15 seconds without moving; the rest is the motion the app was drawn with. The chat's scroll is
+AppKit's (`Motion.scroll`: `NSAnimationContext` on the clip view, `ChatScroller` waits for the new row), because on
+macOS SwiftUI's `scrollTo` inside `withAnimation` runs AppKit's own smooth scroll whatever the animation's curve and
+length; "Answer in the chat" keeps that scroll (`askScroll`). The model notes what started each panel move from AppKit's
+current event (`AppModel.panelTrigger`, `Motion.Trigger.current()`). With Reduce Motion on: no slide, scale or animated
+width or height, fades of 0.2 seconds at most (none for a key's move), a jump for the chat's scroll, a tint for a press,
+a still ring for the starting spinner. A lane's conversation follows its newest words without animation, as they stream.
+The setting is the system's (`accessibilityReduceMotion`), read once at the window's root (`motionScope()`) and handed
+down as `\.motion`. `MorndoUITests/PanelMotionTests` tells a key's move from a click's in the running app.
+`MorndoTests/MotionGuardTests` fails when a view builds one without the helper (an allow-list in that file gives each
+exception its reason). Debug builds only: `MORNDO_REDUCE_MOTION=1|0|pulse` forces the setting (`pulse`: on, with a ring
+that fades), `MORNDO_MOTION_SLOW=<n>` runs every animation n times slower, and `MORNDO_DEBUG_PRESS_DIR` makes the app
+write the window's own frames when the mouse goes down. `MorndoUITests/ReduceMotionTests` drives the touched flows with the
+override on; `scripts/motion-capture.sh <derived-data-dir> <out-dir> <off|on|pulse>` saves bursts of the window's frames
+for each kind of motion (`rm-<kind>-<mode>-NN.png`) with `MorndoUITests/LookMotionCaptureTests`.
+
+The brief's composer files its lane the way the palette does: its model menu lists Auto and the hub's models, the ones
+the lanes cannot run greyed ("Not in lanes yet"), and `lane.file` carries the agent engine and the chosen model (none for
+Auto).

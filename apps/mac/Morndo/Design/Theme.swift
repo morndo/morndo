@@ -18,6 +18,7 @@ enum Palette {
     static let line = Color(Tokens.Color.line)
     static let lineSoft = Color(Tokens.Color.lineSoft)
     static let edge = Color(Tokens.Color.edge)
+    static let edge2 = Color(Tokens.Color.edge2)
     static let rim = Color(Tokens.Color.rim)
     static let hover = Color(Tokens.Color.hover)
     static let selected = Color(Tokens.Color.selected)
@@ -28,6 +29,9 @@ enum Palette {
     static let muted = Color(Tokens.Color.muted)
     static let faint = Color(Tokens.Color.faint)
     static let ink = Color(Tokens.Color.ink)
+    /// A pressed button when Reduce Motion leaves it its size: the tint alone shows the press.
+    static let inkPressed = Color(RGBA.mix(Tokens.Color.ink, RGBA(red: 0, green: 0, blue: 0, alpha: 1), 0.3))
+    static let fillPressed = Color(RGBA(red: 255, green: 255, blue: 255, alpha: 0.2))
     static let inkHover = Color(Tokens.Color.inkHover)
     static let inkFg = Color(Tokens.Color.inkFg)
     static let ok = Color(Tokens.Color.ok)
@@ -41,10 +45,70 @@ enum Palette {
     static let coolText = Color(Tokens.Color.cool900)
     static let coolText2 = Color(Tokens.Color.cool800)
     static let coolMuted = Color(Tokens.Color.cool700)
+    static let coolMutedOnGlass = Color(Tokens.Color.cool650)
     static let tile = Color(Tokens.Color.tile)
     static let tileOn = Color(Tokens.Color.tileOn)
     static let rowHover = Color(Tokens.Color.rowHover)
     static let rowOn = Color(Tokens.Color.rowOn)
+}
+
+/// The sidebar's glass (docs/design/cockpit/src/shell.html, "Glass", and LD1 of the look slice): the frame lets what lies
+/// behind the window show through, as Dia's sidebar does with the desktop, under a veil of the frame's own slate. The
+/// mock-up drew the day's picture there only because a browser cannot see the desktop. On glass the sidebar's surfaces
+/// are light laid over whatever is behind them and its quiet text is a step lighter, so it stays readable.
+struct SidebarInk: Equatable, Sendable {
+    /// How much comes through, 0 (off) to 1: the workspace's Glass setting.
+    var glass: Double
+
+    /// The mock-up's default in Ink, a quarter (`--glass:.25`).
+    static let standard = SidebarInk(glass: 0.25)
+
+    /// The Glass setting the hub keeps for the workspace. The Mac app draws Ink, so a person's own Glass counts and
+    /// otherwise Ink's default does (a colour theme's default of a half belongs to that theme's frame).
+    init(theme: Cockpit.Theme?) {
+        guard let theme else { self = .standard; return }
+        let percent: Int64 = switch theme.id {
+        case .ink: theme.effectiveGlass
+        default: theme.glass.map(Int64.init) ?? 25
+        }
+        self.init(glass: Double(min(100, max(0, percent))) / 100)
+    }
+
+    init(glass: Double) {
+        self.glass = min(1, max(0, glass))
+    }
+
+    /// Glass at 0 is off: the plain frame, its own solid surfaces (`data-glass="off"`).
+    var isOn: Bool { glass > 0 }
+
+    /// The share of the frame's slate laid over the material: 100% - glass x 92% (`--veil`, Ink).
+    var veil: Double { 1 - glass * 0.92 }
+
+    // The surfaces on glass, from the rule `:root:not([data-glass="off"]) .side{...}`: white at these strengths.
+    private static let tileGlass = 0.075, tileOnGlass = 0.16, rowHoverGlass = 0.06, rowOnGlass = 0.15
+
+    var tile: Color { isOn ? .white.opacity(Self.tileGlass) : Palette.tile }
+    var tileOn: Color { isOn ? .white.opacity(Self.tileOnGlass) : Palette.tileOn }
+    /// A pointed-at tile: 55% of the tile and 45% of the current one (`.tile:hover`).
+    var tileHover: Color {
+        isOn ? .white.opacity(Self.tileGlass * 0.55 + Self.tileOnGlass * 0.45) : Color(RGBA.mix(Tokens.Color.tile, Tokens.Color.tileOn, 0.45))
+    }
+    var rowHover: Color { isOn ? .white.opacity(Self.rowHoverGlass) : Palette.rowHover }
+    var rowOn: Color { isOn ? .white.opacity(Self.rowOnGlass) : Palette.rowOn }
+    /// Quiet text: cool-650 on glass, cool-700 on the plain frame.
+    var muted: Color { isOn ? Palette.coolMutedOnGlass : Palette.coolMuted }
+}
+
+extension RGBA {
+    /// CSS `color-mix(in srgb, a, b t)` for opaque colours: `t` of `b`, the rest `a`.
+    static func mix(_ a: RGBA, _ b: RGBA, _ t: Double) -> RGBA {
+        RGBA(red: a.red + (b.red - a.red) * t, green: a.green + (b.green - a.green) * t, blue: a.blue + (b.blue - a.blue) * t, alpha: a.alpha + (b.alpha - a.alpha) * t)
+    }
+}
+
+extension EnvironmentValues {
+    /// The sidebar's ink, set once by the sidebar for everything drawn on it.
+    @Entry var sidebarInk = SidebarInk.standard
 }
 
 /// The colour of a sidebar mark.
@@ -95,7 +159,8 @@ enum Styles {
     /// Where an item comes from: serif italic 14.
     static let source = TextStyle(font: Fonts.serif(FS.fsMd, italic: true), color: Palette.text2)
     static let lede = TextStyle(font: Fonts.serif(FS.fsLg, italic: true), color: Palette.prose, lineSpacing: Fonts.lineSpacing(size: FS.fsLg, multiple: 1.42, serif: true))
-    static let credit = TextStyle(font: Fonts.mono(FS.fs2xs), color: Palette.muted)
+    /// The picture's caption: mono 11.5 at a line height of 1.45, in the quiet grey (`.credit`).
+    static let credit = TextStyle(font: Fonts.mono(FS.fs2xs), color: Palette.muted, lineSpacing: Fonts.monoLineSpacing(size: FS.fs2xs, multiple: 1.45))
     /// A page's title: serif 40.
     static let h1 = TextStyle(font: Fonts.serif(FS.fs4xl), color: Palette.textHi, lineSpacing: Fonts.lineSpacing(size: FS.fs4xl, multiple: 1.1, serif: true), tracking: -0.8)
     /// A section's name on a page: serif italic 21.

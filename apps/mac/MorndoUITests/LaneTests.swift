@@ -20,12 +20,21 @@ func fileLane(_ hub: Standin, _ text: String, topic: String = "content", as view
 final class LaneTests: XCTestCase {
     override func setUp() { continueAfterFailure = false }
 
-    @MainActor func openLane(_ app: XCUIApplication, _ laneId: String, topic: String = "content") {
+    /// Opens the lane, then its conversation: since look round 06 (LD2a) a coding-agent lane's page is its overview and
+    /// its conversation, asks and composer are the chat panel's. A terminal lane keeps its terminal on the page (`chat:`).
+    @MainActor func openLane(_ app: XCUIApplication, _ laneId: String, topic: String = "content", chat: Bool = true) {
         let row = app.el("sidebar.lane.\(laneId)")
         if !row.waitForExistence(timeout: 4) { app.el("sidebar.group.\(topic)").click() }
         waitExists(row)
         row.click()
         waitExists(app.el("lane.page"))
+        if chat { openChat(app) }
+    }
+
+    /// The chat panel, opened with the toolbar's Chat button.
+    @MainActor func openChat(_ app: XCUIApplication) {
+        if !app.el("chat.panel").exists { app.el("toolbar.chat").click() }
+        waitExists(app.el("chat.panel"))
     }
 
     @MainActor func conversationText(_ app: XCUIApplication) -> String {
@@ -42,23 +51,24 @@ final class LaneTests: XCTestCase {
     }
 
     /// ⌘K → New lane starts a Claude Code lane; its page streams the answer as it arrives.
+    /// (Look round 03: New lane is the palette; the topic is its row, Return files, the receipt's Open opens the lane.)
     @MainActor func testNewLaneStreams() async throws {
         let gtm = try await Pool.fresh("gtm", sessions: true)
         let app = launchApp(gtm: gtm)
         waitExists(app.el("brief.page"))
         app.typeKey("k", modifierFlags: .command)
-        let newLane = app.all(prefix: "palette.row.").first { $0.label.contains("New lane") }
-        XCTAssertNotNil(newLane)
-        newLane?.click()
-        waitExists(app.el("newLane.sheet"))
-        let text = app.el("newLane.text")
-        text.click()
-        text.typeText("SCENARIO hello")
-        app.el("newLane.topic").click()
-        app.menuItems["Content"].click()
-        waitText(app.el("newLane.engine"), contains: "Claude Code")
-        app.el("newLane.start").click()
+        waitExists(app.el("palette.field"))
+        let content = app.all(prefix: "palette.row.").first { $0.label.contains("New lane in Content") }
+        XCTAssertNotNil(content)
+        content?.click()
+        waitText(app.el("palette.topic"), contains: "Content")
+        app.typeText("SCENARIO hello")
+        app.typeKey(.return, modifierFlags: [])
+        let open = app.el("shell.toast.open")
+        waitExists(open, timeout: 10)
+        open.click()
         waitExists(app.el("lane.page"), timeout: 10)
+        openChat(app)
         waitConversation(app, contains: "SCENARIO hello")
         waitConversation(app, contains: "Hello from the fake. Ünïcödé ✓ 日本語 🙂")
         waitText(app.el("lane.engine"), contains: "Claude Code")
@@ -348,8 +358,11 @@ final class LaneTests: XCTestCase {
         let app = launchApp(gtm: gtm)
         openLane(app, laneId)
         waitConversation(app, contains: "Hello from the fake.")
+        app.typeKey(.escape, modifierFlags: [])
+        waitGone(app.el("chat.panel"))
         app.el("lane.menu").click()
         app.menuItems["Stop lane"].click()
+        openChat(app)
         waitExists(app.el("lane.restart"), timeout: 10)
         XCTAssertFalse(app.el("lane.composer").isEnabled, "no sending to a stopped lane")
         app.el("lane.restart").click()
@@ -425,7 +438,7 @@ final class LaneTests: XCTestCase {
         let result = try await hub.act(["type": "lane.file", "text": "A shell for checks", "topicId": "content", "engine": "pty"])
         let laneId = result["laneId"] as? String ?? ""
         let app = launchApp(gtm: gtm)
-        openLane(app, laneId)
+        openLane(app, laneId, chat: false)
         let terminal = app.el("lane.terminal")
         waitExists(terminal, timeout: 10)
         terminal.click()

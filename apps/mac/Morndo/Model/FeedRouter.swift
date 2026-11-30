@@ -11,7 +11,13 @@ enum FeedRouter {
         static let decision = Views(rawValue: 1 << 3)
         static let thread = Views(rawValue: 1 << 4)
         static let workspace = Views(rawValue: 1 << 5)
-        static let all: Views = [.sidebar, .brief, .queue, .decision, .thread, .workspace]
+        static let manager = Views(rawValue: 1 << 6)
+        /// The open topic's or project's page, Drafts, Skills, Settings (look round 09).
+        static let topic = Views(rawValue: 1 << 7)
+        static let drafts = Views(rawValue: 1 << 8)
+        static let skills = Views(rawValue: 1 << 9)
+        static let settings = Views(rawValue: 1 << 10)
+        static let all: Views = [.sidebar, .brief, .queue, .decision, .thread, .workspace, .manager, .topic, .drafts, .skills, .settings]
     }
 
     static func affected(by frame: Cockpit.FeedFrame) -> Views {
@@ -23,11 +29,20 @@ enum FeedRouter {
 
     static func affected(by body: Cockpit.FeedEventBody) -> Views {
         switch body {
-        case .decisionChanged, .decisionExpired: [.sidebar, .brief, .queue, .decision]
-        case .briefChanged, .briefPublished, .agentActionChanged, .draftsChanged: .brief
-        case .attentionRaised: [.sidebar, .brief]
-        case .laneFiled, .laneChanged, .laneRemoved, .topicChanged: [.sidebar, .brief]
-        case .pinsChanged, .prefsChanged, .membersChanged, .accessChanged, .handoverChanged: .sidebar
+        // A topic's page holds its lanes, its decision and its history: what changes them changes it.
+        case .decisionChanged, .decisionExpired: [.sidebar, .brief, .queue, .decision, .manager, .topic]
+        case .briefChanged, .briefPublished: .brief
+        case .agentActionChanged: [.brief, .topic]
+        case .draftsChanged: [.brief, .drafts]
+        case .attentionRaised: [.sidebar, .brief, .topic]
+        case .laneFiled, .laneChanged, .laneRemoved, .topicChanged: [.sidebar, .brief, .manager, .topic]
+        // The workspace keeps the chat's place and the glass; Settings shows them.
+        case .prefsChanged: [.sidebar, .workspace, .settings]
+        case .pinsChanged, .membersChanged, .accessChanged, .handoverChanged: .sidebar
+        case .skillsChanged: .skills
+        case .guardrailBreached: [.topic, .skills]
+        case .moduleChanged, .decisionRightChanged, .decisionRightLimitReached: .settings
+        case .forecastScored, .reportChanged, .runChanged, .checkRecorded, .resourceChanged, .scheduleChanged: .topic
         case .messagePosted, .threadChanged: .thread
         case .feedReset: .all
         case .unknown: .all

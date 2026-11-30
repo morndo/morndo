@@ -1,0 +1,77 @@
+{
+ "ok": true,
+ "events": [
+  {
+   "type": "lane.filed",
+   "laneId": "new-1",
+   "topicId": "content",
+   "chain": false,
+   "scheduleId": null,
+   "groupId": null,
+   "seq": 2,
+   "at": "2026-11-16T07:45:00.236Z"
+  }
+ ],
+ "laneId": "new-1",
+ "message": {
+  "id": "m9005",
+  "at": "2026-11-16T07:45:00.166Z",
+  "author": {
+   "id": "writer",
+   "name": "Writer",
+   "shortName": "Writer",
+   "kind": "agent",
+   "avatar": "W",
+   "role": null,
+   "state": "new",
+   "word": "Leads",
+   "text": "Reading your ask",
+   "skill": "/linkedin-post",
+   "engine": "Claude",
+   "record": "4 of 4 posts this month approved the first time"
+  },
+  "text": "Filed it. Filed under Content. Writer leads.",
+  "audience": {
+   "kind": "topic"
+  },
+  "label": null,
+  "threadCard": {
+   "title": "Draft three subject lines for the spring webinar invite",
+   "owner": "Writer",
+   "stateWord": "just opened",
+   "laneId": "new-1"
+  },
+  "readBack": null,
+  "actions": [],
+  "decisionId": null,
+  "attachment": null,
+  "model": null,
+  "page": null,
+  "addressee": null
+ },
+ "receipt": {
+  "actionId": "file-new-1",
+  "text": "Draft three subject lines for the spring webinar invite",
+  "filedUnder": {
+   "kind": "topic",
+   "id": "content"
+  },
+  "lead": {
+   "id": "writer",
+   "name": "Writer",
+   "shortName": "Writer",
+   "kind": "agent",
+   "avatar": "W",
+   "role": null,
+   "state": "new",
+   "word": "Leads",
+   "text": "Reading your ask",
+   "skill": "/linkedin-post",
+   "engine": "Claude",
+   "record": "4 of 4 posts this month approved the first time"
+  },
+  "chain": false,
+  "laneId": "new-1",
+  "groupLaneIds": []
+ }
+}

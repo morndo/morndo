@@ -1,7 +1,7 @@
 import XCTest
 
 /// Window behavior the locked lane tests do not reach: the new-lane field's keyboard, the composer's after Start,
-/// and the newest line while a card is open.
+/// and the newest line while a card is open. (Look round 03: New lane is the palette, not a sheet; these drive it.)
 final class LaneWindowTests: XCTestCase {
     override func setUp() { continueAfterFailure = false }
 
@@ -12,29 +12,34 @@ final class LaneWindowTests: XCTestCase {
         waitExists(app.el("brief.page"))
         app.el("sidebar.newLane").click()
         try await typeIntoNewLane(app, "orchard notes")
-        app.buttons["Cancel"].click()
-        waitGone(app.el("newLane.sheet"))
+        app.typeKey(.escape, modifierFlags: [])
+        waitGone(app.el("palette"))
 
         app.typeKey("k", modifierFlags: .command)
         waitExists(app.el("palette"))
-        app.typeKey(.return, modifierFlags: [])
         try await typeIntoNewLane(app, "second draft")
     }
 
-    /// After Start, typing goes into the lane's composer.
+    /// After Start (Return files the lane; the receipt's Open opens it), typing goes into the lane's composer.
     @MainActor func testStartLeavesTheComposerReadyForTyping() async throws {
         let gtm = try await Pool.fresh("gtm", sessions: true)
         let app = launchApp(gtm: gtm)
         waitExists(app.el("brief.page"))
         app.el("sidebar.newLane").click()
-        let field = app.el("newLane.text")
+        let field = app.el("palette.field")
         waitExists(field)
-        field.click()
-        field.typeText("SCENARIO hello")
-        app.el("newLane.topic").click()
-        app.menuItems["Content"].click()
-        app.el("newLane.start").click()
-        waitGone(app.el("newLane.sheet"), timeout: 8)
+        app.all(prefix: "palette.row.").first { $0.label.contains("New lane in Content") }?.click()
+        waitText(app.el("palette.topic"), contains: "Content")
+        app.typeText("SCENARIO hello")
+        app.typeKey(.return, modifierFlags: [])
+        let open = app.el("shell.toast.open")
+        waitExists(open, timeout: 8)
+        open.click()
+        waitGone(app.el("palette"), timeout: 8)
+        // Look round 06: the lane's composer is the chat's; ⌘J opens it.
+        waitExists(app.el("lane.page"), timeout: 10)
+        app.typeKey("j", modifierFlags: .command)
+        waitExists(app.el("chat.panel"))
         let composer = app.el("lane.composer")
         waitExists(composer, timeout: 10)
         let deadline = Date().addingTimeInterval(2)
@@ -62,6 +67,9 @@ final class LaneWindowTests: XCTestCase {
         waitExists(row)
         row.click()
         waitExists(app.el("lane.page"))
+        // Look round 06: the conversation and its requests are the chat panel's.
+        app.el("toolbar.chat").click()
+        waitExists(app.el("chat.panel"))
         waitExists(app.el("lane.action.allow"), timeout: 10)
         let composer = app.el("lane.composer")
         composer.click()
@@ -93,7 +101,7 @@ final class LaneWindowTests: XCTestCase {
     }
 
     @MainActor private func typeIntoNewLane(_ app: XCUIApplication, _ words: String) async throws {
-        let field = app.el("newLane.text")
+        let field = app.el("palette.field")
         waitExists(field)
         let deadline = Date().addingTimeInterval(2)
         var focused = false
@@ -104,7 +112,7 @@ final class LaneWindowTests: XCTestCase {
             }
             try await Task.sleep(for: .milliseconds(50))
         }
-        XCTAssertTrue(focused, "the task field has the keyboard when the sheet opens")
+        XCTAssertTrue(focused, "the task field has the keyboard when New lane opens")
         app.typeText(words)
         waitText(field, contains: words, timeout: 2)
     }

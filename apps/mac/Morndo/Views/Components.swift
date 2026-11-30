@@ -6,25 +6,30 @@ struct PillButtonStyle: ButtonStyle {
     enum Kind { case ink, quiet }
     var kind: Kind = .quiet
     var small = false
+    /// A height and sides of its own (the decide bar's 38-point buttons), instead of the control sizes.
+    var height: CGFloat?
+    var sides: CGFloat?
+    @Environment(\.motion) private var motion
 
     func makeBody(configuration: Configuration) -> some View {
         HoverReader { hovering in
             configuration.label
                 .font(Fonts.sans(small ? Tokens.FontSize.fsXs : Tokens.FontSize.fsUi, weight: kind == .ink ? 600 : 500))
                 .foregroundStyle(kind == .ink ? Palette.inkFg : Palette.text)
-                .padding(.horizontal, small ? 11 : 15)
-                .frame(height: small ? Tokens.Size.hCtlS : Tokens.Size.hCtl)
-                .background(Capsule().fill(background(hovering: hovering)))
-                .scaleEffect(configuration.isPressed ? 0.97 : 1)
-                .animation(.easeOut(duration: Tokens.Duration.tFast), value: configuration.isPressed)
+                .padding(.horizontal, sides ?? (small ? 11 : 15))
+                .frame(height: height ?? (small ? Tokens.Size.hCtlS : Tokens.Size.hCtl))
+                .background(Capsule().fill(background(hovering: hovering, pressed: configuration.isPressed)))
+                .motionPress(configuration.isPressed)
                 .contentShape(Capsule())
         }
     }
 
-    private func background(hovering: Bool) -> Color {
-        switch kind {
-        case .ink: hovering ? Palette.inkHover : Palette.ink
-        case .quiet: hovering ? Palette.fillHover : Palette.fill
+    private func background(hovering: Bool, pressed: Bool) -> Color {
+        // With Reduce Motion on a press does not shrink the button; its tint shows it.
+        let tinted = pressed && Motion.plan(.press, motion).pressTint
+        return switch kind {
+        case .ink: tinted ? Palette.inkPressed : (hovering ? Palette.inkHover : Palette.ink)
+        case .quiet: tinted ? Palette.fillPressed : (hovering ? Palette.fillHover : Palette.fill)
         }
     }
 }
@@ -89,14 +94,20 @@ enum ScrollBounce {
 }
 
 struct NoBounce: NSViewRepresentable {
+    /// Hands the scroll view over, to a view that scrolls it itself (the chat's scroll to a new message, `ChatScroller`).
+    var found: (@MainActor (NSScrollView) -> Void)? = nil
+
     func makeNSView(context: Context) -> NSView {
         let view = ProbeView()
+        view.found = found
         return view
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {}
 
     private final class ProbeView: NSView {
+        var found: (@MainActor (NSScrollView) -> Void)?
+
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             var parent = superview
@@ -105,6 +116,7 @@ struct NoBounce: NSViewRepresentable {
                     // The bar's own parts (page buttons) are not controls a person presses; they are not buttons to
                     // assistive tools either, so none shows up as an unnamed button.
                     ScrollBounce.pin(scroll)
+                    found?(scroll)
                     return
                 }
                 parent = current.superview
@@ -126,13 +138,17 @@ struct WindowDragArea: NSViewRepresentable {
     }
 }
 
-/// A word the page reads from the hub, shown as one block of reading text.
+/// A word the page reads from the hub, shown as one block of reading text (`.prose`, 16 at 1.75), on CSS's line box.
 struct Prose: View {
     let text: String
-    var body: some View { Text(text).style(Styles.prose).fixedSize(horizontal: false, vertical: true) }
+    var body: some View {
+        Text(text).style(Styles.prose)
+            .lineBox(size: Tokens.FontSize.fsLg, multiple: Tokens.LineHeight.lhRead)
+            .fixedSize(horizontal: false, vertical: true)
+    }
 }
 
-/// "01", "02": a section's number in a faint mono, then its name.
+/// "01", "02": a section's number in a faint mono, then its name (`.label`), on the serif 21's 1.15 line box.
 struct SectionLabel: View {
     let number: Int
     let title: String
@@ -144,8 +160,78 @@ struct SectionLabel: View {
             Text(title).style(Styles.label)
             if let note { Text(note).font(Fonts.sans(Tokens.FontSize.fsSm)).foregroundStyle(Palette.muted) }
         }
+        .padding(.vertical, Fonts.lineSpacing(size: Tokens.FontSize.fsXl, multiple: Tokens.LineHeight.lhTight, serif: true) / 2)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// A page's serif title (`.h1`: 40 at 1.1, 28 on the narrow page) on CSS's line box, its lines balanced as the mock-up's
+/// `text-wrap: balance` sets them: the narrowest width that keeps the title's number of lines (`BalancedLines`).
+struct PageTitle: View {
+    let text: String
+    var narrow = false
+
+    /// The title on the narrow page: serif 28 (`.h1{font-size:var(--fs-2xl)}`).
+    static let narrowStyle = TextStyle(font: Fonts.serif(Tokens.FontSize.fs2xl), color: Palette.textHi,
+                                       lineSpacing: Fonts.lineSpacing(size: Tokens.FontSize.fs2xl, multiple: 1.1, serif: true), tracking: -0.56)
+
+    var body: some View {
+        BalancedLines {
+            Text(text)
+                .style(narrow ? Self.narrowStyle : Styles.h1)
+                .lineBox(size: narrow ? Tokens.FontSize.fs2xl : Tokens.FontSize.fs4xl, multiple: 1.1, serif: true)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// Lays its text out at the narrowest width that keeps the number of lines it takes at the width offered, so its
+/// lines come out about equally long (CSS's `text-wrap: balance`, which SwiftUI does not have). It still takes the
+/// whole width offered; the text stands at its leading edge.
+struct BalancedLines: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let text = subviews.first else { return .zero }
+        guard let width = proposal.width, width.isFinite else { return text.sizeThatFits(proposal) }
+        return CGSize(width: width, height: text.sizeThatFits(ProposedViewSize(width: width, height: nil)).height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let text = subviews.first else { return }
+        let width = Self.balancedWidth(bounds.width) { text.sizeThatFits(ProposedViewSize(width: $0, height: nil)).height }
+        text.place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(width: width, height: bounds.height))
+    }
+
+    /// The narrowest width, to a quarter point, at which the text is no taller than at `width`.
+    static func balancedWidth(_ width: CGFloat, height: (CGFloat) -> CGFloat) -> CGFloat {
+        guard width > 0 else { return width }
+        let tall = height(width)
+        var low: CGFloat = 0, high = width
+        while high - low > 0.25 {
+            let mid = (low + high) / 2
+            if height(mid) <= tall + 0.5 { high = mid } else { low = mid }
+        }
+        return high
+    }
+}
+
+/// A text on CSS's line box (look round 06): the extra a line box adds to the face's own line height goes between lines
+/// and, halved, above the first and below the last, as the mock-up's lines stand.
+struct LineBox: ViewModifier {
+    let size: CGFloat
+    let multiple: CGFloat
+    var serif = false
+
+    func body(content: Content) -> some View {
+        let extra = Fonts.lineSpacing(size: size, multiple: multiple, serif: serif)
+        content.lineSpacing(extra).padding(.vertical, extra / 2)
+    }
+}
+
+extension View {
+    func lineBox(size: CGFloat, multiple: CGFloat, serif: Bool = false) -> some View {
+        modifier(LineBox(size: size, multiple: multiple, serif: serif))
     }
 }
 
