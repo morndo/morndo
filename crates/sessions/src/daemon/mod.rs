@@ -63,6 +63,15 @@ fn invalid(message: impl Into<String>) -> ErrorObject {
     ErrorCode::InvalidParams.with(message)
 }
 
+/// Why a terminal size over the caps is refused.
+pub(crate) fn too_big() -> String {
+    format!(
+        "a terminal is at most {} columns by {} rows",
+        crate::screen::MAX_COLS,
+        crate::screen::MAX_ROWS
+    )
+}
+
 fn is_uuid(text: &str) -> bool {
     let parts: Vec<&str> = text.split('-').collect();
     parts.len() == 5
@@ -168,6 +177,9 @@ impl Daemon {
                 }
                 if pty.cols == 0 || pty.rows == 0 {
                     return Err(invalid("a terminal needs at least one column and one row"));
+                }
+                if !crate::screen::size_fits(pty.cols, pty.rows) {
+                    return Err(invalid(too_big()));
                 }
             }
         }

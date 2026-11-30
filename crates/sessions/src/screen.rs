@@ -14,22 +14,33 @@ impl vt100::Callbacks for Title {
     }
 }
 
+/// The most columns a terminal session may have: the hub's own cap on `session.create` and `session.resize`. The
+/// screen model allocates every cell at once, so this bounds what one terminal costs.
+pub const MAX_COLS: u16 = 1000;
+/// The most rows a terminal session may have, as [`MAX_COLS`].
+pub const MAX_ROWS: u16 = 1000;
+
+/// Whether a terminal of this size is one the runtime models: at least one cell, at most the caps.
+pub fn size_fits(cols: u16, rows: u16) -> bool {
+    (1..=MAX_COLS).contains(&cols) && (1..=MAX_ROWS).contains(&rows)
+}
+
 /// A terminal emulator state fed with a program's output.
 pub struct Screen {
     parser: vt100::Parser<Title>,
 }
 
-fn non_zero(value: u16) -> NonZeroU16 {
-    NonZeroU16::new(value).unwrap_or(NonZeroU16::MIN)
+fn side(value: u16, max: u16) -> NonZeroU16 {
+    NonZeroU16::new(value.min(max)).unwrap_or(NonZeroU16::MIN)
 }
 
 impl Screen {
-    /// An empty screen of `rows` by `cols`.
+    /// An empty screen of `rows` by `cols`, each held to its cap.
     pub fn new(rows: u16, cols: u16) -> Self {
         Self {
             parser: vt100::Parser::new_with_callbacks(
-                non_zero(rows),
-                non_zero(cols),
+                side(rows, MAX_ROWS),
+                side(cols, MAX_COLS),
                 0,
                 Title::default(),
             ),
@@ -41,9 +52,11 @@ impl Screen {
         self.parser.process(bytes);
     }
 
-    /// Resizes the screen.
+    /// Resizes the screen. A size over the caps (one a log kept from before they were enforced) is held to them, so
+    /// replaying it cannot allocate more than the largest terminal the runtime accepts.
     pub fn resize(&mut self, cols: u16, rows: u16) {
-        self.parser.set_size(non_zero(rows), non_zero(cols));
+        self.parser
+            .set_size(side(rows, MAX_ROWS), side(cols, MAX_COLS));
     }
 
     /// The state of the screen: escape codes that redraw it, its text, the cursor, the alternate-screen

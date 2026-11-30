@@ -434,6 +434,9 @@ async fn dispatch(
                     "a terminal needs at least one column and one row",
                 ));
             }
+            if !crate::screen::size_fits(p.cols, p.rows) {
+                return Err(error(ErrorCode::InvalidParams, super::too_big()));
+            }
             handle
                 .call(|reply| Cmd::Resize {
                     cols: p.cols,
