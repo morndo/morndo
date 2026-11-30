@@ -50,8 +50,8 @@ pub(crate) async fn connect(
         Ok((stream, _)) => Ok(Box::pin(stream)),
         Err(Error::Http(response)) => Err(UpgradeFailure {
             status: response.status().as_u16(),
-            // Preserve the retry behaviour of the legacy unauthenticated client.
-            auth: None,
+            // A 401 means the hub wants a sign-in, whether or not a token was sent.
+            auth: (response.status().as_u16() == 401).then_some(HubAuthError::Unauthorized),
         }),
         Err(_) => Err(UpgradeFailure::default()),
     }

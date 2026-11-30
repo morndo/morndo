@@ -73,10 +73,26 @@ impl Config {
                 message: "authenticated requests must stay on the hub origin".into(),
             });
         }
+        if private && !secure_enough(&url) {
+            return Err(HubError::InvalidUrl {
+                message: "this hub's address is not secure: use its https address".into(),
+            });
+        }
         if !private && let Some(viewer) = &self.viewer {
             url.query_pairs_mut().append_pair("as", viewer);
         }
         Ok(url)
+    }
+}
+
+/// The bearer travels over https, or over plain http only to this Mac itself (the stand-in, a local hub).
+fn secure_enough(url: &Url) -> bool {
+    match url.host() {
+        _ if url.scheme() == "https" => true,
+        Some(url::Host::Domain(name)) => name.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(address)) => address.is_loopback(),
+        Some(url::Host::Ipv6(address)) => address.is_loopback(),
+        None => false,
     }
 }
 
