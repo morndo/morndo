@@ -6,6 +6,8 @@
 //   POST /v1/nodes/<name>/revoke       closes the node's connection, drops its lanes (the console's `node revoke`)
 //   GET  /v1/lanes                     [{ name, node, workerId, conflict }]
 //   GET  /v1/lanes/<lane name>         one lane; the name URL-encoded as one path segment
+//   GET  /v1/manager-hold/<lane>       { held }: the switch is holding that lane's queue
+//   POST /v1/manager-hold/<lane>       { held: boolean } → { held }; the worker socket refuses it
 //   GET  /v1/alerts                    Alert[]: the latest 500, oldest first
 //   GET  /v1/jobs                      { jobs, stale } filtered by node, lane and state; stale while a named node is offline
 //   GET  /v1/jobs/<node>/<id>         { job, stale } or 404. A job is the pair (node, id).
@@ -74,6 +76,10 @@ export const API_VERSIONS = [CLIENT_API - 1, CLIENT_API].filter(v => v >= 1);
 // How long a stopping service lets the requests it is answering finish before it closes every connection left (B6 S1).
 // The ops in flight are answered at once (Connections.stop() settles them first); this bounds a file still streaming.
 export const CLOSE_DRAIN_MS = 2000;
+
+const isHold = (v: unknown): boolean | null =>
+  v !== null && typeof v === "object" && !Array.isArray(v) && typeof (v as { held?: unknown }).held === "boolean"
+    ? (v as { held: boolean }).held : null;
 
 class HttpError extends Error {
   status: number;
@@ -267,6 +273,29 @@ export async function startClientApi(socketPath: string, d: ClientApiDeps): Prom
     if (method === "GET" && s.length === 2 && first === "lanes") {
       const lane = d.lanes.get(second ?? "");
       return lane ? json(res, 200, lane) : json(res, 404, { error: "no_such_lane" });
+    }
+    if (s.length === 2 && first === "manager-hold") {
+      const lane = second ?? "";
+      if (!lane || lane.length > 200) throw new HttpError(400, "not a lane name");
+      if (method === "GET") return json(res, 200, { held: d.deliveries.holding(lane) });
+      if (method === "POST") {
+        if (scope.kind === "worker") {
+          const message = "holding the manager queue is not allowed on the worker socket";
+          noteRefused("manager.hold", null, message, req);
+          return json(res, 403, { error: "not_allowed", message });
+        }
+        let body: unknown;
+        try { body = await readJson(req); }
+        catch (e) {
+          if (!(e instanceof HttpError)) throw e;
+          return json(res, e.status, { error: e.message });
+        }
+        const held = isHold(body);
+        if (held === null) throw new HttpError(400, "held must be true or false");
+        if (held) d.deliveries.hold(lane);
+        else d.deliveries.release(lane);
+        return json(res, 200, { held });
+      }
     }
     if (method === "GET" && s.length === 1 && first === "alerts") {
       const alerts = d.audit.recentAlerts();
