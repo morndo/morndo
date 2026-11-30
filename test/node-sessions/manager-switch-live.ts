@@ -9,7 +9,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSy
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { inputBoxOnScreen } from "@morndo/node-ops";
+import { draftOnScreen, inputBoxOnScreen } from "@morndo/node-ops";
 import type { FleetClient } from "@morndo/fleet-client";
 import { FAKE_CLAUDE, tempDir, until, type TmuxServer } from "../fleet-harness.ts";
 
@@ -69,7 +69,7 @@ export function sessionReady(events: Event[]): boolean {
 
 export function repliedOk(screen: string): boolean {
   if (working(screen) || !inputBoxOnScreen(screen)) return false;
-  return screen.split("\n").some(line => /^\s*OK[.!]?\s*$/.test(line.trim()));
+  return screen.split("\n").some(line => /^(?:[⏺●]\s*)?OK[.!]?$/.test(line.trim()));
 }
 
 export function wordBelowQuestion(screen: string): boolean {
@@ -132,6 +132,84 @@ async function acceptRealTrust(tmux: TmuxServer, paneId: string, ms: number): Pr
 export function typeIntoPane(tmux: TmuxServer, target: string, text: string): void {
   tmux.run("send-keys", "-t", target, "-l", text);
   tmux.run("send-keys", "-t", target, "Enter");
+}
+
+function inputLineAt(screen: string): number {
+  const lines = screen.split("\n");
+  let end = lines.length;
+  while (end > 0 && !lines[end - 1]?.trim()) end--;
+  for (let i = end - 1; i >= Math.max(1, end - 12); i--) {
+    const line = lines[i] ?? "";
+    const above = lines[i - 1] ?? "";
+    if (/^[\s│]*❯(?!\s*\d+\.)/.test(line) && /^\s*╭?─/.test(above)) return i;
+  }
+  return -1;
+}
+
+function draftText(screen: string): string {
+  return (draftOnScreen(screen) ?? "").replace(/\s+/g, " ").trim();
+}
+
+function showsDraft(screen: string, text: string): boolean {
+  return draftText(screen) === text.replace(/\s+/g, " ").trim();
+}
+
+// The line was taken when the box is empty and the same text is on screen above it.
+function messageTaken(screen: string, text: string): boolean {
+  if (draftText(screen) !== "") return false;
+  const at = inputLineAt(screen);
+  const lines = screen.split("\n");
+  const above = (at >= 0 ? lines.slice(0, at) : lines).join(" ").replace(/\s+/g, " ");
+  return above.includes(text.replace(/\s+/g, " ").trim());
+}
+
+async function seenWithin(ms: number, pred: () => boolean): Promise<boolean> {
+  const end = performance.now() + Math.max(0, ms);
+  while (performance.now() < end) {
+    if (pred()) return true;
+    await delay(50);
+  }
+  return pred();
+}
+
+// The real CLI draws the box before it reads keys, so a line sent as the box appears is lost.
+// The text has to be on the input line before Enter. If it is still absent after two seconds, the line is
+// cleared and sent again, once a second, for up to thirty seconds. Enter counts only once the line is empty
+// and the same text stands above the box.
+async function typeIntoRealPane(tmux: TmuxServer, target: string, text: string): Promise<void> {
+  const screen = () => capture(tmux, target);
+  const deadline = performance.now() + 30_000;
+  let attempt = 0;
+  while (performance.now() < deadline) {
+    const shown = screen();
+    if (messageTaken(shown, text)) return;
+    if (!showsDraft(shown, text)) {
+      if (attempt > 0) tmux.run("send-keys", "-t", target, "C-u");
+      tmux.run("send-keys", "-t", target, "-l", text);
+      attempt += 1;
+      const look = Math.min(attempt === 1 ? 2_000 : 1_000, deadline - performance.now());
+      const landed = await seenWithin(look, () => showsDraft(screen(), text) || messageTaken(screen(), text));
+      if (messageTaken(screen(), text)) return;
+      if (!landed || !showsDraft(screen(), text)) continue;
+    }
+    tmux.run("send-keys", "-t", target, "Enter");
+    const look = Math.min(2_000, deadline - performance.now());
+    if (await seenWithin(look, () => messageTaken(screen(), text))) return;
+  }
+  throw new Error(`timed out after 30000 ms waiting to type into the pane\n${screen()}`);
+}
+
+export function paneScreen(tmux: TmuxServer, target: string): string {
+  return capture(tmux, target);
+}
+
+async function untilPane<T>(tmux: TmuxServer, target: string, what: string, f: () => T | Promise<T>, ms: number): Promise<NonNullable<T>> {
+  try {
+    return await until(what, f, ms);
+  } catch (e) {
+    const detail = e instanceof Error ? e.message : String(e);
+    throw new Error(`${detail}\n${capture(tmux, target)}`);
+  }
 }
 
 async function paneSessionId(client: FleetClient, node: string, window: string): Promise<string> {
@@ -271,8 +349,8 @@ export async function openRealWindow(tmux: TmuxServer, client: FleetClient, node
   const transcript = linkDrillTranscript(agentHome, dir);
   const paneId = openPane(tmux, dir, realCliArgv(bin));
   await acceptRealTrust(tmux, paneId, 90_000);
-  typeIntoPane(tmux, paneId, REMEMBER);
-  const sessionId = await until("the reply OK and the pane's session id", async () => {
+  await typeIntoRealPane(tmux, paneId, REMEMBER);
+  const sessionId = await untilPane(tmux, paneId, "the reply OK and the pane's session id", async () => {
     linkDrillSession();
     if (!repliedOk(capture(tmux, paneId))) return "";
     return paneSessionId(client, node, "manager");
@@ -283,16 +361,12 @@ export async function openRealWindow(tmux: TmuxServer, client: FleetClient, node
 export async function askPaneForWord(tmux: TmuxServer, target: string): Promise<void> {
   linkDrillSession();
   await acceptRealTrust(tmux, target, 90_000);
-  await until("the resumed window's input box", () => {
+  await untilPane(tmux, target, "the resumed window's input box", () => {
     const shown = capture(tmux, target);
     return inputBoxOnScreen(shown) && !working(shown);
   }, 90_000);
-  typeIntoPane(tmux, target, PANE_ASK);
-  try {
-    await until("the word on the pane", () => wordBelowQuestion(capture(tmux, target)), 120_000);
-  } catch (e) {
-    throw new Error(`${e instanceof Error ? e.message : "the word was not on the pane"}\n${capture(tmux, target).slice(-1500)}`);
-  }
+  await typeIntoRealPane(tmux, target, PANE_ASK);
+  await untilPane(tmux, target, "the word on the pane", () => wordBelowQuestion(capture(tmux, target)), 120_000);
 }
 
 export function askedQuestion(event: Event): { actionId: string; question: string; labels: string[] } | null {
@@ -418,7 +492,7 @@ export function watchSession(socketPath: string, sessionId: string): SessionWatc
           reject,
           timer: setTimeout(() => {
             drop(waiter);
-            reject(new Error(`${what} did not arrive\n${tail(events.slice(from))}`));
+            reject(new Error(`${what} did not arrive\n${tail(events)}`));
           }, ms),
         };
         waiters.push(waiter);

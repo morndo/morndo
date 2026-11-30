@@ -18,7 +18,7 @@ import { claudeWrapper, nextSessionEvent, pathWithSessiond, startRealSessiond, t
 import { resumed, runsOf } from "./manager-office.ts";
 import {
   ASK_TOOL, ASK_WORD, WAITING_NOTE, WORD, askedQuestion, askPaneForWord, bothHandled,
-  claudeEnvNames, openRealWindow, openStandInWindow, replyText, reportCliFolders, sessionReady, watchSession, type SessionWatch,
+  claudeEnvNames, openRealWindow, openStandInWindow, paneScreen, replyText, reportCliFolders, sessionReady, watchSession, type SessionWatch,
 } from "./manager-switch-live.ts";
 
 const NODE = "pc";
@@ -185,6 +185,22 @@ describe("the manager switch command", () => {
 
   afterAll(() => reap());
 
+  function untilShown<T>(what: string, f: () => T | Promise<T>, ms?: number): Promise<NonNullable<T>> {
+    return until(what, f, ms).catch(e => {
+      if (!CLAUDE_BIN || !started.tmux) throw e;
+      const detail = e instanceof Error ? e.message : String(e);
+      throw new Error(`${detail}\n${paneScreen(started.tmux, "qa:manager")}`);
+    });
+  }
+
+  function waitSession(watch: SessionWatch, from: number, pred: (events: Record<string, unknown>[]) => boolean, ms: number, what: string): Promise<void> {
+    return watch.wait(from, pred, ms, what).catch(e => {
+      const detail = e instanceof Error ? e.message : String(e);
+      const screen = started.tmux ? paneScreen(started.tmux, "qa:manager") : "";
+      throw new Error(`${detail}\n${screen}`);
+    });
+  }
+
   it("moves a window to a session and back", async () => {
     const probe = spawnSync(process.execPath, ["--no-warnings", AGENT_MAIN, "manager"], { encoding: "utf8", timeout: 15_000 });
     expect(probe.status, `${probe.stdout}\n${probe.stderr}`).toBe(2);
@@ -221,7 +237,7 @@ describe("the manager switch command", () => {
     started.sessionId = sessionId;
     expect(sessionId).toMatch(/^[0-9a-f-]{36}$/);
     const folder = realpathSync(lane.dir);
-    await until("the manager window is the one claimant", async () => {
+    await untilShown("the manager window is the one claimant", async () => {
       const named = (await fleet.client.lanes()).filter((l) => l.name === "manager");
       const inv = await fleet.client.op({ node: NODE }, "inventory.get", {});
       const pane = inv.ok ? inv.result.panes.find((p) => p.window === "manager" && p.sessionId === sessionId) : undefined;
@@ -230,12 +246,12 @@ describe("the manager switch command", () => {
 
     const toSession = startCommand(["manager", "session", "--wait", "30"], agent.home, fleet.socketPath);
     started.command = toSession.child;
-    await until("the command to ask for the window to close", () => toSession.text().includes("Waiting for the manager window to close."), 20_000);
+    await untilShown("the command to ask for the window to close", () => toSession.text().includes("Waiting for the manager window to close."), 20_000);
     tmux.run("kill-window", "-t", lane.paneId);
     const sessionCode = await toSession.exited;
     started.command = null;
     expect(sessionCode, `${toSession.text()}\n${toSession.fault()}`).toBe(0);
-    await until("the session is the one claimant", async () => {
+    await untilShown("the session is the one claimant", async () => {
       const named = (await fleet.client.lanes()).filter((l) => l.name === "manager");
       return named.length === 1 && named[0]?.workerId === `${NODE}.session.${sessionId}`;
     }, 20_000);
@@ -251,13 +267,13 @@ describe("the manager switch command", () => {
 
     if (CLAUDE_BIN) {
       const watch = started.watch = watchSession(daemon.socketPath, sessionId);
-      await watch.wait(0, sessionReady, 120_000, "the resumed session to be ready");
+      await waitSession(watch, 0, sessionReady, 120_000, "the resumed session to be ready");
     }
     const morning = await fleet.client.deliver({ id: "hub:switch-morning", lane: "manager", text: "the morning note" });
     expect(morning.state).toBe("delivered");
     if (!CLAUDE_BIN) {
       const stdin = join(logDir, `${sessionId}.stdin.jsonl`);
-      await until("the morning note once", () => {
+      await untilShown("the morning note once", () => {
         const text = existsSync(stdin) ? readFileSync(stdin, "utf8") : "";
         return text.split("the morning note").length === 2;
       }, 15_000);
@@ -269,11 +285,11 @@ describe("the manager switch command", () => {
       const wordFrom = watch.length();
       const wordSent = await fleet.client.sessionOp({ node: NODE }, "session.send", { sessionId, text: ASK_WORD }, { personId: "owner", key: "hub:switch-word" });
       expect(isOk(wordSent), JSON.stringify(wordSent)).toBe(true);
-      await watch.wait(wordFrom, events => replyText(events).includes(WORD), 120_000, "the session to reply with the word");
+      await waitSession(watch, wordFrom, events => replyText(events).includes(WORD), 120_000, "the session to reply with the word");
       const askFrom = watch.length();
       const toolSent = await fleet.client.sessionOp({ node: NODE }, "session.send", { sessionId, text: ASK_TOOL }, { personId: "owner", key: "hub:switch-tool" });
       expect(isOk(toolSent), JSON.stringify(toolSent)).toBe(true);
-      await watch.wait(askFrom, events => events.some(event => askedQuestion(event) !== null), 120_000, "the question");
+      await waitSession(watch, askFrom, events => events.some(event => askedQuestion(event) !== null), 120_000, "the question");
       const pending = watch.since(askFrom).map(askedQuestion).find(question => question !== null);
       if (!pending) throw new Error("the question was not asked");
       expect(pending.question.toLowerCase()).toContain("lamp");
@@ -288,7 +304,7 @@ describe("the manager switch command", () => {
         sessionId, actionId: pending?.actionId ?? "",
         answer: { kind: "answers", answers: { [pending?.question ?? ""]: pending?.labels[0] ?? "" } },
       });
-      await watch.wait(askFrom, events => bothHandled(events, WAITING_NOTE, pending?.labels[0] ?? ""), 120_000, "the turn to finish with the answer and the waiting note");
+      await waitSession(watch, askFrom, events => bothHandled(events, WAITING_NOTE, pending?.labels[0] ?? ""), 120_000, "the turn to finish with the answer and the waiting note");
       watch.stop();
       started.watch = null;
     } else {
@@ -307,7 +323,7 @@ describe("the manager switch command", () => {
 
     const back = startCommand(["manager", "window", "--wait", "45"], agent.home, fleet.socketPath);
     started.command = back.child;
-    await until("the command to hold the queue", () => back.text().includes("Holding the manager queue."), 20_000);
+    await untilShown("the command to hold the queue", () => back.text().includes("Holding the manager queue."), 20_000);
     let held: unknown = null;
     try {
       await fleet.client.deliver({ id: "hub:switch-queued", lane: "manager", text: "the queued line" });
@@ -317,18 +333,18 @@ describe("the manager switch command", () => {
     const windowCode = await back.exited;
     started.command = null;
     expect(windowCode, `${back.text()}\n${back.fault()}`).toBe(0);
-    await until("the window is the one claimant", async () => {
+    await untilShown("the window is the one claimant", async () => {
       const named = (await fleet.client.lanes()).filter((l) => l.name === "manager");
       return named.length === 1 && Boolean(named[0]?.workerId) && !named[0]?.workerId?.includes(".session.");
     }, 20_000);
-    await until("the input box", () => {
+    await untilShown("the input box", () => {
       try { return tmux.run("capture-pane", "-p", "-t", "qa:manager").includes("❯"); } catch { return false; }
     }, 20_000);
     if (CLAUDE_BIN) await askPaneForWord(tmux, "qa:manager");
     const typed = await fleet.client.deliver({ id: "hub:switch-queued", lane: "manager", text: "the queued line" });
     expect(["queued", "typed", "delivered"]).toContain(typed.state);
     if (!CLAUDE_BIN) {
-      await until("the queued line typed once", () => submitted(folder).filter((line) => line === "the queued line").length === 1, 20_000);
+      await untilShown("the queued line typed once", () => submitted(folder).filter((line) => line === "the queued line").length === 1, 20_000);
       const again = await fleet.client.deliver({ id: "hub:switch-morning", lane: "manager", text: "the morning note" });
       expect(again.state).toBe("delivered");
       expect(submitted(folder).some((line) => line.includes("the morning note"))).toBe(false);
