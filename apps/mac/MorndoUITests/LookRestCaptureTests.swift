@@ -41,10 +41,20 @@ final class LookRestCaptureTests: XCTestCase {
         row.click()
         try await Task.sleep(for: .seconds(2))
         if !prefix.isEmpty { try await capture.take(app, prefix + "manager") }
-        let content = app.el("shell.content")
-        if content.exists {
-            for _ in 0..<6 { content.scroll(byDeltaX: 0, deltaY: -1200) }
+        // Down until the last section stands clear of the composer at the foot, in steps, with the pointer over the page's
+        // column (the content area's own middle may fall where a scroll does not reach the page).
+        let asks = app.el("manager.asks")
+        let title = app.el("manager.title")
+        let window = app.windows.firstMatch
+        let page = window.coordinate(withNormalizedOffset: CGVector(dx: 0.62, dy: 0.4))
+        let top = title.exists ? title.frame.minY : 0
+        var scrolls = 0
+        while scrolls < 40, !(asks.exists && asks.frame.maxY <= window.frame.maxY - 100) {
+            page.scroll(byDeltaX: 0, deltaY: -230)
+            scrolls += 1
         }
+        for _ in 0..<4 { page.scroll(byDeltaX: 0, deltaY: -230) }
+        print("look rest capture: \(prefix)manager scrolled \(scrolls) times, its title from \(top) to \(title.exists ? title.frame.minY : 0)")
         try await capture.take(app, prefix + "manager-end", settle: 1.5)
         app.terminate()
     }

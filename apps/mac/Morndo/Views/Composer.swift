@@ -10,8 +10,9 @@ struct ComposerFrame<Field: View, Engine: View>: View {
 
     var size: Size = .regular
     var focused = false
-    /// The plus's words; without them it is a round plus (`.addf.icon`).
+    /// The plus's words; without them it is a round plus (`.addf.icon`), or with `plainAdd` the plus alone (`.ib`).
     var addWords: String?
+    var plainAdd = false
     var addID: String
     var onAddLink: (String) -> Void
     var button: ComposerButton
@@ -30,7 +31,7 @@ struct ComposerFrame<Field: View, Engine: View>: View {
                 .padding(.horizontal, Tokens.Space.sp2)
                 .frame(maxWidth: .infinity, minHeight: size == .small ? 34 : 40, alignment: .leading)
             HStack(spacing: Tokens.Space.sp1) {
-                AddLinkButton(words: addWords, id: addID, onAdd: onAddLink)
+                AddLinkButton(words: addWords, plain: plainAdd, id: addID, onAdd: onAddLink)
                 Spacer(minLength: 0)
                 engine
                 RoundSendButton(state: button, diameter: size == .small ? Tokens.Size.hCtlS : Tokens.Size.hCtl,
@@ -89,6 +90,8 @@ struct RoundSendButton: View {
 /// The plus under the words: adds a link to the message. With words it is the brief's pill ("Add files or links").
 struct AddLinkButton: View {
     let words: String?
+    /// The plus alone in a 30-point square (`.ib`: the Manager's composer), no outline, the quiet grey until hovered.
+    var plain = false
     let id: String
     let onAdd: (String) -> Void
     @State private var open = false
@@ -97,16 +100,24 @@ struct AddLinkButton: View {
     var body: some View {
         Button { open.toggle() } label: {
             HoverReader { hovering in
-                HStack(spacing: 6) {
-                    IconView(name: "plus", size: 13)
-                    if let words { Text(words).font(Fonts.sans(Tokens.FontSize.fsSm)) }
+                if plain {
+                    IconView(name: "plus", size: 18)
+                        .foregroundStyle(hovering ? Palette.text : Palette.muted)
+                        .frame(width: 30, height: 30)
+                        .background(RoundedRectangle(cornerRadius: Tokens.Radius.rSm).fill(hovering ? Palette.fill : .clear))
+                        .contentShape(RoundedRectangle(cornerRadius: Tokens.Radius.rSm))
+                } else {
+                    HStack(spacing: 6) {
+                        IconView(name: "plus", size: 13)
+                        if let words { Text(words).font(Fonts.sans(Tokens.FontSize.fsSm)) }
+                    }
+                    .foregroundStyle(hovering ? Palette.text : Palette.text2)
+                    .padding(.leading, words == nil ? 0 : 9).padding(.trailing, words == nil ? 0 : 12)
+                    .frame(width: words == nil ? Tokens.Size.hCtlS : nil, height: Tokens.Size.hCtlS)
+                    .background(Capsule().fill(hovering ? Palette.fillHover : .clear))
+                    .overlay(Capsule().stroke(Palette.edge, lineWidth: 1).allowsHitTesting(false))
+                    .contentShape(Capsule())
                 }
-                .foregroundStyle(hovering ? Palette.text : Palette.text2)
-                .padding(.leading, words == nil ? 0 : 9).padding(.trailing, words == nil ? 0 : 12)
-                .frame(width: words == nil ? Tokens.Size.hCtlS : nil, height: Tokens.Size.hCtlS)
-                .background(Capsule().fill(hovering ? Palette.fillHover : .clear))
-                .overlay(Capsule().stroke(Palette.edge, lineWidth: 1).allowsHitTesting(false))
-                .contentShape(Capsule())
             }
         }
         .buttonStyle(.plain)

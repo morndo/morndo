@@ -11,7 +11,8 @@ enum FeedRouter {
         static let decision = Views(rawValue: 1 << 3)
         static let thread = Views(rawValue: 1 << 4)
         static let workspace = Views(rawValue: 1 << 5)
-        static let all: Views = [.sidebar, .brief, .queue, .decision, .thread, .workspace]
+        static let manager = Views(rawValue: 1 << 6)
+        static let all: Views = [.sidebar, .brief, .queue, .decision, .thread, .workspace, .manager]
     }
 
     static func affected(by frame: Cockpit.FeedFrame) -> Views {
@@ -23,10 +24,10 @@ enum FeedRouter {
 
     static func affected(by body: Cockpit.FeedEventBody) -> Views {
         switch body {
-        case .decisionChanged, .decisionExpired: [.sidebar, .brief, .queue, .decision]
+        case .decisionChanged, .decisionExpired: [.sidebar, .brief, .queue, .decision, .manager]
         case .briefChanged, .briefPublished, .agentActionChanged, .draftsChanged: .brief
         case .attentionRaised: [.sidebar, .brief]
-        case .laneFiled, .laneChanged, .laneRemoved, .topicChanged: [.sidebar, .brief]
+        case .laneFiled, .laneChanged, .laneRemoved, .topicChanged: [.sidebar, .brief, .manager]
         case .pinsChanged, .prefsChanged, .membersChanged, .accessChanged, .handoverChanged: .sidebar
         case .messagePosted, .threadChanged: .thread
         case .feedReset: .all

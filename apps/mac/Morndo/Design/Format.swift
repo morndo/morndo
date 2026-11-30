@@ -140,6 +140,44 @@ enum Clock {
         }
     }
 
+    /// How many days ahead of the hub's now a moment falls, on the clock it is written in (0 today, 1 tomorrow).
+    static func daysAhead(_ moment: Cockpit.Timestamp, now: Date) -> Int? {
+        guard let wall = wall(moment) else { return nil }
+        var zoned = Calendar(identifier: .gregorian)
+        zoned.timeZone = TimeZone(secondsFromGMT: offset(moment)) ?? .gmt
+        let today = zoned.dateComponents([.year, .month, .day], from: now)
+        let n = Wall(year: today.year ?? 0, month: today.month ?? 0, day: today.day ?? 0, hour: 0, minute: 0)
+        return calendar.dateComponents([.day], from: date(n), to: date(wall)).day
+    }
+
+    /// A day in front of words that say when: "Today", "Tomorrow", "Thursday", "20 Nov".
+    static func dayWord(_ moment: Cockpit.Timestamp, days: Int) -> String {
+        guard let wall = wall(moment) else { return "" }
+        switch days {
+        case 0: return "Today"
+        case 1: return "Tomorrow"
+        case 2...6: return weekday(wall)
+        default: return "\(wall.day) \(months[wall.month - 1])"
+        }
+    }
+
+    /// "Thu 19 Nov"
+    static func shortDate(_ moment: Cockpit.Timestamp) -> String? {
+        wall(moment).map { "\(weekday($0).prefix(3)) \($0.day) \(months[$0.month - 1])" }
+    }
+
+    /// When the reader asked something, as the Manager's page lists it: "Today 06:55", "Yesterday 18:40", "Friday 09:30",
+    /// and older than a week its day and date ("Monday 19 October").
+    static func askedDay(_ moment: Cockpit.Timestamp, now: Date) -> String? {
+        guard let wall = wall(moment), let time = hourMinute(moment), let ahead = daysAhead(moment, now: now) else { return nil }
+        switch -ahead {
+        case ...0: return "Today \(time)"
+        case 1: return "Yesterday \(time)"
+        case 2...6: return "\(weekday(wall)) \(time)"
+        default: return longDay(moment)
+        }
+    }
+
     /// When a step changed, on this Mac's clock, as a lane's steps say it beside who did it: "09:14" today, else
     /// "yesterday", the weekday, or the date.
     static func stepWhen(_ moment: Date, now: Date, calendar: Calendar = .current) -> String {
