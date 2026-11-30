@@ -579,3 +579,25 @@ it("checks rights again before dispatching calls queued behind initialize", asyn
   expect((await history).error?.code).toBe(-32050);
   expect(host.calls.some(call => call.method === "session.history")).toBe(false);
 });
+
+it("presents the Manager as a session lane when asked, listed as manager beside the lanes it keeps", async () => {
+  const host = await daemon();
+  const hub = await start("gtm", 0, undefined, host, { managerSession: "SCENARIO question" });
+  cleanup.push(hub.close);
+  const base = `http://127.0.0.1:${hub.port}/api/cockpit`;
+  const sidebar = await (await fetch(`${base}/sidebar`)).json() as { managerLanes: { id: string; title: string }[] };
+  const row = sidebar.managerLanes.find(lane => lane.title === "manager");
+  expect(row, JSON.stringify(sidebar.managerLanes)).toBeDefined();
+  await expect.poll(async () => {
+    const lane = await (await fetch(`${base}/lanes/${row!.id}`)).json() as { session: { engine: string } | null };
+    return lane.session?.engine;
+  }).toBe("claude");
+  expect(host.calls.find(call => call.method === "session.send")?.params.text).toBe("SCENARIO question");
+});
+
+it("leaves the Manager a window when no session lane is asked for", async () => {
+  const hub = await start("gtm", 0);
+  cleanup.push(hub.close);
+  const sidebar = await (await fetch(`http://127.0.0.1:${hub.port}/api/cockpit/sidebar`)).json() as { managerLanes: { title: string }[] };
+  expect(sidebar.managerLanes.some(lane => lane.title === "manager")).toBe(false);
+});
