@@ -12,9 +12,10 @@ enum FeedRouter {
         static let thread = Views(rawValue: 1 << 4)
         static let workspace = Views(rawValue: 1 << 5)
         static let manager = Views(rawValue: 1 << 6)
-        /// The open topic's or project's page (look round 09).
+        /// The open topic's or project's page and Drafts (look round 09).
         static let topic = Views(rawValue: 1 << 7)
-        static let all: Views = [.sidebar, .brief, .queue, .decision, .thread, .workspace, .manager, .topic]
+        static let drafts = Views(rawValue: 1 << 8)
+        static let all: Views = [.sidebar, .brief, .queue, .decision, .thread, .workspace, .manager, .topic, .drafts]
     }
 
     static func affected(by frame: Cockpit.FeedFrame) -> Views {
@@ -28,8 +29,9 @@ enum FeedRouter {
         switch body {
         // A topic's page holds its lanes, its decision and its history: what changes them changes it.
         case .decisionChanged, .decisionExpired: [.sidebar, .brief, .queue, .decision, .manager, .topic]
-        case .briefChanged, .briefPublished, .draftsChanged: .brief
+        case .briefChanged, .briefPublished: .brief
         case .agentActionChanged: [.brief, .topic]
+        case .draftsChanged: [.brief, .drafts]
         case .attentionRaised: [.sidebar, .brief, .topic]
         case .laneFiled, .laneChanged, .laneRemoved, .topicChanged: [.sidebar, .brief, .manager, .topic]
         case .pinsChanged, .prefsChanged, .membersChanged, .accessChanged, .handoverChanged: .sidebar
