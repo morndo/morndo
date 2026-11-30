@@ -27,7 +27,7 @@
 //   each delivery's first final state; never the text.
 // - Rows go LIMITS.deliveryKeepMs (7 days) after their last change, on start and hourly.
 import {
-  FINAL_DELIVERY_STATES as FINAL, LIMITS, OP_ARGS, parseBody, parseWorkerId,
+  FINAL_DELIVERY_STATES as FINAL, LIMITS, OP_ARGS, parseBody, parseSessionLaneId, parseWorkerId,
   type Delivery, type DeliveryState, type DeliveryTarget, type OpError, type OpResult, type Pane,
 } from "@morndo/protocol";
 import type { Audit } from "../adapters/audit.ts";
@@ -59,6 +59,8 @@ export class Deliveries {
   #log: Logger;
   #now: () => number;
   #stickySeen = new Map<string, string>();               // sticky name → the node last written to sticky_lanes
+  #sessionIds = new Set<string>();                       // delivery ids accepted by session.send
+  #sessionLanes = new Set<string>();                     // lane names that send was for
   #timers: ReturnType<typeof setInterval>[] = [];
 
   constructor(p: {
@@ -95,18 +97,24 @@ export class Deliveries {
     let answer: Answer;
     if (parseBody(OP_ARGS["lane.deliver"], args) === null) answer = { ok: false, error: opError("bad_args", "an id, a target or a text that doesn't fit lane.deliver") };
     else {
-      const routed = this.#route(req);
-      if ("error" in routed) answer = { ok: false, error: routed.error };
+      // A name that resolves to a session, and a lane-event batch for that name (those call post), goes by
+      // session.send. Null means the name is still a pane, or it has not been a session in this process: lane.deliver.
+      const sent = "lane" in req ? await this.#sessionSend(req) : null;
+      if (sent) { answer = sent.answer; node = sent.node; }
       else {
-        node = routed.node;
-        const out = await this.#connections.request(node, "lane.deliver", args, { timeoutMs: DELIVERY_OP_TIMEOUT_MS });
-        if (!out.ok) answer = { ok: false, error: out.error };
+        const routed = this.#route(req);
+        if ("error" in routed) answer = { ok: false, error: routed.error };
         else {
-          const { delivery } = out.result as OpResult["lane.deliver"];
-          if (delivery.id !== req.id) answer = this.#notThatDelivery(node, req.id, delivery.id);
+          node = routed.node;
+          const out = await this.#connections.request(node, "lane.deliver", args, { timeoutMs: DELIVERY_OP_TIMEOUT_MS });
+          if (!out.ok) answer = { ok: false, error: out.error };
           else {
-            this.#mirror(node, delivery, "answer");
-            answer = { ok: true, delivery };
+            const { delivery } = out.result as OpResult["lane.deliver"];
+            if (delivery.id !== req.id) answer = this.#notThatDelivery(node, req.id, delivery.id);
+            else {
+              this.#mirror(node, delivery, "answer");
+              answer = { ok: true, delivery };
+            }
           }
         }
       }
@@ -182,6 +190,41 @@ export class Deliveries {
   }
 
   prune(): number { return this.#store.prune(this.#now() - LIMITS.deliveryKeepMs); }
+
+  // A lane name that is a session: session.send, and the delivery is delivered. An id already sent that way is
+  // not pasted when the name is a window again. After such a send, a name that is not a single claimant is not
+  // pasted either (the switch). A pane, or a name that has not been a session here, returns null.
+  async #sessionSend(req: DeliveryRequest & { lane: string }): Promise<{ answer: Answer; node: string | null } | null> {
+    if (this.#sessionIds.has(req.id)) {
+      const kept = this.#store.get(req.id);
+      if (kept) return { answer: { ok: true, delivery: kept.delivery }, node: kept.node };
+    }
+    const resolved = this.#lanes.resolve(req.lane);
+    const session = resolved.kind === "ok" ? parseSessionLaneId(resolved.workerId) : null;
+    if (this.#sessionLanes.has(req.lane) && resolved.kind !== "ok") {
+      return { answer: { ok: false, error: opError("uncertain", `${JSON.stringify(req.lane)} is not a single lane`) }, node: null };
+    }
+    if (!session || resolved.kind !== "ok") return null;
+    const out = await this.#connections.request(resolved.node, "session.send", {
+      as: { personId: "owner" }, sessionId: session.sessionId, text: req.text,
+    }, { key: req.id, timeoutMs: DELIVERY_OP_TIMEOUT_MS });
+    if (!out.ok) {
+      const rpc = out.error.detail?.rpcCode;
+      if (out.error.executed !== "no" || rpc === -32003) {
+        return { answer: { ok: false, error: opError("uncertain", out.error.message) }, node: resolved.node };
+      }
+      return { answer: { ok: false, error: out.error }, node: resolved.node };
+    }
+    this.#sessionIds.add(req.id);
+    this.#sessionLanes.add(req.lane);
+    const now = this.#now();
+    const delivery: Delivery = {
+      id: req.id, node: resolved.node, target: { lane: req.lane }, state: "delivered",
+      queuedAt: now, notAfter: now, sessionId: session.sessionId, deliveredAt: now,
+    };
+    this.#mirror(resolved.node, delivery, "answer");
+    return { answer: { ok: true, delivery }, node: resolved.node };
+  }
 
   #route(req: DeliveryRequest): { node: string } | { error: OpError } {
     const known = this.#store.get(req.id);

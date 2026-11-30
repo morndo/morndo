@@ -35,6 +35,10 @@ function failed(e: unknown): DeliverAnswer {
 const answered = (d: unknown): DeliverAnswer => (isDelivery(d) ? { ok: true, delivery: d } : { ok: false, inDoubt: true });
 
 export function fleetDeliveries(client: FleetClient): Deliveries {
+  // Ids this port has delivered with session.send, and lane names that send was for. A later put of such an id
+  // is already delivered. While a name that was a session is not a single claimant, nothing is pasted into a pane.
+  const sessionSent = new Set<string>();
+  const sessionLanes = new Set<string>();
   return {
     async deliver(d) {
       // A session lane is not a tmux window. The text goes to that session. A name the registry does not
@@ -42,29 +46,46 @@ export function fleetDeliveries(client: FleetClient): Deliveries {
       // the registry has in conflict, is refused lane_conflict, as the queue refuses it, and reaches no session
       // (round 07): its first row is not the lane meant.
       let workerId: string | null = null;
+      let named: { name: string; node: string; workerId: string | null; conflict: boolean }[] = [];
       try {
         const lanes = await client.lanes().catch(() => client.lanes());
-        const named = lanes.filter(lane => lane.name === d.lane);
+        named = lanes.filter(lane => lane.name === d.lane);
         if (named.length > 1 || named.some(lane => lane.conflict)) return { ok: false, refused: "lane_conflict" };
         workerId = named[0]?.workerId ?? null;
       } catch { workerId = null; }
       const session = workerId === null ? null : parseSessionLaneId(workerId);
+      if (sessionSent.has(d.id)) {
+        const now = Date.now();
+        return answered({
+          id: d.id, node: session?.node ?? named[0]?.node ?? "held", target: { lane: d.lane },
+          state: "delivered", queuedAt: now, notAfter: now,
+        });
+      }
       if (session) {
         try {
           const value = await client.sessionOp({ node: session.node }, "session.send", {
             sessionId: session.sessionId, text: d.text,
           }, { personId: "owner", key: sessionKey(d.id) });
           // R8a: a send the node may have made (executed "maybe": a dropped daemon link, a lost answer) is in doubt,
-          // never refused; the same id again answers what became of it. Only "no" says nothing reached the session.
+          // never refused; the same id again answers what became of it. A session that is not running is the same:
+          // the row stays sending and a repeat tries again after it is restarted. Only another "no" says nothing reached it.
           if (!isRecord(value) || value.ok !== true) {
             const error = isRecord(value) && isRecord(value.error) ? value.error : null;
-            if (!error || error.executed !== "no") return { ok: false, inDoubt: true };
+            const detail = error !== null && isRecord(error.detail) ? error.detail : null;
+            const notRunning = detail?.rpcCode === -32003;
+            if (!error || error.executed !== "no" || notRunning) return { ok: false, inDoubt: true };
             return { ok: false, refused: REFUSAL_CODES.has(String(error.code)) ? error.code as ErrorCode : "bad_args" };
           }
+          sessionSent.add(d.id);
+          sessionLanes.add(d.lane);
           const now = Date.now();
           return answered({ id: d.id, node: session.node, target: { lane: d.lane }, state: "delivered", queuedAt: now, notAfter: now });
         } catch (e) { return failed(e); }
       }
+      // The name was a session and is not one claimant now (gone, or not a single pane). Hold the row. A single
+      // pane is the window again: a new id is pasted, an id already delivered above is not.
+      const singlePane = named.length === 1 && named[0]?.conflict !== true && workerId !== null;
+      if (sessionLanes.has(d.lane) && !singlePane) return { ok: false, inDoubt: true };
       try { return answered(await client.deliver({ id: d.id, lane: d.lane, text: d.text, ...(d.ttlMs === undefined ? {} : { ttlMs: d.ttlMs }) })); }
       catch (e) { return failed(e); }
     },
