@@ -141,6 +141,8 @@ struct SidebarPane: View {
             id: "sidebar.group.\(group.id)", icon: group.icon, name: group.name, word: group.stateWord,
             value: model.sidebar.isExpanded(group.id) ? "expanded" : "collapsed",
             trailing: mark.map { .mark($0, id: group.id.rawValue, word: group.stateWord) },
+            // Its page open, the row is lit as the mock-up lights it.
+            current: model.page == .topic(group.id),
             expanded: model.sidebar.isExpanded(group.id)
         ) {
             model.sidebar.toggle(group.id)

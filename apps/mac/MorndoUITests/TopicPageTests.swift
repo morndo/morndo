@@ -1,0 +1,53 @@
+// The topic and project pages (look round 09): each opens the way a person opens it and shows what the hub holds;
+// Needs you's approve is the decision's. Made-up data only.
+
+import XCTest
+
+final class TopicPageTests: XCTestCase {
+    override func setUp() { continueAfterFailure = false }
+
+    /// A topic's page: the verdict and its numbers, its rows, and Needs you's approve, which the hub then holds.
+    @MainActor func testATopicsPageShowsItsGoalAndApprovesItsDecision() async throws {
+        let gtm = try await Pool.fresh("gtm")
+        let app = launchApp(gtm: gtm)
+        let row = app.el("sidebar.group.partnerships")
+        waitExists(row, timeout: 20)
+        row.rightClick()
+        let open = app.menuItems["Open Partnerships"]
+        XCTAssertTrue(open.waitForExistence(timeout: 4))
+        open.click()
+        waitText(app.el("topic.verdict"), contains: "Behind plan")
+        waitText(app.el("topic.eyebrow"), contains: "Week 5 of 15")
+        waitText(app.el("shell.breadcrumb"), contains: "Big-brand partners")
+        waitExists(app.el("topic.deal.0"))
+        waitText(app.el("topic.decision"), contains: "Approve the Halden offer")
+        app.el("topic.decision.approve").click()
+        let standin = Standin(base: gtm)
+        let deadline = Date().addingTimeInterval(8)
+        var state = ""
+        while Date() < deadline {
+            state = (try await standin.get("/decisions/d4"))["state"] as? String ?? ""
+            if state == "approved" { break }
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        XCTAssertEqual(state, "approved", "the page's approve is the decision's")
+    }
+
+    /// A project's page: what stops it, the failing test, the lanes' agents and the tasks this week.
+    @MainActor func testAProjectsPageShowsWhatStopsItAndItsTasks() async throws {
+        let dev = try await Pool.fresh("dev")
+        let app = XCUIApplication()
+        app.launchArguments = ["--hub-url-dev", dev.absoluteString, "--window-size", "1440x900", "--reset-state", "--defaults-suite", "com.morndo.Morndo.ui-tests"]
+        app.launch()
+        let pin = app.el("sidebar.pin.p-web")
+        waitExists(pin, timeout: 20)
+        pin.click()
+        waitText(app.el("topic.stuck.title"), contains: "Main is red and needs your call")
+        waitExists(app.el("topic.stuck.log"))
+        waitText(app.el("shell.breadcrumb"), contains: "This week")
+        for index in 0..<5 { waitExists(app.el("topic.task.\(index)")) }
+        let parked = app.el("topic.task.3")
+        XCTAssertTrue(parked.label.contains("Parked") || ((parked.value as? String) ?? "").contains("Parked"),
+                      "the parked task says so (it reads “\(parked.label)”, \(parked.elementType.rawValue))")
+    }
+}

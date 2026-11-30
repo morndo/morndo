@@ -366,6 +366,7 @@ struct PageContent: View {
             case .decide: DecidePage(model: model)
             case .decision: if let decision = model.decision { DecisionPage(model: model, decision: decision) }
             case .manager: ManagerPage(model: model)
+            case .topic: TopicPage(model: model)
             default: ElsewherePage(model: model)
             }
         }
