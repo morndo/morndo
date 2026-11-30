@@ -158,16 +158,16 @@ struct ThemeColorTests {
         Cockpit.Theme(id: id, effectiveGlass: effective, glass: glass, name: "Theme", strength: 55)
     }
 
-    @Test func aColourThemeStartsWithHalfAndItsVeilIsLighter() {
+    @Test func aColourThemeStartsWithHalfAndBothStartWithTheSameVeil() {
         #expect(SettingsWords.defaultGlass(theme(.ink, glass: nil, effective: 25)) == 25)
         #expect(SettingsWords.defaultGlass(theme(.moss, glass: nil, effective: 50)) == 50)
-        // --veil: calc(100% - var(--glass) * 55%) in a colour theme, 92% in Ink
+        // The veil at each theme's default Glass is the standard one (36%, measured), at full Glass the floor (8%)
         let moss = SidebarInk(theme: theme(.moss, glass: nil, effective: 50))
         #expect(moss.glass == 0.5)
-        #expect(abs(moss.veil - (1 - 0.5 * 0.55)) < 1e-9)
+        #expect(abs(moss.veil - 0.36) < 1e-9)
         let ink = SidebarInk(theme: theme(.ink, glass: nil, effective: 25))
-        #expect(abs(ink.veil - 0.77) < 1e-9)
-        #expect(abs(SidebarInk(theme: theme(.sky, glass: 100, effective: 100)).veil - 0.45) < 1e-9)
+        #expect(abs(ink.veil - 0.36) < 1e-9)
+        #expect(abs(SidebarInk(theme: theme(.sky, glass: 100, effective: 100)).veil - 0.08) < 1e-9)
         #expect(abs(SidebarInk(theme: theme(.ink, glass: 100, effective: 100)).veil - 0.08) < 1e-9)
         #expect(SidebarInk(theme: theme(.rose, glass: 0, effective: 0)).veil == 1)
         #expect(!SidebarInk(theme: theme(.rose, glass: 0, effective: 0)).isOn)
