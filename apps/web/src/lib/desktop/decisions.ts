@@ -1,10 +1,14 @@
 // How decisions are shown (ADR-0006 addendum "Decisions"): urgency, due labels, groups, and what each refusal means
 // in plain words. The rules themselves live in the domain and the hub; this only presents their results.
-import type { DecisionItem, LedgerState } from "@morndo/protocol";
+import { isSessionLaneId, type DecisionItem, type LedgerState } from "@morndo/protocol";
 import { WAITING } from "../queue-words.ts";
 
 export type { DecisionItem, LedgerState };
 export type Board = { items: DecisionItem[]; ledger: LedgerState };
+
+export function isSessionAsk(item: DecisionItem | null): boolean {
+  return !!item && (!!item.laneId || (item.asker.workerId !== null && isSessionLaneId(item.asker.workerId)));
+}
 
 export type Urgency = "blocking" | "overdue" | "soon" | "normal" | "answered" | "done";
 
