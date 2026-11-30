@@ -351,6 +351,8 @@ export async function startAgent(o: AgentOptions): Promise<RunningAgent> {
     admit: w => !restored(w),
     onRollout: (r, offer) => { fleetView.rollout(r, offer ?? null, ops.now()); },
     onWelcome: w => {
+      // a new welcome starts with no session subscription: the fleet makes its own (D6)
+      ops.sessiond.endFleetSubscriptions();
       partsOk = w.caps?.includes(CAP_PARTS) === true;
       const welcome = ++welcomes;
       fleetView.heard(w, ops.now());
@@ -375,7 +377,7 @@ export async function startAgent(o: AgentOptions): Promise<RunningAgent> {
         : { code: "unknown_op", executed: ERROR_EXECUTED.unknown_op, message: "this node has no such op" }));
     },
     onAck: a => { if (a.streamId === streamId) sender.ack(a.seq); },
-    onDown: () => { welcomes += 1; sender.offline(); events.offline(); },
+    onDown: () => { welcomes += 1; sender.offline(); events.offline(); ops.sessiond.endFleetSubscriptions(); },
     onStatus: () => saveStatus(),
     ...(o.retry ? { retry: o.retry } : {}),
     ...(o.pingTimeoutMs !== undefined ? { pingTimeoutMs: o.pingTimeoutMs } : {}),

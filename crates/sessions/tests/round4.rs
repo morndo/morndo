@@ -32,6 +32,7 @@ fn info() -> SessionInfo {
         claude: None,
         account: None,
         waiting_since: None,
+        record_error: None,
     }
 }
 
@@ -475,11 +476,13 @@ fn messages_accepted_during_the_handshake_are_kept_on_disk_until_they_are_writte
             uuid: "u1".into(),
             text: "first \"quoted\"".into(),
             by: "alice".into(),
+            key: None,
         },
         Held {
             uuid: "u2".into(),
             text: "second".into(),
             by: "bob".into(),
+            key: None,
         },
     ];
     save(&dir, &held).unwrap();

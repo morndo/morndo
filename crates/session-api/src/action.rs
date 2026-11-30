@@ -191,4 +191,7 @@ pub struct AnswerParams {
     pub action_id: String,
     /// The answer.
     pub answer: Answer,
+    /// Names this call, as `session.send`'s does: a repeat returns the first outcome and answers nothing again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotency_key: Option<String>,
 }
