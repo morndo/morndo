@@ -359,6 +359,49 @@ export const MIGRATIONS: readonly Migration[] = [
       if (!hasColumn(db, "manager_deliveries", "body_digest")) db.exec("ALTER TABLE manager_deliveries ADD COLUMN body_digest TEXT");
     },
   },
+  {
+    version: 34,
+    name: "cockpit page comments, their conversation and pending deliveries",
+    compat: "additive",
+    up: db => db.exec(`
+      CREATE TABLE IF NOT EXISTS cockpit_comments (
+        id TEXT PRIMARY KEY,
+        page_key TEXT NOT NULL,
+        body TEXT NOT NULL,
+        worker_id TEXT,
+        worker_name TEXT,
+        source_hash TEXT,
+        resolved INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX IF NOT EXISTS cockpit_comments_page ON cockpit_comments(page_key);
+      CREATE TABLE IF NOT EXISTS cockpit_comment_messages (
+        position INTEGER PRIMARY KEY,
+        id TEXT NOT NULL UNIQUE,
+        comment_id TEXT NOT NULL REFERENCES cockpit_comments(id),
+        body TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS cockpit_comment_thread ON cockpit_comment_messages(comment_id, position);
+      CREATE TABLE IF NOT EXISTS cockpit_comment_commands (
+        key TEXT PRIMARY KEY,
+        fingerprint TEXT NOT NULL,
+        comment_id TEXT NOT NULL REFERENCES cockpit_comments(id),
+        position INTEGER NOT NULL,
+        resolved INTEGER NOT NULL,
+        words_changed INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS cockpit_comment_outbox (
+        message_id TEXT PRIMARY KEY REFERENCES cockpit_comment_messages(id),
+        endpoint_id TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS cockpit_comment_replies (
+        comment_id TEXT NOT NULL REFERENCES cockpit_comments(id),
+        fingerprint TEXT NOT NULL,
+        PRIMARY KEY (comment_id, fingerprint)
+      );
+    `),
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

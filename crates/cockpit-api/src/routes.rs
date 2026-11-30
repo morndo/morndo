@@ -69,6 +69,19 @@ pub const ROUTES: &[Route] = &[
     read!("/usage", UsageView),
     read!("/brief", BriefView),
     read!(
+        "/comments",
+        CommentsView,
+        json!({
+            "name": "kind", "in": "query", "required": true,
+            "schema": { "enum": ["brief", "manager", "drafts", "pulls", "decisions", "topic", "lane", "decision"] }
+        }),
+        query(
+            "id",
+            json!({"type":"string","pattern":"^[a-z0-9][a-z0-9-]{0,199}$"})
+        )
+    ),
+    read!("/comments/{id}", CommentView, id("CommentId")),
+    read!(
         "/brief/artwork",
         Artwork,
         query("index", json!({"type": "integer", "minimum": 1}))

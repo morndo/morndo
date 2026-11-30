@@ -103,6 +103,7 @@ fn export() -> Value {
         ModelsView,
         Command,
         CommandResult,
+        CommentsView,
         Event,
         FeedEvent,
         cockpit_api::event::FeedFrame,
