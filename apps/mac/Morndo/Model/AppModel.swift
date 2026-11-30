@@ -575,7 +575,9 @@ final class AppModel {
         if views.contains(.brief) { tasks.append(request(.brief) { await self.brief.load() }) }
         if views.contains(.queue), page == .decide { tasks.append(request(.queue) { await self.queue.load() }) }
         if views.contains(.manager), page == .manager { tasks.append(request(.manager) { await self.manager.load() }) }
-        if views.contains(.topic), let topic { tasks.append(request(.topic) { await topic.load() }) }
+        // The topic that is open when the read runs, not the one open when it was asked for: a read already running for
+        // another topic runs again for this one.
+        if views.contains(.topic), topic != nil { tasks.append(request(.topic) { await self.topic?.load() }) }
         if views.contains(.drafts), page == .drafts { tasks.append(request(.drafts) { await self.drafts.load() }) }
         if views.contains(.skills), page == .skills { tasks.append(request(.skills) { await self.skills.load() }) }
         if views.contains(.settings), page == .settings { tasks.append(request(.settings) { await self.settings.load() }) }
@@ -610,6 +612,15 @@ final class AppModel {
         }
         readers[key] = task
         return task
+    }
+
+    /// Approve on the Decide list: the brief's approve (its refusal is said on that decision's item), then the queue is read
+    /// again, so a decision settled elsewhere shows as settled and Approve is not left live.
+    func approveFromQueue(_ id: Cockpit.DecisionId) async {
+        let session = self.session
+        await brief.approve(id)
+        guard self.session == session else { return }
+        await refresh(.queue)
     }
 
     func retry() async {
