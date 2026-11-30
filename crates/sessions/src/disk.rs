@@ -8,8 +8,9 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::path::Path;
 
-/// How the seam makes an append fail.
+/// How the seam makes an append fail. A release build never makes one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(debug_assertions), allow(dead_code))]
 enum Fault {
     NoSpace,
     Short,
