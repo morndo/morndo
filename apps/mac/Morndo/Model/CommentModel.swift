@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Observation
 
@@ -89,12 +90,31 @@ final class CommentModel {
     /// How many messages of each thread the person has seen, for the dot of a new answer.
     private var seen: [Cockpit.CommentId: Int] = [:]
     private var drafts: [String: String] = [:]
+    /// What shows of the page, in the page's own coordinates (the layer keeps its badge and its box inside it).
+    var visible: CGRect = .zero
+    /// Where the page's targets stand, as the layer last saw them (for the first target in view and bringing one into
+    /// view); not something a view draws from.
+    @ObservationIgnored var frames: [String: CGRect] = [:]
     private var loading = false
     private var loadAgain = false
     private var undoTask: Task<Void, Never>?
 
     init(hub: any Hub) {
         self.hub = hub
+    }
+
+    /// The hub's now, for the words of times.
+    var hubNow: Date { hub.hubNow ?? Date() }
+
+    /// The first target in view: what C lands on (the sketch's rule: its bottom more than 40 points into what shows).
+    func firstInView() -> String? {
+        guard let spots = source?.spots else { return nil }
+        let shown = visible
+        guard !shown.isEmpty else { return spots.first?.key }
+        return spots.first { spot in
+            guard let frame = frames["spot.\(spot.key)"] else { return false }
+            return frame.maxY > shown.minY + 40 && frame.minY < shown.maxY
+        }?.key ?? spots.first?.key
     }
 
     // MARK: The mode
@@ -549,6 +569,15 @@ enum CommentThreadWords {
         case .words(let target): CommentSpot(kind: .item(target.item), type: type(target.item.kind), owner: nil)
         case .section(let target): CommentSpot(kind: .section(id: target.sectionId, label: target.label), type: "Section", owner: nil)
         }
+    }
+
+    /// When a message came: "now", "4 min", else its time on the hub's clock ("07:45").
+    static func when(_ at: Cockpit.Timestamp, now: Date) -> String {
+        guard let date = date(at) else { return "" }
+        let seconds = now.timeIntervalSince(date)
+        if seconds < 60 { return "now" }
+        if seconds < 3600 { return "\(Int(seconds / 60)) min" }
+        return Clock.hourMinute(at) ?? ""
     }
 
     /// "Manager answered · 2 messages", "Sent to Sender", "Resolved · 4 messages".

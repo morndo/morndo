@@ -84,6 +84,7 @@ final class KeyMonitor {
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             if event.keyCode == 48 { KeyboardFocus.noteTab() }
             if event.keyCode == 53, model.escape() { return nil }
+            if CommentKeys.handle(event, model) { return nil }
             if !model.paletteOpen, !model.addressSheetOpen,
                event.charactersIgnoringModifiers == ".", event.modifierFlags.contains(.command),
                let lane = model.lane, lane.canInterrupt {
@@ -91,6 +92,40 @@ final class KeyMonitor {
                 return nil
             }
             return event
+        }
+    }
+}
+
+/// The comment mode's keys, while nobody types (a field, an editable text, a terminal): C turns the mode on or off; in
+/// it Tab and Shift-Tab go from target to target and Return or Space comments on the one the keyboard is on.
+@MainActor
+enum CommentKeys {
+    /// Whether the keyboard is in something that takes typing.
+    static func typing(_ window: NSWindow?) -> Bool {
+        guard let responder = window?.firstResponder else { return false }
+        if let text = responder as? NSTextView { return text.isEditable }
+        return responder is NSTextInputClient
+    }
+
+    static func handle(_ event: NSEvent, _ model: AppModel) -> Bool {
+        guard !model.paletteOpen, !model.addressSheetOpen, !model.needsAddress, !model.needsSignIn,
+              event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
+              !typing(event.window ?? NSApp.keyWindow) else { return false }
+        if event.charactersIgnoringModifiers?.lowercased() == "c", !event.modifierFlags.contains(.shift) {
+            model.toggleComments(byKey: true)
+            return true
+        }
+        guard model.comments.on else { return false }
+        switch event.keyCode {
+        case 48:
+            model.comments.moveKey(event.modifierFlags.contains(.shift) ? -1 : 1)
+            return true
+        case 36, 76, 49:
+            guard model.comments.keyed != nil else { return false }
+            model.comments.openKeyed()
+            return true
+        default:
+            return false
         }
     }
 }
@@ -126,6 +161,9 @@ struct PagePane: View {
     @State private var paneWidth: CGFloat = 0
     /// The feed has been reconnecting for long enough to say so (`Reconnecting.grace`).
     @State private var reconnectingSaid = false
+    /// The page's scroll view, to bring a comment's target into view.
+    @State private var pageScroll = PageScroll()
+    @Environment(\.motion) private var motion
 
     private func noticeAction(for notice: AppModel.Notice) -> (String, () -> Void) {
         switch notice {
@@ -137,7 +175,12 @@ struct PagePane: View {
     var body: some View {
         HStack(spacing: 0) {
             page
-            if model.chatDocked && model.chatOpen {
+            if model.comments.panelOpen {
+                // Where the chat docks: the Comments panel, while it is open; the chat comes back when it closes.
+                CommentsPanel(model: model)
+                    .frame(width: model.dockedChatWidth(room: paneWidth > 0 ? paneWidth : nil))
+                    .motionTransition(.dockedChat)
+            } else if model.chatDocked && model.chatOpen {
                 // Kept as a sidebar: beside the page at the workspace's chat width, the page narrower (`--chat-w`); on a
                 // coding-agent lane as wide as its conversation needs (`ChatWidth`).
                 ChatPanel(model: model, docked: true)
@@ -146,6 +189,7 @@ struct PagePane: View {
             }
         }
         .motionAnimation(.dockedChat, value: model.chatDocked && model.chatOpen, by: model.panelTrigger)
+        .motionAnimation(.dockedChat, value: model.comments.panelOpen, by: model.panelTrigger)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { paneWidth = $0 }
     }
 
@@ -154,6 +198,9 @@ struct PagePane: View {
             VStack(spacing: 0) {
                 Toolbar(model: model)
                 Rectangle().fill(Palette.line).frame(height: 1)
+                if model.comments.on && model.lane == nil {
+                    CommentBar(model: model)
+                }
                 if let lane = model.lane, lane.isOffline || model.connection == .offline || (model.connection == .reconnecting && reconnectingSaid) {
                     NoticeBar(words: "Offline. Reconnecting to the session…", tone: Palette.warn,
                               action: ("Try again", { Task { await lane.load() } }), id: "shell.offline")
@@ -188,9 +235,15 @@ struct PagePane: View {
                 try? await Task.sleep(for: Reconnecting.grace)
                 if !Task.isCancelled, model.connection == .reconnecting { reconnectingSaid = true }
             }
-            if model.chatOpen && !model.chatDocked {
+            if model.chatOpen && !model.chatDocked && !model.comments.panelOpen {
                 FloatingChat(model: model, bottom: chatBottom)
                     .motionTransition(.floatingChat)
+            }
+            if model.comments.undo != nil {
+                CommentUndoNote(model: model)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .padding(.bottom, model.toast != nil && !model.paletteOpen ? 72 : 24)
+                    .motionTransition(.briefNote)
             }
             if let toast = model.toast, !model.paletteOpen {
                 ToastView(text: toast, open: model.toastLane == nil ? nil : { model.openToastLane() }) { model.dismissToast() }
@@ -200,8 +253,28 @@ struct PagePane: View {
             }
         }
         .motionAnimation(.floatingChat, value: model.chatOpen, by: model.panelTrigger)
+        .motionAnimation(.decisionBar, value: model.comments.on, by: model.panelTrigger)
+        .motionAnimation(.briefNote, value: model.comments.undo)
         .clipped()
         .onGeometryChange(for: CGSize.self) { $0.size } action: { pageSize = $0 }
+    }
+
+    /// Brings a comment target into view: a comment chosen in the panel eases there (180 ms, at once with Reduce Motion);
+    /// the keyboard's next target is in view at once when it is not already.
+    private func reveal(_ key: String?, by trigger: Motion.Trigger) {
+        guard let key, let scroll = pageScroll.view, let frame = model.comments.frames["spot.\(key)"] else {
+            if trigger == .click, key != nil { model.comments.revealed() }
+            return
+        }
+        let shown = model.comments.visible
+        if trigger == .keyboard {
+            guard !shown.isEmpty, frame.minY < shown.minY + 8 || frame.maxY > shown.maxY - 8 else { return }
+            let y = frame.minY < shown.minY + 8 ? frame.minY - 24 : frame.maxY + 24 - shown.height
+            Motion.scroll(scroll, toY: max(0, y), .sentScroll, motion)
+        } else {
+            Motion.scroll(scroll, toY: max(0, frame.minY - 96), .chatScroll, motion)
+            model.comments.revealed()
+        }
     }
 
     /// Where the decide bar stands: at the column's foot, ending left of the chat while it floats open.
@@ -223,9 +296,17 @@ struct PagePane: View {
             ScrollView {
                 PageContent(model: model)
                     .frame(maxWidth: .infinity)
-                    .background(NoBounce())
+                    .commentLayer(model)
+                    .background(NoBounce(found: { pageScroll.view = $0 }))
             }
             .scrollIndicators(.automatic)
+            .onScrollGeometryChange(for: CGRect.self) { $0.visibleRect } action: { _, rect in
+                if model.comments.source != nil, model.comments.visible != rect { model.comments.visible = rect }
+            }
+            .onChange(of: model.comments.reveal) { _, key in reveal(key, by: .click) }
+            .onChange(of: model.comments.keyed) { _, key in
+                if model.comments.lastInput == .keyboard { reveal(key, by: .keyboard) }
+            }
             .onChange(of: model.brief.actionFailure?.place) { _, place in
                 if model.page == .brief, place != nil { proxy.scrollTo(BriefFailureLine.scrollID) }
             }
@@ -241,6 +322,12 @@ struct PagePane: View {
         }
         .id(model.page)
     }
+}
+
+/// The page's scroll view, once the page is drawn.
+@MainActor
+final class PageScroll {
+    weak var view: NSScrollView?
 }
 
 private struct ToastView: View {
@@ -280,6 +367,8 @@ private struct ToastView: View {
 /// The 48-point bar: sidebar, back and forward, where you are, and Chat.
 struct Toolbar: View {
     @Bindable var model: AppModel
+    /// The toolbar's width: on a narrow page Comment is its icon alone.
+    @State private var width: CGFloat = 0
 
     var body: some View {
         HStack(spacing: 2) {
@@ -300,11 +389,16 @@ struct Toolbar: View {
             Breadcrumb(parts: model.breadcrumb)
                 .padding(.leading, Tokens.Space.sp3)
             Spacer(minLength: 8)
+            if !model.needsSignIn && model.lane == nil {
+                CommentToolbarButtons(model: model, compact: width > 0 && width < 640)
+                    .padding(.trailing, model.chatDocked ? 0 : 6)
+            }
             if !model.chatDocked { chatButton }
         }
         .padding(.leading, Tokens.Space.sp2)
         .padding(.trailing, Tokens.Space.sp3)
         .frame(height: Tokens.Size.hBar)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .background(WindowDragArea())
         .landmark("shell.toolbar")
     }

@@ -40,7 +40,9 @@ struct PageHead: View {
     }
 }
 
-/// A section's head (`.headrow`): its serif italic name, and a quiet line beside it on the same baseline.
+/// A section's head (`.headrow`): its serif italic name, and a quiet line beside it on the same baseline. In a page that
+/// takes comments, the section's count follows its name, the mode's "Comment on this section" stands at the row's end,
+/// and a note whose words take comments is selectable text (`CommentWordsText`).
 struct PageSectionHead: View {
     let title: String
     var note: String?
@@ -49,20 +51,46 @@ struct PageSectionHead: View {
     var noteColor: Color = Palette.muted
     /// A name on its own (`h2.h2` outside a `.headrow`) has only its own 2 points at the side.
     var standalone = false
+    /// The comment mode, and the key of the section this heads.
+    var comments: CommentModel? = nil
+    var section: String? = nil
+    /// The item and field the note's words belong to, when they take comments.
+    var noteWords: (item: Cockpit.CommentItem, field: String)? = nil
 
     var body: some View {
+        let words = comments != nil && noteWords != nil && !(note ?? "").isEmpty
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(title).style(Styles.label).padding(.horizontal, 2).fixedSize()
                 .cssLine(size: Tokens.FontSize.fsXl, multiple: Tokens.LineHeight.lhTight, serif: true)
+            if let comments, let section { CommentCountSlot(section: section, comments: comments) }
             if let note, !note.isEmpty {
-                Text(note).font(Fonts.sans(noteSize)).foregroundStyle(noteColor)
-                    .fixedSize(horizontal: false, vertical: true)
+                if let comments, let noteWords {
+                    CommentWordsText(text: note, item: noteWords.item, field: noteWords.field, comments: comments,
+                                     size: noteSize, color: noteColor, clickKey: section)
+                } else {
+                    Text(note).font(Fonts.sans(noteSize)).foregroundStyle(noteColor)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if let comments, let section, comments.on {
+                Spacer(minLength: 14)
+                CommentPillSlot(section: section, comments: comments)
             }
         }
         .frame(minHeight: standalone ? 0 : 24)
         .padding(.horizontal, standalone ? 0 : 2)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: words ? .contain : .combine)
         .accessibilityAddTraits(.isHeader)
+        .modifier(OptionalCommentHead(section: section))
+    }
+}
+
+/// Reports a section's heading row, when the row heads a section of the comment mode.
+private struct OptionalCommentHead: ViewModifier {
+    let section: String?
+
+    func body(content: Content) -> some View {
+        if let section { content.commentHead(section) } else { content }
     }
 }
 
