@@ -13,6 +13,9 @@ enum LaneSignal: Sendable {
 
 protocol LaneRelay: Sendable {
     func call(_ method: String, params: Data) async throws -> Data
+    /// A call with whether the person made it: one the terminal made by itself (its answer to a query, a focus report)
+    /// never opens the passkey sheet.
+    func call(_ method: String, params: Data, byPerson: Bool) async throws -> Data
     /// The passkey check through the system sheet, which a lane that waits for one asks for when the person presses its
     /// button. Throws `HubFailure.stepUp` when it did not happen.
     func confirmStepUp() async throws
@@ -21,11 +24,17 @@ protocol LaneRelay: Sendable {
 
 extension LaneRelay {
     func confirmStepUp() async throws { throw HubFailure.stepUp(.failed) }
+
+    func call(_ method: String, params: Data, byPerson: Bool) async throws -> Data { try await call(method, params: params) }
 }
 
 extension LaneRelay {
     func call(_ method: String, _ params: some Encodable & Sendable) async throws -> Data {
         try await call(method, params: JSONEncoder().encode(params))
+    }
+
+    func call(_ method: String, _ params: some Encodable & Sendable, byPerson: Bool) async throws -> Data {
+        try await call(method, params: JSONEncoder().encode(params), byPerson: byPerson)
     }
 }
 

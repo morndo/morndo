@@ -70,6 +70,8 @@ final class SignedInHub: Hub, @unchecked Sendable {
     /// The person's own sign-out: an `unauthorized` answer means the session had ended already, not that the hub ended it.
     func signOut() async throws { try await base.signOut() }
 
+    func clearToken() { base.clearToken() }
+
     private func watched<T>(_ work: () async throws -> T) async throws -> T {
         do {
             return try await work()
@@ -94,9 +96,14 @@ struct SignedInLaneRelay: LaneRelay {
     ]
 
     func call(_ method: String, params: Data) async throws -> Data {
+        try await call(method, params: params, byPerson: true)
+    }
+
+    /// `byPerson` is false for what the terminal sent by itself on `session.input` (its answers and focus reports).
+    func call(_ method: String, params: Data, byPerson: Bool) async throws -> Data {
         do {
             return try await watched { try await base.call(method, params: params) }
-        } catch SessionRelayError.StepUpRequired where Self.personMade.contains(method) {
+        } catch SessionRelayError.StepUpRequired where byPerson && Self.personMade.contains(method) {
             try await events.stepUp()
             return try await watched { try await base.call(method, params: params) }
         }

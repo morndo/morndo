@@ -98,6 +98,9 @@ final class AppModel {
     private var linkExpiry: Task<Void, Never>?
     private let linkNow: () -> Date
     private let linkRetryDelays: [Duration]
+    /// The waits between the tries to tell a hub of a sign-out it has not heard; the last repeats.
+    private let signOutRetryDelays: [Duration]
+    private var tellingHub: [HubOrigin: Task<Void, Never>] = [:]
     private static let linkLifetime: TimeInterval = 120
     private static let linkCheckWindow: Duration = .seconds(30)
     /// Whether the current hub has answered a read (a link is opened only after).
@@ -123,8 +126,9 @@ final class AppModel {
     init(
         options: LaunchOptions, store: any SettingsStore, makeHub: @escaping (HubEndpoint) -> any Hub,
         linkNow: @escaping () -> Date = { Date() }, linkRetryDelays: [Duration] = [.seconds(2), .seconds(8), .seconds(24)],
-        signIn: SignInModel? = nil
+        signIn: SignInModel? = nil, signOutRetryDelays: [Duration] = [.seconds(10), .seconds(60), .seconds(300)]
     ) {
+        self.signOutRetryDelays = signOutRetryDelays
         self.options = options
         self.store = store
         self.makeHub = makeHub
@@ -302,6 +306,18 @@ final class AppModel {
 
     var signingIn: Bool { signInState == .signingIn }
 
+    /// The Keychain item could not be read: the window offers Try again.
+    var keychainUnreadable: Bool { signInState == .signedOut(.keychainUnreadable) }
+
+    /// Try again after the Keychain could not be read: reads the item again, and starts with its token when it is there.
+    func tryReadAgain() async {
+        guard let origin = currentOrigin, keychainUnreadable else { return }
+        await auth.reread(origin)
+        guard currentOrigin == origin, !needsSignIn else { return }
+        await startSession(module)
+        await openPending()
+    }
+
     /// Signed in with a token this Mac keeps (Settings offers Sign out).
     var signedIn: Bool { signInState == .signedIn }
 
@@ -332,8 +348,40 @@ final class AppModel {
     func signOut() async {
         guard let origin = currentOrigin, auth.state(origin) == .signedIn else { return }
         let ending = hub
+        let address = url(for: module)
         stopHub()
         await auth.signOut(hub: ending, origin: origin)
+        if let address { tellHubLater(origin, address: address) }
+    }
+
+    /// A sign-out the hub could not hear is sent when it answers: tried again on a growing wait, with the token held only
+    /// for that, until the hub has it (or says the session ended already).
+    private func tellHubLater(_ origin: HubOrigin, address: URL) {
+        guard tellingHub[origin] == nil, auth.unheardToken(origin) != nil else { return }
+        tellingHub[origin] = Task { [weak self] in
+            var attempt = 0
+            while !Task.isCancelled {
+                guard let self else { return }
+                let delays = self.signOutRetryDelays
+                let wait = delays.isEmpty ? Duration.seconds(60) : delays[min(attempt, delays.count - 1)]
+                attempt += 1
+                do { try await Task.sleep(for: wait) } catch { break }
+                guard let token = self.auth.unheardToken(origin) else { break }
+                let hub = self.makeHub(HubEndpoint(url: address, viewer: self.options.viewer, token: token))
+                defer { hub.close() }
+                do {
+                    try await hub.signOut()
+                    self.auth.heard(origin)
+                    break
+                } catch let failure as HubFailure where failure.isSignedOut {
+                    self.auth.heard(origin)
+                    break
+                } catch {
+                    continue
+                }
+            }
+            self?.tellingHub[origin] = nil
+        }
     }
 
     /// The events a hub of this session reports about the sign-in (for the current hub, as `connect` binds them).
@@ -373,6 +421,7 @@ final class AppModel {
             if auth.state(origin) == .signingIn { stopHub(); return }
         }
         auth.ended(origin)
+        hub.clearToken()
         stopHub()
     }
 
@@ -380,6 +429,8 @@ final class AppModel {
     /// ignored from now on.
     private func stopHub() {
         session = UUID()
+        paletteOpen = false
+        chatOpen = false
         lane?.close()
         lane = nil
         subscription?.cancel()
@@ -853,6 +904,7 @@ final class AppModel {
     func toggleChat() {
         notePanelMove()
         if chatOpen { chatOpen = false; return }
+        guard !needsSignIn else { return }
         #if DEBUG
         if conversationLane?.attached == true { PerfProbe.begin(.chatOpen) }
         #endif
@@ -911,6 +963,8 @@ final class AppModel {
     /// New lane: the palette, from the sidebar's row, ⌘K or a skill's pin (its command filled in). On a topic's page
     /// it starts with that topic chosen.
     func openPalette(query: String = "") {
+        // Nothing that needs the hub opens while this Mac is signed out of it.
+        guard !needsSignIn else { return }
         let topic: Cockpit.TopicId? = if case .topic(let id) = page { id } else { nil }
         palette.open(query: query, topic: topic, groups: sidebar.view?.groups ?? [])
         paletteOpen = true

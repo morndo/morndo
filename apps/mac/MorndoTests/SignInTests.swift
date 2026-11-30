@@ -530,7 +530,7 @@ final class StepUpRelay: LaneRelay, @unchecked Sendable {
         script.signOut = .failure(.unreachable("fixture offline"))
         await model.signOut()
         #expect(try await tokens.load(SignInFixtures.origin) == nil, "the item goes either way")
-        #expect(model.signInWords == "Signed out on this Mac. hub.example.test could not be reached, so it may still list this Mac under Devices.")
+        #expect(model.signInWords == "Signed out on this Mac. hub.example.test has not heard it yet. Morndo tells it when the hub answers.")
     }
 
     @Test func aSessionTheHubEndedBeforeSignsOutQuietly() async throws {

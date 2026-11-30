@@ -30,6 +30,11 @@ struct SignInPage: View {
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(model.hubName)
                     .accessibilityIdentifier("signin.hub")
+                if model.keychainUnreadable {
+                    Button("Try again") { Task { await model.tryReadAgain() } }
+                        .buttonStyle(PillButtonStyle(kind: .quiet))
+                        .accessibilityIdentifier("signin.tryagain")
+                }
                 Button(model.signingIn ? "Signing in\u{2026}" : "Sign in") { Task { await model.signIn() } }
                     .buttonStyle(PillButtonStyle(kind: .ink))
                     .disabled(model.signingIn)
