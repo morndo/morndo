@@ -5,6 +5,7 @@ import { randomBytes } from "node:crypto";
 import { accessSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, realpathSync, rmdirSync, statSync, watch, type FSWatcher } from "node:fs";
 import { createConnection, type Socket } from "node:net";
 import { basename, dirname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { deniedBy, denyConfigFromEnv, denyRoots, resolvedRoots } from "@morndo/node-ops";
 import { formatSessionLaneId, LIMITS, OP_RESULTS, parseBody, SESSION_EVENT_AT, sessionTitle, type AgentMessage, type FleetMessage, type OpArgs, type OpResult, type SessionSummary } from "@morndo/protocol";
 import type { Spool } from "../relay/spool.ts";
@@ -449,10 +450,20 @@ export class SessionDaemon {
         return this.#ok(a.as.personId, "session.stop", { sessionId: a.sessionId, ...(a.force === undefined ? {} : { force: a.force }) });
       }),
       "session.restart": effect(a => `session:${a.sessionId}`, async a => this.#ok(a.as.personId, "session.restart", { sessionId: a.sessionId })),
-      "session.remove": effect(a => `session:${a.sessionId}`, async a => {
-        if (this.#held(a.sessionId)) return fail("denied", "this node's policy protects that lane from lane.stop");
+      "session.remove": effect(a => `session:${a.sessionId}`, async (a, ctx) => {
+        if (this.#held(a.sessionId) && a.release !== true) return fail("denied", "this node's policy protects that lane from lane.stop");
+        // A protected session is stopped before it is removed. The daemon removes only a session that has ended.
+        if (a.release === true) {
+          const stopped = await this.#ok(a.as.personId, "session.stop", { sessionId: a.sessionId, force: true });
+          if (!stopped.ok && stopped.error.detail?.rpcCode !== -32003) return stopped;
+        }
         const folder = await this.#madeFolder(a.sessionId);
-        const out = await this.#ok(a.as.personId, "session.remove", { sessionId: a.sessionId });
+        const deadline = Date.now() + Math.max(0, Math.min(ctx.remainingMs() - 200, 15_000));
+        let out = await this.#ok(a.as.personId, "session.remove", { sessionId: a.sessionId });
+        while (!out.ok && out.error.detail?.rpcCode === -32004 && Date.now() < deadline) {
+          await delay(100);
+          out = await this.#ok(a.as.personId, "session.remove", { sessionId: a.sessionId });
+        }
         if (out.ok) {
           this.#endSession(a.sessionId, "removed");
           if (folder !== null) dropIfEmpty(folder);
