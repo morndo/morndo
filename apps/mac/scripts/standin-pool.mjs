@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Starts fresh cockpit stand-ins on demand for the Mac app's UI tests (apps/mac/scripts/ui-test.sh), so no two tests
 // share state. Listens on 127.0.0.1:<port> (printed as the only stdout line, {"pool":"http://127.0.0.1:PORT"}):
-//   POST /fresh?module=gtm|dev[&sessions=1]  -> {"url":"http://127.0.0.1:N"}   a new stand-in, its own process
+//   POST /fresh?module=gtm|dev[&sessions=1][&auth=1]  -> {"url":"http://127.0.0.1:N"}   a new stand-in, its own process
+//                                            (auth=1: its auth mode, as scripts/standin-auth.mjs runs it)
 //   POST /stop?url=<url>                     -> {}                               stops one
 //   POST /pause?url=<url>&seconds=N          -> {}                               freezes one for N seconds (1..120), as
 //                                                                                 a hub does that stops answering
@@ -48,8 +49,10 @@ async function sessionDaemon() {
   return daemon;
 }
 
-async function start(module, sessions) {
+async function start(module, sessions, auth) {
   const args = [STANDIN, "--module", module, "--port", "0"];
+  // the opt-in auth mode (apps/cockpit-standin/src/auth.ts): the bearer on every cockpit request and socket
+  if (auth) args.push("--auth");
   if (sessions) {
     const d = await sessionDaemon();
     const cwd = join(d.root, `lanes-${++lanes}`);
@@ -107,7 +110,7 @@ async function handle(req, res) {
   try {
     if (req.method === "POST" && url.pathname === "/fresh") {
       const module = url.searchParams.get("module") === "dev" ? "dev" : "gtm";
-      reply(200, { url: await start(module, url.searchParams.get("sessions") === "1") });
+      reply(200, { url: await start(module, url.searchParams.get("sessions") === "1", url.searchParams.get("auth") === "1") });
     } else if (req.method === "POST" && url.pathname === "/pause") {
       const child = running.get(url.searchParams.get("url") ?? "");
       const seconds = Number(url.searchParams.get("seconds") ?? 0);
