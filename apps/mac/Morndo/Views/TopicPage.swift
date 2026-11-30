@@ -694,9 +694,12 @@ private struct NeedsYouBox: View {
 
     @ViewBuilder private var decision: some View {
         if let decision = goal.decision {
+            let settled = TopicWords.settled(decision)
             HStack(alignment: .top, spacing: Tokens.Space.sp3) {
                 Group {
-                    if focusState == .bad {
+                    if settled {
+                        IconView(name: "check", size: 16).foregroundStyle(Palette.ok).padding(.top, 2)
+                    } else if focusState == .bad {
                         IconView(name: "flame", size: 16).foregroundStyle(Palette.bad).padding(.top, 2)
                     } else {
                         Dot(color: Palette.warn).padding(.top, 7)
@@ -712,16 +715,25 @@ private struct NeedsYouBox: View {
                         .cssLine(size: Tokens.FontSize.fsSm, multiple: Tokens.FontSize.fsUi * Tokens.LineHeight.lhUi / Tokens.FontSize.fsSm)
                         .fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: Tokens.Space.sp2) {
-                        if let id = decision.decisionId {
+                        switch TopicWords.offer(decision) {
+                        case .undo(let id):
+                            // Approved: Undo takes it back (the mock-up's `data-undo-id`).
+                            Button("Undo") { Task { await topic.undo(id) } }
+                                .buttonStyle(PillButtonStyle(kind: .quiet, small: true))
+                                .disabled(topic.acting)
+                                .accessibilityIdentifier("topic.decision.undo")
+                        case .approve(let id, let label):
                             Button { Task { await topic.approve(id) } } label: {
                                 HStack(spacing: 7) {
                                     IconView(name: "check", size: 13)
-                                    Text(decision.approveLabel ?? "Approve")
+                                    Text(label)
                                 }
                             }
                             .buttonStyle(PillButtonStyle(kind: .ink, small: true))
                             .disabled(topic.acting)
                             .accessibilityIdentifier("topic.decision.approve")
+                        case .nothing:
+                            EmptyView()
                         }
                         if let lane = decision.laneId {
                             Button(decision.why ?? "Why") { model.navigate(to: .lane(lane)) }
