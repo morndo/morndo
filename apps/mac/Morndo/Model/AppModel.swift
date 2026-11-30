@@ -45,6 +45,7 @@ final class AppModel {
     private(set) var manager: ManagerModel
     /// The open topic's or project's page, while one is open (look round 09).
     private(set) var topic: TopicModel?
+    private(set) var drafts: DraftsModel
     private(set) var chat: ChatModel
     private(set) var palette: PaletteModel
     private(set) var decision: DecisionModel?
@@ -129,6 +130,7 @@ final class AppModel {
         brief = BriefModel(hub: offline)
         queue = QueueModel(hub: offline)
         manager = ManagerModel(hub: offline)
+        drafts = DraftsModel(hub: offline)
         chat = ChatModel(hub: offline)
         palette = PaletteModel(hub: offline)
         if !options.resetState, let saved = store.string(for: .module), let module = Module(rawValue: saved) { self.module = module }
@@ -177,6 +179,7 @@ final class AppModel {
         brief = BriefModel(hub: next)
         queue = QueueModel(hub: next)
         manager = ManagerModel(hub: next)
+        drafts = DraftsModel(hub: next)
         topic = nil
         chat = ChatModel(hub: next)
         palette = PaletteModel(hub: next, module: module)
@@ -289,6 +292,7 @@ final class AppModel {
         case .decision: views.insert(.decision)
         case .manager: views.insert(.manager)
         case .topic: views.insert(.topic)
+        case .drafts: views.insert(.drafts)
         default: break
         }
         await refresh(views)
@@ -333,6 +337,7 @@ final class AppModel {
         if views.contains(.queue), page == .decide { tasks.append(request(.queue) { await self.queue.load() }) }
         if views.contains(.manager), page == .manager { tasks.append(request(.manager) { await self.manager.load() }) }
         if views.contains(.topic), let topic { tasks.append(request(.topic) { await topic.load() }) }
+        if views.contains(.drafts), page == .drafts { tasks.append(request(.drafts) { await self.drafts.load() }) }
         if views.contains(.decision), decision != nil { tasks.append(request(.decision) { await self.decision?.load() }) }
         if views.contains(.thread), chatOpen { tasks.append(request(.thread) { await self.chat.load() }) }
         if views.contains(.workspace) { tasks.append(request(.workspace) { await self.loadWorkspace() }) }
@@ -621,6 +626,8 @@ final class AppModel {
         case .decision: decision?.breadcrumb ?? ["Decide", "Decision"]
         // "Partnerships / Big-brand partners": the topic, then what it is about (its crumb), as the mock-up says it.
         case .topic(let id): topicCrumb(id)
+        // "Drafts / 4 waiting in your mail".
+        case .drafts: ["Drafts"] + (drafts.view.map { [DraftWords.crumb($0.count)] } ?? [])
         // "Partnerships / Outreach, wave 2: retail": the lane's topic (or the Manager), then its short title.
         case .lane(let id): [laneTopic(id) ?? "Manager", laneTitle(id) ?? page.title]
         // "Manager / Everything in motion", as the mock-up's page says where it is.
