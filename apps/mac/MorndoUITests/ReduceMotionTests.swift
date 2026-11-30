@@ -120,7 +120,13 @@ final class ReduceMotionTests: XCTestCase {
         tool.click()
         waitText(app.all(prefix: "lane.line.").first ?? tool, contains: ", open", timeout: 5)
         (app.all(prefix: "lane.line.").first ?? tool).click()
-        XCTAssertEqual((app.all(prefix: "lane.line.").first ?? tool).label, before, "closed again")
+        // The call can finish while the row is open ("Writing …" becomes "Wrote …"), so "closed" is the label without
+        // its ", open", not the label it had before.
+        let closing = Date().addingTimeInterval(5)
+        while Date() < closing, (app.all(prefix: "lane.line.").first ?? tool).label.hasSuffix(", open") {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertFalse((app.all(prefix: "lane.line.").first ?? tool).label.hasSuffix(", open"), "closed again")
         app.terminate()
     }
 }
