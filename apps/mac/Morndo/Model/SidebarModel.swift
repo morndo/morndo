@@ -53,6 +53,19 @@ final class SidebarModel {
         }
     }
 
+    /// The Manager's session lane, when the hub's roster says the Manager runs as a session (`manager`, contract 1.5.0). A
+    /// window Manager, or a hub that does not say, has none: its chat is the hub's Manager thread.
+    var managerLaneId: Cockpit.LaneId? {
+        guard let manager = view?.manager, manager.kind == .session else { return nil }
+        return manager.laneId
+    }
+
+    /// The lanes the Manager keeps, as the sidebar lists them: the Manager's own lane is the Manager row, not another lane.
+    var visibleManagerLanes: [Cockpit.SidebarLane] {
+        guard let view else { return [] }
+        return view.managerLanes.filter { $0.id != view.manager?.laneId }
+    }
+
     /// The hub's pins, never more than twelve (four by three).
     var pins: [Cockpit.Pin] {
         guard let view else { return [] }

@@ -56,6 +56,9 @@ final class LaneModel {
     private(set) var older = false
     private(set) var paging = false
     private(set) var screen: SessionAPI.ScreenSnapshot?
+    /// The title the terminal's program set (a shell names its folder, an editor its file), cleaned for the lane's header;
+    /// nil while it set none.
+    private(set) var terminalTitle: String?
     /// The session as the runtime describes it: its folder (paths are shown relative to it), its title, when it began.
     private(set) var session: SessionAPI.SessionInfo?
     /// When this app first saw each item, from the event that brought it (snapshots carry no times).
@@ -192,6 +195,7 @@ final class LaneModel {
         answering = []
         older = false
         screen = nil
+        terminalTitle = nil
         terminalPending.removeAll()
         terminalInput.removeAll()
         terminalSink?(.reset(nil))
@@ -248,6 +252,7 @@ final class LaneModel {
             }
             older = snapshot.olderItems == true
             screen = snapshot.screen
+            noteTerminalTitle(snapshot.screen?.title)
             terminalPending.removeAll()
             terminalSink?(.reset(screen))
         case .event(let frame) where attached && frame.sessionId == view?.session?.sessionId && frame.seq > sequence:
@@ -272,7 +277,9 @@ final class LaneModel {
 
     func apply(_ event: SessionAPI.Event, at: SessionAPI.Timestamp = "2026-01-01T00:00:00.000Z", sessionId: String = "") {
         noteTime(of: event, at: at)
-        transcript.apply(event, at: at)
+        // A program's output never touches the conversation. Left alone, the transcript does not tell the views that read
+        // it (the lane's header, by its title) to draw again for every piece of a terminal's output.
+        if case .output = event {} else { transcript.apply(event, at: at) }
         switch event {
         case .state(let update):
             state = update.state
@@ -400,6 +407,34 @@ final class LaneModel {
 
     /// The lane's folder on its host.
     var folder: String? { session?.cwd }
+
+    /// Takes the title the terminal's program set (an escape sequence it prints, or the pane's snapshot).
+    func noteTerminalTitle(_ title: String?) {
+        let next = title.flatMap(Self.cleanTitle)
+        if terminalTitle != next { terminalTitle = next }
+    }
+
+    /// A program's title as the header shows it: the program chooses it, so only its words are kept. Control and invisible
+    /// characters go (a bidi override would turn what follows around), a run of spaces is one, and it is cut at 80
+    /// characters. Nothing left is no title.
+    static func cleanTitle(_ raw: String) -> String? {
+        var words = ""
+        var space = false
+        for scalar in raw.unicodeScalars {
+            switch scalar.properties.generalCategory {
+            case .control, .format, .lineSeparator, .paragraphSeparator, .privateUse, .surrogate, .unassigned:
+                continue
+            case .spaceSeparator:
+                space = true
+            default:
+                if space, !words.isEmpty { words.append(" ") }
+                space = false
+                words.unicodeScalars.append(scalar)
+            }
+        }
+        guard !words.isEmpty else { return nil }
+        return words.count > 80 ? String(words.prefix(79)) + "\u{2026}" : words
+    }
 
     func setModel(_ model: String) async {
         guard attached, !isOffline, let relay, let session = view?.session?.sessionId else { return }

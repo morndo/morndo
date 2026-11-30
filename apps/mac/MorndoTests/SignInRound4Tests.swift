@@ -130,7 +130,7 @@ private func terminalLane(_ model: AppModel, _ script: SignInScript, relay: any 
         let relay = InputRelay()
         let lane = try await terminalLane(model, script, relay: relay)
         let screen = LaneTerminal.ScreenView(frame: CGRect(x: 0, y: 0, width: 640, height: 400), font: .monospacedSystemFont(ofSize: 13, weight: .regular))
-        let coordinator = LaneTerminal(lane: lane).makeCoordinator()
+        let coordinator = LaneTerminal(lane: lane, status: TerminalStatus()).makeCoordinator()
         screen.terminalDelegate = coordinator
         coordinator.attach(screen)
         // A status query: the terminal answers it by itself.

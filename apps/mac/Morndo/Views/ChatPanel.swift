@@ -33,7 +33,7 @@ struct ChatPanel: View {
     var body: some View {
         Group {
             if let lane = model.conversationLane {
-                LaneChat(model: model, lane: lane, docked: docked)
+                LaneChat(model: model, lane: lane, docked: docked, asManager: model.chatIsManagerSession)
             } else {
                 VStack(alignment: .leading, spacing: 14) {
                     ChatHeader(model: model, docked: docked, title: title, sub: sub)
@@ -250,17 +250,27 @@ private struct ChatHeader: View {
 /// A coding-agent lane's whole conversation, in the chat panel (look round 06, LD2a): thinking, tool lines, diffs, code,
 /// the permission, question and plan bars above the composer, and the composer with the engine and Stop. The page shows
 /// the lane's overview; asks are answered here, where their input is shown.
+///
+/// The Manager's own session (`asManager`, M6) is drawn the same way, but what the person writes goes to the hub's Manager
+/// queue through the chat's send, the way the window's chat sends it, and the unsent words are the chat's draft for the
+/// Manager's thread, so a switch between its window and its session keeps them.
 struct LaneChat: View {
     let model: AppModel
     @Bindable var lane: LaneModel
     let docked: Bool
+    var asManager = false
 
     var body: some View {
         let agent = LaneOverview.agentName(lane.view)
         VStack(alignment: .leading, spacing: 12) {
-            ChatHeader(model: model, docked: docked, title: lane.title, sub: LaneOverview.chatSubtitle(lane.view))
+            ChatHeader(model: model, docked: docked, title: asManager ? "Manager" : lane.title,
+                       sub: asManager ? "Your chief of staff. It knows every topic and every lane." : LaneOverview.chatSubtitle(lane.view))
             if let failure = lane.failure {
                 FailureLine(words: failure, id: "lane.failure") { lane.dismissFailure() }
+                    .clipShape(RoundedRectangle(cornerRadius: Tokens.Radius.rLg))
+            }
+            if asManager, let words = model.chat.actionFailure {
+                FailureLine(words: words, id: "chat.failure") { model.chat.dismissFailure() }
                     .clipShape(RoundedRectangle(cornerRadius: Tokens.Radius.rLg))
             }
             if lane.stepUpWaiting { StepUpLine(lane: lane).clipShape(RoundedRectangle(cornerRadius: Tokens.Radius.rLg)) }
@@ -272,7 +282,7 @@ struct LaneChat: View {
                     .accessibilityLabel("Connecting to session")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            LaneDock(lane: lane, agent: agent)
+            LaneDock(lane: lane, agent: agent, manager: asManager ? model.chat : nil)
         }
     }
 }
@@ -282,6 +292,8 @@ struct LaneChat: View {
 struct LaneDock: View {
     @Bindable var lane: LaneModel
     let agent: String
+    /// The chat model, when this is the Manager's session: its draft and its send are the composer's.
+    var manager: ChatModel?
     @State private var editorHeight: CGFloat = LaneEditor.minHeight
     @State private var focused = false
     @Environment(\.motion) private var motion
@@ -318,17 +330,18 @@ struct LaneDock: View {
                 size: .small,
                 focused: focused,
                 addID: "lane.add",
-                onAddLink: { lane.draft.text = ComposerLink.appending($0, to: lane.draft.text) },
-                button: ComposerButton.state(text: lane.draft.text, canType: lane.canType, sending: lane.draft.sending,
+                onAddLink: { text = ComposerLink.appending($0, to: text) },
+                button: ComposerButton.state(text: text, canType: manager != nil || lane.canType,
+                                             sending: manager?.sending ?? lane.draft.sending,
                                              running: lane.canInterrupt, offline: lane.isOffline),
                 sendID: "lane.send", stopID: "lane.stop",
-                onSend: { Task { await lane.send() } },
+                onSend: { send() },
                 onStop: { Task { await lane.interrupt() } }
             ) {
-                LaneEditor(text: $lane.draft.text, height: $editorHeight, focused: $focused,
-                           placeholder: lane.ending ? "This lane stopped" : "Message this lane",
-                           enabled: lane.canType, focusNonce: lane.composerFocusNonce) {
-                    Task { await lane.send() }
+                LaneEditor(text: textBinding, height: $editorHeight, focused: $focused,
+                           placeholder: manager != nil ? "Tell the Manager what to do" : lane.ending ? "This lane stopped" : "Message this lane",
+                           enabled: manager != nil || lane.canType, focusNonce: lane.composerFocusNonce) {
+                    send()
                 }
                 .frame(height: editorHeight)
             } engine: {
@@ -344,6 +357,18 @@ struct LaneDock: View {
                 }
             }
         }
+    }
+
+    /// The unsent words: the lane's own, or for the Manager's session the chat's draft of its thread.
+    private var text: String {
+        get { manager?.draft ?? lane.draft.text }
+        nonmutating set { if let manager { manager.draft = newValue } else { lane.draft.text = newValue } }
+    }
+
+    private var textBinding: Binding<String> { Binding(get: { text }, set: { text = $0 }) }
+
+    private func send() {
+        if let manager { Task { await manager.send() } } else { Task { await lane.send() } }
     }
 
     private var actionStack: some View {
