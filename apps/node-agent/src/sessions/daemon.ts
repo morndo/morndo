@@ -183,7 +183,6 @@ function dropIfEmpty(dir: string): void {
 // `written`: whether the request is on the socket, so the daemon may carry it out whatever becomes of the answer.
 type Waiter = { resolve: (v: unknown) => void; reject: (e: DaemonError) => void; written: () => boolean };
 
-// The daemon's create and get results are `{ session: SessionInfo }`. The test daemon returns the session itself.
 // What an acting call that failed answers. The daemon's refusal ran nothing (rejected, executed "no"). A request that
 // was on the socket when its connection dropped or its answer did not come may have been carried out: internal, "maybe",
 // and the done key stays started. Only a request that never left is unavailable, executed "no".
@@ -195,6 +194,7 @@ function actFailed(e: unknown): Failure {
   return fail("unavailable", err.message);
 }
 
+// The daemon's create and get results are `{ session: SessionInfo }`. The test daemon returns the session itself.
 function sessionRecord(raw: unknown): Record<string, unknown> {
   if (!raw || typeof raw !== "object") return {};
   const body = raw as Record<string, unknown>;

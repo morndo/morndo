@@ -1311,12 +1311,7 @@ impl Actor {
         let Some(key) = key else {
             return Some((None, reply));
         };
-        if let Some(outcome) = self.keys.done.get(&key) {
-            let outcome = if outcome.is_null() {
-                json!({"session": self.projection.info()})
-            } else {
-                outcome.clone()
-            };
+        if let Some(outcome) = self.first_outcome(Some(&key)) {
             let _ = reply.send(Ok(outcome));
             return None;
         }
@@ -1336,6 +1331,17 @@ impl Actor {
             let _ = commands.send(Cmd::KeyOutcome { key: named, result });
         });
         Some((Some(key), inner))
+    }
+
+    /// What a key's first call answered, when the session has it: `Value::Null` (a restart) answers the session as it
+    /// is now.
+    fn first_outcome(&self, key: Option<&str>) -> Option<Value> {
+        let outcome = self.keys.done.get(key?)?;
+        Some(if outcome.is_null() {
+            json!({"session": self.projection.info()})
+        } else {
+            outcome.clone()
+        })
     }
 
     /// Answers a keyed call whose outcome is known at once, once the key and that outcome are on disk.
@@ -1962,6 +1968,11 @@ impl Actor {
     }
 
     fn send(&mut self, text: String, by: String, key: Option<String>, reply: Reply) {
+        // a call that waited behind a keeper's backlog finds its key there when an earlier daemon wrote it
+        if let Some(outcome) = self.first_outcome(key.as_deref()) {
+            let _ = reply.send(Ok(outcome));
+            return;
+        }
         if let Err(error) = self.require_record() {
             let _ = reply.send(Err(error));
             return;
@@ -2019,6 +2030,11 @@ impl Actor {
     }
 
     fn interrupt(&mut self, by: String, key: Option<String>, reply: Reply) {
+        // a call that waited behind a keeper's backlog finds its key there when an earlier daemon wrote it
+        if let Some(outcome) = self.first_outcome(key.as_deref()) {
+            let _ = reply.send(Ok(outcome));
+            return;
+        }
         if let Err(error) = self.require_record() {
             let _ = reply.send(Err(error));
             return;
@@ -2095,6 +2111,10 @@ impl Actor {
     }
 
     fn answer(&mut self, params: AnswerParams, by: String, reply: Reply) {
+        if let Some(outcome) = self.first_outcome(params.idempotency_key.as_deref()) {
+            let _ = reply.send(Ok(outcome));
+            return;
+        }
         if let Err(error) = self.require_record() {
             let _ = reply.send(Err(error));
             return;
