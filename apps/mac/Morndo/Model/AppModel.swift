@@ -1157,7 +1157,8 @@ final class AppModel {
 
     /// Comment in the toolbar, or C: the mode goes on or off. From the key the keyboard lands on the first target in view.
     func toggleComments(byKey: Bool = false) {
-        guard !needsSignIn else { return }
+        // A lane's page is its conversation and its terminal: the mode is not there yet.
+        guard !needsSignIn, lane == nil else { return }
         notePanelMove()
         paletteOpen = false
         workspaceMenuOpen = false

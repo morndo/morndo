@@ -59,7 +59,7 @@ struct PageSectionHead: View {
 
     var body: some View {
         let words = comments != nil && noteWords != nil && !(note ?? "").isEmpty
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
+        CommentHeadRow(section: section, comments: comments) {
             Text(title).style(Styles.label).padding(.horizontal, 2).fixedSize()
                 .cssLine(size: Tokens.FontSize.fsXl, multiple: Tokens.LineHeight.lhTight, serif: true)
             if let comments, let section { CommentCountSlot(section: section, comments: comments) }
@@ -71,10 +71,6 @@ struct PageSectionHead: View {
                     Text(note).font(Fonts.sans(noteSize)).foregroundStyle(noteColor)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-            }
-            if let comments, let section, comments.on {
-                Spacer(minLength: 14)
-                CommentPillSlot(section: section, comments: comments)
             }
         }
         .frame(minHeight: standalone ? 0 : 24)
