@@ -124,7 +124,7 @@ describe("session lanes across the fleet", () => {
     return sessionOp(fleet.client, name, args, key);
   }
 
-  function openWatch(sessionId: string): Watch | null {
+  function openWatch(sessionId: string, fromSeq?: number): Watch | null {
     if (!fleet) throw new Error("the fleet is not running");
     const sessions = (fleet.client as { sessions?: Sessions }).sessions;
     expect(typeof sessions).toBe("function");
@@ -133,7 +133,7 @@ describe("session lanes across the fleet", () => {
     const ends: { reason: string }[] = [];
     let shot: unknown;
     const handle = sessions.call(fleet.client, {
-      node: "pc", sessionId,
+      node: "pc", sessionId, ...(fromSeq === undefined ? {} : { fromSeq }),
       onSnapshot: snapshot => { shot = snapshot; },
       onEvent: ev => { events.push({ seq: ev.seq, event: (ev.event ?? {}) as Record<string, unknown> }); },
       onEnd: end => { ends.push(end); },
@@ -262,6 +262,43 @@ describe("session lanes across the fleet", () => {
     expect(listed.sessions?.some(s => s.sessionId === sessionId && s.title === "again")).toBe(true);
     const got = await op("session.get", { as: ADA, sessionId });
     expect(got.ok, JSON.stringify(got)).toBe(true);
+  });
+
+  // Review round 01, item 7: the daemon answers a fromSeq it cannot replay from (past its log's end) with a snapshot.
+  // The fleet hands that to the client as a snapshot and goes on from it; it never closes the node for it.
+  it("hands a client the daemon's snapshot for a fromSeq past the session's end, and events go on from it", async () => {
+    sessionsBin();
+    const created = await op("session.create", {
+      as: ADA, title: "past", cwd: work, engine: "claude", account: "ada", prompt: "remember the note",
+    }, "hub:past");
+    expect(created.ok, JSON.stringify(created)).toBe(true);
+    if (!created.ok) return;
+    const sessionId = String((created.result as { sessionId?: string }).sessionId);
+    const idleBy = Date.now() + 10_000;
+    while (Date.now() < idleBy && (await sessionState(sessionId)) !== "idle") await delay(50);
+    const got = await op("session.get", { as: ADA, sessionId });
+    const last = got.ok ? (got.result as { session?: { lastSeq?: unknown } }).session?.lastSeq : undefined;
+    expect(last, "session.get names the session's last seq").toEqual(expect.any(Number));
+    if (typeof last !== "number") return;
+    // a client that last saw a seq this daemon never had
+    const watch = openWatch(sessionId, last + 50);
+    if (!watch) return;
+    try {
+      const shownBy = Date.now() + 10_000;
+      while (Date.now() < shownBy && watch.snapshot() === undefined) await delay(50);
+      expect(watch.snapshot(), "the client was not handed the daemon's snapshot").toBeTruthy();
+      const floor = snapLast(watch.snapshot());
+      expect(floor).toBeGreaterThanOrEqual(last);
+      const sent = await op("session.send", { as: ADA, sessionId, text: "after the snapshot" }, "hub:past-send");
+      expect(sent.ok, JSON.stringify(sent)).toBe(true);
+      const deadline = Date.now() + 10_000;
+      while (Date.now() < deadline && !watch.events.some(ev => eventText(ev.event) === "after the snapshot")) await delay(50);
+      const message = watch.events.find(ev => eventText(ev.event) === "after the snapshot");
+      expect(message?.seq, "the events after the snapshot reach the client").toBeGreaterThan(floor ?? 0);
+      expect(watch.ends).toEqual([]);
+    } finally {
+      watch.close();
+    }
   });
 
   it("keeps one subscription across a daemon restart, with the seq continuing and no end", async () => {
