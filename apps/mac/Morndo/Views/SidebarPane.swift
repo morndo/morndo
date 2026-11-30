@@ -396,8 +396,9 @@ private struct LaneRow: View {
                                 .layoutPriority(1)
                         }
                     }
-                    // A lane that needs someone is a step brighter, as is one pointed at.
-                    .foregroundStyle(current || hovering || mark == .stuck || mark == .waiting ? Palette.coolText : Palette.coolText2)
+                    // A lane that needs someone is a step brighter, as is one pointed at; a parked one is quiet (`.kid.art`).
+                    .foregroundStyle(current || hovering || mark == .stuck || mark == .waiting ? Palette.coolText
+                                     : (lane.state == .parked ? ink.muted : Palette.coolText2))
                     .padding(.horizontal, Tokens.Space.sp2)
                     .frame(height: 28)
                     .background(RoundedRectangle(cornerRadius: Tokens.Radius.rSm).fill(current ? ink.rowOn : (hovering ? ink.rowHover : .clear)))
@@ -426,6 +427,9 @@ private struct LaneSign: View {
             MarkDot(mark: mark, id: lane.id.rawValue, word: lane.stateWord)
         } else if lane.state == .new {
             Spinner(color: ink.muted)
+        } else if lane.state == .parked {
+            // A parked lane's sign is the pause mark, as the development mock-up's tree draws it (`#pause`).
+            IconView(name: "pause", size: 13).foregroundStyle(ink.muted)
         } else {
             Dot(color: ink.muted)
         }
