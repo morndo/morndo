@@ -196,14 +196,25 @@ The look rounds compare the app with the mock-up frames (1360 x 860). Two kinds 
   decision) and 60 to 65 and 70 to 73 (New lane at rest, with words typed, an arrow key after them, Tab twice, a click on
   an engine the lanes cannot run, "/" with an arrow key).
 
-## Reduce Motion
+## Motion and Reduce Motion
 
 `Morndo/Design/Motion.swift` is the only place that builds an animation or a transition for a view. Views ask for a kind
-of motion by name (`.motionAnimation(.sidebar, value:)`, `.motionTransition(.floatingChat)`, `.motionPress(_:)`,
-`Motion.perform(.disclosure, motion) { }`), and the plan for the setting says what it is: with Reduce Motion off, the
-motion the app was drawn with; with it on, no slide, scale or animated width or height, fades of 0.2 seconds at most,
-a jump for the chat's scroll, a tint for a press, a still ring for the starting spinner. The setting is the system's
-(`accessibilityReduceMotion`), read once at the window's root (`motionScope()`) and handed down as `\.motion`.
+of motion by name (`.motionAnimation(.sidebar, value:, by:)`, `.motionTransition(.floatingChat)`, `.motionPress(_:)`,
+`Motion.perform(.disclosure, motion) { }`), and the plan for the setting, and for what started the change, says what it
+is. With Reduce Motion off (the owner's motion rules, 29 November): a panel moved from the keyboard (⌃⌘S, ⌘J, Escape, a
+control pressed with Space) snaps, and the same move started by a click eases out in 0.18 seconds on
+`timingCurve(0.23, 1, 0.32, 1)` (the sidebar, the chat kept as a sidebar, the floating chat and the decide bar beside
+it); the chat scrolls to someone else's new message in 0.18 seconds on the same curve and is at the person's own message
+at once; the brief's
+done note fades in 0.15 seconds without moving; the rest is the motion the app was drawn with. The chat's scroll is
+AppKit's (`Motion.scroll`: `NSAnimationContext` on the clip view, `ChatScroller` waits for the new row), because on
+macOS SwiftUI's `scrollTo` inside `withAnimation` runs AppKit's own smooth scroll whatever the animation's curve and
+length; "Answer in the chat" keeps that scroll (`askScroll`). The model notes what started each panel move from AppKit's
+current event (`AppModel.panelTrigger`, `Motion.Trigger.current()`). With Reduce Motion on: no slide, scale or animated
+width or height, fades of 0.2 seconds at most (none for a key's move), a jump for the chat's scroll, a tint for a press,
+a still ring for the starting spinner. A lane's conversation follows its newest words without animation, as they stream.
+The setting is the system's (`accessibilityReduceMotion`), read once at the window's root (`motionScope()`) and handed
+down as `\.motion`. `MorndoUITests/PanelMotionTests` tells a key's move from a click's in the running app.
 `MorndoTests/MotionGuardTests` fails when a view builds one without the helper (an allow-list in that file gives each
 exception its reason). Debug builds only: `MORNDO_REDUCE_MOTION=1|0|pulse` forces the setting (`pulse`: on, with a ring
 that fades), `MORNDO_MOTION_SLOW=<n>` runs every animation n times slower, and `MORNDO_DEBUG_PRESS_DIR` makes the app
