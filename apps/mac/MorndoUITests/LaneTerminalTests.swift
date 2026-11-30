@@ -134,6 +134,29 @@ final class LaneTerminalTests: XCTestCase {
         waitText(app.el("lane.terminal.title"), contains: "orchard-42")
     }
 
+    /// The chat's "Jump to latest", which the terminal's button is: scrolled up in a long conversation, it appears; it
+    /// brings the newest line back and goes.
+    @MainActor func testTheChatsJumpToLatestIsTheButtonTheTerminalShares() async throws {
+        let gtm = try await Pool.fresh("gtm", sessions: true)
+        // A long first message (the scripted CLI says it back), so the conversation is taller than the chat.
+        let notes = (1...40).map { "Line \($0) of the orchard notes: pick the plums, sort them by size, and write it all down." }.joined(separator: "\n")
+        let laneId = try await fileLane(Standin(base: gtm), notes)
+        let app = launchApp(gtm: gtm, open: "lane/\(laneId)")
+        waitExists(app.el("lane.page"), timeout: 15)
+        waitText(app.el("lane.standing"), contains: "Done.", timeout: 20)
+        app.el("toolbar.chat").click()
+        let panel = app.el("chat.panel")
+        waitExists(panel)
+        let jump = app.el("lane.jump")
+        XCTAssertFalse(jump.exists, "following the newest line: no button")
+        let thread = panel.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
+        for _ in 0..<4 { thread.scroll(byDeltaX: 0, deltaY: 1500) }
+        waitExists(jump)
+        XCTAssertEqual(jump.label, "Jump to latest")
+        jump.click()
+        waitGone(jump)
+    }
+
     /// The pane gone (its shell exited), the box says so in one line with Reattach, which brings the shell back.
     @MainActor func testAPaneThatIsGoneSaysSoAndReattachBringsItBack() async throws {
         let (app, terminal) = try await openTerminal()
