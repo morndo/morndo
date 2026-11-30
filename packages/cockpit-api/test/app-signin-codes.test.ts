@@ -30,7 +30,7 @@ describe("app sign-in error codes", () => {
     expect(validate("ErrorCode", "forbidden").ok, "the codes already in the contract still validate").toBe(true);
   });
 
-  it("is contract 1.4.0", () => {
-    expect(contractVersion).toBe("1.4.0");
+  it("is contract 1.5.0", () => {
+    expect(contractVersion).toBe("1.5.0");
   });
 });

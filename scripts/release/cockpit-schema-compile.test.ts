@@ -22,7 +22,7 @@ describe("a compiled @morndo/cockpit-api", () => {
       contractVersion: string;
       validate: (def: string, value: unknown) => { ok: boolean };
     };
-    expect(mod.contractVersion).toBe("1.4.0");
+    expect(mod.contractVersion).toBe("1.5.0");
     expect(mod.validate("FeedResetSignal", { type: "feed.reset" }).ok).toBe(true);
   }, 60_000);
 });
