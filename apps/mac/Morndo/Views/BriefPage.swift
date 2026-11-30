@@ -117,7 +117,7 @@ struct BriefPage: View {
     // MARK: Cards
 
     private func decisionsCard(_ view: Cockpit.BriefView) -> some View {
-        Card(first: true, title: "Yours to decide", sub: brief.headline, subId: "brief.decisions", icon: "decide", number: "\(brief.openCount)") {
+        BriefCard(first: true, title: "Yours to decide", sub: brief.headline, subId: "brief.decisions", icon: "decide", number: "\(brief.openCount)") {
             VStack(alignment: .leading, spacing: 0) {
                 if view.decisions.isEmpty {
                     Text("Nothing waits for you.").style(Styles.prose)
@@ -137,7 +137,7 @@ struct BriefPage: View {
     }
 
     private func burnsCard(_ view: Cockpit.BriefView) -> some View {
-        Card(first: false, title: "Where it burns", sub: view.burnsSub ?? "Something an agent could not finish", icon: "flame", number: "\(view.burns.count)") {
+        BriefCard(first: false, title: "Where it burns", sub: view.burnsSub ?? "Something an agent could not finish", icon: "flame", number: "\(view.burns.count)") {
             VStack(alignment: .leading, spacing: Tokens.Space.sp5) {
                 ForEach(view.burns, id: \.laneId) { burn in
                     VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
@@ -175,7 +175,7 @@ struct BriefPage: View {
     }
 
     private func overnightCard(_ view: Cockpit.BriefView) -> some View {
-        Card(first: false, title: "Done while you slept", sub: "Decided by agents inside your rules, since \(Clock.hourMinute(view.overnightSinceAt) ?? "")", icon: "moon", number: "\(view.overnight.count)") {
+        BriefCard(first: false, title: "Done while you slept", sub: "Decided by agents inside your rules, since \(Clock.hourMinute(view.overnightSinceAt) ?? "")", icon: "moon", number: "\(view.overnight.count)") {
             VStack(alignment: .leading, spacing: 0) {
                 if hasMissingOvernightFailure(view), let words = brief.actionFailure?.words {
                     BriefFailureLine(brief: brief, words: words)
@@ -189,7 +189,7 @@ struct BriefPage: View {
     }
 
     private func draftsCard(_ view: Cockpit.BriefView) -> some View {
-        Card(first: false, title: "When you are done", sub: "Your summaries are already written", icon: "mail", number: "\(view.drafts.count)") {
+        BriefCard(first: false, title: "When you are done", sub: "Your summaries are already written", icon: "mail", number: "\(view.drafts.count)") {
             VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
                 Text(view.drafts.text).style(Styles.itemTitle)
                 Text(view.drafts.detail).style(Styles.prose).fixedSize(horizontal: false, vertical: true)
@@ -370,8 +370,9 @@ enum ArtworkLoader {
     }
 }
 
-/// A section of the brief: the first is the one card on the page; every later one stands on the page itself.
-private struct Card<Content: View>: View {
+/// A section of the brief: the first is the one card on the page; every later one stands on the page itself. The Decide
+/// list is the brief's first card on a page of its own.
+struct BriefCard<Content: View>: View {
     let first: Bool
     let title: String
     let sub: String
@@ -405,6 +406,29 @@ private struct Card<Content: View>: View {
     }
 }
 
+/// When a decision is due, in its meta row: the warning dot only when it is due today, as the mock-up marks it ("● Due
+/// today, 14:00", then "Due tomorrow"), on the hub's clock, refreshed every 30 seconds.
+struct DueWords: View {
+    let brief: BriefModel
+    let due: Cockpit.Timestamp
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            let now = brief.hubTime(at: context.date) ?? context.date
+            HStack(spacing: 6) {
+                if Clock.daysAhead(due, now: now) == 0 { Dot(color: Palette.warn) }
+                Text(Clock.due(due, nowDate: now))
+            }
+        }
+    }
+
+    /// Why the decision is the reader's ("Yours: over €500"); where the hub gives no reason, its reading time ("3 min"),
+    /// as the development mock-up's cards say.
+    nonisolated static func why(_ decision: Cockpit.BriefDecision) -> String {
+        decision.whyYours.isEmpty ? "\(decision.minutes) min" : decision.whyYours
+    }
+}
+
 /// One decision on the brief: what it is, who it is for, and Approve. Once settled: the hub's note, and Undo.
 private struct DecisionCard: View {
     let model: AppModel
@@ -420,21 +444,20 @@ private struct DecisionCard: View {
                 HStack(spacing: 6) {
                     Text(decision.topicName).style(Styles.source)
                     Text("\u{B7}").foregroundStyle(Palette.muted)
-                    HStack(spacing: 6) {
-                        Dot(color: Palette.warn)
-                        TimelineView(.periodic(from: .now, by: 30)) { context in
-                            Text(Clock.due(decision.dueAt, nowDate: model.brief.hubTime(at: context.date) ?? context.date))
-                        }
-                    }
+                    DueWords(brief: model.brief, due: decision.dueAt)
                     Text("\u{B7}").foregroundStyle(Palette.muted)
-                    Text(decision.whyYours)
+                    Text(DueWords.why(decision))
                 }
                 .style(Styles.meta)
+                .lineBox(size: Tokens.FontSize.fsSm, multiple: Tokens.LineHeight.lhUi)
                 Text(decision.title)
                     .style(Styles.itemTitle)
+                    .lineBox(size: Tokens.FontSize.fsTitle, multiple: Tokens.LineHeight.lhSnug)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("brief.decision.\(decision.id).title")
-                Text(decision.context).style(Styles.prose).fixedSize(horizontal: false, vertical: true)
+                Text(decision.context).style(Styles.prose)
+                    .lineBox(size: Tokens.FontSize.fsLg, multiple: Tokens.LineHeight.lhRead)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .opacity(settled || expired ? 0.5 : 1)
             if let words = model.brief.failure(at: .decision(decision.id)) {
@@ -465,6 +488,7 @@ private struct DecisionCard: View {
                 }
                 .motionTransition(.briefNote)
             } else {
+                // `.item > .acts`: 2 points further down.
                 HStack(spacing: 8) {
                     Button("Open brief") { model.navigate(to: .decision(decision.id)) }
                         .buttonStyle(PillButtonStyle(kind: .quiet))
@@ -476,6 +500,7 @@ private struct DecisionCard: View {
                             .disabled(model.brief.acting)
                     }
                 }
+                .padding(.top, 2)
             }
         }
         .motionAnimation(.briefNote, value: settled)
