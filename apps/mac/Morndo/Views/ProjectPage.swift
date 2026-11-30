@@ -57,16 +57,12 @@ private struct StuckBox: View {
                 VStack(alignment: .leading, spacing: 0) {
                     Text(TopicWords.stuckMeta(stuck)).font(Fonts.sans(Tokens.FontSize.fsXs)).foregroundStyle(Palette.muted)
                         .cssLine(size: Tokens.FontSize.fsXs, multiple: Tokens.LineHeight.lhUi)
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    CommentHeadRow(section: section, comments: model.comments) {
                         Text(stuck.title).font(Fonts.serif(Tokens.FontSize.fsXl, weight: 500)).foregroundStyle(Palette.text).tracking(-0.17)
                             .cssLine(size: Tokens.FontSize.fsXl, multiple: 1.25, serif: true)
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("topic.stuck.title")
                         CommentCountSlot(section: section, comments: model.comments)
-                        if model.comments.on {
-                            Spacer(minLength: 14)
-                            CommentPillSlot(section: section, comments: model.comments)
-                        }
                     }
                     .commentHead(section)
                     CommentWordsText(text: stuck.detail, item: CommentAnchors.storyItem(stuck), field: CommentAnchors.storyWords,

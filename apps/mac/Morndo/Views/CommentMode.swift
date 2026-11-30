@@ -255,6 +255,37 @@ struct CommentSpotModifier: ViewModifier {
     }
 }
 
+/// A section's heading row in a page that takes comments: what leads it (the name, its count, its note), and in the mode
+/// the room for "Comment on this section" at the row's end, or under the row when the row has no room for it (as the
+/// sketch's heading wraps).
+struct CommentHeadRow<Lead: View>: View {
+    let section: String?
+    let comments: CommentModel?
+    var spacing: CGFloat = 8
+    @ViewBuilder var lead: Lead
+
+    var body: some View {
+        if let comments, let section, comments.on, comments.spot(section) != nil {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: spacing) {
+                    lead
+                    Spacer(minLength: 14)
+                    CommentPillSlot(section: section, comments: comments)
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .firstTextBaseline, spacing: spacing) { lead }
+                    HStack(spacing: 0) {
+                        Spacer(minLength: 0)
+                        CommentPillSlot(section: section, comments: comments)
+                    }
+                }
+            }
+        } else {
+            HStack(alignment: .firstTextBaseline, spacing: spacing) { lead }
+        }
+    }
+}
+
 /// Room in a section's heading row for its "Comment on this section" pill, in the mode (the layer draws the pill there).
 struct CommentPillSlot: View {
     let section: String

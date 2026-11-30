@@ -684,15 +684,11 @@ private struct NeedsYouBox: View {
     var body: some View {
         let section = CommentAnchors.sectionKey("needs")
         VStack(alignment: .leading, spacing: Tokens.Space.sp4) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
+            CommentHeadRow(section: section, comments: model.comments) {
                 Text("Needs you").font(Fonts.serif(Tokens.FontSize.fsXl, italic: true)).foregroundStyle(Palette.text)
                     .cssLine(size: Tokens.FontSize.fsXl, multiple: 1.1, serif: true)
                     .accessibilityAddTraits(.isHeader)
                 CommentCountSlot(section: section, comments: model.comments)
-                if model.comments.on {
-                    Spacer(minLength: 14)
-                    CommentPillSlot(section: section, comments: model.comments)
-                }
             }
             .commentHead(section)
             decision

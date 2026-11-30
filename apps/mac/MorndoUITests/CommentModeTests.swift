@@ -155,7 +155,8 @@ final class CommentModeTests: XCTestCase {
         let items = try await CommentsOnStandin(base: gtm).wait("partnerships") { $0.count == 1 }
         XCTAssertEqual((items.first?["recipient"] as? [String: Any])?["id"] as? String, "sender")
         XCTAssertEqual((items.first?["target"] as? [String: Any])?["sectionId"] as? String, "funnel")
-        waitText(app.el("comment.count.section.funnel"), contains: "1")
+        // Sender's answer comes after a moment: the section's count is the thread's two messages.
+        waitText(app.el("comment.count.section.funnel"), contains: "2", timeout: 10)
     }
 
     /// 3. Selected words in an item offer a Comment bubble; the comment keeps the words lit, with a marker in the margin.
@@ -273,12 +274,13 @@ final class CommentModeTests: XCTestCase {
             names.append(badge.label)
         }
         XCTAssertTrue(names.contains("Check"), "Tab reaches the checks (got \(names))")
-        // Back to the failing check, then Return.
-        while !app.el("comment.focus.item.check.check-5").exists, names.count < 30 {
+        // On to the failing check (the keyboard's target is the selected one), then Return.
+        let failing = app.el("comment.target.item.check.check-5")
+        while !failing.isSelected, names.count < 30 {
             app.typeKey(.tab, modifierFlags: [])
             names.append(badge.label)
         }
-        waitExists(app.el("comment.focus.item.check.check-5"))
+        XCTAssertTrue(failing.isSelected, "Tab reached the failing check (got \(names))")
         app.typeKey(.return, modifierFlags: [])
         waitText(app.el("comment.box.title"), contains: "Check \u{B7} Sign-in, end to end")
         waitText(app.el("comment.box.to"), contains: "Builder")
@@ -286,7 +288,7 @@ final class CommentModeTests: XCTestCase {
         XCTAssertEqual(app.el("comment.box.field").value as? String, "Pin it.", "the keyboard is in the box")
         app.typeKey(.escape, modifierFlags: [])
         waitGone(app.el("comment.box"))
-        waitExists(app.el("comment.focus.item.check.check-5"))
+        XCTAssertTrue(failing.isSelected, "the keyboard is back on the check")
         XCTAssertEqual(badge.label, "Check")
         app.typeKey(.escape, modifierFlags: [])
         waitGone(app.el("comment.bar"))
