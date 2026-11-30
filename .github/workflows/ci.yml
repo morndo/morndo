@@ -426,7 +426,56 @@ jobs:
           if grep -E 'apps/mac/Morndo/.*warning:' "$RUNNER_TEMP/build.log"; then echo "warnings in the app target"; exit 1; fi
 
       - name: Display options of this runner
-        run: swift -e 'import AppKit; print("reduceTransparency=\(NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency) increaseContrast=\(NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast)")'
+        run: |
+          swift -e 'import AppKit; print("reduceTransparency=\(NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency) increaseContrast=\(NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast)")'
+          swift -e 'import AppKit; print("screens=\(NSScreen.screens.count)"); for (i, s) in NSScreen.screens.enumerated() { print("screen \(i)\(s == NSScreen.main ? " (main)" : ""): frame=\(s.frame) visibleFrame=\(s.visibleFrame) scale=\(s.backingScaleFactor)") }'
+          system_profiler SPDisplaysDataType | grep -iE 'display|resolution|ui looks|main|mirror|framebuffer' || true
+
+      - name: Display mode of at least 1440 x 960 points, if the runner offers one
+        continue-on-error: true
+        run: |
+          cat > "$RUNNER_TEMP/display-mode.swift" <<'SWIFT'
+          // Sets the main display to the smallest mode of at least 1440 x 960 points, if the machine offers one. It never fails the
+          // job: no such mode, or a refusal, is said and the screen stays as it is. The change lasts for the login session.
+          import CoreGraphics
+          import Foundation
+
+          let wantWidth = 1440
+          let wantHeight = 960
+          let display = CGMainDisplayID()
+
+          func describe(_ mode: CGDisplayMode) -> String {
+              "\(mode.width)x\(mode.height) points, \(mode.pixelWidth)x\(mode.pixelHeight) pixels, \(Int(mode.refreshRate)) Hz"
+          }
+
+          if let current = CGDisplayCopyDisplayMode(display) { print("before: \(describe(current))") } else { print("before: unknown") }
+
+          let options = [kCGDisplayShowDuplicateLowResolutionModes: kCFBooleanTrue] as CFDictionary
+          let modes = (CGDisplayCopyAllDisplayModes(display, options) as? [CGDisplayMode]) ?? []
+          print("the display offers \(modes.count) modes")
+          let fitting = modes
+              .filter { $0.isUsableForDesktopGUI() && $0.width >= wantWidth && $0.height >= wantHeight }
+              .sorted { ($0.width * $0.height, $0.pixelWidth) < ($1.width * $1.height, $1.pixelWidth) }
+
+          if let mode = fitting.first {
+              var config: CGDisplayConfigRef?
+              if CGBeginDisplayConfiguration(&config) == .success,
+                 CGConfigureDisplayWithDisplayMode(config, display, mode, nil) == .success,
+                 CGCompleteDisplayConfiguration(config, .forSession) == .success {
+                  print("set: \(describe(mode))")
+              } else {
+                  CGCancelDisplayConfiguration(config)
+                  print("the display refused \(describe(mode)); the screen stays as it is")
+              }
+          } else {
+              print("no display mode of at least \(wantWidth)x\(wantHeight) points is offered; the screen stays as it is")
+          }
+
+          Thread.sleep(forTimeInterval: 2)
+          if let now = CGDisplayCopyDisplayMode(display) { print("after: \(describe(now))") } else { print("after: unknown") }
+          SWIFT
+          swift "$RUNNER_TEMP/display-mode.swift" || echo "the display mode step could not run; the screen stays as it is"
+          swift -e 'import AppKit; if let s = NSScreen.main { print("main screen now: frame=\(s.frame) visibleFrame=\(s.visibleFrame) scale=\(s.backingScaleFactor)") }' || true
 
       - name: Unit tests
         working-directory: apps/mac
@@ -437,4 +486,4 @@ jobs:
           MORNDO_SESSIONS_BIN: ${{ runner.temp }}/session-runtime/release
         run: |
           sudo automationmodetool enable-automationmode-without-authentication
-          apps/mac/scripts/ui-test.sh "$RUNNER_TEMP/dd"
+          apps/mac/scripts/ui-test.sh "$RUNNER_TEMP/dd" -test-timeouts-enabled YES -maximum-test-execution-time-allowance 300
