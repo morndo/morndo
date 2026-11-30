@@ -15,10 +15,23 @@ enum FeedSignal: Sendable {
     /// A frame this reader could not read at all: whatever it was, read everything again.
     case unreadable
     case state(HubConnection)
+    /// The hub ended this Mac's session: the feed was refused `unauthorized`, or closed 4401. It does not reconnect.
+    case signedOut
 }
 
 protocol FeedSubscription: Sendable {
     func cancel()
+}
+
+/// Why a step-up did not happen, so the command it was for was not done.
+enum StepUpFailure: Equatable, Sendable {
+    /// The person closed the sheet.
+    case cancelled
+    /// The page or its callback was not this hub's, or not this request's.
+    case refused
+    /// The sheet could not open.
+    case failed
+    case unreachable
 }
 
 /// A call to the hub that did not give an answer.
@@ -26,9 +39,23 @@ enum HubFailure: Error, Equatable, Sendable {
     case http(status: Int, problem: Cockpit.ApiError?)
     case unreachable(String)
     case undecodable(String)
+    /// A command needed a fresh passkey, and the step-up did not happen: the command was not done.
+    case stepUp(StepUpFailure)
 
     var isNotFound: Bool {
         if case .http(status: 404, problem: _) = self { return true }
+        return false
+    }
+
+    /// The hub's 401 `unauthorized`: signed out, revoked or expired.
+    var isSignedOut: Bool {
+        if case .http(status: 401, let problem) = self { return problem?.code == .unauthorized }
+        return false
+    }
+
+    /// The hub's 403 `step_up_required`: this command needs a fresh passkey.
+    var needsStepUp: Bool {
+        if case .http(status: 403, let problem) = self { return problem?.code == .stepUpRequired }
         return false
     }
 
@@ -39,7 +66,16 @@ enum HubFailure: Error, Equatable, Sendable {
             return "The hub cannot be reached."
         case .undecodable:
             return "The hub sent something this app cannot read yet. Update Morndo."
+        case .stepUp(let why):
+            switch why {
+            case .cancelled: return "Not done: the passkey check was cancelled."
+            case .refused: return "Not done: the passkey check did not come back from this hub. Try again."
+            case .failed: return "Not done: the passkey check could not open. Try again."
+            case .unreachable: return "Not done: the hub cannot be reached for the passkey check."
+            }
         case .http(let status, let problem):
+            if needsStepUp { return "That needs a fresh passkey check. Try again." }
+            if isSignedOut { return "This Mac is signed out of the hub." }
             switch status {
             case 403: return "You are not allowed to do that."
             case 404: return "That \(record) is not there any more."
@@ -74,6 +110,12 @@ protocol Hub: Sendable {
     var actionKeys: ActionKeys { get }
     /// Whether something retries this hub by itself (its feed reconnects); false for the stand-in of a missing address.
     var retries: Bool { get }
+    /// Trades a sign-in sheet's one-time code for this Mac's device token (`POST /auth/token`, without a token).
+    func exchangeSignIn(code: String, verifier: String, device: String, install: String) async throws -> DeviceToken
+    /// Asks the hub for a step-up of this Mac's session (`POST /auth/step-up`); answers the page the sheet opens.
+    func startStepUp(state: String) async throws -> URL
+    /// Ends this Mac's session on the hub (`POST /auth/sign-out`).
+    func signOut() async throws
 }
 
 extension Hub {
@@ -91,6 +133,14 @@ extension Hub {
     func getLane(_ id: Cockpit.LaneId) async throws -> Data { try await get("/lanes/\(id)") }
 
     func openLaneRelay(_ receive: @escaping @MainActor @Sendable (LaneSignal) -> Void) -> (any LaneRelay)? { nil }
+
+    func exchangeSignIn(code: String, verifier: String, device: String, install: String) async throws -> DeviceToken {
+        throw SignInFailure.unreachable
+    }
+
+    func startStepUp(state: String) async throws -> URL { throw HubFailure.unreachable("this hub has no sign-in") }
+
+    func signOut() async throws { throw HubFailure.unreachable("this hub has no sign-in") }
 
     func read<T: Decodable & Sendable>(_ type: T.Type, _ path: String) async throws -> T {
         let data = try await get(path)
@@ -120,10 +170,11 @@ extension Hub {
     }
 }
 
-/// A hub's address and the person it answers as.
+/// A hub's address, the person it answers as, and this Mac's device token for it (never printed: `DeviceToken`).
 struct HubEndpoint: Equatable, Sendable {
     var url: URL
     var viewer: String?
+    var token: DeviceToken? = nil
 }
 
 /// What stands in for a hub when none is set: every call fails as unreachable.

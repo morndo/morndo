@@ -8,6 +8,8 @@ enum StoreKey: String, CaseIterable {
     case module
     /// The main window's frame, as `WindowFrames.encode` writes it.
     case windowFrame
+    /// This install's random id (`InstallID`), made once. Not a secret, and never reset.
+    case installID
 }
 
 extension StoreKey {

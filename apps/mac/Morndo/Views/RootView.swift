@@ -11,6 +11,9 @@ struct RootView: View {
             Palette.frame
             if model.needsAddress {
                 AddressSetup(model: model)
+            } else if model.needsSignIn {
+                // The hub refused this Mac, or the sheet is open: its address and Sign in, never its pages.
+                SignInPage(model: model)
             } else {
                 HStack(spacing: 0) {
                     if model.sidebarVisible {
@@ -42,7 +45,7 @@ struct RootView: View {
                     ToastView(text: toast, open: model.toastLane == nil ? nil : { model.openToastLane() }) { model.dismissToast() }
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                         .padding(.bottom, 24)
-                        .padding(.leading, model.sidebarVisible && !model.needsAddress ? model.sidebarWidth + SidebarFrame.inset : 0)
+                        .padding(.leading, model.sidebarVisible && !model.needsAddress && !model.needsSignIn ? model.sidebarWidth + SidebarFrame.inset : 0)
                         .padding(.trailing, model.chatDocked && model.chatOpen ? model.dockedChatWidth() : 0)
                 }
             }

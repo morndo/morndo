@@ -33,7 +33,27 @@ struct SettingsPage: View {
                 chat
                 PageFailure(words: settings.actionFailure, id: "settings.failure") { settings.dismissFailure() }
             }
+            if model.signedIn { thisMac }
         }
+    }
+
+    // MARK: This Mac
+
+    /// This Mac's sign-in to the hub, and Sign out (sign-in part B).
+    private var thisMac: some View {
+        VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
+            PageSectionHead(title: "This Mac", note: "Its sign-in to the hub")
+            SettingRow(title: "Signed in to \(model.hubName) on this Mac",
+                       line: "Sign out ends this Mac's session on the hub and forgets its sign-in here. Your passkey signs it in again.") {
+                Button("Sign out") { Task { await model.signOut() } }
+                    .buttonStyle(PillButtonStyle(kind: .quiet))
+                    .accessibilityIdentifier("settings.signout")
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Signed in to \(model.hubName) on this Mac")
+            .accessibilityIdentifier("settings.signedin")
+        }
+        .landmark("settings.thisMac", label: "This Mac")
     }
 
     private func pane(_ name: String, current: Bool = false, action: @escaping () -> Void) -> some View {

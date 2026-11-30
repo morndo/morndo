@@ -35,6 +35,8 @@ final class AppModel {
     let options: LaunchOptions
     private let store: any SettingsStore
     private let makeHub: (HubEndpoint) -> any Hub
+    /// This Mac's sign-in to each hub (sign-in part B).
+    let auth: SignInModel
 
     private(set) var module: Module = .gtm
     private(set) var page: Page = .brief
@@ -118,11 +120,13 @@ final class AppModel {
 
     init(
         options: LaunchOptions, store: any SettingsStore, makeHub: @escaping (HubEndpoint) -> any Hub,
-        linkNow: @escaping () -> Date = { Date() }, linkRetryDelays: [Duration] = [.seconds(2), .seconds(8), .seconds(24)]
+        linkNow: @escaping () -> Date = { Date() }, linkRetryDelays: [Duration] = [.seconds(2), .seconds(8), .seconds(24)],
+        signIn: SignInModel? = nil
     ) {
         self.options = options
         self.store = store
         self.makeHub = makeHub
+        self.auth = signIn ?? SignInModel(store: MemoryTokenStore(), sheet: UnavailableSheet(), device: "Mac", install: "")
         self.linkNow = linkNow
         self.linkRetryDelays = linkRetryDelays
         if options.resetState { store.reset() }
@@ -173,7 +177,15 @@ final class AppModel {
         let session = UUID()
         self.session = session
         self.module = module
-        let next = url(for: module).map { makeHub(HubEndpoint(url: $0, viewer: options.viewer)) } ?? OfflineHub()
+        let next: any Hub
+        if let address = url(for: module) {
+            // The token kept for this hub's origin goes to the core, which sends it on every request and upgrade.
+            let origin = HubOrigin(address)
+            let base = makeHub(HubEndpoint(url: address, viewer: options.viewer, token: origin.flatMap { auth.token($0) }))
+            next = origin.map { SignedInHub(base: base, events: events(origin: $0, base: base, session: session)) } ?? base
+        } else {
+            next = OfflineHub()
+        }
         hub = next
         next.actionKeys.observeUnreachable { [weak self] in
             guard let self, self.session == session else { return }
@@ -210,6 +222,8 @@ final class AppModel {
     }
 
     func start() async {
+        // The tokens this Mac keeps, loaded before any hub is asked anything.
+        await auth.load(Module.allCases.compactMap { origin(for: $0) })
         // A module that has a hub address: the saved one when it has, else the one that does.
         let usable = availableModules
         if !launchPlaceHandled, let text = options.open {
@@ -222,10 +236,11 @@ final class AppModel {
 
     private func startSession(_ module: Module) async {
         connect(module)
-        guard !needsAddress else { return }
+        guard !needsAddress, !needsSignIn else { return }
         let session = self.session
         await refresh(.all)
-        guard self.session == session else { return }
+        // A hub that refused this Mac shows the signed-out state, and nothing follows its feed.
+        guard self.session == session, !needsSignIn else { return }
         listen()
     }
 
@@ -261,6 +276,96 @@ final class AppModel {
         store.set(dev.trimmingCharacters(in: .whitespaces).isEmpty ? nil : dev.trimmingCharacters(in: .whitespaces), for: .hubURLDev)
         addressSheetOpen = false
         await start()
+    }
+
+    // MARK: Signing in
+
+    private func origin(for module: Module) -> HubOrigin? { url(for: module).flatMap(HubOrigin.init) }
+
+    private var currentOrigin: HubOrigin? { origin(for: module) }
+
+    /// Where this Mac stands with the current module's hub.
+    var signInState: SignInModel.State { currentOrigin.map { auth.state($0) } ?? .unknown }
+
+    /// The window shows the signed-out state: the hub refused this Mac, or the sheet is open.
+    var needsSignIn: Bool {
+        switch signInState {
+        case .signedOut, .signingIn: true
+        case .unknown, .signedIn: false
+        }
+    }
+
+    var signingIn: Bool { signInState == .signingIn }
+
+    /// Signed in with a token this Mac keeps (Settings offers Sign out).
+    var signedIn: Bool { signInState == .signedIn }
+
+    /// The hub as the window names it: its host, and the port when its address has one.
+    var hubName: String { currentOrigin?.name ?? "" }
+
+    /// The signed-out state's line, when something happened to say.
+    var signInWords: String? {
+        if case .signedOut(let line?) = signInState { return line.words(hub: hubName) }
+        return nil
+    }
+
+    /// Sign in: the sheet, then the exchange on a hub without a token; signed in, the window starts again with the token.
+    func signIn() async {
+        guard let address = url(for: module), let origin = HubOrigin(address) else { return }
+        let module = self.module
+        let exchanging = makeHub(HubEndpoint(url: address, viewer: options.viewer))
+        defer { exchanging.close() }
+        guard await auth.signIn(hub: exchanging, address: address, origin: origin), self.module == module else { return }
+        await startSession(module)
+        await openPending()
+    }
+
+    /// Settings' Sign out: the feed and the relay stop, the hub ends this Mac's session, and the token goes.
+    func signOut() async {
+        guard let origin = currentOrigin, auth.state(origin) == .signedIn else { return }
+        let ending = hub
+        stopHub()
+        await auth.signOut(hub: ending, origin: origin)
+    }
+
+    /// The events a hub of this session reports about the sign-in (for the current hub, as `connect` binds them).
+    func authEvents(for origin: HubOrigin) -> HubAuthEvents {
+        events(origin: origin, base: (hub as? SignedInHub)?.base ?? hub, session: session)
+    }
+
+    private func events(origin: HubOrigin, base: any Hub, session: UUID) -> HubAuthEvents {
+        HubAuthEvents(
+            signedOut: { [weak self] in self?.hubSignedOut(origin, session: session) },
+            stepUp: { [weak self] in
+                guard let self else { throw HubFailure.stepUp(.failed) }
+                try await self.auth.stepUp(hub: base, origin: origin)
+            }
+        )
+    }
+
+    /// The hub ended this Mac's session (401 `unauthorized` from any request, or a socket closed 4401): its token goes,
+    /// the feed and the relay stop, and the window shows the signed-out state. Nothing reconnects and no sheet opens.
+    private func hubSignedOut(_ origin: HubOrigin, session: UUID) {
+        guard self.session == session else { return }
+        auth.ended(origin)
+        stopHub()
+    }
+
+    /// Lets the current hub go: its feed, its lane relay and its reads end, and whatever of it is still under way is
+    /// ignored from now on.
+    private func stopHub() {
+        session = UUID()
+        lane?.close()
+        lane = nil
+        subscription?.cancel()
+        subscription = nil
+        hub.actionKeys.observeUnreachable(nil)
+        hub.close()
+        actionRecovery?.cancel()
+        actionRecovery = nil
+        readers.values.forEach { $0.cancel() }
+        readers.removeAll()
+        again.removeAll()
     }
 
     // MARK: Reading
@@ -320,6 +425,8 @@ final class AppModel {
             await refresh(FeedRouter.affected(by: frame))
         case .unreadable:
             await refresh(.all)
+        case .signedOut:
+            if let origin = currentOrigin { hubSignedOut(origin, session: session) }
         case .state(let state):
             let regained = state == .connected && connection != .connected
             feedUpgradeStatus = hub.feedUpgradeStatus
@@ -336,7 +443,7 @@ final class AppModel {
     /// Reads the views a change made stale. Each view is read at most once at a time; an overlapping request asks for
     /// one more read when it ends.
     private func refresh(_ views: FeedRouter.Views) async {
-        guard !views.isEmpty else { return }
+        guard !views.isEmpty, !needsSignIn else { return }
         let session = self.session
         var tasks: [Task<Void, Never>] = []
         if views.contains(.sidebar) { tasks.append(request(.sidebar) {
@@ -438,6 +545,8 @@ final class AppModel {
 
     /// A `morndo://` link, followed while the app runs or at launch.
     func open(url: URL) async {
+        // A sign-in's or a step-up's callback belongs to the sheet that asked for it, which takes it itself.
+        if url.scheme == AppScheme.name, ["auth", "step-up"].contains(url.host()) { return }
         guard let place = LinkPlace.parse(url: url) else {
             dismissLinkNotice()
             linkNotice = Self.cannotOpen
