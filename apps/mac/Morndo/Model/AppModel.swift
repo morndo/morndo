@@ -640,6 +640,9 @@ final class AppModel {
 
     func toggleChat() {
         if chatOpen { chatOpen = false; return }
+        #if DEBUG
+        if conversationLane?.attached == true { PerfProbe.begin(.chatOpen) }
+        #endif
         paletteOpen = false
         chat.open(page)
         chat.stopChange(focus: false)

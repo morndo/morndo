@@ -430,16 +430,13 @@ private struct LaneSign: View {
     }
 }
 
-/// A ring turning while a lane starts (`.spin`).
+/// A ring turning while a lane starts or a step runs (`.spin`), turned by Core Animation (`MotionRing`).
 struct Spinner: View {
     let color: Color
 
     var body: some View {
-        Circle()
-            .trim(from: 0, to: 0.75)
-            .stroke(color, style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+        MotionRing(color: color)
             .frame(width: 9, height: 9)
-            .motionSpin()
             .accessibilityHidden(true)
     }
 }

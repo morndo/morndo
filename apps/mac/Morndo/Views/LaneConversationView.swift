@@ -38,13 +38,18 @@ struct ConversationAvatar: View {
 }
 
 /// One turn of the conversation: the avatar, the name in semibold and the time in grey, then what it holds, with no box
-/// around it.
-struct ConversationTurn: View {
+/// around it. Equatable (look round 07): a turn whose words did not change is not drawn again when the turns around it
+/// change; its parts that follow the lane (thinking, a call under way) follow it themselves.
+struct ConversationTurn: View, Equatable {
     let group: LaneConversation.Group
     let lane: LaneModel
     let folder: String?
     /// Whether the turn is the newest and the lane still works on it.
     let live: Bool
+
+    nonisolated static func == (lhs: ConversationTurn, rhs: ConversationTurn) -> Bool {
+        lhs.lane === rhs.lane && lhs.live == rhs.live && lhs.folder == rhs.folder && lhs.group == rhs.group
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
