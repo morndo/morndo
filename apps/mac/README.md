@@ -122,7 +122,9 @@ name (`LaneOverview.agentName`, `engineName`).
 The Manager (its sidebar row) is the mock-up's page: its intro, Everything in motion (every open lane, the most urgent
 first, with its topic or project, lead, state and next report; a lane's title and its topic open their pages), What lanes
 share, What you told it last (each ask with when, where and where it went, and Open), and "Tell the Manager what to do"
-at its foot, which files a lane as the brief's composer does.
+at its foot, which files a lane as the brief's composer does. The Decide list is the mock-up's "Yours to decide" card:
+"4 open · about 10 minutes", each decision with its topic, when it is due and why it is yours, its title and what it is
+about (from the brief's card of it), Open brief and Approve; a settled one says how it was settled.
 
 The app draws its text without macOS's font smoothing, as the design does: it registers its own default
 `AppleFontSmoothing` 0 at launch (never the system's setting).

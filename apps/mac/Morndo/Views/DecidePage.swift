@@ -1,27 +1,32 @@
 import Charts
 import SwiftUI
 
-/// Decide: the queue of what waits for this reader (docs/design/cockpit/ui-inventory.md, section 8).
+/// Decide: the queue of what waits for this reader (docs/design/cockpit/ui-inventory.md, section 8), as the mock-up's
+/// "Yours to decide" card draws it (look round 07, `#decide-sub`): its name, "4 open · about 10 minutes" and the count
+/// on the left; each decision with its topic, when it is due and why it is yours, its title and what it is about, then
+/// Open brief and Approve. The list is the hub's queue; a decision's card words come from the brief, which carries them.
 struct DecidePage: View {
     let model: AppModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.Space.sp7) {
-            VStack(alignment: .leading, spacing: Tokens.Space.sp2) {
-                Text("Decide").style(Styles.h1).accessibilityAddTraits(.isHeader)
-                Text(summary).style(Styles.prose)
-                    .accessibilityIdentifier("decide.summary")
-            }
             if let failure = model.queue.failure, model.queue.view == nil {
                 Prose(text: failure)
             }
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(model.queue.items, id: \.id) { item in
-                    QueueRow(item: item) { model.navigate(to: Page(target: item.target)) }
+            BriefCard(first: true, title: "Yours to decide", sub: summary, subId: "decide.summary", icon: "decide", number: "\(model.queue.openCount)") {
+                VStack(alignment: .leading, spacing: 0) {
+                    if model.queue.view != nil, model.queue.items.isEmpty {
+                        Text("Nothing waits for you.").style(Styles.prose)
+                    }
+                    ForEach(Array(model.queue.items.enumerated()), id: \.element.id) { index, item in
+                        DecideItem(model: model, item: item, card: model.brief.view?.decisions.first { $0.id == item.id })
+                            .padding(.top, index == 0 ? 0 : Tokens.Space.sp6)
+                            .padding(.bottom, index == model.queue.items.count - 1 ? 0 : Tokens.Space.sp6)
+                    }
                 }
             }
         }
-        .frame(maxWidth: 832, alignment: .leading)
+        .frame(maxWidth: 940, alignment: .leading)
         .padding(.horizontal, 36)
         .padding(.top, Tokens.Space.sp8)
         .padding(.bottom, Tokens.Space.sp7)
@@ -29,48 +34,102 @@ struct DecidePage: View {
         .landmark("decide.page", label: "Decide")
     }
 
+    /// "4 open · about 10 minutes" (the brief's reading time of its open decisions), or the all-clear.
     private var summary: String {
         guard model.queue.view != nil else { return "" }
-        return model.queue.openCount == 0 ? "All decided. Nothing waits for you." : "\(model.queue.openCount) open"
+        if model.queue.openCount == 0 { return "All decided. Nothing waits for you." }
+        if let brief = model.brief.view, Int(brief.openCount) == model.queue.openCount, brief.minutes > 0 {
+            return BriefModel.headline(open: model.queue.openCount, minutes: Int(brief.minutes))
+        }
+        return "\(model.queue.openCount) open"
     }
 }
 
-private struct QueueRow: View {
+/// One decision of the list (`.item.decision`): what it is (opening it), then Open brief and Approve while it is open, or
+/// where it stands once it is settled.
+private struct DecideItem: View {
+    let model: AppModel
     let item: Cockpit.QueueItem
-    let action: () -> Void
+    /// The brief's card of the same decision: when it is due, why it is yours, what it is about.
+    let card: Cockpit.BriefDecision?
 
     var body: some View {
-        Button(action: action) {
-            HoverReader { hovering in
-                HStack(alignment: .firstTextBaseline, spacing: Tokens.Space.sp3) {
-                    VStack(alignment: .leading, spacing: Tokens.Space.sp1) {
-                        HStack(spacing: 6) {
-                            Text(item.topicName).style(Styles.source)
-                            if let proposer = item.proposer {
-                                Text("\u{B7}").foregroundStyle(Palette.muted)
-                                Text(proposer.name)
-                            }
-                            if !item.canDecide {
-                                Text("\u{B7}").foregroundStyle(Palette.muted)
-                                Text("You may read this one")
-                            }
-                        }
-                        .style(Styles.meta)
-                        Text(item.title).style(Styles.itemTitle).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
+            Button { model.navigate(to: Page(target: item.target)) } label: {
+                VStack(alignment: .leading, spacing: Tokens.Space.sp1) {
+                    meta
+                    Text(item.title).style(Styles.itemTitle).multilineTextAlignment(.leading)
+                        .lineBox(size: Tokens.FontSize.fsTitle, multiple: Tokens.LineHeight.lhSnug)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let context = card?.context, !context.isEmpty {
+                        Text(context).style(Styles.prose).multilineTextAlignment(.leading)
+                            .lineBox(size: Tokens.FontSize.fsLg, multiple: Tokens.LineHeight.lhRead)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    Spacer(minLength: 12)
-                    stateChip
-                    IconView(name: "right", size: 14).foregroundStyle(Palette.muted)
                 }
-                .padding(.horizontal, 14).padding(.vertical, 14)
-                .background(RoundedRectangle(cornerRadius: Tokens.Radius.rMd).fill(hovering ? Palette.surface : .clear))
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
+                .opacity(item.state == .open ? 1 : 0.5)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(item.title)
+            .accessibilityValue(stateWord)
+            .accessibilityIdentifier("decide.item.\(item.id)")
+            acts.padding(.top, 2)
+        }
+    }
+
+    /// The topic, when it is due (or who proposed it, without the brief's card), and why it is the reader's.
+    private var meta: some View {
+        HStack(spacing: 6) {
+            Text(item.topicName).style(Styles.source)
+            if let card {
+                if item.state == .open {
+                    Text("\u{B7}").foregroundStyle(Palette.muted)
+                    DueWords(brief: model.brief, due: card.dueAt)
+                }
+                Text("\u{B7}").foregroundStyle(Palette.muted)
+                Text(DueWords.why(card))
+            } else if let proposer = item.proposer {
+                Text("\u{B7}").foregroundStyle(Palette.muted)
+                Text(proposer.name)
+            }
+            if !item.canDecide {
+                Text("\u{B7}").foregroundStyle(Palette.muted)
+                Text("You may read this one")
             }
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(item.title)
-        .accessibilityValue(stateWord)
-        .accessibilityIdentifier("decide.item.\(item.id)")
+        .style(Styles.meta)
+        .lineBox(size: Tokens.FontSize.fsSm, multiple: Tokens.LineHeight.lhUi)
+    }
+
+    @ViewBuilder private var acts: some View {
+        switch item.state {
+        case .open:
+            HStack(spacing: 8) {
+                Button("Open brief") { model.navigate(to: Page(target: item.target)) }
+                    .buttonStyle(PillButtonStyle(kind: .quiet))
+                    .accessibilityIdentifier("decide.item.\(item.id).open")
+                if item.canDecide {
+                    Button("Approve") { Task { await model.brief.approve(item.id) } }
+                        .buttonStyle(PillButtonStyle(kind: .ink))
+                        .disabled(model.brief.acting)
+                        .accessibilityIdentifier("decide.item.\(item.id).approve")
+                }
+            }
+        default:
+            HStack(spacing: 8) {
+                if item.state == .approved {
+                    IconView(name: "check", size: 16).foregroundStyle(Palette.ok)
+                } else {
+                    Dot(color: Palette.muted)
+                }
+                Text(card.map { $0.doneNote.isEmpty ? stateWord : $0.doneNote } ?? stateWord)
+                    .font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.text2)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("decide.item.\(item.id).state")
+        }
     }
 
     private var stateWord: String {
@@ -80,14 +139,6 @@ private struct QueueRow: View {
         case .declined: "Declined"
         case .expired: "Expired"
         case .unknown(let value): value
-        }
-    }
-
-    @ViewBuilder private var stateChip: some View {
-        if item.state != .open {
-            Text(stateWord).font(Fonts.sans(Tokens.FontSize.fsXs, weight: 500)).foregroundStyle(Palette.text)
-                .padding(.horizontal, 9).frame(height: 22)
-                .background(Capsule().fill(Palette.fill))
         }
     }
 }

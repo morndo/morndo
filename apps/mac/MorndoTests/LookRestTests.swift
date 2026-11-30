@@ -100,6 +100,17 @@ struct ManagerPageTests {
     }
 }
 
+/// A decision's meta row on the brief and the Decide list: why it is the reader's, else its reading time.
+struct DueWordsTests {
+    @Test func aDecisionWithoutAReasonGivesItsReadingTime() {
+        let brief = Fixture.decode(Cockpit.BriefView.self, "brief")
+        var first = brief.decisions[0]
+        #expect(DueWords.why(first) == "Yours: over \u{20AC}500")
+        first.whyYours = ""
+        #expect(DueWords.why(first) == "2 min", "the development mock-up's cards: \"3 min\"")
+    }
+}
+
 /// A development decision proves itself: its proof is a section of its own, from the decision's own data.
 struct DecisionProofTests {
     @Test func aDecisionWithProofHasTheProofSectionAfterItsContext() {

@@ -277,7 +277,8 @@ final class AppModel {
         var views: FeedRouter.Views = chatOpen ? [.thread] : []
         switch page {
         case .brief: views.insert(.brief)
-        case .decide: views.insert(.queue)
+        // The Decide list's cards take their words from the brief.
+        case .decide: views.formUnion([.queue, .brief])
         case .decision: views.insert(.decision)
         case .manager: views.insert(.manager)
         default: break
