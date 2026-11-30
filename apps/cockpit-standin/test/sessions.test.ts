@@ -585,11 +585,11 @@ it("presents the Manager as a session lane when asked, listed as manager beside 
   const hub = await start("gtm", 0, undefined, host, { managerSession: "SCENARIO question" });
   cleanup.push(hub.close);
   const base = `http://127.0.0.1:${hub.port}/api/cockpit`;
-  const sidebar = await (await fetch(`${base}/sidebar`)).json() as { managerLanes: { id: string; title: string }[] };
-  const row = sidebar.managerLanes.find(lane => lane.title === "manager");
-  expect(row, JSON.stringify(sidebar.managerLanes)).toBeDefined();
+  const sidebar = await (await fetch(`${base}/sidebar`)).json() as { manager?: { laneId: string; kind: string }; managerLanes: { id: string; title: string }[] };
+  expect(sidebar.manager?.kind, JSON.stringify(sidebar.manager)).toBe("session");
+  expect(sidebar.managerLanes.some(lane => lane.id === sidebar.manager?.laneId), "the Manager's lane is not another lane in the list").toBe(false);
   await expect.poll(async () => {
-    const lane = await (await fetch(`${base}/lanes/${row!.id}`)).json() as { session: { engine: string } | null };
+    const lane = await (await fetch(`${base}/lanes/${sidebar.manager!.laneId}`)).json() as { session: { engine: string } | null };
     return lane.session?.engine;
   }).toBe("claude");
   expect(host.calls.find(call => call.method === "session.send")?.params.text).toBe("SCENARIO question");
@@ -598,6 +598,7 @@ it("presents the Manager as a session lane when asked, listed as manager beside 
 it("leaves the Manager a window when no session lane is asked for", async () => {
   const hub = await start("gtm", 0);
   cleanup.push(hub.close);
-  const sidebar = await (await fetch(`http://127.0.0.1:${hub.port}/api/cockpit/sidebar`)).json() as { managerLanes: { title: string }[] };
+  const sidebar = await (await fetch(`http://127.0.0.1:${hub.port}/api/cockpit/sidebar`)).json() as { manager?: unknown; managerLanes: { title: string }[] };
+  expect(sidebar.manager).toBeUndefined();
   expect(sidebar.managerLanes.some(lane => lane.title === "manager")).toBe(false);
 });

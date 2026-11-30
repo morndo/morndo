@@ -2,8 +2,8 @@ import Foundation
 import Testing
 @testable import Morndo
 
-/// The Mac's chat with the Manager follows the Manager onto its session (plan item M6). The hub's roster says which
-/// the Manager is: a lane titled "manager" on the sidebar's Manager lanes is its session lane; without one it is a window.
+/// The Mac's chat with the Manager follows the Manager onto its session (plan item M6). The hub's roster says which the
+/// Manager is: the sidebar's `manager` (contract 1.5.0) names its lane and whether it is a `session` or a `window`.
 private final class RecordingRelay: LaneRelay, @unchecked Sendable {
     private let lock = NSLock()
     private var methods: [String] = []
@@ -20,9 +20,7 @@ private final class RecordingRelay: LaneRelay, @unchecked Sendable {
 @MainActor struct ManagerChatTests {
     private let gtmURL = URL(string: "http://127.0.0.1:5001")!
 
-    private static let managerRow: [String: Any] = [
-        "id": "lane-manager", "title": "manager", "state": "ok", "stateWord": "Working", "leadName": "Claude", "fresh": false,
-    ]
+    private static let managerRef: [String: Any] = ["laneId": "lane-manager", "kind": "session"]
 
     /// A hub whose Manager is a session lane (`session`) or a window.
     private func hub(session: Bool) -> MockHub {
@@ -37,7 +35,9 @@ private final class RecordingRelay: LaneRelay, @unchecked Sendable {
     }
 
     private func setRoster(_ hub: MockHub, session: Bool) {
-        hub.reply(Path.sidebar, fixture: "sidebar") { tree in tree["managerLanes"] = session ? [Self.managerRow] : [] }
+        hub.reply(Path.sidebar, fixture: "sidebar") { tree in
+            if session { tree["manager"] = Self.managerRef } else { tree["manager"] = ["laneId": "lane-manager", "kind": "window"] }
+        }
     }
 
     private func app(_ hub: MockHub) -> AppModel {
@@ -79,11 +79,22 @@ private final class RecordingRelay: LaneRelay, @unchecked Sendable {
         #expect(model.chat.thread != nil, "the hub's Manager history is read as today")
     }
 
-    @Test func theManagersSessionRowIsNotAnotherLaneInTheSidebar() async {
-        let model = app(hub(session: true))
-        await model.start()
-        #expect(model.sidebar.visibleManagerLanes.isEmpty, "the Manager row stays the one row")
-        #expect(model.sidebar.managerLaneId == "lane-manager")
+    @Test func theRosterNamesTheManagersLaneOnlyForASession() async {
+        let session = app(hub(session: true))
+        await session.start()
+        #expect(session.sidebar.managerLaneId == "lane-manager")
+        let window = app(hub(session: false))
+        await window.start()
+        #expect(window.sidebar.managerLaneId == nil, "a window Manager has no session to follow")
+        // A lane that happens to be called "manager" is just a lane: only the hub's `manager` says which one it is.
+        let titled = hub(session: false)
+        titled.reply(Path.sidebar, fixture: "sidebar") { tree in
+            tree["managerLanes"] = [["id": "lane-x", "title": "manager", "state": "ok", "stateWord": "Working", "leadName": "Claude", "fresh": false]]
+        }
+        let other = app(titled)
+        await other.start()
+        #expect(other.sidebar.managerLaneId == nil)
+        #expect(other.sidebar.visibleManagerLanes.count == 1)
     }
 
     @Test func aSendGoesThroughTheManagersQueueInBothCases() async {
