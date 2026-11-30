@@ -17,7 +17,9 @@ enum FeedRouter {
         static let drafts = Views(rawValue: 1 << 8)
         static let skills = Views(rawValue: 1 << 9)
         static let settings = Views(rawValue: 1 << 10)
-        static let all: Views = [.sidebar, .brief, .queue, .decision, .thread, .workspace, .manager, .topic, .drafts, .skills, .settings]
+        /// The page's comments (comments, slice 2).
+        static let comments = Views(rawValue: 1 << 11)
+        static let all: Views = [.sidebar, .brief, .queue, .decision, .thread, .workspace, .manager, .topic, .drafts, .skills, .settings, .comments]
     }
 
     static func affected(by frame: Cockpit.FeedFrame) -> Views {
@@ -44,6 +46,8 @@ enum FeedRouter {
         case .moduleChanged, .decisionRightChanged, .decisionRightLimitReached: .settings
         case .forecastScored, .reportChanged, .runChanged, .checkRecorded, .resourceChanged, .scheduleChanged: .topic
         case .messagePosted, .threadChanged: .thread
+        // A comment's page reads its comments again (the app reads only the page in front's: `AppModel.handle`).
+        case .commentChanged: .comments
         case .feedReset: .all
         case .unknown: .all
         default: []

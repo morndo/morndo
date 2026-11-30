@@ -54,6 +54,8 @@ final class AppModel {
     private(set) var settings: SettingsModel
     private(set) var chat: ChatModel
     private(set) var palette: PaletteModel
+    /// The comment mode, the page's comments and the box (comments, slice 2).
+    private(set) var comments: CommentModel
     private(set) var decision: DecisionModel?
     private(set) var lane: LaneModel?
     /// The Manager's session lane while the Manager page is open and the hub's roster says the Manager is a session (M6).
@@ -169,6 +171,7 @@ final class AppModel {
         settings = SettingsModel(hub: offline)
         chat = ChatModel(hub: offline)
         palette = PaletteModel(hub: offline)
+        comments = CommentModel(hub: offline)
         if !options.resetState, let saved = store.string(for: .module), let module = Module(rawValue: saved) { self.module = module }
     }
 
@@ -233,6 +236,7 @@ final class AppModel {
         topic = nil
         chat = ChatModel(hub: next)
         palette = PaletteModel(hub: next, module: module)
+        comments = CommentModel(hub: next)
         decision = nil
         workspace = nil
         members = []
@@ -524,6 +528,7 @@ final class AppModel {
         case .settings: views.insert(.settings)
         default: break
         }
+        if CommentAnchors.page(page) != nil { views.insert(.comments) }
         await refresh(views)
     }
 
@@ -532,7 +537,12 @@ final class AppModel {
     func handle(_ signal: FeedSignal) async {
         switch signal {
         case .frame(let frame):
-            await refresh(FeedRouter.affected(by: frame))
+            // A comment's change: the page in front reads its comments again when it is that comment's page.
+            if case .event(let event) = frame, case .commentChanged(let change) = event.body {
+                await comments.changed(page: change.page)
+            } else {
+                await refresh(FeedRouter.affected(by: frame))
+            }
         case .unreadable:
             await refresh(.all)
         case .signedOut:
@@ -570,7 +580,8 @@ final class AppModel {
         if views.contains(.brief) { tasks.append(request(.brief) { await self.brief.load() }) }
         if views.contains(.queue), page == .decide { tasks.append(request(.queue) { await self.queue.load() }) }
         if views.contains(.manager), page == .manager { tasks.append(request(.manager) { await self.manager.load() }) }
-        if views.contains(.topic), let topic { tasks.append(request(.topic) { await topic.load() }) }
+        if views.contains(.topic), let topic { tasks.append(request(.topic) { await topic.load(); self.syncComments() }) }
+        if views.contains(.comments), comments.source != nil { tasks.append(request(.comments) { await self.comments.load() }) }
         if views.contains(.drafts), page == .drafts { tasks.append(request(.drafts) { await self.drafts.load() }) }
         if views.contains(.skills), page == .skills { tasks.append(request(.skills) { await self.skills.load() }) }
         if views.contains(.settings), page == .settings { tasks.append(request(.settings) { await self.settings.load() }) }
@@ -817,6 +828,7 @@ final class AppModel {
         } else {
             topic = nil
         }
+        syncComments()
     }
 
     /// Puts the Manager page's chat where the hub's roster says the Manager is (M6): on its session lane while the Manager
@@ -1110,14 +1122,65 @@ final class AppModel {
         if paletteOpen { closePalette() } else { openPalette() }
     }
 
-    /// Escape: closes what is on top (the palette, then the chat). False when there was nothing to close.
+    /// Escape: closes what is on top (the palette, then the comment box, the bubble, the mode and the panel, then the
+    /// chat). False when there was nothing to close.
     @discardableResult
     func escape() -> Bool {
         if workspaceMenuOpen { workspaceMenuOpen = false; return true }
         if paletteOpen { paletteOpen = false; return true }
+        if comments.box != nil || comments.selection != nil || comments.on {
+            if comments.box == nil, comments.selection == nil { notePanelMove() }
+            return comments.escape()
+        }
+        if comments.panelOpen { notePanelMove(); comments.closePanel(); return true }
         if chatOpen && !chatDocked { notePanelMove(); chatOpen = false; return true }
         return false
     }
+
+    // MARK: Comments
+
+    /// What the page in front takes comments on: a topic's or a project's page, with what it shows; nothing elsewhere yet.
+    func syncComments() {
+        guard let commentPage = CommentAnchors.page(page) else {
+            comments.source = nil
+            return
+        }
+        let next: CommentSource
+        if let view = topic?.view {
+            next = CommentSource(page: commentPage, name: view.name, spots: CommentAnchors.spots(view), recipients: CommentAnchors.recipients(view),
+                                 words: CommentAnchors.wordSpots(view))
+        } else {
+            next = CommentSource(page: commentPage, name: breadcrumb.first ?? page.title, spots: [], recipients: [CommentAnchors.manager])
+        }
+        if comments.source != next { comments.source = next }
+    }
+
+    /// Comment in the toolbar, or C: the mode goes on or off. From the key the keyboard lands on the first target in view.
+    func toggleComments(byKey: Bool = false) {
+        guard !needsSignIn else { return }
+        notePanelMove()
+        paletteOpen = false
+        workspaceMenuOpen = false
+        comments.toggle(byKey: byKey, firstInView: byKey ? comments.firstInView() : nil)
+    }
+
+    /// The bar's Done.
+    func leaveComments() {
+        notePanelMove()
+        comments.leave()
+    }
+
+    /// The page's count, the bar's All comments, the panel's X: the Comments panel where the chat docks.
+    func toggleCommentsPanel() {
+        notePanelMove()
+        comments.togglePanel()
+    }
+
+    /// The box's X.
+    func closeCommentBox() { comments.closeBox() }
+
+    /// A comment chosen in the panel: its thread opens where it sits.
+    func chooseComment(_ id: Cockpit.CommentId) { comments.choose(id) }
 
     /// Return in the palette, or a click on one of its rows. A lane filed (or a skill run) is said in a receipt with a
     /// way to open it, and the palette stays open for the next one: Escape closes it.

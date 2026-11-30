@@ -15,19 +15,21 @@ struct ProjectPage: View {
             if let stuck = view.stuck { StuckBox(model: model, topic: topic, stuck: stuck) }
             if !view.crew.isEmpty {
                 VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
-                    PageSectionHead(title: "Lanes", standalone: true)
+                    PageSectionHead(title: "Lanes", standalone: true, comments: model.comments, section: CommentAnchors.sectionKey("crew"))
                     AutoFillGrid(minimum: 200, hSpacing: 10, vSpacing: 10, fit: true) {
                         ForEach(view.crew, id: \.id) { actor in ActorCard(actor: actor) }
                     }
                 }
                 .landmark("topic.crew", label: "Lanes")
+                .commentSpot(CommentAnchors.sectionKey("crew"), model.comments)
             }
             if !view.tasks.isEmpty {
                 VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
-                    PageSectionHead(title: "Tasks this week", standalone: true)
+                    PageSectionHead(title: "Tasks this week", standalone: true, comments: model.comments, section: CommentAnchors.sectionKey("tasks"))
                     TasksTable(model: model, tasks: view.tasks, now: topic.hubNow)
                 }
                 .landmark("topic.tasks", label: "Tasks this week")
+                .commentSpot(CommentAnchors.sectionKey("tasks"), model.comments)
             }
             if let history = view.history, history.days.contains(where: { !$0.entries.isEmpty }) {
                 Fold(title: "History", note: TopicWords.history(history, now: topic.hubNow), id: "topic.history", open: $historyOpen) {
@@ -46,6 +48,7 @@ private struct StuckBox: View {
     let stuck: Cockpit.StuckReport
 
     var body: some View {
+        let section = CommentAnchors.sectionKey("stuck")
         VStack(alignment: .leading, spacing: Tokens.Space.sp4) {
             HStack(alignment: .top, spacing: 14) {
                 IconView(name: "flame", size: 18).foregroundStyle(Palette.bad)
@@ -54,20 +57,28 @@ private struct StuckBox: View {
                 VStack(alignment: .leading, spacing: 0) {
                     Text(TopicWords.stuckMeta(stuck)).font(Fonts.sans(Tokens.FontSize.fsXs)).foregroundStyle(Palette.muted)
                         .cssLine(size: Tokens.FontSize.fsXs, multiple: Tokens.LineHeight.lhUi)
-                    Text(stuck.title).font(Fonts.serif(Tokens.FontSize.fsXl, weight: 500)).foregroundStyle(Palette.text).tracking(-0.17)
-                        .cssLine(size: Tokens.FontSize.fsXl, multiple: 1.25, serif: true)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("topic.stuck.title")
-                    Text(stuck.detail).font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.text2)
-                        .cssLine(size: Tokens.FontSize.fsUi, multiple: Tokens.LineHeight.lhUi)
-                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(stuck.title).font(Fonts.serif(Tokens.FontSize.fsXl, weight: 500)).foregroundStyle(Palette.text).tracking(-0.17)
+                            .cssLine(size: Tokens.FontSize.fsXl, multiple: 1.25, serif: true)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("topic.stuck.title")
+                        CommentCountSlot(section: section, comments: model.comments)
+                        if model.comments.on {
+                            Spacer(minLength: 14)
+                            CommentPillSlot(section: section, comments: model.comments)
+                        }
+                    }
+                    .commentHead(section)
+                    CommentWordsText(text: stuck.detail, item: CommentAnchors.storyItem(stuck), field: CommentAnchors.storyWords,
+                                     comments: model.comments, size: Tokens.FontSize.fsUi, color: Palette.text2,
+                                     multiple: Tokens.LineHeight.lhUi, clickKey: section)
                         .frame(maxWidth: 620, alignment: .leading)
                         .padding(.top, 4)
                 }
             }
             if !stuck.checks.isEmpty {
                 HStack(spacing: 6) {
-                    ForEach(Array(stuck.checks.enumerated()), id: \.offset) { _, check in
+                    ForEach(Array(stuck.checks.enumerated()), id: \.offset) { index, check in
                         HStack(spacing: 6) {
                             IconView(name: check.passed ? "check" : "x", size: 13).foregroundStyle(check.passed ? Palette.ok : Palette.bad)
                             Text(check.name).lineLimit(1)
@@ -78,6 +89,7 @@ private struct StuckBox: View {
                         .background(Capsule().fill(check.passed ? Palette.fill : Color(Tokens.Color.badBg)))
                         .accessibilityElement(children: .combine)
                         .accessibilityLabel("\(check.name), \(check.passed ? "passed" : "failed")")
+                        .commentSpot(CommentAnchors.itemKey(.check, "check-\(index + 1)"), model.comments)
                     }
                 }
                 .fixedSize()
@@ -119,6 +131,7 @@ private struct StuckBox: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(BoxGround())
         .landmark("topic.stuck", label: stuck.title)
+        .commentSpot(CommentAnchors.sectionKey("stuck"), model.comments)
     }
 
     /// A way on: a place opens; anything else is the lane's act, which the hub does.
@@ -128,6 +141,16 @@ private struct StuckBox: View {
         } else {
             Task { await topic.act(action) }
         }
+    }
+}
+
+/// A task row as a comment target, when it names its lane (the hub knows a task by its lane).
+private struct TaskSpot: ViewModifier {
+    let laneId: Cockpit.LaneId?
+    let comments: CommentModel
+
+    func body(content: Content) -> some View {
+        if let laneId { content.commentSpot(CommentAnchors.itemKey(.task, laneId.rawValue), comments) } else { content }
     }
 }
 
@@ -179,6 +202,7 @@ private struct TasksTable: View {
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("topic.task.\(index)")
+                .modifier(TaskSpot(laneId: task.laneId, comments: model.comments))
                 if index < tasks.count - 1 {
                     Rectangle().fill(Palette.lineSoft).frame(height: 1)
                 }

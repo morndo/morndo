@@ -41,23 +41,29 @@ private struct GoalTopicPage: View {
         PageColumn(width: 908, spacing: Tokens.Space.sp7, id: "topic.page", label: view.name) {
             GoalHead(view: view, goal: goal)
             VStack(alignment: .leading, spacing: Tokens.Space.sp2) {
-                PageSectionHead(title: goal.trajectory.title, note: goal.insight, noteSize: Tokens.FontSize.fsMd, noteColor: Palette.text2)
+                PageSectionHead(title: goal.trajectory.title, note: goal.insight, noteSize: Tokens.FontSize.fsMd, noteColor: Palette.text2,
+                                comments: model.comments, section: CommentAnchors.sectionKey("chart"),
+                                noteWords: (CommentAnchors.chartItem(goal), CommentAnchors.chartWords))
                 TrajectoryFigure(trajectory: goal.trajectory).padding(.top, Tokens.Space.sp2)
+                    .commentSpot(CommentAnchors.itemKey(.chart, CommentAnchors.chartItem(goal).id), model.comments)
             }
             .landmark("topic.chart", label: goal.trajectory.title)
+            .commentSpot(CommentAnchors.sectionKey("chart"), model.comments)
             RatioColumns(first: 1.3, second: 1, spacing: Tokens.Space.sp7) {
                 DealsSection(model: model, goal: goal)
                 NeedsYouBox(model: model, topic: topic, view: view, goal: goal)
             }
-            if let funnel = goal.funnel, !funnel.steps.isEmpty { FunnelSection(funnel: funnel) }
+            if let funnel = goal.funnel, !funnel.steps.isEmpty { FunnelSection(funnel: funnel, comments: model.comments) }
             if !meters.isEmpty {
                 VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
-                    PageSectionHead(title: "Guardrails", note: TopicWords.guardrailsSub(goal, meters: meters))
+                    PageSectionHead(title: "Guardrails", note: TopicWords.guardrailsSub(goal, meters: meters),
+                                    comments: model.comments, section: CommentAnchors.sectionKey("guardrails"))
                     AutoFillGrid(minimum: 140, hSpacing: Tokens.Space.sp5, vSpacing: Tokens.Space.sp6) {
                         ForEach(Array(meters.enumerated()), id: \.offset) { _, meter in GuardrailMeter(meter: meter) }
                     }
                 }
                 .landmark("topic.guardrails", label: "Guardrails")
+                .commentSpot(CommentAnchors.sectionKey("guardrails"), model.comments)
             }
             let recovery = TopicWords.recovery(goal)
             Fold(title: recovery.title, note: recovery.note, id: "topic.recovery", open: $recoveryOpen) {
@@ -500,17 +506,19 @@ private struct DealsSection: View {
     var body: some View {
         let heading = TopicWords.rowsHeading(goal)
         VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
-            PageSectionHead(title: heading.title, note: heading.sub)
+            PageSectionHead(title: heading.title, note: heading.sub, comments: model.comments, section: CommentAnchors.sectionKey("deals"))
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(goal.deals.enumerated()), id: \.offset) { index, deal in
                     if index > 0 { Rectangle().fill(Palette.line).frame(height: 1) }
                     Button { model.navigate(to: Page(target: deal.target)) } label: { DealRow(goal: goal, deal: deal) }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("topic.deal.\(index)")
+                        .commentSpot(CommentAnchors.itemKey(.deal, deal.name), model.comments)
                 }
             }
         }
         .landmark("topic.deals", label: heading.title)
+        .commentSpot(CommentAnchors.sectionKey("deals"), model.comments)
     }
 }
 
@@ -674,10 +682,19 @@ private struct NeedsYouBox: View {
     let goal: Cockpit.Goal
 
     var body: some View {
+        let section = CommentAnchors.sectionKey("needs")
         VStack(alignment: .leading, spacing: Tokens.Space.sp4) {
-            Text("Needs you").font(Fonts.serif(Tokens.FontSize.fsXl, italic: true)).foregroundStyle(Palette.text)
-                .cssLine(size: Tokens.FontSize.fsXl, multiple: 1.1, serif: true)
-                .accessibilityAddTraits(.isHeader)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("Needs you").font(Fonts.serif(Tokens.FontSize.fsXl, italic: true)).foregroundStyle(Palette.text)
+                    .cssLine(size: Tokens.FontSize.fsXl, multiple: 1.1, serif: true)
+                    .accessibilityAddTraits(.isHeader)
+                CommentCountSlot(section: section, comments: model.comments)
+                if model.comments.on {
+                    Spacer(minLength: 14)
+                    CommentPillSlot(section: section, comments: model.comments)
+                }
+            }
+            .commentHead(section)
             decision
             PageFailure(words: topic.actionFailure, id: "topic.failure") { topic.dismissFailure() }
             blockers
@@ -686,6 +703,7 @@ private struct NeedsYouBox: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(BoxGround())
         .landmark("topic.needs", label: "Needs you")
+        .commentSpot(CommentAnchors.sectionKey("needs"), model.comments)
     }
 
     private var focusState: Cockpit.LaneState? {
@@ -839,11 +857,12 @@ struct QuietLinkStyle: ButtonStyle {
 /// counts, and its rate against the plan.
 private struct FunnelSection: View {
     let funnel: Cockpit.Funnel
+    let comments: CommentModel
 
     var body: some View {
         let shares = TopicWords.funnelShares(funnel.steps)
         VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
-            PageSectionHead(title: funnel.title, note: TopicWords.funnelSince(funnel))
+            PageSectionHead(title: funnel.title, note: TopicWords.funnelSince(funnel), comments: comments, section: CommentAnchors.sectionKey("funnel"))
             HStack(alignment: .top, spacing: Tokens.Space.sp3) {
                 ForEach(Array(funnel.steps.enumerated()), id: \.offset) { index, step in
                     let warn = step.state == .warn
@@ -880,6 +899,7 @@ private struct FunnelSection: View {
             }
         }
         .landmark("topic.funnel", label: funnel.title)
+        .commentSpot(CommentAnchors.sectionKey("funnel"), comments)
     }
 }
 
