@@ -38,3 +38,5 @@ packages/node-ops/test/fixtures/claude-code-2.1.287/after-turn-ghost-suggestion.
 packages/protocol/test/fleet.test.ts	/home/u/
 scripts/bench-relay.ts	/home/user/
 crates/sessions/src/daemon/login.rs	/home/person/
+apps/mac/MorndoTests/ApprovalWholeTests.swift	/home/bob/
+apps/mac/MorndoTests/ApprovalWholeTests.swift	/Users/bob/
