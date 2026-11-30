@@ -336,6 +336,29 @@ export const MIGRATIONS: readonly Migration[] = [
       if (!hasColumn(db, "endpoints", "install_id")) db.exec("ALTER TABLE endpoints ADD COLUMN install_id TEXT");
     },
   },
+  {
+    // The text a re-send needs, and whether the last answer stored nothing, was a true maybe, or reached the session.
+    // A hub that stops during a hold still has the message. The row goes, and the text with it.
+    version: 32,
+    name: "manager deliveries: the text a restart needs to send again",
+    compat: "additive",
+    up: db => {
+      if (!hasColumn(db, "manager_deliveries", "body")) db.exec("ALTER TABLE manager_deliveries ADD COLUMN body TEXT");
+      if (!hasColumn(db, "manager_deliveries", "retry")) db.exec("ALTER TABLE manager_deliveries ADD COLUMN retry TEXT");
+      if (!hasColumn(db, "manager_deliveries", "ttl_ms")) db.exec("ALTER TABLE manager_deliveries ADD COLUMN ttl_ms INTEGER");
+    },
+  },
+  {
+    // A row that is still to be sent keeps its text. Once it is delivered or given up, the text goes and the row
+    // keeps the length and the hash (E9).
+    version: 33,
+    name: "manager deliveries: a finished row keeps the text's length and hash",
+    compat: "additive",
+    up: db => {
+      if (!hasColumn(db, "manager_deliveries", "body_len")) db.exec("ALTER TABLE manager_deliveries ADD COLUMN body_len INTEGER");
+      if (!hasColumn(db, "manager_deliveries", "body_digest")) db.exec("ALTER TABLE manager_deliveries ADD COLUMN body_digest TEXT");
+    },
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

@@ -12,6 +12,7 @@ import { NotLocalDisk, buildLabel } from "@morndo/service-kit";
 import { hostTmuxServer } from "@morndo/node-ops";
 import { JoinError, join } from "./join.ts";
 import { log } from "./log.ts";
+import { runManagerSwitch } from "./manager-command.ts";
 import { agentPaths } from "./paths.ts";
 import { dropAgentTokenEnv } from "./relay/board-token.ts";
 import { TestHooksRefused, loadTestHooks, type TestHooks } from "./test-hooks.ts";
@@ -21,6 +22,8 @@ const HELP = `morndo-node: this machine's agent in a Morndo fleet.
   morndo-node join '<join string>'   join the fleet once, with the string \`morndo-fleet node add <name>\` printed
   morndo-node run                    run the agent: the connection to the fleet, the ops, the hook relay
   morndo-node status                 what the running agent reports
+  morndo-node manager session        move the manager from its window to its session
+  morndo-node manager window         move the manager from its session back to its window
 
 Files: ~/.config/morndo-node/ (config.json, policy.json, node-key.pem) and ~/.local/state/morndo-node/ (agent.db,
 relay-files/, inbox/, status.json). MORNDO_NODE_LOG_LEVEL sets the log level (default info).`;
@@ -122,6 +125,8 @@ switch (cmd) {
     print(formatStatus(config, readStatus(agentPaths(home).statusFile)));
     break;
   }
+  case "manager":
+    process.exit(await runManagerSwitch(args, { home, out: print, err: (line) => process.stderr.write(`${line}\n`) }));
   default:
     print(HELP);
 }

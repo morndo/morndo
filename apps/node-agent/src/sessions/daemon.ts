@@ -2,9 +2,10 @@
 // `morndo-node` for the agent's own inventory and subscriptions. The socket is the daemon's own default: never a
 // flag, and this process never binds it.
 import { randomBytes } from "node:crypto";
-import { accessSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, realpathSync, rmdirSync, statSync, watch, type FSWatcher } from "node:fs";
+import { accessSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync, statSync, watch, writeFileSync, type FSWatcher } from "node:fs";
 import { createConnection, type Socket } from "node:net";
 import { basename, dirname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { deniedBy, denyConfigFromEnv, denyRoots, resolvedRoots } from "@morndo/node-ops";
 import { formatSessionLaneId, LIMITS, OP_RESULTS, parseBody, SESSION_EVENT_AT, sessionTitle, type AgentMessage, type FleetMessage, type OpArgs, type OpResult, type SessionSummary } from "@morndo/protocol";
 import type { Spool } from "../relay/spool.ts";
@@ -80,6 +81,16 @@ class DaemonError extends Error {
   }
 }
 
+// A session.send left `started` is settled from the session once this has passed, so a later batch is not held for days.
+export const SEND_UNKNOWN_MS = 15_000;
+
+// One call on the session socket, then the link is closed. The switch command uses it on this machine.
+export async function withSession<T>(socketPath: string, run: (call: (method: string, params: Record<string, unknown>) => Promise<unknown>) => Promise<T>): Promise<T> {
+  const link = await Link.open(socketPath, "morndo-switch", () => {}, () => {}, () => {});
+  try { return await run((method, params) => link.call(method, params)); }
+  finally { link.close(); }
+}
+
 export function sessionSocketPath(env: NodeJS.ProcessEnv = process.env): string {
   const named = env.MORNDO_SESSIOND_SOCKET;
   if (named !== undefined && named !== "") return named;
@@ -141,6 +152,18 @@ function dropIfEmpty(dir: string): void {
 type Waiter = { resolve: (v: unknown) => void; reject: (e: DaemonError) => void };
 
 // The daemon's create and get results are `{ session: SessionInfo }`. The test daemon returns the session itself.
+// This send is the history line that carries its own id or marker. The same words from an earlier message are not it.
+function sendIsThis(row: Record<string, unknown>, key: string, text: string, startedAt: number | undefined, copies: number): boolean {
+  const marker = typeof row.marker === "string" ? row.marker : "";
+  const id = typeof row.id === "string" ? row.id : "";
+  const itemId = typeof row.itemId === "string" ? row.itemId : "";
+  if (marker === key || id === key || itemId === key) return true;
+  if (row.text !== text) return false;
+  const at = typeof row.at === "number" ? row.at : typeof row.at === "string" ? Date.parse(row.at) : Number.NaN;
+  if (Number.isFinite(at)) return startedAt !== undefined && at >= startedAt;
+  return copies === 1;
+}
+
 function sessionRecord(raw: unknown): Record<string, unknown> {
   if (!raw || typeof raw !== "object") return {};
   const body = raw as Record<string, unknown>;
@@ -300,6 +323,8 @@ export type SessionDaemonOptions = {
   node: string; home: string; stateDir: string; sessiond?: string; lanesRoot?: string;
   log: { warn(m: string, e?: unknown): void };
   protected?: readonly string[]; reads?: boolean;
+  // Window names listed right now. A protected title is not created while one of them is that name.
+  windows?: () => readonly string[];
 };
 
 export class SessionDaemon {
@@ -334,6 +359,7 @@ export class SessionDaemon {
   // memory only: after a restart a repeat stays uncertain.
   #creating = new Map<string, { cwd: string; sessionId?: string }>();
   #protected: readonly string[];
+  #windows: () => readonly string[];
   #reads: boolean;
   #omitted = 0;
   #spool: Pick<Spool, "append"> | null = null;
@@ -350,6 +376,7 @@ export class SessionDaemon {
     this.#lanesRoot = o.lanesRoot ?? null;
     this.#log = o.log;
     this.#protected = o.protected ?? [];
+    this.#windows = o.windows ?? (() => []);
     this.#reads = o.reads ?? true;
   }
 
@@ -437,7 +464,11 @@ export class SessionDaemon {
       "session.input": effect(a => `session:${a.sessionId}`, async a => this.#ok(a.as.personId, "session.input", { sessionId: a.sessionId, data: a.data })),
       "session.resize": effect(a => `session:${a.sessionId}`, async a => this.#ok(a.as.personId, "session.resize", { sessionId: a.sessionId, cols: a.cols, rows: a.rows })),
       "session.create": effect(a => `session:${a.title}`, async (a, ctx) => this.#create(a, ctx), async (a, key) => this.#settleCreate(a, key)),
-      "session.send": effect(a => `session:${a.sessionId}`, async a => this.#ok(a.as.personId, "session.send", { sessionId: a.sessionId, text: a.text })),
+      "session.send": effect(
+        a => `session:${a.sessionId}`,
+        async a => this.#ok(a.as.personId, "session.send", { sessionId: a.sessionId, text: a.text }),
+        async (a, key, startedAt) => this.#settleSend(a, key, startedAt),
+      ),
       "session.answer": effect(a => `session:${a.sessionId}`, async a => this.#ok(a.as.personId, "session.answer", { sessionId: a.sessionId, actionId: a.actionId, answer: a.answer })),
       "session.interrupt": effect(a => `session:${a.sessionId}`, async a => this.#ok(a.as.personId, "session.interrupt", { sessionId: a.sessionId })),
       "session.stop": effect(a => `session:${a.sessionId}`, async a => {
@@ -445,10 +476,18 @@ export class SessionDaemon {
         return this.#ok(a.as.personId, "session.stop", { sessionId: a.sessionId, ...(a.force === undefined ? {} : { force: a.force }) });
       }),
       "session.restart": effect(a => `session:${a.sessionId}`, async a => this.#ok(a.as.personId, "session.restart", { sessionId: a.sessionId })),
-      "session.remove": effect(a => `session:${a.sessionId}`, async a => {
+      "session.remove": effect(a => `session:${a.sessionId}`, async (a, ctx) => {
+        // The fleet refuses release from every caller. The switch stops and removes on this machine, through
+        // the session daemon, and never asks the node for release.
+        if (a.release === true) return fail("not_allowed", "releasing a session is the switch command's, on the manager's own machine");
         if (this.#held(a.sessionId)) return fail("denied", "this node's policy protects that lane from lane.stop");
         const folder = await this.#madeFolder(a.sessionId);
-        const out = await this.#ok(a.as.personId, "session.remove", { sessionId: a.sessionId });
+        const deadline = Date.now() + Math.max(0, Math.min(ctx.remainingMs() - 200, 15_000));
+        let out = await this.#ok(a.as.personId, "session.remove", { sessionId: a.sessionId });
+        while (!out.ok && out.error.detail?.rpcCode === -32004 && Date.now() < deadline) {
+          await delay(100);
+          out = await this.#ok(a.as.personId, "session.remove", { sessionId: a.sessionId });
+        }
         if (out.ok) {
           this.#endSession(a.sessionId, "removed");
           if (folder !== null) dropIfEmpty(folder);
@@ -470,6 +509,13 @@ export class SessionDaemon {
     };
   }
 
+  // The one live session of this title. None, or more than one, is not a claimant.
+  sessionNamed(title: string): { sessionId: string } | null {
+    const rows = this.#rows.filter(r => r.title === title && r.sessionId !== "" && r.state !== "exited" && r.state !== "failed" && r.state !== "stuck");
+    const one = rows.length === 1 ? rows[0] : undefined;
+    return one ? { sessionId: one.sessionId } : null;
+  }
+
   async summaries(): Promise<SessionSummary[]> {
     if (!this.#reads) { this.#omitted = 0; return []; }
     if (this.#state.state === "absent") return [];
@@ -478,7 +524,7 @@ export class SessionDaemon {
     const followed = new Set([...this.#watched, ...[...this.#subs.values()].filter(sub => sub.active).map(sub => sub.sessionId)]);
     try {
       const listed = await (await this.#link(NODE_CLIENT)).call("session.list", {}) as { sessions?: Record<string, unknown>[] };
-      const rows = (listed.sessions ?? []).map(s => this.#summary(s));
+      const rows = (listed.sessions ?? []).map(s => this.#summary(s)).filter(r => this.#shown(r));
       if (this.#state.state === "stuck") this.#publish({ state: "up", version: this.#version || "0" });
       const isEnded = (r: SessionSummary) => r.state === "exited" || r.state === "failed";
       const ended = rows.filter(isEnded);
@@ -654,6 +700,13 @@ export class SessionDaemon {
   // made the session: the folder stays, the answer is in doubt, and a repeat of the key settles it (#settleCreate).
   async #create(a: OpArgs["session.create"], ctx: EffectContext): Promise<Outcome<"session.create">> {
     if (a.as.personId === NODE_CLIENT) return fail("bad_args", "morndo-node is the agent's session link, not a person");
+    const title = sessionTitle(a.title);
+    if (this.#protected.includes(title) && this.#windows().includes(title)) {
+      return fail("lane_conflict", `a window named ${title} is listed`);
+    }
+    if (this.#protected.includes(title) && !this.#switchCreate(title, a.resume)) {
+      return fail("denied", "a protected title is made only by the switch on this machine");
+    }
     const named = a.cwd !== undefined ? this.#namedDir(a.cwd) : null;
     if (named !== null && "code" in named) return fail(named.code, named.message);
     let env: { CLAUDE_CONFIG_DIR: string } | undefined;
@@ -669,8 +722,13 @@ export class SessionDaemon {
     if ("code" in placed) return fail(placed.code, placed.message);
     const cwd = placed.cwd;
     const made = "made" in placed;
-    const claude = a.model !== undefined || a.effort !== undefined || a.permissionMode !== undefined
-      ? { ...(a.model !== undefined ? { model: a.model } : {}), ...(a.effort !== undefined ? { effort: a.effort } : {}), ...(a.permissionMode !== undefined ? { permissionMode: a.permissionMode } : {}) }
+    const claude = a.model !== undefined || a.effort !== undefined || a.permissionMode !== undefined || a.resume !== undefined
+      ? {
+        ...(a.model !== undefined ? { model: a.model } : {}),
+        ...(a.effort !== undefined ? { effort: a.effort } : {}),
+        ...(a.permissionMode !== undefined ? { permissionMode: a.permissionMode } : {}),
+        ...(a.resume !== undefined ? { resume: a.resume } : {}),
+      }
       : undefined;
     const params: Record<string, unknown> = {
       engine: a.engine, cwd, title: a.title,
@@ -750,8 +808,66 @@ export class SessionDaemon {
       }
     }
     await this.#watchSession(sessionId, title);
+    if (this.#protected.includes(title)) this.#recordSwitch(sessionId, title);
     if (key !== undefined) this.#creating.delete(key);
     return ok<"session.create">({ sessionId, laneId: formatSessionLaneId(this.#node, sessionId) });
+  }
+
+  // The switch's note, written on this machine before the create. A cockpit create does not carry that resume.
+  #switchCreate(title: string, resume: string | undefined): boolean {
+    if (!resume) return false;
+    try {
+      const note = sessionRecord(JSON.parse(readFileSync(join(this.#stateDir, "manager-switch.json"), "utf8")) as unknown);
+      return note.name === title && note.sessionId === resume && (note.next === "create" || note.next === "start");
+    } catch { return false; }
+  }
+
+  #recordedSession(): string {
+    try {
+      const id = sessionRecord(JSON.parse(readFileSync(join(this.#stateDir, "manager-session.json"), "utf8")) as unknown).sessionId;
+      return typeof id === "string" ? id : "";
+    } catch { return ""; }
+  }
+
+  // A protected title is published only for the session the switch made. Any other is not a claimant.
+  #shown(row: SessionSummary): boolean {
+    if (!this.#protected.includes(row.title)) return true;
+    const recorded = this.#recordedSession();
+    return recorded !== "" && row.sessionId === recorded;
+  }
+
+  #recordSwitch(sessionId: string, title: string): void {
+    try {
+      mkdirSync(this.#stateDir, { recursive: true, mode: 0o700 });
+      writeFileSync(join(this.#stateDir, "manager-session.json"), `${JSON.stringify({ sessionId, title })}\n`, { mode: 0o600 });
+    } catch { /* name routing then has no session, and waits */ }
+  }
+
+  #rememberSocket(): void {
+    try {
+      mkdirSync(this.#stateDir, { recursive: true, mode: 0o700 });
+      writeFileSync(join(this.#stateDir, "sessiond.socket"), `${sessionSocketPath()}\n`, { mode: 0o600 });
+    } catch { /* the command also reads MORNDO_SESSIOND_SOCKET */ }
+  }
+
+  // A started session.send, asked again: the session's history says whether the text landed. A young key whose
+  // history cannot yet say stays unknown. Once SEND_UNKNOWN_MS has passed, an absent text is released so the
+  // batch can go once.
+  async #settleSend(a: OpArgs["session.send"], key: string, startedAt?: number): Promise<Settled<"session.send"> | null> {
+    const age = startedAt === undefined ? SEND_UNKNOWN_MS : Date.now() - startedAt;
+    let history: unknown;
+    try { history = await (await this.#link(NODE_CLIENT)).call("session.history", { sessionId: a.sessionId, limit: 40 }); }
+    catch { return age >= SEND_UNKNOWN_MS ? { state: "none" } : null; }
+    const body = sessionRecord(history);
+    const items = Array.isArray(body.items) ? body.items : [];
+    const users = items.flatMap(item => {
+      const row = sessionRecord(item);
+      return row.kind === "user" ? [row] : [];
+    });
+    const copies = users.filter(row => row.text === a.text).length;
+    const found = users.some(row => sendIsThis(row, key, a.text, startedAt, copies));
+    if (found) return { state: "made", outcome: ok<"session.send">({ ok: true }) };
+    return age >= SEND_UNKNOWN_MS ? { state: "none" } : null;
   }
 
   async #watchSession(sessionId: string, title: string): Promise<void> {
@@ -776,6 +892,8 @@ export class SessionDaemon {
     const model = typeof modelRaw === "string" ? fitWord(modelRaw, 128) : undefined;
     const accountRaw = typeof s.account === "string" ? s.account : typeof claude.account === "string" ? claude.account : (sessionId === "" ? undefined : this.#accounts.get(sessionId));
     const account = typeof accountRaw === "string" ? fitAccount(accountRaw) : undefined;
+    const modeRaw = typeof s.permissionMode === "string" ? s.permissionMode : typeof claude.permissionMode === "string" ? claude.permissionMode : undefined;
+    const permissionMode = typeof modeRaw === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(modeRaw) ? modeRaw : undefined;
     const waitingRaw = typeof s.waitingSince === "string" ? s.waitingSince : typeof claude.waitingSince === "string" ? claude.waitingSince : undefined;
     const waitingSince = typeof waitingRaw === "string" ? fitLabel(waitingRaw) : undefined;
     const state = fitLabel(typeof s.state === "string" ? s.state : "") ?? "idle";
@@ -788,6 +906,7 @@ export class SessionDaemon {
       createdAt: created,
       ...(model !== undefined ? { model } : {}),
       ...(account !== undefined ? { account } : {}),
+      ...(permissionMode !== undefined ? { permissionMode } : {}),
       ...(waitingSince !== undefined ? { waitingSince } : {}),
     };
   }
@@ -813,6 +932,7 @@ export class SessionDaemon {
     this.#links.set(name, link);
     this.#touch(name);
     this.#version = link.version;
+    this.#rememberSocket();
     this.#fails = 0;
     if (this.#timer) { clearTimeout(this.#timer); this.#timer = null; }
     if (name === NODE_CLIENT) this.#publish({ state: "up", version: link.version });
