@@ -1,4 +1,4 @@
-// lane.act release is the rollback remove: session.remove with release, once the lane is on the roster.
+// lane.act release is not a cockpit command. The protected remove is the switch command's, on the node's own machine.
 import { afterEach, describe, expect, it } from "vitest";
 import type { FleetClient, FleetEvent } from "@morndo/fleet-client";
 import { cockpitLaneId } from "../src/application/cockpit.ts";
@@ -12,7 +12,7 @@ describe("lane.act release", () => {
   const lanes: SessionLanes[] = [];
   afterEach(() => { for (const lane of lanes.splice(0)) lane.stop(); });
 
-  it("forwards session.remove with release for that lane", async () => {
+  it("refuses release and does not remove the session", async () => {
     const ops: { op: string; args: unknown }[] = [];
     const client = {
       events(onEvent: (e: FleetEvent) => void, o?: { onOpen?: () => void }) {
@@ -38,7 +38,7 @@ describe("lane.act release", () => {
     await sessions.start();
     const commands = new SessionCommands(sessions, () => 1);
     const out = await commands.run({ type: "lane.act", act: "release", laneId: cockpitLaneId(LANE) }, "release-1");
-    expect(out.ok, JSON.stringify(out)).toBe(true);
-    expect(ops).toEqual([{ op: "session.remove", args: { sessionId: SID, release: true } }]);
+    expect(out).toMatchObject({ ok: false, status: 400 });
+    expect(ops).toEqual([]);
   });
 });

@@ -24,21 +24,21 @@ Two claimants, a missing session id, or a missing folder: the command refuses an
 
 `morndo-node manager session`
 
-1. Holds the manager queue for that name. New deliveries are not typed and not sent.
-2. Waits until the window is no longer listed. Close the window. The command does not close it.
-3. Creates the session with that session id and that folder, so the session resumes there.
-4. Waits until the name's one claimant is that session.
-5. Releases the queue. A delivery still queued is sent to the session once.
+1. Holds the manager queue for that name, and goes on only when the fleet answers that it holds it. A delivery addressed by the name or by that pane's id is not typed and not sent. The hold is kept in the fleet's database. It ends when the command releases it, when the command times out, or four hours after it was taken, which is longer than `--wait` twice. A command that dies leaves the hold until that limit.
+2. Waits until the window is no longer listed. Close the window. The command does not close it. If the wait runs out, the hold is released.
+3. Creates the session with that session id and that folder, so the session resumes there. A pane on another account is created with that account.
+4. Waits until the name's one claimant is that session. If the wait runs out, the hold is released.
+5. Releases the queue. A delivery the fleet stored nothing of, including one sent while the queue was held or while the session was not running, is sent once when the hold ends or the session is running. A delivery already waiting on the node for the name is sent to the session once it is the one claimant.
 
 ## Back to the window
 
 `morndo-node manager window`
 
-1. Holds the queue.
-2. Releases the session once, the keyed remove the protected name allows.
-3. Starts the window in the same folder with `claude --resume <id>`.
-4. Waits until the window is the one claimant.
-5. Releases the queue. A row still queued is typed into the window once. A row already delivered to the session is not pasted again.
+1. Holds the queue, the same hold as the way to the session, and goes on only when the fleet accepted it.
+2. Releases the session once. That remove is this command's, on this machine. The cockpit does not release a session.
+3. Starts the window in the same folder with `claude --resume <id>`. A pane on another account is started with that account's `CLAUDE_CONFIG_DIR`.
+4. Waits until the window is the one claimant. A wait that runs out releases the hold.
+5. Releases the queue. A row the fleet stored nothing of is typed into the window once. A row already delivered to the session is not pasted again. A delivery that was waiting on the node stays for the window.
 
 ## After
 
@@ -47,7 +47,7 @@ Two claimants, a missing session id, or a missing folder: the command refuses an
 
 ## Again, and rollback
 
-Each step can run again. If the command stops after the window is closed, run the same command again: it keeps the folder and the session id and continues. If it stops while the window is still the only claimant, the queue stays held until a run finishes. `morndo-node manager window` while that window is the only claimant releases the queue and leaves the window as it is.
+Each step can run again. A trip has its own operation keys, so window, session, window, session all act. A repeated key within one trip answers once. If the command stops after the window is closed, run the same command again: it keeps the folder, the session id, the account and the trip, and continues. A wait that runs out releases the hold. `morndo-node manager window` while that window is the only claimant releases the queue and leaves the window as it is.
 
 The rollback of a session is `morndo-node manager window`. The rollback of a window is `morndo-node manager session`.
 

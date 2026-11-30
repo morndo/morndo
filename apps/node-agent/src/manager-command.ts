@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseSessionLaneId } from "@morndo/protocol";
 import { ConfigError, loadConfig } from "./config.ts";
-import { switchManager, type Claimant, type SwitchNote, type SwitchWorld } from "./manager-switch.ts";
+import { managerStepKey, switchManager, type Claimant, type SwitchNote, type SwitchWorld } from "./manager-switch.ts";
 import { agentPaths } from "./paths.ts";
 
 const USAGE = `usage: morndo-node manager session [--dry-run] [--name <window>] [--wait <seconds>]
@@ -97,24 +97,32 @@ function fleetWorld(o: { socket: string; node: string; noteFile: string; say(lin
     async folderExists(path) {
       try { await access(path); return true; } catch { return false; }
     },
-    async hold(name) { await call("POST", `/v1/manager-hold/${encodeURIComponent(name)}`, { held: true }); },
-    async releaseQueue(name) { await call("POST", `/v1/manager-hold/${encodeURIComponent(name)}`, { held: false }); },
+    async hold(name) {
+      const body = await call("POST", `/v1/manager-hold/${encodeURIComponent(name)}`, { held: true });
+      if (!heldIs(body, true)) return { ok: false, message: "The fleet did not hold the queue." };
+    },
+    async releaseQueue(name) {
+      const body = await call("POST", `/v1/manager-hold/${encodeURIComponent(name)}`, { held: false });
+      if (!heldIs(body, false)) return { ok: false, message: "The fleet did not release the queue." };
+    },
     async createSession(a) {
+      const account = a.account && a.account !== "main" ? { account: a.account } : {};
       const value = await op("session.create", {
-        as: { personId: PERSON }, title: a.title, cwd: real(a.cwd), engine: "claude", resume: a.resume,
-      }, `node:manager-session-${a.resume}`);
+        as: { personId: PERSON }, title: a.title, cwd: real(a.cwd), engine: "claude", resume: a.resume, ...account,
+      }, managerStepKey("session", a.resume, a.trip ?? ""));
       if (!ok(value)) return { ok: false, message: messageOf(value) };
       const sessionId = text(record(value).sessionId);
       if (sessionId !== a.resume) return { ok: false, message: "The session did not resume that id." };
       return { ok: true, sessionId };
     },
     async releaseSession(a) {
-      const value = await op("session.remove", { as: { personId: PERSON }, sessionId: a.sessionId, release: true }, `node:manager-release-${a.sessionId}`);
+      const value = await op("session.remove", { as: { personId: PERSON }, sessionId: a.sessionId, release: true }, managerStepKey("release", a.sessionId, a.trip ?? ""));
       if (ok(value) || gone(value)) return { ok: true };
       return { ok: false, message: messageOf(value) };
     },
     async startWindow(a) {
-      const value = await op("lane.start", { name: a.name, cwd: real(a.cwd), resume: a.resume }, `node:manager-window-${a.resume}`);
+      const account = a.account && a.account !== "main" ? { account: a.account } : {};
+      const value = await op("lane.start", { name: a.name, cwd: real(a.cwd), resume: a.resume, ...account }, managerStepKey("window", a.resume, a.trip ?? ""));
       if (ok(value)) return { ok: true };
       return { ok: false, message: messageOf(value), code: codeOf(value) };
     },
@@ -138,11 +146,15 @@ async function claimants(
   if (session) {
     const value = await op("session.get", { as: { personId: PERSON }, sessionId: session.sessionId });
     const cwd = text(record(value).cwd) || nestedCwd(value);
-    return [{ kind: "session", workerId: lane.workerId, sessionId: session.sessionId, cwd: real(cwd) }];
+    const account = text(record(value).account);
+    return [{ kind: "session", workerId: lane.workerId, sessionId: session.sessionId, cwd: real(cwd), ...(account ? { account } : {}) }];
   }
   const inv = await op("inventory.get", {});
   const pane = panes(inv).find(p => p.workerId === lane.workerId) ?? panes(inv).find(p => p.window === name);
-  return [{ kind: "window", workerId: lane.workerId, cwd: real(pane?.cwd ?? ""), sessionId: pane?.sessionId ?? null }];
+  return [{
+    kind: "window", workerId: lane.workerId, cwd: real(pane?.cwd ?? ""), sessionId: pane?.sessionId ?? null,
+    ...(pane?.account ? { account: pane.account } : {}),
+  }];
 }
 
 function real(path: string): string {
@@ -164,7 +176,9 @@ async function readNote(file: string, name: string): Promise<SwitchNote | null> 
     if (!isRecord(parsed) || parsed.name !== name) return null;
     if (parsed.next !== "create" && parsed.next !== "start") return null;
     if (typeof parsed.cwd !== "string" || typeof parsed.sessionId !== "string") return null;
-    return { name, cwd: parsed.cwd, sessionId: parsed.sessionId, next: parsed.next };
+    const trip = typeof parsed.trip === "string" && parsed.trip !== "" ? parsed.trip : undefined;
+    const account = typeof parsed.account === "string" && parsed.account !== "" ? parsed.account : undefined;
+    return { name, cwd: parsed.cwd, sessionId: parsed.sessionId, next: parsed.next, ...(trip ? { trip } : {}), ...(account ? { account } : {}) };
   } catch { return null; }
 }
 
@@ -192,6 +206,7 @@ function fleetJson(socketPath: string, method: "GET" | "POST", path: string, bod
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const heldIs = (v: unknown, held: boolean): boolean => isRecord(v) && v.held === held;
 const isLane = (v: unknown): v is { name: string; workerId: string | null; conflict: boolean } =>
   isRecord(v) && typeof v.name === "string" && (v.workerId === null || typeof v.workerId === "string") && typeof v.conflict === "boolean";
 const ok = (v: unknown): boolean => isRecord(v) && v.ok === true;
@@ -211,12 +226,13 @@ const gone = (v: unknown): boolean => {
   return message.includes("no such") || message.includes("unknown session") || message.includes("not found");
 };
 
-type PaneRow = { workerId?: string; window?: string; cwd?: string; sessionId?: string | null };
+type PaneRow = { workerId?: string; window?: string; cwd?: string; sessionId?: string | null; account?: string };
 function panes(v: unknown): PaneRow[] {
   const list = record(v).panes;
   if (!Array.isArray(list)) return [];
   return list.filter(isRecord).map(p => ({
     workerId: text(p.workerId), window: text(p.window), cwd: text(p.cwd),
     sessionId: typeof p.sessionId === "string" ? p.sessionId : null,
+    ...(typeof p.account === "string" && p.account !== "" ? { account: p.account } : {}),
   }));
 }

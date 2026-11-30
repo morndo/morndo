@@ -111,7 +111,7 @@ export type SessionStatus = (typeof SESSION_STATUSES)[number];
 // transcript entries (Claude Code cuts the prompt to about 200 characters), which the agent keeps from its transcript
 // reads; kira shows `title || lastPrompt` and the title (fleet clients §5).
 export type Pane = { workerId: string; window: string; cwd: string; sessionId?: string; sessionName?: string; title?: string;
-  claudeVersion?: string; status: SessionStatus | null; pid: number | null; topic?: string; lastPrompt?: string };
+  claudeVersion?: string; account?: string; status: SessionStatus | null; pid: number | null; topic?: string; lastPrompt?: string };
 
 // Keys a client may press by name (pane.keys `names`, §5): tmux key names (tmux(1), "KEY BINDINGS"), an allow-list.
 // None starts with "-" or ends in ";", so none reads as a flag or a command separator on tmux's command line.
@@ -625,6 +625,7 @@ export const OP_ARGS = {
 const PaneSchema = z.object({
   workerId: workerId(), window: text(), cwd: text(),
   sessionId: z.exactOptional(text()), sessionName: z.exactOptional(text()), title: z.exactOptional(text()), claudeVersion: z.exactOptional(text()),
+  account: z.exactOptional(account()),
   topic: z.exactOptional(text()), lastPrompt: z.exactOptional(text()),
   // An agent from before session state sends neither, and Claude Code may one day write a status this protocol doesn't
   // know: either reads as null, never as a malformed inventory. A default "short-circuit[s] the parsing process. If the

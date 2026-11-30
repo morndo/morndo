@@ -24,6 +24,7 @@ import { NodesStore } from "./adapters/nodes-store.ts";
 import { OutboxStore } from "./adapters/outbox-store.ts";
 import type { BucketConfig } from "./adapters/rate-limit.ts";
 import { clearStaleSocket, prepareSocketDir } from "./adapters/socket-dir.ts";
+import { ManagerHoldsStore } from "./adapters/manager-holds-store.ts";
 import { StickyLanesStore } from "./adapters/sticky-lanes-store.ts";
 import { StoreSeqsStore } from "./adapters/store-seqs.ts";
 import { RolloutsStore } from "./adapters/rollouts-store.ts";
@@ -153,7 +154,8 @@ export async function startFleet(config: FleetConfig, o: FleetOptions = {}): Pro
     }
   });
   const deliveries = new Deliveries({
-    store: new LaneDeliveriesStore(db), sticky: new StickyLanesStore(db), stickyLanes: config.stickyLanes, lanes, connections, audit, events, log, now,
+    store: new LaneDeliveriesStore(db), sticky: new StickyLanesStore(db), stickyLanes: config.stickyLanes, lanes, connections,
+    holds: new ManagerHoldsStore(db), audit, events, log, now,
   });
   // Per node, the pane of each window that runs a session of the agent CLI now, by worker ID: the lane watch nudges only
   // those, at that pane. A window with two such panes is nudged at neither (null).

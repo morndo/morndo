@@ -76,6 +76,8 @@ export type DraftStashDeps = { lanes: readonly string[]; afterMs: number; save: 
 export type DelivererDeps = {
   store: DeliveryStore; executor: Executor; panes: PaneView; transcripts: TranscriptView; now: () => number;
   emit: (d: Delivery) => void; log: Logger; stash?: DraftStashDeps;
+  // The one live session of this name, when the window is gone. A delivery waiting for the name is sent there once.
+  sessionFor?: (lane: string) => { sessionId: string } | null;
   hooks?: Pick<TestHooks, "noSessionBinding" | "retypeUnderFirstKey" | "deliveryStartGraceMs" | "cancelBusyTimes">;
 };
 
@@ -405,7 +407,17 @@ export class Deliverer {
       this.#change(d, { state: "given_up", why: "gone", note });
       return;
     }
-    if ("wait" in where) { this.#wait(d, where.wait); return; }
+    if ("wait" in where) {
+      if (where.wait === "no_pane" && "lane" in t.target) {
+        const lane = t.target.lane;
+        if (panes.every(x => x.window !== lane)) {
+          const session = this.#d.sessionFor?.(lane) ?? null;
+          if (session) { await this.#sendToSession(d, text, session.sessionId); return; }
+        }
+      }
+      this.#wait(d, where.wait);
+      return;
+    }
     const p = where.pane;
     const ref = parseWorkerId(p.workerId);
     if (p.sessionId === null || ref === null) return;
@@ -526,6 +538,21 @@ export class Deliverer {
     }
     this.#d.log.info(`${expect.window}'s stashed draft came back after a delivery and was stashed again for ${d.id}`);
     this.#again = true;
+  }
+
+  // A delivery that was waiting for the name, sent to the one session that now has it. The delivery id is the key,
+  // so a second try answers what the first did. A session that is not running waits. A send that may have landed
+  // is never sent again, and never typed into the window afterwards.
+  async #sendToSession(d: Delivery, text: string, sessionId: string): Promise<void> {
+    const reply = await this.#d.executor.handle({
+      id: `deliver-${++this.#n}`, op: "session.send",
+      args: { as: { personId: "owner" }, sessionId, text },
+      timeoutMs: TRY_TIMEOUT_MS, key: d.id,
+    });
+    if (reply.ok) { this.#change(d, { state: "delivered", deliveredAt: this.#d.now(), sessionId }); return; }
+    const e = reply.error;
+    if (e.executed !== "no") { this.#change(d, { state: "uncertain", note: "the session may have taken it" }); return; }
+    this.#wait(d, "no_session");
   }
 
   #wait(d: Delivery, reason: WaitingReason): void {

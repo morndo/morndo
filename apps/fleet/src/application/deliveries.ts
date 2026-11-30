@@ -33,6 +33,7 @@ import {
 import type { Audit } from "../adapters/audit.ts";
 import type { LaneDeliveriesStore } from "../adapters/lane-deliveries-store.ts";
 import type { Logger } from "../adapters/log.ts";
+import type { ManagerHoldsStore } from "../adapters/manager-holds-store.ts";
 import type { StickyLanesStore } from "../adapters/sticky-lanes-store.ts";
 import type { Connections } from "./connections.ts";
 import type { EventHub } from "./events.ts";
@@ -44,6 +45,9 @@ export type Answer = { ok: true; delivery: Delivery } | { ok: false; error: OpEr
 export type Mirrored = Delivery & { stale: boolean };
 
 export const ALERT_SCAN_MS = 10_000;
+// Longer than a switch's longest wait twice (`--wait` is at most an hour, and a trip waits about twice). A command
+// that dies releases nothing; the hold ends on its own at this limit.
+export const HOLD_LIMIT_MS = 4 * 3_600_000;
 export const LIST_MAX = 1000;                             // GET /v1/deliveries: the newest 1000 of the last 7 days
 export const DELIVERY_OP_TIMEOUT_MS = LIMITS.deliveryOpTimeoutMs;
 const PRUNE_EVERY_MS = 3_600_000;
@@ -59,32 +63,47 @@ export class Deliveries {
   #log: Logger;
   #now: () => number;
   #stickySeen = new Map<string, string>();               // sticky name → the node last written to sticky_lanes
-  #sessionIds = new Set<string>();                       // delivery ids accepted by session.send
-  #sessionLanes = new Set<string>();                     // lane names that send was for
-  // Lane names whose queue is held for a switch. A new post is not sent and not pasted.
-  #held = new Set<string>();
+  #sessionIds = new Map<string, number>();               // delivery ids accepted by session.send, and when
+  #sessionLanes = new Map<string, number>();             // lane names that send was for, and when
+  // Lane names whose queue is held for a switch, the pane that name had, and when the hold ends.
+  #held = new Map<string, { workerId: string | null; until: number }>();
+  #holds: ManagerHoldsStore;
   #timers: ReturnType<typeof setInterval>[] = [];
 
   constructor(p: {
     store: LaneDeliveriesStore; sticky: StickyLanesStore; stickyLanes: readonly string[]; lanes: LaneRegistry; connections: Connections;
-    audit: Audit; events: EventHub; log: Logger; now?: () => number;
+    holds: ManagerHoldsStore; audit: Audit; events: EventHub; log: Logger; now?: () => number;
   }) {
     this.#store = p.store;
     this.#sticky = p.sticky;
     this.#stickyLanes = p.stickyLanes;
     this.#lanes = p.lanes;
     this.#connections = p.connections;
+    this.#holds = p.holds;
     this.#audit = p.audit;
     this.#events = p.events;
     this.#log = p.log;
     this.#now = p.now ?? Date.now;
+    for (const row of p.holds.all()) {
+      if (row.untilMs <= this.#now()) this.#holds.remove(row.lane);
+      else this.#held.set(row.lane, { workerId: row.workerId, until: row.untilMs });
+    }
   }
 
   get stickyLanes(): readonly string[] { return this.#stickyLanes; }
 
-  hold(lane: string): void { this.#held.add(lane); }
-  release(lane: string): void { this.#held.delete(lane); }
-  holding(lane: string): boolean { return this.#held.has(lane); }
+  hold(lane: string): void {
+    const resolved = this.#lanes.resolve(lane);
+    const workerId = resolved.kind === "ok" ? resolved.workerId : null;
+    const until = this.#now() + HOLD_LIMIT_MS;
+    this.#held.set(lane, { workerId, until });
+    this.#holds.write(lane, workerId, until);
+  }
+  release(lane: string): void {
+    this.#held.delete(lane);
+    this.#holds.remove(lane);
+  }
+  holding(lane: string): boolean { return this.#liveHold(lane); }
 
   start(): void {
     this.#safely("removing old deliveries", () => this.prune());
@@ -102,13 +121,13 @@ export class Deliveries {
     let node: string | null = null;
     let answer: Answer;
     if (parseBody(OP_ARGS["lane.deliver"], args) === null) answer = { ok: false, error: opError("bad_args", "an id, a target or a text that doesn't fit lane.deliver") };
-    else if ("lane" in req && this.#held.has(req.lane) && !this.#sessionIds.has(req.id)) {
+    else if (this.#heldAgainst(req) && !this.#known(this.#sessionIds, req.id)) {
       answer = { ok: false, error: opError("uncertain", "the manager queue is held") };
     }
     else {
       // A name that resolves to a session, and a lane-event batch for that name (those call post), goes by
       // session.send. Null means the name is still a pane, or it has not been a session in this process: lane.deliver.
-      const sent = "lane" in req ? await this.#sessionSend(req) : null;
+      const sent = "lane" in req ? await this.#sessionSend(req, client, actor) : null;
       if (sent) { answer = sent.answer; node = sent.node; }
       else {
         const routed = this.#route(req);
@@ -198,24 +217,60 @@ export class Deliveries {
     }
   }
 
-  prune(): number { return this.#store.prune(this.#now() - LIMITS.deliveryKeepMs); }
+  prune(): number {
+    this.#pruneBook();
+    return this.#store.prune(this.#now() - LIMITS.deliveryKeepMs);
+  }
 
   // A lane name that is a session: session.send, and the delivery is delivered. An id already sent that way is
   // not pasted when the name is a window again. After such a send, a name that is not a single claimant is not
   // pasted either (the switch). A pane, or a name that has not been a session here, returns null.
-  async #sessionSend(req: DeliveryRequest & { lane: string }): Promise<{ answer: Answer; node: string | null } | null> {
+  #liveHold(lane: string): boolean {
+    const row = this.#held.get(lane);
+    if (!row) return false;
+    if (row.until <= this.#now()) { this.release(lane); return false; }
+    return true;
+  }
+
+  #heldAgainst(req: DeliveryRequest): boolean {
+    if ("lane" in req && this.#liveHold(req.lane)) return true;
+    if (!("workerId" in req)) return false;
+    for (const lane of [...this.#held.keys()]) {
+      if (!this.#liveHold(lane)) continue;
+      if (this.#held.get(lane)?.workerId === req.workerId) return true;
+    }
+    return false;
+  }
+
+  #known(book: Map<string, number>, key: string): boolean {
+    this.#pruneBook();
+    return book.has(key);
+  }
+
+  #pruneBook(): void {
+    const cutoff = this.#now() - LIMITS.deliveryKeepMs;
+    for (const [id, at] of this.#sessionIds) if (at < cutoff) this.#sessionIds.delete(id);
+    for (const [lane, at] of this.#sessionLanes) if (at < cutoff) this.#sessionLanes.delete(lane);
+  }
+
+  async #sessionSend(req: DeliveryRequest & { lane: string }, client: string, actor: string): Promise<{ answer: Answer; node: string | null } | null> {
+    this.#pruneBook();
+    const resolved = this.#lanes.resolve(req.lane);
+    const session = resolved.kind === "ok" ? parseSessionLaneId(resolved.workerId) : null;
+    if (actor === "worker" && (session || this.#sessionLanes.has(req.lane))) {
+      return { answer: { ok: false, error: opError("not_allowed", "a session lane is closed on the worker socket") }, node: null };
+    }
     if (this.#sessionIds.has(req.id)) {
       const kept = this.#store.get(req.id);
       if (kept) return { answer: { ok: true, delivery: kept.delivery }, node: kept.node };
     }
-    const resolved = this.#lanes.resolve(req.lane);
-    const session = resolved.kind === "ok" ? parseSessionLaneId(resolved.workerId) : null;
     if (this.#sessionLanes.has(req.lane) && resolved.kind !== "ok") {
       return { answer: { ok: false, error: opError("uncertain", `${JSON.stringify(req.lane)} is not a single lane`) }, node: null };
     }
     if (!session || resolved.kind !== "ok") return null;
+    const personId = client === "fleet" || actor === "fleet" ? "system" : "owner";
     const out = await this.#connections.request(resolved.node, "session.send", {
-      as: { personId: "owner" }, sessionId: session.sessionId, text: req.text,
+      as: { personId }, sessionId: session.sessionId, text: req.text,
     }, { key: req.id, timeoutMs: DELIVERY_OP_TIMEOUT_MS });
     if (!out.ok) {
       const rpc = out.error.detail?.rpcCode;
@@ -224,9 +279,10 @@ export class Deliveries {
       }
       return { answer: { ok: false, error: out.error }, node: resolved.node };
     }
-    this.#sessionIds.add(req.id);
-    this.#sessionLanes.add(req.lane);
-    const now = this.#now();
+    const at = this.#now();
+    this.#sessionIds.set(req.id, at);
+    this.#sessionLanes.set(req.lane, at);
+    const now = at;
     const delivery: Delivery = {
       id: req.id, node: resolved.node, target: { lane: req.lane }, state: "delivered",
       queuedAt: now, notAfter: now, sessionId: session.sessionId, deliveredAt: now,

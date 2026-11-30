@@ -353,6 +353,14 @@ export async function startClientApi(socketPath: string, d: ClientApiDeps): Prom
       if (b.op === "lane.deliver" || b.op === "delivery.cancel") {
         return json(res, 400, { ok: false, error: opError("bad_args", `${b.op} is not sent as an op: use /v1/deliveries`), store: null, storeSeq: null });
       }
+      // Releasing a session ends the protected manager. Only the switch command on this machine asks for it,
+      // with its own key. The cockpit, the hub, and the worker socket do not.
+      if (b.op === "session.remove" && b.args.release === true) {
+        const key = typeof b.key === "string" ? b.key : "";
+        if (clientOf(req) !== "node" || !key.startsWith("node:manager-release-")) {
+          return json(res, 200, { ok: false, error: opError("not_allowed", "releasing a session is the switch command's, on the manager's own machine"), store: null, storeSeq: null });
+        }
+      }
       // Cancel follows the job, not the node the caller named. The token stays in the args the owning node checks.
       if (b.op === "job.noticeResult") {
         const id = typeof b.args.id === "string" ? b.args.id : "";

@@ -1,23 +1,30 @@
 // One command each way between the manager's tmux window and its session (M7 rehearsed, not performed).
 // The person closes the window. This never kills a process it did not start, and it never deletes a folder,
 // a session file, or a delivery row. Each step checks its precondition and can run again: a note kept on this
-// machine is how a second run continues after the window is already gone.
+// machine is how a second run continues after the window is already gone. A trip id is new for each fresh note
+// and reused when that note is continued, so the next trip acts and a repeat within one trip answers once.
+
+import { randomUUID } from "node:crypto";
 
 export type Claimant =
-  | { kind: "window"; workerId: string; cwd: string; sessionId: string | null }
-  | { kind: "session"; workerId: string; sessionId: string; cwd: string };
+  | { kind: "window"; workerId: string; cwd: string; sessionId: string | null; account?: string }
+  | { kind: "session"; workerId: string; sessionId: string; cwd: string; account?: string };
 
-export type SwitchNote = { name: string; cwd: string; sessionId: string; next: "create" | "start" };
+export type SwitchNote = { name: string; cwd: string; sessionId: string; next: "create" | "start"; trip?: string; account?: string };
+
+export function managerStepKey(step: "session" | "release" | "window", sessionId: string, trip: string): string {
+  return trip === "" ? `node:manager-${step}-${sessionId}` : `node:manager-${step}-${sessionId}-${trip}`;
+}
 
 export type SwitchWorld = {
   claimants(name: string): Promise<Claimant[] | "conflict">;
   windowListed(name: string): Promise<boolean>;
   folderExists(path: string): Promise<boolean>;
-  hold(name: string): Promise<void>;
-  releaseQueue(name: string): Promise<void>;
-  createSession(a: { title: string; cwd: string; resume: string }): Promise<{ ok: true; sessionId: string } | { ok: false; message: string }>;
-  releaseSession(a: { sessionId: string }): Promise<{ ok: true } | { ok: false; message: string }>;
-  startWindow(a: { name: string; cwd: string; resume: string }): Promise<{ ok: true } | { ok: false; message: string; code?: string }>;
+  hold(name: string): Promise<void | { ok: false; message: string }>;
+  releaseQueue(name: string): Promise<void | { ok: false; message: string }>;
+  createSession(a: { title: string; cwd: string; resume: string; trip?: string; account?: string }): Promise<{ ok: true; sessionId: string } | { ok: false; message: string }>;
+  releaseSession(a: { sessionId: string; trip?: string }): Promise<{ ok: true } | { ok: false; message: string }>;
+  startWindow(a: { name: string; cwd: string; resume: string; trip?: string; account?: string }): Promise<{ ok: true } | { ok: false; message: string; code?: string }>;
   note(next: SwitchNote | null): Promise<void>;
   noted(name: string): Promise<SwitchNote | null>;
   sleep(ms: number): Promise<void>;
@@ -32,6 +39,7 @@ const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-
 const knownId = (id: string | null | undefined): id is string => typeof id === "string" && SESSION_ID.test(id);
 
 type Place = { cwd: string; sessionId: string };
+type Step = { trip: string; account?: string };
 
 export async function switchManager(req: SwitchRequest, world: SwitchWorld): Promise<SwitchResult> {
   const lines: string[] = [];
@@ -58,11 +66,18 @@ export async function switchManager(req: SwitchRequest, world: SwitchWorld): Pro
     return { ok: true, lines };
   }
 
-  await world.hold(req.name);
+  const held = await world.hold(req.name);
+  if (held && held.ok === false) return fail(held.message);
   say("Holding the manager queue.");
-  await world.note({ name: req.name, cwd: place.cwd, sessionId: place.sessionId, next: req.direction === "session" ? "create" : "start" });
-  if (req.direction === "session") return toSession(req, world, say, lines, fail, place);
-  return toWindow(req, world, say, lines, fail, place);
+  const account = one?.account ?? saved?.account;
+  const trip = saved?.trip ? saved.trip : randomUUID();
+  const step: Step = { trip, ...(account ? { account } : {}) };
+  await world.note({
+    name: req.name, cwd: place.cwd, sessionId: place.sessionId,
+    next: req.direction === "session" ? "create" : "start", trip, ...(account ? { account } : {}),
+  });
+  if (req.direction === "session") return toSession(req, world, say, lines, fail, place, step);
+  return toWindow(req, world, say, lines, fail, place, step);
 }
 
 async function finish(req: SwitchRequest, world: SwitchWorld, say: (line: string) => void, lines: string[], line: string): Promise<SwitchResult> {
@@ -109,10 +124,12 @@ async function windowGone(name: string, world: SwitchWorld): Promise<boolean> {
   return !claims.some(c => c.kind === "window");
 }
 
-async function startWhenFree(req: SwitchRequest, world: SwitchWorld, place: Place): Promise<{ ok: true } | { ok: false; message: string }> {
+async function startWhenFree(req: SwitchRequest, world: SwitchWorld, place: Place, step: Step): Promise<{ ok: true } | { ok: false; message: string }> {
   const end = world.now() + req.waitMs;
   for (;;) {
-    const started = await world.startWindow({ name: req.name, cwd: place.cwd, resume: place.sessionId });
+    const started = await world.startWindow({
+      name: req.name, cwd: place.cwd, resume: place.sessionId, trip: step.trip, ...(step.account ? { account: step.account } : {}),
+    });
     if (started.ok) return { ok: true };
     if (started.code === "name_taken" && await world.windowListed(req.name)) return { ok: true };
     if (started.code !== "name_taken" || world.now() >= end) return { ok: false, message: started.message };
@@ -120,22 +137,29 @@ async function startWhenFree(req: SwitchRequest, world: SwitchWorld, place: Plac
   }
 }
 
+async function giveUp(req: SwitchRequest, world: SwitchWorld, fail: (reason: string) => SwitchResult, reason: string): Promise<SwitchResult> {
+  try { await world.releaseQueue(req.name); } catch { /* the reason still stands */ }
+  return fail(reason);
+}
+
 async function toSession(
   req: SwitchRequest, world: SwitchWorld, say: (line: string) => void, lines: string[],
-  fail: (reason: string) => SwitchResult, place: Place,
+  fail: (reason: string) => SwitchResult, place: Place, step: Step,
 ): Promise<SwitchResult> {
   say("Waiting for the manager window to close.");
   const closed = await until(req, world, () => windowGone(req.name, world));
-  if (!closed) return fail("The manager window is still listed.");
+  if (!closed) return giveUp(req, world, fail, "The manager window is still listed.");
   say("Creating the session.");
-  const created = await world.createSession({ title: req.name, cwd: place.cwd, resume: place.sessionId });
-  if (!created.ok) return fail(created.message);
-  if (created.sessionId !== place.sessionId) return fail("The session did not resume that id.");
+  const created = await world.createSession({
+    title: req.name, cwd: place.cwd, resume: place.sessionId, trip: step.trip, ...(step.account ? { account: step.account } : {}),
+  });
+  if (!created.ok) return giveUp(req, world, fail, created.message);
+  if (created.sessionId !== place.sessionId) return giveUp(req, world, fail, "The session did not resume that id.");
   const ready = await until(req, world, async () => {
     const claims = await world.claimants(req.name);
     return claims !== "conflict" && claims.length === 1 && claims[0]?.kind === "session" && claims[0].sessionId === place.sessionId;
   });
-  if (!ready) return fail("The session is not the one claimant.");
+  if (!ready) return giveUp(req, world, fail, "The session is not the one claimant.");
   await world.releaseQueue(req.name);
   await world.note(null);
   say("The manager is a session.");
@@ -145,25 +169,25 @@ async function toSession(
 
 async function toWindow(
   req: SwitchRequest, world: SwitchWorld, say: (line: string) => void, lines: string[],
-  fail: (reason: string) => SwitchResult, place: Place,
+  fail: (reason: string) => SwitchResult, place: Place, step: Step,
 ): Promise<SwitchResult> {
   say("Releasing the session.");
-  const released = await world.releaseSession({ sessionId: place.sessionId });
-  if (!released.ok) return fail(released.message);
+  const released = await world.releaseSession({ sessionId: place.sessionId, trip: step.trip });
+  if (!released.ok) return giveUp(req, world, fail, released.message);
   // The fleet keeps the name until the session's inventory arrives. Starting before that is refused, and nothing was created.
   const clear = await until(req, world, async () => {
     const claims = await world.claimants(req.name);
     return claims !== "conflict" && !claims.some(c => c.kind === "session");
   });
-  if (!clear) return fail("The session is still a claimant.");
+  if (!clear) return giveUp(req, world, fail, "The session is still a claimant.");
   say("Starting the manager window.");
-  const started = await startWhenFree(req, world, place);
-  if (!started.ok) return fail(started.message);
+  const started = await startWhenFree(req, world, place, step);
+  if (!started.ok) return giveUp(req, world, fail, started.message);
   const ready = await until(req, world, async () => {
     const claims = await world.claimants(req.name);
     return claims !== "conflict" && claims.length === 1 && claims[0]?.kind === "window";
   });
-  if (!ready) return fail("The window is not the one claimant.");
+  if (!ready) return giveUp(req, world, fail, "The window is not the one claimant.");
   await world.releaseQueue(req.name);
   await world.note(null);
   say("The manager is a window.");

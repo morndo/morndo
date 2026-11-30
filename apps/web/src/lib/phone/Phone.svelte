@@ -101,7 +101,7 @@
   let deciding = $state(false);                              // the decision cards, full screen, over the tab
   const lanes = new SessionLaneLocation();
   let sessionOpened = $state("");
-  // The structured lane, once, when the Manager is a session: on the first look, and when a chat follows the name onto one.
+  // The structured lane, when the person opens the Manager and it is a session, and when a chat they opened follows the name.
   function openManagerSession(w: { id: string; name: string; cockpitLaneId?: string } | undefined) {
     const laneId = w?.cockpitLaneId;
     if (!w || w.name !== MANAGER || !laneId || !isSessionLaneId(w.id)) return;
@@ -301,16 +301,15 @@
   let chatName: string | null = null;
   $effect(() => { if (chatWorker) chatName = chatWorker.name; });
   $effect(() => {
-    if (!feed.primed || chat !== null || lanes.target) return;
-    openManagerSession(feed.roster.find(w => w.name === MANAGER));
-  });
-  $effect(() => {
     const next = keptChat(chat, feed.roster, feed.primed, chatName);
     if (next !== chat) {
       chat = next;
       chatScreen = false;
     }
     if (next !== null) openManagerSession(feed.roster.find(w => w.id === next));
+    // Back from the lane restores the chat, and the name follows onto the session. With the lane closed that
+    // is the unavailable sentence, so the list shows instead.
+    if (!lanes.target && chat && isSessionLaneId(chat)) chat = null;
   });
   // The cards still to come follow the live feed (answered, settled or read elsewhere, or new).
   $effect(() => { void session.cards; void feed.primed; if (deciding) session.follow(); });
