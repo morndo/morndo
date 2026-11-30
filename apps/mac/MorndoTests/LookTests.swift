@@ -27,8 +27,8 @@ import Testing
         #expect(SidebarInk(theme: theme(.ink, glass: nil, effective: 25)).glass == 0.25)
         #expect(SidebarInk(theme: theme(.ink, glass: 60, effective: 60)).glass == 0.6)
         #expect(SidebarInk(theme: theme(.ink, glass: 0, effective: 0)).isOn == false)
-        // The app draws Ink: a colour theme's own default (a half) is not taken, a person's own Glass is.
-        #expect(SidebarInk(theme: theme(.ember, glass: nil, effective: 50)).glass == 0.25)
+        // A colour theme starts with its own default, a half, and a person's own Glass counts in every theme.
+        #expect(SidebarInk(theme: theme(.ember, glass: nil, effective: 50)).glass == 0.5)
         #expect(SidebarInk(theme: theme(.ember, glass: 40, effective: 40)).glass == 0.4)
     }
 

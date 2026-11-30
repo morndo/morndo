@@ -8,7 +8,7 @@ struct RootView: View {
 
     var body: some View {
         ZStack {
-            Palette.frame
+            FrameGround()
             if model.needsAddress {
                 AddressSetup(model: model)
             } else {
@@ -34,6 +34,7 @@ struct RootView: View {
                     }
                 }
             }
+            if !model.needsAddress { WorkspacePopLayer(model: model) }
             if model.paletteOpen {
                 PaletteView(model: model)
                     .motionTransition(.palette)
@@ -48,10 +49,25 @@ struct RootView: View {
             }
         }
         .ignoresSafeArea()
+        .background(WindowFrameColour(colour: Palette.frame))
         // A key's move snaps, a click's eases (LD7): the model notes which started it as it makes the move.
         .motionAnimation(.sidebar, value: model.sidebarVisible, by: model.panelTrigger)
         .sheet(isPresented: $model.addressSheetOpen) { AddressSheet(model: model) }
         .onAppear { keys.install(model) }
+    }
+}
+
+/// The window's own background, behind everything: the frame's colour, which follows the workspace colour.
+private struct WindowFrameColour: NSViewRepresentable {
+    let colour: Color
+
+    func makeNSView(context: Context) -> NSView { NSView() }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        let next = NSColor(colour.opacity(1))
+        DispatchQueue.main.async { [weak view] in
+            if let window = view?.window, window.backgroundColor != next { window.backgroundColor = next }
+        }
     }
 }
 
@@ -225,6 +241,12 @@ struct PagePane: View {
 }
 
 private struct ToastView: View {
+    /// A receipt's edge: the rim, and in a colour theme the accent at 32% over the tile-on step (`.receipt`).
+    private var receiptEdge: Color {
+        guard let accent = ThemeState.shared.colors.accent else { return Palette.rim }
+        return Color(RGBA.mix(ThemeState.shared.colors.tileOn, accent, 0.32))
+    }
+
     let text: String
     /// Opens what the receipt is about (the lane it filed), when it is about one.
     var open: (() -> Void)?
@@ -245,7 +267,7 @@ private struct ToastView: View {
         }
         .padding(.leading, 14).padding(.trailing, 6).padding(.vertical, 6)
         .background(RoundedRectangle(cornerRadius: Tokens.Radius.rXl).fill(Palette.raised))
-        .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.rXl).stroke(Palette.rim, lineWidth: 1).allowsHitTesting(false))
+        .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.rXl).stroke(receiptEdge, lineWidth: 1).allowsHitTesting(false))
         .shadow(color: .black.opacity(0.5), radius: 20, y: 10)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("shell.toast")

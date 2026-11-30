@@ -231,6 +231,7 @@ struct BriefComposer: View {
             }
             ComposerFrame(
                 focused: focused,
+                dock: true,
                 addWords: addWords,
                 plainAdd: addWords == nil,
                 addID: "\(prefix).add",
@@ -254,6 +255,7 @@ struct BriefComposer: View {
             .shadow(color: .black.opacity(0.45), radius: 18, y: 10)
         }
         .frame(maxWidth: 720)
+        .background(alignment: .bottom) { DockGlow() }
         .frame(maxWidth: .infinity)
         .task { if model.chat.engines.isEmpty { await model.chat.loadEngines() } }
     }
