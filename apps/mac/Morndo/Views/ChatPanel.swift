@@ -382,13 +382,13 @@ struct LaneDock: View {
     }
 
     @ViewBuilder private var notes: some View {
-        if lane.draft.failed {
+        if let notice = lane.draft.notice {
             HStack(spacing: 8) {
                 Dot(color: Palette.warn)
-                Text("The message did not go out. It is kept in the composer.").foregroundStyle(Palette.text2)
+                Text(notice).foregroundStyle(Palette.text2)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 8)
-                Button("Retry") { Task { await lane.send() } }
+                Button(lane.draft.retryLabel) { Task { await lane.send() } }
                     .buttonStyle(PillButtonStyle(kind: .quiet, small: true))
                     .disabled(!lane.canType || lane.isOffline)
                     .accessibilityIdentifier("lane.retry")

@@ -87,28 +87,49 @@ struct LaneQuestionDraft {
     }
 }
 
+/// How a send that did not come back ended: the hub refused it or never took it, or it may have reached the session.
+enum SendOutcome: Equatable, Sendable {
+    case refused
+    case maybe
+}
+
 struct LaneDraft {
     var text = ""
     private(set) var sending = false
     private(set) var failed = false
+    private(set) var outcome = SendOutcome.refused
 
     mutating func begin() -> String? {
         guard !sending, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         sending = true
         failed = false
+        outcome = .refused
         return text
     }
 
-    mutating func finish(_ sent: String?, succeeded: Bool) {
+    mutating func finish(_ sent: String?, succeeded: Bool, outcome: SendOutcome = .refused) {
         guard sending, let sent else { return }
         if succeeded && text == sent { text = "" }
         sending = false
         failed = !succeeded
+        self.outcome = succeeded ? .refused : outcome
     }
 
     mutating func dismiss() {
         guard !sending else { return }
         text = ""
         failed = false
+        outcome = .refused
     }
+
+    /// What the lane says about a send that did not complete, or nil when nothing failed.
+    var notice: String? {
+        guard failed else { return nil }
+        return outcome == .maybe
+            ? "The message may have gone out. Look at the conversation before you send it again. It is kept in the composer."
+            : "The message did not go out. It is kept in the composer."
+    }
+
+    /// The button that sends the kept words once more: a send that may have gone out is named for what pressing it does.
+    var retryLabel: String { outcome == .maybe ? "Send again" : "Retry" }
 }
