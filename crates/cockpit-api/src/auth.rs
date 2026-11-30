@@ -52,3 +52,10 @@ pub struct AppStepUp {
     /// `<hub>/step-up/app?flow=<id>&state=<the app's state>`.
     pub url: String,
 }
+
+/// The Mac's own sign-out: its device session has ended, now or before. Signing out again answers the same.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AppSignOut {
+    /// Always true: the session this token named is over.
+    pub ok: bool,
+}
