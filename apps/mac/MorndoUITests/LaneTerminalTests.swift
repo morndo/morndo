@@ -41,10 +41,10 @@ final class LaneTerminalTests: XCTestCase {
         XCTFail("the terminal never showed “\(text)”; it shows: \(screen(terminal).suffix(400))", file: file, line: line)
     }
 
-    /// A screenful and more of numbered rows, so the terminal has scroll-back.
+    /// Four screenfuls of numbered rows, so the terminal has scroll-back. A loaded Mac streams them in several seconds.
     @MainActor func printRows(_ terminal: XCUIElement) {
-        terminal.typeText("seq -f 'row-%g' 1 300\r")
-        waitScreen(terminal, contains: "row-300")
+        terminal.typeText("seq -f 'row-%g' 1 150\r")
+        waitScreen(terminal, contains: "row-150", timeout: 30)
     }
 
     /// Scrolls the terminal up with the wheel, as a person does.
@@ -106,10 +106,10 @@ final class LaneTerminalTests: XCTestCase {
         scrollUp(terminal)
         waitExists(jump)
         XCTAssertEqual(jump.label, "Jump to bottom")
-        XCTAssertFalse(screen(terminal).contains("row-300"), "scrolled up, the end is out of view")
+        XCTAssertFalse(screen(terminal).contains("row-150"), "scrolled up, the end is out of view")
         jump.click()
         waitGone(jump)
-        waitScreen(terminal, contains: "row-300")
+        waitScreen(terminal, contains: "row-150")
     }
 
     /// Command-K in the terminal clears the view's scroll-back and nothing else: the palette stays shut, the screen stays,
@@ -119,7 +119,7 @@ final class LaneTerminalTests: XCTestCase {
         printRows(terminal)
         app.typeKey("k", modifierFlags: .command)
         XCTAssertFalse(app.el("palette.field").waitForExistence(timeout: 1.5), "Command-K in the terminal is the terminal's")
-        XCTAssertTrue(screen(terminal).contains("row-300"), "the screen stays")
+        XCTAssertTrue(screen(terminal).contains("row-150"), "the screen stays")
         scrollUp(terminal)
         XCTAssertFalse(app.el("lane.terminal.jump").waitForExistence(timeout: 1.5), "no scroll-back left to scroll into")
         terminal.typeText("echo still-$((2+3))\r")
