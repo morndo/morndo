@@ -38,15 +38,8 @@ struct MorndoApp: App {
         let store = DefaultsStore(suiteName: options.defaultsSuite)
         self.store = store
         // The tokens live in the Keychain only; the sheet is Apple's web authentication session.
-        var service = KeychainTokenStore.appService
-        var sheet: any AuthSheet = WebAuthSheet()
-        var device = DeviceName.current
-        #if DEBUG
-        if let name = options.keychainService { service = name }
-        if let hook = options.authSheetHook { sheet = HookAuthSheet(cancels: hook == "cancel") }
-        if let name = options.deviceName { device = { name } }
-        #endif
-        let signIn = SignInModel(store: KeychainTokenStore(service: service), sheet: sheet, device: device(), install: InstallID.current(store))
+        let signIn = SignInModel(store: KeychainTokenStore(service: Self.keychainService(options)), sheet: Self.sheet(options),
+                                 device: Self.deviceName(options), install: InstallID.current(store))
         let model = AppModel(options: options, store: store, makeHub: CoreHub.make, signIn: signIn)
         let attention = LaneAttention()
         attention.prepare(model)
@@ -109,6 +102,32 @@ struct MorndoApp: App {
             }
             #endif
         }
+    }
+}
+
+extension MorndoApp {
+    /// The app's own Keychain service; a debug build's UI test names its own (`--keychain-service`).
+    static func keychainService(_ options: LaunchOptions) -> String {
+        #if DEBUG
+        if let name = options.keychainService { return name }
+        #endif
+        return KeychainTokenStore.appService
+    }
+
+    /// Apple's sheet; a debug build's UI test has the hook instead (`--auth-sheet-hook`).
+    @MainActor static func sheet(_ options: LaunchOptions) -> any AuthSheet {
+        #if DEBUG
+        if let hook = options.authSheetHook { return HookAuthSheet(cancels: hook == "cancel") }
+        #endif
+        return WebAuthSheet()
+    }
+
+    /// This Mac's name; a debug build's UI test gives a made-up one (`--device-name`).
+    static func deviceName(_ options: LaunchOptions) -> String {
+        #if DEBUG
+        if let name = options.deviceName { return name }
+        #endif
+        return DeviceName.current()
     }
 }
 

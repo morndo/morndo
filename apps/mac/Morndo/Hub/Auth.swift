@@ -56,8 +56,7 @@ struct KeychainFailure: Error, Equatable {
 /// whose access groups come from entitlements a provisioning profile authorizes (TN3137). Every call asks for that
 /// keychain first. A build without such a profile (an ad-hoc signed one, as this project builds today) is refused it
 /// (`errSecMissingEntitlement` on an add); it then keeps the same item in the login keychain, which never synchronizes,
-/// where `kSecAttrAccessible` does not apply, and which lets only the build that made the item read it without asking
-/// the person.
+/// where `kSecAttrAccessible` does not apply and the item's access list, not an access group, decides which app reads it.
 struct KeychainTokenStore: TokenStore {
     /// The app's own service. The tests name their own.
     static let appService = "com.morndo.Morndo"

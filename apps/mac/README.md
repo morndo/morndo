@@ -60,7 +60,7 @@ token lives in the Keychain only: one generic password per hub origin (service `
 origin), `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`, never synchronizable, asked of the data protection keychain
 first. A build without a provisioning profile for keychain access groups (ad-hoc signed, as this project builds today)
 is refused that keychain (`errSecMissingEntitlement`) and keeps the item in the login keychain instead, where
-`kSecAttrAccessible` does not apply and macOS asks the person once before a differently signed build reads the item.
+`kSecAttrAccessible` does not apply and the item's access list, not an access group, decides which app reads it (TN3137).
 Two modules on one origin share one token. A 401 `unauthorized` from any request, or a socket closed 4401, deletes the
 item, stops the feed and the relay, and shows "You were signed out of <hub>."; nothing reconnects or opens a sheet on its
 own. A command refused `step_up_required` opens the same sheet at the page `POST /api/cockpit/auth/step-up` answers and
