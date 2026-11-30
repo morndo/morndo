@@ -76,6 +76,11 @@ private struct DecideItem: View {
             .accessibilityValue(stateWord)
             .accessibilityIdentifier("decide.item.\(item.id)")
             acts.padding(.top, 2)
+            // A refused or unreachable Approve is said on the item it was pressed for.
+            if let words = model.brief.failure(at: .decision(item.id)) {
+                FailureLine(words: words, id: "decide.item.\(item.id).failure") { model.brief.dismissFailure() }
+                    .clipShape(RoundedRectangle(cornerRadius: Tokens.Radius.rLg))
+            }
         }
     }
 
@@ -111,7 +116,7 @@ private struct DecideItem: View {
                     .buttonStyle(PillButtonStyle(kind: .quiet))
                     .accessibilityIdentifier("decide.item.\(item.id).open")
                 if item.canDecide {
-                    Button("Approve") { Task { await model.brief.approve(item.id) } }
+                    Button("Approve") { Task { await model.approveFromQueue(item.id) } }
                         .buttonStyle(PillButtonStyle(kind: .ink))
                         .disabled(model.brief.acting)
                         .accessibilityIdentifier("decide.item.\(item.id).approve")
