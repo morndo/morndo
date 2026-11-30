@@ -358,6 +358,10 @@ fn default_keeper_bin() -> anyhow::Result<PathBuf> {
 }
 
 pub async fn run(config: Config) -> anyhow::Result<()> {
+    // A stop is caught from the start: once the socket exists (what a service manager or a client takes as ready), a
+    // SIGTERM or SIGINT stops the daemon cleanly, after what it is doing at start, never by the signal's default action.
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let mut int = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
     // every refusal at start says what is wrong, before anything is created
     let gateway_address = config
         .ws
@@ -493,8 +497,6 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         let _ = std::io::stdout().flush();
     }
 
-    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-    let mut int = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
     tokio::select! {
         _ = term.recv() => {}
         _ = int.recv() => {}
