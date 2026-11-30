@@ -195,6 +195,45 @@ struct TrajectoryGeometry: Equatable, Sendable {
         return abs(y(expected) - y(trajectory.goal)) < 18 ? y(trajectory.goal) + 22 : y(expected) + 4
     }
 
+    /// The day under a point of the drawing `width` points wide, or nil outside the days it shows.
+    func day(atX x: CGFloat, width: CGFloat) -> Int64? {
+        guard width > 0 else { return nil }
+        let span = Self.width - Self.left - Self.right
+        let day = (((x / (width / Self.width)) - Self.left) / span * CGFloat(trajectory.days)).rounded()
+        guard day >= 0, day <= CGFloat(trajectory.days) else { return nil }
+        return Int64(day)
+    }
+
+    /// A series' value on a day: the last point at or before it.
+    static func value(_ points: [Cockpit.SeriesPoint], on day: Int64) -> Int64 {
+        points.reduce(points.first?.value ?? 0) { $1.day <= day ? $1.value : $0 }
+    }
+
+    /// The tip's lines for a day: its date ("Mon 16 Nov"), the plan, and what happened by then or the forecast with its
+    /// range (the mock-up's pointer handler).
+    func tip(day: Int64) -> [String] {
+        let t = trajectory
+        var lines = [Self.date(t.start, plus: day), "Plan \(Self.value(t.plan, on: day))"]
+        if day <= t.now {
+            lines.append("\(t.key ?? "Signed") \(Self.value(t.actual, on: day))")
+        } else if !t.expected.isEmpty {
+            lines.append("Forecast \(Self.value(t.expected, on: day)), range \(Self.value(t.low, on: day)) to \(Self.value(t.high, on: day))")
+        } else {
+            lines.append(t.noForecast ?? "No forecast yet")
+        }
+        return lines
+    }
+
+    /// The date `days` after the trajectory's start: "Mon 16 Nov".
+    static func date(_ start: String, plus days: Int64) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        let parts = start.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3, let first = calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2], hour: 12)),
+              let date = calendar.date(byAdding: .day, value: Int(days), to: first) else { return start }
+        return date.formatted(Date.FormatStyle(locale: Locale(identifier: "en_GB"), calendar: calendar, timeZone: .gmt).weekday(.abbreviated).day().month(.abbreviated))
+    }
+
     /// What the drawing says to someone who cannot see it.
     var summary: String {
         let unit = trajectory.unit ?? "Signed partners"
@@ -209,14 +248,28 @@ struct TrajectoryGeometry: Equatable, Sendable {
 /// The drawing and its legend (`figure.traj`): 8 points apart.
 private struct TrajectoryFigure: View {
     let trajectory: Cockpit.Trajectory
+    /// The day the pointer is over, and the chart's width then (`.tr-x` and `.tr-tip`).
+    @State private var pointed: Int64?
+    @State private var chartWidth: CGFloat = 0
 
     var body: some View {
+        let geometry = TrajectoryGeometry(trajectory: trajectory)
         VStack(alignment: .leading, spacing: Tokens.Space.sp2) {
-            TrajectoryChart(geometry: TrajectoryGeometry(trajectory: trajectory))
+            TrajectoryChart(geometry: geometry, pointed: pointed)
                 .aspectRatio(TrajectoryGeometry.width / TrajectoryGeometry.height, contentMode: .fit)
                 .frame(maxWidth: .infinity)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { chartWidth = $0 }
+                .onContinuousHover { phase in
+                    switch phase {
+                    case .active(let location): pointed = geometry.day(atX: location.x, width: chartWidth)
+                    case .ended: pointed = nil
+                    }
+                }
+                .overlay(alignment: .topLeading) {
+                    if let day = pointed { TrajectoryTip(lines: geometry.tip(day: day), x: geometry.x(day) * chartWidth / TrajectoryGeometry.width, width: chartWidth) }
+                }
                 .accessibilityElement()
-                .accessibilityLabel(TrajectoryGeometry(trajectory: trajectory).summary)
+                .accessibilityLabel(geometry.summary)
                 .accessibilityIdentifier("topic.trajectory")
             HStack(spacing: Tokens.Space.sp4) {
                 legend(trajectory.key ?? "Signed") { Capsule().fill(Palette.text2).frame(width: 14, height: 2) }
@@ -257,8 +310,37 @@ private struct DottedRule: View {
     }
 }
 
+/// A day's numbers where the pointer is (`.tr-tip`): the date in bold, the plan, and what happened or the forecast with
+/// its range; 12 points right of the day's line, kept inside the chart.
+private struct TrajectoryTip: View {
+    let lines: [String]
+    let x: CGFloat
+    let width: CGFloat
+    @State private var size: CGSize = .zero
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
+                Text(line).font(Fonts.sans(Tokens.FontSize.fsXs, weight: index == 0 ? 600 : 400))
+                    .foregroundStyle(index == 0 ? Palette.textHi : Palette.text2)
+            }
+        }
+        .fixedSize()
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: Tokens.Radius.rSm).fill(Palette.raised))
+        .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.rSm).strokeBorder(Palette.rim, lineWidth: 1))
+        .shadow(color: .black.opacity(0.5), radius: 28, y: 20)
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
+        .padding(.leading, max(0, min(x + 12, width - size.width)))
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
 private struct TrajectoryChart: View {
     let geometry: TrajectoryGeometry
+    /// The day the pointer is over: a line on it from top to bottom (`.tr-x`).
+    var pointed: Int64?
 
     var body: some View {
         Canvas { context, size in
@@ -319,6 +401,11 @@ private struct TrajectoryChart: View {
             }
             for tick in t.ticks {
                 text(tick.label, x: g.x(tick.day), y: TrajectoryGeometry.height - 6, size: Tokens.FontSize.fs2xs, color: Palette.muted)
+            }
+            if let day = pointed {
+                let x = g.x(day)
+                context.stroke(line([CGPoint(x: x, y: TrajectoryGeometry.top), CGPoint(x: x, y: TrajectoryGeometry.height - TrajectoryGeometry.bottom)]),
+                               with: .color(Palette.muted), lineWidth: scale)
             }
         }
     }

@@ -2,7 +2,8 @@
 // screenshots of Morndo's own window in the states round 09 compares with the mock-up. It runs only when the runner is
 // given a folder (TEST_RUNNER_MORNDO_LOOK_DIR, set by apps/mac/scripts/look-capture.sh); without it the test skips itself.
 //
-// States, as attachments: 20 the go-to-market topic Partnerships and 21 the same page at its end; 22 the development
+// States, as attachments: 20 the go-to-market topic Partnerships, 78 its trajectory pointed at (the day's tip), 21 the
+// same page at its end; 22 the development
 // project Web app and 23 at its end; 24 Drafts; 25 Skills and 26 at its end, 27 and 28 the development Skills; 29
 // Settings and 75 at its end, 76 and 77 the development Settings. (74, Settings scrolled to its colours, is left out:
 // the Mac app draws no colour picker, round 09's ruling.) Each page is opened the way a
@@ -42,7 +43,15 @@ final class LookPagesCaptureTests: XCTestCase {
             let open = app.menuItems["Open Partnerships"]
             if open.waitForExistence(timeout: 4) {
                 open.click()
-                try await capture.page(app, "topic", ends: ["topic-end"])
+                try await capture.page(app, "topic")
+                let chart = app.el("topic.trajectory")
+                if chart.exists {
+                    chart.coordinate(withNormalizedOffset: CGVector(dx: 0.62, dy: 0.5)).hover()
+                    try await capture.take(app, "topic-tip", rest: false)
+                } else {
+                    capture.missing("topic-tip", "topic.trajectory")
+                }
+                try await capture.page(app, "topic-end", ends: [], top: false)
             } else {
                 capture.missing("topic", "menu item Open Partnerships")
                 app.typeKey(.escape, modifierFlags: [])
@@ -89,7 +98,7 @@ private final class PagesCapture {
     static let numbers = [
         "topic": 20, "topic-end": 21, "dev-project": 22, "dev-project-end": 23, "drafts": 24, "skills": 25, "skills-end": 26,
         "dev-skills": 27, "dev-skills-end": 28, "settings": 29, "settings-colour": 74, "settings-end": 75, "dev-settings": 76,
-        "dev-settings-end": 77,
+        "dev-settings-end": 77, "topic-tip": 78,
     ]
     /// Where a page's frames scrolled part way stop: the element that stands at a height from the window's top, as the
     /// mock-up's frame scrolled one window down has it (`settings-colour`: the colour section's heading 195 points down).
@@ -118,10 +127,12 @@ private final class PagesCapture {
         skipped.append("\(name) (no \(what))")
     }
 
-    /// The page at its top, then each further state scrolled down: to its anchor, or to the page's end.
-    func page(_ app: XCUIApplication, _ name: String, ends: [String] = []) async throws {
+    /// The page at its top, then each further state scrolled down: to its anchor, or to the page's end. With `top` false
+    /// the page is not taken at its top: the state named is the page's end.
+    func page(_ app: XCUIApplication, _ name: String, ends: [String] = [], top: Bool = true) async throws {
         try await Task.sleep(for: .seconds(2))
-        try await take(app, name)
+        if top { try await take(app, name) }
+        let ends = top ? ends : [name]
         let window = app.windows.firstMatch
         let column = window.coordinate(withNormalizedOffset: CGVector(dx: 0.62, dy: 0.45))
         for end in ends {
@@ -143,9 +154,9 @@ private final class PagesCapture {
 
     /// The window as it is on screen, after the pointer has moved to the toolbar's empty middle and the window has had
     /// time to settle.
-    func take(_ app: XCUIApplication, _ name: String, settle: Double = 1.2) async throws {
+    func take(_ app: XCUIApplication, _ name: String, settle: Double = 1.2, rest: Bool = true) async throws {
         let window = app.windows.firstMatch
-        window.coordinate(withNormalizedOffset: CGVector(dx: 0.62, dy: 0.028)).hover()
+        if rest { window.coordinate(withNormalizedOffset: CGVector(dx: 0.62, dy: 0.028)).hover() }
         try await Task.sleep(for: .seconds(settle))
         let png = window.screenshot().pngRepresentation
         let label = String(format: "%02d-%@", Self.numbers[name] ?? 99, name)
