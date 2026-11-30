@@ -2,14 +2,15 @@
 // The stand-in pane draws a recorded trust dialog that never moves its marker, and trusts on Down then Enter.
 // A real CLI draws that dialog before it reads keys and drops a key sent in between, so Down is sent until
 // "Yes, I trust this folder" is marked, then Enter, and a key that changes nothing is sent again once a second.
-// Enter is never sent while "No, exit" is marked. Nothing here starts the real CLI; the drill does, and only
-// when MORNDO_CLAUDE_BIN is set.
+// Enter is never sent while "No, exit" is marked. Those keys are only for the folder-trust dialog. A real
+// window's lines go in as deliveries to the manager lane. Nothing here starts the real CLI; the drill does,
+// and only when MORNDO_CLAUDE_BIN is set.
 import { createConnection, type Socket } from "node:net";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { draftOnScreen, inputBoxOnScreen } from "@morndo/node-ops";
+import { inputBoxOnScreen } from "@morndo/node-ops";
 import type { FleetClient } from "@morndo/fleet-client";
 import { FAKE_CLAUDE, tempDir, until, type TmuxServer } from "../fleet-harness.ts";
 
@@ -129,76 +130,6 @@ async function acceptRealTrust(tmux: TmuxServer, paneId: string, ms: number): Pr
   throw new Error(`timed out after ${ms} ms waiting to trust the folder\n${screen().slice(-1500)}`);
 }
 
-export function typeIntoPane(tmux: TmuxServer, target: string, text: string): void {
-  tmux.run("send-keys", "-t", target, "-l", text);
-  tmux.run("send-keys", "-t", target, "Enter");
-}
-
-function inputLineAt(screen: string): number {
-  const lines = screen.split("\n");
-  let end = lines.length;
-  while (end > 0 && !lines[end - 1]?.trim()) end--;
-  for (let i = end - 1; i >= Math.max(1, end - 12); i--) {
-    const line = lines[i] ?? "";
-    const above = lines[i - 1] ?? "";
-    if (/^[\s│]*❯(?!\s*\d+\.)/.test(line) && /^\s*╭?─/.test(above)) return i;
-  }
-  return -1;
-}
-
-function draftText(screen: string): string {
-  return (draftOnScreen(screen) ?? "").replace(/\s+/g, " ").trim();
-}
-
-function showsDraft(screen: string, text: string): boolean {
-  return draftText(screen) === text.replace(/\s+/g, " ").trim();
-}
-
-// The line was taken when the box is empty and the same text is on screen above it.
-function messageTaken(screen: string, text: string): boolean {
-  if (draftText(screen) !== "") return false;
-  const at = inputLineAt(screen);
-  const lines = screen.split("\n");
-  const above = (at >= 0 ? lines.slice(0, at) : lines).join(" ").replace(/\s+/g, " ");
-  return above.includes(text.replace(/\s+/g, " ").trim());
-}
-
-async function seenWithin(ms: number, pred: () => boolean): Promise<boolean> {
-  const end = performance.now() + Math.max(0, ms);
-  while (performance.now() < end) {
-    if (pred()) return true;
-    await delay(50);
-  }
-  return pred();
-}
-
-// The real CLI draws the box before it reads keys, so a line sent as the box appears is lost.
-// The text has to be on the input line before Enter. If it is still absent after two seconds, the line is
-// cleared and sent again, once a second, for up to thirty seconds. Enter counts only once the line is empty
-// and the same text stands above the box.
-async function typeIntoRealPane(tmux: TmuxServer, target: string, text: string): Promise<void> {
-  const screen = () => capture(tmux, target);
-  const deadline = performance.now() + 30_000;
-  let attempt = 0;
-  while (performance.now() < deadline) {
-    const shown = screen();
-    if (messageTaken(shown, text)) return;
-    if (!showsDraft(shown, text)) {
-      if (attempt > 0) tmux.run("send-keys", "-t", target, "C-u");
-      tmux.run("send-keys", "-t", target, "-l", text);
-      attempt += 1;
-      const look = Math.min(attempt === 1 ? 2_000 : 1_000, deadline - performance.now());
-      const landed = await seenWithin(look, () => showsDraft(screen(), text) || messageTaken(screen(), text));
-      if (messageTaken(screen(), text)) return;
-      if (!landed || !showsDraft(screen(), text)) continue;
-    }
-    tmux.run("send-keys", "-t", target, "Enter");
-    const look = Math.min(2_000, deadline - performance.now());
-    if (await seenWithin(look, () => messageTaken(screen(), text))) return;
-  }
-  throw new Error(`timed out after 30000 ms waiting to type into the pane\n${screen()}`);
-}
-
 export function paneScreen(tmux: TmuxServer, target: string): string {
   return capture(tmux, target);
 }
@@ -216,6 +147,81 @@ async function paneSessionId(client: FleetClient, node: string, window: string):
   const inv = await client.op({ node }, "inventory.get", {});
   if (!inv.ok) return "";
   return inv.result.panes.find(pane => pane.window === window)?.sessionId ?? "";
+}
+
+export async function managerSessionId(client: FleetClient, node: string): Promise<string> {
+  linkDrillSession();
+  return paneSessionId(client, node, "manager");
+}
+
+// typed is enough: held means the line was typed and is waiting to be seen taken.
+const REACHED = new Set(["typed", "held", "delivered"]);
+const STOPPED = new Set(["given_up", "uncertain"]);
+
+type DeliverySnap = { state: string; why?: string; note?: string; waiting?: { reason?: string } };
+
+function deliveryReason(d: DeliverySnap | null): string {
+  if (!d) return "not stored";
+  const reason = d.why ?? d.waiting?.reason ?? "";
+  const note = d.note ? `: ${d.note}` : "";
+  return `${d.state}${reason ? ` (${reason})` : ""}${note}`;
+}
+
+function linesForDelivery(logPath: string, id: string): string {
+  let text = "";
+  try { text = readFileSync(logPath, "utf8"); }
+  catch { return "(no agent log)"; }
+  const lines = text.split("\n").filter(line => line.trim() !== "");
+  const named = lines.filter(line => line.includes(id));
+  if (named.length > 0) return named.slice(-40).join("\n");
+  const about = lines.filter(line => /delivery/i.test(line));
+  if (about.length === 0) return "(the agent log has no line for this delivery)";
+  return `(no line names ${id})\n${about.slice(-40).join("\n")}`;
+}
+
+function lineStillInTheBox(screen: string, text: string): boolean {
+  const head = text.slice(0, 24);
+  return screen.split("\n").some(line => /^[│\s]*❯/.test(line) && line.includes(head));
+}
+
+function explainDelivery(id: string, lead: string, tmux: TmuxServer, target: string, logPath: string, text: string): Error {
+  const screen = capture(tmux, target);
+  const fault = lineStillInTheBox(screen, text)
+    ? "\nThe node agent's own typing left the line in the box. That is a product fault, not a harness one."
+    : "";
+  return new Error(`${lead}\n${screen}\n${linesForDelivery(logPath, id)}${fault}`);
+}
+
+// A delivery to the manager lane, the path a live manager receives. Resolves once the node has typed it
+// (typed, held, or delivered). A refusal or a delivery that never reaches typed carries its state, the
+// pane, and the agent log lines for that id.
+export async function deliverToManager(client: FleetClient, tmux: TmuxServer, target: string, logPath: string, id: string, text: string): Promise<void> {
+  linkDrillSession();
+  let snap: DeliverySnap | null = null;
+  try {
+    snap = await client.deliver({ id, lane: "manager", text });
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    throw explainDelivery(id, `delivery ${id} was refused: ${message}`, tmux, target, logPath, text);
+  }
+  if (REACHED.has(snap.state)) return;
+  const end = performance.now() + 120_000;
+  while (performance.now() < end) {
+    linkDrillSession();
+    try {
+      const now = await client.delivery(id);
+      if (now) snap = now;
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      throw explainDelivery(id, `delivery ${id} could not be read: ${message}`, tmux, target, logPath, text);
+    }
+    if (snap && REACHED.has(snap.state)) return;
+    if (snap && STOPPED.has(snap.state)) {
+      throw explainDelivery(id, `delivery ${id} is ${deliveryReason(snap)}`, tmux, target, logPath, text);
+    }
+    await delay(200);
+  }
+  throw explainDelivery(id, `delivery ${id} never reached typed: ${deliveryReason(snap)}`, tmux, target, logPath, text);
 }
 
 function openPane(tmux: TmuxServer, dir: string, command: string[]): string {
@@ -343,30 +349,28 @@ function realCliArgv(bin: string): string[] {
   return ["env", ...claudeEnvNames().flatMap(name => ["-u", name]), bin];
 }
 
-export async function openRealWindow(tmux: TmuxServer, client: FleetClient, node: string, agentHome: string, bin: string): Promise<Opened> {
+export async function openRealWindow(tmux: TmuxServer, agentHome: string, bin: string): Promise<Opened> {
   const dir = tempDir("morndo-lane-");
   rememberCliFolder(realpathSync(dir));
   const transcript = linkDrillTranscript(agentHome, dir);
   const paneId = openPane(tmux, dir, realCliArgv(bin));
   await acceptRealTrust(tmux, paneId, 90_000);
-  await typeIntoRealPane(tmux, paneId, REMEMBER);
-  const sessionId = await untilPane(tmux, paneId, "the reply OK and the pane's session id", async () => {
-    linkDrillSession();
-    if (!repliedOk(capture(tmux, paneId))) return "";
-    return paneSessionId(client, node, "manager");
-  }, 120_000);
-  return { paneId, dir, sessionId, transcript };
+  await untilPane(tmux, paneId, "the input box", () => {
+    const shown = capture(tmux, paneId);
+    return inputBoxOnScreen(shown) && !trusting(shown) && !working(shown);
+  }, 30_000);
+  linkDrillSession();
+  return { paneId, dir, sessionId: "", transcript };
 }
 
-export async function askPaneForWord(tmux: TmuxServer, target: string): Promise<void> {
+// Trust keys only. The question itself is a delivery, once this box is up.
+export async function readyRealPane(tmux: TmuxServer, target: string): Promise<void> {
   linkDrillSession();
   await acceptRealTrust(tmux, target, 90_000);
   await untilPane(tmux, target, "the resumed window's input box", () => {
     const shown = capture(tmux, target);
-    return inputBoxOnScreen(shown) && !working(shown);
+    return inputBoxOnScreen(shown) && !trusting(shown) && !working(shown);
   }, 90_000);
-  await typeIntoRealPane(tmux, target, PANE_ASK);
-  await untilPane(tmux, target, "the word on the pane", () => wordBelowQuestion(capture(tmux, target)), 120_000);
 }
 
 export function askedQuestion(event: Event): { actionId: string; question: string; labels: string[] } | null {
