@@ -13,9 +13,9 @@ import Testing
     }
 
     @Test func theVeilIsTheMockupsRule() {
-        // --glass:.25; the veil is 100% - glass x 1.52 in Ink (SidebarGlassTests measures why), never under 8%
+        // --glass:.25; the veil is 100% at 0, 36% at the default, 8% at full (SidebarGlassTests)
         #expect(SidebarInk.standard.glass == 0.25)
-        #expect(abs(SidebarInk.standard.veil - 0.62) < 1e-9)
+        #expect(abs(SidebarInk.standard.veil - 0.36) < 1e-9)
         #expect(abs(SidebarInk(glass: 1).veil - 0.08) < 1e-9)
         #expect(SidebarInk(glass: 0).veil == 1)
         #expect(!SidebarInk(glass: 0).isOn, "Glass at 0 is off")
