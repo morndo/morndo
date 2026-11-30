@@ -209,7 +209,7 @@ describe("the stand-in's auth mode", () => {
     const token = await signIn(base);
     const relay = await socket(base, "/api/cockpit/sessions", bearer(token));
     const answers: unknown[] = [];
-    relay.ws?.on("message", data => { answers.push(JSON.parse(String(data))); });
+    relay.ws?.on("message", data => { answers.push(JSON.parse(Buffer.isBuffer(data) ? data.toString() : "")); });
     const ask = (id: number, method: string) => relay.ws?.send(JSON.stringify({ jsonrpc: "2.0", id, method, params: { sessionId: "fixture-session", cols: 80, rows: 24 } }));
     await call(`${base}/__auth/step-up-next`, { method: "POST" });
     ask(1, "session.resize");
