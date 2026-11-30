@@ -8,12 +8,11 @@
   import ExternalLink from "@lucide/svelte/icons/external-link";
   import ShieldAlert from "@lucide/svelte/icons/shield-alert";
   import Star from "@lucide/svelte/icons/star";
-  import { isSessionLaneId } from "@morndo/protocol";
   import { renderBriefInline, renderBriefMarkdown, renderMarkdown } from "../markdown.ts";
   import { MAY_HAVE_GONE, againLabel } from "../catchup/answer.ts";
   import type { AnswerSession } from "../desktop/answer-session.svelte.ts";
   import type { AnswerBody, AskOutcome } from "../desktop/answer-session.ts";
-  import { dueLine, REFUSALS, standingLine, type DecisionItem } from "../desktop/decisions.ts";
+  import { dueLine, isSessionAsk, REFUSALS, standingLine, type DecisionItem } from "../desktop/decisions.ts";
   import { httpLink } from "./brief.ts";
   import { followKeyboard } from "./chat/keyboard.ts";
 
@@ -40,7 +39,7 @@
   const card = $derived(cardOf(view));
   const brief = $derived(view.brief);
   const open = $derived(item.status === "open");
-  const sessionAsk = $derived(item.asker.workerId !== null && isSessionLaneId(item.asker.workerId));
+  const sessionAsk = $derived(isSessionAsk(view));
   const primary = $derived(brief ? brief.options.find(o => o.key === brief.recommend) ?? brief.options[0] ?? null : view.options[0] ?? null);
   const headline = $derived(card.headline ?? view.title);
   // The due line follows the page's slow clock. The undo countdown follows the session clock, the same one
@@ -193,7 +192,7 @@
       {#if view.context || briefLink}
         <section>
           <h3>From the asker</h3>
-          {#if view.context && view.contextKind === "markdown"}<div class="md">{@html renderMarkdown(view.context)}</div>{/if}
+          {#if view.context && view.contextKind === "markdown"}<div class="md">{@html renderMarkdown(view.context, { literalHtml: sessionAsk })}</div>{/if}
           {#if view.context && view.contextKind === "screen"}<pre class="screen">{view.context}</pre>{/if}
           {#if briefLink}<a class="out" href={briefLink} target="_blank" rel="noopener noreferrer"><ExternalLink size={16} />Open the link</a>{/if}
         </section>
@@ -203,7 +202,7 @@
       {#if view.recommendation}<p class="pair"><b>Recommended</b> {@html renderBriefInline(view.recommendation)}</p>{/if}
       {#if view.ifNoAnswer}<p class="pair"><b>If you don't answer</b> {@html renderBriefInline(view.ifNoAnswer)}</p>{/if}
       {#if view.details}<div class="md">{@html renderMarkdown(view.details)}</div>{/if}
-      {#if view.context && view.contextKind === "markdown"}<div class="md">{@html renderMarkdown(view.context)}</div>{/if}
+      {#if view.context && view.contextKind === "markdown"}<div class="md">{@html renderMarkdown(view.context, { literalHtml: sessionAsk })}</div>{/if}
       {#if view.context && view.contextKind === "screen"}<pre class="screen">{view.context}</pre>{/if}
     {/if}
 

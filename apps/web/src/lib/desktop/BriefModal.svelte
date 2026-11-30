@@ -1,7 +1,6 @@
 <script lang="ts">
   // The full decision brief (ADR-0023 §6.2). A native dialog: showModal makes the page inert, Escape fires cancel,
   // and focus starts on the headline so a long brief is read from the top. The answer stays in the footer.
-  import { isSessionLaneId } from "@morndo/protocol";
   import { sessionLaneHref, useSessionLaneLink } from "../session/lane-location.svelte.ts";
   import { onMount, tick } from "svelte";
   import { cardOf } from "@morndo/domain";
@@ -12,7 +11,7 @@
   import AnswerFooter from "./AnswerFooter.svelte";
   import { AnswerSession } from "./answer-session.svelte.ts";
   import type { AnswerBody, AnswerProblem, AskOutcome } from "./answer-session.ts";
-  import { ago, dueLine, REFUSALS, standingLine, type DecisionItem } from "./decisions.ts";
+  import { ago, dueLine, isSessionAsk, REFUSALS, standingLine, type DecisionItem } from "./decisions.ts";
 
   let { item, now, verifiedFresh, session: given, onAnswer, onOpenScreen, onAskBrief, onClose }: {
     item: DecisionItem; now: number; verifiedFresh: boolean; session?: AnswerSession;
@@ -35,7 +34,7 @@
   const card = $derived(cardOf(view));
   const brief = $derived(view.brief);
   const open = $derived(item.status === "open");
-  const sessionAsk = $derived(item.asker.workerId !== null && isSessionLaneId(item.asker.workerId));
+  const sessionAsk = $derived(isSessionAsk(view));
   const canAnswer = $derived(open && item.answerable === null && !session.sent && !session.stale);
   const asker = $derived(item.asker.kind === "manager" ? "the manager" : item.asker.name);
   const whom = $derived(asker[0] ? asker[0].toUpperCase() + asker.slice(1) : asker);
@@ -185,8 +184,10 @@
       {#if view.recommendation}<p class="pair"><b>Recommended</b> {@html renderBriefInline(view.recommendation)}</p>{/if}
       {#if view.ifNoAnswer}<p class="pair"><b>If you don't answer</b> {@html renderBriefInline(view.ifNoAnswer)}</p>{/if}
       {#if view.details}<div class="md">{@html renderMarkdown(view.details)}</div>{/if}
-      {#if view.context && view.contextKind === "markdown"}<div class="md">{@html renderMarkdown(view.context)}</div>{/if}
       {#if view.context && view.contextKind === "screen"}<pre class="screen">{view.context}</pre>{/if}
+    {/if}
+    {#if view.context && view.contextKind === "markdown" && (!brief || sessionAsk)}
+      <div class="md">{@html renderMarkdown(view.context, { literalHtml: sessionAsk })}</div>
     {/if}
   </div>
 
