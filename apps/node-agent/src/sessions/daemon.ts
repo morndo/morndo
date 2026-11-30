@@ -629,6 +629,22 @@ export class SessionDaemon {
     }
   }
 
+  // The fleet connection that asked for the session subscriptions ended, or a new one was welcomed (D6): they all end
+  // with it, and no frame goes for any of them; a fleet that welcomes this node again subscribes anew. A session no one
+  // follows any more is no longer read from the daemon; one whose lane events the node watches is read on.
+  endFleetSubscriptions(): void {
+    const followed = new Set<string>();
+    for (const sub of this.#subs.values()) {
+      sub.active = false;
+      followed.add(sub.sessionId);
+    }
+    this.#subs.clear();
+    for (const sessionId of followed) {
+      if (this.#watched.has(sessionId)) continue;
+      void this.#link(NODE_CLIENT).then(link => link.call("session.unsubscribe", { sessionId })).catch(() => { /* already gone */ });
+    }
+  }
+
   async onFleet(msg: Extract<FleetMessage, { t: "session.sub" | "session.credit" | "session.unsub" }>): Promise<void> {
     if (!this.#reads) return;
     if (msg.t === "session.sub") {
@@ -642,16 +658,21 @@ export class SessionDaemon {
         replaying: msg.fromSeq !== undefined, replayReady: msg.fromSeq === undefined, replayUntil: 0,
       };
       this.#subs.set(msg.subId, sub);
+      // The fleet connection that asked may end while the daemon is asked: then nothing more is sent for it.
+      const current = () => this.#subs.get(msg.subId) === sub;
       try {
         const link = await this.#link(NODE_CLIENT);
+        if (!current()) return;
         if (msg.fromSeq !== undefined) {
           const got = await link.call("session.get", { sessionId: msg.sessionId });
+          if (!current()) return;
           const last = sessionRecord(got).lastSeq;
           sub.replayUntil = typeof last === "number" ? last : 0;
           sub.replayReady = true;
         }
         const params: Record<string, unknown> = { sessionId: msg.sessionId, ...(msg.fromSeq === undefined ? {} : { fromSeq: msg.fromSeq }) };
         const result = await link.call("session.subscribe", params) as { mode?: string; snapshot?: unknown };
+        if (!current()) return;
         if (result.mode === "snapshot") {
           sub.replaying = false;
           const snap = result.snapshot as { session?: { lastSeq?: unknown; pendingActions?: unknown } } | undefined;
@@ -661,6 +682,7 @@ export class SessionDaemon {
           this.#emit({ v: 1, t: "ev.session.snapshot", subId: msg.subId, snapshot: result.snapshot ?? {} });
         }
       } catch (e) {
+        if (!current()) return;
         const gone = e instanceof DaemonError && e.kind === "rpc" && e.rpcCode === UNKNOWN_SESSION;
         const reason = gone ? "removed" : e instanceof DaemonError && e.kind === "rpc" ? "resync" : "daemon_restart";
         sub.active = false;
