@@ -267,28 +267,31 @@ final class ConversationSpeedTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(opens.count, 5, "the probe timed every opening")
         for mark in opens { XCTAssertLessThanOrEqual(mark.ms, SpeedBudget.open, "the chat opens at its newest line within 1 s") }
 
-        // Scrolling: the sweep from the newest turn to the oldest and back, then gestures.
-        app.typeKey("j", modifierFlags: .command)
-        waitExists(app.el("chat.panel"))
+        // The chat open at its newest turns. From here on nothing asks the accessibility tree for an element: next to 400
+        // turns XCTest's snapshots of it come back without the chat (they time out), so the steps are keys and the window's
+        // own coordinates, and what they did is read from the probe. Typing while it streams is the debug script's
+        // `stream:<words>` (a key every 60 ms), measured the same way without automation.
         let opened = Date().timeIntervalSince1970
-        _ = waitMark(perf, "chat-open", after: opened - 0.5, timeout: 60)
+        app.typeKey("j", modifierFlags: .command)
+        XCTAssertNotNil(waitMark(perf, "chat-open", after: opened, timeout: 60), "the chat opened")
         settle(perf)
-        let sweepStart = Date().timeIntervalSince1970
-        app.typeKey("w", modifierFlags: [.command, .option, .control])
-        let sweep = waitMark(perf, "sweep", after: sweepStart, timeout: 300)
-        let top = ProbeLog(path: perf).marks("sweep-top").last { $0.at >= sweepStart - 0.05 }
-        settle(perf)
-        var log = ProbeLog(path: perf)
-        let sweepEnd = sweep?.end ?? Date().timeIntervalSince1970
-        let sweepLongest = log.longest(from: sweepStart, to: sweepEnd)
-        note(String(format: "sweep: up to the oldest turn %@, down again %@; longest busy portion %.0f ms, busy %.0f%% of it",
-                    top.map { String(format: "in %.1f s", $0.ms / 1000) } ?? "not reached in 300 s",
-                    sweep.map { String(format: "after %.1f s in all", $0.ms / 1000) } ?? "not reached",
-                    sweepLongest, log.busyShare(from: sweepStart, to: sweepEnd) * 100))
-        XCTAssertNotNil(sweep, "the sweep reached the oldest turn and came back")
-        XCTAssertLessThan(sweepLongest, SpeedBudget.hang, "no hang while sweeping the conversation")
 
-        let thread = app.el("chat.panel").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+        // Streaming at the end.
+        let streamStart = Date().timeIntervalSince1970
+        app.typeKey("l", modifierFlags: [.command, .option, .control])
+        let stream = try XCTUnwrap(waitMark(perf, "stream", after: streamStart, timeout: 60), "the stream ended")
+        try await Task.sleep(for: .seconds(SpeedBudget.idle + 1.5))
+        var log = ProbeLog(path: perf)
+        let streamLongest = log.longest(from: stream.at, to: stream.end)
+        let idle = log.idle(after: stream.end)
+        note(String(format: "stream of 200 pieces at 30 ms: %.1f s; longest busy portion %.0f ms; idle %@ after its end",
+                    stream.ms / 1000, streamLongest, idle.map { String(format: "%.2f s", $0 - stream.end) } ?? "never (in the file)"))
+        XCTAssertLessThan(streamLongest, SpeedBudget.hang, "no hang while it streams")
+        XCTAssertNotNil(idle, "idle after the stream")
+        if let idle { XCTAssertLessThanOrEqual(idle - stream.end, SpeedBudget.idle, "idle within 2 s of the stream's end") }
+
+        // Scroll gestures by hand, over the floating chat (the window's right part).
+        let thread = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.45))
         let gestures = Date().timeIntervalSince1970
         for _ in 0..<8 { thread.scroll(byDeltaX: 0, deltaY: 2500) }
         for _ in 0..<8 { thread.scroll(byDeltaX: 0, deltaY: -2500) }
@@ -299,26 +302,20 @@ final class ConversationSpeedTests: XCTestCase {
         note(String(format: "16 scroll gestures of 2500: longest busy portion %.0f ms", gestureLongest))
         XCTAssertLessThan(gestureLongest, SpeedBudget.hang, "no hang while scrolling by hand")
 
-        // Streaming at the end while the composer is typed in.
-        let composer = app.el("chat.panel").descendants(matching: .any).matching(identifier: "lane.composer").firstMatch
-        composer.click()
-        let streamStart = Date().timeIntervalSince1970
-        app.typeKey("l", modifierFlags: [.command, .option, .control])
-        let typing = Date().timeIntervalSince1970
-        composer.typeText("Plums, pears and quinces for Thursday, and the late orders with the next round.")
-        let typed = Date().timeIntervalSince1970
-        let stream = try XCTUnwrap(waitMark(perf, "stream", after: streamStart, timeout: 60), "the stream ended")
-        try await Task.sleep(for: .seconds(SpeedBudget.idle + 1.5))
+        // Last, the sweep from the newest turn to the oldest and back (the Debug menu's), at most 300 s.
+        let sweepStart = Date().timeIntervalSince1970
+        app.typeKey("w", modifierFlags: [.command, .option, .control])
+        let sweep = waitMark(perf, "sweep", after: sweepStart, timeout: 300)
+        let top = ProbeLog(path: perf).marks("sweep-top").last { $0.at >= sweepStart - 0.05 }
+        settle(perf)
         log = ProbeLog(path: perf)
-        let streamLongest = log.longest(from: stream.at, to: stream.end)
-        let idle = log.idle(after: stream.end)
-        note(String(format: "stream of 200 pieces at 30 ms: %.1f s; typing %.1f to %.1f s into it; longest busy portion %.0f ms; idle %@ after its end",
-                    stream.ms / 1000, typing - stream.at, typed - stream.at, streamLongest,
-                    idle.map { String(format: "%.2f s", $0 - stream.end) } ?? "never (in the file)"))
-        XCTAssertLessThan(streamLongest, SpeedBudget.hang, "no hang while it streams and the composer is typed in")
-        XCTAssertNotNil(idle, "idle after the stream")
-        if let idle { XCTAssertLessThanOrEqual(idle - stream.end, SpeedBudget.idle, "idle within 2 s of the stream's end") }
-        XCTAssertEqual((composer.value as? String) ?? "", "Plums, pears and quinces for Thursday, and the late orders with the next round.",
-                       "every keystroke reached the composer")
+        let sweepEnd = sweep?.end ?? Date().timeIntervalSince1970
+        let sweepLongest = log.longest(from: sweepStart, to: sweepEnd)
+        note(String(format: "sweep: up to the oldest turn %@, down again %@; longest busy portion %.0f ms, busy %.0f%% of it",
+                    top.map { String(format: "in %.1f s", $0.ms / 1000) } ?? "not reached in 300 s",
+                    sweep.map { String(format: "after %.1f s in all", $0.ms / 1000) } ?? "not reached",
+                    sweepLongest, log.busyShare(from: sweepStart, to: sweepEnd) * 100))
+        XCTAssertNotNil(sweep, "the sweep reached the oldest turn and came back")
+        XCTAssertLessThan(sweepLongest, SpeedBudget.hang, "no hang while sweeping the conversation")
     }
 }

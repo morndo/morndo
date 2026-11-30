@@ -578,8 +578,19 @@ extension LaneModel {
     /// Who writes the agent's words in the conversation: the lane's agent lead, or the agent its engine runs.
     var agent: ConversationAuthor { .agent(LaneOverview.agentName(view)) }
 
-    /// The conversation as the chat draws it, its authors named as the workspace names them.
+    /// The conversation as the chat draws it, its authors named as the workspace names them; the one built last while
+    /// nothing it is built from changed (typing in the composer draws the chat again, and builds nothing).
     func conversation(me: Cockpit.Actor?, people: PersonNames) -> LaneConversation {
+        let inputs = ConversationInputs(revision: transcript.revision, me: me, people: people, view: view, folder: folder,
+                                        active: state == .running || state == .waiting, times: times.count, older: older,
+                                        started: session?.createdAt)
+        if let kept = conversationKept, kept.inputs == inputs { return kept.conversation }
+        let built = buildConversation(me: me, people: people)
+        conversationKept = (inputs, built)
+        return built
+    }
+
+    private func buildConversation(me: Cockpit.Actor?, people: PersonNames) -> LaneConversation {
         let agent = self.agent
         let names = PersonNames(me: me, members: [], more: (view?.crew ?? []) + [view?.waitsFor].compactMap { $0 })
         let requester: ConversationAuthor = {
@@ -603,6 +614,6 @@ extension LaneModel {
         }
         return LaneConversation(transcript.items, folder: folder, agent: agent, person: author,
                                 time: { [weak self] entry in self?.time(of: entry).map(Clock.localTime) },
-                                active: state == .running || state == .waiting)
+                                active: state == .running || state == .waiting, summaries: toolSummaries)
     }
 }

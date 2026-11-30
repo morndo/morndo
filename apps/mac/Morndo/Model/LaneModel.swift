@@ -67,6 +67,10 @@ final class LaneModel {
     /// Bumped by the page's "Answer in the chat": the chat's conversation goes to its end and its requests to the first.
     private(set) var answerNonce = 0
     var draft = LaneDraft()
+    /// The conversation's tool rows' words, kept across the builds that every streamed piece makes.
+    let toolSummaries = ToolSummaryCache()
+    /// The conversation built last and what it was built from (`conversation(me:people:)`).
+    @ObservationIgnored var conversationKept: (inputs: ConversationInputs, conversation: LaneConversation)?
 
     init(hub: any Hub, id: Cockpit.LaneId, onUnavailable: @escaping @MainActor (LaneModel) -> Void = { _ in },
          people: @escaping @MainActor () -> PersonNames = { PersonNames() }) {

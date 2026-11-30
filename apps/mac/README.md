@@ -119,6 +119,25 @@ When the hub names no agent as a coding-agent lane's lead, the agent is the one 
 the engine `claude`); an engine this app does not know is named by its id as the hub sends it, never another engine's
 name (`LaneOverview.agentName`, `engineName`).
 
+Long conversations: the chat draws a lane's newest 24 turns, then a stretch of at most 48 that moves with you a dozen
+turns at a time: earlier ones come in as you near the top and as many of the latest let go at the bottom, and back, the
+lines you are on held where they are from the turns' measured heights (`TimelineWindow`); the stack is eager, so every
+turn it draws has its exact height. A tool row's words (an edit's line counts come from a diff) are worked out once per
+call and kept across the builds every streamed piece makes (`ToolSummaryCache`). The turning ring is turned by Core
+Animation (`MotionRing`), so a ring on screen costs the main thread nothing between frames.
+
+Debug builds only: `MORNDO_DEBUG_PERF=<file>` writes the main run loop's busy portions (as Apple's hang reporting measures
+them) and timed steps to that file and as signposts (`PerfProbe`); `MORNDO_DEBUG_LONG_LANE=<n>` gives every session lane
+n made-up turns before its own; with either set, a Debug menu streams an answer into the open
+lane (Control-Option-Command-L) and sweeps its conversation to the oldest turn and back (Control-Option-Command-W), and
+the debug script's steps `sweep`, `stream` (`stream:<words>` also types the words into the composer, a key every 60 ms)
+and `wait:<seconds>` do the same without automation (`MORNDO_DEBUG_DIR=-` draws nothing after each step).
+`MorndoUITests/ConversationSpeedTests` locks round 06's freeze (tall turns beside short ones, the chat narrowed and
+scrolled: the main run loop idle again within 2 s) and, with `TEST_RUNNER_MORNDO_SPEED=1`, measures the budgets on a
+lane of 400 turns: the chat's opening (XCTOSSignpostMetric on the "Chat open" signpost), a streamed answer, scroll
+gestures and the sweep, by keys and the window's coordinates (XCTest's accessibility snapshots time out next to 400
+turns). Typing while it streams is measured by the debug script's `stream:<words>`, without automation.
+
 The Manager (its sidebar row) is the mock-up's page: its intro, Everything in motion (every open lane, the most urgent
 first, with its topic or project, lead, state and next report; a lane's title and its topic open their pages), What lanes
 share, What you told it last (each ask with when, where and where it went, and Open), and "Tell the Manager what to do"

@@ -45,7 +45,9 @@ enum DebugSnapshots {
         let env = ProcessInfo.processInfo.environment
         guard let script = env["MORNDO_DEBUG_SCRIPT"], let dir = env["MORNDO_DEBUG_DIR"] else { return }
         Task { @MainActor in
-            try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            // MORNDO_DEBUG_DIR=- runs the steps without drawing the window after each (a measurement's run).
+            let draws = dir != "-"
+            if draws { try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true) }
             try? await Task.sleep(for: .seconds(3))
             for (index, step) in script.split(separator: ",").map(String.init).enumerated() {
                 switch true {
@@ -67,10 +69,24 @@ enum DebugSnapshots {
                     if let decision = model.decision { model.changeSomething(on: decision) }
                 case step == "answer": model.answerInChat()
                 case step == "dock": model.setChatDocked(!model.chatDocked)
+                case step == "sweep": DebugSweep.shared.start()
+                case step == "stream" || step.hasPrefix("stream:"):
+                    // A streamed answer; with words after the colon, typed into the composer a key every 60 ms meanwhile.
+                    if let lane = model.conversationLane {
+                        Task { await DebugConversation.stream(into: lane) }
+                        let words = String(step.dropFirst(7))
+                        Task {
+                            for character in words {
+                                lane.draft.text.append(character)
+                                try? await Task.sleep(for: .milliseconds(60))
+                            }
+                        }
+                    }
+                case step.hasPrefix("wait:"): try? await Task.sleep(for: .seconds(Double(step.dropFirst(5)) ?? 0))
                 default: break
                 }
                 try? await Task.sleep(for: .seconds(2))
-                write(to: "\(dir)/\(index)-\(step.replacingOccurrences(of: ":", with: "-").replacingOccurrences(of: "/", with: "-")).png")
+                if draws { write(to: "\(dir)/\(index)-\(step.replacingOccurrences(of: ":", with: "-").replacingOccurrences(of: "/", with: "-")).png") }
             }
             if env["MORNDO_DEBUG_QUIT"] != nil { NSApplication.shared.terminate(nil) }
         }
