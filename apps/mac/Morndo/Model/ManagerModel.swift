@@ -62,8 +62,13 @@ enum ManagerWords {
     /// answers"); a time alone today or tomorrow with its hour ("Today, 18:00", "Tomorrow, 08:00"), later as a date
     /// ("Thu 19 Nov").
     static func next(_ lane: Cockpit.ManagerLane, now: Date) -> String {
-        let words = lane.next.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let at = lane.nextAt, let days = Clock.daysAhead(at, now: now) else { return words }
+        next(lane.next, at: lane.nextAt, now: now)
+    }
+
+    /// The same for any row that reports: the hub's words and the time it gave (a topic's lanes, a project's tasks).
+    static func next(_ next: String, at nextAt: Cockpit.Timestamp?, now: Date) -> String {
+        let words = next.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let at = nextAt, let days = Clock.daysAhead(at, now: now) else { return words }
         if !words.isEmpty {
             // The hub's words already say when ("Now, needs your call", "After your OK"): they stand alone.
             guard words.first?.isLowercase == true else { return words }

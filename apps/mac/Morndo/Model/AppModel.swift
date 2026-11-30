@@ -43,6 +43,8 @@ final class AppModel {
     private(set) var brief: BriefModel
     private(set) var queue: QueueModel
     private(set) var manager: ManagerModel
+    /// The open topic's or project's page, while one is open (look round 09).
+    private(set) var topic: TopicModel?
     private(set) var chat: ChatModel
     private(set) var palette: PaletteModel
     private(set) var decision: DecisionModel?
@@ -175,6 +177,7 @@ final class AppModel {
         brief = BriefModel(hub: next)
         queue = QueueModel(hub: next)
         manager = ManagerModel(hub: next)
+        topic = nil
         chat = ChatModel(hub: next)
         palette = PaletteModel(hub: next, module: module)
         decision = nil
@@ -285,6 +288,7 @@ final class AppModel {
         case .decide: views.formUnion([.queue, .brief])
         case .decision: views.insert(.decision)
         case .manager: views.insert(.manager)
+        case .topic: views.insert(.topic)
         default: break
         }
         await refresh(views)
@@ -328,6 +332,7 @@ final class AppModel {
         if views.contains(.brief) { tasks.append(request(.brief) { await self.brief.load() }) }
         if views.contains(.queue), page == .decide { tasks.append(request(.queue) { await self.queue.load() }) }
         if views.contains(.manager), page == .manager { tasks.append(request(.manager) { await self.manager.load() }) }
+        if views.contains(.topic), let topic { tasks.append(request(.topic) { await topic.load() }) }
         if views.contains(.decision), decision != nil { tasks.append(request(.decision) { await self.decision?.load() }) }
         if views.contains(.thread), chatOpen { tasks.append(request(.thread) { await self.chat.load() }) }
         if views.contains(.workspace) { tasks.append(request(.workspace) { await self.loadWorkspace() }) }
@@ -561,6 +566,11 @@ final class AppModel {
         } else {
             decision = nil
         }
+        if case .topic(let id) = next {
+            if topic?.id != id { topic = TopicModel(hub: hub, id: id) }
+        } else {
+            topic = nil
+        }
     }
 
     private func laneUnavailable(_ unavailable: LaneModel) {
@@ -609,13 +619,21 @@ final class AppModel {
         // "Brief / Monday 16 November": the edition's day, on the workspace's clock.
         case .brief: ["Brief"] + (brief.view.flatMap { Clock.longDay($0.at) }.map { [$0] } ?? [])
         case .decision: decision?.breadcrumb ?? ["Decide", "Decision"]
-        case .topic(let id): [module.name, sidebar.view?.groups.first(where: { $0.id == id })?.name ?? page.title]
+        // "Partnerships / Big-brand partners": the topic, then what it is about (its crumb), as the mock-up says it.
+        case .topic(let id): topicCrumb(id)
         // "Partnerships / Outreach, wave 2: retail": the lane's topic (or the Manager), then its short title.
         case .lane(let id): [laneTopic(id) ?? "Manager", laneTitle(id) ?? page.title]
         // "Manager / Everything in motion", as the mock-up's page says where it is.
         case .manager: ["Manager", "Everything in motion"]
         default: [module.name, page.title]
         }
+    }
+
+    /// A topic's page in the breadcrumb: its name, then its crumb once the page is read.
+    private func topicCrumb(_ id: Cockpit.TopicId) -> [String] {
+        let name = topic?.view?.name ?? sidebar.view?.groups.first(where: { $0.id == id })?.name ?? page.title
+        guard let crumb = topic?.view?.crumb, !crumb.isEmpty else { return [name] }
+        return [name, crumb]
     }
 
     /// The topic a lane is filed under, as the sidebar names it.
