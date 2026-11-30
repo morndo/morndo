@@ -2,7 +2,8 @@
 // kind of motion runs, with Reduce Motion forced off, on, or on with a ring that fades (TEST_RUNNER_MORNDO_LOOK_MOTION =
 // off | on | pulse), and every duration stretched by TEST_RUNNER_MORNDO_LOOK_SLOW (a debug build's slow motion). It runs
 // only when the runner is given a folder (TEST_RUNNER_MORNDO_LOOK_DIR, set by apps/mac/scripts/motion-capture.sh);
-// without it the test skips itself. Frames are attachments named rm-<kind>-<mode>-NN. Made-up text only.
+// without it the test skips itself. Frames are attachments named rm-<kind>-<mode>-NN. Made-up text only. Round 08 (LD7)
+// adds the moves started from the keyboard (<kind>-key) and the chat's scroll to a reply and to the person's own message.
 
 import XCTest
 
@@ -58,6 +59,87 @@ final class LookMotionCaptureTests: XCTestCase {
         try await still(app, seconds: 2)
         var n = burst(app, "sidebar") { app.el("toolbar.sidebar").click() }
         n = burst(app, "sidebar", from: n) { app.el("toolbar.sidebar").click() }
+        app.terminate()
+    }
+
+    /// Look round 08 (LD7): the same moves started from the keyboard, which snap.
+    @MainActor func testSidebarByKey() async throws {
+        try guardCapture()
+        let app = launch(try await Pool.fresh("gtm"))
+        waitExists(app.el("brief.page"), timeout: 20)
+        try await still(app, seconds: 2)
+        var n = burst(app, "sidebar-key", frames: 6) { app.typeKey("s", modifierFlags: [.command, .control]) }
+        n = burst(app, "sidebar-key", from: n, frames: 6) { app.typeKey("s", modifierFlags: [.command, .control]) }
+        app.terminate()
+    }
+
+    @MainActor func testFloatingChatByKey() async throws {
+        try guardCapture()
+        let app = launch(try await Pool.fresh("gtm"))
+        waitExists(app.el("brief.page"), timeout: 20)
+        try await still(app, seconds: 2)
+        var n = burst(app, "floating-chat-key", frames: 6) { app.typeKey("j", modifierFlags: .command) }
+        try await still(app)
+        n = burst(app, "floating-chat-key", from: n, frames: 6) { app.typeKey(.escape, modifierFlags: []) }
+        app.terminate()
+    }
+
+    @MainActor func testDockedChatByKey() async throws {
+        try guardCapture()
+        let app = launch(try await Pool.fresh("gtm"))
+        waitExists(app.el("brief.page"), timeout: 20)
+        app.typeKey("j", modifierFlags: .command)
+        waitExists(app.el("chat.dock"))
+        app.el("chat.dock").click()
+        try await Task.sleep(for: .seconds((Double(slow) ?? 4) * 0.3 + 2))
+        app.typeKey("j", modifierFlags: .command)
+        try await still(app, seconds: 2)
+        var n = burst(app, "docked-chat-key", frames: 6) { app.typeKey("j", modifierFlags: .command) }
+        try await still(app, seconds: 2)
+        n = burst(app, "docked-chat-key", from: n, frames: 6) { app.typeKey("j", modifierFlags: .command) }
+        app.terminate()
+    }
+
+    @MainActor func testDecisionBarByKey() async throws {
+        try guardCapture()
+        let app = launch(try await Pool.fresh("gtm"), open: "decision/d1")
+        waitExists(app.el("decision.change"), timeout: 20)
+        try await still(app, seconds: 2)
+        _ = burst(app, "decision-chat-key", frames: 6) { app.typeKey("j", modifierFlags: .command) }
+        app.terminate()
+    }
+
+    /// The chat's scroll: to someone else's message (the Manager answers a question), then to the person's own (a note
+    /// the Manager does not answer). The thread is filled first so that each new message needs a scroll.
+    @MainActor private func chatWithAThread() async throws -> XCUIApplication {
+        let app = launch(try await Pool.fresh("gtm"))
+        waitExists(app.el("brief.page"), timeout: 20)
+        app.typeKey("j", modifierFlags: .command)
+        let composer = app.el("chat.composer")
+        waitExists(composer)
+        for question in ["What is stuck today?", "What waits for me before noon?", "Which decision is due first?", "Who is on the webinar promo?"] {
+            composer.click()
+            app.typeText(question)
+            app.typeKey(.return, modifierFlags: [])
+            try await Task.sleep(for: .seconds((Double(slow) ?? 4) * 0.3 + 2))
+        }
+        composer.click()
+        return app
+    }
+
+    @MainActor func testChatScrollToAReply() async throws {
+        try guardCapture()
+        let app = try await chatWithAThread()
+        app.typeText("What did Paid change overnight?")
+        _ = burst(app, "chat-reply") { app.typeKey(.return, modifierFlags: []) }
+        app.terminate()
+    }
+
+    @MainActor func testChatScrollToOwnMessage() async throws {
+        try guardCapture()
+        let app = try await chatWithAThread()
+        app.typeText("The call notes are done.")
+        _ = burst(app, "chat-own", frames: 8) { app.typeKey(.return, modifierFlags: []) }
         app.terminate()
     }
 
