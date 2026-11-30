@@ -204,7 +204,7 @@ export type OpArgs = {
   "signin.code": z.output<typeof SignInCodeArgs>;
   "signin.status": z.output<typeof SignInIdArgs>;
   "signin.cancel": z.output<typeof SignInIdArgs>;
-  "session.create": { as: { personId: string }; title: string; cwd?: string; engine: "claude" | "pty"; account?: string; model?: string; effort?: string; permissionMode?: string; prompt?: string; cols?: number; rows?: number };
+  "session.create": { as: { personId: string }; title: string; cwd?: string; engine: "claude" | "pty"; account?: string; model?: string; effort?: string; permissionMode?: string; prompt?: string; cols?: number; rows?: number; resume?: string };
   "session.list": { as: { personId: string } };
   "session.get": { as: { personId: string }; sessionId: string };
   "session.send": { as: { personId: string }; sessionId: string; text: string };
@@ -598,6 +598,8 @@ export const OP_ARGS = {
     permissionMode: z.exactOptional(sessionWord()), prompt: z.exactOptional(sessionText()),
     cols: z.exactOptional(z.int().check(z.gte(1), z.lte(1000))),
     rows: z.exactOptional(z.int().check(z.gte(1), z.lte(1000))),
+    // A Claude Code session to continue. The daemon uses it as the session id and passes `--resume`.
+    resume: z.exactOptional(z.uuid()),
   }),
   "session.list": z.object({ as: person() }),
   "session.get": z.object({ as: person(), sessionId: sessionId() }),

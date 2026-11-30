@@ -50,7 +50,7 @@ export const EFFECT_FIELDS: { readonly [O in OpName]?: readonly string[] } = {
   "connections.revoke": ["version", "name"],
   "connections.narrow": ["version", "name", "action", "budget", "deny"],
   "signin.start": ["id", "runtime", "account", "create"],
-  "session.create": ["as", "title", "cwd", "engine", "account", "model", "effort", "permissionMode", "prompt"],
+  "session.create": ["as", "title", "cwd", "engine", "account", "model", "effort", "permissionMode", "prompt", "resume"],
   "session.send": ["sessionId", "text"],
   "session.answer": ["sessionId", "actionId", "answer"],
   "session.interrupt": ["sessionId"],
