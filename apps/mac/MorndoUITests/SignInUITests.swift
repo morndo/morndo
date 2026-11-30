@@ -6,7 +6,9 @@
 import Foundation
 import XCTest
 
-/// A stand-in in auth mode, with its test controls (`/__auth/revoke`, `/__auth/step-up-next`, `/__auth/log`).
+/// A stand-in in auth mode, with its test controls (`/__auth/revoke`, `/__auth/step-up-next`, `/__auth/log`). On the
+/// main actor, as the tests that use it are.
+@MainActor
 struct AuthStandin {
     let helper: Helper
 
@@ -15,10 +17,15 @@ struct AuthStandin {
     /// How the window names this hub: its host and port.
     var name: String { "\(url.host() ?? ""):\(url.port ?? 0)" }
 
-    static func start(module: String = "gtm") throws -> AuthStandin {
-        AuthStandin(helper: try Helper(script: "standin-auth.mjs", arguments: [
+    /// A fresh stand-in, stopped when `test` ends, passed or failed: an async test that fails stops where it failed and
+    /// runs none of its defers, but XCTest runs the teardown blocks.
+    static func start(module: String = "gtm", for test: XCTestCase) throws -> AuthStandin {
+        let helper = try Helper(script: "standin-auth.mjs", arguments: [
             Helper.root.appending(path: "apps/cockpit-standin/src/main.ts").path, "--module", module,
-        ]))
+        ])
+        let stopper = Stopper(helper)
+        test.addTeardownBlock { stopper.stop() }
+        return AuthStandin(helper: helper)
     }
 
     func control(_ name: String) async throws {
@@ -36,13 +43,18 @@ struct AuthStandin {
     func stop() { helper.stop() }
 }
 
+/// Stops a helper from a teardown block; `Process.terminate()` may be sent from any thread.
+private final class Stopper: @unchecked Sendable {
+    private let helper: Helper
+    init(_ helper: Helper) { self.helper = helper }
+    func stop() { helper.stop() }
+}
+
 final class SignInUITests: XCTestCase {
-    private var standin: AuthStandin?
     /// This run's own Keychain service: the app's items, and another run's, are never touched.
     private let service = "com.morndo.Morndo.ui-tests.\(UUID().uuidString)"
 
     override func setUp() { continueAfterFailure = false }
-    override func tearDown() { standin?.stop() }
 
     @MainActor private func launch(_ standin: AuthStandin) -> XCUIApplication {
         let app = XCUIApplication()
@@ -65,7 +77,7 @@ final class SignInUITests: XCTestCase {
     }
 
     /// Polls the stand-in's log until the condition holds.
-    private func logWhen(_ standin: AuthStandin, timeout: TimeInterval = 10, _ holds: ([String: Any]) -> Bool) async throws -> [String: Any] {
+    @MainActor private func logWhen(_ standin: AuthStandin, timeout: TimeInterval = 10, _ holds: ([String: Any]) -> Bool) async throws -> [String: Any] {
         let deadline = Date().addingTimeInterval(timeout)
         var log = try await standin.log()
         while !holds(log), Date() < deadline {
@@ -76,8 +88,7 @@ final class SignInUITests: XCTestCase {
     }
 
     @MainActor func testSigningInThroughTheHookOpensTheHub() async throws {
-        let standin = try AuthStandin.start()
-        self.standin = standin
+        let standin = try AuthStandin.start(for: self)
         let app = launch(standin)
         waitExists(app.el("signin.page"), timeout: 20)
         XCTAssertFalse(app.el("signin.line").exists, "never signed in here: the address and Sign in, no line")
@@ -94,8 +105,7 @@ final class SignInUITests: XCTestCase {
     }
 
     @MainActor func testARevokedSessionSignsOutWithItsLineAndOpensNoSheet() async throws {
-        let standin = try AuthStandin.start()
-        self.standin = standin
+        let standin = try AuthStandin.start(for: self)
         let app = launch(standin)
         signIn(app, standin)
         try await standin.control("revoke")
@@ -108,8 +118,7 @@ final class SignInUITests: XCTestCase {
     }
 
     @MainActor func testAStepUpThenTheCommandIsSentAgainWithItsOwnKey() async throws {
-        let standin = try AuthStandin.start()
-        self.standin = standin
+        let standin = try AuthStandin.start(for: self)
         let app = launch(standin)
         signIn(app, standin)
         app.el("sidebar.settings").click()
@@ -132,8 +141,7 @@ final class SignInUITests: XCTestCase {
     }
 
     @MainActor func testSignOutFromSettings() async throws {
-        let standin = try AuthStandin.start()
-        self.standin = standin
+        let standin = try AuthStandin.start(for: self)
         let app = launch(standin)
         signIn(app, standin)
         app.el("sidebar.settings").click()
