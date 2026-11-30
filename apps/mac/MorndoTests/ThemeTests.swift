@@ -307,6 +307,29 @@ struct ThemeColorTests {
         #expect(state.colors == ThemeColors.derive(hue: 250, strength: 55))
     }
 
+    @Test func theSidebarsGlassFollowsADragAndAnAppliedChoiceBeforeTheHubAnswers() async {
+        let (model, hub, _) = await started(theme: "moss")
+        #expect(model.sidebarInk.glass == 0.5)
+        model.previewTheme(.glass(100))
+        #expect(model.sidebarInk.glass == 1, "the drag's preview")
+        model.previewTheme(nil)
+        #expect(model.sidebarInk.glass == 0.5)
+        hub.actDelay = .milliseconds(300)
+        let sending = Task { await model.setTheme(.glass(70)) }
+        for _ in 0..<100 where model.sidebarInk.glass != 0.7 { try? await Task.sleep(for: .milliseconds(5)) }
+        #expect(model.sidebarInk.glass == 0.7, "the choice applied before the hub has answered")
+        await sending.value
+    }
+
+    @Test func aChoiceTheHubKeptStaysWhenTheReReadFails() async {
+        let (model, hub, state) = await started()
+        hub.fail(Path.workspace, HubFailure.unreachable("offline"))
+        await model.setTheme(.choose(.rose))
+        #expect(model.theme?.id == .rose, "the hub accepted it; only the re-read failed")
+        #expect(state.colors != .ink)
+        #expect(model.toast == nil)
+    }
+
     @Test func choosingTheThemeInUseSendsNothing() async {
         let (model, hub, _) = await started(theme: "moss")
         let count = hub.sent.count

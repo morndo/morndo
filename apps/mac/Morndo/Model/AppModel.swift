@@ -295,6 +295,7 @@ final class AppModel {
             guard self.session == session else { return }
             workspace = next
             workspaceReadFailure = nil
+            if themeSends == 0, themeHere != nil { themeHere = nil; showTheme() }
             if chatDocked && !chatOpen {
                 chat.open(page)
                 chatOpen = true
@@ -731,6 +732,9 @@ final class AppModel {
     /// The workspace's colour, Strength and Glass: what the person just chose here, else what the hub keeps.
     var theme: Cockpit.Theme? { themePreview ?? themeHere ?? workspace?.workspace.theme }
 
+    /// The sidebar's glass: from the colour in force, so it moves with a drag and an applied choice as the rest does.
+    var sidebarInk: SidebarInk { SidebarInk(theme: theme) }
+
     /// The theme the hub holds, or the person's last choice that is still on its way to it: what a change starts from.
     private var committedTheme: Cockpit.Theme? { themeHere ?? workspace?.workspace.theme }
 
@@ -758,8 +762,10 @@ final class AppModel {
         themeSends += 1
         showTheme()
         let session = self.session
+        var kept = false
         do {
             _ = try await hub.send(.prefsSet(.init(theme: patch)))
+            kept = true
         } catch {
             if session == self.session {
                 show(toast: (error as? HubFailure)?.words(record: "setting") ?? "The hub cannot be reached.")
@@ -767,7 +773,8 @@ final class AppModel {
         }
         if session == self.session { await refresh(.workspace) }
         themeSends -= 1
-        if themeSends == 0 {
+        // A choice the hub kept stays when the re-read fails: the next read that succeeds hands over to the hub's.
+        if themeSends == 0, !(kept && workspaceReadFailure != nil) {
             themeHere = nil
             showTheme()
         }

@@ -20,7 +20,7 @@ enum SidebarFrame {
 struct SidebarPane: View {
     let model: AppModel
 
-    private var ink: SidebarInk { SidebarInk(theme: model.workspace?.workspace.theme) }
+    private var ink: SidebarInk { model.sidebarInk }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
