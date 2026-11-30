@@ -2,9 +2,11 @@
 // that is set, and the stand-in otherwise. With the stand-in, the queue checks stay as they are and the
 // folder-trust keys are rehearsed. With a real CLI, the same drill also keeps a made-up word across both
 // directions and accepts a second note while a question is open. The first step is the command.
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { afterAll, describe, expect, it } from "vitest";
 import { FleetOpFailed } from "@morndo/fleet-client";
 import {
@@ -16,7 +18,7 @@ import { claudeWrapper, nextSessionEvent, pathWithSessiond, startRealSessiond, t
 import { resumed, runsOf } from "./manager-office.ts";
 import {
   ASK_TOOL, ASK_WORD, WAITING_NOTE, WORD, askedQuestion, askPaneForWord, bothHandled,
-  claudeConfigDir, openRealWindow, openStandInWindow, replyText, sessionReady, watchSession, type SessionWatch,
+  claudeEnvNames, openRealWindow, openStandInWindow, replyText, reportCliFolders, sessionReady, watchSession, type SessionWatch,
 } from "./manager-switch-live.ts";
 
 const NODE = "pc";
@@ -40,14 +42,15 @@ function shellQuote(s: string): string {
   return `'${s.replaceAll("'", `'\\''`)}'`;
 }
 
-// What `lane.start` runs on the way back. The session file goes in the agent's own directory: the tmux
-// server was not started with that HOME. MORNDO_CLAUDE_BIN, when set, is the program; otherwise the stand-in pane.
+// What `lane.start` runs on the way back. The stand-in writes its session file in the agent's directory.
+// A real program keeps the home it was started with, so it stays signed in.
 function paneClaude(dir: string, claudeHome: string): string {
   mkdirSync(dir, { recursive: true });
   const script = join(dir, "claude");
   const claudeDir = shellQuote(join(claudeHome, ".claude"));
+  const unset = claudeEnvNames().map(name => `unset ${name}`).join("\n");
   const run = CLAUDE_BIN
-    ? `export HOME=${shellQuote(claudeHome)}\nexport CLAUDE_CONFIG_DIR=${claudeDir}\nexec ${shellQuote(CLAUDE_BIN)} "$@"`
+    ? `${unset}\nexec ${shellQuote(CLAUDE_BIN)} "$@"`
     : `exec ${shellQuote(process.execPath)} --no-warnings ${shellQuote(FAKE_CLAUDE)} "$PWD" --claude=${claudeDir} --session="\${resume:-auto}" --tmux-session=qa`;
   const body = `#!/bin/sh
 resume=""
@@ -76,6 +79,53 @@ function isOk(value: unknown): boolean {
   return typeof value === "object" && value !== null && (value as { ok?: boolean }).ok === true;
 }
 
+function psField(pid: number, field: "ppid" | "pgid" | "command"): string {
+  try { return execFileSync("ps", ["-o", `${field}=`, "-p", String(pid)], { encoding: "utf8" }).trim(); }
+  catch { return ""; }
+}
+
+function descendants(pid: number): number[] {
+  try {
+    return execFileSync("pgrep", ["-P", String(pid)], { encoding: "utf8" })
+      .split("\n").map(line => Number(line.trim())).filter(n => Number.isInteger(n) && n > 1);
+  } catch { return []; }
+}
+
+function killTree(pid: number, seen = new Set<number>()): void {
+  if (pid <= 1 || pid === process.pid || seen.has(pid)) return;
+  seen.add(pid);
+  for (const child of descendants(pid)) killTree(child, seen);
+  const group = Number(psField(pid, "pgid"));
+  const ours = Number(psField(process.pid, "pgid"));
+  if (group === pid && group !== ours) { try { process.kill(-pid, "SIGKILL"); } catch { /* not a group leader anymore */ } }
+  try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
+}
+
+function owned(pid: number): boolean {
+  return /morndo-keeper|fake-claude|claude/.test(psField(pid, "command"));
+}
+
+function killOwned(pid: number): void {
+  const parent = Number(psField(pid, "ppid"));
+  if (parent > 1 && owned(parent)) killTree(parent);
+  else if (owned(pid)) killTree(pid);
+}
+
+function panePids(tmux: TmuxServer | undefined): number[] {
+  if (!tmux) return [];
+  try {
+    return tmux.run("list-panes", "-a", "-F", "#{pane_pid}")
+      .split("\n").map(line => Number(line.trim())).filter(n => Number.isInteger(n) && n > 1);
+  } catch { return []; }
+}
+
+function pidOf(got: unknown): number {
+  const outer = typeof got === "object" && got !== null ? got as { session?: { pid?: unknown }; pid?: unknown } : {};
+  const inner = outer.session ?? outer;
+  const pid = typeof inner === "object" && inner !== null ? (inner as { pid?: unknown }).pid : undefined;
+  return typeof pid === "number" && pid > 1 ? pid : 0;
+}
+
 function sessionBody(got: unknown): { sessionId: string; cwd: string } {
   const outer = typeof got === "object" && got !== null ? got as { session?: { sessionId?: unknown; cwd?: unknown }; sessionId?: unknown; cwd?: unknown } : {};
   const inner = outer.session ?? outer;
@@ -86,15 +136,54 @@ function sessionBody(got: unknown): { sessionId: string; cwd: string } {
 }
 
 describe("the manager switch command", () => {
-  const started: { fleet?: Fleet; agent?: Agent; daemon?: LiveDaemon; tmux?: TmuxServer; command: ChildProcess | null; watch: SessionWatch | null } = { command: null, watch: null };
-  afterAll(async () => {
-    started.watch?.stop();
-    started.command?.kill("SIGTERM");
-    await started.daemon?.stop();
-    await started.agent?.stop();
-    await started.tmux?.kill();
-    await stopAll();
-  });
+  const started: {
+    fleet?: Fleet; agent?: Agent; daemon?: LiveDaemon; tmux?: TmuxServer;
+    command: ChildProcess | null; watch: SessionWatch | null; sessionId?: string; reaped?: boolean;
+  } = { command: null, watch: null };
+
+  async function reap(): Promise<void> {
+    if (started.reaped) return;
+    started.reaped = true;
+    try {
+      if (CLAUDE_BIN) reportCliFolders();
+      started.watch?.stop();
+      started.watch = null;
+      const command = started.command;
+      started.command = null;
+      if (command && command.exitCode === null) {
+        const exited = new Promise<void>(resolve => command.once("exit", () => resolve()));
+        try { command.kill("SIGTERM"); } catch { /* already gone */ }
+        await Promise.race([exited, delay(1000)]);
+        if (command.pid && command.exitCode === null) killTree(command.pid);
+      }
+      const panes = panePids(started.tmux);
+      let sessionPid = 0;
+      if (started.sessionId && started.daemon) {
+        try {
+          const got = await Promise.race([
+            started.daemon.call("session.get", { sessionId: started.sessionId }).catch(() => null),
+            delay(1000).then(() => null),
+          ]);
+          sessionPid = pidOf(got);
+        } catch { /* the session is already gone */ }
+        try {
+          await Promise.race([
+            started.daemon.call("session.stop", { sessionId: started.sessionId, force: true }).catch(() => undefined),
+            delay(2000),
+          ]);
+        } catch { /* already stopped */ }
+      }
+      if (sessionPid) killOwned(sessionPid);
+      for (const pid of panes) killTree(pid);
+      try { await started.daemon?.stop(); } catch { /* already gone */ }
+      try { await started.agent?.stop(); } catch { /* already gone */ }
+      try { await started.tmux?.kill(); } catch { /* already gone */ }
+    } finally {
+      await stopAll();
+    }
+  }
+
+  afterAll(() => reap());
 
   it("moves a window to a session and back", async () => {
     const probe = spawnSync(process.execPath, ["--no-warnings", AGENT_MAIN, "manager"], { encoding: "utf8", timeout: 15_000 });
@@ -112,11 +201,9 @@ describe("the manager switch command", () => {
     writeFileSync(policyPath, `${JSON.stringify(policy, null, 2)}\n`, { mode: 0o600 });
     const home = tempDir("morndo-sd-");
     const logDir = join(home, "fake-log");
-    // A real CLI's session process takes the daemon's HOME. That home is the agent's, the same config
-    // directory the window writes, so resume reads the conversation the window started.
+    // A real CLI keeps the account home, so it stays signed in and writes the transcript there.
     const daemon = started.daemon = await startRealSessiond({
-      home: CLAUDE_BIN ? agent.home : home, dataDir: join(home, "data"), logDir, claudeBin: CLAUDE_BIN ?? claudeWrapper(join(home, "bin")),
-      ...(CLAUDE_BIN ? { overlay: { CLAUDE_CONFIG_DIR: claudeConfigDir(agent.home) }, drop: ["ZDOTDIR"] } : {}),
+      home: CLAUDE_BIN ? homedir() : home, dataDir: join(home, "data"), logDir, claudeBin: CLAUDE_BIN ?? claudeWrapper(join(home, "bin")),
     });
     await agent.run(undefined, {
       env: {
@@ -131,6 +218,7 @@ describe("the manager switch command", () => {
       : await openStandInWindow(tmux, fleet.client, NODE, agent.home);
     shellLane(tmux, { window: "keep", session: "qa" });
     const sessionId = lane.sessionId ?? "";
+    started.sessionId = sessionId;
     expect(sessionId).toMatch(/^[0-9a-f-]{36}$/);
     const folder = realpathSync(lane.dir);
     await until("the manager window is the one claimant", async () => {

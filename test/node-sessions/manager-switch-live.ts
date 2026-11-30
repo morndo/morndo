@@ -1,9 +1,12 @@
-// What a real CLI run of the manager switch has to keep, and the folder-trust keys the stand-in can rehearse.
-// The stand-in pane draws the recorded trust dialog and trusts on Down then Enter. A real CLI is answered the
-// same way when that dialog is the one on screen. Nothing here starts the real CLI; the drill does, and only
+// What a real CLI run of the manager switch has to keep, and the folder-trust keys.
+// The stand-in pane draws a recorded trust dialog that never moves its marker, and trusts on Down then Enter.
+// A real CLI draws that dialog before it reads keys and drops a key sent in between, so Down is sent until
+// "Yes, I trust this folder" is marked, then Enter, and a key that changes nothing is sent again once a second.
+// Enter is never sent while "No, exit" is marked. Nothing here starts the real CLI; the drill does, and only
 // when MORNDO_CLAUDE_BIN is set.
 import { createConnection, type Socket } from "node:net";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { inputBoxOnScreen } from "@morndo/node-ops";
@@ -48,6 +51,14 @@ function yesMarked(screen: string): boolean {
   });
 }
 
+function markedLine(screen: string): string {
+  return screen.split("\n").map(line => line.trim()).find(line => /^[❯>]/.test(line)) ?? "";
+}
+
+function noMarked(screen: string): boolean {
+  return /^[❯>]\s*no\b/i.test(markedLine(screen));
+}
+
 function working(screen: string): boolean {
   return /esc to interrupt/i.test(screen) || /Working/.test(screen);
 }
@@ -68,8 +79,8 @@ export function wordBelowQuestion(screen: string): boolean {
   return at >= 0 && lines.slice(at + 1).some(line => line.includes(WORD));
 }
 
-// Down moves the recorded dialog from "No, exit" onto "Yes, I trust this folder"; Enter confirms it.
-// A dialog that already marks the trust choice is confirmed without moving. A box that is already up is left alone.
+// The stand-in's recorded dialog trusts on Down then Enter and never moves the marker, so this does not wait
+// for "Yes" to become the marked line. A box that is already up is left alone.
 export async function acceptFolderTrust(tmux: TmuxServer, paneId: string, ms = 60_000): Promise<void> {
   const screen = () => capture(tmux, paneId);
   await until("the folder-trust prompt or the input box", () => {
@@ -87,6 +98,35 @@ export async function acceptFolderTrust(tmux: TmuxServer, paneId: string, ms = 6
     const shown = screen();
     return inputBoxOnScreen(shown) && !trusting(shown);
   }, 30_000);
+}
+
+const KEY_AGAIN_MS = 1000;
+
+// Down until "Yes, I trust this folder" is the marked line, then Enter. A key that leaves the screen as it
+// was is sent again once a second. Enter while "No, exit" is marked would leave the program.
+async function acceptRealTrust(tmux: TmuxServer, paneId: string, ms: number): Promise<void> {
+  const screen = () => capture(tmux, paneId);
+  const deadline = performance.now() + ms;
+  let previous = "";
+  let sentAt = 0;
+  while (performance.now() < deadline) {
+    const shown = screen();
+    if (shown !== "" && inputBoxOnScreen(shown) && !trusting(shown)) return;
+    if (!trusting(shown)) {
+      await delay(50);
+      continue;
+    }
+    const view = `trust:${markedLine(shown)}`;
+    if (view === previous && sentAt !== 0 && performance.now() - sentAt < KEY_AGAIN_MS) {
+      await delay(50);
+      continue;
+    }
+    tmux.run("send-keys", "-t", paneId, yesMarked(shown) && !noMarked(shown) ? "Enter" : "Down");
+    previous = view;
+    sentAt = performance.now();
+    await delay(50);
+  }
+  throw new Error(`timed out after ${ms} ms waiting to trust the folder\n${screen().slice(-1500)}`);
 }
 
 export function typeIntoPane(tmux: TmuxServer, target: string, text: string): void {
@@ -123,29 +163,126 @@ export async function openStandInWindow(tmux: TmuxServer, client: FleetClient, n
   return { paneId, dir, sessionId, transcript: join(claude, "projects", "-qa", `${sessionId}.jsonl`) };
 }
 
-// The window and the session daemon share this config directory: the node's inventory reads it, and resume
-// reads the conversation the window wrote there.
-export function claudeConfigDir(agentHome: string): string {
-  const dir = join(agentHome, ".claude");
-  mkdirSync(dir, { recursive: true });
-  return dir;
+// Names a parent Claude session would otherwise point at its own config. HOME is left as it is.
+export function claudeEnvNames(): string[] {
+  return Object.keys(process.env).filter(name => /^CLAUDE[A-Z0-9_]*$/.test(name));
+}
+
+const cliFolders: string[] = [];
+let reported = false;
+let bridged: { agentHome: string; folder: string } | null = null;
+
+function rememberCliFolder(folder: string): void {
+  if (folder !== "" && !cliFolders.includes(folder)) cliFolders.push(folder);
+}
+
+// One line at the end of a real run: the working directory and the transcript directory, so those transcripts can be purged.
+export function reportCliFolders(): void {
+  if (reported) return;
+  reported = true;
+  if (cliFolders.length === 0) return;
+  process.stdout.write(`cli folders:\n${cliFolders.join("\n")}\n`);
+}
+
+// Claude Code's project directory is the working directory with every other character written as "-".
+function encodeFolder(folder: string): string {
+  return folder.replace(/[^a-zA-Z0-9]/g, "-");
+}
+
+function folderEncodings(folder: string): string[] {
+  let real = folder;
+  try { real = realpathSync(folder); } catch { /* the path as given */ }
+  const names = [encodeFolder(real)];
+  const given = encodeFolder(folder);
+  if (given !== names[0]) names.push(given);
+  return names;
+}
+
+function linkExact(at: string, to: string): void {
+  try {
+    if (lstatSync(at).isSymbolicLink() && readlinkSync(at) === to) return;
+    return;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return;
+  }
+  try { symlinkSync(to, at); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
+}
+
+// The account home holds the transcript. The rig's project directory for this folder is a link to that one
+// directory, created first when it is missing. The inventory reads sessions/<pid>.json for the pane's session
+// id, so the one session file whose cwd is this folder is linked too. Nothing else under the account's Claude folder is.
+function linkDrillTranscript(agentHome: string, folder: string): string {
+  bridged = { agentHome, folder };
+  const projects = join(homedir(), ".claude", "projects");
+  let first = "";
+  for (const enc of folderEncodings(folder)) {
+    const realDir = join(projects, enc);
+    mkdirSync(realDir, { recursive: true });
+    mkdirSync(join(agentHome, ".claude", "projects"), { recursive: true });
+    linkExact(join(agentHome, ".claude", "projects", enc), realDir);
+    rememberCliFolder(realDir);
+    if (first === "") first = realDir;
+  }
+  linkDrillSession();
+  return first;
+}
+
+function folderNames(folder: string): Set<string> {
+  const names = new Set<string>([folder]);
+  if (folder.endsWith("/") && folder !== "/") names.add(folder.slice(0, -1));
+  try { names.add(realpathSync(folder)); } catch { /* the path as given */ }
+  return names;
+}
+
+function linkDrillSession(): void {
+  if (!bridged) return;
+  const { agentHome, folder } = bridged;
+  const wanted = folderNames(folder);
+  const realSessions = join(homedir(), ".claude", "sessions");
+  if (!existsSync(realSessions)) return;
+  const rigSessions = join(agentHome, ".claude", "sessions");
+  mkdirSync(rigSessions, { recursive: true });
+  let names: string[] = [];
+  try { names = readdirSync(realSessions); } catch { return; }
+  for (const name of names) {
+    if (!name.endsWith(".json")) continue;
+    const src = join(realSessions, name);
+    let cwd = "";
+    try {
+      const data = JSON.parse(readFileSync(src, "utf8")) as { cwd?: unknown };
+      if (typeof data.cwd !== "string" || data.cwd === "") continue;
+      cwd = data.cwd;
+    } catch { continue; }
+    const resolved = folderNames(cwd);
+    if ([...resolved].every(path => !wanted.has(path))) continue;
+    linkExact(join(rigSessions, name), src);
+  }
+}
+
+function realCliArgv(bin: string): string[] {
+  return ["env", ...claudeEnvNames().flatMap(name => ["-u", name]), bin];
 }
 
 export async function openRealWindow(tmux: TmuxServer, client: FleetClient, node: string, agentHome: string, bin: string): Promise<Opened> {
   const dir = tempDir("morndo-lane-");
-  const config = claudeConfigDir(agentHome);
-  const paneId = openPane(tmux, dir, ["env", `HOME=${agentHome}`, `CLAUDE_CONFIG_DIR=${config}`, bin]);
-  await acceptFolderTrust(tmux, paneId, 90_000);
+  rememberCliFolder(realpathSync(dir));
+  const transcript = linkDrillTranscript(agentHome, dir);
+  const paneId = openPane(tmux, dir, realCliArgv(bin));
+  await acceptRealTrust(tmux, paneId, 90_000);
   typeIntoPane(tmux, paneId, REMEMBER);
   const sessionId = await until("the reply OK and the pane's session id", async () => {
+    linkDrillSession();
     if (!repliedOk(capture(tmux, paneId))) return "";
     return paneSessionId(client, node, "manager");
   }, 120_000);
-  return { paneId, dir, sessionId, transcript: join(config, "projects") };
+  return { paneId, dir, sessionId, transcript };
 }
 
 export async function askPaneForWord(tmux: TmuxServer, target: string): Promise<void> {
-  await acceptFolderTrust(tmux, target, 90_000);
+  linkDrillSession();
+  await acceptRealTrust(tmux, target, 90_000);
   await until("the resumed window's input box", () => {
     const shown = capture(tmux, target);
     return inputBoxOnScreen(shown) && !working(shown);

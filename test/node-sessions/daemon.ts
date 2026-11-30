@@ -170,8 +170,7 @@ function rpc(socketPath: string, method: string, params: Record<string, unknown>
 
 export async function startRealSessiond(o: {
   home: string; dataDir: string; logDir: string; claudeBin: string;
-  // Added to the daemon's environment after the usual scrub. A real CLI run sets CLAUDE_CONFIG_DIR here so the
-  // session process and the window share one config directory. `drop` removes names the scrub would have kept.
+  // Added to the daemon's environment after the usual scrub. `drop` removes names the scrub would have kept.
   overlay?: Record<string, string>; drop?: string[];
 }): Promise<LiveDaemon> {
   const bin = sessionsBin();
