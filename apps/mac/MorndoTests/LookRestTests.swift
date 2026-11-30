@@ -5,6 +5,42 @@ import Foundation
 import Testing
 @testable import Morndo
 
+/// A development decision proves itself: its proof is a section of its own, from the decision's own data.
+struct DecisionProofTests {
+    @Test func aDecisionWithProofHasTheProofSectionAfterItsContext() {
+        let view = Fixture.decode(Cockpit.DecisionView.self, "decision-dev-d1")
+        #expect(view.proof?.items.map(\.label) == ["Tests", "Fresh review", "Run on staging", "Checks"])
+        #expect(DecisionModel.sections(of: view) == [.context, .proof, .scenarios, .suggestion, .nextSteps])
+        let numbers = Fixture.decode(Cockpit.DecisionView.self, "decision-d1")
+        #expect(!DecisionModel.sections(of: numbers).contains(.proof), "a decision without proof has none: nothing is invented")
+    }
+
+    @Test func aReferenceAndAChangesSizeAreSetInTheMonospacedFace() {
+        #expect(DecisionModel.proofPartIsCode("#412"))
+        #expect(DecisionModel.proofPartIsCode("9 files, +312 \u{2212}87"))
+        #expect(!DecisionModel.proofPartIsCode("No database change"))
+        #expect(!DecisionModel.proofPartIsCode("Rollback tried on staging: 2 minutes"))
+    }
+}
+
+/// A serif page title's lines balanced as CSS's `text-wrap: balance` sets them.
+struct BalancedLinesTests {
+    /// A made-up text of `length` points on lines of 44 points.
+    func height(_ length: CGFloat) -> (CGFloat) -> CGFloat {
+        { width in (length / width).rounded(.up) * 44 }
+    }
+
+    @Test func theNarrowestWidthThatKeepsTheNumberOfLines() {
+        let two = BalancedLines.balancedWidth(760, height: height(900))
+        #expect(abs(two - 450) <= 0.25, "two lines of about equal length (\(two))")
+        let one = BalancedLines.balancedWidth(760, height: height(500))
+        #expect(abs(one - 500) <= 0.25, "one line: its own length (\(one))")
+        let three = BalancedLines.balancedWidth(760, height: height(1700))
+        #expect(abs(three - 1700.0 / 3) <= 0.25, "three lines (\(three))")
+        #expect(BalancedLines.balancedWidth(0, height: height(900)) == 0)
+    }
+}
+
 /// A long conversation draws its newest turns, and earlier ones a batch at a time as the reader nears the top.
 struct TimelineWindowTests {
     let ids = (1...100).map { "turn-\($0)" }

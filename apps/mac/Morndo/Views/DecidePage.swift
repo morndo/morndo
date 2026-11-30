@@ -146,27 +146,13 @@ struct DecisionPage: View {
                 Text("\u{B7}")
                 Text("\(view.position.index) of \(view.position.of)")
             }
-            .style(Styles.meta)
-            Text(view.title).style(Styles.h1)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityAddTraits(.isHeader)
+            .font(Fonts.sans(Tokens.FontSize.fsXs)).foregroundStyle(Palette.muted)
+            PageTitle(text: view.title)
                 .accessibilityIdentifier("decision.title")
             if let provenance = view.provenance {
-                Text(provenanceLine(provenance))
-                    .style(Styles.meta)
+                ProvenanceLine(provenance: provenance, checked: view.proof != nil && view.numbers.isEmpty ? "proof" : "numbers")
             }
         }
-    }
-
-    /// "Part of the lane Search budget shift · written by Paid buyer · numbers checked by the Manager at 07:05"
-    private func provenanceLine(_ provenance: Cockpit.Provenance) -> AttributedString {
-        var line = AttributedString("Part of the lane ")
-        var lane = AttributedString(provenance.laneTitle)
-        lane.foregroundColor = Palette.text
-        lane.underlineStyle = .single
-        line += lane
-        line += AttributedString(" \u{B7} written by \(provenance.writtenBy) \u{B7} numbers checked by \(provenance.checkedBy) at \(Clock.hourMinute(provenance.checkedAt) ?? "")")
-        return line
     }
 
     @ViewBuilder
@@ -178,6 +164,20 @@ struct DecisionPage: View {
                 Prose(text: view.context ?? "").frame(maxWidth: Tokens.Size.wRead, alignment: .leading)
             }
             .landmark("decision.section.context", label: "Context")
+        case .proof:
+            if let proof = view.proof {
+                VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
+                    SectionLabel(number: number, title: "Proof")
+                    if !proof.items.isEmpty {
+                        StatGrid(minimum: DecisionLayout.statMinimumWidth(labels: proof.items.map(\.label), values: proof.items.map(StatBox.value))) {
+                            ForEach(Array(proof.items.enumerated()), id: \.offset) { _, stat in StatBox(stat: stat, id: "decision.proof.item") }
+                        }
+                    }
+                    if !proof.meta.isEmpty { ProofMeta(parts: proof.meta) }
+                    if let unchecked = proof.unchecked { NotChecked(text: unchecked) }
+                }
+                .landmark("decision.section.proof", label: "Proof")
+            }
         case .numbers:
             VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
                 SectionLabel(number: number, title: "Numbers")
@@ -232,6 +232,7 @@ struct DecisionPage: View {
 /// line box (the page's 1.45, the value's 1.15). Its row's height.
 private struct StatBox: View {
     let stat: Cockpit.Stat
+    var id = "decision.number"
 
     /// CSS's half-leading: what a line box adds above and below a face's own line height.
     private static let label = Fonts.lineSpacing(size: Tokens.FontSize.fsXs, multiple: Tokens.LineHeight.lhUi)
@@ -254,7 +255,7 @@ private struct StatBox: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(RoundedRectangle(cornerRadius: Tokens.Radius.rLg).fill(Palette.surface))
         .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("decision.number")
+        .accessibilityIdentifier(id)
     }
 
     static func value(_ stat: Cockpit.Stat) -> String {
@@ -333,6 +334,77 @@ private struct DecisionStanding: View {
     }
 }
 
+/// Where the decision comes from (`p.meta` under the title): "Part of the lane Search budget shift", who wrote it, who
+/// checked its numbers (or its proof) and when; the parts 7 points apart around their dots, as the mock-up's flex row.
+private struct ProvenanceLine: View {
+    let provenance: Cockpit.Provenance
+    /// "numbers", or "proof" for a decision that proves itself with tests and checks.
+    let checked: String
+
+    var body: some View {
+        let time = Clock.hourMinute(provenance.checkedAt).map { " at \($0)" } ?? ""
+        let row = HStack(spacing: 7) {
+            Text("Part of the lane")
+            Text(provenance.laneTitle).font(Fonts.sans(Tokens.FontSize.fsXs, weight: 500)).foregroundStyle(Palette.text).underline(true, color: Palette.text)
+            Text("\u{B7}")
+            Text("written by \(provenance.writtenBy)")
+            Text("\u{B7}")
+            Text("\(checked) checked by \(provenance.checkedBy)\(time)")
+        }
+        .lineLimit(1)
+        ViewThatFits(in: .horizontal) {
+            row
+            Text("Part of the lane \(provenance.laneTitle) \u{B7} written by \(provenance.writtenBy) \u{B7} \(checked) checked by \(provenance.checkedBy)\(time)")
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .font(Fonts.sans(Tokens.FontSize.fsXs)).foregroundStyle(Palette.muted)
+        .lineBox(size: Tokens.FontSize.fsXs, multiple: Tokens.LineHeight.lhUi)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("decision.provenance")
+    }
+}
+
+/// What a decision's proof rests on, under its boxes (`p.meta`): the pull request, the change's size, what else holds;
+/// a reference ("#412") and a change count ("+312 −87") in the monospaced face, as the mock-up sets them.
+private struct ProofMeta: View {
+    let parts: [String]
+
+    var body: some View {
+        FlowLayout(spacing: 7) {
+            ForEach(Array(parts.enumerated()), id: \.offset) { index, part in
+                if index > 0 { Text("\u{B7}") }
+                Text(part)
+                    .font(DecisionModel.proofPartIsCode(part) ? Fonts.mono(Tokens.FontSize.fsXs * 0.94) : Fonts.sans(Tokens.FontSize.fsXs))
+                    .tracking(DecisionModel.proofPartIsCode(part) ? -0.12 : 0)
+            }
+        }
+        .font(Fonts.sans(Tokens.FontSize.fsXs)).foregroundStyle(Palette.muted)
+        .padding(.vertical, Fonts.lineSpacing(size: Tokens.FontSize.fsXs, multiple: Tokens.LineHeight.lhUi) / 2)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("decision.proof.meta")
+    }
+}
+
+/// What the proof did not check (`.unchecked`): a hollow dot, then "Not checked:" and the decision's words.
+private struct NotChecked: View {
+    let text: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 9) {
+            Circle().strokeBorder(Palette.muted, lineWidth: 1.5).frame(width: 7, height: 7)
+                .alignmentGuide(.firstTextBaseline) { $0[.bottom] + 1 }
+                .accessibilityHidden(true)
+            Text("\(Text("Not checked:").font(Fonts.sans(Tokens.FontSize.fsUi, weight: 600)).foregroundStyle(Palette.text)) \(text)")
+                .font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.text2)
+                .lineBox(size: Tokens.FontSize.fsUi, multiple: 1.5)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: 670, alignment: .leading)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("decision.proof.unchecked")
+    }
+}
+
 /// One scenario as a line against the "no change" line.
 private struct ScenarioCard: View {
     let scenario: Cockpit.Scenario
@@ -340,11 +412,15 @@ private struct ScenarioCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            // `.fig figcaption`: 3 points apart, each line on its CSS line box (the page's 1.45, the headline's 1.25).
             VStack(alignment: .leading, spacing: 3) {
                 Text(scenario.label).font(Fonts.sans(Tokens.FontSize.fsXs)).foregroundStyle(Palette.muted)
-                Text(scenario.headline).font(Fonts.serif(Tokens.FontSize.fsXl, weight: 500)).foregroundStyle(Palette.text)
+                    .lineBox(size: Tokens.FontSize.fsXs, multiple: Tokens.LineHeight.lhUi)
+                Text(scenario.headline).font(Fonts.serif(Tokens.FontSize.fsXl, weight: 500)).tracking(-0.17).foregroundStyle(Palette.text)
+                    .lineBox(size: Tokens.FontSize.fsXl, multiple: 1.25, serif: true)
                     .fixedSize(horizontal: false, vertical: true)
                 Text(scenario.condition).font(Fonts.sans(Tokens.FontSize.fsSm)).foregroundStyle(Palette.text2)
+                    .lineBox(size: Tokens.FontSize.fsSm, multiple: Tokens.LineHeight.lhUi)
                     .fixedSize(horizontal: false, vertical: true)
             }
             chart
