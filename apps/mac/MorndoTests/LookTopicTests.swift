@@ -95,6 +95,16 @@ struct TrajectoryGeometryTests {
         #expect(geometry.gridValues == [0, 1, 2, 3])
     }
 
+    @Test func pointingAtADayShowsItsPlanAndWhatHappenedOrItsForecast() {
+        let x = (22 + 29.0 / 104 * 758) * 908 / 900
+        #expect(geometry.day(atX: x, width: 908) == 29)
+        #expect(geometry.day(atX: 5, width: 908) == nil, "left of the first day")
+        // The start (19 October) and 29 days, as the mock-up's tip counts them.
+        #expect(geometry.tip(day: 29) == ["Tue 17 Nov", "Plan 0", "Signed 0"])
+        #expect(geometry.tip(day: 60) == ["Fri 18 Dec", "Plan 1", "Forecast 1, range 0 to 1"])
+        #expect(TrajectoryGeometry.value(geometry.trajectory.high, on: 96) == 2)
+    }
+
     @Test func aSeriesHoldsUntilItChangesAndTheRangeClosesOnItself() {
         let plan = TrajectoryGeometry.steps(geometry.trajectory.plan)
         #expect(plan.map(\.0) == [0, 60, 60, 88, 88, 104, 104])
