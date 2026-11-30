@@ -143,23 +143,6 @@ extension OKLCH {
     }
 }
 
-extension RGBA {
-    /// WCAG 2's relative luminance of an opaque colour.
-    var luminance: Double {
-        func channel(_ value: Double) -> Double {
-            let c = value / 255
-            return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
-        }
-        return 0.2126 * channel(red) + 0.7152 * channel(green) + 0.0722 * channel(blue)
-    }
-
-    /// WCAG 2's contrast ratio of two opaque colours, from 1 to 21.
-    static func contrast(_ a: RGBA, _ b: RGBA) -> Double {
-        let (x, y) = (a.luminance, b.luminance)
-        return (max(x, y) + 0.05) / (min(x, y) + 0.05)
-    }
-}
-
 extension NSColor {
     /// A design colour as AppKit draws it, in sRGB.
     convenience init(_ rgba: RGBA) {
