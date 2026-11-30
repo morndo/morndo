@@ -6,19 +6,31 @@ extension Color {
     }
 }
 
-/// The design's colours, named by what they are for.
+/// The design's colours, named by what they are for. The ones a workspace colour changes (the frame, the surfaces, the lines,
+/// the ink of a button, the sun) are read from the theme in force, so a view that reads them in its `body` redraws when the
+/// theme changes; the text, the status colours and the glass's white stay the design's own.
 enum Palette {
-    static let frame = Color(Tokens.Color.frame)
-    static let bg = Color(Tokens.Color.bg)
-    static let surface = Color(Tokens.Color.surface)
-    static let raised = Color(Tokens.Color.raised)
-    static let field = Color(Tokens.Color.field)
+    private static var theme: ThemeColors { ThemeState.shared.colors }
+    /// The workspace colour's accent: what a colour theme marks with. Nil in Ink, which has none.
+    static var accent: Color? { theme.accent.map { Color($0) } }
+    /// A line a step lighter than `line` (`--line-2`).
+    static var line2: Color { Color(theme.line2) }
+    /// The frame's gradient (`--frame-bg`) in a colour theme.
+    static var frameFrom: Color { Color(theme.frameFrom) }
+    static var frameTo: Color { Color(theme.frameTo) }
+    /// Whether a colour theme is on, for what it adds beyond the surfaces.
+    static var isColour: Bool { ThemeState.shared.isColour }
+    static var frame: Color { Color(theme.frame) }
+    static var bg: Color { Color(theme.bg) }
+    static var surface: Color { Color(theme.surface) }
+    static var raised: Color { Color(theme.raised) }
+    static var field: Color { Color(theme.field) }
     static let fill = Color(Tokens.Color.fill)
     static let fillHover = Color(Tokens.Color.fillHover)
-    static let line = Color(Tokens.Color.line)
-    static let lineSoft = Color(Tokens.Color.lineSoft)
-    static let edge = Color(Tokens.Color.edge)
-    static let edge2 = Color(Tokens.Color.edge2)
+    static var line: Color { Color(theme.line) }
+    static var lineSoft: Color { Color(theme.lineSoft) }
+    static var edge: Color { Color(theme.edge) }
+    static var edge2: Color { Color(theme.edge2) }
     static let rim = Color(Tokens.Color.rim)
     static let hover = Color(Tokens.Color.hover)
     static let selected = Color(Tokens.Color.selected)
@@ -28,28 +40,28 @@ enum Palette {
     static let prose = Color(Tokens.Color.prose)
     static let muted = Color(Tokens.Color.muted)
     static let faint = Color(Tokens.Color.faint)
-    static let ink = Color(Tokens.Color.ink)
+    static var ink: Color { Color(theme.ink) }
     /// A pressed button when Reduce Motion leaves it its size: the tint alone shows the press.
-    static let inkPressed = Color(RGBA.mix(Tokens.Color.ink, RGBA(red: 0, green: 0, blue: 0, alpha: 1), 0.3))
+    static var inkPressed: Color { Color(RGBA.mix(theme.ink, RGBA(red: 0, green: 0, blue: 0, alpha: 1), 0.3)) }
     static let fillPressed = Color(RGBA(red: 255, green: 255, blue: 255, alpha: 0.2))
-    static let inkHover = Color(Tokens.Color.inkHover)
-    static let inkFg = Color(Tokens.Color.inkFg)
+    static var inkHover: Color { Color(theme.inkHover) }
+    static var inkFg: Color { Color(theme.inkFg) }
     static let ok = Color(Tokens.Color.ok)
     static let warn = Color(Tokens.Color.warn)
     static let bad = Color(Tokens.Color.bad)
     static let best = Color(Tokens.Color.best)
     static let worst = Color(Tokens.Color.worst)
-    static let sun = Color(Tokens.Color.sun)
+    static var sun: Color { Color(theme.sun) }
     static let artWait = Color(Tokens.Color.artWait)
     // The sidebar keeps its own cool ink over the frame.
     static let coolText = Color(Tokens.Color.cool900)
     static let coolText2 = Color(Tokens.Color.cool800)
     static let coolMuted = Color(Tokens.Color.cool700)
     static let coolMutedOnGlass = Color(Tokens.Color.cool650)
-    static let tile = Color(Tokens.Color.tile)
-    static let tileOn = Color(Tokens.Color.tileOn)
-    static let rowHover = Color(Tokens.Color.rowHover)
-    static let rowOn = Color(Tokens.Color.rowOn)
+    static var tile: Color { Color(theme.tile) }
+    static var tileOn: Color { Color(theme.tileOn) }
+    static var rowHover: Color { Color(theme.rowHover) }
+    static var rowOn: Color { Color(theme.rowOn) }
 }
 
 /// The sidebar's glass (docs/design/cockpit/src/shell.html, "Glass", and LD1 of the look slice): the frame lets what lies
@@ -63,26 +75,27 @@ struct SidebarInk: Equatable, Sendable {
     /// The mock-up's default in Ink, a quarter (`--glass:.25`).
     static let standard = SidebarInk(glass: 0.25)
 
-    /// The Glass setting the hub keeps for the workspace. The Mac app draws Ink, so a person's own Glass counts and
-    /// otherwise Ink's default does (a colour theme's default of a half belongs to that theme's frame).
+    /// How much of the frame's slate lies over the material at full Glass: 92% in Ink, 55% in a colour theme, which keeps
+    /// its own colour in charge (`--veil`).
+    var veilShare: Double = 0.92
+
+    /// The Glass the hub keeps for the workspace: the person's own, else the theme's default (a quarter in Ink, half in a colour).
     init(theme: Cockpit.Theme?) {
         guard let theme else { self = .standard; return }
-        let percent: Int64 = switch theme.id {
-        case .ink: theme.effectiveGlass
-        default: theme.glass.map(Int64.init) ?? 25
-        }
-        self.init(glass: Double(min(100, max(0, percent))) / 100)
+        let colour = ThemeChoice(theme.id).map { $0 != .ink } ?? false
+        self.init(glass: Double(min(100, max(0, theme.effectiveGlass))) / 100, veilShare: colour ? 0.55 : 0.92)
     }
 
-    init(glass: Double) {
+    init(glass: Double, veilShare: Double = 0.92) {
         self.glass = min(1, max(0, glass))
+        self.veilShare = veilShare
     }
 
     /// Glass at 0 is off: the plain frame, its own solid surfaces (`data-glass="off"`).
     var isOn: Bool { glass > 0 }
 
-    /// The share of the frame's slate laid over the material: 100% - glass x 92% (`--veil`, Ink).
-    var veil: Double { 1 - glass * 0.92 }
+    /// The share of the frame's slate laid over the material: 100% - glass x 92% in Ink, x 55% in a colour (`--veil`).
+    var veil: Double { 1 - glass * veilShare }
 
     // The surfaces on glass, from the rule `:root:not([data-glass="off"]) .side{...}`: white at these strengths.
     private static let tileGlass = 0.075, tileOnGlass = 0.16, rowHoverGlass = 0.06, rowOnGlass = 0.15
@@ -91,7 +104,7 @@ struct SidebarInk: Equatable, Sendable {
     var tileOn: Color { isOn ? .white.opacity(Self.tileOnGlass) : Palette.tileOn }
     /// A pointed-at tile: 55% of the tile and 45% of the current one (`.tile:hover`).
     var tileHover: Color {
-        isOn ? .white.opacity(Self.tileGlass * 0.55 + Self.tileOnGlass * 0.45) : Color(RGBA.mix(Tokens.Color.tile, Tokens.Color.tileOn, 0.45))
+        isOn ? .white.opacity(Self.tileGlass * 0.55 + Self.tileOnGlass * 0.45) : Color(RGBA.mix(ThemeState.shared.colors.tile, ThemeState.shared.colors.tileOn, 0.45))
     }
     var rowHover: Color { isOn ? .white.opacity(Self.rowHoverGlass) : Palette.rowHover }
     var rowOn: Color { isOn ? .white.opacity(Self.rowOnGlass) : Palette.rowOn }
@@ -149,7 +162,7 @@ enum Styles {
     /// Section titles of the brief's cards: serif italic 28.
     static let cardTitle = TextStyle(font: Fonts.serif(FS.fs2xl, italic: true), color: Palette.text, lineSpacing: Fonts.lineSpacing(size: FS.fs2xl, multiple: LH.lhTight, serif: true), tracking: -0.28)
     /// The number in a card's header: serif italic 44 in the sunrise colour.
-    static let cardNumber = TextStyle(font: Fonts.serif(FS.fs5xl, italic: true), color: Palette.sun)
+    static var cardNumber: TextStyle { TextStyle(font: Fonts.serif(FS.fs5xl, italic: true), color: Palette.sun) }
     /// An item's title: 18 semibold white.
     static let itemTitle = TextStyle(font: Fonts.sans(FS.fsTitle, weight: 600), color: Palette.textHi, lineSpacing: Fonts.lineSpacing(size: FS.fsTitle, multiple: LH.lhSnug), tracking: -0.2)
     /// Reading text: 16 at 1.75 in the warm grey.

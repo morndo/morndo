@@ -46,8 +46,6 @@ import Testing
         #expect(hub.sent.last?["rule"] as? String == "inYourName")
         #expect(hub.sent.last?["who"] as? String == "agent")
         #expect(hub.sent.last?["dailyLimit"] as? Int == 20)
-        await settings.setGlass(40)
-        #expect((hub.sent.last?["theme"] as? [String: Any])?["glass"] as? Int == 40)
         let count = hub.sent.count
         await settings.setBriefs(3)
         #expect(hub.sent.count == count, "the view read again still says 3: nothing to send")

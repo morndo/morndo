@@ -3509,9 +3509,9 @@ extension Cockpit {
     /// Partial layout written by `prefs.set`.
     struct LayoutPatch: Codable, Hashable, Sendable {
         /// Chat width for this record.
-        var chatWidth: Int64? = nil
+        var chatWidth: Int64?? = nil
         /// Sidebar width for this record.
-        var sidebarWidth: Int64? = nil
+        var sidebarWidth: Int64?? = nil
     }
 
     /// Made item for the cockpit.
@@ -5743,12 +5743,12 @@ extension Cockpit {
     /// Partial theme written by `prefs.set`. Every field may be omitted.
     struct ThemePatch: Codable, Hashable, Sendable {
         /// Stable identifier for this record.
-        var id: KnownThemeId? = nil
+        var id: KnownThemeId?? = nil
         /// Glass for this record.
         /// Glass for this record.
-        var glass: Int? = nil
+        var glass: Int?? = nil
         /// Strength for this record.
-        var strength: Int64? = nil
+        var strength: Int64?? = nil
     }
 
     /// Thread card for the cockpit.

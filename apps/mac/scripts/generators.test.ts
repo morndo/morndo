@@ -61,6 +61,16 @@ void test("the Swift types: reader enums keep an unknown case, ids are typed, nu
   assert.doesNotMatch(swift, /\bAny\b/);
 });
 
+void test("the Swift types: a patch's nullable field can be cleared (null), left alone (nil) or set", () => {
+  const swift = generate(swiftGenerator);
+  const patch = swift.slice(swift.search(/struct ThemePatch\b/), swift.search(/struct ThemePatch\b/) + 900);
+  assert.match(patch, /var glass: Int\?\? = nil/);
+  assert.match(patch, /var strength: Int64\?\? = nil/);
+  // outside a patch a field that is not required stays a plain Optional, left out when nil
+  const settings = swift.slice(swift.search(/struct CommandPrefsSet\b/), swift.search(/struct CommandPrefsSet\b/) + 900);
+  assert.match(settings, /var theme: ThemePatch\? = nil/);
+});
+
 void test("the Swift types: generation is deterministic", () => {
   assert.equal(generate(swiftGenerator), generate(swiftGenerator));
 });

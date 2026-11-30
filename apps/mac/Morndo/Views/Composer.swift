@@ -10,6 +10,8 @@ struct ComposerFrame<Field: View, Engine: View>: View {
 
     var size: Size = .regular
     var focused = false
+    /// The brief's and the Manager's composer (`.dock .composer`): in a colour theme its border takes a little of the accent.
+    var dock = false
     /// The plus's words; without them it is a round plus (`.addf.icon`), or with `plainAdd` the plus alone (`.ib`).
     var addWords: String?
     var plainAdd = false
@@ -40,7 +42,15 @@ struct ComposerFrame<Field: View, Engine: View>: View {
         }
         .padding(padding)
         .background(RoundedRectangle(cornerRadius: Tokens.Radius.rXl).fill(Palette.field))
-        .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.rXl).stroke(focused ? Palette.edge : Palette.rim, lineWidth: 1).allowsHitTesting(false))
+        .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.rXl).stroke(border, lineWidth: 1).allowsHitTesting(false))
+    }
+
+    /// The border: the edge while the field has the keyboard, else the rim; a dock in a colour theme has the accent at 26% over
+    /// the line (`color-mix(in srgb, var(--accent) 26%, var(--line-2))`).
+    private var border: Color {
+        if focused { return Palette.edge }
+        guard dock, let accent = ThemeState.shared.colors.accent else { return Palette.rim }
+        return Color(RGBA.mix(ThemeState.shared.colors.line2, accent, 0.26))
     }
 }
 

@@ -20,7 +20,7 @@ enum SidebarFrame {
 struct SidebarPane: View {
     let model: AppModel
 
-    private var ink: SidebarInk { SidebarInk(theme: model.workspace?.workspace.theme) }
+    private var ink: SidebarInk { model.sidebarInk }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -198,7 +198,9 @@ private struct PinTile: View {
         Button(action: action) {
             HoverReader { hovering in
                 VStack(spacing: 5) {
+                    // What is selected is marked in the colour theme's accent: its icon and a ring (`.tile[aria-current]`).
                     SafeIcon(name: pin.icon, size: 18)
+                        .foregroundStyle(current ? (Palette.accent ?? Palette.coolText) : Palette.coolText2)
                     Text(pin.label)
                         .font(Fonts.sans(Tokens.FontSize.fs2xs, weight: 500))
                         .tracking(-0.012 * Tokens.FontSize.fs2xs)
@@ -209,6 +211,11 @@ private struct PinTile: View {
                 .frame(maxWidth: .infinity)
                 .frame(height: 54)
                 .background(RoundedRectangle(cornerRadius: Tokens.Radius.rMd).fill(current ? ink.tileOn : (hovering ? ink.tileHover : ink.tile)))
+                .overlay {
+                    if current, let accent = Palette.accent {
+                        RoundedRectangle(cornerRadius: Tokens.Radius.rMd).strokeBorder(accent.opacity(0.42), lineWidth: 1).allowsHitTesting(false)
+                    }
+                }
                 .overlay(alignment: .topTrailing) {
                     if pin.badge, let count = pin.badgeCount, count > 0 {
                         Text("\(count)")
@@ -274,6 +281,7 @@ struct SidebarRow: View {
                     HStack(spacing: 9) {
                         ZStack {
                             SafeIcon(name: icon, size: 16)
+                                .foregroundStyle(current ? (Palette.accent ?? foreground(hovering: hovering)) : foreground(hovering: hovering))
                                 .opacity(hovering && expanded != nil ? 0 : 1)
                             if hovering, let expanded {
                                 IconView(name: "down", size: 13)
@@ -304,6 +312,11 @@ struct SidebarRow: View {
                     .padding(.horizontal, Tokens.Space.sp2)
                     .frame(height: Tokens.Size.hRow)
                     .background(RoundedRectangle(cornerRadius: Tokens.Radius.rSm).fill(current ? ink.rowOn : (hovering ? ink.rowHover : .clear)))
+                    .overlay {
+                        if current, let accent = Palette.accent {
+                            RoundedRectangle(cornerRadius: Tokens.Radius.rSm).strokeBorder(accent.opacity(0.42), lineWidth: 1).allowsHitTesting(false)
+                        }
+                    }
                     .contentShape(Rectangle())
                 }
             }
@@ -510,8 +523,8 @@ private struct MarkIndicator: NSViewRepresentable {
     }
 }
 
-/// The workspace's name with the module beside it in grey, and the chevron at the row's right end (`.ws`): the menu that
-/// switches between the modules.
+/// The workspace's name with the module beside it in grey, and the chevron at the row's right end (`.ws`): it opens the
+/// workspace menu (`WorkspacePop`), where the modules are switched and the workspace colour is picked.
 private struct WorkspaceMenu: View {
     let model: AppModel
     @Environment(\.sidebarInk) private var ink
@@ -521,23 +534,12 @@ private struct WorkspaceMenu: View {
     private var moduleName: String { model.workspace?.module.name ?? model.module.name }
 
     var body: some View {
-        Menu {
-            Section("Workspace") {
-                ForEach(AppModel.Module.allCases, id: \.self) { module in
-                    Button {
-                        Task { await model.switchModule(to: module) }
-                    } label: {
-                        if module == model.module { Label(module.name, systemImage: "checkmark") } else { Text(module.name) }
-                    }
-                    .disabled(!model.availableModules.contains(module))
-                }
-            }
-            Button("Hub Address\u{2026}") { model.addressSheetOpen = true }
-        } label: {
+        Button { model.toggleWorkspaceMenu() } label: {
             HoverReader { hovering in
                 HStack(spacing: 9) {
+                    // The workspace's mark takes the colour theme's accent (`.ws .mark`).
                     IconView(name: "mark", size: 18)
-                        .foregroundStyle(Palette.textHi)
+                        .foregroundStyle(Palette.accent ?? Palette.textHi)
                     HStack(alignment: .firstTextBaseline, spacing: 7) {
                         Text(name)
                             .font(Fonts.sans(Tokens.FontSize.fsMd, weight: 600))
@@ -559,16 +561,15 @@ private struct WorkspaceMenu: View {
                 .contentShape(Rectangle())
             }
         }
-        .menuStyle(.button)
         .buttonStyle(.plain)
-        .menuIndicator(.hidden)
         // The window's first control: the keyboard lands here when nothing holds it, and only Tab should leave it here.
         .focused($focused)
         .onChange(of: focused) { _, now in
             guard now, !KeyboardFocus.movedByTab else { return }
             DispatchQueue.main.async { if focused { KeyboardFocus.release() } }
         }
-        .accessibilityLabel("Workspace \(name), \(moduleName). Switch module")
+        .accessibilityLabel("Workspace \(name), \(moduleName). Modules and colour")
+        .accessibilityAddTraits(model.workspaceMenuOpen ? .isSelected : [])
         .accessibilityIdentifier("toolbar.workspace")
     }
 }
