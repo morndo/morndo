@@ -217,24 +217,29 @@ struct BriefPage: View {
 /// wide at most, centred.
 struct BriefComposer: View {
     @Bindable var model: AppModel
+    /// The Manager's page asks in its own words, with the plus alone, under its own identifiers.
+    var placeholder = "Tell Morndo what to do"
+    var addWords: String? = "Add files or links"
+    var prefix = "brief"
     @FocusState private var focused: Bool
 
     var body: some View {
         VStack(spacing: 8) {
             if let failure = model.directionFailure {
-                FailureLine(words: failure, id: "brief.composer.failure") { model.dismissDirectionFailure() }
+                FailureLine(words: failure, id: "\(prefix).composer.failure") { model.dismissDirectionFailure() }
                     .clipShape(RoundedRectangle(cornerRadius: Tokens.Radius.rLg))
             }
             ComposerFrame(
                 focused: focused,
-                addWords: "Add files or links",
-                addID: "brief.add",
+                addWords: addWords,
+                plainAdd: addWords == nil,
+                addID: "\(prefix).add",
                 onAddLink: { model.directionDraft = ComposerLink.appending($0, to: model.directionDraft) },
                 button: .send(enabled: !model.directionDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !model.filingDirection),
-                sendID: "brief.send", stopID: "brief.stop",
+                sendID: "\(prefix).send", stopID: "\(prefix).stop",
                 onSend: { Task { await model.fileDirection() } }
             ) {
-                TextField("Tell Morndo what to do", text: $model.directionDraft, axis: .vertical)
+                TextField(placeholder, text: $model.directionDraft, axis: .vertical)
                     .textFieldStyle(.plain)
                     .font(Fonts.sans(Tokens.FontSize.fsLg))
                     .foregroundStyle(Palette.text)
@@ -242,7 +247,7 @@ struct BriefComposer: View {
                     .focused($focused)
                     .onSubmit { Task { await model.fileDirection() } }
                     .padding(.vertical, 9)
-                    .accessibilityIdentifier("brief.composer")
+                    .accessibilityIdentifier("\(prefix).composer")
             } engine: {
                 DirectionEngineMenu(model: model)
             }

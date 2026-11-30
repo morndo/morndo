@@ -119,6 +119,11 @@ When the hub names no agent as a coding-agent lane's lead, the agent is the one 
 the engine `claude`); an engine this app does not know is named by its id as the hub sends it, never another engine's
 name (`LaneOverview.agentName`, `engineName`).
 
+The Manager (its sidebar row) is the mock-up's page: its intro, Everything in motion (every open lane, the most urgent
+first, with its topic or project, lead, state and next report; a lane's title and its topic open their pages), What lanes
+share, What you told it last (each ask with when, where and where it went, and Open), and "Tell the Manager what to do"
+at its foot, which files a lane as the brief's composer does.
+
 The app draws its text without macOS's font smoothing, as the design does: it registers its own default
 `AppleFontSmoothing` 0 at launch (never the system's setting).
 
@@ -160,6 +165,8 @@ The look rounds compare the app with the mock-up frames (1360 x 860). Two kinds 
 - New lane, real: `MorndoUITests/LookNewLaneCaptureTests` saves frames 30 to 34 (go-to-market) and 40 to 44
   (development): New lane opened from the sidebar, with an ask typed, with "/" typed, with a topic chosen, and after
   filing one lane, still open. On a build with the old sheet it takes the same states in the sheet.
+- The Manager and the Decide list, real: `MorndoUITests/LookRestCaptureTests` saves frames 16 to 19 (the go-to-market
+  Manager scrolled to its end, the development Manager at rest and at its end, the development Decide list).
 - Replying to a decision and the palette's choices, real: `MorndoUITests/LookDecisionCaptureTests` saves frames 49 to 59
   (decision `d1` approved, with the chat closed and floating, Change something with words typed and sent, the chat kept
   as a sidebar and Change something beside it, the chat floating in a 900 x 760 window, the development module's

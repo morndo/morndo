@@ -203,6 +203,8 @@ struct PagePane: View {
                 if case .decision = model.page, let decision = model.decision {
                     DecisionBar(model: model, decision: decision, placement: barPlacement)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0 }
+                } else if model.page == .manager {
+                    ManagerDock(model: model)
                 }
             }
             .accessibilityIdentifier("shell.content")
@@ -346,6 +348,7 @@ struct PageContent: View {
             case .brief: BriefPage(model: model)
             case .decide: DecidePage(model: model)
             case .decision: if let decision = model.decision { DecisionPage(model: model, decision: decision) }
+            case .manager: ManagerPage(model: model)
             default: ElsewherePage(model: model)
             }
         }

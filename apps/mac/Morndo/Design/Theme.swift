@@ -18,6 +18,7 @@ enum Palette {
     static let line = Color(Tokens.Color.line)
     static let lineSoft = Color(Tokens.Color.lineSoft)
     static let edge = Color(Tokens.Color.edge)
+    static let edge2 = Color(Tokens.Color.edge2)
     static let rim = Color(Tokens.Color.rim)
     static let hover = Color(Tokens.Color.hover)
     static let selected = Color(Tokens.Color.selected)

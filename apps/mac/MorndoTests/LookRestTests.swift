@@ -5,6 +5,101 @@ import Foundation
 import Testing
 @testable import Morndo
 
+/// The Manager page's words, from its lanes and asks and the hub's clock.
+struct ManagerWordsTests {
+    /// The hub's now: Monday 16 November, 10:40 on the workspace's clock (+01:00).
+    static let now = ISO8601DateFormatter().date(from: "2026-11-16T09:40:00Z")!
+
+    func lane(next: String, at: String?) throws -> Cockpit.ManagerLane {
+        let at = at.map { "\"\($0)\"" } ?? "null"
+        return try JSONDecoder().decode(Cockpit.ManagerLane.self, from: Data(
+            #"{"id":"orchard","leadName":"Picker","next":"\#(next)","nextAt":\#(at),"reason":null,"state":"ok","stateWord":"Working","title":"Orchard rows","topicId":"orchard","topicName":"Orchard"}"#.utf8))
+    }
+
+    @Test func theNextReportIsTheHubsWordsWithTheDayOfItsTime() throws {
+        #expect(ManagerWords.next(try lane(next: "Now, needs your call", at: nil), now: Self.now) == "Now, needs your call", "the hub's words alone")
+        #expect(ManagerWords.next(try lane(next: "once Jonas answers", at: "2026-11-16T17:00:00+01:00"), now: Self.now) == "Today, once Jonas answers")
+        #expect(ManagerWords.next(try lane(next: "when it ends", at: "2026-11-19T17:00:00+01:00"), now: Self.now) == "Thursday, when it ends")
+        #expect(ManagerWords.next(try lane(next: "After your OK", at: "2026-11-16T17:00:00+01:00"), now: Self.now) == "After your OK",
+                "words that say when themselves stand alone")
+        #expect(ManagerWords.next(try lane(next: "", at: "2026-11-16T18:00:00+01:00"), now: Self.now) == "Today, 18:00")
+        #expect(ManagerWords.next(try lane(next: "", at: "2026-11-17T08:00:00+01:00"), now: Self.now) == "Tomorrow, 08:00")
+        #expect(ManagerWords.next(try lane(next: "", at: "2026-11-19T17:00:00+01:00"), now: Self.now) == "Thu 19 Nov")
+        #expect(ManagerWords.next(try lane(next: "", at: nil), now: Self.now) == "")
+    }
+
+    @Test func anAskSaysWhenWhereAndWhereItWent() throws {
+        let view = Fixture.decode(Cockpit.ManagerView.self, "manager")
+        #expect(ManagerWords.asked(view.asks[0], now: Self.now) == "Today 08:30 \u{B7} in the Partnerships chat \u{B7} thread Outreach, wave 2 \u{B7} Sender owns it")
+        #expect(ManagerWords.asked(view.asks[1], now: Self.now) == "Monday 19 October \u{B7} Partnerships \u{B7} a topic of its own \u{B7} you lead",
+                "older than a week: its day and date")
+        #expect(Clock.askedDay("2026-11-13T09:30:00+01:00", now: Self.now) == "Friday 09:30")
+        #expect(Clock.askedDay("2026-11-15T18:40:00+01:00", now: Self.now) == "Yesterday 18:40")
+    }
+
+    @Test func aStateHasTheMockupsMark() {
+        #expect(ManagerWords.mark(.bad) == .flame)
+        #expect(ManagerWords.mark(.done) == .check)
+        #expect(ManagerWords.mark(.warn) == .dot(.warn))
+        #expect(ManagerWords.mark(.ok) == .dot(.ok))
+        #expect(ManagerWords.mark(.parked) == .pause, "the development mock-up's table")
+        #expect(ManagerWords.mark(.new) == .ring)
+        #expect(ManagerWords.mark(.idle) == .hollow)
+        #expect(ManagerWords.mark(.next) == .hollow)
+        #expect(ManagerWords.lanes(1) == "1 lane")
+        #expect(ManagerWords.lanes(3) == "3 lanes")
+    }
+
+    @Test func aParkedLanesReasonSaysSoFirst() throws {
+        func lane(_ state: String, _ reason: String?) throws -> Cockpit.ManagerLane {
+            let reason = reason.map { "\"\($0)\"" } ?? "null"
+            return try JSONDecoder().decode(Cockpit.ManagerLane.self, from: Data(
+                #"{"id":"orchard","leadName":"Picker","next":"","nextAt":null,"reason":\#(reason),"state":"\#(state)","stateWord":"Parked until Thu","title":"Orchard rows","topicId":"orchard","topicName":"Orchard"}"#.utf8))
+        }
+        #expect(ManagerWords.reason(try lane("parked", "The cider press is booked until Thursday.")) == "Parked: the cider press is booked until Thursday.")
+        #expect(ManagerWords.reason(try lane("parked", "Mara is away until Thursday.")) == "Parked: Mara is away until Thursday.", "a name keeps its capital")
+        #expect(ManagerWords.reason(try lane("parked", "Parked until the frost ends.")) == "Parked until the frost ends.", "never twice")
+        #expect(ManagerWords.reason(try lane("warn", "The pears wait for a buyer.")) == "The pears wait for a buyer.", "only a parked lane's")
+        #expect(ManagerWords.reason(try lane("parked", nil)) == nil)
+        #expect(ManagerWords.reason(try lane("parked", "  ")) == nil)
+    }
+}
+
+/// The Manager page reads the hub's `/manager` view; a lane's change on the feed reads it again.
+@MainActor
+struct ManagerPageTests {
+    @Test func theManagerReadsItsViewFromTheHub() async {
+        let hub = MockHub.gtm()
+        hub.reply("/manager", "manager")
+        let model = ManagerModel(hub: hub)
+        await model.load()
+        #expect(model.view?.lanes.count == 5)
+        #expect(model.view?.summary == "16 lanes in 5 topics \u{B7} 5 wait for you")
+        #expect(model.failure == nil)
+        let down = MockHub.gtm()
+        down.fail("/manager", HubFailure.unreachable("The hub is down."))
+        let failed = ManagerModel(hub: down)
+        await failed.load()
+        #expect(failed.view == nil)
+        #expect(failed.failure != nil)
+    }
+
+    @Test func itsBreadcrumbIsTheMockupsAndTheFeedKeepsItFresh() async {
+        let hub = MockHub.gtm()
+        hub.reply("/manager", "manager")
+        let options = LaunchOptions(hubURL: URL(string: "http://127.0.0.1:5001")!, hubURLDev: nil, viewer: nil, windowSize: nil, resetState: true)
+        let model = AppModel(options: options, store: MemoryStore(), makeHub: { _ in hub })
+        await model.start()
+        model.navigate(to: .manager)
+        await model.loadCurrentPage()
+        #expect(model.breadcrumb == ["Manager", "Everything in motion"])
+        #expect(model.manager.view?.lanes.first?.title == "Webinar on Thursday")
+        let frame = try! JSONDecoder().decode(Cockpit.FeedFrame.self, from: Data(#"{"type":"lane.changed","laneId":"webinar","seq":1,"at":"2026-11-16T07:50:11.704Z"}"#.utf8))
+        #expect(FeedRouter.affected(by: frame).contains(.manager))
+        #expect(FeedRouter.Views.all.contains(.manager))
+    }
+}
+
 /// A development decision proves itself: its proof is a section of its own, from the decision's own data.
 struct DecisionProofTests {
     @Test func aDecisionWithProofHasTheProofSectionAfterItsContext() {
