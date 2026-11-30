@@ -7,7 +7,7 @@ export type SessionTalk = { answered: false } | { answered: true; ids: string[] 
 
 const REASON = "the update is removing the session runtime";
 
-/** How many sessions the daemon reports. Does not stop any. */
+/** The running sessions the daemon reports (not the ended ones). Does not stop any. */
 export function listSessions(socketPath: string, timeoutMs: number): Promise<SessionTalk> {
   return talk(socketPath, timeoutMs, false);
 }
@@ -69,8 +69,11 @@ function talk(socketPath: string, timeoutMs: number, stop: boolean): Promise<Ses
             protocolVersion: "1.0", client: { name: "morndo-update", version: "1" },
           }) as { server?: { name?: unknown } };
           if (hello.server?.name !== "morndo-sessiond") { finish({ answered: false }); return; }
-          const listed = await call("session.list", {}) as { sessions?: { sessionId?: unknown }[] };
+          // The list holds the sessions that ended too (the daemon keeps their record, and refuses to stop one). Only
+          // a running one would end with the runtime: the others are passed over.
+          const listed = await call("session.list", {}) as { sessions?: { sessionId?: unknown; state?: unknown }[] };
           const ids = (listed.sessions ?? [])
+            .filter(row => row.state !== "exited" && row.state !== "failed")
             .map(row => row.sessionId)
             .filter((value): value is string => typeof value === "string");
           if (stop) {

@@ -55,6 +55,28 @@ describe("a session lane's follow", () => {
     f.close();
   });
 
+  it("keeps the conversation's own order after a snapshot, whatever the item ids, and a line keeps the time it first had", () => {
+    let now = Date.parse(AT);
+    const s = script();
+    const f = new SessionFollow({
+      node: "pc", sessionId: SID, now: () => now,
+      open: h => { s.streams.push(h); return { close: () => {} }; }, onRemoved: () => {},
+    });
+    // The daemon lists items oldest first; assistant ids are the API's, not time-ordered.
+    const items = [
+      { itemId: "msg_01Zz:0", kind: "assistant", complete: true, text: "first wording" },
+      { itemId: "msg_01Aa:0", kind: "assistant", complete: true, text: "restated wording" },
+    ];
+    s.latest().onSnapshot(snapshot(2, { items }));
+    expect(f.lines().map(l => l.id)).toEqual(["msg_01Zz:0", "msg_01Aa:0"]);
+    const firstAt = f.lines().map(l => l.at);
+    now += 60_000;
+    s.latest().onSnapshot(snapshot(3, { items: [...items, { itemId: "msg_00Bb:0", kind: "assistant", complete: true, text: "newest" }] }));
+    expect(f.lines().map(l => l.id)).toEqual(["msg_01Zz:0", "msg_01Aa:0", "msg_00Bb:0"]);
+    expect(f.lines().slice(0, 2).map(l => l.at)).toEqual(firstAt);
+    f.close();
+  });
+
   it("answers a snapshot with the events after it, in the protocol's envelope, the daemon's time or the hub's", () => {
     const s = script();
     const f = follow(s);

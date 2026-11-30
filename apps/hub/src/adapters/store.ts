@@ -6,7 +6,7 @@ import { basename, join } from "node:path";
 import { assertLocalDisk } from "@morndo/service-kit";
 import { log } from "./log.ts";
 import { migrate } from "./migrations.ts";
-import type { DeliveryState } from "@morndo/protocol";
+import { FINAL_DELIVERY_STATES, type DeliveryState } from "@morndo/protocol";
 import {
   endpointId, pairingTokenId, sessionId, REF_STATES, START_RECORD_HOLD_MS, RECORD_CONFLICT_MS,
   type AccessEvent, type AccountUsage, type BoardChanged, type DecisionBrief, type EnginesChanged, type EscalationAnswered, type Endpoint, type LinkRequest, type LinkState, type NotificationEvent, type PairingToken,
@@ -158,6 +158,7 @@ export class Store {
     try {
       migrate(this.db);                                  // numbered migrations (migrations.ts); refuses a newer database
       this.mendStateChangedAt();
+      this.sealFinalManagerDeliveries();
       this.storeId = this.storeOfThisFile(path);
     }
     catch (e) { this.db.close(); throw e; }
@@ -315,8 +316,8 @@ export class Store {
       .all(endpointId, since) as ManagerDeliverySql[]).map(managerDeliveryRow);
   }
   setManagerDeliveryState(id: string, state: ManagerDeliveryState, at: number) {
-    // Delivered or given up: the row keeps the text's length and hash, and the text itself goes.
-    if (state === "delivered" || state === "given_up") {
+    // Any final state (delivered, uncertain, given up): the row keeps the text's length and hash, and the text itself goes.
+    if (state !== "sending" && FINAL_DELIVERY_STATES.has(state)) {
       const row = this.managerDelivery(id);
       if (row?.body) {
         const length = row.body.length;
@@ -327,6 +328,15 @@ export class Store {
       }
     }
     this.db.prepare("UPDATE manager_deliveries SET state = ?, updated_at = ? WHERE delivery_id = ?").run(state, at, id);
+  }
+  // Rows left final with their text (an uncertain one, before every final state cleared it): the text goes, the length
+  // and the hash stay (E9).
+  private sealFinalManagerDeliveries(): void {
+    const finals = [...FINAL_DELIVERY_STATES];
+    const rows = this.db.prepare(`SELECT delivery_id, body FROM manager_deliveries WHERE body IS NOT NULL AND state IN (${finals.map(() => "?").join(",")})`)
+      .all(...finals) as { delivery_id: string; body: string }[];
+    const seal = this.db.prepare("UPDATE manager_deliveries SET body = NULL, body_len = ?, body_digest = ? WHERE delivery_id = ?");
+    for (const r of rows) seal.run(r.body.length, createHash("sha256").update(r.body).digest("hex"), r.delivery_id);
   }
   dropManagerDelivery(id: string) { this.db.prepare("DELETE FROM manager_deliveries WHERE delivery_id = ?").run(id); }
   // Rows last changed before `before` (the node keeps a final delivery 7 days, spec §4.3; the hub keeps its row as long).
