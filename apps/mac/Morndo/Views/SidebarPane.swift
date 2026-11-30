@@ -596,7 +596,8 @@ private struct AccountRow: View {
                     }
                     .padding(.horizontal, Tokens.Space.sp2)
                     .frame(height: 40)
-                    .background(RoundedRectangle(cornerRadius: Tokens.Radius.rSm).fill(hovering ? ink.rowHover : .clear))
+                    // On Settings the account's row is lit, as the mock-up lights it (`.me .row[aria-current]`).
+                    .background(RoundedRectangle(cornerRadius: Tokens.Radius.rSm).fill(model.page == .settings ? ink.rowOn : (hovering ? ink.rowHover : .clear)))
                     .contentShape(Rectangle())
                 }
             }
@@ -611,7 +612,7 @@ private struct AccountRow: View {
                 .accessibilityLabel("Usage")
                 .accessibilityIdentifier("sidebar.usage")
             Button { model.navigate(to: .settings) } label: { IconView(name: "sliders") }
-                .buttonStyle(SidebarIconButtonStyle(ink: ink, active: model.page == .settings))
+                .buttonStyle(SidebarIconButtonStyle(ink: ink))
                 .help("Settings")
                 .accessibilityLabel("Settings")
                 .accessibilityIdentifier("sidebar.settings")

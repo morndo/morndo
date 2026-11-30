@@ -4,7 +4,8 @@
 //
 // States, as attachments: 20 the go-to-market topic Partnerships and 21 the same page at its end; 22 the development
 // project Web app and 23 at its end; 24 Drafts; 25 Skills and 26 at its end, 27 and 28 the development Skills; 29
-// Settings, 74 scrolled to its colours, 75 at its end, 76 and 77 the development Settings. Each page is opened the way a
+// Settings and 75 at its end, 76 and 77 the development Settings. (74, Settings scrolled to its colours, is left out:
+// the Mac app draws no colour picker, round 09's ruling.) Each page is opened the way a
 // person opens it: a topic from its row's menu, a project from its pin, Drafts and Skills from their pins, Settings from
 // the footer. The same test takes the before and the after; a state a build cannot reach is left out and named in the
 // log. Made-up names and text only.
@@ -57,7 +58,7 @@ final class LookPagesCaptureTests: XCTestCase {
         }
         if let button = capture.find(app, "sidebar.settings", for: "settings") {
             button.click()
-            try await capture.page(app, "settings", ends: ["settings-colour", "settings-end"])
+            try await capture.page(app, "settings", ends: ["settings-end"])
         }
         app.terminate()
     }
