@@ -1,6 +1,8 @@
 // The cockpit feed's sequence. One event per lane the sidebar shows, not one per roster event.
 import { randomUUID } from "node:crypto";
+import type { FeedEvent } from "@morndo/cockpit-api";
 import type { FeedBody } from "@morndo/domain";
+import type { CommentEvent } from "./cockpit-comments.ts";
 import { cockpitLaneId } from "./cockpit.ts";
 
 export const COCKPIT_PING_MS = 30_000;
@@ -17,6 +19,7 @@ export type CockpitLaneEvent = {
   seq: number;
   at: string;
 };
+type CockpitEvent = CockpitLaneEvent | Extract<FeedEvent, { type: "comment.changed" }>;
 
 // Sidebar fields are the lane's name, whether it is listed, and the state word. A move, a transcript
 // title, or a spoken line does not change those.
@@ -53,7 +56,7 @@ function workerIdOf(body: FeedBody): string | null {
 export class CockpitFeed {
   readonly epoch: string;
   #seq = 0;
-  #log: CockpitLaneEvent[] = [];
+  #log: CockpitEvent[] = [];
   readonly #now: () => number;
 
   constructor(now: () => number, epoch = randomUUID()) {
@@ -63,7 +66,7 @@ export class CockpitFeed {
 
   // A cursor resumes only inside this process. A number from another process, or from the future, is a reset.
   // after 0 on a feed that has published nothing yet has no event to confuse with another process.
-  resume(after: number, epoch?: string | null): "reset" | CockpitLaneEvent[] {
+  resume(after: number, epoch?: string | null): "reset" | CockpitEvent[] {
     if (epoch !== this.epoch) {
       if (this.#seq === 0 && after === 0) return [];
       return "reset";
@@ -84,18 +87,20 @@ export class CockpitFeed {
       const laneId = cockpitLaneId(workerId);
       if (seen.has(laneId)) continue;
       seen.add(laneId);
-      this.#seq += 1;
-      const event: CockpitLaneEvent = {
-        type: "lane.changed",
-        laneId,
-        seq: this.#seq,
-        at: new Date(this.#now()).toISOString(),
-      };
-      this.#log.push(event);
-      published.push(event);
+      published.push(this.#append({ type: "lane.changed", laneId }));
     }
-    if (this.#log.length > LOG_CAP) this.#log.splice(0, this.#log.length - LOG_CAP);
     return published;
+  }
+
+  comment(event: CommentEvent): CockpitEvent {
+    return this.#append(event);
+  }
+
+  #append<T extends CommentEvent | Omit<CockpitLaneEvent, "seq" | "at">>(event: T) {
+    const frame = { ...event, seq: ++this.#seq, at: new Date(this.#now()).toISOString() };
+    this.#log.push(frame);
+    if (this.#log.length > LOG_CAP) this.#log.shift();
+    return frame;
   }
 }
 

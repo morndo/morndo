@@ -57,6 +57,7 @@ export class SessionFollow {
   #now: () => number;
   #onRemoved: () => void;
   #onIdle: () => void;
+  #onLine: (line: SpokenLine) => void;
   #stream: { close(): void } | null = null;
   #token: object | null = null;
   #snapshot: Record<string, unknown> | null = null;
@@ -74,13 +75,14 @@ export class SessionFollow {
   #reopen: ReturnType<typeof setTimeout> | null = null;
   #ends = 0;
 
-  constructor(o: { node: string; sessionId: string; open: OpenStream; now: () => number; onRemoved: () => void; onIdle?: () => void }) {
+  constructor(o: { node: string; sessionId: string; open: OpenStream; now: () => number; onRemoved: () => void; onIdle?: () => void; onLine?: (line: SpokenLine) => void }) {
     this.node = o.node;
     this.sessionId = o.sessionId;
     this.#open = o.open;
     this.#now = o.now;
     this.#onRemoved = o.onRemoved;
     this.#onIdle = o.onIdle ?? (() => {});
+    this.#onLine = o.onLine ?? (() => {});
     this.createdAt = o.now();
     this.#connect();
   }
@@ -289,7 +291,9 @@ export class SessionFollow {
     const role = item.kind === "assistant" ? "agent" : item.kind === "user" ? "principal" : null;
     if (role === null) return;
     const had = this.#lines.get(id);
-    this.#lines.set(id, { id, at: had?.at ?? at, role, text });
+    const line: SpokenLine = { id, at: had?.at ?? at, role, text };
+    this.#lines.set(id, line);
+    if (had?.text !== text || had.role !== role) safely(() => this.#onLine(line));
     while (this.#lines.size > CONVERSATION_CAP) {
       let oldest: SpokenLine | null = null;
       for (const line of this.#lines.values()) {

@@ -69,7 +69,9 @@ pub use settings::{
     ChatMode, Decider, DecisionRight, DecisionRule, Layout, LayoutPatch, ModuleCard, SettingsView,
     Theme, ThemeId, ThemePatch,
 };
-pub use sidebar::{GroupKind, Pin, PinKind, SidebarGroup, SidebarLane, SidebarView};
+pub use sidebar::{
+    GroupKind, ManagerKind, ManagerRef, Pin, PinKind, SidebarGroup, SidebarLane, SidebarView,
+};
 pub use skills::{
     Connection, ConnectionScope, ConnectionState, GuardrailAction, GuardrailSwitch, Skill,
     SkillsView,

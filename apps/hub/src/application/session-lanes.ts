@@ -20,7 +20,7 @@ import { parseSessionLaneId, sessionTitle } from "@morndo/protocol";
 import { cockpitLaneId } from "./cockpit.ts";
 import type { SessionLaneListing } from "./ports.ts";
 import { sessionAskOf, type SessionAnswer, type SessionAsk } from "./session-asks.ts";
-import { SessionFollow, type Attached, type FollowSink } from "./session-follow.ts";
+import { SessionFollow, type Attached, type FollowSink, type SpokenLine } from "./session-follow.ts";
 import { offersStructuredLanes } from "./session-offer.ts";
 
 export const PRINCIPAL = "owner";
@@ -106,11 +106,13 @@ export class SessionLanes {
   #firstLook: (() => void) | null = null;
   #stopped = false;
   #manager: string;
+  #onLine: (lane: SessionLane, line: SpokenLine) => void;
 
-  constructor(o: { client: FleetClient; now?: () => number; managerWindow?: string }) {
+  constructor(o: { client: FleetClient; now?: () => number; managerWindow?: string; onLine?: (lane: SessionLane, line: SpokenLine) => void }) {
     this.#client = o.client;
     this.#now = o.now ?? Date.now;
     this.#manager = o.managerWindow ?? "manager";
+    this.#onLine = o.onLine ?? (() => {});
   }
 
   /** Subscribes to the fleet's events. Resolves on the first inventory, or after a moment when the fleet is late. */
@@ -458,6 +460,10 @@ export class SessionLanes {
         this.#sync();
       },
       onIdle: () => this.#idleLater(row.sessionId),
+      onLine: line => {
+        const current = this.#lanes.get(row.sessionId);
+        if (current && !this.#removed.has(row.sessionId) && !this.#conflicted.has(current.title)) this.#onLine(current, line);
+      },
     });
     this.#follows.set(row.sessionId, follow);
     return follow;

@@ -5,8 +5,9 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { mayCommand, type AccessPolicy, type RosterEntry } from "@morndo/domain";
 import type { SessionLaneListing } from "../application/ports.ts";
 import type { CommandOutcome } from "../application/session-commands.ts";
-import type { ErrorCode } from "@morndo/cockpit-api";
+import { commentPageFromQuery, isCommentCommand, validate, type CommentCommand, type ErrorCode } from "@morndo/cockpit-api";
 import type { Authenticated } from "../application/access-service.ts";
+import type { CockpitComments } from "../application/cockpit-comments.ts";
 import {
   COCKPIT_CONTRACT_VERSION, briefView, cockpitLaneId, cockpitProblem, decisionsView, laneView, modelsView, officeNameOf, openAskCount, principalName, sidebarView, skillsView,
   timeZoneOf, workspaceView,
@@ -29,6 +30,7 @@ export type CockpitHttp = {
   asks: () => readonly { status: string }[];
   headers: Record<string, string>;
   command: (body: Record<string, unknown>, key: string | null) => Promise<CommandOutcome>;
+  comments: CockpitComments;
 };
 
 export function handleCockpit(req: IncomingMessage, res: ServerResponse, path: string, http: CockpitHttp): void {
@@ -72,6 +74,18 @@ function serve(req: IncomingMessage, res: ServerResponse, path: string, http: Co
   const place = officeNameOf(http.officeName, hostname());
   const person = principalName(http.officeName);
   const zone = timeZoneOf(http.timeZone());
+  if (parts[0] === "comments" && parts.length <= 2) {
+    if (method !== "GET" && method !== "HEAD") return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for comments.");
+    const id = parts[1];
+    if (id !== undefined) {
+      const thread = http.comments.read(id);
+      if (!thread) return refuse(res, http.headers, 404, "notFound", "No comment with that id.");
+      return send(res, http.headers, 200, thread);
+    }
+    const page = commentPageFromQuery(url.searchParams);
+    if (!page) return refuse(res, http.headers, 400, "badRequest", "Choose a page for the comments.");
+    return send(res, http.headers, 200, http.comments.list(page));
+  }
   if (parts.length === 1) return one(req, res, http, method, parts[0] ?? "", place, person, zone, who);
   if (parts.length === 2) return two(res, http, method, parts[0] ?? "", parts[1] ?? "", person);
   refuse(res, http.headers, 404, "notFound", "No such cockpit route.");
@@ -112,7 +126,7 @@ function one(
       req.resume();
       return refuse(res, http.headers, 403, "step_up_required", "This command needs a fresh passkey.");
     }
-    void runAction(req, res, http);
+    void runAction(req, res, http, who);
     return;
   }
   refuse(res, http.headers, 404, "notFound", "No such cockpit route.");
@@ -156,7 +170,7 @@ function segmentsOf(path: string): string[] | null {
 
 const SESSION_COMMANDS = new Set(["lane.file", "lane.act", "lane.undoFile"]);
 
-async function runAction(req: IncomingMessage, res: ServerResponse, http: CockpitHttp): Promise<void> {
+async function runAction(req: IncomingMessage, res: ServerResponse, http: CockpitHttp, who: Authenticated): Promise<void> {
   try {
     const read = await readJson(req);
     if (!read.ok) {
@@ -167,11 +181,21 @@ async function runAction(req: IncomingMessage, res: ServerResponse, http: Cockpi
     }
     const body = read.value;
     const type = isRecord(body) && typeof body.type === "string" ? body.type : "";
+    const key = headerText(req, "idempotency-key");
+    if (isCommentCommand(type)) {
+      const command = validate<CommentCommand>("Command", body);
+      if (!command.ok) {
+        return refuse(res, http.headers, 400, "badRequest", "The comment command is invalid.");
+      }
+      const result = http.comments.command(command.value, key, who);
+      if (!result.ok) return refuse(res, http.headers, result.status, result.code, result.detail);
+      return send(res, http.headers, 200, { ok: true, comment: result.comment, events: [], receipt: null, laneId: null, message: null });
+    }
     if (!SESSION_COMMANDS.has(type)) {
       refuse(res, http.headers, 400, "badRequest", "The hub does not carry out cockpit commands yet.");
       return;
     }
-    const done = await http.command(body as Record<string, unknown>, headerText(req, "idempotency-key"));
+    const done = await http.command(body as Record<string, unknown>, key);
     // The contract's CommandResult (R7a). lane.file names the lane it opened; the hub keeps no receipt or events here.
     if (done.ok) send(res, http.headers, 200, { receipt: null, ok: true, events: [], laneId: done.laneId, message: null });
     else refuse(res, http.headers, done.status, done.code, done.detail);

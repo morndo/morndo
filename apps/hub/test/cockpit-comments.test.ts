@@ -1,7 +1,19 @@
-import { expect, it } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { FleetClient } from "@morndo/fleet-client";
+import { expect, it, vi } from "vitest";
+import { endpointId, sessionId } from "@morndo/domain";
+import type { Actor, CommandResult } from "@morndo/cockpit-api";
+import { Store } from "../src/adapters/store.ts";
+import type { Authenticated } from "../src/application/access-service.ts";
+import { cockpitLaneId, owner } from "../src/application/cockpit.ts";
+import { CockpitComments } from "../src/application/cockpit-comments.ts";
 import { ManagerQueue } from "../src/application/manager-queue.ts";
+import { ObservationService } from "../src/application/observation-service.ts";
+import { SteeringService } from "../src/application/steering-service.ts";
 
-import { openFeed, readCockpit, signedCookie } from "./helpers/cockpit.ts";
+import { expectContract, openFeed, readCockpit, signedCookie } from "./helpers/cockpit.ts";
 import { ORIGIN, startInProcessHub } from "./inprocess-hub.ts";
 
 it("persists one comment and feeds its changes for retried commands", async () => {
@@ -34,6 +46,142 @@ it("persists one comment and feeds its changes for retried commands", async () =
   } finally {
     await hub.close();
   }
+});
+
+it("keeps a brief selection when the lede changes and reads an unwatched lane's transcript", async () => {
+  const pane = "%8";
+  const laneId = cockpitLaneId(pane);
+  let bytes = Buffer.alloc(0);
+  let listed = true;
+  const now = Date.parse("2026-11-29T06:00:00Z");
+  const typed: string[] = [];
+  const observation = new ObservationService({
+    listWorkers: async () => listed ? [{ id: pane, name: "Sample reviewer", location: "sample", node: "sample-node", offline: false }] : [],
+    captureMany: async () => new Map(),
+  }, 1000, () => now, {
+    sessions: { byPane: async () => new Map([[pane, { sessionId: "sample-session", name: null, pane, cwd: "/sample", version: null, pid: 1, status: null }]]) },
+    transcripts: {
+      size: async () => bytes.length,
+      read: async (_id, offset, max) => ({ bytes: bytes.subarray(offset, offset + max), eof: offset + max >= bytes.length }),
+      locate: async () => null,
+    },
+  });
+  let open = false;
+  const hub = await startInProcessHub({
+    observation,
+    steering: store => new SteeringService(store, { send: async (_id, text) => {
+      typed.push(text);
+      return { problem: null, typedAt: now };
+    } }),
+  });
+  try {
+    await observation.poll();
+    const cookie = await signedCookie(hub);
+    const read = (path: string, init?: RequestInit) => readCockpit(hub, "/api/cockpit" + path, cookie, init);
+    const act = (key: string, body: object) => read("/actions", {
+      method: "POST", headers: { origin: ORIGIN, "content-type": "application/json", "idempotency-key": key },
+      body: JSON.stringify(body),
+    });
+    const board = hub.escalations.board.bind(hub.escalations);
+    hub.escalations.board = () => {
+      const current = board();
+      return open ? { ...current, items: [{ status: "open" } as (typeof current.items)[number]] } : current;
+    };
+    const quote = "Nothing";
+    const anchor = {
+      type: "comment.create", page: { kind: "brief" },
+      target: { kind: "words", item: { kind: "briefLine", id: "lede", label: "Brief lede" }, words: { field: "lede", start: 0, end: quote.length, quote } },
+      recipientId: laneId, text: "Check these words.",
+    };
+    const result = await act("new", anchor);
+    const { comment } = expectContract<CommandResult>("CommandResult", result.status, result.body);
+    expect(comment).toMatchObject({ wordsChanged: false, recipient: { id: laneId, name: "Sample reviewer" } });
+    const id = comment!.id;
+    await expect.poll(() => typed).toEqual([expect.stringContaining(`"${quote}"`)]);
+    const line = (type: "user" | "assistant", uuid: string, text: string) => JSON.stringify({
+      type, uuid, timestamp: new Date(now).toISOString(),
+      message: { role: type, content: [{ type: "text", text }] },
+    }) + "\n";
+    bytes = Buffer.from(line("user", "sample-person", `[reply ${id}] It was me.`) +
+      line("assistant", "sample-agent", `[reply ${id}] I checked it.`));
+    await observation.poll();
+    listed = false;
+    await observation.poll();
+    listed = true;
+    await observation.poll();
+    open = true;
+    expect((await read(`/comments/${id}`)).body).toMatchObject({
+      wordsChanged: true, target: anchor.target, messages: [{ text: anchor.text }, { text: "I checked it." }],
+    });
+    expect((await act("stale", anchor)).status).toBe(409);
+    expect(await act("new", anchor)).toEqual(result);
+  } finally {
+    await hub.close();
+  }
+});
+
+it("sends a lane comment to its session and takes each complete agent answer from the relay once", async () => {
+  const sessionId = "22222222-2222-4222-8222-222222222222";
+  const node = "sample-node";
+  const rawId = `${node}.session.${sessionId}`;
+  const laneId = cockpitLaneId(rawId);
+  const title = "Sample reviewer";
+  const streams: Parameters<FleetClient["sessions"]>[0][] = [];
+  const closed = vi.fn();
+  const events = vi.spyOn(FleetClient.prototype, "events").mockImplementation(on => {
+    queueMicrotask(() => {
+      on({ t: "health", node, body: { sessiond: { state: "up" } } });
+      on({ t: "inventory", node, body: { sessions: [{ sessionId, laneId: rawId, title, engine: "claude", state: "idle", cwd: "/sample" }] } });
+    });
+    return () => {};
+  });
+  const sessions = vi.spyOn(FleetClient.prototype, "sessions").mockImplementation(stream => {
+    streams.push(stream);
+    return { close: closed, lastSeq: () => null };
+  });
+  const deliver = vi.spyOn(FleetClient.prototype, "sessionOp");
+  deliver.mockResolvedValueOnce({ ok: false, error: { executed: "maybe" } });
+  deliver.mockResolvedValue({ ok: true, result: { ok: true } });
+  const observation = new ObservationService({ listWorkers: async () => [], captureMany: async () => new Map() }, 1000);
+  let hub: Awaited<ReturnType<typeof startInProcessHub>> | undefined;
+  try {
+    hub = await startInProcessHub({ observation, fleetSocket: "/sample/fleet.sock" });
+    const stream = streams[0]!;
+    const snapshot = (lastSeq: number, items: object[]) => ({ session: { sessionId, lastSeq, state: "idle" }, items, pendingActions: [] });
+    stream.onSnapshot(snapshot(1, []));
+    await observation.poll();
+    const cookie = await signedCookie(hub);
+    const result = await readCockpit(hub, "/api/cockpit/actions", cookie, {
+      method: "POST", headers: { origin: ORIGIN, "content-type": "application/json", "idempotency-key": "session-create" },
+      body: JSON.stringify({
+        type: "comment.create", page: { kind: "lane", id: laneId },
+        target: { kind: "item", item: { kind: "lane", id: laneId, label: title } }, text: "Check the sample.",
+      }),
+    });
+    const { comment } = expectContract<CommandResult>("CommandResult", result.status, result.body);
+    const id = comment!.id;
+    expect(comment?.recipient).toMatchObject({ id: laneId, name: "Claude" });
+    await expect.poll(() => deliver.mock.calls.length, { timeout: 2500 }).toBe(2);
+    expect(deliver.mock.calls[0]).toEqual(deliver.mock.calls[1]);
+    expect(deliver.mock.calls[0]).toEqual([
+      { node }, "session.send", { sessionId, text: expect.stringContaining(`[reply ${id}]`) },
+      expect.objectContaining({ key: expect.stringMatching(/^hub:comment:/) }),
+    ]);
+
+    const user = { kind: "user", itemId: "sample-echo", text: `[reply ${id}] An echo.` };
+    const partial = { kind: "assistant", itemId: "sample-part", complete: false, text: `[reply ${id}] Part` };
+    const complete = { kind: "assistant", itemId: "sample-answer", complete: true, text: `[reply ${id}] Sample checked.` };
+    for (const [index, item] of [user, partial, complete].entries()) stream.onEvent({ seq: index + 2, event: { type: "item.completed", item } });
+    stream.onSnapshot(snapshot(4, [user, complete]));
+    const thread = await readCockpit(hub, `/api/cockpit/comments/${id}`, cookie);
+    expect(thread.body).toMatchObject({ messages: [{ text: "Check the sample." }, { author: { id: laneId }, text: "Sample checked." }] });
+  } finally {
+    await hub?.close();
+    deliver.mockRestore();
+    sessions.mockRestore();
+    events.mockRestore();
+  }
+  expect(closed).toHaveBeenCalledOnce();
 });
 
 it("delivers to the Manager's queue once and ignores repeated, foreign, and resolved agent replies", async () => {
@@ -94,5 +242,66 @@ it("delivers to the Manager's queue once and ignores repeated, foreign, and reso
     ] });
   } finally {
     await hub.close();
+  }
+});
+
+it("reuses the delivery key and preserves the command receipt and reply deduplication after reopening the database", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "morndo-comment-restart-"));
+  const now = Date.parse("2026-11-29T06:00:00Z");
+  const person = owner("Sample owner");
+  const agent: Actor = { ...person, id: "manager", kind: "agent", name: "Manager" };
+  const endpoint = endpointId("sample-endpoint");
+  const caller: Authenticated = {
+    session: { id: sessionId("sample-session"), endpointId: endpoint, startedAt: now, lastSeenAt: now, verifiedAt: now, endedAt: null, endReason: null },
+    endpoint: {
+      id: endpoint, name: "Sample device", credential: { id: "sample-credential", publicKey: new Uint8Array([0]), counter: 0, transports: [] },
+      pairedAt: now, pairedWith: "sample-pair" as never, lastSeenAt: now, revokedAt: null,
+    },
+  };
+  const command = {
+    type: "comment.create", page: { kind: "brief" },
+    target: { kind: "section", label: "Outcomes", sectionId: "outcomes" }, text: "Check the sample.",
+  } as const;
+  const attempts: string[] = [];
+  const received = new Set<string>();
+  const open = (accept: boolean) => {
+    const store = new Store(dir);
+    const service = new CockpitComments({
+      store, now: () => now, author: person, page: () => undefined, recipient: () => ({ actor: agent, worker: null }),
+      deliver: async ({ id }) => { attempts.push(id); received.add(id); return accept; },
+      publish: () => {},
+    });
+    let closed = false;
+    return { service, close: async () => {
+      if (closed) return;
+      closed = true;
+      await service.close();
+      store.close();
+    } };
+  };
+  const initial = open(false);
+  try {
+    const created = initial.service.command(command, "sample-create", caller);
+    if (!created.ok) throw new Error(created.detail);
+    const id = created.comment.id;
+    const answer = `[reply ${id}] I checked it.`;
+    initial.service.ingest(null, answer, now);
+    await initial.close();
+    const restarted = open(true);
+    try {
+      expect(restarted.service.command(command, "sample-create", caller)).toEqual(created);
+      expect(restarted.service.command({ ...command, text: "Check something else." }, "sample-create", caller))
+        .toMatchObject({ ok: false, code: "idempotencyKeyReused" });
+      restarted.service.ingest(null, answer, now);
+      await restarted.service.flush();
+      expect(attempts).toEqual([expect.any(String), attempts[0]]);
+      expect(received.size).toBe(1);
+      expect(restarted.service.read(id)?.messages.map(message => message.text)).toEqual([command.text, "I checked it."]);
+    } finally {
+      await restarted.close();
+    }
+  } finally {
+    await initial.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

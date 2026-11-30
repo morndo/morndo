@@ -7,7 +7,7 @@
 // The same key goes with the text to the node (fleet core §3.1), so a node that typed it already doesn't type it again.
 // And a Command is judged on arrival against the needs-you state it was written for (S6): "stale" if that changed.
 import { createHash } from "node:crypto";
-import { DEFAULT_POLICY, attachable, commandText, hubAnswerAfterRestore, mayCommand, type AccessEvent, type AccessPolicy, type AttachRefusal } from "@morndo/domain";
+import { DEFAULT_POLICY, attachable, commandText, endpointId, hubAnswerAfterRestore, mayCommand, sessionId, type AccessEvent, type AccessPolicy, type AttachRefusal } from "@morndo/domain";
 import type { SendProblem } from "@morndo/node-ops";
 import { LIMITS, type ErrorCode, type QueuedCommand } from "@morndo/protocol";
 import { ownerFileNote } from "../adapters/attachment-note.ts";
@@ -185,6 +185,25 @@ export class SteeringService {
   }
   // Whether a message to the manager can wait for it while it has no window (the app's `manager` frame).
   get managerQueue(): boolean { return this.#manager?.queue.on === true; }
+
+  /** Type a comment already accepted by a cockpit command, under the outbox's stable key. */
+  async sendComment(
+    workerId: string, key: string, text: string, sender: { endpointId: string; sessionId: string }, now: number,
+  ): Promise<SendResult> {
+    const body = pasteText(text);
+    const audit = (at = now): AccessEvent => ({
+      type: "CommandSent", endpointId: endpointId(sender.endpointId), sessionId: sessionId(sender.sessionId), workerId,
+      length: body.length, digest: createHash("sha256").update(body).digest("hex").slice(0, 16), at,
+    });
+    const known = this.#store.send(key);
+    if (known?.state === "done") return { ok: false, problem: "duplicate", at: known.typedAt ?? known.at };
+    if (known?.state === "started") {
+      const settled = await this.#settle(key, workerId, at => this.#store.record([audit(at)]));
+      if (settled) return settled;
+    }
+    if (!this.#store.startSend(key, now)) return { ok: false, problem: "uncertain" };
+    return this.#type(key, workerId, body, audit);
+  }
 
   // A send in doubt is settled with its node first; then the send is judged on arrival and typed.
   async #judge(a: Authenticated, key: string, workerId: string, text: string, uploads: string[], now: number, inDoubt: boolean, seen?: string, name?: string, createdAt?: number): Promise<SendResult> {

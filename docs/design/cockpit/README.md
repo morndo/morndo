@@ -6,6 +6,8 @@ The hub now serves the first cockpit routes from its own records: `GET /api/cock
 
 Contract 1.4.0 adds two error codes, `unauthorized` and `step_up_required`, the token exchange and the step-up start, on the major-1 snapshot (`schema/released/1.json` stays the baseline; both codes are reader-fallback enum values). The Mac's sign-in sheet is the web app's `/pair/app` page.
 
+Contract 1.5.0 adds the optional `SidebarView.manager` reference for the Manager's window or session. Contract 1.6.0 adds [page comments](comments.md).
+
 Open the mockups in any browser. Each is one self-contained file:
 
 | File | What it shows |

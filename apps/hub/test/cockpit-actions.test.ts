@@ -1,5 +1,5 @@
-// POST /actions (H4.9). lane.file, lane.act and lane.undoFile are the session relay's commands. Every other
-// command is refused with ApiError, and none of those changes the hub.
+// POST /actions (H4.9). The comments and session suites exercise the supported commands.
+// Each unsupported command is refused with ApiError and leaves the hub's state alone.
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
 import { commandErrors, validate } from "@morndo/cockpit-api";
@@ -21,6 +21,13 @@ function commandTypes(): string[] {
 }
 
 const commands: Record<string, unknown> = {
+  "comment.create": {
+    type: "comment.create", page: { kind: "brief" },
+    target: { kind: "section", sectionId: "outcomes", label: "Outcomes" }, text: "Check the sample.",
+  },
+  "comment.reply": { type: "comment.reply", commentId: "comment-1", text: "Also check the edge case." },
+  "comment.resolve": { type: "comment.resolve", commentId: "comment-1" },
+  "comment.reopen": { type: "comment.reopen", commentId: "comment-1" },
   "decision.approve": { type: "decision.approve", decisionId: "decision-1" },
   "decision.decline": { type: "decision.decline", decisionId: "decision-1" },
   "decision.undo": { type: "decision.undo", decisionId: "decision-1" },
@@ -87,12 +94,10 @@ function refusal(status: number, body: unknown): string | null {
   return null;
 }
 
-// The session relay carries these three out. This test still names them, so the schema's command list stays
-// covered, and it does not post them: the relay suite is where they are carried out.
-const SESSION_RELAY = new Set(["lane.file", "lane.act", "lane.undoFile"]);
+const SUPPORTED = new Set(["lane.file", "lane.act", "lane.undoFile", "comment.create", "comment.reply", "comment.resolve", "comment.reopen"]);
 
 describe("cockpit actions", () => {
-  it("refuses every command the session relay does not carry, and does nothing", async () => {
+  it("refuses every unsupported command without changing hub state", async () => {
     expect(Object.keys(commands).sort()).toEqual(commandTypes().sort());
     for (const [type, command] of Object.entries(commands)) expect(commandErrors(command), type).toEqual([]);
     const opened = await startRosterHub();
@@ -101,7 +106,7 @@ describe("cockpit actions", () => {
     const before = footprint(opened);
     const failures: string[] = [];
     for (const [type, command] of Object.entries(commands)) {
-      if (SESSION_RELAY.has(type)) continue;
+      if (SUPPORTED.has(type)) continue;
       const got = await readCockpit(opened.hub, "/api/cockpit/actions", cookie, {
         method: "POST",
         headers: { "content-type": "application/json", "idempotency-key": `cmd-${type}` },
