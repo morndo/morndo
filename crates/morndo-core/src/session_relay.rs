@@ -4,18 +4,18 @@ mod delivery;
 mod wire;
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{json, value::RawValue};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio::time::{Instant, MissedTickBehavior};
 use tokio_tungstenite::tungstenite::{Message, protocol::frame::coding::CloseCode};
-use url::Url;
 
 use crate::client::Config;
-use crate::{Backoff, ConnectionState, HubError, runtime};
+use crate::socket::SESSION_ENDED;
+use crate::{Backoff, ConnectionState, HubAuthError, HubError, runtime};
 
 use delivery::{Delivery, Outbox};
 use wire::{Fields, Wire};
@@ -45,6 +45,32 @@ pub enum SessionRelayError {
     InvalidParams { message: String },
     #[error("Invalid session relay response")]
     InvalidResponse,
+    #[error("Confirm with a fresh passkey")]
+    StepUpRequired,
+    #[error("The device session ended")]
+    SessionEnded,
+    #[error("Sign in to the hub again")]
+    Unauthorized,
+}
+
+impl SessionRelayError {
+    fn from_auth(error: HubAuthError) -> Self {
+        match error {
+            HubAuthError::StepUpRequired => Self::StepUpRequired,
+            HubAuthError::SessionEnded => Self::SessionEnded,
+            HubAuthError::Unauthorized => Self::Unauthorized,
+            HubAuthError::InvalidToken => Self::Disconnected,
+        }
+    }
+
+    fn auth_error(&self) -> Option<HubAuthError> {
+        match self {
+            Self::StepUpRequired => Some(HubAuthError::StepUpRequired),
+            Self::SessionEnded => Some(HubAuthError::SessionEnded),
+            Self::Unauthorized => Some(HubAuthError::Unauthorized),
+            _ => None,
+        }
+    }
 }
 
 /// Callbacks run in order on a dedicated delivery thread.
@@ -72,6 +98,7 @@ pub struct SessionRelay {
     calls: mpsc::Sender<Call>,
     call_bytes: Arc<Semaphore>,
     stopped: Arc<AtomicBool>,
+    auth_error: Arc<Mutex<Option<HubAuthError>>>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -83,22 +110,39 @@ impl SessionRelay {
         listener: Arc<dyn SessionRelayListener>,
         backoff: Backoff,
     ) -> Result<Arc<Self>, HubError> {
-        let url = Config::new(&base_url, viewer, backoff)?.websocket_url(PATH)?;
+        Self::open(Arc::new(Config::new(&base_url, viewer, backoff)?), listener)
+    }
+
+    pub(crate) fn open(
+        config: Arc<Config>,
+        listener: Arc<dyn SessionRelayListener>,
+    ) -> Result<Arc<Self>, HubError> {
+        config.url(PATH, config.bearer().is_some())?;
         let (calls, rx) = mpsc::channel(CALL_BOUND);
         let stopped = Arc::new(AtomicBool::new(false));
+        let auth_error = Arc::new(Mutex::new(None));
         let driver = Driver {
             outbox: Outbox::spawn(listener, stopped.clone()),
             calls: rx,
             subscriptions: BTreeMap::new(),
             state: None,
+            auth_error: auth_error.clone(),
         };
-        let task = runtime().spawn(driver.run(url, backoff));
+        let task = runtime().spawn(driver.run(config));
         Ok(Arc::new(Self {
             calls,
             call_bytes: Arc::new(Semaphore::new(CALL_BYTES)),
             stopped,
+            auth_error,
             task,
         }))
+    }
+
+    fn disconnection_error(&self) -> SessionRelayError {
+        self.auth_error().map_or(
+            SessionRelayError::Disconnected,
+            SessionRelayError::from_auth,
+        )
     }
 }
 
@@ -156,9 +200,14 @@ impl SessionRelay {
             })
             .map_err(|error| match error {
                 mpsc::error::TrySendError::Full(_) => SessionRelayError::Busy,
-                mpsc::error::TrySendError::Closed(_) => SessionRelayError::Disconnected,
+                mpsc::error::TrySendError::Closed(_) => self.disconnection_error(),
             })?;
-        rx.await.unwrap_or(Err(SessionRelayError::Disconnected))
+        rx.await.unwrap_or_else(|_| Err(self.disconnection_error()))
+    }
+
+    /// The terminal authentication failure, available when the listener reports Offline.
+    pub fn auth_error(&self) -> Option<HubAuthError> {
+        *self.auth_error.lock().expect("relay auth lock")
     }
 
     /// Stop the connection and discard deliveries still waiting for the listener.
@@ -203,6 +252,7 @@ struct Driver {
     calls: mpsc::Receiver<Call>,
     subscriptions: BTreeMap<String, Subscription>,
     state: Option<ConnectionState>,
+    auth_error: Arc<Mutex<Option<HubAuthError>>>,
 }
 
 impl Driver {
@@ -213,16 +263,17 @@ impl Driver {
         }
     }
 
-    async fn run(mut self, url: Url, backoff: Backoff) {
+    async fn run(mut self, config: Arc<Config>) {
         self.state(ConnectionState::Reconnecting).await;
         let mut failures = 0u32;
         loop {
-            let error = match wire::connect(&url).await {
-                Ok(socket) => {
+            let mut connection = wire::connect(&config, PATH).await;
+            let error = match &mut connection {
+                Ok(wire) => {
                     let started = Instant::now();
                     self.state(ConnectionState::Connected).await;
                     let error = self
-                        .read_loop(&mut Wire::new(socket))
+                        .read_loop(wire)
                         .await
                         .err()
                         .unwrap_or(SessionRelayError::Disconnected);
@@ -232,8 +283,22 @@ impl Driver {
                     }
                     error
                 }
-                Err(error) => error,
+                Err(error) => error.clone(),
             };
+            if let Some(auth_error) = error.auth_error() {
+                *self.auth_error.lock().expect("relay auth lock") = Some(auth_error);
+                self.calls.close();
+                while let Ok(call) = self.calls.try_recv() {
+                    let _ = call.reply.send(Err(error.clone()));
+                }
+                // Pending calls observe the terminal error when the wire drops their reply senders.
+                drop(connection);
+                self.outbox
+                    .send(Delivery::State(ConnectionState::Offline))
+                    .await;
+                return;
+            }
+            drop(connection);
             self.subscriptions.retain(|_, subscription| {
                 if let Some(cursor) = subscription.confirmed() {
                     *subscription = Subscription::Restore(cursor);
@@ -249,7 +314,7 @@ impl Driver {
                 ConnectionState::Reconnecting
             })
             .await;
-            let retry = tokio::time::sleep(backoff.delay(failures - 1));
+            let retry = tokio::time::sleep(config.backoff.delay(failures - 1));
             tokio::pin!(retry);
             loop {
                 tokio::select! {
@@ -295,7 +360,11 @@ impl Driver {
                     match input? {
                         Message::Text(text) => self.frame(wire, text.as_str()).await?,
                         Message::Close(close) => {
-                            if close.is_some_and(|frame| frame.code == CloseCode::Again) {
+                            let code = close.map(|frame| frame.code);
+                            if code == Some(SESSION_ENDED) {
+                                return Err(SessionRelayError::SessionEnded);
+                            }
+                            if code == Some(CloseCode::Again) {
                                 for sub in self.subscriptions.values_mut() {
                                     if sub.confirmed().is_some() {
                                         *sub = Subscription::Restore(Cursor::Snapshot);
@@ -412,7 +481,7 @@ impl Driver {
         } else if let Some(id) = value.number("id")
             && let Some(pending) = wire.pending.remove(&id)
         {
-            let mut result = value.result();
+            let mut result = wire.result(&value);
             if let Some((session, cursor)) = pending.subscription
                 && matches!(self.subscriptions.get(&session), Some(Subscription::Pending { id: current, .. }) if *current == id)
             {

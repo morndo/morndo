@@ -8,6 +8,10 @@ enum StoreKey: String, CaseIterable {
     case module
     /// The main window's frame, as `WindowFrames.encode` writes it.
     case windowFrame
+    /// This install's random id (`InstallID`), made once. Not a secret, and never reset.
+    case installID
+    /// The hub origins whose Keychain item could not be deleted, one per line (`SignInModel`). No token, never reset.
+    case keychainDeletesOwed
 }
 
 extension StoreKey {

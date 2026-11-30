@@ -21,6 +21,7 @@ const READ: &[u16] = &[400, 403, 404, 405, 500];
 const WRITE: &[u16] = &[400, 403, 404, 405, 409, 413, 415, 422, 429, 500];
 const TOKEN: &[u16] = &[400, 409, 429, 500];
 const STEP: &[u16] = &[400, 401, 429, 500];
+const SIGN_OUT: &[u16] = &[400, 401, 403, 500];
 
 fn parameter(name: &str, location: &str, schema: Value) -> Value {
     json!({"name": name, "in": location, "required": location == "path", "schema": schema})
@@ -192,6 +193,13 @@ pub const ROUTES: &[Route] = &[
         errors: STEP,
         parameters: Vec::new,
     },
+    Route {
+        method: "post",
+        path: "/auth/sign-out",
+        response: Some("AppSignOut"),
+        errors: SIGN_OUT,
+        parameters: Vec::new,
+    },
 ];
 
 /// Produce OpenAPI operations from the route table.
@@ -247,7 +255,12 @@ pub fn openapi_paths() -> Value {
                 "Each WebSocket text frame carries one JSON-RPC 2.0 session protocol message. The hub checks access on every call and event. The workspace owner and people with full topic access or access to the lane's stage may read the session, answer and otherwise work it. Status-only viewers cannot read session contents. Session lifecycle changes go through cockpit commands. JSON-RPC error -32050 (forbidden) means the person may not do this or may not know the session. Error -32051 means no session host is connected."
             );
         }
-        if route.method == "post" {
+        if route.path == "/auth/sign-out" {
+            // The bearer names the session to end; there is no body.
+            operation["description"] = json!(
+                "Ends the calling Mac's own device session (the bearer; a cookie is refused) as a revocation: the hub journals it, closes the session's sockets with 4401 and stops listing the Mac as an active device. A session that already ended answers the same."
+            );
+        } else if route.method == "post" {
             let schema = match route.path {
                 "/uploads" => "UploadInput",
                 "/auth/token" => "AppTokenRequest",

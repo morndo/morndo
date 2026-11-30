@@ -24,6 +24,7 @@ struct LanePage: View {
             if let detail = lane.failure, !chatShowsLane {
                 FailureLine(words: detail, id: "lane.failure") { lane.dismissFailure() }
             }
+            if lane.stepUpWaiting, !chatShowsLane { StepUpLine(lane: lane) }
             if let view = lane.view, view.session == nil {
                 OverviewScroll { metrics in
                     LaneHeader(lane: lane, topic: topic, narrow: metrics.narrow)

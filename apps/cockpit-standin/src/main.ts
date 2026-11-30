@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { commandErrors, contractVersion, validate, type Command, type UploadInput } from "@morndo/cockpit-api";
 import { WebSocketServer } from "ws";
 import { image } from "./artwork.ts";
+import { StandinAuth } from "./auth.ts";
 import { Feed } from "./feed.ts";
 import { Idempotency } from "./idempotency.ts";
 import { LaneSessions, type SessionHost } from "./lane-sessions.ts";
@@ -108,7 +109,10 @@ function afterParam(query: URLSearchParams): number | null {
   return after;
 }
 
-export async function start(module: Module, port: number, clock?: () => string, host?: SessionHost): Promise<{ port: number; close: () => Promise<void> }> {
+/** `options.auth`: the opt-in auth mode for the Mac app's sign-in tests (auth.ts); off by default, and then nothing changes. */
+export async function start(
+  module: Module, port: number, clock?: () => string, host?: SessionHost, options?: { auth?: boolean },
+): Promise<{ port: number; close: () => Promise<void> }> {
   const started = Date.now();
   const now = clock ?? (() => new Date(Date.parse(DEMO_AT) + Date.now() - started).toISOString());
   const worlds = new Map<Module, World>();
@@ -133,6 +137,7 @@ export async function start(module: Module, port: number, clock?: () => string, 
   };
   const idempotency = new Idempotency();
   const uploads = new Uploads(origin);
+  const auth = options?.auth ? new StandinAuth(origin, respond, readJson) : undefined;
   const tick = (world: World) => {
     const at = now();
     const audience = world.hasTimedWorkChange(at) ? world.notificationAudience() : undefined;
@@ -163,6 +168,8 @@ export async function start(module: Module, port: number, clock?: () => string, 
     void (async () => {
       requireLocal(req);
       const url = parseUrl(req);
+      if (auth && await auth.serve(req, res, url)) return;
+      const session = auth && (url.pathname === BASE || url.pathname.startsWith(`${BASE}/`)) ? auth.require(req) : undefined;
       const route = matchRoute(url.pathname);
       if (!route) throw missing("route");
       const method = req.method?.toLowerCase() ?? "";
@@ -178,6 +185,7 @@ export async function start(module: Module, port: number, clock?: () => string, 
       tick(world);
       const definition = definitionFor(operation);
       if (method === "post" && definition === "CommandResult") {
+        if (auth && session) auth.command(session, req, res);
         const command = await readCommand(req);
         if (command.type === "lane.file" && command.engine === "pty" && !host?.allowTerminalLanes) {
           throw new Problem("forbidden", "Terminal lanes require --allow-terminal-lanes on the stand-in.");
@@ -260,6 +268,7 @@ export async function start(module: Module, port: number, clock?: () => string, 
     try {
       requireLocal(req);
       const url = parseUrl(req);
+      const session = auth?.require(req);
       const route = matchRoute(url.pathname);
       if (!route?.operations.get?.responses["101"]) throw missing("route");
       const world = worldOf();
@@ -267,7 +276,8 @@ export async function start(module: Module, port: number, clock?: () => string, 
       const viewer = world.viewer(id);
       if (route.path === `${BASE}/sessions`) {
         relay.handleUpgrade(req, socket, head, client => {
-          const check = relaySessions(client, host?.socketPath, viewer.id, sessionId => sessions.canUse(worldOf(), sessionId, viewer.id));
+          if (auth && session) auth.track(session, client);
+          const check = relaySessions(client, host?.socketPath, viewer.id, sessionId => sessions.canUse(worldOf(), sessionId, viewer.id), session && (() => session.stepUpNeeded));
           checkRelayAccess.add(check);
           client.once("close", () => checkRelayAccess.delete(check));
         });
@@ -276,6 +286,7 @@ export async function start(module: Module, port: number, clock?: () => string, 
       const after = afterParam(url.searchParams);
       tick(world);
       ws.handleUpgrade(req, socket, head, client => {
+        if (auth && session) auth.track(session, client);
         feed.subscribe(client, { world: id ? () => world : worldOf, viewer: id ? () => viewer.id : () => worldOf().owner.id, named: Boolean(id) }, after);
       });
     } catch (error) {
@@ -338,7 +349,7 @@ if (invokedDirectly()) {
     process.exitCode = 1;
   } else {
     const host = socketPath && cwd ? { socketPath, cwd, allowTerminalLanes: process.argv.includes("--allow-terminal-lanes") } : undefined;
-    start(module, port, undefined, host).then(hub => {
+    start(module, port, undefined, host, process.argv.includes("--auth") ? { auth: true } : undefined).then(hub => {
       const stop = () => {
         void hub.close().catch(() => { process.exitCode = 1; });
       };

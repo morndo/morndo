@@ -114,6 +114,15 @@ final class MockHub: Hub, @unchecked Sendable {
 
     func close() { lock.withLock { closed = true } }
 
+    /// The relay a lane opens on this hub, when a test plays one; it also keeps the lane's receiver.
+    nonisolated(unsafe) var laneRelay: (any LaneRelay)?
+    nonisolated(unsafe) private(set) var laneReceiver: (@MainActor @Sendable (LaneSignal) -> Void)?
+
+    func openLaneRelay(_ receive: @escaping @MainActor @Sendable (LaneSignal) -> Void) -> (any LaneRelay)? {
+        laneReceiver = receive
+        return laneRelay
+    }
+
     func emit(_ signal: FeedSignal) {
         let current = lock.withLock { Array(listeners.values) }
         for listener in current { listener(signal) }

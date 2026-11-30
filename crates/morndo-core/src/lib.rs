@@ -3,12 +3,18 @@
 //! Swift decodes the JSON bytes with generated cockpit and session types. The live clients read the envelope
 //! fields needed to route replies and resume subscriptions.
 
+mod auth;
 mod backoff;
 mod client;
 mod error;
 mod feed;
 mod session_relay;
+mod socket;
 
+pub use auth::{
+    AccessPolicy, HubAuthError, TokenExchange, TokenExchangeError, generate_callback_state,
+    generate_pkce_verifier, hub_auth_error, pkce_s256_challenge,
+};
 pub use backoff::Backoff;
 pub use client::HubClient;
 pub use error::HubError;
