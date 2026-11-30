@@ -74,12 +74,13 @@ Settings on prefs, module and decision-right events.
   channels, pages) beside Needs you, the funnel, the guardrails as meters, then the recovery plan, the details and the
   history, closed until opened. A project is the development page: what stops it, the lanes' agents and the tasks this
   week. A topic without a goal shows its glance.
-- The pages send the contract's commands. Needs you's approve is `decision.approve`. A stuck project's way on is
-  `lane.act` with the action's id, and an action with a target opens it. A guardrail's switch is `guardrail.set`. Add
-  key and Sign in are `connection.connect`. A skill's Run opens New lane with the skill typed. How often and Between
-  briefs are `prefs.set`. Who decides is `decisionRight.set`; handing a risky decision to the agent first asks for a
-  daily limit (5, 20 or 60). The glass is `prefs.set` with the theme's glass, and the chat's place works as Keep as a
-  sidebar does.
+- The pages send the contract's commands. Needs you's approve is `decision.approve`, offered only with the hub's
+  label; once the decision is taken, the hub names it by its `done` and Undo is `decision.undo`. A stuck project's way
+  on is `lane.act` with the action's id, and an action with a target opens it. A guardrail's switch is `guardrail.set`.
+  Add key and Sign in are `connection.connect`. A skill's Run opens New lane with the skill typed. How often and
+  Between briefs are `prefs.set`. Who decides is `decisionRight.set`; handing a risky decision to the agent first asks
+  for a daily limit (5, 20 or 60). The glass is `prefs.set` with the theme's glass, and the chat's place works as Keep
+  as a sidebar does.
 - Settings has no colour themes. The Mac app draws Ink only, so a colour picked there could not show in this window.
 - The pages set CSS's line heights on the line TextKit draws (`cssLine`). TextKit rounds a face's ascent and descent
   to whole points each (a line of 14-point Schibsted Grotesk is 18 points, not 17.28), so the spacing is taken from

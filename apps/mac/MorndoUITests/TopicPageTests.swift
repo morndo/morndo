@@ -6,7 +6,8 @@ import XCTest
 final class TopicPageTests: XCTestCase {
     override func setUp() { continueAfterFailure = false }
 
-    /// A topic's page: the verdict and its numbers, its rows, and Needs you's approve, which the hub then holds.
+    /// A topic's page: the verdict and its numbers, its rows, and Needs you's approve, which the hub then holds, and its
+    /// Undo.
     @MainActor func testATopicsPageShowsItsGoalAndApprovesItsDecision() async throws {
         let gtm = try await Pool.fresh("gtm")
         let app = launchApp(gtm: gtm)
@@ -31,6 +32,21 @@ final class TopicPageTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(200))
         }
         XCTAssertEqual(state, "approved", "the page's approve is the decision's")
+        // The page reads the topic again: the decision as done, with Undo in place of the approve.
+        waitText(app.el("topic.decision"), contains: "Halden offer approved")
+        waitExists(app.el("topic.decision.undo"))
+        XCTAssertFalse(app.el("topic.decision.approve").exists, "no second approve")
+        // Undo takes it back: the decision is open again, and so is its approve.
+        app.el("topic.decision.undo").click()
+        let back = Date().addingTimeInterval(8)
+        while Date() < back {
+            state = (try await standin.get("/decisions/d4"))["state"] as? String ?? ""
+            if state == "open" { break }
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        XCTAssertEqual(state, "open", "the page's Undo is the decision's")
+        waitText(app.el("topic.decision"), contains: "Approve the Halden offer")
+        waitExists(app.el("topic.decision.approve"))
     }
 
     /// A project's page: what stops it, the failing test, the lanes' agents and the tasks this week.

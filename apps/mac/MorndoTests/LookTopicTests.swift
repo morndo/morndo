@@ -51,6 +51,26 @@ struct TopicWordsTests {
         #expect(goal.decision?.approveLabel == "Send the offer")
     }
 
+    /// Approve while the decision is open and the reader may take it, Undo once it is taken, nothing for a reader the hub
+    /// gives no label.
+    @Test func needsYouOffersApproveThenUndo() throws {
+        let decision = try #require(goal.decision)
+        #expect(!TopicWords.settled(decision))
+        #expect(TopicWords.offer(decision) == .approve("d4", "Send the offer"))
+        // As the hub sends it once approved (the stand-in's view after decision.approve d4): named by its done.
+        var approved = decision
+        approved.title = "Halden offer approved"
+        approved.detail = "It goes out tomorrow at 09:00."
+        approved.approveLabel = nil
+        #expect(TopicWords.settled(approved), "a check in place of the dot")
+        #expect(TopicWords.offer(approved) == .undo("d4"))
+        // Open, but the hub gives this reader no approve label: the decision is someone else's to take.
+        var theirs = decision
+        theirs.approveLabel = nil
+        #expect(!TopicWords.settled(theirs))
+        #expect(TopicWords.offer(theirs) == .nothing)
+    }
+
     @Test func theFunnelSaysSinceWhenItsChangesAndItsRatesAgainstThePlan() throws {
         let funnel = try #require(goal.funnel)
         #expect(TopicWords.funnelSince(funnel) == "Since 19 October \u{B7} change this week \u{B7} rate against the plan")
@@ -155,6 +175,14 @@ struct ProjectWordsTests {
         #expect(hub.sent.last?["type"] as? String == "decision.approve")
         #expect(hub.sent.last?["decisionId"] as? String == "d4")
         #expect(hub.reads.filter { $0 == "/topics/partnerships" }.count == 2)
+    }
+
+    @Test func undoTakesTheDecisionBack() async {
+        let hub = hub()
+        let topic = TopicModel(hub: hub, id: "partnerships")
+        await topic.undo("d4")
+        #expect(hub.sent.last?["type"] as? String == "decision.undo")
+        #expect(hub.sent.last?["decisionId"] as? String == "d4")
     }
 
     @Test func aStuckLanesWayOnIsTheLanesAct() async throws {

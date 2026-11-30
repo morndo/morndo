@@ -39,6 +39,11 @@ final class TopicModel {
         await run(.laneAct(.init(act: action.id.rawValue, laneId: action.laneId)))
     }
 
+    /// Needs you's Undo once the decision is approved.
+    func undo(_ decision: Cockpit.DecisionId) async {
+        await run(.decisionUndo(.init(decisionId: decision)))
+    }
+
     func dismissFailure() { actionFailure = nil }
 
     private func run(_ command: Cockpit.Command) async {
@@ -161,7 +166,29 @@ enum TopicWords {
         return goal.milestones.indices.map { $0 < at ? .done : ($0 == at ? .now : .later) }
     }
 
-    /// The decision in Needs you, and the team's blockers: the first two, and how many more.
+    /// Whether Needs you's decision is taken: the hub then names it by what it did ("Halden offer approved", its `done`)
+    /// and offers no approve label.
+    static func settled(_ decision: Cockpit.GoalDecision) -> Bool {
+        guard let done = decision.done, !done.isEmpty else { return false }
+        return decision.title == done && decision.approveLabel == nil
+    }
+
+    /// What Needs you's decision offers: Approve, in the hub's words, while the reader may take it; Undo once it is
+    /// taken; nothing when the hub gives the reader no label for an open decision (it is someone else's to take).
+    enum DecisionOffer: Equatable {
+        case approve(Cockpit.DecisionId, String)
+        case undo(Cockpit.DecisionId)
+        case nothing
+    }
+
+    static func offer(_ decision: Cockpit.GoalDecision) -> DecisionOffer {
+        guard let id = decision.decisionId else { return .nothing }
+        if settled(decision) { return .undo(id) }
+        if let label = decision.approveLabel, !label.isEmpty { return .approve(id, label) }
+        return .nothing
+    }
+
+    /// The team's blockers in Needs you: the first two, and how many more.
     static func blockers(_ goal: Cockpit.Goal) -> (shown: [Cockpit.Blocker], more: Int) {
         (Array(goal.blockers.prefix(2)), max(0, goal.blockers.count - 2))
     }
