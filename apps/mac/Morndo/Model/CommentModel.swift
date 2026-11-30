@@ -51,6 +51,8 @@ final class CommentModel {
         didSet {
             guard oldValue?.page != source?.page else { return }
             threads = []
+            visible = .zero
+            frames = [:]
             loadFailure = nil
             box = nil
             selection = nil

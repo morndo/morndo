@@ -291,7 +291,12 @@ struct CommentPillSlot: View {
     let section: String
     let comments: CommentModel
 
-    static let size = CGSize(width: 176, height: 26)
+    /// The pill's size: its words, the icon 6 points before them, 9 points before the icon and 11 after the words.
+    static let size: CGSize = {
+        let words: CGFloat = TableColumns.width("Comment on this section", size: Tokens.FontSize.fsXs, weight: 500)
+        let room: CGFloat = 13 + 6 + 9 + 11 + 2
+        return CGSize(width: ceil(words) + room, height: 26)
+    }()
 
     var body: some View {
         if comments.on, comments.spot(section) != nil {
