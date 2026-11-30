@@ -79,7 +79,7 @@ struct MorndoApp: App {
                     .keyboardShortcut("j", modifiers: .command)
             }
             CommandGroup(after: .sidebar) {
-                Button("Show or Hide Sidebar") { model.sidebarVisible.toggle() }
+                Button("Show or Hide Sidebar") { model.toggleSidebar() }
                     .keyboardShortcut("s", modifiers: [.command, .control])
             }
             CommandGroup(replacing: .appSettings) {

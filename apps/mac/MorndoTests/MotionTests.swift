@@ -12,19 +12,17 @@ struct MotionTests {
 
     // MARK: Off: today's motion
 
-    @Test func withTheSettingOffEveryKindIsTheMotionTheAppHadBefore() {
-        #expect(plan(.sidebar, reduced: false) == .init(timing: .easeOut(0.28), change: .slide(.leading)))
-        #expect(plan(.dockedChat, reduced: false) == .init(timing: .easeOut(0.28), change: .slide(.trailing)))
-        #expect(plan(.floatingChat, reduced: false) == .init(timing: .easeOut(0.28), change: .scaleFade(scale: 0.96, from: .bottomTrailing)))
-        #expect(plan(.chatScroll, reduced: false) == .init(timing: .system))
-        #expect(plan(.briefNote, reduced: false) == .init(timing: .easeOut(0.3), change: .fadeSlide(.top)))
+    /// The kinds LD7 (round 08) leaves as they were drawn; the panels, the chat's scroll to a new message and the brief's
+    /// note are `MotionDurationTests`' and `MotionTriggerTests`'. The scroll to an ask ("Answer in the chat") is what
+    /// `chatScroll` was before LD7.
+    @Test func withTheSettingOffTheKindsLD7LeavesAreTheMotionTheAppHadBefore() {
         #expect(plan(.press, reduced: false) == .init(timing: .easeOut(0.15), pressScale: 0.97))
         #expect(plan(.disclosure, reduced: false) == .init(timing: .easeOut(0.15), change: .fade))
         #expect(plan(.spinner, reduced: false) == .init(timing: .turning(0.8)))
-        #expect(plan(.decisionBar, reduced: false) == .init(timing: .easeOut(0.28)))
         #expect(plan(.palette, reduced: false) == .init(timing: .none, change: .fade))
         #expect(plan(.picture, reduced: false) == .init(timing: .none, change: .fade))
-        #expect(Motion.Kind.allCases.count == 11, "a new kind of motion needs its row here")
+        #expect(plan(.askScroll, reduced: false) == .init(timing: .system))
+        #expect(Motion.Kind.allCases.count == 13, "a new kind of motion needs its row here or in MotionTriggerTests")
     }
 
     @Test func theDurationsAreTheTokensTheViewsUsedBefore() {
@@ -96,7 +94,7 @@ struct MotionTests {
             }
             switch reduced.timing {
             case .none: break
-            case .easeOut(let seconds): #expect(seconds <= 0.2, "\(kind) fades for \(seconds) s")
+            case .easeOut(let seconds), .curve(_, let seconds): #expect(seconds <= 0.2, "\(kind) fades for \(seconds) s")
             case .pulsing: #expect(kind == .spinner)
             case .system, .turning: Issue.record("\(kind) keeps a system or repeating animation with the setting on")
             }

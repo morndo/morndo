@@ -48,7 +48,8 @@ struct RootView: View {
             }
         }
         .ignoresSafeArea()
-        .motionAnimation(.sidebar, value: model.sidebarVisible)
+        // A key's move snaps, a click's eases (LD7): the model notes which started it as it makes the move.
+        .motionAnimation(.sidebar, value: model.sidebarVisible, by: model.panelTrigger)
         .sheet(isPresented: $model.addressSheetOpen) { AddressSheet(model: model) }
         .onAppear { keys.install(model) }
     }
@@ -125,7 +126,7 @@ struct PagePane: View {
                     .motionTransition(.dockedChat)
             }
         }
-        .motionAnimation(.dockedChat, value: model.chatDocked && model.chatOpen)
+        .motionAnimation(.dockedChat, value: model.chatDocked && model.chatOpen, by: model.panelTrigger)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { paneWidth = $0 }
     }
 
@@ -179,7 +180,7 @@ struct PagePane: View {
                     .allowsHitTesting(true)
             }
         }
-        .motionAnimation(.floatingChat, value: model.chatOpen)
+        .motionAnimation(.floatingChat, value: model.chatOpen, by: model.panelTrigger)
         .clipped()
         .onGeometryChange(for: CGSize.self) { $0.size } action: { pageSize = $0 }
     }
@@ -257,7 +258,7 @@ struct Toolbar: View {
 
     var body: some View {
         HStack(spacing: 2) {
-            Button { model.sidebarVisible.toggle() } label: { IconView(name: "panel") }
+            Button { model.toggleSidebar() } label: { IconView(name: "panel") }
                 .buttonStyle(IconButtonStyle())
                 .accessibilityLabel("Show or hide the sidebar")
                 .accessibilityIdentifier("toolbar.sidebar")

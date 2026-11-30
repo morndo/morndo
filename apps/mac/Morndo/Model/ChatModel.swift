@@ -110,6 +110,12 @@ final class ChatModel {
         }.map(\.element)
     }
 
+    /// Whether the newest message is the reader's own: the chat is at it at once (LD7).
+    func newestIsMine(me: Cockpit.PersonId?) -> Bool {
+        guard let me, let newest = messages.last else { return false }
+        return newest.author.id == me
+    }
+
     /// True from Send until the hub has answered: a second press in between is the same press.
     private(set) var sending = false
 

@@ -94,14 +94,20 @@ enum ScrollBounce {
 }
 
 struct NoBounce: NSViewRepresentable {
+    /// Hands the scroll view over, to a view that scrolls it itself (the chat's scroll to a new message, `ChatScroller`).
+    var found: (@MainActor (NSScrollView) -> Void)? = nil
+
     func makeNSView(context: Context) -> NSView {
         let view = ProbeView()
+        view.found = found
         return view
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {}
 
     private final class ProbeView: NSView {
+        var found: (@MainActor (NSScrollView) -> Void)?
+
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             var parent = superview
@@ -110,6 +116,7 @@ struct NoBounce: NSViewRepresentable {
                     // The bar's own parts (page buttons) are not controls a person presses; they are not buttons to
                     // assistive tools either, so none shows up as an unnamed button.
                     ScrollBounce.pin(scroll)
+                    found?(scroll)
                     return
                 }
                 parent = current.superview

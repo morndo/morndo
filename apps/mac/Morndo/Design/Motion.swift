@@ -4,14 +4,24 @@ import SwiftUI
 
 /// Every motion the app makes, and what Reduce Motion makes of it (LD6 of the look slice). This file is the only place
 /// that builds an animation or a transition for a view: the views ask for a kind of motion by name, and the plan for the
-/// current setting says what it is. With Reduce Motion off the plans are the app's motion as it was drawn (the durations
-/// and curves below are those values, not new ones). With it on, travel and scale go (Apple's Human Interface Guidelines,
-/// Accessibility: "reducing automatic and repetitive animations, including zooming, scaling, and peripheral motion" and
-/// "Replacing transitions in x-, y-, and z-axes with fades to avoid motion"): a panel appears or goes at once, the floating
-/// chat and a note fade for a moment, a press shows by its tint, a scroll jumps, the starting ring stands still.
+/// current setting, and for what started the change, says what it is.
+///
+/// With Reduce Motion off (LD7, the owner's choice of 29 November): a panel moved from the keyboard (the sidebar by ⌃⌘S,
+/// the chat by ⌘J, Escape) snaps into place, and the same move started by a click eases out strongly in 180 ms
+/// (`timingCurve(0.23, 1, 0.32, 1)`; it replaced the 0.28 s width animation); the chat's scroll to someone else's new
+/// message takes 180 ms on the same curve, and is at the person's own message at once; the brief's done note fades in
+/// 150 ms and does not travel. The rest is the motion as it was drawn. Apple's Human Interface Guidelines, Motion: "Aim
+/// for brevity and precision in feedback animations" and "generally avoid adding motion to UI interactions that occur
+/// frequently".
+///
+/// With Reduce Motion on, travel and scale go (the guidelines, Accessibility: "reducing automatic and repetitive
+/// animations, including zooming, scaling, and peripheral motion" and "Replacing transitions in x-, y-, and z-axes with
+/// fades to avoid motion"): a panel appears or goes at once, the floating chat (from a click) and a note fade for a
+/// moment, a press shows by its tint, a scroll jumps, the starting ring stands still.
 ///
 /// The setting is the system's (`accessibilityReduceMotion`), read once at the window's root (`MotionScope`) and handed
-/// down as `\.motion`; a debug build can force it for tests and captures, a release build cannot. System sheets,
+/// down as `\.motion`; a debug build can force it for tests and captures, a release build cannot. What started a panel's
+/// move is AppKit's current event, noted by the model as the move is made (`AppModel.panelTrigger`). System sheets,
 /// popovers, menus and windows are AppKit's and follow the setting on their own.
 enum Motion {
     /// The motions the app has, one per thing that moves.
@@ -22,8 +32,12 @@ enum Motion {
         case dockedChat
         /// The floating chat, opening or closing.
         case floatingChat
-        /// The chat's scroll to a new message.
+        /// The chat's scroll to a new message someone else wrote.
         case chatScroll
+        /// The chat's scroll to the person's own message (or change request), as they send it.
+        case sentScroll
+        /// The chat's scroll to an ask the page sends it to ("Answer in the chat"): SwiftUI's own animated scroll.
+        case askScroll
         /// The brief's done note replacing a decision's buttons, and back (Approve and Undo).
         case briefNote
         /// A press on a pill button or an action card.
@@ -38,6 +52,34 @@ enum Motion {
         case palette
         /// The brief's picture fading in when it has loaded.
         case picture
+
+        /// A panel that moves: the sidebar, the chat kept as a sidebar, the floating chat, and the decide bar that
+        /// makes room for it.
+        var isPanel: Bool { [.sidebar, .dockedChat, .floatingChat, .decisionBar].contains(self) }
+
+        /// The chat's scroll to its newest message: at once to the person's own (`own`), else the chat's scroll.
+        static func scroll(toOwn own: Bool) -> Kind { own ? .sentScroll : .chatScroll }
+    }
+
+    /// What started a change.
+    enum Trigger: Equatable, Sendable, CaseIterable {
+        /// A click, or any change no key started.
+        case click
+        /// A key: a shortcut (⌘J, ⌃⌘S), Escape, or Return or Space on a control.
+        case keyboard
+
+        /// What started the change being made now: the event AppKit is handling (`NSApplication.currentEvent`, "the last
+        /// event object that the app retrieved from the event queue"). A menu's shortcut, a button pressed with Space and
+        /// Escape run while a key's event is handled; a click on a button or in the menu bar while a mouse event is.
+        @MainActor static func current() -> Trigger { of(NSApp.currentEvent?.type) }
+
+        /// A key's events are the keyboard's; a click, and anything that is not a key, is not.
+        static func of(_ type: NSEvent.EventType?) -> Trigger {
+            switch type {
+            case .keyDown?, .keyUp?, .flagsChanged?: .keyboard
+            default: .click
+            }
+        }
     }
 
     /// How long and in which curve a change runs.
@@ -47,6 +89,8 @@ enum Motion {
         /// SwiftUI's own default animation (`withAnimation { }`).
         case system
         case easeOut(Double)
+        /// A cubic Bézier curve, as CSS writes it, and how long it runs (`Animation.timingCurve`).
+        case curve(CubicBezier, Double)
         /// Linear and repeating, a full turn each time (the ring).
         case turning(Double)
         /// Ease in and out, to and fro, repeating (a ring that cannot turn).
@@ -87,11 +131,20 @@ enum Motion {
         static let on = Setting(reduced: true)
     }
 
-    /// The plan for a kind of motion under a setting.
-    static func plan(_ kind: Kind, _ setting: Setting) -> Plan {
-        guard setting.reduced else { return today(kind) }
+    /// The strong ease-out a panel moves with when a click starts it (LD7: `timingCurve(0.23, 1, 0.32, 1)`).
+    static let strongEaseOut = CubicBezier(0.23, 1, 0.32, 1)
+    /// How long a panel's move takes when a click starts it (LD7: 160 to 200 ms).
+    static let panelSeconds = 0.18
+    /// How long the chat's scroll to a new message takes (LD7: about 180 ms).
+    static let scrollSeconds = 0.18
+
+    /// The plan for a kind of motion under a setting, started by a click or by a key.
+    static func plan(_ kind: Kind, _ setting: Setting, by trigger: Trigger = .click) -> Plan {
+        // A panel moved from the keyboard snaps, with the setting off or on: on, that is less than its fade.
+        if trigger == .keyboard, kind.isPanel { return Plan(timing: .none) }
+        guard setting.reduced else { return drawn(kind) }
         switch kind {
-        case .sidebar, .dockedChat, .chatScroll, .disclosure, .decisionBar:
+        case .sidebar, .dockedChat, .chatScroll, .sentScroll, .askScroll, .disclosure, .decisionBar:
             // No slide, no animated width, no animated height, no animated scroll: the change happens at once.
             return Plan(timing: .none)
         case .floatingChat:
@@ -103,23 +156,26 @@ enum Motion {
         case .spinner:
             return Plan(timing: setting.reducedSpinner == .pulse ? .pulsing(1.2) : .none)
         case .palette, .picture:
-            return today(kind)
+            return drawn(kind)
         }
     }
 
-    /// The motion as the app has drawn it, with Reduce Motion off.
-    private static func today(_ kind: Kind) -> Plan {
-        switch kind {
-        case .sidebar: Plan(timing: .easeOut(Tokens.Duration.tMove), change: .slide(.leading))
-        case .dockedChat: Plan(timing: .easeOut(Tokens.Duration.tMove), change: .slide(.trailing))
-        case .floatingChat:
-            Plan(timing: .easeOut(Tokens.Duration.tMove), change: .scaleFade(scale: 0.96, from: .bottomTrailing))
-        case .chatScroll: Plan(timing: .system)
-        case .briefNote: Plan(timing: .easeOut(0.3), change: .fadeSlide(.top))
+    /// The motion with Reduce Motion off: a click's panel moves, the chat's scroll and the brief's note as LD7 has them,
+    /// the rest as the app drew it. A panel's `change` is its click's: with no animation, as from a key, it does not run.
+    private static func drawn(_ kind: Kind) -> Plan {
+        let panel = Timing.curve(strongEaseOut, panelSeconds)
+        return switch kind {
+        case .sidebar: Plan(timing: panel, change: .slide(.leading))
+        case .dockedChat: Plan(timing: panel, change: .slide(.trailing))
+        case .floatingChat: Plan(timing: panel, change: .scaleFade(scale: 0.96, from: .bottomTrailing))
+        case .chatScroll: Plan(timing: .curve(strongEaseOut, scrollSeconds))
+        case .sentScroll: Plan(timing: .none)
+        case .askScroll: Plan(timing: .system)
+        case .briefNote: Plan(timing: .easeOut(Tokens.Duration.tFast), change: .fade)
         case .press: Plan(timing: .easeOut(Tokens.Duration.tFast), pressScale: 0.97)
         case .disclosure: Plan(timing: .easeOut(Tokens.Duration.tFast), change: .fade)
         case .spinner: Plan(timing: .turning(0.8))
-        case .decisionBar: Plan(timing: .easeOut(Tokens.Duration.tMove))
+        case .decisionBar: Plan(timing: panel)
         case .palette, .picture: Plan(timing: .none, change: .fade)
         }
     }
@@ -144,6 +200,7 @@ enum Motion {
         case .none: return nil
         case .system: base = .default
         case .easeOut(let seconds): base = .easeOut(duration: seconds)
+        case .curve(let c, let seconds): base = .timingCurve(c.x1, c.y1, c.x2, c.y2, duration: seconds)
         case .turning(let seconds): base = .linear(duration: seconds).repeatForever(autoreverses: false)
         case .pulsing(let seconds): base = .easeInOut(duration: seconds).repeatForever(autoreverses: true)
         }
@@ -161,10 +218,42 @@ enum Motion {
         }
     }
 
-    /// Runs a state change with a kind of motion (`withAnimation`): a click on a disclosure, the chat's scroll.
+    /// Runs a state change with a kind of motion (`withAnimation`): a click on a disclosure, the scroll to an ask.
     @MainActor
-    static func perform(_ kind: Kind, _ setting: Setting, _ body: () -> Void) {
-        withAnimation(animation(plan(kind, setting).timing), body)
+    static func perform(_ kind: Kind, _ setting: Setting, by trigger: Trigger = .click, _ body: () -> Void) {
+        withAnimation(animation(plan(kind, setting, by: trigger).timing), body)
+    }
+
+    /// Scrolls a scroll view's content so that `y` is at the top of what shows, as a kind of motion does. On macOS
+    /// SwiftUI's `scrollTo` inside `withAnimation` runs AppKit's own smooth scroll, whatever the animation's curve and
+    /// length (look round 08: 108 to 140 ms on a symmetric ease-in-out for a 0.18 s strong ease-out, and the same with
+    /// every duration stretched four times), so a scroll with a curve is AppKit's animation of the clip view's origin:
+    /// `NSAnimationContext` with its `duration` and `timingFunction`, and the clip view's `animator()`. Without one it
+    /// is at `y` at once. The scroller (`reflectScrolledClipView`) and SwiftUI's scroll geometry follow the clip view.
+    @MainActor
+    static func scroll(_ scrollView: NSScrollView, toY y: CGFloat, _ kind: Kind, _ setting: Setting) {
+        let clip = scrollView.contentView
+        var bounds = clip.bounds
+        bounds.origin.y = y
+        // No further than the content's end, nor above its top.
+        let target = clip.constrainBoundsRect(bounds).origin
+        guard target != clip.bounds.origin else { return }
+        let curve: (CAMediaTimingFunction, Double)? = switch plan(kind, setting).timing {
+        case .curve(let c, let seconds):
+            (CAMediaTimingFunction(controlPoints: Float(c.x1), Float(c.y1), Float(c.x2), Float(c.y2)), seconds)
+        case .easeOut(let seconds): (CAMediaTimingFunction(name: .easeOut), seconds)
+        case .none, .system, .turning, .pulsing: nil
+        }
+        if let (function, seconds) = curve {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = seconds * slow
+                context.timingFunction = function
+                clip.animator().setBoundsOrigin(target)
+            }
+        } else {
+            clip.scroll(to: target)
+        }
+        scrollView.reflectScrolledClipView(clip)
     }
 
     // MARK: The setting
@@ -209,13 +298,15 @@ private struct MotionAnimation<Value: Equatable>: ViewModifier {
     @Environment(\.motion) private var setting
     let kind: Motion.Kind
     let value: Value
+    let trigger: Motion.Trigger
 
     func body(content: Content) -> some View {
-        content.animation(Motion.animation(Motion.plan(kind, setting).timing), value: value)
+        content.animation(Motion.animation(Motion.plan(kind, setting, by: trigger).timing), value: value)
     }
 }
 
-/// The transition of a kind of motion.
+/// The transition of a kind of motion. A panel keeps its click's transition whatever started the move: a key's move
+/// carries no animation, so the transition does not run, and a panel that leaves goes the way it came in.
 private struct MotionTransition: ViewModifier {
     @Environment(\.motion) private var setting
     let kind: Motion.Kind
@@ -321,7 +412,7 @@ struct MotionRing: NSViewRepresentable {
                 fade.repeatCount = .infinity
                 fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                 ring.add(fade, forKey: "pulse")
-            case .none, .system, .easeOut:
+            case .none, .system, .easeOut, .curve:
                 break
             }
         }
@@ -329,9 +420,9 @@ struct MotionRing: NSViewRepresentable {
 }
 
 extension View {
-    /// Animates changes of `value` as a kind of motion does.
-    func motionAnimation<Value: Equatable>(_ kind: Motion.Kind, value: Value) -> some View {
-        modifier(MotionAnimation(kind: kind, value: value))
+    /// Animates changes of `value` as a kind of motion does, started by a click or by a key (`trigger`).
+    func motionAnimation<Value: Equatable>(_ kind: Motion.Kind, value: Value, by trigger: Motion.Trigger = .click) -> some View {
+        modifier(MotionAnimation(kind: kind, value: value, trigger: trigger))
     }
 
     /// Enters and leaves as a kind of motion does.

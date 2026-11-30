@@ -71,6 +71,10 @@ final class AppModel {
     private(set) var sidebarWidth: Double
     var sidebarVisible = true
     var addressSheetOpen = false
+    /// What started the latest move of a panel (the sidebar, the chat): a key snaps it, a click eases it (LD7).
+    private(set) var panelTrigger: Motion.Trigger = .click
+    /// Reads what started the change being made now (the event AppKit is handling); a test sets its own.
+    @ObservationIgnored var input: @MainActor () -> Motion.Trigger = { Motion.Trigger.current() }
 
     private struct LinkRequest {
         let id = UUID()
@@ -578,6 +582,7 @@ final class AppModel {
     }
 
     private func closeOverlays() {
+        if chatOpen || chatDocked { notePanelMove() }
         paletteOpen = false
         // A chat kept as a sidebar stays, on the new page's thread.
         if chatDocked {
@@ -627,11 +632,24 @@ final class AppModel {
 
     // MARK: Chat and palette
 
+    /// The sidebar's button and ⌃⌘S: it goes, or comes back.
+    func toggleSidebar() {
+        notePanelMove()
+        sidebarVisible.toggle()
+    }
+
+    /// Notes what started the panel move being made now, for the views' motion: a key snaps, a click eases (LD7).
+    private func notePanelMove() {
+        let trigger = input()
+        if panelTrigger != trigger { panelTrigger = trigger }
+    }
+
     /// Whether the chat stays open as a sidebar beside the page (the mock-up's "Keep as a sidebar").
     var chatDocked: Bool { chatDockedHere ?? (workspace?.chatMode == .sidebar) }
 
     /// Keeps the chat as a sidebar, or lets it float again; the workspace remembers the choice.
     func setChatDocked(_ docked: Bool) {
+        notePanelMove()
         chatDockedHere = docked
         if docked {
             paletteOpen = false
@@ -647,6 +665,7 @@ final class AppModel {
     }
 
     func toggleChat() {
+        notePanelMove()
         if chatOpen { chatOpen = false; return }
         #if DEBUG
         if conversationLane?.attached == true { PerfProbe.begin(.chatOpen) }
@@ -670,6 +689,7 @@ final class AppModel {
         guard let lane = conversationLane else { return }
         paletteOpen = false
         if !chatOpen {
+            notePanelMove()
             chat.open(page)
             chat.stopChange(focus: false)
             chatOpen = true
@@ -685,6 +705,7 @@ final class AppModel {
     }
 
     func closeChat() {
+        notePanelMove()
         if chatDocked { setChatDocked(false) }
         chatOpen = false
     }
@@ -692,6 +713,7 @@ final class AppModel {
     /// The decision page's Change something: the decision's chat beside the decision (kept as a sidebar, or floating with
     /// the decide bar ending left of it), its composer writing the decision's change request, with the keyboard.
     func changeSomething(on decision: DecisionModel) {
+        notePanelMove()
         decision.dismissFailure()
         paletteOpen = false
         chat.open(decision.page)
@@ -719,7 +741,7 @@ final class AppModel {
     @discardableResult
     func escape() -> Bool {
         if paletteOpen { paletteOpen = false; return true }
-        if chatOpen && !chatDocked { chatOpen = false; return true }
+        if chatOpen && !chatDocked { notePanelMove(); chatOpen = false; return true }
         return false
     }
 
