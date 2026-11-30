@@ -6,7 +6,9 @@ The hub now serves the first cockpit routes from its own records: `GET /api/cock
 
 Contract 1.4.0 adds two error codes, `unauthorized` and `step_up_required`, the token exchange and the step-up start, on the major-1 snapshot (`schema/released/1.json` stays the baseline; both codes are reader-fallback enum values). The Mac's sign-in sheet is the web app's `/pair/app` page.
 
-Contract 1.5.0 adds the optional `SidebarView.manager` reference for the Manager's window or session. Contract 1.6.0 adds [page comments](comments.md).
+Contract 1.5.0 adds an optional `manager` to the sidebar: the Manager's lane id and whether it runs as a `window` or a `session` (a reader-fallback enum), from the hub's roster. It is absent while the Manager has no lane.
+
+Contract 1.6.0 adds [page comments](comments.md): comments on an item, on words in an item's text or on a section of a page, their threads with the agent's answers, and `comment.changed` feed events.
 
 Open the mockups in any browser. Each is one self-contained file:
 

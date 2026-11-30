@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // Starts fresh cockpit stand-ins on demand for the Mac app's UI tests (apps/mac/scripts/ui-test.sh), so no two tests
 // share state. Listens on 127.0.0.1:<port> (printed as the only stdout line, {"pool":"http://127.0.0.1:PORT"}):
-//   POST /fresh?module=gtm|dev[&sessions=1][&auth=1]  -> {"url":"http://127.0.0.1:N"}   a new stand-in, its own process
-//                                            (auth=1: its auth mode, as scripts/standin-auth.mjs runs it)
+//   POST /fresh?module=gtm|dev[&sessions=1][&auth=1][&manager=<first message>]  -> {"url":"http://127.0.0.1:N"}   a new stand-in, its own process
+//                                            (auth=1: its auth mode, as scripts/standin-auth.mjs runs it; manager=<text>, with
+//                                            sessions=1: the Manager is a session lane titled "manager" that starts with that text)
 //   POST /stop?url=<url>                     -> {}                               stops one
 //   POST /pause?url=<url>&seconds=N          -> {}                               freezes one for N seconds (1..120), as
 //                                                                                 a hub does that stops answering
@@ -49,7 +50,7 @@ async function sessionDaemon() {
   return daemon;
 }
 
-async function start(module, sessions, auth) {
+async function start(module, sessions, auth, manager) {
   const args = [STANDIN, "--module", module, "--port", "0"];
   // the opt-in auth mode (apps/cockpit-standin/src/auth.ts): the bearer on every cockpit request and socket
   if (auth) args.push("--auth");
@@ -59,6 +60,8 @@ async function start(module, sessions, auth) {
     mkdirSync(cwd, { recursive: true });
     // the stand-in has no sign-in, so terminal lanes need its explicit switch; the pool listens on 127.0.0.1 only
     args.push("--sessiond-socket", d.socket, "--session-cwd", cwd, "--allow-terminal-lanes");
+    // the Manager as a session lane, whose first message is this text (apps/cockpit-standin/src/main.ts, --manager-session)
+    if (manager) args.push("--manager-session", manager);
   }
   const child = spawn(process.execPath, args, { stdio: ["ignore", "pipe", "pipe"] });
   const m = await waitLine(child, /listening on (http:\/\/127\.0\.0\.1:\d+)/, `stand-in (${module})`);
@@ -110,7 +113,7 @@ async function handle(req, res) {
   try {
     if (req.method === "POST" && url.pathname === "/fresh") {
       const module = url.searchParams.get("module") === "dev" ? "dev" : "gtm";
-      reply(200, { url: await start(module, url.searchParams.get("sessions") === "1", url.searchParams.get("auth") === "1") });
+      reply(200, { url: await start(module, url.searchParams.get("sessions") === "1", url.searchParams.get("auth") === "1", url.searchParams.get("manager") ?? "") });
     } else if (req.method === "POST" && url.pathname === "/pause") {
       const child = running.get(url.searchParams.get("url") ?? "");
       const seconds = Number(url.searchParams.get("seconds") ?? 0);

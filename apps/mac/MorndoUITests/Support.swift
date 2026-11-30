@@ -25,10 +25,12 @@ enum Pool {
 
     /// A fresh stand-in; with `sessions` it is connected to a session daemon whose agent CLI is the scripted one
     /// (scripts/fixtures/fake-claude.mjs), so lanes filed with an engine run in live sessions.
-    static func fresh(_ module: String = "gtm", sessions: Bool = false, auth: Bool = false) async throws -> URL {
+    static func fresh(_ module: String = "gtm", sessions: Bool = false, auth: Bool = false, manager: String? = nil) async throws -> URL {
         var items = [URLQueryItem(name: "module", value: module)]
         if sessions { items.append(URLQueryItem(name: "sessions", value: "1")) }
         if auth { items.append(URLQueryItem(name: "auth", value: "1")) }
+        // The Manager as a session lane (needs sessions): its first message, which the scripted agent CLI acts on.
+        if let manager { items.append(URLQueryItem(name: "manager", value: manager)) }
         var request = URLRequest(url: url.appending(path: "fresh").appending(queryItems: items))
         request.httpMethod = "POST"
         let (data, _) = try await URLSession.shared.data(for: request)
