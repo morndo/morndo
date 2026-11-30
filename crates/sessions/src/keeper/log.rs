@@ -5,7 +5,7 @@
 //! end of the file (a crash mid-write) is never read and is cut off when the log is opened for writing.
 
 use std::fs::{File, OpenOptions};
-use std::io::{self, Write};
+use std::io;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
 
@@ -137,7 +137,10 @@ impl Record {
 #[derive(Debug)]
 pub struct LogWriter {
     file: File,
+    path: std::path::PathBuf,
     end: u64,
+    /// A failed write could not be cut back off the file: the next append cuts it first.
+    torn: bool,
 }
 
 impl LogWriter {
@@ -159,14 +162,28 @@ impl LogWriter {
         if at < length {
             file.set_len(at)?;
         }
-        Ok(Self { file, end: at })
+        Ok(Self {
+            file,
+            path: path.to_owned(),
+            end: at,
+            torn: false,
+        })
     }
 
-    /// Appends a record with one write and returns its offset.
+    /// Appends a record with one write and returns its offset. A write that fails is cut back off the file, so it
+    /// never leaves a torn record for the next one to land behind; when even that fails, the next append cuts it
+    /// first and writes nothing until it has.
     pub fn append(&mut self, record: &Record) -> io::Result<u64> {
+        if self.torn {
+            self.file.set_len(self.end)?;
+            self.torn = false;
+        }
         let offset = self.end;
         let bytes = record.encode();
-        (&self.file).write_all(&bytes)?;
+        if let Err(error) = crate::disk::append(&self.file, &self.path, &bytes, false) {
+            self.torn = self.file.set_len(self.end).is_err();
+            return Err(error);
+        }
         self.end += bytes.len() as u64;
         Ok(offset)
     }

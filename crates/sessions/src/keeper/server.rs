@@ -58,17 +58,53 @@ struct Shared {
     exited: AtomicBool,
     connections: std::sync::atomic::AtomicUsize,
     sent: Mutex<Vec<Arc<AtomicU64>>>,
+    /// Whether the log is refusing writes, so the outage is said once and its end once.
+    failing: AtomicBool,
 }
 
+/// How long the first wait is before a record the log refused is tried again; each wait doubles, up to the second.
+const RELOG_FIRST: Duration = Duration::from_millis(100);
+const RELOG_MOST: Duration = Duration::from_secs(5);
+
 impl Shared {
-    fn append(&self, record: &Record) {
+    /// Appends `record` and, only once it is in the log, runs `then` (what makes it reach the process), under the
+    /// log's lock: what reaches the process does so in log order.
+    fn try_log(&self, record: &Record, then: &mut dyn FnMut()) -> io::Result<()> {
         let mut log = self.log.lock().unwrap_or_else(|e| e.into_inner());
-        match log.append(record) {
-            Ok(_) => {
-                self.end.send_replace(log.end());
+        log.append(record)?;
+        then();
+        self.end.send_replace(log.end());
+        Ok(())
+    }
+
+    /// Logs `record`, holding it and trying again with a growing pause while the log refuses it (a full disk), so
+    /// nothing is lost; then runs `then`. Nothing reaches the process that the log did not take.
+    async fn log_then(&self, record: Record, mut then: impl FnMut()) {
+        let mut pause = RELOG_FIRST;
+        loop {
+            match self.try_log(&record, &mut then) {
+                Ok(()) => {
+                    if self.failing.swap(false, Ordering::SeqCst) {
+                        crate::log!("keeper: the log takes writes again");
+                    }
+                    return;
+                }
+                Err(error) => {
+                    if !self.failing.swap(true, Ordering::SeqCst) {
+                        crate::log!(
+                            "keeper: cannot write the log ({error}); what was to be logged, and written to the process, waits until it can"
+                        );
+                    }
+                }
             }
-            Err(error) => crate::log!("keeper: cannot write the log: {error}"),
+            tokio::time::sleep(pause).await;
+            pause = (pause * 2).min(RELOG_MOST);
         }
+    }
+
+    /// Logs `record`, as [`Shared::log_then`] does.
+    async fn log(&self, record: Record) {
+        self.log_then(record, || {}).await;
     }
 
     fn child(&self) -> Option<Arc<Child>> {
@@ -123,6 +159,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         exited: AtomicBool::new(false),
         connections: std::sync::atomic::AtomicUsize::new(0),
         sent: Mutex::new(Vec::new()),
+        failing: AtomicBool::new(false),
     });
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut hup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
@@ -204,8 +241,8 @@ async fn connection(stream: UnixStream, shared: Arc<Shared>) {
                     continue;
                 }
                 let result = match spec.kind {
-                    SpawnKind::Pipe => spawn_pipe(&shared, &spec),
-                    SpawnKind::Pty => spawn_pty(&shared, &spec),
+                    SpawnKind::Pipe => spawn_pipe(&shared, &spec).await,
+                    SpawnKind::Pty => spawn_pty(&shared, &spec).await,
                 };
                 match result {
                     Ok(()) => *spawned = true,
@@ -214,11 +251,13 @@ async fn connection(stream: UnixStream, shared: Arc<Shared>) {
                             "cannot start {}: {error}",
                             spec.argv.first().map(String::as_str).unwrap_or("(nothing)")
                         );
-                        shared.append(&Record::new(
-                            Channel::Error,
-                            vec![],
-                            message.clone().into_bytes(),
-                        ));
+                        shared
+                            .log(Record::new(
+                                Channel::Error,
+                                vec![],
+                                message.clone().into_bytes(),
+                            ))
+                            .await;
                         let _ = FromKeeper::SpawnFailed { message }
                             .write_to(&mut *writer.lock().await)
                             .await;
@@ -247,9 +286,20 @@ async fn connection(stream: UnixStream, shared: Arc<Shared>) {
                         continue;
                     }
                     if child.kind == SpawnKind::Pipe {
-                        shared.append(&Record::new(Channel::Stdin, tag, data.clone()));
+                        // written to the process only once it is in the log; while the log refuses it, this
+                        // connection's later frames wait behind it
+                        let record = Record::new(Channel::Stdin, tag, data.clone());
+                        let mut data = Some(data);
+                        shared
+                            .log_then(record, || {
+                                if let Some(data) = data.take() {
+                                    let _ = child.stdin.send(StdinMsg::Write { data });
+                                }
+                            })
+                            .await;
+                    } else {
+                        let _ = child.stdin.send(StdinMsg::Write { data });
                     }
-                    let _ = child.stdin.send(StdinMsg::Write { data });
                 }
             }
             ToKeeper::CloseStdin { tag } => {
@@ -257,9 +307,15 @@ async fn connection(stream: UnixStream, shared: Arc<Shared>) {
                     if child.kind == SpawnKind::Pipe
                         && !child.stdin_closed.swap(true, Ordering::SeqCst)
                     {
-                        shared.append(&Record::new(Channel::CloseStdin, tag, vec![]));
+                        let record = Record::new(Channel::CloseStdin, tag, vec![]);
+                        shared
+                            .log_then(record, || {
+                                let _ = child.stdin.send(StdinMsg::Close);
+                            })
+                            .await;
+                    } else {
+                        let _ = child.stdin.send(StdinMsg::Close);
                     }
-                    let _ = child.stdin.send(StdinMsg::Close);
                 }
             }
             ToKeeper::Resize { cols, rows } => {
@@ -279,7 +335,7 @@ async fn connection(stream: UnixStream, shared: Arc<Shared>) {
                     if done.is_ok() {
                         let data =
                             serde_json::to_vec(&ResizeRecord { cols, rows }).unwrap_or_default();
-                        shared.append(&Record::new(Channel::Resize, vec![], data));
+                        shared.log(Record::new(Channel::Resize, vec![], data)).await;
                     }
                 }
             }
@@ -384,9 +440,19 @@ fn stop(shared: &Arc<Shared>, force: bool, term_after_ms: u64, kill_after_ms: u6
     match child.kind {
         SpawnKind::Pipe => {
             if !child.stdin_closed.swap(true, Ordering::SeqCst) {
-                shared.append(&Record::new(Channel::CloseStdin, b"stop".to_vec(), vec![]));
+                // the input closes once that is in the log, as every write to it is
+                let (shared, child) = (shared.clone(), child.clone());
+                tokio::spawn(async move {
+                    let record = Record::new(Channel::CloseStdin, b"stop".to_vec(), vec![]);
+                    shared
+                        .log_then(record, || {
+                            let _ = child.stdin.send(StdinMsg::Close);
+                        })
+                        .await;
+                });
+            } else {
+                let _ = child.stdin.send(StdinMsg::Close);
             }
-            let _ = child.stdin.send(StdinMsg::Close);
         }
         SpawnKind::Pty => {
             signals::kill_group(child.pid, signals::SIGHUP);
@@ -406,17 +472,20 @@ fn stop(shared: &Arc<Shared>, force: bool, term_after_ms: u64, kill_after_ms: u6
     });
 }
 
-fn record_start(shared: &Shared, pid: u32, spec: &SpawnSpec) {
+/// Logs the start, before any of the child's output is read.
+async fn record_start(shared: &Shared, pid: u32, spec: &SpawnSpec) {
     let start = StartRecord {
         pid,
         cols: spec.cols,
         rows: spec.rows,
     };
-    shared.append(&Record::new(
-        Channel::Start,
-        vec![],
-        serde_json::to_vec(&start).unwrap_or_default(),
-    ));
+    shared
+        .log(Record::new(
+            Channel::Start,
+            vec![],
+            serde_json::to_vec(&start).unwrap_or_default(),
+        ))
+        .await;
 }
 
 fn exit_record(code: Option<i32>, signal: Option<String>) -> Record {
@@ -432,11 +501,11 @@ async fn finish(shared: Arc<Shared>, readers: Vec<JoinHandle<()>>, record: Recor
         let _ = tokio::time::timeout(Duration::from_secs(2), reader).await;
     }
     shared.exited.store(true, Ordering::SeqCst);
-    shared.append(&record);
+    shared.log(record).await;
     shared.linger_and_quit().await
 }
 
-fn spawn_pipe(shared: &Arc<Shared>, spec: &SpawnSpec) -> io::Result<()> {
+async fn spawn_pipe(shared: &Arc<Shared>, spec: &SpawnSpec) -> io::Result<()> {
     let (program, args) = spec
         .argv
         .split_first()
@@ -453,7 +522,7 @@ fn spawn_pipe(shared: &Arc<Shared>, spec: &SpawnSpec) -> io::Result<()> {
         .process_group(0);
     let mut child = command.spawn()?;
     let pid = child.id().unwrap_or(0);
-    record_start(shared, pid, spec);
+    record_start(shared, pid, spec).await;
     let stdin = child.stdin.take();
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
@@ -493,11 +562,13 @@ fn spawn_pipe(shared: &Arc<Shared>, spec: &SpawnSpec) -> io::Result<()> {
         let record = match child.wait().await {
             Ok(status) => exit_record(status.code(), status.signal().map(signals::name)),
             Err(error) => {
-                shared.append(&Record::new(
-                    Channel::Error,
-                    vec![],
-                    format!("waiting for the child failed: {error}").into_bytes(),
-                ));
+                shared
+                    .log(Record::new(
+                        Channel::Error,
+                        vec![],
+                        format!("waiting for the child failed: {error}").into_bytes(),
+                    ))
+                    .await;
                 exit_record(None, None)
             }
         };
@@ -553,7 +624,8 @@ async fn pump<R: AsyncRead + Unpin>(
         } else {
             scrub_lines(&scrub, ready)
         };
-        shared.append(&Record::new(channel, vec![], ready));
+        // while the log refuses it, the child's output waits in its pipe: nothing it printed is lost
+        shared.log(Record::new(channel, vec![], ready)).await;
     }
     if !pending.is_empty() {
         let rest = if scrub.is_empty() {
@@ -561,7 +633,7 @@ async fn pump<R: AsyncRead + Unpin>(
         } else {
             scrub_lines(&scrub, pending)
         };
-        shared.append(&Record::new(channel, vec![], rest));
+        shared.log(Record::new(channel, vec![], rest)).await;
     }
 }
 
@@ -614,7 +686,7 @@ fn scrub_line(rules: &[ScrubRule], line: &[u8]) -> Vec<u8> {
     out
 }
 
-fn spawn_pty(shared: &Arc<Shared>, spec: &SpawnSpec) -> io::Result<()> {
+async fn spawn_pty(shared: &Arc<Shared>, spec: &SpawnSpec) -> io::Result<()> {
     if spec.argv.is_empty() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty command"));
     }
@@ -642,7 +714,7 @@ fn spawn_pty(shared: &Arc<Shared>, spec: &SpawnSpec) -> io::Result<()> {
     let mut reader = pair.master.try_clone_reader().map_err(io::Error::other)?;
     let mut writer = pair.master.take_writer().map_err(io::Error::other)?;
     let pid = child.process_id().unwrap_or(0);
-    record_start(shared, pid, spec);
+    record_start(shared, pid, spec).await;
     let master = Arc::new(Mutex::new(pair.master));
     let (input_tx, mut input_rx) = mpsc::unbounded_channel::<StdinMsg>();
     *shared.child.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(Child {
@@ -685,7 +757,9 @@ fn spawn_pty(shared: &Arc<Shared>, spec: &SpawnSpec) -> io::Result<()> {
                     Err(_) => break,
                 }
             }
-            log_shared.append(&Record::new(Channel::Stdout, vec![], chunk));
+            log_shared
+                .log(Record::new(Channel::Stdout, vec![], chunk))
+                .await;
         }
     });
     let (done_tx, done_rx) = oneshot::channel();

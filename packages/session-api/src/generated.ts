@@ -2152,6 +2152,12 @@ export interface SessionInfo {
    */
   pid?: number | null;
   /**
+   * Set while the daemon cannot write the session's record (a full or failing disk), and why. Meanwhile nothing the
+   * session did is answered as done, nothing more is read from its process, and a message, an answer, an interrupt,
+   * a model or mode change and a restart are refused; it carries on by itself once the disk takes the record again.
+   */
+  recordError?: string | null;
+  /**
    * The session's id, a UUID. For a claude session it is also Claude Code's session id.
    */
   sessionId: string;
@@ -2503,6 +2509,12 @@ export interface SessionInfo1 {
    */
   pid?: number | null;
   /**
+   * Set while the daemon cannot write the session's record (a full or failing disk), and why. Meanwhile nothing the
+   * session did is answered as done, nothing more is read from its process, and a message, an answer, an interrupt,
+   * a model or mode change and a restart are refused; it carries on by itself once the disk takes the record again.
+   */
+  recordError?: string | null;
+  /**
    * The session's id, a UUID. For a claude session it is also Claude Code's session id.
    */
   sessionId: string;
@@ -2587,6 +2599,12 @@ export interface SessionInfo2 {
    * The process id of the running process.
    */
   pid?: number | null;
+  /**
+   * Set while the daemon cannot write the session's record (a full or failing disk), and why. Meanwhile nothing the
+   * session did is answered as done, nothing more is read from its process, and a message, an answer, an interrupt,
+   * a model or mode change and a restart are refused; it carries on by itself once the disk takes the record again.
+   */
+  recordError?: string | null;
   /**
    * The session's id, a UUID. For a claude session it is also Claude Code's session id.
    */

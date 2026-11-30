@@ -98,6 +98,11 @@ pub struct SessionInfo {
     /// When the session entered `waiting`, and still is. Cleared when it leaves that state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_since: Option<Timestamp>,
+    /// Set while the daemon cannot write the session's record (a full or failing disk), and why. Meanwhile nothing the
+    /// session did is answered as done, nothing more is read from its process, and a message, an answer, an interrupt,
+    /// a model or mode change and a restart are refused; it carries on by itself once the disk takes the record again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record_error: Option<String>,
 }
 
 /// Options for a claude session.

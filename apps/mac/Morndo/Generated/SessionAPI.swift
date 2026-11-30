@@ -1220,6 +1220,10 @@ extension SessionAPI {
         var pendingActions: UInt32
         /// The process id of the running process.
         var pid: UInt32? = nil
+        /// Set while the daemon cannot write the session's record (a full or failing disk), and why. Meanwhile nothing the
+        /// session did is answered as done, nothing more is read from its process, and a message, an answer, an interrupt,
+        /// a model or mode change and a restart are refused; it carries on by itself once the disk takes the record again.
+        var recordError: String? = nil
         /// The session's id, a UUID. For a claude session it is also Claude Code's session id.
         var sessionId: String
         /// Where the session is in its life.
