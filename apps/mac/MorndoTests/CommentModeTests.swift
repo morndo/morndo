@@ -1,0 +1,408 @@
+// The comment mode (comments, slice 2): what a page lets the person comment on, named as the hub names it; words found
+// again after their text changed; the one target badge and where it may stand; a thread from the box to Resolve and
+// Undo. The comments are the stand-in's own (made-up demo records), captured from it.
+
+import CoreGraphics
+import Foundation
+import Testing
+@testable import Morndo
+
+private func json(_ value: some Encodable) -> String {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys]
+    return String(decoding: try! encoder.encode(value), as: UTF8.self)
+}
+
+// MARK: - The anchors
+
+/// A topic's page and a project's page offer what the hub can find again: each item by its kind and the id the hub names
+/// it by, each section by its id and heading, in the order the page shows them.
+struct CommentAnchorTests {
+    let partnerships = Fixture.decode(Cockpit.TopicView.self, "topic-partnerships")
+    let web = Fixture.decode(Cockpit.TopicView.self, "topic-web")
+
+    @Test func aGoalTopicOffersItsChartItsDealsAndItsSectionsInPageOrder() {
+        let spots = CommentAnchors.spots(partnerships)
+        #expect(spots.map(\.key) == [
+            "section.chart", "item.chart.forecast",
+            "section.deals", "item.deal.Halden Freight Network", "item.deal.Brightmoor Retail", "item.deal.Northvale or Corvane",
+            "section.needs", "section.funnel", "section.guardrails",
+        ])
+        #expect(spots.map(\.type) == ["Section", "Chart", "Section", "Deal", "Deal", "Deal", "Section", "Section", "Section"])
+        #expect(spots.first { $0.key == "section.chart" }?.name == "Forecast vs goal")
+        #expect(spots.first { $0.key == "section.needs" }?.name == "Needs you")
+    }
+
+    @Test func aDealIsNamedByItsNameSoTwoDealsOfOneLaneStayApart() throws {
+        let spots = CommentAnchors.spots(partnerships)
+        let brightmoor = try #require(spots.first { $0.key == "item.deal.Brightmoor Retail" })
+        #expect(json(brightmoor.target) == #"{"item":{"id":"Brightmoor Retail","kind":"deal","label":"Brightmoor Retail"},"kind":"item"}"#)
+        let northvale = try #require(spots.first { $0.key == "item.deal.Northvale or Corvane" })
+        #expect(brightmoor.target != northvale.target, "both deals run in partner-calls")
+        let section = try #require(spots.first { $0.key == "section.funnel" })
+        #expect(json(section.target) == #"{"kind":"section","label":"Funnel","sectionId":"funnel"}"#)
+        let chart = try #require(spots.first { $0.key == "item.chart.forecast" })
+        #expect(json(chart.target) == #"{"item":{"id":"forecast","kind":"chart","label":"Forecast vs goal"},"kind":"item"}"#)
+    }
+
+    @Test func aProjectOffersItsStuckBoxItsChecksAndItsTasks() {
+        let spots = CommentAnchors.spots(web)
+        #expect(spots.map(\.key) == [
+            "section.stuck", "item.check.check-1", "item.check.check-2", "item.check.check-3", "item.check.check-4", "item.check.check-5",
+            "section.crew", "section.tasks",
+            "item.task.red-main", "item.task.new-sign-in", "item.task.shipment-filters", "item.task.upgrade-node-24", "item.task.dependency-updates",
+        ])
+        #expect(spots.first { $0.key == "section.stuck" }?.name == "Main is red and needs your call")
+        #expect(spots.first { $0.key == "item.check.check-5" }?.name == "Sign-in, end to end")
+        #expect(spots.first { $0.key == "item.task.shipment-filters" }?.name == "Shipment filters")
+        #expect(spots.first { $0.key == "section.crew" }?.name == "Lanes")
+    }
+
+    /// The item's owner answers unless the person picks another: the agent that leads the item's lane, else the Manager
+    /// (a person's lane goes to the Manager, which passes it on), as the hub decides.
+    @Test func whoAnAnswerComesFromByDefault() {
+        let gtm = CommentAnchors.spots(partnerships)
+        #expect(gtm.first { $0.key == "item.deal.Brightmoor Retail" }?.owner == nil, "partner-calls is the owner's own lane: the Manager")
+        #expect(gtm.first { $0.key == "item.chart.forecast" }?.owner == nil, "the chart is the Manager's")
+        #expect(gtm.first { $0.key == "section.funnel" }?.owner == nil)
+        let dev = CommentAnchors.spots(web)
+        #expect(dev.first { $0.key == "item.check.check-5" }?.owner?.name == "Builder", "the stuck lane's agent")
+        #expect(dev.first { $0.key == "item.task.shipment-filters" }?.owner?.name == "Reviewer")
+        #expect(dev.first { $0.key == "item.task.shipment-filters" }?.owner?.id.rawValue == "reviewer")
+        #expect(CommentAnchors.recipients(partnerships).map(\.name).first == "Manager", "the Manager first in the To menu")
+        #expect(CommentAnchors.recipients(partnerships).allSatisfy { $0.kind == .agent }, "only agents answer")
+        #expect(CommentAnchors.recipients(partnerships).map(\.name).contains("Sender"))
+    }
+
+    @Test func aCommentFindsItsSpotAgain() throws {
+        let comments = Fixture.decode(Cockpit.CommentsView.self, "comments-partnerships")
+        #expect(comments.items.map { CommentAnchors.key(of: $0.target) } == ["item.chart.forecast", "item.deal.Brightmoor Retail", "section.funnel"])
+        #expect(CommentAnchors.page(.topic("partnerships")) == .topic(.init(id: "partnerships")))
+        #expect(CommentAnchors.page(.brief) == nil, "the pages without the mode yet")
+        #expect(CommentAnchors.query(.topic(.init(id: "partnerships"))) == "/comments?kind=topic&id=partnerships")
+    }
+}
+
+// MARK: - Words
+
+/// Words are kept by where they sit in the field (UTF-16, as the contract counts) and what they say; after an edit they
+/// are found again by what they say, nearest to where they were, or not at all.
+struct CommentWordsTests {
+    let insight = "Only Halden is likely. Two more deals need an offer by early January."
+    let item = Cockpit.CommentItem(kind: .chart, id: "forecast", label: "Forecast vs goal")
+
+    @Test func aSelectionBecomesTheWordsAndWhereTheySit() throws {
+        let words = try #require(CommentAnchors.words(item: item, field: "insight", text: insight,
+                                                       selection: NSRange(location: 23, length: 45)))
+        #expect(words == Cockpit.CommentWords(end: 68, field: "insight", quote: "Two more deals need an offer by early January", start: 23))
+    }
+
+    @Test func spacesAtTheEdgesOfASelectionAreLeftOut() throws {
+        let words = try #require(CommentAnchors.words(item: item, field: "insight", text: insight,
+                                                       selection: NSRange(location: 22, length: 46)))
+        #expect(words.quote == "Two more deals need an offer by early January")
+        #expect((words.start, words.end) == (23, 68))
+        #expect(CommentAnchors.words(item: item, field: "insight", text: insight, selection: NSRange(location: 22, length: 1)) == nil, "only a space")
+        #expect(CommentAnchors.words(item: item, field: "insight", text: insight, selection: NSRange(location: 90, length: 4)) == nil, "outside the text")
+    }
+
+    @Test func offsetsCountUTF16AsTheContractDoes() throws {
+        let text = "Caf\u{E9} \u{2615}\u{FE0F} then the r\u{E9}sum\u{E9} line"
+        let range = (text as NSString).range(of: "the r\u{E9}sum\u{E9}")
+        let words = try #require(CommentAnchors.words(item: item, field: "insight", text: text, selection: range))
+        #expect(words.start == UInt32(range.location))
+        #expect(words.end == UInt32(range.location + range.length))
+        #expect(CommentAnchors.locate(words, in: text) == range)
+    }
+
+    @Test func unchangedWordsAreWhereTheyWere() {
+        let words = Cockpit.CommentWords(end: 68, field: "insight", quote: "Two more deals need an offer by early January", start: 23)
+        #expect(CommentAnchors.locate(words, in: insight) == NSRange(location: 23, length: 45))
+    }
+
+    @Test func wordsAreFoundAgainAfterTheTextAroundThemChanged() {
+        let words = Cockpit.CommentWords(end: 68, field: "insight", quote: "Two more deals need an offer by early January", start: 23)
+        let edited = "Halden is likely now. Brightmoor is close. Two more deals need an offer by early January."
+        let found = CommentAnchors.locate(words, in: edited)
+        #expect(found == (edited as NSString).range(of: "Two more deals need an offer by early January"))
+    }
+
+    @Test func ofTwoPlacesWithTheSameWordsTheNearestIsTaken() {
+        let words = Cockpit.CommentWords(end: 58, field: "insight", quote: "an offer", start: 50)
+        let edited = "An offer for Halden; then an offer for Brightmoor and an offer for Northvale."
+        let near = CommentAnchors.locate(words, in: edited)
+        #expect(near == NSRange(location: 54, length: 8), "the one nearest the old start, not the first")
+    }
+
+    @Test func wordsThatAreGoneAreNotLitAnywhere() {
+        let words = Cockpit.CommentWords(end: 68, field: "insight", quote: "Two more deals need an offer by early January", start: 23)
+        #expect(CommentAnchors.locate(words, in: "Halden signed. Brightmoor follows in February.") == nil)
+        #expect(CommentAnchors.locate(words, in: "") == nil)
+    }
+}
+
+// MARK: - The badge
+
+/// One badge at a time, for what the pointer or the keyboard is on, whichever moved last; inside what shows of the page
+/// and clear of every section's pill, at the smallest window too.
+struct CommentBadgeTests {
+    @Test func onlyOneTargetIsNamedAtATime() {
+        #expect(CommentBadge.named(pointed: "item.deal.a", keyed: "item.deal.b", last: .pointer) == "item.deal.a")
+        #expect(CommentBadge.named(pointed: "item.deal.a", keyed: "item.deal.b", last: .keyboard) == "item.deal.b")
+        #expect(CommentBadge.named(pointed: nil, keyed: "item.deal.b", last: .pointer) == "item.deal.b", "the pointer is over nothing")
+        #expect(CommentBadge.named(pointed: "item.deal.a", keyed: nil, last: .keyboard) == "item.deal.a")
+        #expect(CommentBadge.named(pointed: nil, keyed: nil, last: .pointer) == nil)
+    }
+
+    private let size = CGSize(width: 44, height: 19)
+
+    @Test func theBadgeStandsOnTheRingsTopEdgeAtTheLeft() {
+        let ring = CGRect(x: 100, y: 300, width: 500, height: 60)
+        let visible = CGRect(x: 0, y: 0, width: 900, height: 700)
+        let badge = CommentBadge.place(ring: ring, size: size, visible: visible, avoiding: [])
+        #expect(badge.minX == ring.minX + CommentBadge.inset)
+        #expect(badge.midY == ring.minY, "straddling the ring's top edge")
+    }
+
+    @Test func atTheTopOfWhatShowsItGoesUnderTheRingsEdgeInsteadOfOutOfTheWindow() {
+        let visible = CGRect(x: 0, y: 400, width: 900, height: 500)
+        let ring = CGRect(x: 100, y: 402, width: 500, height: 60)
+        let badge = CommentBadge.place(ring: ring, size: size, visible: visible, avoiding: [])
+        #expect(visible.insetBy(dx: 2, dy: 2).contains(badge))
+        let higher = CommentBadge.place(ring: CGRect(x: 100, y: 300, width: 500, height: 300), size: size, visible: visible, avoiding: [])
+        #expect(visible.contains(higher), "a ring that starts above what shows keeps its badge in view")
+    }
+
+    @Test func atTheRightEdgeAndOnANarrowWindowItStaysInside() {
+        let visible = CGRect(x: 0, y: 0, width: 560, height: 480)
+        let badge = CommentBadge.place(ring: CGRect(x: 540, y: 200, width: 40, height: 30), size: size, visible: visible, avoiding: [])
+        #expect(visible.contains(badge))
+        let wide = CommentBadge.place(ring: CGRect(x: -20, y: 200, width: 700, height: 30), size: CGSize(width: 120, height: 19), visible: visible, avoiding: [])
+        #expect(visible.contains(wide))
+    }
+
+    @Test func itNeverStandsUnderASectionsPill() {
+        let visible = CGRect(x: 0, y: 0, width: 900, height: 700)
+        let ring = CGRect(x: 100, y: 300, width: 500, height: 60)
+        let pill = CGRect(x: 90, y: 270, width: 190, height: 26)
+        let badge = CommentBadge.place(ring: ring, size: size, visible: visible, avoiding: [pill])
+        #expect(!badge.intersects(pill))
+        #expect(visible.contains(badge))
+        // Pills above and below and a small window: still clear, still inside.
+        let small = CGRect(x: 0, y: 0, width: 560, height: 480)
+        let tight = CommentBadge.place(ring: CGRect(x: 10, y: 100, width: 300, height: 40), size: size, visible: small,
+                                       avoiding: [CGRect(x: 0, y: 80, width: 200, height: 26), CGRect(x: 0, y: 134, width: 200, height: 26)])
+        #expect(small.contains(tight))
+        #expect(![CGRect(x: 0, y: 80, width: 200, height: 26), CGRect(x: 0, y: 134, width: 200, height: 26)].contains { $0.intersects(tight) })
+    }
+
+    @Test func theBoxOpensUnderItsItemOrAboveWhenThereIsNoRoom() {
+        let visible = CGRect(x: 0, y: 0, width: 900, height: 700)
+        let below = CommentBoxPlacement.place(anchor: CGRect(x: 100, y: 100, width: 500, height: 40), size: CGSize(width: 344, height: 300), visible: visible)
+        #expect(below.minY > 140 && below.minX == 100)
+        let above = CommentBoxPlacement.place(anchor: CGRect(x: 100, y: 600, width: 500, height: 40), size: CGSize(width: 344, height: 300), visible: visible)
+        #expect(above.maxY < 600)
+        let narrow = CommentBoxPlacement.place(anchor: CGRect(x: 400, y: 100, width: 150, height: 40), size: CGSize(width: 344, height: 300),
+                                              visible: CGRect(x: 0, y: 0, width: 560, height: 700))
+        #expect(narrow.maxX <= 560 - CommentBoxPlacement.margin)
+        #expect(narrow.minX >= CommentBoxPlacement.margin)
+    }
+}
+
+// MARK: - The mode and a thread
+
+@MainActor
+struct CommentModelTests {
+    private let partnerships = Fixture.decode(Cockpit.TopicView.self, "topic-partnerships")
+    private let page = Cockpit.CommentPage.topic(.init(id: "partnerships"))
+    private let list = "/comments?kind=topic&id=partnerships"
+
+    private func model(_ hub: MockHub) -> CommentModel {
+        let model = CommentModel(hub: hub)
+        model.source = CommentSource(page: page, name: "Partnerships", spots: CommentAnchors.spots(partnerships),
+                                     recipients: CommentAnchors.recipients(partnerships))
+        return model
+    }
+
+    private func spot(_ key: String) -> CommentSpot { CommentAnchors.spots(partnerships).first { $0.key == key }! }
+
+    @Test func theModeGoesOnAndOffAndEscapeClosesTheBoxBeforeItLeaves() {
+        let comments = model(MockHub())
+        #expect(!comments.on)
+        comments.toggle()
+        #expect(comments.on)
+        comments.open(spot("item.deal.Brightmoor Retail"))
+        #expect(comments.box == .draft(spot("item.deal.Brightmoor Retail"), words: nil))
+        #expect(comments.escape(), "Escape closes the box first")
+        #expect(comments.box == nil && comments.on)
+        #expect(comments.keyed == "item.deal.Brightmoor Retail", "the keyboard is back on its item")
+        #expect(comments.escape(), "then leaves the mode")
+        #expect(!comments.on)
+        #expect(!comments.escape(), "nothing left to close")
+    }
+
+    @Test func theKeyboardLandsOnTheFirstThingInViewAndTabGoesFromItemToItem() {
+        let comments = model(MockHub())
+        comments.toggle(byKey: true, firstInView: "section.deals")
+        #expect(comments.keyed == "section.deals")
+        #expect(comments.lastInput == .keyboard)
+        comments.moveKey(1)
+        #expect(comments.keyed == "item.deal.Halden Freight Network")
+        comments.moveKey(-1)
+        comments.moveKey(-1)
+        #expect(comments.keyed == "item.chart.forecast")
+        comments.point(at: "section.funnel")
+        #expect(comments.lastInput == .pointer)
+        #expect(CommentBadge.named(pointed: comments.pointed, keyed: comments.keyed, last: comments.lastInput) == "section.funnel")
+        comments.openKeyed()
+        #expect(comments.box == .draft(spot("item.chart.forecast"), words: nil))
+    }
+
+    @Test func aNewCommentShowsWhoItGoesToAndBecomesItsThread() async throws {
+        let hub = MockHub()
+        hub.reply(list, "comments-empty", "comments-created")
+        hub.replyToCommands("result-comment-create")
+        let comments = model(hub)
+        await comments.load()
+        comments.toggle()
+        comments.open(spot("item.deal.Brightmoor Retail"))
+        #expect(comments.recipientName == "Manager", "the owner's lane is a person's: the Manager answers")
+        comments.draft = "Find out who owns partners there before the call."
+        await comments.send()
+        let sent = try #require(hub.sent.last)
+        #expect(sent["type"] as? String == "comment.create")
+        #expect((sent["page"] as? [String: String]) == ["kind": "topic", "id": "partnerships"])
+        #expect(sent["recipientId"] == nil, "the default goes as the hub's own choice")
+        let target = try #require(sent["target"] as? [String: Any])
+        #expect(target["kind"] as? String == "item")
+        #expect((target["item"] as? [String: String])?["id"] == "Brightmoor Retail")
+        guard case .thread(let id) = comments.box else { Issue.record("the box is the thread now"); return }
+        #expect(comments.thread(id)?.messages.count == 1)
+        #expect(comments.draft.isEmpty)
+        #expect(CommentThreadWords.state(comments.thread(id)!) == .waiting(for: "Manager"))
+        #expect(comments.openCount == 1)
+        #expect(comments.messageCount(for: "item.deal.Brightmoor Retail") == 1)
+    }
+
+    @Test func choosingAnotherAgentSendsItAndTheChipSaysSoBeforeSending() async throws {
+        let hub = MockHub()
+        hub.reply(list, "comments-empty")
+        hub.replyToCommands("result-comment-section")
+        let comments = model(hub)
+        comments.open(spot("section.funnel"))
+        let sender = try #require(comments.recipients.first { $0.name == "Sender" })
+        comments.choose(sender)
+        #expect(comments.recipientName == "Sender")
+        comments.draft = "Why is booking below plan?"
+        await comments.send()
+        #expect(hub.sent.last?["recipientId"] as? String == "sender")
+        #expect(comments.recipient == nil, "the next comment starts from its own owner again")
+    }
+
+    @Test func aWordsCommentQuotesTheWordsAndKeepsThemLit() async throws {
+        let hub = MockHub()
+        hub.reply(list, "comments-empty")
+        hub.replyToCommands("result-comment-words")
+        let comments = model(hub)
+        let item = Cockpit.CommentItem(kind: .chart, id: "forecast", label: "Forecast vs goal")
+        let insight = try #require(partnerships.goal?.insight)
+        comments.select(item: item, field: "insight", text: insight, range: NSRange(location: 23, length: 45))
+        #expect(comments.selection == nil, "outside the mode a selection is only a selection")
+        comments.toggle()
+        comments.select(item: item, field: "insight", text: insight, range: NSRange(location: 23, length: 45))
+        #expect(comments.selection != nil, "the bubble offers Comment")
+        comments.commentOnSelection()
+        guard case .draft(let spot, let words?) = comments.box else { Issue.record("the box quotes the words"); return }
+        #expect(spot.key == "item.chart.forecast")
+        #expect(words.quote == "Two more deals need an offer by early January")
+        comments.draft = "Which two? Put names on it."
+        await comments.send()
+        let target = try #require(hub.sent.last?["target"] as? [String: Any])
+        #expect(target["kind"] as? String == "words")
+        #expect((target["words"] as? [String: Any])?["start"] as? Int == 23)
+        #expect(comments.lit(field: "insight", item: "item.chart.forecast", text: insight).map(\.range) == [NSRange(location: 23, length: 45)])
+    }
+
+    @Test func theAgentsAnswerArrivesFromTheFeedAndAReplyGoesToTheSameThread() async throws {
+        let hub = MockHub()
+        hub.reply(list, "comments-partnerships")
+        hub.replyToCommands("result-comment-reply")
+        let comments = model(hub)
+        await comments.load()
+        let deal = try #require(comments.threads.first { CommentAnchors.key(of: $0.target) == "item.deal.Brightmoor Retail" })
+        #expect(CommentThreadWords.state(deal) == .answered(by: "Manager"))
+        comments.openThread(deal.id)
+        comments.draft = "And when is their budget set?"
+        await comments.reply()
+        #expect(hub.sent.last?["type"] as? String == "comment.reply")
+        #expect(hub.sent.last?["commentId"] as? String == deal.id.rawValue)
+        // The feed says the thread changed: the page's comments are read again.
+        let before = hub.reads.filter { $0 == list }.count
+        await comments.changed(page: page)
+        #expect(hub.reads.filter { $0 == list }.count == before + 1)
+        await comments.changed(page: .topic(.init(id: "seo")))
+        #expect(hub.reads.filter { $0 == list }.count == before + 1, "another page's comment changes nothing here")
+    }
+
+    @Test func resolveClosesTheThreadAndOffersUndoWhichReopensIt() async throws {
+        let hub = MockHub()
+        hub.reply(list, "comments-partnerships")
+        hub.replyToCommands("result-comment-resolve", "result-comment-reopen")
+        let comments = model(hub)
+        await comments.load()
+        let deal = try #require(comments.threads.first { CommentAnchors.key(of: $0.target) == "item.deal.Brightmoor Retail" })
+        comments.openThread(deal.id)
+        #expect(comments.canReply)
+        await comments.resolve()
+        #expect(hub.sent.last?["type"] as? String == "comment.resolve")
+        #expect(comments.box == nil, "the thread closes")
+        #expect(comments.undo == deal.id, "a note offers Undo")
+        await comments.undoResolve()
+        #expect(hub.sent.last?["type"] as? String == "comment.reopen")
+        #expect(hub.sent.last?["commentId"] as? String == deal.id.rawValue)
+        #expect(comments.undo == nil)
+    }
+
+    @Test func aResolvedThreadTakesNoReplyUntilItIsReopened() async throws {
+        let hub = MockHub()
+        hub.reply(list, "comments-partnerships")
+        let comments = model(hub)
+        await comments.load()
+        let funnel = try #require(comments.threads.first { $0.state == .resolved })
+        comments.openThread(funnel.id)
+        #expect(!comments.canReply)
+        #expect(CommentThreadWords.state(funnel) == .resolved)
+        #expect(comments.openCount == 2)
+        #expect(comments.messageCount(for: "section.funnel") == 0, "a resolved thread's count goes")
+        #expect(comments.messageCount(for: "item.deal.Brightmoor Retail") == 4)
+    }
+
+    @Test func thePanelListsOpenCommentsFirstAndChoosingOneOpensItWhereItSits() async throws {
+        let hub = MockHub()
+        hub.reply(list, "comments-partnerships")
+        let comments = model(hub)
+        await comments.load()
+        comments.togglePanel()
+        #expect(comments.panelOpen)
+        #expect(comments.threads.map(\.state) == [.open, .open, .resolved])
+        #expect(comments.threads.map { CommentThreadWords.what($0) } == ["Words in Forecast vs goal", "Deal \u{B7} Brightmoor Retail", "Section \u{B7} Funnel"])
+        let words = comments.threads[0]
+        comments.choose(words.id)
+        #expect(comments.box == .thread(words.id))
+        #expect(comments.reveal == "item.chart.forecast", "the page scrolls to it")
+        #expect(comments.panelOpen, "the panel stays")
+    }
+
+    @Test func aRefusedCommentKeepsTheWordsAndSaysWhy() async throws {
+        let hub = MockHub()
+        hub.reply(list, "comments-empty")
+        hub.failCommands(HubFailure.http(status: 409, problem: nil))
+        let comments = model(hub)
+        comments.open(spot("item.deal.Brightmoor Retail"))
+        comments.draft = "Find out who owns partners there before the call."
+        await comments.send()
+        #expect(comments.draft == "Find out who owns partners there before the call.")
+        #expect(comments.failure != nil)
+        #expect(comments.box == .draft(spot("item.deal.Brightmoor Retail"), words: nil))
+    }
+}

@@ -1,0 +1,91 @@
+{
+  "ok": true,
+  "events": [
+    {
+      "type": "comment.changed",
+      "page": {
+        "kind": "topic",
+        "id": "partnerships"
+      },
+      "commentId": "c-280db15e-3534-4a79-8441-67e441bf9a61",
+      "seq": 5,
+      "at": "2026-11-16T07:45:03.159Z"
+    }
+  ],
+  "laneId": null,
+  "message": null,
+  "receipt": null,
+  "comment": {
+    "id": "c-280db15e-3534-4a79-8441-67e441bf9a61",
+    "page": {
+      "kind": "topic",
+      "id": "partnerships"
+    },
+    "target": {
+      "kind": "words",
+      "item": {
+        "kind": "chart",
+        "id": "forecast",
+        "label": "Forecast vs goal"
+      },
+      "words": {
+        "field": "insight",
+        "start": 23,
+        "end": 68,
+        "quote": "Two more deals need an offer by early January"
+      }
+    },
+    "author": {
+      "id": "mara-lind",
+      "name": "Mara Lind",
+      "shortName": "Mara",
+      "kind": "person",
+      "avatar": "M",
+      "role": "Head of GTM",
+      "state": null,
+      "word": null,
+      "text": null,
+      "skill": null,
+      "engine": null,
+      "record": null
+    },
+    "recipient": {
+      "id": "manager",
+      "name": "Manager",
+      "shortName": "Manager",
+      "kind": "agent",
+      "avatar": "M",
+      "role": null,
+      "state": null,
+      "word": null,
+      "text": null,
+      "skill": null,
+      "engine": null,
+      "record": null
+    },
+    "at": "2026-11-16T07:45:03.130Z",
+    "state": "open",
+    "messages": [
+      {
+        "id": "cm-450de879-6e25-4bb1-8e53-a0e5103b8d45",
+        "author": {
+          "id": "mara-lind",
+          "name": "Mara Lind",
+          "shortName": "Mara",
+          "kind": "person",
+          "avatar": "M",
+          "role": "Head of GTM",
+          "state": null,
+          "word": null,
+          "text": null,
+          "skill": null,
+          "engine": null,
+          "record": null
+        },
+        "at": "2026-11-16T07:45:03.130Z",
+        "text": "Which two? Put names on it."
+      }
+    ],
+    "wordsChanged": false
+  }
+}

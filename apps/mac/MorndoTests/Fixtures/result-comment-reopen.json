@@ -1,0 +1,142 @@
+{
+  "ok": true,
+  "events": [
+    {
+      "type": "comment.changed",
+      "page": {
+        "kind": "topic",
+        "id": "partnerships"
+      },
+      "commentId": "c-762210b4-622a-466a-b051-ae73e7acaf92",
+      "seq": 11,
+      "at": "2026-11-16T07:45:06.024Z"
+    }
+  ],
+  "laneId": null,
+  "message": null,
+  "receipt": null,
+  "comment": {
+    "id": "c-762210b4-622a-466a-b051-ae73e7acaf92",
+    "page": {
+      "kind": "topic",
+      "id": "partnerships"
+    },
+    "target": {
+      "kind": "item",
+      "item": {
+        "kind": "deal",
+        "id": "Brightmoor Retail",
+        "label": "Brightmoor Retail"
+      }
+    },
+    "author": {
+      "id": "mara-lind",
+      "name": "Mara Lind",
+      "shortName": "Mara",
+      "kind": "person",
+      "avatar": "M",
+      "role": "Head of GTM",
+      "state": null,
+      "word": null,
+      "text": null,
+      "skill": null,
+      "engine": null,
+      "record": null
+    },
+    "recipient": {
+      "id": "manager",
+      "name": "Manager",
+      "shortName": "Manager",
+      "kind": "agent",
+      "avatar": "M",
+      "role": null,
+      "state": null,
+      "word": null,
+      "text": null,
+      "skill": null,
+      "engine": null,
+      "record": null
+    },
+    "at": "2026-11-16T07:45:00.199Z",
+    "state": "open",
+    "messages": [
+      {
+        "id": "cm-e1172acb-670d-48fb-8406-0ce4db0cf8ab",
+        "author": {
+          "id": "mara-lind",
+          "name": "Mara Lind",
+          "shortName": "Mara",
+          "kind": "person",
+          "avatar": "M",
+          "role": "Head of GTM",
+          "state": null,
+          "word": null,
+          "text": null,
+          "skill": null,
+          "engine": null,
+          "record": null
+        },
+        "at": "2026-11-16T07:45:00.199Z",
+        "text": "Find out who owns partners there before the call."
+      },
+      {
+        "id": "cm-5427b0ea-acbd-4150-bbe3-131003ee3841",
+        "author": {
+          "id": "manager",
+          "name": "Manager",
+          "shortName": "Manager",
+          "kind": "agent",
+          "avatar": "M",
+          "role": null,
+          "state": null,
+          "word": null,
+          "text": null,
+          "skill": null,
+          "engine": null,
+          "record": null
+        },
+        "at": "2026-11-16T07:45:01.010Z",
+        "text": "I’ll check this."
+      },
+      {
+        "id": "cm-1f431de7-2a27-41d7-a974-453096f393a5",
+        "author": {
+          "id": "mara-lind",
+          "name": "Mara Lind",
+          "shortName": "Mara",
+          "kind": "person",
+          "avatar": "M",
+          "role": "Head of GTM",
+          "state": null,
+          "word": null,
+          "text": null,
+          "skill": null,
+          "engine": null,
+          "record": null
+        },
+        "at": "2026-11-16T07:45:02.882Z",
+        "text": "And when is their budget set?"
+      },
+      {
+        "id": "cm-1ba250c0-ec4b-43c0-afec-5cf925d49fc8",
+        "author": {
+          "id": "manager",
+          "name": "Manager",
+          "shortName": "Manager",
+          "kind": "agent",
+          "avatar": "M",
+          "role": null,
+          "state": null,
+          "word": null,
+          "text": null,
+          "skill": null,
+          "engine": null,
+          "record": null
+        },
+        "at": "2026-11-16T07:45:03.386Z",
+        "text": "I’ll check that too."
+      }
+    ],
+    "wordsChanged": false
+  }
+}

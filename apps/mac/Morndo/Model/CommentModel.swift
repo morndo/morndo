@@ -1,0 +1,577 @@
+import Foundation
+import Observation
+
+// The comment mode (comments, slice 2; the owner approved the second sketch: "Comment mode is good as long as the bugs
+// are fixed"): Comment in the toolbar or the key C turns it on; in it an item, a section or selected words take a
+// comment in a box anchored where it sits; who it goes to shows before sending and can be changed; the box becomes the
+// thread, where the agent's answer comes, with Reply and Resolve (and Undo). The Comments panel lists the page's
+// comments where the chat docks. Outside the mode the marks stay and still open their threads. What the page shows is
+// what the hub keeps: the app sends the contract's commands and reads the page's comments again when the feed says one
+// changed.
+
+/// What the page in front takes comments on: the contract's page, its name, what on it can be commented on in the order
+/// it shows them, and who may be written to.
+struct CommentSource: Equatable, Sendable {
+    var page: Cockpit.CommentPage
+    var name: String
+    /// The mode's targets, each section before its items: the keyboard's order.
+    var spots: [CommentSpot]
+    /// Who a comment may go to: the Manager first, then the page's agents.
+    var recipients: [Cockpit.Actor]
+    /// Items whose words can be commented on that are not targets of their own (the stuck box's story).
+    var words: [CommentSpot] = []
+}
+
+/// Selected words in a field of an item, offered a Comment bubble.
+struct CommentSelection: Equatable, Sendable {
+    var spot: CommentSpot
+    var words: Cockpit.CommentWords
+}
+
+/// Words a highlight lights in a field: where they are now, and the comment they are for (nil: the box being written).
+struct CommentLight: Equatable, Sendable {
+    var range: NSRange
+    var comment: Cockpit.CommentId?
+}
+
+@MainActor @Observable
+final class CommentModel {
+    enum Box: Equatable, Sendable {
+        /// A new comment on a target, or on words in it.
+        case draft(CommentSpot, words: Cockpit.CommentWords?)
+        /// A comment's thread.
+        case thread(Cockpit.CommentId)
+    }
+
+    private let hub: any Hub
+
+    /// The page in front, when the mode works on it. A different page starts afresh.
+    var source: CommentSource? {
+        didSet {
+            guard oldValue?.page != source?.page else { return }
+            threads = []
+            loadFailure = nil
+            box = nil
+            selection = nil
+            pointed = nil
+            keyed = nil
+            reveal = nil
+            undo = nil
+            failure = nil
+        }
+    }
+
+    private(set) var on = false
+    private(set) var panelOpen = false
+    /// The page's comments as the hub lists them: open first, newest first within each.
+    private(set) var threads: [Cockpit.CommentView] = []
+    private(set) var loadFailure: String?
+    /// The target under the pointer, and the one the keyboard is on.
+    private(set) var pointed: String?
+    private(set) var keyed: String?
+    private(set) var lastInput: CommentInput = .pointer
+    private(set) var box: Box?
+    /// What the box's field holds.
+    var draft = ""
+    /// Someone chosen in the To menu; nil: the target's owner (or the thread's recipient).
+    private(set) var recipient: Cockpit.Actor?
+    private(set) var sending = false
+    private(set) var failure: String?
+    private(set) var selection: CommentSelection?
+    /// The comment just resolved, while its note offers Undo.
+    private(set) var undo: Cockpit.CommentId?
+    /// The target the page should bring into view (a comment chosen in the panel).
+    private(set) var reveal: String?
+    /// Grows each time the box's field should take the keyboard.
+    private(set) var fieldRequest = 0
+    /// Grows each time the keyboard should go back to the target it is on (the box closed).
+    private(set) var targetRequest = 0
+    /// How many messages of each thread the person has seen, for the dot of a new answer.
+    private var seen: [Cockpit.CommentId: Int] = [:]
+    private var drafts: [String: String] = [:]
+    private var loading = false
+    private var loadAgain = false
+    private var undoTask: Task<Void, Never>?
+
+    init(hub: any Hub) {
+        self.hub = hub
+    }
+
+    // MARK: The mode
+
+    /// Comment in the toolbar, C or Done. From the key, the keyboard lands on the first target in view.
+    func toggle(byKey: Bool = false, firstInView: String? = nil) {
+        on.toggle()
+        if on {
+            if byKey {
+                lastInput = .keyboard
+                keyed = firstInView ?? source?.spots.first?.key
+            }
+        } else {
+            leaveMode()
+        }
+    }
+
+    /// The bar's Done.
+    func leave() {
+        guard on else { return }
+        on = false
+        leaveMode()
+    }
+
+    private func leaveMode() {
+        closeBox(keepFocus: false)
+        selection = nil
+        pointed = nil
+        keyed = nil
+    }
+
+    /// Escape: the box, then a selection's bubble, then the mode, then the panel. False when there was nothing to close.
+    @discardableResult
+    func escape() -> Bool {
+        if box != nil { closeBox(keepFocus: true); return true }
+        if selection != nil { selection = nil; return true }
+        if on { leave(); return true }
+        if panelOpen { panelOpen = false; return true }
+        return false
+    }
+
+    func togglePanel() { panelOpen.toggle() }
+    func closePanel() { panelOpen = false }
+
+    /// The pointer is over a target, or over none.
+    func point(at key: String?) {
+        if pointed != key { pointed = key }
+        if key != nil, lastInput != .pointer { lastInput = .pointer }
+    }
+
+    /// Tab and Shift-Tab in the mode: the next or the previous target, round the page.
+    func moveKey(_ step: Int) {
+        guard let spots = source?.spots, !spots.isEmpty else { return }
+        lastInput = .keyboard
+        guard let current = keyed, let index = spots.firstIndex(where: { $0.key == current }) else {
+            keyed = (step >= 0 ? spots.first : spots.last)?.key
+            return
+        }
+        keyed = spots[(index + step % spots.count + spots.count) % spots.count].key
+    }
+
+    /// Puts the keyboard on a target (a click on one, VoiceOver's focus).
+    func key(to key: String?) {
+        keyed = key
+        if key != nil { lastInput = .keyboard }
+    }
+
+    /// Return on the target the keyboard is on.
+    func openKeyed() {
+        guard let key = keyed, let spot = spot(key) else { return }
+        open(spot, byKey: true)
+    }
+
+    func spot(_ key: String) -> CommentSpot? {
+        guard let source else { return nil }
+        return (source.spots + source.words).first { $0.key == key }
+    }
+
+    // MARK: The box
+
+    /// A click on a target, or Return on it: its open thread, else a new comment on it.
+    func open(_ spot: CommentSpot, byKey: Bool = false) {
+        if let thread = threads.first(where: { $0.state == .open && CommentAnchors.key(of: $0.target) == spot.key && !isWords($0) }) {
+            openThread(thread.id)
+            return
+        }
+        stash()
+        selection = nil
+        recipient = nil
+        failure = nil
+        box = .draft(spot, words: nil)
+        draft = drafts[spot.key] ?? ""
+        keyed = spot.key
+        if byKey { lastInput = .keyboard }
+        fieldRequest += 1
+    }
+
+    /// A mark, a highlight or the panel's entry: the thread where it sits.
+    func openThread(_ id: Cockpit.CommentId) {
+        stash()
+        selection = nil
+        recipient = nil
+        failure = nil
+        box = .thread(id)
+        draft = drafts["thread.\(id.rawValue)"] ?? ""
+        if let thread = thread(id) {
+            seen[id] = thread.messages.count
+            if !isWords(thread) { keyed = CommentAnchors.key(of: thread.target) }
+        }
+        fieldRequest += 1
+    }
+
+    /// The panel's entry: its thread opens where it sits, and the page brings it into view.
+    func choose(_ id: Cockpit.CommentId) {
+        guard let thread = thread(id) else { return }
+        openThread(id)
+        reveal = CommentAnchors.key(of: thread.target)
+    }
+
+    /// The page brought the chosen comment into view.
+    func revealed() { reveal = nil }
+
+    /// The box's X, Escape, or a click elsewhere: what was written stays for the next time it opens.
+    func closeBox(keepFocus: Bool = true) {
+        guard box != nil else { return }
+        stash()
+        box = nil
+        recipient = nil
+        failure = nil
+        draft = ""
+        if keepFocus, keyed != nil { targetRequest += 1 }
+    }
+
+    private func stash() {
+        guard let key = boxKey else { return }
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        drafts[key] = text.isEmpty ? nil : draft
+    }
+
+    private var boxKey: String? {
+        switch box {
+        case .draft(let spot, let words?): "\(spot.key).words.\(words.field).\(words.start)"
+        case .draft(let spot, nil): spot.key
+        case .thread(let id): "thread.\(id.rawValue)"
+        case nil: nil
+        }
+    }
+
+    /// The To menu's choice.
+    func choose(_ actor: Cockpit.Actor) { recipient = actor }
+
+    var recipients: [Cockpit.Actor] { source?.recipients ?? [CommentAnchors.manager] }
+
+    /// Who the box's comment or reply goes to: the choice, else the target's owner, else the Manager; a thread's is its
+    /// recipient.
+    var recipientName: String {
+        if let recipient { return recipient.name }
+        switch box {
+        case .draft(let spot, _): return spot.owner?.name ?? CommentAnchors.manager.name
+        case .thread(let id): return thread(id)?.recipient.name ?? CommentAnchors.manager.name
+        case nil: return CommentAnchors.manager.name
+        }
+    }
+
+    /// The box's target, whatever it holds.
+    var boxSpot: CommentSpot? {
+        switch box {
+        case .draft(let spot, _): return spot
+        case .thread(let id):
+            guard let thread = thread(id) else { return nil }
+            return spot(CommentAnchors.key(of: thread.target)) ?? CommentThreadWords.spot(thread)
+        case nil: return nil
+        }
+    }
+
+    /// The words the box is about, when it is about words.
+    var boxWords: Cockpit.CommentWords? {
+        switch box {
+        case .draft(_, let words): return words
+        case .thread(let id):
+            if case .words(let target)? = thread(id)?.target { return target.words }
+            return nil
+        case nil: return nil
+        }
+    }
+
+    var boxThread: Cockpit.CommentView? {
+        if case .thread(let id) = box { return thread(id) }
+        return nil
+    }
+
+    /// A reply goes in while the thread is open; a resolved one is reopened first.
+    var canReply: Bool { boxThread?.state == .open }
+
+    var canSend: Bool { !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !sending }
+
+    func dismissFailure() { failure = nil }
+
+    // MARK: Words
+
+    /// A selection in a field of an item, in the mode: the bubble offers Comment. An empty selection takes it away.
+    func select(item: Cockpit.CommentItem, field: String, text: String, range: NSRange) {
+        guard on, let words = CommentAnchors.words(item: item, field: field, text: text, selection: range) else {
+            if selection != nil { selection = nil }
+            return
+        }
+        let key = CommentAnchors.itemKey(item.kind, item.id)
+        let spot = spot(key) ?? CommentSpot(kind: .item(item), type: CommentThreadWords.type(item.kind), owner: nil)
+        let next = CommentSelection(spot: spot, words: words)
+        if selection != next { selection = next }
+    }
+
+    func clearSelection() { if selection != nil { selection = nil } }
+
+    /// The bubble: a new comment on the selected words.
+    func commentOnSelection(byKey: Bool = false) {
+        guard let selection else { return }
+        stash()
+        recipient = nil
+        failure = nil
+        box = .draft(selection.spot, words: selection.words)
+        draft = drafts[boxKey ?? ""] ?? ""
+        self.selection = nil
+        if byKey { lastInput = .keyboard }
+        fieldRequest += 1
+    }
+
+    /// The words lit in a field of an item: every open comment's on it, found again where they are now, and the words
+    /// of the box being written.
+    func lit(field: String, item key: String, text: String) -> [CommentLight] {
+        var lights: [CommentLight] = []
+        for thread in threads where thread.state == .open {
+            guard case .words(let target) = thread.target, target.words.field == field,
+                  CommentAnchors.itemKey(target.item.kind, target.item.id) == key,
+                  let range = CommentAnchors.locate(target.words, in: text) else { continue }
+            lights.append(CommentLight(range: range, comment: thread.id))
+        }
+        if case .draft(let spot, let words?) = box, spot.key == key, words.field == field,
+           let range = CommentAnchors.locate(words, in: text) {
+            lights.append(CommentLight(range: range, comment: nil))
+        }
+        return lights
+    }
+
+    // MARK: Reading
+
+    func thread(_ id: Cockpit.CommentId) -> Cockpit.CommentView? { threads.first { $0.id == id } }
+
+    var openCount: Int { threads.filter { $0.state == .open }.count }
+
+    /// The messages of a target's open threads (its words' threads have their own marker).
+    func messageCount(for key: String) -> Int {
+        threads.filter { $0.state == .open && !isWords($0) && CommentAnchors.key(of: $0.target) == key }
+            .reduce(0) { $0 + $1.messages.count }
+    }
+
+    /// The newest open thread on a target (not its words).
+    func openThread(on key: String) -> Cockpit.CommentView? {
+        threads.first { $0.state == .open && !isWords($0) && CommentAnchors.key(of: $0.target) == key }
+    }
+
+    /// Whether a thread has an answer the person has not seen.
+    func unread(_ thread: Cockpit.CommentView) -> Bool {
+        guard let last = thread.messages.last, last.author.kind == .agent else { return false }
+        if case .thread(let id) = box, id == thread.id { return false }
+        return thread.messages.count > (seen[thread.id] ?? thread.messages.count)
+    }
+
+    private func isWords(_ thread: Cockpit.CommentView) -> Bool {
+        if case .words = thread.target { return true }
+        return false
+    }
+
+    /// Reads the page's comments; a read asked for while one runs is made once more when it ends.
+    func load() async {
+        guard let page = source?.page else { return }
+        if loading { loadAgain = true; return }
+        loading = true
+        defer { loading = false }
+        repeat {
+            loadAgain = false
+            do {
+                let view = try await hub.read(Cockpit.CommentsView.self, CommentAnchors.query(page))
+                guard source?.page == page else { return }
+                for thread in view.items where seen[thread.id] == nil { seen[thread.id] = thread.messages.count }
+                threads = view.items
+                loadFailure = nil
+            } catch {
+                guard source?.page == page else { return }
+                loadFailure = (error as? HubFailure)?.words(record: "page") ?? "The hub cannot be reached."
+            }
+        } while loadAgain
+    }
+
+    /// The feed says a comment changed: the page in front reads its comments again; another page's change is not its.
+    func changed(page: Cockpit.CommentPage) async {
+        guard page == source?.page else { return }
+        await load()
+    }
+
+    // MARK: Commands
+
+    /// Sends the box's new comment: to the chosen agent, else as the hub's own choice of the target's owner.
+    func send() async {
+        guard canSend, case .draft(let spot, let words) = box, let page = source?.page else { return }
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let target: Cockpit.CommentTarget
+        if let words, let item = spot.item {
+            target = .words(.init(item: item, words: words))
+        } else {
+            target = spot.target
+        }
+        let key = boxKey
+        await run(.commentCreate(.init(page: page, recipientId: recipient?.id, target: target, text: text))) { comment in
+            if let key { self.drafts[key] = nil }
+            self.draft = ""
+            self.recipient = nil
+            self.box = .thread(comment.id)
+            self.seen[comment.id] = comment.messages.count
+        }
+    }
+
+    /// Sends the box's reply into its thread.
+    func reply() async {
+        guard canSend, canReply, case .thread(let id) = box else { return }
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        await run(.commentReply(.init(commentId: id, text: text))) { comment in
+            self.drafts["thread.\(id.rawValue)"] = nil
+            self.draft = ""
+            self.seen[comment.id] = comment.messages.count
+        }
+    }
+
+    /// Return in the box: a new comment, or a reply.
+    func submit() async {
+        if case .thread = box { await reply() } else { await send() }
+    }
+
+    /// Resolve: the thread closes and a note offers Undo for a while.
+    func resolve() async {
+        guard case .thread(let id) = box, boxThread?.state == .open else { return }
+        await run(.commentResolve(.init(commentId: id))) { _ in
+            self.box = nil
+            self.draft = ""
+            self.offerUndo(id)
+            if self.keyed != nil { self.targetRequest += 1 }
+        }
+    }
+
+    /// A resolved thread in the box: open again.
+    func reopen() async {
+        guard case .thread(let id) = box, boxThread?.state == .resolved else { return }
+        await run(.commentReopen(.init(commentId: id))) { _ in self.fieldRequest += 1 }
+    }
+
+    /// The note's Undo: the comment just resolved is open again.
+    func undoResolve() async {
+        guard let id = undo else { return }
+        undoTask?.cancel()
+        undo = nil
+        await run(.commentReopen(.init(commentId: id))) { _ in }
+    }
+
+    func dismissUndo() {
+        undoTask?.cancel()
+        undo = nil
+    }
+
+    private func offerUndo(_ id: Cockpit.CommentId) {
+        undo = id
+        undoTask?.cancel()
+        undoTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(8))
+            guard !Task.isCancelled, let self, self.undo == id else { return }
+            self.undo = nil
+        }
+    }
+
+    private func run(_ command: Cockpit.Command, done: @escaping (Cockpit.CommentView) -> Void) async {
+        guard !sending else { return }
+        sending = true
+        failure = nil
+        defer { sending = false }
+        do {
+            let result = try await hub.send(command)
+            if let comment = result?.comment {
+                merge(comment)
+                done(comment)
+            } else {
+                // A newer hub's answer this app cannot read: the command was done; the page's comments say how.
+                await load()
+            }
+        } catch {
+            failure = (error as? HubFailure)?.words(record: "comment") ?? "The hub cannot be reached."
+        }
+    }
+
+    /// A comment as a command's answer has it, put where the list keeps it: open first, newest first.
+    private func merge(_ comment: Cockpit.CommentView) {
+        guard comment.page == source?.page else { return }
+        var next = threads.filter { $0.id != comment.id }
+        next.append(comment)
+        threads = next.sorted(by: CommentThreadWords.listOrder)
+    }
+}
+
+/// The words a thread is shown with.
+enum CommentThreadWords {
+    enum State: Equatable, Sendable {
+        case waiting(for: String)
+        case answered(by: String)
+        case resolved
+    }
+
+    static func state(_ thread: Cockpit.CommentView) -> State {
+        if thread.state == .resolved { return .resolved }
+        if let last = thread.messages.last, last.author.kind == .agent { return .answered(by: last.author.name) }
+        return .waiting(for: thread.recipient.name)
+    }
+
+    /// An item's kind in a word, as its badge says.
+    static func type(_ kind: Cockpit.CommentItemKind) -> String {
+        switch kind {
+        case .deal: "Deal"
+        case .task: "Task"
+        case .decision: "Decision"
+        case .draft: "Draft"
+        case .step: "Step"
+        case .chart: "Chart"
+        case .pull: "Pull request"
+        case .briefLine: "Line"
+        case .lane: "Lane"
+        case .check: "Check"
+        case .blocker: "Blocker"
+        case .unknown: "Item"
+        }
+    }
+
+    /// What a comment points at: "Words in Forecast vs goal", "Deal · Brightmoor Retail", "Section · Funnel".
+    static func what(_ thread: Cockpit.CommentView) -> String {
+        switch thread.target {
+        case .item(let target): "\(type(target.item.kind)) \u{B7} \(target.item.label)"
+        case .words(let target): "Words in \(target.item.label)"
+        case .section(let target): "Section \u{B7} \(target.label)"
+        }
+    }
+
+    /// The target of a thread whose spot the page does not show (any more): named as the comment names it.
+    static func spot(_ thread: Cockpit.CommentView) -> CommentSpot {
+        switch thread.target {
+        case .item(let target): CommentSpot(kind: .item(target.item), type: type(target.item.kind), owner: nil)
+        case .words(let target): CommentSpot(kind: .item(target.item), type: type(target.item.kind), owner: nil)
+        case .section(let target): CommentSpot(kind: .section(id: target.sectionId, label: target.label), type: "Section", owner: nil)
+        }
+    }
+
+    /// "Manager answered · 2 messages", "Sent to Sender", "Resolved · 4 messages".
+    static func line(_ thread: Cockpit.CommentView) -> String {
+        let count = thread.messages.count
+        let messages = "\(count) \(count == 1 ? "message" : "messages")"
+        switch state(thread) {
+        case .resolved: return "Resolved \u{B7} \(messages)"
+        case .answered(let name): return "\(name) answered \u{B7} \(messages)"
+        case .waiting(let name): return "Sent to \(name)"
+        }
+    }
+
+    /// The hub's order: open before resolved, newest first within each.
+    static func listOrder(_ a: Cockpit.CommentView, _ b: Cockpit.CommentView) -> Bool {
+        if a.state != b.state { return a.state == .open }
+        return (date(a.at) ?? .distantPast) > (date(b.at) ?? .distantPast)
+    }
+
+    /// A timestamp as the hub writes it (RFC 3339, with or without fractions of a second).
+    static func date(_ at: Cockpit.Timestamp) -> Date? {
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return fractional.date(from: at.rawValue) ?? ISO8601DateFormatter().date(from: at.rawValue)
+    }
+}

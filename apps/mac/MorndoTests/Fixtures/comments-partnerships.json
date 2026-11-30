@@ -1,0 +1,307 @@
+{
+  "page": {
+    "kind": "topic",
+    "id": "partnerships"
+  },
+  "items": [
+    {
+      "id": "c-280db15e-3534-4a79-8441-67e441bf9a61",
+      "page": {
+        "kind": "topic",
+        "id": "partnerships"
+      },
+      "target": {
+        "kind": "words",
+        "item": {
+          "kind": "chart",
+          "id": "forecast",
+          "label": "Forecast vs goal"
+        },
+        "words": {
+          "field": "insight",
+          "start": 23,
+          "end": 68,
+          "quote": "Two more deals need an offer by early January"
+        }
+      },
+      "author": {
+        "id": "mara-lind",
+        "name": "Mara Lind",
+        "shortName": "Mara",
+        "kind": "person",
+        "avatar": "M",
+        "role": "Head of GTM",
+        "state": null,
+        "word": null,
+        "text": null,
+        "skill": null,
+        "engine": null,
+        "record": null
+      },
+      "recipient": {
+        "id": "manager",
+        "name": "Manager",
+        "shortName": "Manager",
+        "kind": "agent",
+        "avatar": "M",
+        "role": null,
+        "state": null,
+        "word": null,
+        "text": null,
+        "skill": null,
+        "engine": null,
+        "record": null
+      },
+      "at": "2026-11-16T07:45:03.130Z",
+      "state": "open",
+      "messages": [
+        {
+          "id": "cm-450de879-6e25-4bb1-8e53-a0e5103b8d45",
+          "author": {
+            "id": "mara-lind",
+            "name": "Mara Lind",
+            "shortName": "Mara",
+            "kind": "person",
+            "avatar": "M",
+            "role": "Head of GTM",
+            "state": null,
+            "word": null,
+            "text": null,
+            "skill": null,
+            "engine": null,
+            "record": null
+          },
+          "at": "2026-11-16T07:45:03.130Z",
+          "text": "Which two? Put names on it."
+        },
+        {
+          "id": "cm-217e0f35-2e65-4b36-9a53-6056f68fe7ce",
+          "author": {
+            "id": "manager",
+            "name": "Manager",
+            "shortName": "Manager",
+            "kind": "agent",
+            "avatar": "M",
+            "role": null,
+            "state": null,
+            "word": null,
+            "text": null,
+            "skill": null,
+            "engine": null,
+            "record": null
+          },
+          "at": "2026-11-16T07:45:04.013Z",
+          "text": "I’ll check this."
+        }
+      ],
+      "wordsChanged": false
+    },
+    {
+      "id": "c-762210b4-622a-466a-b051-ae73e7acaf92",
+      "page": {
+        "kind": "topic",
+        "id": "partnerships"
+      },
+      "target": {
+        "kind": "item",
+        "item": {
+          "kind": "deal",
+          "id": "Brightmoor Retail",
+          "label": "Brightmoor Retail"
+        }
+      },
+      "author": {
+        "id": "mara-lind",
+        "name": "Mara Lind",
+        "shortName": "Mara",
+        "kind": "person",
+        "avatar": "M",
+        "role": "Head of GTM",
+        "state": null,
+        "word": null,
+        "text": null,
+        "skill": null,
+        "engine": null,
+        "record": null
+      },
+      "recipient": {
+        "id": "manager",
+        "name": "Manager",
+        "shortName": "Manager",
+        "kind": "agent",
+        "avatar": "M",
+        "role": null,
+        "state": null,
+        "word": null,
+        "text": null,
+        "skill": null,
+        "engine": null,
+        "record": null
+      },
+      "at": "2026-11-16T07:45:00.199Z",
+      "state": "open",
+      "messages": [
+        {
+          "id": "cm-e1172acb-670d-48fb-8406-0ce4db0cf8ab",
+          "author": {
+            "id": "mara-lind",
+            "name": "Mara Lind",
+            "shortName": "Mara",
+            "kind": "person",
+            "avatar": "M",
+            "role": "Head of GTM",
+            "state": null,
+            "word": null,
+            "text": null,
+            "skill": null,
+            "engine": null,
+            "record": null
+          },
+          "at": "2026-11-16T07:45:00.199Z",
+          "text": "Find out who owns partners there before the call."
+        },
+        {
+          "id": "cm-5427b0ea-acbd-4150-bbe3-131003ee3841",
+          "author": {
+            "id": "manager",
+            "name": "Manager",
+            "shortName": "Manager",
+            "kind": "agent",
+            "avatar": "M",
+            "role": null,
+            "state": null,
+            "word": null,
+            "text": null,
+            "skill": null,
+            "engine": null,
+            "record": null
+          },
+          "at": "2026-11-16T07:45:01.010Z",
+          "text": "I’ll check this."
+        },
+        {
+          "id": "cm-1f431de7-2a27-41d7-a974-453096f393a5",
+          "author": {
+            "id": "mara-lind",
+            "name": "Mara Lind",
+            "shortName": "Mara",
+            "kind": "person",
+            "avatar": "M",
+            "role": "Head of GTM",
+            "state": null,
+            "word": null,
+            "text": null,
+            "skill": null,
+            "engine": null,
+            "record": null
+          },
+          "at": "2026-11-16T07:45:02.882Z",
+          "text": "And when is their budget set?"
+        },
+        {
+          "id": "cm-1ba250c0-ec4b-43c0-afec-5cf925d49fc8",
+          "author": {
+            "id": "manager",
+            "name": "Manager",
+            "shortName": "Manager",
+            "kind": "agent",
+            "avatar": "M",
+            "role": null,
+            "state": null,
+            "word": null,
+            "text": null,
+            "skill": null,
+            "engine": null,
+            "record": null
+          },
+          "at": "2026-11-16T07:45:03.386Z",
+          "text": "I’ll check that too."
+        }
+      ],
+      "wordsChanged": false
+    },
+    {
+      "id": "c-91db7d99-b93e-4b92-a37f-03588d34aa04",
+      "page": {
+        "kind": "topic",
+        "id": "partnerships"
+      },
+      "target": {
+        "kind": "section",
+        "sectionId": "funnel",
+        "label": "Funnel"
+      },
+      "author": {
+        "id": "mara-lind",
+        "name": "Mara Lind",
+        "shortName": "Mara",
+        "kind": "person",
+        "avatar": "M",
+        "role": "Head of GTM",
+        "state": null,
+        "word": null,
+        "text": null,
+        "skill": null,
+        "engine": null,
+        "record": null
+      },
+      "recipient": {
+        "id": "sender",
+        "name": "Sender",
+        "shortName": "Sender",
+        "kind": "agent",
+        "avatar": "S",
+        "role": null,
+        "state": "ok",
+        "word": "Working",
+        "text": "Personal emails from your mail, and follow-ups",
+        "skill": "/outbound-sequence",
+        "engine": "Claude",
+        "record": "51 of 52 emails passed Lea's check; 1 read-back corrected today"
+      },
+      "at": "2026-11-16T07:45:03.386Z",
+      "state": "resolved",
+      "messages": [
+        {
+          "id": "cm-d4300663-8f6c-4876-8776-d2e658844003",
+          "author": {
+            "id": "mara-lind",
+            "name": "Mara Lind",
+            "shortName": "Mara",
+            "kind": "person",
+            "avatar": "M",
+            "role": "Head of GTM",
+            "state": null,
+            "word": null,
+            "text": null,
+            "skill": null,
+            "engine": null,
+            "record": null
+          },
+          "at": "2026-11-16T07:45:03.386Z",
+          "text": "Why is booking below plan?"
+        },
+        {
+          "id": "cm-838bb194-b143-4a9c-a034-5458a6e731a0",
+          "author": {
+            "id": "sender",
+            "name": "Sender",
+            "shortName": "Sender",
+            "kind": "agent",
+            "avatar": "S",
+            "role": null,
+            "state": "ok",
+            "word": "Working",
+            "text": "Personal emails from your mail, and follow-ups",
+            "skill": "/outbound-sequence",
+            "engine": "Claude",
+            "record": "51 of 52 emails passed Lea's check; 1 read-back corrected today"
+          },
+          "at": "2026-11-16T07:45:04.013Z",
+          "text": "I’ll check this."
+        }
+      ],
+      "wordsChanged": false
+    }
+  ]
+}
