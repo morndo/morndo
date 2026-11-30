@@ -196,6 +196,57 @@ describe("switchManager", () => {
     expect(seen.at(-1)).toEqual({ account: "harbor" });
   });
 
+  it("refuses before the window closes when the session daemon cannot create", async () => {
+    const w = world({
+      canCreate: async () => ({ ok: false, message: "the session daemon is not answering" }),
+    });
+    let t = 0;
+    w.now = () => t;
+    w.sleep = async (ms) => { t += ms; w.setListed(false); w.setClaims([]); };
+    const out = await switchManager({ direction: "session", name: "manager", dryRun: false, waitMs: 1_000 }, w);
+    expect(out.ok).toBe(false);
+    if (out.ok) return;
+    expect(out.reason).toBe("the session daemon is not answering");
+    expect(w.calls.some(c => c.startsWith("create:"))).toBe(false);
+    expect(w.calls).toContain("release-queue");
+  });
+
+  it("starts the window again when the create is refused after the window has closed", async () => {
+    const started: string[] = [];
+    const w = world({
+      canCreate: async () => ({ ok: true }),
+      createSession: async () => ({ ok: false, message: "the session daemon is not answering" }),
+      startWindow: async (a) => { started.push(`${a.name}:${a.resume}`); return { ok: true }; },
+    });
+    const out = await switchManager({ direction: "session", name: "manager", dryRun: false, waitMs: 2_000 }, w);
+    expect(out.ok).toBe(false);
+    if (!out.ok) expect(out.reason).toMatch(/not answering/);
+    expect(started).toEqual([`manager:${SID}`]);
+    expect(w.calls).toContain("release-queue");
+  });
+
+  it("starts the window from a note when the name has no claimant", async () => {
+    const w = world();
+    w.setClaims([]);
+    w.setListed(false);
+    await w.note({ name: "manager", cwd: FOLDER, sessionId: SID, next: "create" });
+    w.calls.length = 0;
+    let n = 0;
+    w.sleep = async () => { n += 1; if (n > 0) w.setClaims([windowClaim()]); };
+    const out = await switchManager({ direction: "window", name: "manager", dryRun: false, waitMs: 2_000 }, w);
+    expect(out.ok, JSON.stringify(out)).toBe(true);
+    expect(w.calls.some(c => c.startsWith(`start:${SID}:`))).toBe(true);
+  });
+
+  it("releases the hold when a step throws after the queue is held", async () => {
+    const w = world({
+      windowListed: async () => { throw new Error("the fleet could not be reached"); },
+    });
+    await expect(switchManager({ direction: "session", name: "manager", dryRun: false, waitMs: 1_000 }, w)).rejects.toThrow(/fleet could not be reached/);
+    expect(w.calls).toContain("hold");
+    expect(w.calls).toContain("release-queue");
+  });
+
   it("continues a create after the window is already gone", async () => {
     const w = world();
     w.setClaims([]);

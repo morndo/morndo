@@ -1,6 +1,7 @@
 // One session lane's follow (hub relay R6a, R1b): what the hub holds of a session and how it serves the relay's
 // subscriptions from it. The fleet stream is a script here, so the order of frames is the test's. Synthetic data only.
 import { describe, expect, it } from "vitest";
+import { CONVERSATION_CAP } from "@morndo/domain";
 import { SessionFollow, type Envelope, type FollowHandlers, type FollowSink, type SubscribeResult } from "../src/application/session-follow.ts";
 
 const SID = "3f1c2d4e-5b6a-4c7d-8e9f-0a1b2c3d4e5f";
@@ -40,6 +41,20 @@ const snapshot = (lastSeq: number, extra: Record<string, unknown> = {}) => ({ se
 const ev = (seq: number, event: Record<string, unknown> = { type: "state", state: "running" }, at?: string) => ({ seq, event, ...(at === undefined ? {} : { at }) });
 
 describe("a session lane's follow", () => {
+  it("keeps at most as many lines as a window's conversation", () => {
+    const s = script();
+    const f = follow(s);
+    const items = Array.from({ length: CONVERSATION_CAP + 1 }, (_, i) => ({
+      itemId: `m${String(i).padStart(4, "0")}`, kind: "assistant", text: `line ${i}`, complete: true,
+    }));
+    s.latest().onSnapshot(snapshot(1, { items }));
+    const lines = f.lines();
+    expect(lines).toHaveLength(CONVERSATION_CAP);
+    expect(lines.some(line => line.id === "m0000")).toBe(false);
+    expect(lines.some(line => line.id === `m${String(CONVERSATION_CAP).padStart(4, "0")}`)).toBe(true);
+    f.close();
+  });
+
   it("answers a snapshot with the events after it, in the protocol's envelope, the daemon's time or the hub's", () => {
     const s = script();
     const f = follow(s);

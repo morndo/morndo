@@ -52,4 +52,37 @@ describe("the account home", () => {
     expect(existsSync(join(sessions, "note.txt"))).toBe(true);
     expect(existsSync(cwd)).toBe(true);
   });
+
+  it("removes the key beside an ended session, and both spellings of a temp folder", async () => {
+    const account = tempDir("morndo-account-");
+    const cwd = "/var/folders/qa-lane/work";
+    const child = spawn(process.execPath, ["-e", "process.exit(0)"]);
+    const dead = await new Promise<number>((resolve, reject) => {
+      child.on("error", reject);
+      child.on("exit", () => resolve(child.pid ?? 0));
+    });
+    expect(dead).toBeGreaterThan(1);
+    const encode = (folder: string) => folder.replace(/[^a-zA-Z0-9]/g, "-");
+    const given = join(account, ".claude", "projects", encode(cwd));
+    const other = join(account, ".claude", "projects", encode(`/private${cwd}`));
+    const kept = join(account, ".claude", "projects", encode("/work/other"));
+    mkdirSync(given, { recursive: true });
+    mkdirSync(other, { recursive: true });
+    mkdirSync(kept, { recursive: true });
+    writeFileSync(join(given, "transcript.jsonl"), "{}\n");
+    writeFileSync(join(other, "transcript.jsonl"), "{}\n");
+    writeFileSync(join(kept, "keep.txt"), "keep\n");
+    const sessions = join(account, ".claude", "sessions");
+    mkdirSync(sessions, { recursive: true });
+    writeFileSync(join(sessions, "ended.json"), JSON.stringify({ cwd, pid: dead }));
+    writeFileSync(join(sessions, `${dead}.cafe.key`), "key\n");
+    writeFileSync(join(sessions, `${process.pid}.cafe.key`), "live\n");
+    removeAccountCliWrites(account, [cwd]);
+    expect(existsSync(given)).toBe(false);
+    expect(existsSync(other)).toBe(false);
+    expect(existsSync(join(kept, "keep.txt"))).toBe(true);
+    expect(existsSync(join(sessions, "ended.json"))).toBe(false);
+    expect(existsSync(join(sessions, `${dead}.cafe.key`))).toBe(false);
+    expect(existsSync(join(sessions, `${process.pid}.cafe.key`))).toBe(true);
+  });
 });

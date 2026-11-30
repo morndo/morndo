@@ -152,6 +152,18 @@ function dropIfEmpty(dir: string): void {
 type Waiter = { resolve: (v: unknown) => void; reject: (e: DaemonError) => void };
 
 // The daemon's create and get results are `{ session: SessionInfo }`. The test daemon returns the session itself.
+// This send is the history line that carries its own id or marker. The same words from an earlier message are not it.
+function sendIsThis(row: Record<string, unknown>, key: string, text: string, startedAt: number | undefined, copies: number): boolean {
+  const marker = typeof row.marker === "string" ? row.marker : "";
+  const id = typeof row.id === "string" ? row.id : "";
+  const itemId = typeof row.itemId === "string" ? row.itemId : "";
+  if (marker === key || id === key || itemId === key) return true;
+  if (row.text !== text) return false;
+  const at = typeof row.at === "number" ? row.at : typeof row.at === "string" ? Date.parse(row.at) : Number.NaN;
+  if (Number.isFinite(at)) return startedAt !== undefined && at >= startedAt;
+  return copies === 1;
+}
+
 function sessionRecord(raw: unknown): Record<string, unknown> {
   if (!raw || typeof raw !== "object") return {};
   const body = raw as Record<string, unknown>;
@@ -455,7 +467,7 @@ export class SessionDaemon {
       "session.send": effect(
         a => `session:${a.sessionId}`,
         async a => this.#ok(a.as.personId, "session.send", { sessionId: a.sessionId, text: a.text }),
-        async (a, _key, startedAt) => this.#settleSend(a, startedAt),
+        async (a, key, startedAt) => this.#settleSend(a, key, startedAt),
       ),
       "session.answer": effect(a => `session:${a.sessionId}`, async a => this.#ok(a.as.personId, "session.answer", { sessionId: a.sessionId, actionId: a.actionId, answer: a.answer })),
       "session.interrupt": effect(a => `session:${a.sessionId}`, async a => this.#ok(a.as.personId, "session.interrupt", { sessionId: a.sessionId })),
@@ -465,13 +477,10 @@ export class SessionDaemon {
       }),
       "session.restart": effect(a => `session:${a.sessionId}`, async a => this.#ok(a.as.personId, "session.restart", { sessionId: a.sessionId })),
       "session.remove": effect(a => `session:${a.sessionId}`, async (a, ctx) => {
-        if (this.#held(a.sessionId) && a.release !== true) return fail("denied", "this node's policy protects that lane from lane.stop");
-        // A protected session is stopped before it is removed. The daemon removes only a session that has ended.
-        if (a.release === true) {
-          // The switch has already waited out the turn. This stop is not a kill.
-          const stopped = await this.#ok(a.as.personId, "session.stop", { sessionId: a.sessionId });
-          if (!stopped.ok && stopped.error.detail?.rpcCode !== -32003) return stopped;
-        }
+        // The fleet refuses release from every caller. The switch stops and removes on this machine, through
+        // the session daemon, and never asks the node for release.
+        if (a.release === true) return fail("not_allowed", "releasing a session is the switch command's, on the manager's own machine");
+        if (this.#held(a.sessionId)) return fail("denied", "this node's policy protects that lane from lane.stop");
         const folder = await this.#madeFolder(a.sessionId);
         const deadline = Date.now() + Math.max(0, Math.min(ctx.remainingMs() - 200, 15_000));
         let out = await this.#ok(a.as.personId, "session.remove", { sessionId: a.sessionId });
@@ -844,17 +853,19 @@ export class SessionDaemon {
   // A started session.send, asked again: the session's history says whether the text landed. A young key whose
   // history cannot yet say stays unknown. Once SEND_UNKNOWN_MS has passed, an absent text is released so the
   // batch can go once.
-  async #settleSend(a: OpArgs["session.send"], startedAt?: number): Promise<Settled<"session.send"> | null> {
+  async #settleSend(a: OpArgs["session.send"], key: string, startedAt?: number): Promise<Settled<"session.send"> | null> {
     const age = startedAt === undefined ? SEND_UNKNOWN_MS : Date.now() - startedAt;
     let history: unknown;
     try { history = await (await this.#link(NODE_CLIENT)).call("session.history", { sessionId: a.sessionId, limit: 40 }); }
     catch { return age >= SEND_UNKNOWN_MS ? { state: "none" } : null; }
     const body = sessionRecord(history);
     const items = Array.isArray(body.items) ? body.items : [];
-    const found = items.some(item => {
+    const users = items.flatMap(item => {
       const row = sessionRecord(item);
-      return row.kind === "user" && row.text === a.text;
+      return row.kind === "user" ? [row] : [];
     });
+    const copies = users.filter(row => row.text === a.text).length;
+    const found = users.some(row => sendIsThis(row, key, a.text, startedAt, copies));
     if (found) return { state: "made", outcome: ok<"session.send">({ ok: true }) };
     return age >= SEND_UNKNOWN_MS ? { state: "none" } : null;
   }

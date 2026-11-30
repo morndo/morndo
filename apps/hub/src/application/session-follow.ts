@@ -5,6 +5,8 @@
 // that wants a snapshot waits for a fresh one, which the hub asks of the fleet by subscribing again: the fleet then
 // answers from its own ring, or refreshes from the node.
 
+import { CONVERSATION_CAP } from "@morndo/domain";
+
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 // Above the fleet's own ring (2000 events, LIMITS.eventsBufferBytes): whatever the fleet replays to a joiner fits here,
@@ -288,6 +290,14 @@ export class SessionFollow {
     if (role === null) return;
     const had = this.#lines.get(id);
     this.#lines.set(id, { id, at: had?.at ?? at, role, text });
+    while (this.#lines.size > CONVERSATION_CAP) {
+      let oldest: SpokenLine | null = null;
+      for (const line of this.#lines.values()) {
+        if (oldest === null || line.at < oldest.at || (line.at === oldest.at && line.id < oldest.id)) oldest = line;
+      }
+      if (oldest === null) break;
+      this.#lines.delete(oldest.id);
+    }
   }
 
   // The snapshot and the events held reach the newest seq without a gap.

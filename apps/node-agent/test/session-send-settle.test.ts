@@ -44,6 +44,59 @@ describe("a session.send left started", () => {
     adb.close();
   });
 
+  it("does not take an earlier identical message as this send", async () => {
+    const earlier = Date.now() - 60_000;
+    const sock = await scripted(method => (method === "session.history" ? {
+      items: [
+        { kind: "user", text: TEXT, itemId: "user:1-0", at: earlier },
+        { kind: "user", text: TEXT, itemId: "user:2-0" },
+      ],
+    } : undefined));
+    const home = tempHome();
+    homes.push(home);
+    const adb = openAgentDb(join(home.home, "agent.db"));
+    const daemon = daemonAt(sock.path);
+    const doneKeys = new DoneKeys(adb.db);
+    const ex = new OpExecutor({
+      ops: daemon.ops() as unknown as OpTable, allowed: new Set(ALL_OPS), doneKeys, invVersion: () => 1, log: captureLog().log,
+    });
+    const args = { as: AS, sessionId: SID, text: TEXT };
+    await ex.handle({ id: "r1", op: "session.send", args, key: KEY, timeoutMs: 4000 });
+    adb.db.prepare("UPDATE done_keys SET state = 'started', outcome = NULL, at = ? WHERE key = ?").run(Date.now() - UNKNOWN_MS - 1_000, KEY);
+    const before = sock.calls.filter(c => c.method === "session.send").length;
+    const again = await ex.handle({ id: "r2", op: "session.send", args, key: KEY, timeoutMs: 4000 });
+    expect(again.ok, JSON.stringify(again)).toBe(true);
+    expect(sock.calls.filter(c => c.method === "session.send")).toHaveLength(before + 1);
+    adb.close();
+  });
+
+  it("settles a repeat from this delivery's marker, not from an earlier copy of the text", async () => {
+    const earlier = Date.now() - 60_000;
+    const sock = await scripted(method => (method === "session.history" ? {
+      items: [
+        { kind: "user", text: TEXT, itemId: "user:1-0", at: earlier },
+        { kind: "user", text: TEXT, marker: KEY },
+      ],
+    } : undefined));
+    const home = tempHome();
+    homes.push(home);
+    const adb = openAgentDb(join(home.home, "agent.db"));
+    const daemon = daemonAt(sock.path);
+    const doneKeys = new DoneKeys(adb.db);
+    const ex = new OpExecutor({
+      ops: daemon.ops() as unknown as OpTable, allowed: new Set(ALL_OPS), doneKeys, invVersion: () => 1, log: captureLog().log,
+    });
+    const args = { as: AS, sessionId: SID, text: TEXT };
+    await ex.handle({ id: "r1", op: "session.send", args, key: KEY, timeoutMs: 4000 });
+    adb.db.prepare("UPDATE done_keys SET state = 'started', outcome = NULL, at = ? WHERE key = ?").run(Date.now() - UNKNOWN_MS - 1_000, KEY);
+    sock.calls.length = 0;
+    const again = await ex.handle({ id: "r2", op: "session.send", args, key: KEY, timeoutMs: 4000 });
+    expect(again.ok, JSON.stringify(again)).toBe(true);
+    expect(sock.calls.filter(c => c.method === "session.send")).toHaveLength(0);
+    expect(doneKeys.status(KEY).state).toBe("done");
+    adb.close();
+  });
+
   it("sends once when the session does not have the text and the unknown wait has passed", async () => {
     const sock = await scripted();
     const home = tempHome();
