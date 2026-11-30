@@ -53,7 +53,17 @@ final class AppModel {
     private(set) var decision: DecisionModel?
     private(set) var lane: LaneModel?
     private var composerClaim = 0
-    private(set) var workspace: Cockpit.WorkspaceView?
+    private(set) var workspace: Cockpit.WorkspaceView? {
+        didSet { if oldValue?.workspace.theme != workspace?.workspace.theme { showTheme() } }
+    }
+    /// The workspace colour as the person chose it here, until the hub's answer replaces it.
+    private var themeHere: Cockpit.Theme?
+    /// The colour a slider shows while it is dragged, before the person lets go.
+    private var themePreview: Cockpit.Theme?
+    /// The workspace menu (the quick picker of the workspace colour) under the workspace's name.
+    private(set) var workspaceMenuOpen = false
+    private var themeSends = 0
+    private let themeState: ThemeState
     /// Everyone in the workspace (`/members`), when this reader may read it (only the owner may); empty otherwise.
     private(set) var members: [Cockpit.Member] = []
     private(set) var connection: HubConnection = .connected
@@ -118,8 +128,10 @@ final class AppModel {
 
     init(
         options: LaunchOptions, store: any SettingsStore, makeHub: @escaping (HubEndpoint) -> any Hub,
-        linkNow: @escaping () -> Date = { Date() }, linkRetryDelays: [Duration] = [.seconds(2), .seconds(8), .seconds(24)]
+        linkNow: @escaping () -> Date = { Date() }, linkRetryDelays: [Duration] = [.seconds(2), .seconds(8), .seconds(24)],
+        themeState: ThemeState = .shared
     ) {
+        self.themeState = themeState
         self.options = options
         self.store = store
         self.makeHub = makeHub
@@ -283,6 +295,7 @@ final class AppModel {
             guard self.session == session else { return }
             workspace = next
             workspaceReadFailure = nil
+            if themeSends == 0, themeHere != nil { themeHere = nil; showTheme() }
             if chatDocked && !chatOpen {
                 chat.open(page)
                 chatOpen = true
@@ -714,6 +727,59 @@ final class AppModel {
         }
     }
 
+    // MARK: The workspace colour
+
+    /// The workspace's colour, Strength and Glass: what the person just chose here, else what the hub keeps.
+    var theme: Cockpit.Theme? { themePreview ?? themeHere ?? workspace?.workspace.theme }
+
+    /// The sidebar's glass: from the colour in force, so it moves with a drag and an applied choice as the rest does.
+    var sidebarInk: SidebarInk { SidebarInk(theme: theme) }
+
+    /// The theme the hub holds, or the person's last choice that is still on its way to it: what a change starts from.
+    private var committedTheme: Cockpit.Theme? { themeHere ?? workspace?.workspace.theme }
+
+    /// A slider being dragged: the window follows it at once, and nothing is sent until the person lets go (`nil`).
+    func previewTheme(_ change: ThemeChange?) {
+        themePreview = change.flatMap { committedTheme?.applying($0) }
+        showTheme()
+    }
+
+    func toggleWorkspaceMenu() { workspaceMenuOpen.toggle() }
+    func closeWorkspaceMenu() { workspaceMenuOpen = false }
+
+    /// Draws the colour in force; with no workspace read yet the window keeps the colour it has.
+    private func showTheme() { if let theme { themeState.apply(theme) } }
+
+    /// Applies a change of the workspace colour at once, sends it (`prefs.set`) and follows the hub's answer: a refusal or an
+    /// unreachable hub is said in the toast and the colour goes back to the hub's.
+    func setTheme(_ change: ThemeChange) async {
+        if themePreview != nil { themePreview = nil; showTheme() }
+        guard let current = committedTheme else { return }
+        let next = current.applying(change)
+        guard next != current else { return }
+        let patch = change.patch(from: current)
+        themeHere = next
+        themeSends += 1
+        showTheme()
+        let session = self.session
+        var kept = false
+        do {
+            _ = try await hub.send(.prefsSet(.init(theme: patch)))
+            kept = true
+        } catch {
+            if session == self.session {
+                show(toast: (error as? HubFailure)?.words(record: "setting") ?? "The hub cannot be reached.")
+            }
+        }
+        if session == self.session { await refresh(.workspace) }
+        themeSends -= 1
+        // A choice the hub kept stays when the re-read fails: the next read that succeeds hands over to the hub's.
+        if themeSends == 0, !(kept && workspaceReadFailure != nil) {
+            themeHere = nil
+            showTheme()
+        }
+    }
+
     func toggleChat() {
         notePanelMove()
         if chatOpen { chatOpen = false; return }
@@ -775,6 +841,7 @@ final class AppModel {
     /// New lane: the palette, from the sidebar's row, ⌘K or a skill's pin (its command filled in). On a topic's page
     /// it starts with that topic chosen.
     func openPalette(query: String = "") {
+        workspaceMenuOpen = false
         let topic: Cockpit.TopicId? = if case .topic(let id) = page { id } else { nil }
         palette.open(query: query, topic: topic, groups: sidebar.view?.groups ?? [])
         paletteOpen = true
@@ -790,6 +857,7 @@ final class AppModel {
     /// Escape: closes what is on top (the palette, then the chat). False when there was nothing to close.
     @discardableResult
     func escape() -> Bool {
+        if workspaceMenuOpen { workspaceMenuOpen = false; return true }
         if paletteOpen { paletteOpen = false; return true }
         if chatOpen && !chatDocked { notePanelMove(); chatOpen = false; return true }
         return false

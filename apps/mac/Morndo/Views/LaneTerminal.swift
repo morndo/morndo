@@ -4,11 +4,13 @@ import SwiftUI
 
 struct LaneTerminal: NSViewRepresentable {
     let lane: LaneModel
+    /// The frame's colour now (it follows the workspace colour); read where the view is built, so a change redraws it.
+    var background = Palette.frame
 
     func makeNSView(context: Context) -> ScreenView {
         let screen = ScreenView(frame: .zero, font: .monospacedSystemFont(ofSize: 13, weight: .regular))
         screen.nativeForegroundColor = NSColor(Palette.text)
-        screen.nativeBackgroundColor = NSColor(Palette.frame)
+        screen.nativeBackgroundColor = NSColor(background)
         screen.setAccessibilityElement(true)
         screen.setAccessibilityRole(.textArea)
         screen.setAccessibilityIdentifier("lane.terminal")
@@ -19,6 +21,8 @@ struct LaneTerminal: NSViewRepresentable {
     }
 
     func updateNSView(_ screen: ScreenView, context: Context) {
+        let colour = NSColor(background)
+        if screen.nativeBackgroundColor != colour { screen.nativeBackgroundColor = colour }
         if !lane.isOffline { context.coordinator.sendSize(screen) }
     }
 

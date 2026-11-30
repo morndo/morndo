@@ -5,6 +5,8 @@
 //   - every definition becomes a Swift type inside `enum Cockpit {}`; ids (a string with a pattern) are typed;
 //   - a property the schema lists as required and nullable is `@Present var x: T?`, an Optional that is always written
 //     (as null), as the hub's readers require; a property that is not required is a plain Optional, left out when nil;
+//     in a patch (a definition named ...Patch: "every field may be omitted") a property that is not required and
+//     allows null is a double Optional, `T??`: nil leaves the field alone, `.some(nil)` writes null to clear it;
 //   - every enum the schema marks `cockpit-reader:enum` decodes a value it does not know to `.unknown(String)`;
 //   - every union tagged by `type` or `kind` decodes by its tag; a reader union keeps `.unknown(String)` for a tag it
 //     does not know, with its envelope intact.
@@ -112,7 +114,7 @@ function ordered(properties: Record<string, Shape>): [string, Shape][] {
 }
 
 /** The members of a struct from an object shape (without the tag property, when given). */
-function members(shape: Shape, where: string, skip?: string): string {
+function members(shape: Shape, where: string, skip?: string, patch = false): string {
   const required = new Set(shape.required ?? []);
   let out = "";
   for (const [key, prop] of ordered(shape.properties ?? {})) {
@@ -121,13 +123,14 @@ function members(shape: Shape, where: string, skip?: string): string {
     out += doc(prop.description, "        ");
     const name = escape(key);
     if (required.has(key)) out += nullable ? `        @Present var ${name}: ${type}?\n` : `        var ${name}: ${type}\n`;
+    else if (patch && nullable) out += `        var ${name}: ${type}?? = nil\n`;
     else out += `        var ${name}: ${type}? = nil\n`;
   }
   return out;
 }
 
 function struct(name: string, shape: Shape, skip?: string): string {
-  const body = members(shape, name, skip);
+  const body = members(shape, name, skip, name.endsWith("Patch"));
   return `${doc(shape.description, "    ")}    struct ${name}: Codable, Hashable, Sendable {\n${body}    }\n`;
 }
 

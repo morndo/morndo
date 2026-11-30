@@ -1,9 +1,9 @@
 import SwiftUI
 
 /// Settings (look round 09, the mock-up's `#v-settings`, `.doc`): the modules, when Morndo reports, who decides what, the
-/// glass and where the chat sits. Everything is the hub's `/settings` view; each control sends its command and the page
-/// reads the view again. The colour themes are not here: the Mac app draws Ink only (round 01's frame), so a colour
-/// picked here could not show in this window.
+/// workspace colour with its Strength and Glass, and where the chat sits. Everything is the hub's `/settings` view; each
+/// control sends its command and the page reads the view again. The workspace colour is the app's: a choice applies at once
+/// to the whole window and follows the hub's answer (`AppModel.setTheme`).
 struct SettingsPage: View {
     let model: AppModel
     /// A risky decision handed to the agent asks for a daily limit first (gtm-cockpit-v2's review fix).
@@ -29,7 +29,9 @@ struct SettingsPage: View {
                 modules(view)
                 briefs(view)
                 whoDecides(view)
-                glass(view)
+                colour(model.theme ?? view.theme)
+                strength(model.theme ?? view.theme)
+                glass(model.theme ?? view.theme)
                 chat
                 PageFailure(words: settings.actionFailure, id: "settings.failure") { settings.dismissFailure() }
             }
@@ -149,7 +151,7 @@ struct SettingsPage: View {
                 .fixedSize()
                 .padding(.horizontal, 8).frame(height: 30)
                 .background(RoundedRectangle(cornerRadius: Tokens.Radius.rSm).fill(Palette.fill))
-                .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.rSm).strokeBorder(Color(Tokens.Color.line2), lineWidth: 1))
+                .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.rSm).strokeBorder(Palette.line2, lineWidth: 1))
                 .accessibilityLabel("Limit")
                 .accessibilityIdentifier("settings.confirm.limit")
                 Text("a day. Each one shows in the next brief, with Undo.")
@@ -174,12 +176,49 @@ struct SettingsPage: View {
 
     // MARK: Glass and chat
 
-    private func glass(_ view: Cockpit.SettingsView) -> some View {
-        SettingRow(title: "Glass", line: "How much of what is behind the window shows through the sidebar. All the way left turns it off. The point marks this theme's default.") {
-            GlassSlider(value: Int(view.theme.effectiveGlass), standard: SettingsWords.defaultGlass(view.theme)) { value in
-                Task { await settings.setGlass(value) }
+    // MARK: Workspace colour, Strength and Glass
+
+    /// "Workspace colour" (`.sec`): Now: the theme, what it is, and the grid of the eight themes.
+    private func colour(_ theme: Cockpit.Theme) -> some View {
+        let choice = ThemeChoice(theme.id) ?? .ink
+        return VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
+            PageSectionHead(title: "Workspace colour", note: "Now: \(choice.name)")
+            Text("The colour belongs to this workspace, so two workspaces never look alike. It tints the window, marks what is selected and colours the brief.")
+                .font(Fonts.sans(13.5)).foregroundStyle(Palette.prose)
+                .cssLine(size: 13.5, multiple: Tokens.LineHeight.lhRead)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: Tokens.Size.wRead, alignment: .leading)
+            AutoFillGrid(minimum: 150, hSpacing: 10, vSpacing: 10, fit: true, stretch: true) {
+                ForEach(ThemeChoice.allCases, id: \.self) { item in
+                    ThemeCard(choice: item, selected: item == choice) { Task { await model.setTheme(.choose(item)) } }
+                }
             }
-            .frame(minWidth: 260, maxWidth: 360)
+        }
+        .landmark("settings.colour", label: "Workspace colour")
+    }
+
+    /// How much colour the window carries; Ink has none to turn up, so its control rests, dimmed.
+    private func strength(_ theme: Cockpit.Theme) -> some View {
+        let isInk = (ThemeChoice(theme.id) ?? .ink) == .ink
+        return SettingRow(title: "Strength", line: "How much colour the window carries. Ink has no colour to turn up.") {
+            TickSlider(value: theme.shownStrength, standard: ThemeChoice.defaultStrength, ends: ("Subtle", "Bold"), label: "Colour strength",
+                       id: "settings.strength.slider", disabled: isInk,
+                       follow: { model.previewTheme(.strength($0)) },
+                       change: { settled in Task { await model.setTheme(.strength(settled.value)) } })
+                .frame(minWidth: 260, maxWidth: 360)
+        }
+        .landmark("settings.strength", label: "Strength")
+    }
+
+    /// Glass: its default point is the theme's own (a quarter in Ink, half in a colour) and going back to it clears the
+    /// person's own Glass at the hub, so it follows each theme's default again.
+    private func glass(_ theme: Cockpit.Theme) -> some View {
+        SettingRow(title: "Glass", line: "How much of what is behind the window shows through the sidebar. All the way left turns it off. The point marks this theme's default.") {
+            TickSlider(value: Int(theme.effectiveGlass), standard: SettingsWords.defaultGlass(theme), ends: ("Off", "Strong"), label: "Glass",
+                       id: "settings.glass.slider",
+                       follow: { model.previewTheme(.glass($0)) },
+                       change: { settled in Task { await model.setTheme(.glass(settled.atDefault ? nil : settled.value)) } })
+                .frame(minWidth: 260, maxWidth: 360)
         }
         .landmark("settings.glass", label: "Glass")
     }
@@ -254,70 +293,5 @@ private struct SettingRow<Control: View>: View {
         .padding(.horizontal, 19).padding(.vertical, 17)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(BoxGround())
-    }
-}
-
-/// The glass's slider (`.strength`): Off and Strong over a track from the light fill to grey, the thumb in ink, and under
-/// the track a point at the theme's default; dragging sets it, a click on the point goes back to the default.
-private struct GlassSlider: View {
-    let value: Int
-    let standard: Int
-    let change: (Int) -> Void
-    @State private var dragging: Int?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("Off")
-                Spacer()
-                Text("Strong")
-            }
-            .font(Fonts.sans(Tokens.FontSize.fsXs)).foregroundStyle(Palette.muted)
-            Canvas { context, size in
-                let shown = CGFloat(dragging ?? value) / 100, mark = CGFloat(standard) / 100
-                let travel = size.width - 18
-                let track = CGRect(x: 0, y: 7, width: size.width, height: 6)
-                context.fill(Path(roundedRect: track, cornerRadius: 3),
-                             with: .linearGradient(Gradient(colors: [Palette.fillHover, Palette.muted]), startPoint: CGPoint(x: 0, y: 0), endPoint: CGPoint(x: size.width, y: 0)))
-                let tick = CGRect(x: 9 + travel * mark - 2.5, y: size.height - 8.5, width: 5, height: 5)
-                context.fill(Path(ellipseIn: tick), with: .color(Palette.text2))
-                let thumb = CGRect(x: travel * shown, y: 1, width: 18, height: 18)
-                var shadowed = context
-                shadowed.addFilter(.shadow(color: .black.opacity(0.5), radius: 2, x: 0, y: 1))
-                shadowed.fill(Path(ellipseIn: thumb), with: .color(Palette.raised))
-                context.fill(Path(ellipseIn: thumb.insetBy(dx: 2, dy: 2)), with: .color(Palette.ink))
-            }
-            .frame(height: 30)
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-            .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 0)
-                .onChanged { drag in dragging = position(drag.location.x) }
-                .onEnded { drag in
-                    let final = position(drag.location.x)
-                    dragging = nil
-                    change(final)
-                })
-        }
-        .accessibilityElement()
-        .accessibilityLabel("Glass")
-        .accessibilityValue("\(value)")
-        .accessibilityAdjustableAction { direction in
-            switch direction {
-            case .increment: change(min(100, value + 5))
-            case .decrement: change(max(0, value - 5))
-            @unknown default: break
-            }
-        }
-        .accessibilityIdentifier("settings.glass.slider")
-    }
-
-    @State private var width: CGFloat = 360
-
-    /// The value under the pointer; it settles on the default when it comes within 4.
-    private func position(_ x: CGFloat) -> Int {
-        let travel = max(1, width - 18)
-        let raw = Int(((x - 9) / travel * 100).rounded())
-        let clamped = min(100, max(0, raw))
-        return abs(clamped - standard) <= 4 ? standard : clamped
     }
 }

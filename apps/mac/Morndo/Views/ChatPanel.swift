@@ -171,7 +171,7 @@ struct ChatPanel: View {
                     .buttonStyle(.plain)
                     .font(Fonts.sans(Tokens.FontSize.fsSm)).foregroundStyle(Palette.text2)
                     .padding(.horizontal, 12).frame(height: 30)
-                    .overlay(Capsule().stroke(Color(Tokens.Color.line2), lineWidth: 1).allowsHitTesting(false))
+                    .overlay(Capsule().stroke(Palette.line2, lineWidth: 1).allowsHitTesting(false))
                     .accessibilityIdentifier("chat.suggestion")
                     .disabled(chat.sending)
                 }

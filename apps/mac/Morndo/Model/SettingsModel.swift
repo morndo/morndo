@@ -3,7 +3,7 @@ import Observation
 
 // Settings (look round 09): the hub's `/settings` view and its commands.
 
-/// Settings: briefs, who decides, the glass and the chat's place.
+/// Settings: briefs, who decides and the chat's place. The workspace colour, Strength and Glass are the app's (`AppModel.setTheme`).
 @MainActor @Observable
 final class SettingsModel {
     private let hub: any Hub
@@ -44,18 +44,6 @@ final class SettingsModel {
             view = next
         }
         await run(.decisionRightSet(.init(dailyLimit: who == .agent ? limit : nil, rule: rule, who: who)))
-    }
-
-    /// The glass: how much of what is behind the window shows through the sidebar, 0 (off) to 100.
-    func setGlass(_ glass: Int) async {
-        let glass = min(100, max(0, glass))
-        guard view?.theme.effectiveGlass != Int64(glass) else { return }
-        if var next = view {
-            next.theme.glass = glass
-            next.theme.effectiveGlass = Int64(glass)
-            view = next
-        }
-        await run(.prefsSet(.init(theme: .init(glass: glass))))
     }
 
     func dismissFailure() { actionFailure = nil }
