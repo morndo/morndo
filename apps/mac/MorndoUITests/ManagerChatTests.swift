@@ -17,7 +17,7 @@ final class ManagerChatTests: XCTestCase {
     }
 
     /// The messages the reader wrote in the hub's Manager thread, which is where the hub's queue takes them from.
-    func spoken(_ hub: Standin, _ text: String) async throws -> Int {
+    static func spoken(_ hub: Standin, _ text: String) async throws -> Int {
         let thread = try await hub.get("/threads/manager")
         let messages = (thread["messages"] as? [[String: Any]]) ?? []
         return messages.filter { ($0["text"] as? String) == text }.count
@@ -49,13 +49,13 @@ final class ManagerChatTests: XCTestCase {
         app.el("lane.send").click()
         var count = 0
         for _ in 0..<40 {
-            count = try await spoken(hub, said)
+            count = try await Self.spoken(hub, said)
             if count > 0 { break }
             try await Task.sleep(for: .milliseconds(250))
         }
         XCTAssertEqual(count, 1, "the hub's queue took the message once")
         try await Task.sleep(for: .seconds(1))
-        let again = try await spoken(hub, said)
+        let again = try await Self.spoken(hub, said)
         XCTAssertEqual(again, 1, "and once only")
         XCTAssertEqual(app.el("lane.composer").value as? String ?? "", "", "the composer is empty once it was sent")
     }

@@ -378,6 +378,14 @@ export class World {
     return engine ? { engine, text } : undefined;
   }
 
+  /** The lane the Manager's session is: the hub lists it as "manager" among the Manager's lanes, not under a topic. */
+  nameManager(id: string): Event[] {
+    const lane = this.lanes.get(id);
+    if (!lane || lane.topicId) return [];
+    lane.title = "manager";
+    return laneUpdate(id, null);
+  }
+
   /** A session is part of its lane's work, including the transcript and any pending actions. */
   canUseLaneSession(laneId: string, sessionId: string, personId: string): boolean {
     const lane = this.lanes.get(laneId);

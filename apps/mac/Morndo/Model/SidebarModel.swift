@@ -53,6 +53,18 @@ final class SidebarModel {
         }
     }
 
+    /// The Manager's own lane: when the Manager runs as a session the hub lists that session as the lane "manager" among
+    /// the lanes the Manager keeps. A window Manager has no such row.
+    static func isManager(_ lane: Cockpit.SidebarLane) -> Bool {
+        lane.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "manager"
+    }
+
+    /// The Manager's session lane, when the roster has one.
+    var managerLaneId: Cockpit.LaneId? { view?.managerLanes.first(where: Self.isManager)?.id }
+
+    /// The lanes the Manager keeps, as the sidebar lists them: the Manager's own session is the Manager row, not a lane.
+    var visibleManagerLanes: [Cockpit.SidebarLane] { view?.managerLanes.filter { !Self.isManager($0) } ?? [] }
+
     /// The hub's pins, never more than twelve (four by three).
     var pins: [Cockpit.Pin] {
         guard let view else { return [] }

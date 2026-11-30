@@ -45,6 +45,15 @@ private final class RecordingRelay: LaneRelay, @unchecked Sendable {
         return AppModel(options: options, store: MemoryStore(), makeHub: { _ in hub })
     }
 
+    /// True once `ok` holds (the Manager's lane reads its view in the background).
+    private func eventually(_ ok: @MainActor () -> Bool) async -> Bool {
+        for _ in 0..<250 {
+            if ok() { return true }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return ok()
+    }
+
     /// The Manager's page with its chat open.
     private func openManagerChat(_ model: AppModel) async {
         await model.start()
@@ -58,7 +67,7 @@ private final class RecordingRelay: LaneRelay, @unchecked Sendable {
         let model = app(hub(session: true))
         await openManagerChat(model)
         #expect(model.chat.place?.threadId == "manager")
-        #expect(model.conversationLane?.id == "lane-manager", "the chat holds the session lane's conversation")
+        #expect(await eventually { model.conversationLane?.id == "lane-manager" }, "the chat holds the session lane's conversation")
         #expect(model.page == .manager, "the Manager page stays")
     }
 
@@ -85,6 +94,7 @@ private final class RecordingRelay: LaneRelay, @unchecked Sendable {
             hub.replyToCommands("result-send")
             let model = app(hub)
             await openManagerChat(model)
+            if session { #expect(await eventually { model.conversationLane != nil }) }
             model.chat.draft = "Park the webinar lane"
             await model.chat.send()
             let sent = hub.sent.filter { $0["type"] as? String == "message.send" }
@@ -107,7 +117,7 @@ private final class RecordingRelay: LaneRelay, @unchecked Sendable {
 
         setRoster(hub, session: true)
         await model.retry()
-        #expect(model.conversationLane?.id == "lane-manager", "window to session")
+        #expect(await eventually { model.conversationLane?.id == "lane-manager" }, "window to session")
         #expect(model.chat.draft == "half a thought")
         #expect(model.chat.place == place)
         #expect(model.chatOpen && model.page == .manager)

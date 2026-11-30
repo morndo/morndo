@@ -54,6 +54,9 @@ final class AppModel {
     private(set) var palette: PaletteModel
     private(set) var decision: DecisionModel?
     private(set) var lane: LaneModel?
+    /// The Manager's session lane while the Manager page is open and the hub's roster says the Manager is a session (M6).
+    private(set) var managerLane: LaneModel?
+    private var managerMonitor: Task<Void, Never>?
     private var composerClaim = 0
     private(set) var workspace: Cockpit.WorkspaceView? {
         didSet { if oldValue?.workspace.theme != workspace?.workspace.theme { showTheme() } }
@@ -182,6 +185,7 @@ final class AppModel {
     private func connect(_ module: Module) {
         lane?.close()
         lane = nil
+        closeManagerLane()
         subscription?.cancel()
         subscription = nil
         hub.actionKeys.observeUnreachable(nil)
@@ -454,6 +458,7 @@ final class AppModel {
         chatOpen = false
         lane?.close()
         lane = nil
+        closeManagerLane()
         subscription?.cancel()
         subscription = nil
         hub.actionKeys.observeUnreachable(nil)
@@ -550,6 +555,9 @@ final class AppModel {
             async let members: Void = self.loadMembers()
             await self.lane?.load()
             await sidebar
+            // The roster may have moved the Manager between its window and its session.
+            self.reconcileManagerLane()
+            await self.managerLane?.load()
             await members
         }) }
         if views.contains(.brief) { tasks.append(request(.brief) { await self.brief.load() }) }
@@ -791,6 +799,7 @@ final class AppModel {
         } else {
             lane = nil
         }
+        reconcileManagerLane()
         if case .decision(let id) = next {
             if decision?.id != id { decision = DecisionModel(hub: hub, id: id) }
         } else {
@@ -801,6 +810,38 @@ final class AppModel {
         } else {
             topic = nil
         }
+    }
+
+    /// Puts the Manager page's chat where the hub's roster says the Manager is (M6): on its session lane while the Manager
+    /// is a session, on the hub's Manager thread while it is a window. The chat's own state (its place, its drafts) is the
+    /// chat model's and stays whichever the Manager is, so a switch while the chat is open loses neither.
+    func reconcileManagerLane() {
+        guard page == .manager, !needsSignIn else { closeManagerLane(); return }
+        // A failed sidebar read says nothing about where the Manager is.
+        guard sidebar.view != nil else { return }
+        guard let id = sidebar.managerLaneId else { closeManagerLane(); return }
+        if managerLane?.id == id { return }
+        closeManagerLane()
+        let opened = LaneModel(hub: hub, id: id, onUnavailable: { [weak self] in self?.managerLaneUnavailable($0) },
+                               people: { [weak self] in self?.people ?? PersonNames() })
+        managerLane = opened
+        managerMonitor = Task { await opened.monitor() }
+    }
+
+    private func closeManagerLane() {
+        guard let closing = managerLane else { return }
+        managerMonitor?.cancel()
+        managerMonitor = nil
+        closing.close()
+        managerLane = nil
+        // Back on the hub's thread: read it again, as the chat shows it now.
+        if chatOpen, chat.place?.page.kind == .manager { Task { await chat.load() } }
+    }
+
+    private func managerLaneUnavailable(_ unavailable: LaneModel) {
+        guard managerLane === unavailable else { return }
+        closeManagerLane()
+        Task { await refresh(.sidebar) }
     }
 
     private func laneUnavailable(_ unavailable: LaneModel) {
@@ -994,7 +1035,16 @@ final class AppModel {
 
     /// The open lane when the chat holds its conversation: a lane run by a coding agent (look round 06, LD2a). Other
     /// pages, a lane without a session and a terminal lane keep the hub's thread in the chat.
-    var conversationLane: LaneModel? { lane.flatMap { $0.converses ? $0 : nil } }
+    var conversationLane: LaneModel? {
+        if let lane { return lane.converses ? lane : nil }
+        // The Manager page's chat, while the Manager is a session (M6).
+        if page == .manager, let managerLane, managerLane.converses { return managerLane }
+        return nil
+    }
+
+    /// Whether the chat holds the Manager's session conversation: what is written there goes through the hub's Manager
+    /// queue (the chat model's send), never into the session by this app.
+    var chatIsManagerSession: Bool { page == .manager && conversationLane != nil && conversationLane === managerLane }
 
     /// The page's "Answer in the chat": the chat opens (floating, or kept as a sidebar as the workspace keeps it) on the
     /// lane's conversation at its newest, with the first open ask in view. The page never answers an ask itself.
@@ -1141,13 +1191,13 @@ final class AppModel {
     private func scheduleComposerFocus() {
         composerClaim += 1
         let claim = composerClaim
-        let laneID = lane?.id
-        lane?.armComposer()
+        let laneID = conversationLane?.id
+        conversationLane?.armComposer()
         Task { [weak self] in
             for delay in [0.05, 0.25] {
                 try? await Task.sleep(for: .seconds(delay))
-                guard let self, self.composerClaim == claim, self.lane?.id == laneID else { return }
-                self.lane?.armComposer()
+                guard let self, self.composerClaim == claim, self.conversationLane?.id == laneID else { return }
+                self.conversationLane?.armComposer()
             }
         }
     }
