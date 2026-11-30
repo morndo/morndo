@@ -277,7 +277,7 @@ export async function start(
       if (route.path === `${BASE}/sessions`) {
         relay.handleUpgrade(req, socket, head, client => {
           if (auth && session) auth.track(session, client);
-          const check = relaySessions(client, host?.socketPath, viewer.id, sessionId => sessions.canUse(worldOf(), sessionId, viewer.id));
+          const check = relaySessions(client, host?.socketPath, viewer.id, sessionId => sessions.canUse(worldOf(), sessionId, viewer.id), session && (() => session.stepUpNeeded));
           checkRelayAccess.add(check);
           client.once("close", () => checkRelayAccess.delete(check));
         });
