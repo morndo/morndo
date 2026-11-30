@@ -274,3 +274,26 @@ struct FailureLine: View {
         .accessibilityIdentifier("\(id).line")
     }
 }
+
+/// A lane waiting for a passkey check it did not start: one line, and the button that opens the check.
+struct StepUpLine: View {
+    let lane: LaneModel
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Dot(color: Palette.warn)
+            Text("This lane waits for a passkey check to go on.")
+                .font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.text2).fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("lane.stepup")
+            Spacer(minLength: 8)
+            Button("Check passkey") { Task { await lane.confirmStepUp() } }
+                .buttonStyle(PillButtonStyle(kind: .ink, small: true))
+                .accessibilityIdentifier("lane.stepup.confirm")
+        }
+        .padding(.horizontal, Tokens.Space.sp4)
+        .padding(.vertical, 8)
+        .background(Palette.surface)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("lane.stepup.line")
+    }
+}

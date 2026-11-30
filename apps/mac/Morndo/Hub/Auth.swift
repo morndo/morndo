@@ -11,6 +11,9 @@ struct HubOrigin: Hashable, Sendable, CustomStringConvertible {
     let value: String
     /// How the window names the hub: its host, with the port when the address has one.
     let name: String
+    /// Whether a token may go to this hub: its address is https, or http on this Mac itself (localhost, 127.0.0.0/8, ::1:
+    /// the stand-in, a local hub). Plain http anywhere else would send the code, the token and every request in clear.
+    let isSecure: Bool
 
     init?(_ url: URL) {
         guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
@@ -20,9 +23,30 @@ struct HubOrigin: Hashable, Sendable, CustomStringConvertible {
         let shown = host.contains(":") ? "[\(host)]" : host
         name = shown + (port.map { ":\($0)" } ?? "")
         value = "\(scheme)://\(name)"
+        isSecure = scheme == "https" || Self.isLoopback(host)
+    }
+
+    private static func isLoopback(_ host: String) -> Bool {
+        if host == "localhost" || host == "::1" { return true }
+        let octets = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard octets.count == 4, octets.allSatisfy({ !$0.isEmpty && $0.count <= 3 && $0.allSatisfy(\.isASCII) && $0.allSatisfy(\.isNumber) }),
+              octets.allSatisfy({ Int($0).map { $0 <= 255 } ?? false }) else { return false }
+        return octets[0] == "127"
     }
 
     var description: String { value }
+}
+
+/// What the address fields and the signed-out page say about an address that cannot carry a sign-in.
+enum HubAddressWarning {
+    static let insecure = "This hub's address is not secure. Use its https address."
+
+    /// The line for an address as typed, or nil when it is fine or not an address yet.
+    static func words(for text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed), let origin = HubOrigin(url), !origin.isSecure else { return nil }
+        return insecure
+    }
 }
 
 /// This Mac's device token for a hub. It never prints: a log line, a test's failure, a crash report or a dump that names

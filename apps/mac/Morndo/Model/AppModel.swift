@@ -109,6 +109,8 @@ final class AppModel {
 
     private var subscription: (any FeedSubscription)?
     private var session = UUID()
+    /// Whether the current hub was made with this Mac's token: a 401 from one made without says nothing about a token.
+    private var hubHasToken = false
     private var workspaceReadFailure: HubFailure?
     private var feedUpgradeStatus: Int?
     private var actionRecovery: Task<Void, Never>?
@@ -181,9 +183,12 @@ final class AppModel {
         if let address = url(for: module) {
             // The token kept for this hub's origin goes to the core, which sends it on every request and upgrade.
             let origin = HubOrigin(address)
-            let base = makeHub(HubEndpoint(url: address, viewer: options.viewer, token: origin.flatMap { auth.token($0) }))
-            next = origin.map { SignedInHub(base: base, events: events(origin: $0, base: base, session: session)) } ?? base
+            let token = origin.flatMap { auth.token($0) }
+            hubHasToken = token != nil
+            let base = makeHub(HubEndpoint(url: address, viewer: options.viewer, token: token))
+            next = origin.map { SignedInHub(base: base, events: events(origin: $0, base: base, session: session, hadToken: token != nil)) } ?? base
         } else {
+            hubHasToken = false
             next = OfflineHub()
         }
         hub = next
@@ -305,6 +310,7 @@ final class AppModel {
 
     /// The signed-out state's line, when something happened to say.
     var signInWords: String? {
+        if let origin = currentOrigin, !origin.isSecure, needsSignIn { return HubAddressWarning.insecure }
         if case .signedOut(let line?) = signInState { return line.words(hub: hubName) }
         return nil
     }
@@ -312,11 +318,13 @@ final class AppModel {
     /// Sign in: the sheet, then the exchange on a hub without a token; signed in, the window starts again with the token.
     func signIn() async {
         guard let address = url(for: module), let origin = HubOrigin(address) else { return }
-        let module = self.module
         let exchanging = makeHub(HubEndpoint(url: address, viewer: options.viewer))
         defer { exchanging.close() }
-        guard await auth.signIn(hub: exchanging, address: address, origin: origin), self.module == module else { return }
-        await startSession(module)
+        guard await auth.signIn(hub: exchanging, address: address, origin: origin) else { return }
+        // The token reaches every hub on this origin at once: the module in front now, which may not be the one that asked
+        // (the person switched while the sheet was open), starts again with it.
+        guard currentOrigin == origin else { return }
+        await startSession(self.module)
         await openPending()
     }
 
@@ -330,19 +338,19 @@ final class AppModel {
 
     /// The events a hub of this session reports about the sign-in (for the current hub, as `connect` binds them).
     func authEvents(for origin: HubOrigin) -> HubAuthEvents {
-        events(origin: origin, base: (hub as? SignedInHub)?.base ?? hub, session: session)
+        events(origin: origin, base: (hub as? SignedInHub)?.base ?? hub, session: session, hadToken: hubHasToken)
     }
 
-    private func events(origin: HubOrigin, base: any Hub, session: UUID) -> HubAuthEvents {
+    private func events(origin: HubOrigin, base: any Hub, session: UUID, hadToken: Bool) -> HubAuthEvents {
         HubAuthEvents(
-            signedOut: { [weak self] in self?.hubSignedOut(origin, session: session) },
+            signedOut: { [weak self] in self?.hubSignedOut(origin, session: session, hadToken: hadToken) },
             stepUp: { [weak self] in
                 guard let self else { throw HubFailure.stepUp(.failed) }
                 do {
                     try await self.auth.stepUp(hub: base, origin: origin)
                 } catch let failure as HubFailure where failure.isSignedOut {
                     // The hub ended the session while the step-up was asked for: signed out, as from any request.
-                    self.hubSignedOut(origin, session: session)
+                    self.hubSignedOut(origin, session: session, hadToken: hadToken)
                     throw failure
                 }
             }
@@ -351,8 +359,19 @@ final class AppModel {
 
     /// The hub ended this Mac's session (401 `unauthorized` from any request, or a socket closed 4401): its token goes,
     /// the feed and the relay stop, and the window shows the signed-out state. Nothing reconnects and no sheet opens.
-    private func hubSignedOut(_ origin: HubOrigin, session: UUID) {
+    private func hubSignedOut(_ origin: HubOrigin, session: UUID, hadToken: Bool) {
         guard self.session == session else { return }
+        if !hadToken {
+            // A hub made before this Mac had a token: its 401 ends nothing that was saved since. The token reaches every hub
+            // on the origin, so a sign-in that has finished starts this module again with it, and one under way goes on.
+            if auth.token(origin) != nil {
+                stopHub()
+                let module = self.module
+                Task { await self.startSession(module) }
+                return
+            }
+            if auth.state(origin) == .signingIn { stopHub(); return }
+        }
         auth.ended(origin)
         stopHub()
     }
@@ -432,7 +451,7 @@ final class AppModel {
         case .unreadable:
             await refresh(.all)
         case .signedOut:
-            if let origin = currentOrigin { hubSignedOut(origin, session: session) }
+            if let origin = currentOrigin { hubSignedOut(origin, session: session, hadToken: hubHasToken) }
         case .state(let state):
             let regained = state == .connected && connection != .connected
             feedUpgradeStatus = hub.feedUpgradeStatus
@@ -604,7 +623,9 @@ final class AppModel {
         linkRequest = request
 
         if let path = place.checkPath {
-            let probe = target == module ? nil : makeHub(HubEndpoint(url: address, viewer: options.viewer))
+            // The other module's hub is a hub of its own origin's token: signed in there, its 401 is not the answer.
+            let probe = target == module ? nil : makeHub(HubEndpoint(
+                url: address, viewer: options.viewer, token: HubOrigin(address).flatMap { auth.token($0) }))
             defer { probe?.close() }
             do {
                 try await (probe ?? hub).checkLink(path)
