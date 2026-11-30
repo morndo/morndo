@@ -21,7 +21,7 @@ type OutgoingRow = StoredMessage & { comment_id: string; endpoint_id: string; se
 export type CommentDestination = { actor: Actor; worker: { id: string; name: string } | null };
 export type CommentDelivery = {
   id: string; worker: CommentDestination["worker"]; text: string; endpointId: string; sessionId: string; createdAt: number;
-  directManagerId: string | null; bindManager: (id: string) => void;
+  directManagerId: string | null; bindManager: (id: string | null) => void;
 };
 export type CommentEvent = Extract<Event, { type: "comment.changed" }>;
 type Refused = { ok: false; status: number; code: ErrorCode; detail: string };
@@ -30,6 +30,7 @@ type Options = {
   now: () => number;
   author: Actor;
   page: (page: CommentPage) => CommentPageView | undefined;
+  anchorsReady?: () => boolean;
   recipient: (page: CommentPage, target: CommentTarget, override?: string | null) => CommentDestination | undefined;
   deliver: (delivery: CommentDelivery) => Promise<boolean | { workerId: string }>;
   startDelivery?: () => (() => void) | null;
@@ -155,6 +156,7 @@ export class CockpitComments {
   }
 
   refreshAnchors(): void {
+    if (this.#options.anchorsReady?.() === false) return;
     const db = this.#options.store.db;
     const rows = db.prepare("SELECT * FROM cockpit_comments WHERE source_hash IS NOT NULL AND words_changed = 0").all() as CommentRow[];
     for (const row of rows) {
@@ -189,11 +191,11 @@ export class CockpitComments {
       FROM cockpit_comment_outbox o JOIN cockpit_comment_messages m ON m.id = o.message_id
       ORDER BY m.position
     `).all() as OutgoingRow[];
-    const blocked = new Set<string | null>();
+    const blocked = new Set<string>();
     for (const pending of rows) {
       if (this.#stopped) return;
       const row = this.#row(pending.comment_id);
-      if (!row || blocked.has(row.worker_id)) continue;
+      if (!row || blocked.has(row.id)) continue;
       const message = parseMessage(pending);
       const worker = row.worker_id && row.worker_name ? { id: row.worker_id, name: row.worker_name } : null;
       const { store } = this.#options;
@@ -204,13 +206,13 @@ export class CockpitComments {
           id: `hub:comment:${message.id}`, worker, text,
           endpointId: pending.endpoint_id, sessionId: pending.session_id, createdAt: pending.created_at,
           directManagerId: pending.direct_manager_id,
-          bindManager: id => { db.prepare("UPDATE cockpit_comment_outbox SET direct_manager_id = ? WHERE message_id = ? AND direct_manager_id IS NULL").run(id, message.id); },
+          bindManager: id => { db.prepare("UPDATE cockpit_comment_outbox SET direct_manager_id = ? WHERE message_id = ?").run(id, message.id); },
         });
       } catch (error) {
         log.error("could not deliver a cockpit comment", error);
       }
       if (!delivered) {
-        blocked.add(row.worker_id);
+        blocked.add(row.id);
         continue;
       }
       store.transaction(() => {
@@ -275,7 +277,7 @@ export class CockpitComments {
   }
 
   #wordsChanged(comment: StoredComment, sourceHash: string | null): boolean {
-    if (comment.target.kind !== "words") return false;
+    if (comment.target.kind !== "words" || this.#options.anchorsReady?.() === false) return false;
     const source = commentWordsText(this.#options.page(comment.page), comment.target);
     if (sourceHash !== null) return source === undefined || hash(source) !== sourceHash;
     const { start, end, quote } = comment.target.words;

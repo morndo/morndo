@@ -118,7 +118,11 @@ export class ManagerQueue {
     let r: Awaited<ReturnType<Deliveries["deliver"]>>;
     try {
       const target = known?.commentTarget ?? d.commentTarget;
-      const commentRoute = target == null ? undefined : { target, bind: (route: string) => this.#store.bindManagerComment(d.deliveryId, route) };
+      const commentRoute = target == null ? undefined : {
+        target,
+        bind: (route: string) => this.#store.bindManagerComment(d.deliveryId, route),
+        release: (route: string) => this.#store.releaseManagerComment(d.deliveryId, route),
+      };
       r = await this.#deliveries.deliver({
         id: d.deliveryId, lane: this.lane, text,
         ...(ttlMs === undefined ? {} : { ttlMs }), ...(commentRoute && { commentRoute }),

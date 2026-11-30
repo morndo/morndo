@@ -115,7 +115,7 @@ export type Deliveries = {
   // ttlMs: how long it may wait to be typed (the fleet's own 24 hours when absent, LIMITS.deliveryTtlMs).
   deliver(d: {
     id: string; lane: string; text: string; ttlMs?: number;
-    commentRoute?: { target: string; bind: (target: string) => void };
+    commentRoute?: { target: string; bind: (target: string) => void; release: (target: string) => void };
   }): Promise<DeliverAnswer>;
   // True when the last deliver of this id stored nothing (the queue was held, the session was not running, or the
   // name was not one claimant). A true maybe is in doubt and is not unstored: it may have been sent.

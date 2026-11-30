@@ -42,12 +42,14 @@ describe("the manager queue and a session claimant", () => {
     dir = mkdtempSync(join(tmpdir(), "morndo-manager-session-"));
     store = new Store(dir);
     const pasted: { id: string; text: string }[] = [];
+    const windowTargets: unknown[] = [];
     const client = {
       lanes: async () => script.lanes(),
       sessionOp: async () => script.sessionOp(),
-      deliver: async (d: { id: string; text: string }) => {
-        pasted.push({ id: d.id, text: d.text });
-        return { id: d.id, node: "pc", target: { lane: "manager" }, state: "queued", queuedAt: T0, notAfter: T0 + 1 };
+      deliver: async ({ id, text, ...target }: { id: string; text: string; lane?: string; workerId?: string }) => {
+        pasted.push({ id, text });
+        windowTargets.push(target);
+        return { id, node: "pc", target: { lane: "manager" }, state: "queued", queuedAt: T0, notAfter: T0 + 1 };
       },
       events: () => () => {},
       async cancelDelivery() { return null; },
@@ -68,7 +70,7 @@ describe("the manager queue and a session claimant", () => {
       queues.push(restarted);
       return restarted;
     };
-    return { q, pasted, store, restart };
+    return { q, pasted, store, restart, windowTargets };
   }
 
   it("keeps a maybe as sending and does not paste it", async () => {
@@ -101,6 +103,21 @@ describe("the manager queue and a session claimant", () => {
     accepted = true;
     expect(await restarted.put(comment, "Check the sample.")).toMatchObject({ ok: true });
     expect(pasted).toEqual([]);
+  });
+
+  it("can route a comment to the current Manager after the first session refused before sending", async () => {
+    let workerId = SESSION;
+    const { q, store: rows, restart, windowTargets } = world({
+      lanes: () => [{ name: "manager", node: "pc", workerId, conflict: false }],
+      sessionOp: () => ({ ok: false, error: { executed: "no", detail: { rpcCode: -32003 } } }),
+    });
+    const comment = { ...command("sample-comment"), commentTarget: "unbound" };
+    expect(await q.put(comment, "Check the sample.")).toMatchObject({ ok: false, problem: "uncertain" });
+    expect(rows.managerDelivery(comment.deliveryId)?.commentTarget).toBe("unbound");
+    const restarted = restart();
+    workerId = PANE;
+    expect(await restarted.put(comment, "Check the sample.")).toMatchObject({ ok: true, row: { commentTarget: PANE } });
+    expect(windowTargets).toEqual([{ workerId: PANE }]);
   });
 
   it("puts a send again after the daemon refused it as not running, and the first try stays sending", async () => {

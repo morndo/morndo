@@ -279,6 +279,9 @@ export class Store {
   bindManagerComment(id: string, target: string): void {
     this.db.prepare("UPDATE manager_deliveries SET comment_target = ? WHERE delivery_id = ? AND comment_target = 'unbound'").run(target, id);
   }
+  releaseManagerComment(id: string, target: string): void {
+    this.db.prepare("UPDATE manager_deliveries SET comment_target = 'unbound' WHERE delivery_id = ? AND comment_target = ?").run(id, target);
+  }
   managerDelivery(id: string): ManagerDeliveryRow | null {
     const r = this.db.prepare("SELECT * FROM manager_deliveries WHERE delivery_id = ?").get(id) as ManagerDeliverySql | undefined;
     return r ? managerDeliveryRow(r) : null;
