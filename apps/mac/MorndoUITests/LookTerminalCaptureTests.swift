@@ -27,6 +27,31 @@ final class LookTerminalCaptureTests: XCTestCase {
         }
     }
 
+    /// What the capture types. Nothing in it is an Option chord on a German keyboard ([ ] { } \ | @ ~), which the build
+    /// before the slice took for Meta: the files' contents travel as base64, the prompt names its folder with `%1d`.
+    private static let commands: [String] = {
+        let source = "export const total = (prices) => prices.reduce((sum, price) => sum + price, 0)\n"
+        let tests = """
+        import test from 'node:test'
+        import assert from 'node:assert/strict'
+        import { total } from '../src/total.mjs'
+        test('adds the prices', () => assert.equal(total([12, 30]), 42))
+        test('an empty basket is nothing', () => assert.equal(total([]), 0))
+        test('keeps the cents', () => assert.equal(total([0.1, 0.2]), 0.3))
+
+        """
+        func write(_ text: String, to path: String) -> String {
+            "printf %s \(Data(text.utf8).base64EncodedString()) > file.b64; base64 -D -i file.b64 -o \(path); rm file.b64"
+        }
+        return [
+            "exec env -i HOME=\"$HOME\" PATH=\"$PATH\" TERM=\"$TERM\" LANG=en_US.UTF-8 zsh -f",
+            "PROMPT='%1d %# '; mkdir -p src tests docs; touch README.md package.json",
+            write(source, to: "src/total.mjs"),
+            write(tests, to: "tests/total.test.mjs"),
+            "clear; ls -G; node --test tests/total.test.mjs",
+        ]
+    }()
+
     /// One frame: a fresh stand-in in the module and the workspace colour, a terminal lane filed on it, opened, and the run.
     @MainActor private func capture(module: String, theme: String, name: String) async throws {
         let hub = try await Pool.fresh(module, sessions: true)
@@ -50,13 +75,10 @@ final class LookTerminalCaptureTests: XCTestCase {
         terminal.click()
         // A clean shell with a plain prompt, then a few files and a test run with a failure: blue folders, green passes,
         // a red failure and its diff.
-        terminal.typeText("exec env -i HOME=\"$HOME\" PATH=\"$PATH\" TERM=\"$TERM\" LANG=en_US.UTF-8 zsh -f\r")
-        try await Task.sleep(for: .seconds(1.5))
-        terminal.typeText("PROMPT='%1~ %# '; mkdir -p src tests docs; touch README.md package.json\r")
-        terminal.typeText("printf 'export const total = (prices) => prices.reduce((sum, price) => sum + price, 0)\\n' > src/total.mjs\r")
-        terminal.typeText("printf \"import test from 'node:test'\\nimport assert from 'node:assert/strict'\\nimport { total } from '../src/total.mjs'\\n\" > tests/total.test.mjs\r")
-        terminal.typeText("printf \"test('adds the prices', () => assert.equal(total([12, 30]), 42))\\ntest('an empty basket is nothing', () => assert.equal(total([]), 0))\\ntest('keeps the cents', () => assert.equal(total([0.1, 0.2]), 0.3))\\n\" >> tests/total.test.mjs\r")
-        terminal.typeText("clear; ls -G; node --test tests/total.test.mjs\r")
+        for command in Self.commands {
+            terminal.typeText(command + "\r")
+            try await Task.sleep(for: .seconds(command.hasPrefix("exec") ? 1.5 : 0.3))
+        }
         let end = Date().addingTimeInterval(20)
         while Date() < end, !((terminal.value as? String) ?? "").contains("fail 1") {
             try await Task.sleep(for: .milliseconds(300))

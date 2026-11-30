@@ -320,6 +320,15 @@ struct TerminalLaneTests {
         #expect(key.flatMap { pane.screen.keyAction(for: $0) } == nil, "a terminal that does not hold the keyboard takes no key")
     }
 
+    /// Option types what the keyboard layout puts behind it: on a German layout [ ] { } \ | @ and ~ are Option chords,
+    /// and as Meta they reached the shell as Escape and a digit. It stays Meta on the keys that carry no text.
+    @Test func optionTypesTheLayoutsCharactersAndStaysMetaOnKeysWithoutText() async {
+        let pane = await AttachedTerminal.open()
+        defer { pane.close() }
+        #expect(!pane.screen.optionAsMetaKey, "Option-6 on a German layout is ], and types ]")
+        #expect(pane.screen.optionAsMetaKeyForFunctionalKeys, "Option-Left still goes back a word, Option-Backspace deletes one")
+    }
+
     @Test func commandKClearsTheViewsScrollBackOnlyAndSendsNothingToThePane() async throws {
         let pane = await AttachedTerminal.open()
         defer { pane.close() }
