@@ -1,6 +1,6 @@
 // Migration 16 (fleet-clients §9.1, plan.md Databases; 13 to 15 are the board, Home's usage and #29's pending_answers,
 // which stays, unused): manager_deliveries, one row per delivery of an answer or a message to the manager, so a hub
-// restart keeps following it; never the text. And the decisions row of a queued answer, changed or dropped only while it
+// restart keeps following it. The text a re-send needs is on the row, and goes when the row goes. And the decisions row of a queued answer, changed or dropped only while it
 // is still the Decision that was queued (a newer answer's row is left alone; #29's code review B3). Real SQLite files in
 // a temp dir.
 import Database from "better-sqlite3";
@@ -20,7 +20,7 @@ afterEach(() => { store.close(); rmSync(dir, { recursive: true, force: true }); 
 const row = (o: Partial<ManagerDeliveryRow> = {}): ManagerDeliveryRow => ({
   deliveryId: "hub:answer:ny-7:m1:option:ship", kind: "answer", escalationId: "ny-7", ask: "m1",
   choice: JSON.stringify({ kind: "option", key: "ship", label: "Ship it" }), endpointId: "ep1", sessionId: "s1", requestId: "r1",
-  queuedAt: T0, state: "sending", updatedAt: T0, ...o,
+  queuedAt: T0, state: "sending", updatedAt: T0, body: null, retry: null, ttlMs: null, ...o,
 });
 
 describe("migration 18", () => {

@@ -238,6 +238,21 @@
     const pick = feed.roster.find(w => w.name === last) ?? manager ?? feed.roster[0];
     if (pick) selected = pick.id;
   });
+  // The name the person picked. A session of that name opens its lane. A load, a push, or a link does not.
+  let pickedName = $state<string | null>(null);
+  let followed = $state("");
+  $effect(() => {
+    if (!pickedName || lanes.target) return;
+    const session = feed.workers.find(w => w.name === pickedName && w.cockpitLaneId && isSessionLaneId(w.id));
+    if (!session?.cockpitLaneId || followed === session.id) return;
+    followed = session.id;
+    lanes.open(session.cockpitLaneId);
+  });
+  // Back from the lane lands on Home. The selected worker may already be the session; that is not the sentence.
+  $effect(() => {
+    if (lanes.target || view !== "home") return;
+    if (current && isSessionLaneId(current.id)) view = "dashboard";
+  });
   $effect(() => {
     if (lanes.target) {
       feed.watch(null);
@@ -288,20 +303,30 @@
   $effect(() => { const items = feed.deliveries; if (items.length) void outboxReady.then(o => o.deliveries(items)); });
 
   function open(id: string) {
-    const laneId = feed.workers.find(w => w.id === id)?.cockpitLaneId;
-    if (laneId) lanes.open(laneId);
-    else {
+    const w = feed.workers.find(worker => worker.id === id);
+    if (w) pickedName = w.name;
+    const laneId = w?.cockpitLaneId;
+    if (w && laneId) {
+      followed = w.id;
+      lanes.open(laneId);
+    } else {
+      followed = "";
       lanes.leave();
       view = "home";
       selected = id;
     }
   }
   function openView(next: View) {
-    if (next === "home" && current && isSessionLaneId(current.id)) open(current.id);
-    else {
-      lanes.leave();
-      view = next;
+    // Chats, with the Manager's session selected, opens that lane. The view stays Home, so Back lands there.
+    const laneId = next === "home" && current && isSessionLaneId(current.id)
+      ? feed.workers.find(w => w.id === current.id)?.cockpitLaneId
+      : undefined;
+    if (laneId) {
+      lanes.open(laneId);
+      return;
     }
+    lanes.leave();
+    view = next;
   }
   // Resolves once the message is written down on this device; throws if it couldn't be, so the composer keeps the draft
   // (review M6). Waits for the outbox if the page has only just opened.

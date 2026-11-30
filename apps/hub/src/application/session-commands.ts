@@ -142,7 +142,8 @@ export class SessionCommands {
     const base = laneTitle(text);
     const now = this.#now();
     for (const [title, at] of this.#filed) if (now - at > 60_000) this.#filed.delete(title);
-    const taken = new Set([...this.#lanes.titles(), ...(await this.#lanes.registeredNames() ?? []), ...this.#filed.keys()]);
+    const reserved = this.#lanes.protectedTitle?.() ?? "manager";
+    const taken = new Set([reserved, ...this.#lanes.titles(), ...(await this.#lanes.registeredNames() ?? []), ...this.#filed.keys()]);
     let tries = 0;
     for (let n = 1; tries < TITLE_TRIES; n++) {
       const title = numberedTitle(base, n);
@@ -209,13 +210,16 @@ export class SessionCommands {
   async #act(body: Record<string, unknown>, key: string): Promise<CommandOutcome> {
     const row = typeof body.laneId === "string" ? this.#lanes.byCockpitId(body.laneId) : null;
     if (!row) return refused(404, "notFound", "No session lane with that id.");
-    const op = body.act === "stop" ? "session.stop" : body.act === "restart" ? "session.restart" : null;
-    if (op === null) return refused(400, "badRequest", "That lane action is not carried out.");
-    const out = await this.#lanes.op(row.node, op, { sessionId: row.sessionId }, { key });
+    if (body.act === "release") return refused(400, "badRequest", "Releasing a session is the switch command's, on the manager's own machine.");
+    const act = body.act === "stop" ? "session.stop" : body.act === "restart" ? "session.restart" : null;
+    if (act === null) return refused(400, "badRequest", "That lane action is not carried out.");
+    const args = { sessionId: row.sessionId };
+    const out = await this.#lanes.op(row.node, act, args, { key });
     if (out.ok) return { ok: true, laneId: cockpitLaneId(row.laneId) };
     if (out.rpcCode === -32003) return refused(409, "conflict", "The session is not running.");
     if (out.rpcCode === -32004) return refused(409, "conflict", "The session is running.");
-    return failed(out, op === "session.stop" ? "stopped the session" : "restarted the session");
+    const what = act === "session.stop" ? "stopped the session" : "restarted the session";
+    return failed(out, what);
   }
 
   // R5a: undo stops the session, waits for it to end, then removes it. The folder it ran in stays with the node.

@@ -114,6 +114,11 @@ export type CancelAnswer = DeliverAnswer | { ok: false; unknown: true };
 export type Deliveries = {
   // ttlMs: how long it may wait to be typed (the fleet's own 24 hours when absent, LIMITS.deliveryTtlMs).
   deliver(d: { id: string; lane: string; text: string; ttlMs?: number }): Promise<DeliverAnswer>;
+  // True when the last deliver of this id stored nothing (the queue was held, the session was not running, or the
+  // name was not one claimant). A true maybe is in doubt and is not unstored: it may have been sent.
+  unstored?(id: string): boolean;
+  // "session" when the last deliver of this id went by session.send and the session took it.
+  routed?(id: string): "session" | null;
   cancel(id: string): Promise<CancelAnswer>;
   // null: the fleet knows no such delivery; "unreadable": its answer about this one doesn't read (a mismatch: the other
   // deliveries may still be asked about); "unavailable": the fleet can't be asked now.

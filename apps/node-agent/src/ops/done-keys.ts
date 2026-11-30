@@ -39,7 +39,7 @@ export function stableJson(v: unknown): string {
 // timeout or the request id.
 export const EFFECT_FIELDS: { readonly [O in OpName]?: readonly string[] } = {
   "pane.send": ["workerId", "text"],
-  "lane.start": ["name", "cwd", "account", "resume", "prompt"],
+  "lane.start": ["name", "cwd", "account", "resume", "prompt", "permissionMode"],
   "lane.stop": ["name", "mode"],
   "worktree.add": ["repo", "name", "base"],
   "file.put": ["upload", "offset"],
@@ -50,13 +50,13 @@ export const EFFECT_FIELDS: { readonly [O in OpName]?: readonly string[] } = {
   "connections.revoke": ["version", "name"],
   "connections.narrow": ["version", "name", "action", "budget", "deny"],
   "signin.start": ["id", "runtime", "account", "create"],
-  "session.create": ["as", "title", "cwd", "engine", "account", "model", "effort", "permissionMode", "prompt"],
+  "session.create": ["as", "title", "cwd", "engine", "account", "model", "effort", "permissionMode", "prompt", "resume"],
   "session.send": ["sessionId", "text"],
   "session.answer": ["sessionId", "actionId", "answer"],
   "session.interrupt": ["sessionId"],
   "session.stop": ["sessionId", "force"],
   "session.restart": ["sessionId"],
-  "session.remove": ["sessionId"],
+  "session.remove": ["sessionId", "release"],
   "session.setModel": ["sessionId", "model"],
   "session.setPermissionMode": ["sessionId", "mode"],
 };
@@ -135,6 +135,13 @@ export class DoneKeys {
   release(key: string): void {
     if (this.#disabled) return;
     this.#db.prepare("DELETE FROM done_keys WHERE key = ? AND state = 'started'").run(key);
+  }
+
+  // When a started key was written, so a repeat can settle it once a short wait has passed.
+  startedAt(key: string): number | null {
+    if (this.#disabled) return null;
+    const r = this.#db.prepare("SELECT state, at FROM done_keys WHERE key = ?").get(key) as { state: string; at: number } | undefined;
+    return r?.state === "started" ? r.at : null;
   }
 
   status(key: string): KeyStatus {

@@ -273,6 +273,18 @@ export class FleetClient {
   // sends the same id again, never types the text itself (ruling 49). A refusal (lane_conflict, node_offline,
   // id_conflict, no_session, no_pane, bad_args) throws FleetOpFailed; nothing was queued. `uncertain` is the fleet's own
   // word that it may have been: in doubt as well.
+  // The switch's hold on a lane name. A fleet from before this route answers without `held`.
+  async managerHeld(lane: string): Promise<boolean> {
+    const v = await this.#json("GET", `/v1/manager-hold/${seg(lane)}`);
+    if (!isRecord(v) || typeof v.held !== "boolean") throw new FleetMismatch("GET /v1/manager-hold: not a hold");
+    return v.held;
+  }
+
+  async managerHold(lane: string, held: boolean): Promise<void> {
+    const v = await this.#json("POST", `/v1/manager-hold/${seg(lane)}`, { held });
+    if (!isRecord(v) || v.held !== held) throw new FleetMismatch("POST /v1/manager-hold: not a hold");
+  }
+
   async deliver(d: { id: string; text: string; ttlMs?: number } & ({ lane: string } | { workerId: string })): Promise<Delivery> {
     const body = { id: d.id, ...("lane" in d ? { lane: d.lane } : { workerId: d.workerId }), text: d.text, ...(d.ttlMs === undefined ? {} : { ttlMs: d.ttlMs }) };
     return this.#delivered("deliver", (await this.#outcome("POST", "/v1/deliveries", body, DELIVERY_ANSWER_MS)).value);

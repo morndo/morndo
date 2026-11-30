@@ -8,6 +8,7 @@
   import { goto, pushState, replaceState } from "$app/navigation";
   import { page } from "$app/state";
   import { isSessionLaneId } from "@morndo/protocol";
+  import { MANAGER } from "../manager.ts";
   import { LiveFeed } from "../feed.svelte.ts";
   import { loadSessionLane, SessionLaneLocation } from "../session/lane-location.svelte.ts";
   import LinkedNotice from "../LinkedNotice.svelte";
@@ -99,6 +100,15 @@
   $effect(() => { try { localStorage.setItem(TAB_KEY, tab); } catch { /* this page only */ } });
   let deciding = $state(false);                              // the decision cards, full screen, over the tab
   const lanes = new SessionLaneLocation();
+  let sessionOpened = $state("");
+  // The structured lane, when the person opens the Manager and it is a session, and when a chat they opened follows the name.
+  function openManagerSession(w: { id: string; name: string; cockpitLaneId?: string } | undefined) {
+    const laneId = w?.cockpitLaneId;
+    if (!w || w.name !== MANAGER || !laneId || !isSessionLaneId(w.id)) return;
+    if (sessionOpened === w.id || lanes.target) return;
+    sessionOpened = w.id;
+    lanes.open(laneId);
+  }
   let chat = $state<string | null>(null);                    // the open conversation, by worker id
   let settings = $state(false);
   // The cards open once the feed has said what waits (the roster, the board, the read marks), so a run holds the real
@@ -253,6 +263,14 @@
   }
   function go(t: Tab) {
     if (deciding) stopDeciding();
+    // Chats, pressed while the Manager is a session, opens that lane. The first look stays the chats list.
+    if (t === "chats" && !lanes.target) {
+      const manager = feed.workers.find(w => w.name === MANAGER && w.cockpitLaneId && isSessionLaneId(w.id));
+      if (manager?.cockpitLaneId) {
+        sessionOpened = manager.id;
+        lanes.open(manager.cockpitLaneId);
+      }
+    }
     tab = t;
     scrollTo(0, 0);
   }
@@ -292,9 +310,14 @@
   $effect(() => { if (chatWorker) chatName = chatWorker.name; });
   $effect(() => {
     const next = keptChat(chat, feed.roster, feed.primed, chatName);
-    if (next === chat) return;
-    chat = next;
-    chatScreen = false;
+    if (next !== chat) {
+      chat = next;
+      chatScreen = false;
+    }
+    if (next !== null) openManagerSession(feed.roster.find(w => w.id === next));
+    // Back from the lane restores the chat, and the name follows onto the session. With the lane closed that
+    // is the unavailable sentence, so the list shows instead.
+    if (!lanes.target && chat && isSessionLaneId(chat)) chat = null;
   });
   // The cards still to come follow the live feed (answered, settled or read elsewhere, or new).
   $effect(() => { void session.cards; void feed.primed; if (deciding) session.follow(); });

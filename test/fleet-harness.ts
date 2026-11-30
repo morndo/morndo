@@ -24,6 +24,7 @@ import { Store } from "../apps/hub/src/adapters/store.ts";
 import { hashSecret } from "../apps/hub/src/application/access-service.ts";
 import { FleetClient } from "../packages/fleet-client/src/index.ts";
 import type { Control } from "./fixtures/fake-claude-pane.ts";
+import { assertStandInClaude } from "./stand-in-home.ts";
 import { loadConfig, type AgentConfig } from "../apps/node-agent/src/config.ts";
 import { agentPaths } from "../apps/node-agent/src/paths.ts";
 import type { TestHooks } from "../apps/node-agent/src/test-hooks.ts";
@@ -35,6 +36,7 @@ import { OP_NAMES, type Delivery as DrillDelivery, type Expect, type HookEvent, 
 import { parseWorkerId } from "../packages/protocol/src/worker-id.ts";
 
 export { sleep };
+export { assertStandInClaude };
 export const ROOT = join(import.meta.dirname, "..");
 export const AGENT_MAIN = join(ROOT, "apps/node-agent/src/main.ts");
 export const FLEET_MAIN = join(ROOT, "apps/fleet/src/main.ts");
@@ -201,6 +203,7 @@ export async function fakeLane(t: TmuxServer, o: {
   if (o.prose) writeFileSync(join(dir, "prose.txt"), o.prose);
   const sessionId = o.claudeHome ? randomUUID() : null;
   const claude = o.claudeHome ? join(o.claudeHome, ".claude") : null;
+  if (claude) assertStandInClaude(claude);
   const paneId = openWindow(t, session, o.window, dir, [process.execPath, "--no-warnings", FAKE_CLAUDE, dir,
     ...(claude && sessionId ? [`--claude=${claude}`, `--session=${sessionId}`, `--tmux-session=${session}`] : []),
     ...(o.offsetMs ? [`--offset=${o.offsetMs}`] : []), ...(o.startDelayMs ? [`--start-delay=${o.startDelayMs}`] : [])]);
