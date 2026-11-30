@@ -222,6 +222,9 @@ final class LaneModel {
             state = snapshot.session.state
             session = snapshot.session
             transcript.replace(with: snapshot.items)
+            #if DEBUG
+            if let turns = DebugConversation.turns { transcript.prepend(DebugConversation.items(turns: turns)) }
+            #endif
             if !resolved.isEmpty {
                 transcript.restoreOutcomes(resolved.map { (words: $0.words, about: $0.about) }, marker: LaneTranscript.outcomeMarker)
             }

@@ -1,3 +1,5 @@
+import AppKit
+import QuartzCore
 import SwiftUI
 
 /// Every motion the app makes, and what Reduce Motion makes of it (LD6 of the look slice). This file is the only place
@@ -236,25 +238,93 @@ private struct MotionPress: ViewModifier {
     }
 }
 
-/// The ring: it turns, or with Reduce Motion on it stands still or fades to and fro.
-private struct MotionSpin: ViewModifier {
+/// The ring (`.spin`): three quarters of a circle that turns, or with Reduce Motion on stands still or fades to and fro.
+/// Core Animation turns it, in the render server, so a ring on screen costs the main thread nothing from frame to frame.
+/// (Turned by SwiftUI, each frame of the turn was a transaction, and beside a chat kept as a sidebar each one laid the
+/// whole conversation out again: the main thread stayed busy for as long as an ask waited: look round 07.)
+struct MotionRing: NSViewRepresentable {
+    let color: Color
+    var lineWidth: CGFloat = 1.5
     @Environment(\.motion) private var setting
-    @State private var started = false
 
-    func body(content: Content) -> some View {
-        let timing = Motion.plan(.spinner, setting).timing
-        Group {
+    func makeNSView(context: Context) -> RingView { RingView() }
+
+    func updateNSView(_ view: RingView, context: Context) {
+        view.show(color: NSColor(color), lineWidth: lineWidth, timing: Motion.plan(.spinner, setting).timing)
+    }
+
+    /// The layer the ring is drawn and turned in.
+    final class RingView: NSView {
+        private let ring = CAShapeLayer()
+        private var shown: (color: NSColor, lineWidth: CGFloat, timing: Motion.Timing)?
+        private var running: Motion.Timing?
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            wantsLayer = true
+            ring.fillColor = nil
+            ring.lineCap = .round
+            layer?.addSublayer(ring)
+            setAccessibilityElement(false)
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        /// Clicks go to what the ring stands in (a row, a button).
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func layout() {
+            super.layout()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            ring.frame = bounds
+            // From three o'clock clockwise to twelve, the gap at the top right, as SwiftUI's trimmed circle drew it.
+            let path = CGMutablePath()
+            path.addArc(center: CGPoint(x: bounds.midX, y: bounds.midY), radius: min(bounds.width, bounds.height) / 2,
+                        startAngle: 0, endAngle: -1.5 * .pi, clockwise: true)
+            ring.path = path
+            CATransaction.commit()
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            // A layer leaving a window loses its animations; it turns again when it is back.
+            running = nil
+            if let shown { show(color: shown.color, lineWidth: shown.lineWidth, timing: shown.timing) }
+        }
+
+        func show(color: NSColor, lineWidth: CGFloat, timing: Motion.Timing) {
+            shown = (color, lineWidth, timing)
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            ring.strokeColor = color.cgColor
+            ring.lineWidth = lineWidth
+            CATransaction.commit()
+            guard window != nil, running != timing else { return }
+            running = timing
+            ring.removeAllAnimations()
             switch timing {
-            case .turning:
-                content.rotationEffect(.degrees(started ? 360 : 0))
-            case .pulsing:
-                content.opacity(started ? 1 : 0.25)
-            default:
-                content
+            case .turning(let seconds):
+                // Clockwise: a layer's angles turn the other way round from a flipped view's.
+                let turn = CABasicAnimation(keyPath: "transform.rotation.z")
+                turn.fromValue = 0
+                turn.toValue = -2 * Double.pi
+                turn.duration = seconds * Motion.slow
+                turn.repeatCount = .infinity
+                ring.add(turn, forKey: "turn")
+            case .pulsing(let seconds):
+                let fade = CABasicAnimation(keyPath: "opacity")
+                fade.fromValue = 0.25
+                fade.toValue = 1
+                fade.duration = seconds * Motion.slow
+                fade.autoreverses = true
+                fade.repeatCount = .infinity
+                fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                ring.add(fade, forKey: "pulse")
+            case .none, .system, .easeOut:
+                break
             }
         }
-        .animation(Motion.animation(timing), value: started)
-        .onAppear { started = true }
     }
 }
 
@@ -272,11 +342,6 @@ extension View {
     /// Shrinks while pressed, as the press motion does.
     func motionPress(_ pressed: Bool) -> some View {
         modifier(MotionPress(pressed: pressed))
-    }
-
-    /// Turns, as the starting ring does.
-    func motionSpin() -> some View {
-        modifier(MotionSpin())
     }
 
     /// Hands the window's Reduce Motion down to every view.

@@ -20,6 +20,9 @@ struct MorndoApp: App {
         // The app restores what it needs itself (its own store), so it opts out of AppKit's restoration (evidence: the
         // unified log shows launchedByLS=0 on those launches; with this default the window opens in every launch mode).
         UserDefaults.standard.register(defaults: ["ApplePersistenceIgnoreState": true])
+        #if DEBUG
+        PerfProbe.startIfRequested()
+        #endif
         Fonts.register()
         let options = LaunchOptions.parse(CommandLine.arguments)
         self.options = options
@@ -78,6 +81,18 @@ struct MorndoApp: App {
                 Button("Hub Address\u{2026}") { model.addressSheetOpen = true }
                     .keyboardShortcut(",", modifiers: .command)
             }
+            #if DEBUG
+            if DebugConversation.commands {
+                CommandMenu("Debug") {
+                    Button("Stream a Long Answer") {
+                        if let lane = model.conversationLane { Task { await DebugConversation.stream(into: lane) } }
+                    }
+                    .keyboardShortcut("l", modifiers: [.command, .option, .control])
+                    Button("Sweep the Conversation") { DebugSweep.shared.start() }
+                        .keyboardShortcut("w", modifiers: [.command, .option, .control])
+                }
+            }
+            #endif
         }
     }
 }
