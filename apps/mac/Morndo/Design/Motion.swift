@@ -180,6 +180,26 @@ enum Motion {
         }
     }
 
+    // MARK: The dock's glow
+
+    /// The glow under the brief's composer in a colour theme (shell.html `.dock::after` and `@keyframes breathe`): opacity .3
+    /// to .13 and scaleX 1 to .84, 5 s ease-in-out, infinite, alternate. With Reduce Motion on it stands at its start.
+    struct Breath: Equatable, Sendable {
+        var opacity: Double
+        var scaleX: Double
+        /// The animation of a change to the resting end, nil when it stands still.
+        var seconds: Double?
+
+        static let resting = Breath(opacity: 0.3, scaleX: 1, seconds: nil)
+        static let drawn = (opacity: 0.13, scaleX: 0.84, seconds: 5.0)
+
+        /// What the glow shows: `inhaled` false is the start of the cycle, true its far end.
+        static func plan(_ setting: Setting, inhaled: Bool) -> Breath {
+            guard !setting.reduced else { return resting }
+            return inhaled ? Breath(opacity: drawn.opacity, scaleX: drawn.scaleX, seconds: drawn.seconds) : Breath(opacity: 0.3, scaleX: 1, seconds: drawn.seconds)
+        }
+    }
+
     // MARK: Building
 
     /// A debug build can stretch every duration for a capture (`MORNDO_MOTION_SLOW=8` runs the motion eight times slower).
@@ -435,8 +455,33 @@ extension View {
         modifier(MotionPress(pressed: pressed))
     }
 
+    /// Breathes as the dock's glow does; still at its start with Reduce Motion on.
+    func motionBreathing() -> some View {
+        modifier(MotionBreathing())
+    }
+
     /// Hands the window's Reduce Motion down to every view.
     func motionScope() -> some View {
         modifier(MotionScope())
+    }
+}
+
+/// The dock glow's breathing: opacity and width go to the far end and back, forever, unless Reduce Motion is on.
+private struct MotionBreathing: ViewModifier {
+    @Environment(\.motion) private var setting
+    @State private var inhaled = false
+
+    func body(content: Content) -> some View {
+        let breath = Motion.Breath.plan(setting, inhaled: inhaled)
+        content
+            .opacity(breath.opacity)
+            .scaleEffect(x: breath.scaleX, y: 1)
+            .onAppear { start() }
+            .onChange(of: setting) { _, _ in start() }
+    }
+
+    private func start() {
+        guard !setting.reduced else { inhaled = false; return }
+        withAnimation(Animation.easeInOut(duration: Motion.Breath.drawn.seconds * Motion.slow).repeatForever(autoreverses: true)) { inhaled = true }
     }
 }
