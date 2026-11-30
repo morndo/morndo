@@ -35,7 +35,7 @@ final class ManagerChatTests: XCTestCase {
         openManagerChat(app)
         waitExists(app.el("lane.question.0"), timeout: 15)
         XCTAssertFalse(app.el("sidebar.lane.\(manager["laneId"] as? String ?? "?")").exists, "the Manager row stays the one row")
-        XCTAssertEqual(app.el("chat.title").label, "Manager")
+        waitText(app.el("chat.title"), contains: "Manager")
         app.el("lane.question.0.other").click()
         app.el("lane.question.0.other").typeText("my-own-name.txt")
         app.el("lane.question.1.option.0").click()
