@@ -201,8 +201,8 @@ struct LaneHeader: View {
 
     /// A terminal lane names its engine where a lane without a session names its lead.
     private var engine: String? {
-        guard lane.attached, let engine = lane.view?.session?.engine else { return nil }
-        return engine == .pty ? "Terminal" : engine == .claude ? LaneOverview.engine : "Session"
+        guard lane.attached else { return nil }
+        return LaneOverview.engineName(lane.view?.session?.engine)
     }
 
     private var opened: String? {

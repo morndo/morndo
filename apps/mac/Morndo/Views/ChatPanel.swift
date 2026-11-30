@@ -251,8 +251,7 @@ struct LaneChat: View {
     var body: some View {
         let agent = LaneOverview.agentName(lane.view)
         VStack(alignment: .leading, spacing: 12) {
-            ChatHeader(model: model, docked: docked, title: lane.title,
-                       sub: "You and \(agent), in \(LaneOverview.engine). Nothing else lives here.")
+            ChatHeader(model: model, docked: docked, title: lane.title, sub: LaneOverview.chatSubtitle(lane.view))
             if let failure = lane.failure {
                 FailureLine(words: failure, id: "lane.failure") { lane.dismissFailure() }
                     .clipShape(RoundedRectangle(cornerRadius: Tokens.Radius.rLg))
@@ -325,9 +324,10 @@ struct LaneDock: View {
                 }
                 .frame(height: editorHeight)
             } engine: {
-                EngineButton(name: lane.terminal ? "Terminal" : LaneOverview.engine, small: true, id: "lane.model") {
+                let engine = LaneOverview.engineName(lane.view?.session?.engine) ?? agent
+                EngineButton(name: engine, small: true, id: "lane.model") {
                     if lane.models.isEmpty {
-                        Text(lane.session?.claude?.model.map { "Model: \($0)" } ?? LaneOverview.engine)
+                        Text(lane.session?.claude?.model.map { "Model: \($0)" } ?? engine)
                     } else {
                         ForEach(lane.models, id: \.value) { model in
                             Button(model.displayName ?? model.value) { Task { await lane.setModel(model.value) } }

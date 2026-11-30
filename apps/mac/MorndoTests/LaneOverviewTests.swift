@@ -86,6 +86,46 @@ struct LaneOverviewTests {
         #expect(LaneOverview(inputs([], attached: false)).request.text.hasPrefix("Write the call plan"), "before the session is read")
     }
 
+    // MARK: The agent's name (look round 07)
+
+    /// The real hub names the owner, not an agent, as a coding-agent lane's lead: the name comes from the session's engine.
+    @Test func withoutAnAgentLeadTheSessionsEngineNamesTheAgent() throws {
+        let noLead = view { $0.lead.kind = .person; $0.lead.name = "Mara Lind" }
+        let overview = LaneOverview(inputs([try ask], view: noLead))
+        #expect(overview.agent == "Claude", "the header chip says “Claude leads”: Claude Code runs Claude")
+        #expect(overview.engine == "Claude Code")
+        #expect(overview.request.meta == "You to Claude, today 09:12")
+        #expect(overview.cards[0].name == "Claude", "the Who is on it card")
+        #expect(overview.cards[0].initial == "C")
+        #expect(overview.cards[0].footer == "Claude Code", "its engine (no model named yet)")
+        #expect(LaneOverview.chatSubtitle(noLead) == "You and Claude, in Claude Code. Nothing else lives here.", "the chat's subtitle")
+        #expect(LaneOverview(inputs([], state: .starting, view: noLead)).status.detail == "Claude is starting in Claude Code.")
+        #expect(LaneOverview.chatSubtitle(view()) == "You and Notetaker, in Claude Code. Nothing else lives here.",
+                "an agent the hub names leads, in its engine")
+    }
+
+    @Test func anEngineTheAppDoesNotKnowShowsItsIdAndNeverAnotherEnginesName() throws {
+        let other = view { $0.lead.kind = .person; $0.lead.name = "Mara Lind"; $0.session?.engine = .unknown("orchard-cli") }
+        let overview = LaneOverview(inputs([try ask], view: other))
+        #expect(overview.agent == "orchard-cli", "the engine's id as the hub sends it")
+        #expect(overview.engine == "orchard-cli")
+        #expect(overview.request.meta == "You to orchard-cli, today 09:12")
+        #expect(overview.cards[0].name == "orchard-cli")
+        #expect(overview.cards[0].footer == "orchard-cli")
+        #expect(LaneOverview.chatSubtitle(other) == "You and orchard-cli. Nothing else lives here.")
+        let starting = LaneOverview(inputs([], state: .starting, view: other)).status
+        #expect(starting.detail == "orchard-cli is starting.")
+        let crashed = LaneOverview(inputs([try ask], state: .exited, view: other,
+                                          session: try session(#","exit":{"at":"2026-11-16T08:30:00.000Z","code":3}"#))).status
+        #expect(crashed.detail == "orchard-cli ended with exit code 3. Restart it from the \u{2026} menu to go on; the conversation stays.")
+        let words = [overview.agent, overview.engine ?? "", overview.request.meta, overview.status.headline, overview.status.detail ?? "",
+                     LaneOverview.chatSubtitle(other), starting.detail ?? "", crashed.detail ?? ""]
+            + overview.cards.flatMap { [$0.name, $0.text ?? "", $0.footer ?? ""] }
+        #expect(!words.joined(separator: " ").contains("Claude"), "no other engine's name anywhere: \(words)")
+        #expect(LaneOverview.engineName(nil) == nil, "no session, no engine")
+        #expect(LaneOverview.engineName(.pty) == "Terminal")
+    }
+
     // MARK: 02 Where it stands
 
     @Test func workingSaysTheLatestStep() throws {
@@ -344,6 +384,26 @@ struct LaneChatWindowTests {
         model.toggleChat()
         #expect(model.chatOpen)
         #expect((lane?.composerFocusNonce ?? 0) > 0, "opening the chat on the lane gives its composer the keyboard")
+    }
+
+    /// The conversation's author for the agent's words: the agent lead the hub names, else the engine's agent.
+    @Test func theConversationsAuthorIsTheAgentLeadOrTheEnginesAgent() async {
+        let named = await started()
+        #expect(named.lane?.agent == .agent("Notetaker"))
+        let claude = await started { lane in
+            var lead = lane["lead"] as? [String: Any] ?? [:]
+            lead["kind"] = "person"; lead["name"] = "Mara Lind"; lead["id"] = "mara-lind"
+            lane["lead"] = lead
+        }
+        #expect(claude.lane?.agent == .agent("Claude"))
+        let other = await started { lane in
+            var lead = lane["lead"] as? [String: Any] ?? [:]
+            lead["kind"] = "person"; lead["name"] = "Mara Lind"; lead["id"] = "mara-lind"
+            lane["lead"] = lead
+            lane["session"] = ["engine": "orchard-cli", "host": "local", "sessionId": "session-orchard", "state": "running"]
+        }
+        #expect(other.lane?.agent == .agent("orchard-cli"), "an engine this app does not know, by its id")
+        #expect(other.lane?.converses == true)
     }
 
     @Test func aLaneWithoutASessionKeepsTheThreadInTheChat() async {

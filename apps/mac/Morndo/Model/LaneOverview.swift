@@ -107,10 +107,20 @@ struct LaneOverview: Equatable {
         var time: (LaneTranscript.Entry) -> Date? = { _ in nil }
     }
 
-    /// The engine every coding-agent lane runs in today (the session runtime's `claude`).
-    static let engine = "Claude Code"
+    /// The words for a session's engine: Claude Code for the session runtime's `claude`, Terminal for `pty`, and an engine
+    /// this app does not know by its id as the hub sends it, never another engine's name. Nil without a session.
+    static func engineName(_ engine: Cockpit.SessionEngine?) -> String? {
+        switch engine {
+        case .claude?: "Claude Code"
+        case .pty?: "Terminal"
+        case .unknown(let id)?: id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : id
+        case nil: nil
+        }
+    }
 
     let agent: String
+    /// The session's engine in words ("Claude Code"), when the lane has a session.
+    let engine: String?
     let request: Request
     let status: Status
     /// Nil while the conversation is not read yet.
@@ -121,16 +131,33 @@ struct LaneOverview: Equatable {
         let agent = Self.agentName(inputs.view)
         let status = Self.status(inputs, agent: agent)
         self.agent = agent
+        engine = Self.engineName(inputs.view?.session?.engine)
         request = Self.request(inputs, agent: agent)
         self.status = status
         checklist = Self.checklist(inputs, agent: agent)
         cards = Self.cards(inputs, agent: agent, status: status)
     }
 
-    /// Who does the work: the lane's lead when the hub names an agent, else Claude (the agent Claude Code runs).
+    /// Who does the work: the lane's lead when the hub names an agent. When it names none (the real hub names the owner
+    /// as a coding-agent lane's lead), the agent the session's engine runs: Claude for Claude Code (`claude`); an engine
+    /// this app does not know, by its id as the hub sends it, never another engine's name.
     static func agentName(_ view: Cockpit.LaneView?) -> String {
         if let lead = view?.lead, lead.kind == .agent, !lead.name.trimmingCharacters(in: .whitespaces).isEmpty { return lead.name }
-        return "Claude"
+        switch view?.session?.engine {
+        case .claude?: return "Claude"
+        case .pty?: return "Terminal"
+        case .unknown(let id)?:
+            let named = id.trimmingCharacters(in: .whitespacesAndNewlines)
+            return named.isEmpty ? "The agent" : named
+        case nil: return "The agent"
+        }
+    }
+
+    /// The chat's line under a coding-agent lane's title: who is in it, and the engine when it is not the agent's own name.
+    static func chatSubtitle(_ view: Cockpit.LaneView?) -> String {
+        let agent = agentName(view)
+        guard let engine = engineName(view?.session?.engine), engine != agent else { return "You and \(agent). Nothing else lives here." }
+        return "You and \(agent), in \(engine). Nothing else lives here."
     }
 
     // MARK: 01 What you asked
@@ -168,7 +195,10 @@ struct LaneOverview: Equatable {
                              detail: latestStep(items, folder: inputs.folder), word: "Working", mark: .dot(.ok))
         switch state {
         case .starting:
-            return Status(kind: .starting, headline: "Starting.", detail: "\(agent) is starting in \(engine).", word: "Starting", mark: .ring)
+            let engine = engineName(inputs.view?.session?.engine)
+            return Status(kind: .starting, headline: "Starting.",
+                          detail: engine.map { $0 == agent ? "\(agent) is starting." : "\(agent) is starting in \($0)." } ?? "\(agent) is starting.",
+                          word: "Starting", mark: .ring)
         case .running:
             return working
         case .waiting:
@@ -189,7 +219,8 @@ struct LaneOverview: Equatable {
                           word: "Idle", mark: .hollow)
         case .exited:
             return Status(kind: .stopped, headline: "It stopped.",
-                          detail: ended(inputs.session?.exit) + " Restart it from the \u{2026} menu to go on; the conversation stays.",
+                          detail: ended(inputs.session?.exit, engine: engineName(inputs.view?.session?.engine) ?? agent)
+                            + " Restart it from the \u{2026} menu to go on; the conversation stays.",
                           word: "Stopped", mark: .hollow)
         case .failed:
             let said = items.last { $0.kind == .notice && $0.parent == nil && !$0.id.hasPrefix("outcome-") }
@@ -300,8 +331,8 @@ struct LaneOverview: Equatable {
         return line
     }
 
-    /// How the session ended, in words: a person's stop (a signal, or the exit code a signal leaves) or Claude Code's own.
-    static func ended(_ exit: SessionAPI.ExitInfo?) -> String {
+    /// How the session ended, in words: a person's stop (a signal, or the exit code a signal leaves) or the engine's own.
+    static func ended(_ exit: SessionAPI.ExitInfo?, engine: String = "Claude Code") -> String {
         if exit?.signal != nil { return "The session was stopped." }
         guard let code = exit?.code, code != 0 else { return "The session ended." }
         if code > 128 { return "The session was stopped." }
@@ -361,7 +392,7 @@ struct LaneOverview: Equatable {
         var cards = [Card(id: "agent", kind: .agent, name: agent, initial: ConversationAuthor.initial(of: agent),
                           word: known ? status.word : nil, mark: known ? status.mark : nil,
                           text: known ? agentLine(status, inputs) : nil,
-                          footer: [engine, model(inputs)].compactMap { $0 }.joined(separator: " \u{B7} "))]
+                          footer: [engineName(inputs.view?.session?.engine), model(inputs)].compactMap { $0 }.joined(separator: " \u{B7} "))]
         if let me = inputs.me {
             let yours = status.kind == .waiting && waitsFor(inputs) == "you"
             let asked = sender(inputs.older ? nil : inputs.transcript.items.first { $0.kind == .user && $0.parent == nil }?.by, inputs) == "You"
@@ -544,9 +575,12 @@ extension LaneModel {
         ))
     }
 
+    /// Who writes the agent's words in the conversation: the lane's agent lead, or the agent its engine runs.
+    var agent: ConversationAuthor { .agent(LaneOverview.agentName(view)) }
+
     /// The conversation as the chat draws it, its authors named as the workspace names them.
     func conversation(me: Cockpit.Actor?, people: PersonNames) -> LaneConversation {
-        let agent = ConversationAuthor.agent(LaneOverview.agentName(view))
+        let agent = self.agent
         let names = PersonNames(me: me, members: [], more: (view?.crew ?? []) + [view?.waitsFor].compactMap { $0 })
         let requester: ConversationAuthor = {
             let source = view?.askedMeta.source ?? ""
