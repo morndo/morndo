@@ -231,7 +231,7 @@ struct ThemeColorTests {
 @MainActor struct ThemeModelTests {
     private let url = URL(string: "http://127.0.0.1:5001")!
 
-    private func started(theme: String? = nil) async -> (AppModel, MockHub, ThemeState) {
+    private func started(theme: String? = nil, display: DisplayOptionsWatcher = .plain) async -> (AppModel, MockHub, ThemeState) {
         let hub = MockHub.gtm()
         if let theme { hub.reply(Path.workspace, fixture: "workspace") { json in
             var workspace = json["workspace"] as! [String: Any]
@@ -240,7 +240,7 @@ struct ThemeColorTests {
         } }
         let state = ThemeState()
         let options = LaunchOptions(hubURL: url, hubURLDev: nil, viewer: nil, windowSize: nil, resetState: true)
-        let model = AppModel(options: options, store: MemoryStore(), makeHub: { _ in hub }, themeState: state)
+        let model = AppModel(options: options, store: MemoryStore(), makeHub: { _ in hub }, themeState: state, display: display)
         await model.start()
         return (model, hub, state)
     }
@@ -319,6 +319,13 @@ struct ThemeColorTests {
         for _ in 0..<100 where model.sidebarInk.glass != 0.7 { try? await Task.sleep(for: .milliseconds(5)) }
         #expect(model.sidebarInk.glass == 0.7, "the choice applied before the hub has answered")
         await sending.value
+    }
+
+    @Test func theSidebarsGlassIsOffWithReduceTransparencyAndTheThemesWithBothOff() async {
+        let (reduced, _, _) = await started(theme: "moss", display: .fixed(reduceTransparency: true, increaseContrast: false))
+        #expect(reduced.sidebarInk.glass == 0, "Reduce Transparency turns the glass off")
+        let (plain, _, _) = await started(theme: "moss", display: .fixed(reduceTransparency: false, increaseContrast: false))
+        #expect(plain.sidebarInk.glass == 0.5, "the theme's own glass with both options off")
     }
 
     @Test func aChoiceTheHubKeptStaysWhenTheReReadFails() async {

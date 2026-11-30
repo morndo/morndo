@@ -74,7 +74,7 @@ private func app(token: String? = nil, store: (any TokenStore)? = nil, notes: Me
     let options = LaunchOptions(hubURL: SignInFixtures.hub, hubURLDev: nil, viewer: nil, windowSize: nil, resetState: true)
     let signIn = SignInModel(store: tokens, sheet: sheet, device: "Fixture Mac", install: "fixture-install", notes: notes, pending: pending)
     let model = AppModel(options: options, store: MemoryStore(), makeHub: { script.make($0) }, signIn: signIn,
-                         signOutRetryDelays: [.milliseconds(20)])
+                         signOutRetryDelays: [.milliseconds(20)], display: .plain)
     return (model, script, tokens, sheet, notes)
 }
 

@@ -36,6 +36,7 @@ final class SidebarGlassUITests: XCTestCase {
     }
 
     @MainActor func testTheBackdropShowsMoreAsGlassGrowsAndTheTextKeepsItsContrast() async throws {
+        try skipWhenTheSystemReducesTransparency()
         let gtm = try await Pool.fresh("gtm")
         let app = launchApp(gtm: gtm)
         let standin = Standin(base: gtm)
@@ -60,6 +61,7 @@ final class SidebarGlassUITests: XCTestCase {
     /// contrast of the quiet text colour against each, written as one attachment (and to MORNDO_GLASS_DIR when it is set).
     @MainActor func testMeasureTheSurfaceAcrossGlass() async throws {
         guard ProcessInfo.processInfo.environment["MORNDO_GLASS_DIR"] != nil else { throw XCTSkip("Set TEST_RUNNER_MORNDO_GLASS_DIR to measure the glass") }
+        try skipWhenTheSystemReducesTransparency()
         let gtm = try await Pool.fresh("gtm")
         let app = launchApp(gtm: gtm)
         let standin = Standin(base: gtm)

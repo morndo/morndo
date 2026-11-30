@@ -11,7 +11,7 @@ import Testing
         hub.replyToCommands("result-file")
         if let models { hub.reply(Path.models, models) }
         let options = LaunchOptions(hubURL: URL(string: "http://127.0.0.1:5001")!, hubURLDev: nil, viewer: nil, windowSize: nil, resetState: true)
-        let model = AppModel(options: options, store: MemoryStore(), makeHub: { _ in hub })
+        let model = AppModel(options: options, store: MemoryStore(), makeHub: { _ in hub }, display: .plain)
         await model.start()
         await model.chat.loadEngines()
         return (model, hub)
@@ -108,7 +108,7 @@ import Testing
         let dev = MockHub.gtm()
         dev.replyToCommands("result-file")
         let options = LaunchOptions(hubURL: URL(string: "http://127.0.0.1:5001")!, hubURLDev: URL(string: "http://127.0.0.1:5002")!, viewer: nil, windowSize: nil, resetState: true)
-        let model = AppModel(options: options, store: MemoryStore(), makeHub: { $0.url.port == 5002 ? dev : gtm })
+        let model = AppModel(options: options, store: MemoryStore(), makeHub: { $0.url.port == 5002 ? dev : gtm }, display: .plain)
         await model.start()
         await model.chat.loadEngines()
         model.chooseDirectionEngine(try #require(model.directionChoices.first { $0.name == "Claude" }))
