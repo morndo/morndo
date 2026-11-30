@@ -64,7 +64,7 @@ describe("over the connection", () => {
     const bare = await runAgent(config);
     stops.push(() => bare.agent.stop());
     const hello = await fleet.waitFor(m => m.t === "hello");
-    expect((hello as Msg & { caps: string[] }).caps).toEqual([...config.policy.ops, CAP_LONG_TEXT, CAP_ROLLOUT, CAP_SESSIONS]);
+    expect((hello as Msg & { caps: string[] }).caps).toEqual([...config.policy.ops, CAP_LONG_TEXT, CAP_ROLLOUT, CAP_SESSIONS, "plain-launch"]);
 
     // The updater installed — launcher and apply unit both present (updates §7) — with the policy allowing
     // update.apply: the hello says CAP_UPDATE too, and the fleet may send the op.
@@ -72,12 +72,14 @@ describe("over the connection", () => {
     writeFileSync(join(home.home, ".local/bin/morndo-update"), "#!/bin/sh\n");
     mkdirSync(join(home.home, ".config/systemd/user"), { recursive: true });
     writeFileSync(join(home.home, ".config/systemd/user/morndo-update-apply@.service"), "[Unit]\nDescription=apply\n");
+    mkdirSync(join(home.home, "Library/LaunchAgents"), { recursive: true });
+    writeFileSync(join(home.home, "Library/LaunchAgents/com.morndo.update.plist"), "<plist/>\n");
     await bare.agent.stop();
     const before = fleet.received.length;
     const withUpdater = await runAgent(loadConfig(home.home));
     stops.push(() => withUpdater.agent.stop());
     const second = await fleet.waitFor(m => m.t === "hello", 5000, before);
-    expect((second as Msg & { caps: string[] }).caps).toEqual([...config.policy.ops, CAP_LONG_TEXT, CAP_ROLLOUT, CAP_SESSIONS, CAP_UPDATE]);
+    expect((second as Msg & { caps: string[] }).caps).toEqual([...config.policy.ops, CAP_LONG_TEXT, CAP_ROLLOUT, CAP_SESSIONS, CAP_UPDATE, "plain-launch"]);
   });
 
   it("its hello carries the build it runs: the version and the commit (the fleet's /v1/nodes shows it)", async () => {

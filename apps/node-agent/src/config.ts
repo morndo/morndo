@@ -30,6 +30,12 @@ import { MAX_TIMER_MS } from "./ops/job-limits.ts";
 import { agentPaths } from "./paths.ts";
 
 export type Launch = { command: string[]; via: "shell" | "direct" };
+// A hello names this when `launch.command` has no `{account}`. The fleet refuses a worker's account on that
+// launch only. The same word is what the fleet's client API looks for.
+export const PLAIN_LAUNCH_CAP = "plain-launch";
+export function plainLaunchCap(command: readonly string[]): string[] {
+  return command.some(word => word.includes("{account}")) ? [] : [PLAIN_LAUNCH_CAP];
+}
 // `next` (B22): whether the relay also asks a BLOCKED line with no `next:` for one; absent: ask.
 export type StatusContract = { mode: "ask" | "off"; exempt: string[]; next?: "ask" | "off" };
 export type EnginesPolicy = { cli?: string; launch: Record<string, Launch>; defaultRole?: string };

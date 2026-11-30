@@ -114,6 +114,8 @@ export type RolloutAuthority = { updater(req: IncomingMessage): boolean; princip
 export const CLOSED_ROLLOUT_AUTHORITY: RolloutAuthority = { updater: () => false, principal: () => false };
 
 const CLIENT = /^[a-z]{1,16}$/;
+// The node agent's hello names this when its launch command has no `{account}` (config.ts, PLAIN_LAUNCH_CAP).
+const PLAIN_LAUNCH = "plain-launch";
 // The client that asks, as it names itself; anything else is "unknown" (the socket is the owner's anyway, spec 8).
 const clientOf = (req: IncomingMessage): string => {
   const h = req.headers["x-morndo-client"];
@@ -329,10 +331,16 @@ export async function startClientApi(socketPath: string, d: ClientApiDeps): Prom
       let args = b.args;
       if (scope.kind === "worker") {
         if (b.op === "lane.start") {
-          const account = (b.args as { account?: unknown }).account;
-          if (typeof account === "string" && account !== "" && account !== "main") {
+          // A plain launch refuses a worker's account (the widening that sets the account's config dir). A launch
+          // whose command has `{account}` still takes the account as a word. The owner names one on either.
+          const start = b.args as { account?: unknown; role?: unknown; engine?: unknown };
+          const plain = typeof start.role !== "string" && typeof start.engine !== "string";
+          const node = targetNode(b.target);
+          const account = start.account;
+          if (plain && node !== null && d.connections.capsOf(node).includes(PLAIN_LAUNCH)
+            && typeof account === "string" && account !== "" && account !== "main") {
             const message = "an op can add nothing else";
-            noteRefused("op.lane.start", targetNode(b.target), message, req);
+            noteRefused("op.lane.start", node, message, req);
             return json(res, 200, { ok: false, error: opError("bad_args", message), store: null, storeSeq: null });
           }
         }

@@ -40,6 +40,7 @@ import { randomUUID } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { parseArgs } from "node:util";
+import { assertStandInClaude } from "../stand-in-home.ts";
 
 export type Status = "busy" | "idle" | "waiting" | "shell";
 export type TranscriptKind = "userTyped" | "userQueued" | "enqueue" | "dequeue" | "removeAbsorbed" | "removeDeliveredToAgent"
@@ -104,6 +105,13 @@ const RECORDED_ID = /^0f1c[0-9a-f]{4}-2d3e-4f5a-8b6c-[0-9a-f]{12}$/;     // the 
 const TRUST = join(import.meta.dirname, "..", "..", "packages", "node-ops", "test", "fixtures", "claude-code-2.1.287", "trust-dialog.ansi");
 
 const claude = values.claude ?? null;
+if (claude) {
+  try { assertStandInClaude(claude); }
+  catch (e) {
+    process.stderr.write(`${e instanceof Error ? e.message : String(e)}\n`);
+    process.exit(1);
+  }
+}
 let sessionId = values.session === "auto" ? randomUUID() : (values.session ?? null);
 const transcriptOf = (id: string | null) => (claude && id ? join(claude, "projects", "-qa", `${id}.jsonl`) : null);
 let transcript = transcriptOf(sessionId);

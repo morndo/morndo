@@ -26,11 +26,27 @@ describe("who may release, hold, or start", () => {
     await fleet.close();
   });
 
-  it("refuses an account on lane.start from the worker socket, and lets the owner name one", async () => {
+  it("forwards a worker's account when the node's launch is not a plain one", async () => {
     const dir = tempDir();
     const workerPath = join(dir, "s", "w.sock");
     const fleet = await startTestFleet({ dir, config: { workerSocket: { path: workerPath, protectedLanes: ["manager"], startNodes: ["pc"] } } });
     const agent = await fleet.online("pc", { caps: ["lanes", "lane.start"] });
+    const worker = client(workerPath, { "x-morndo-client": "lanes" });
+    const sent = await worker.post("/v1/op", {
+      node: "pc", op: "lane.start",
+      args: { name: "notes", cwd: "/work/harbor", account: "harbor" },
+      key: "lanes:start-templated",
+    });
+    expect(sent?.body).toMatchObject({ ok: true });
+    expect(agent.reqs.some(r => r.op === "lane.start" && (r.args as { account?: string }).account === "harbor")).toBe(true);
+    await fleet.close();
+  });
+
+  it("refuses a worker's account on a plain launch, and lets the owner name one", async () => {
+    const dir = tempDir();
+    const workerPath = join(dir, "s", "w.sock");
+    const fleet = await startTestFleet({ dir, config: { workerSocket: { path: workerPath, protectedLanes: ["manager"], startNodes: ["pc"] } } });
+    const agent = await fleet.online("pc", { caps: ["lanes", "lane.start", "plain-launch"] });
     const worker = client(workerPath, { "x-morndo-client": "lanes" });
     const refused = await worker.post("/v1/op", {
       node: "pc", op: "lane.start",

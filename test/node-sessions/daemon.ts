@@ -6,6 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { cleanEnv, ROOT } from "../fleet-harness.ts";
+import { assertStandInClaude } from "../stand-in-home.ts";
 import { sessionsBin } from "./bin.ts";
 
 const PROTOCOL = "1.3.0";
@@ -168,11 +169,20 @@ function rpc(socketPath: string, method: string, params: Record<string, unknown>
   });
 }
 
+function standInBinary(bin: string): boolean {
+  if (bin.includes("fake-claude")) return true;
+  try {
+    const head = readFileSync(bin, "utf8").slice(0, 4000);
+    return head.startsWith("#!") && head.includes("fake-claude");
+  } catch { return false; }
+}
+
 export async function startRealSessiond(o: {
   home: string; dataDir: string; logDir: string; claudeBin: string;
   // Added to the daemon's environment after the usual scrub. `drop` removes names the scrub would have kept.
   overlay?: Record<string, string>; drop?: string[];
 }): Promise<LiveDaemon> {
+  if (standInBinary(o.claudeBin)) assertStandInClaude(join(o.home, ".claude"));
   const bin = sessionsBin();
   mkdirSync(o.dataDir, { recursive: true });
   // The daemon refuses a data folder the group or others may read (exit 78); mkdir's mode is cut by the umask.

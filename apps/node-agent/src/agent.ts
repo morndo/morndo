@@ -30,7 +30,7 @@ import { CAP_LONG_TEXT, CAP_PARTS, CAP_ROLLOUT, CAP_SESSIONS, CAP_UPDATE, ERROR_
 import { sessionsPermitted } from "./sessions/daemon.ts";
 import { healthProbe, tmuxAdapter } from "@morndo/node-ops";
 import { Flight, HoldWatch, holdFile, productVersion } from "@morndo/service-kit";
-import { ConfigError, isOpName, jobLimits, jobsConfigProblem, jobTimeouts, type AgentConfig } from "./config.ts";
+import { ConfigError, isOpName, jobLimits, jobsConfigProblem, jobTimeouts, plainLaunchCap, type AgentConfig } from "./config.ts";
 import { FleetConnection, type ReqMessage } from "./conn/connection.ts";
 import { FleetView } from "./conn/fleet-view.ts";
 import type { RetryOptions } from "./conn/retry.ts";
@@ -345,6 +345,7 @@ export async function startAgent(o: AgentOptions): Promise<RunningAgent> {
       ...config.policy.ops, CAP_LONG_TEXT, CAP_ROLLOUT,
       ...(sessionsPermitted(config.policy.ops) ? [CAP_SESSIONS] : []),
       ...(config.policy.ops.includes("update.apply") && updaterInstalled(config.home) ? [CAP_UPDATE] : []),
+      ...plainLaunchCap(config.policy.launch.command),
     ], log,
     claudeVersion: () => [...sessions().values()].find(s => s.version)?.version ?? null,
     admit: w => !restored(w),

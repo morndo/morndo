@@ -1,7 +1,8 @@
 // The manager switch, both ways, against the real daemon. The CLI is MORNDO_CLAUDE_BIN when that is set,
 // and the stand-in otherwise. With the stand-in, the queue checks stay as they are and the folder-trust
 // keys are rehearsed. With a real CLI, the window's first instruction and the question after the way back
-// are deliveries to the manager lane. The drill keeps a made-up word across both directions and accepts a
+// are deliveries to the manager lane, and the session is asked for the two card lines so the same Decision
+// opens. The drill keeps a made-up word across both directions and accepts a
 // second note while a question is open. The first step is the command.
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
@@ -10,7 +11,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterAll, describe, expect, it } from "vitest";
 import {
-  AGENT_MAIN, FAKE_CLAUDE, cleanEnv, joinAgent, shellLane, startFleet, startHub, stopAll, tempDir, tmuxServer, until,
+  AGENT_MAIN, FAKE_CLAUDE, assertStandInClaude, cleanEnv, joinAgent, shellLane, startFleet, startHub, stopAll, tempDir, tmuxServer, until,
   type Agent, type Fleet, type TmuxServer,
 } from "../fleet-harness.ts";
 import { sessionsBin } from "./bin.ts";
@@ -19,7 +20,7 @@ import { resumed, runsOf } from "./manager-office.ts";
 import {
   ASK_TOOL, ASK_WORD, PANE_ASK, REMEMBER, WAITING_NOTE, WORD, askedQuestion, bothHandled,
   claudeEnvNames, deliverToManager, managerSessionId, openRealWindow, openStandInWindow, paneScreen,
-  readyRealPane, repliedOk, replyText, reportCliFolders, sessionReady, watchSession, wordBelowQuestion, type SessionWatch,
+  readyRealPane, removeDrillCliWrites, repliedOk, replyText, reportCliFolders, sessionReady, watchSession, wordBelowQuestion, type SessionWatch,
 } from "./manager-switch-live.ts";
 
 const NODE = "pc";
@@ -49,6 +50,7 @@ function shellQuote(s: string): string {
 // What `lane.start` runs on the way back. The stand-in writes its session file in the agent's directory.
 // A real program keeps the home it was started with, so it stays signed in.
 function paneClaude(dir: string, claudeHome: string): string {
+  if (!CLAUDE_BIN) assertStandInClaude(join(claudeHome, ".claude"));
   mkdirSync(dir, { recursive: true });
   const script = join(dir, "claude");
   const claudeDir = shellQuote(join(claudeHome, ".claude"));
@@ -192,6 +194,7 @@ describe("the manager switch command", () => {
       try { await started.daemon?.stop(); } catch { /* already gone */ }
       try { await started.agent?.stop(); } catch { /* already gone */ }
       try { await started.tmux?.kill(); } catch { /* already gone */ }
+      if (CLAUDE_BIN) removeDrillCliWrites();
     } finally {
       await stopAll();
     }
@@ -314,6 +317,23 @@ describe("the manager switch command", () => {
     if (CLAUDE_BIN) {
       const watch = started.watch;
       if (!watch) throw new Error("the session watch was not started");
+      const card = "note\n[buttons harbour] a=Approve | b=Decline";
+      const cardFrom = watch.length();
+      const cardSent = await fleet.client.sessionOp(
+        { node: NODE }, "session.send",
+        { sessionId, text: `Answer with exactly these two lines and no other text:\n${card}` },
+        { personId: "owner", key: "hub:switch-card" },
+      );
+      expect(isOk(cardSent), JSON.stringify(cardSent)).toBe(true);
+      await waitSession(watch, cardFrom, events => {
+        const done = events.some(event => event.type === "turn.completed" && event.isError !== true);
+        return done && replyText(events).includes("[buttons harbour]");
+      }, 120_000, "the card lines");
+      await untilShown("the harbour decision", async () => {
+        const board = await hub.get("/api/escalations");
+        const items = Array.isArray(board.body.items) ? board.body.items as { id?: string; status?: string }[] : [];
+        return items.some(item => item.id === "harbour" && item.status === "open");
+      }, 120_000);
       const wordFrom = watch.length();
       const wordSent = await fleet.client.sessionOp({ node: NODE }, "session.send", { sessionId, text: ASK_WORD }, { personId: "owner", key: "hub:switch-word" });
       expect(isOk(wordSent), JSON.stringify(wordSent)).toBe(true);
