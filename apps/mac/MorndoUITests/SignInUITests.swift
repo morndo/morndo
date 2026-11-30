@@ -203,16 +203,20 @@ final class SignInUITests: XCTestCase {
         let app = launch(standin)
         waitExists(app.el("signin.page"), timeout: 20)
         app.el("signin.address").click()
-        let field = app.el("address.gtm")
+        // The sheet's own identifier covers its children in the accessibility tree, so they are found by kind and words.
+        let sheet = app.sheets.firstMatch
+        waitExists(sheet)
+        let field = sheet.textFields.firstMatch
         waitExists(field)
-        XCTAssertFalse(app.el("address.gtm.warning").exists, "the stand-in's own address is on this Mac")
+        let warning = sheet.staticTexts["This hub's address is not secure. Use its https address."]
+        XCTAssertFalse(warning.exists, "the stand-in's own address is on this Mac")
         field.click()
         field.typeKey("a", modifierFlags: .command)
         field.typeText("http://hub.example.test")
-        waitText(app.el("address.gtm.warning"), contains: "This hub's address is not secure. Use its https address.")
+        waitExists(warning)
         field.typeKey("a", modifierFlags: .command)
         field.typeText("https://hub.example.test")
-        waitGone(app.el("address.gtm.warning"))
+        waitGone(warning)
     }
 
     /// A terminal lane filed on a stand-in in auth mode: this test's own sign-in (the stand-in's known code, the S256
