@@ -111,6 +111,26 @@ Settings on prefs, module and decision-right events.
   to whole points each (a line of 14-point Schibsted Grotesk is 18 points, not 17.28), so the spacing is taken from
   that and a page's rhythm holds over many lines.
 
+## Comments
+
+A topic's or a project's page takes comments (contract 1.6.0, `docs/design/cockpit/comments.md`). **Comment** in the
+toolbar, beside Chat, or the key C turns the comment mode on; the bar under the toolbar says what to do, and Escape or
+Done leaves. In the mode a layer lies over the page: the target under the pointer, or the keyboard's (Tab and Shift-Tab
+go round the page, each section before its items), is ringed and named by one badge, which stays inside what shows of
+the page and clear of every section's "Comment on this section"; a click, or Return, opens a box anchored to it. Each
+item is named as the hub names it (`CommentAnchors`): a deal by its name, the chart as `forecast`, a check as `check-<n>`,
+a task by its lane, a section by its id. The box says who the comment goes to before it is sent, the item's owner as the
+page shows it (the agent that leads its lane, else the Manager), and its To chip offers the Manager and the page's
+agents. Sent (`comment.create`), the box is the thread: the agent's answer comes in when the feed says the comment
+changed (`comment.changed`; the page's comments are read again), Reply is `comment.reply`, Resolve is `comment.resolve`
+with a note that offers Undo (`comment.reopen`). Words in the chart's line and in a stuck box's story are selectable
+text (`CommentWordsText`, an `NSTextView`): a selection offers a Comment bubble, and the words stay lit in the
+workspace colour with a marker in the margin; their offsets are UTF-16, as the contract counts, and after an edit the
+words are found again by what they say, nearest to where they were. The Comments panel takes the place where the chat
+docks: the page's comments, open ones first, each naming what it points at; choosing one brings it into view and opens
+its thread. Outside the mode the marks stay (an item's count, a section's count, the words' underline and marker) and
+still open their threads. In the mode the page's own links and buttons step aside until the mode is left.
+
 ## Session relay
 
 `SessionRelay` opens and initializes a viewer's connection to `/api/cockpit/sessions`. Use `call` with JSON
