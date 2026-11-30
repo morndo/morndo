@@ -42,7 +42,7 @@ struct LinkParsingTests {
 @MainActor struct LinkRoutingTests {
     private func app(open: String?, gtm: MockHub = .gtm(), dev: MockHub = .gtm()) -> AppModel {
         let options = LaunchOptions(hubURL: URL(string: "http://127.0.0.1:5001"), hubURLDev: URL(string: "http://127.0.0.1:5002"), viewer: nil, windowSize: nil, resetState: true, open: open)
-        return AppModel(options: options, store: MemoryStore(), makeHub: { $0.url.port == 5002 ? dev : gtm })
+        return AppModel(options: options, store: MemoryStore(), makeHub: { $0.url.port == 5002 ? dev : gtm }, display: .plain)
     }
 
     @Test func aLaunchLinkOpensTheDecision() async {
@@ -77,7 +77,7 @@ struct LinkParsingTests {
 
     @Test func aLinkToAModuleWithoutAHubSaysSo() async {
         let options = LaunchOptions(hubURL: URL(string: "http://127.0.0.1:5001"), hubURLDev: nil, viewer: nil, windowSize: nil, resetState: true, open: "dev/brief")
-        let model = AppModel(options: options, store: MemoryStore(), makeHub: { _ in MockHub.gtm() })
+        let model = AppModel(options: options, store: MemoryStore(), makeHub: { _ in MockHub.gtm() }, display: .plain)
         await model.start()
         #expect(model.module == .gtm)
         #expect(model.linkNotice != nil)

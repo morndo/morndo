@@ -10,7 +10,7 @@ import Testing
         let gtm = MockHub.gtm()
         let dev = MockHub.gtm()
         let options = LaunchOptions(hubURL: gtmURL, hubURLDev: devURL, viewer: viewer, windowSize: nil, resetState: true)
-        let model = AppModel(options: options, store: MemoryStore(), makeHub: { endpoint in endpoint.url == self.devURL ? dev : gtm })
+        let model = AppModel(options: options, store: MemoryStore(), makeHub: { endpoint in endpoint.url == self.devURL ? dev : gtm }, display: .plain)
         return (model, gtm, dev)
     }
 
@@ -27,7 +27,7 @@ import Testing
     @Test func theViewerIsPassedToTheHub() async {
         var seen: [String?] = []
         let options = LaunchOptions(hubURL: gtmURL, hubURLDev: nil, viewer: "lea-brandt", windowSize: nil, resetState: true)
-        let model = AppModel(options: options, store: MemoryStore(), makeHub: { endpoint in seen.append(endpoint.viewer); return MockHub.gtm() })
+        let model = AppModel(options: options, store: MemoryStore(), makeHub: { endpoint in seen.append(endpoint.viewer); return MockHub.gtm() }, display: .plain)
         await model.start()
         #expect(seen == ["lea-brandt"])
     }
@@ -46,7 +46,7 @@ import Testing
 
     @Test func aModuleWithoutAHubUrlCannotBeSwitchedTo() async {
         let options = LaunchOptions(hubURL: gtmURL, hubURLDev: nil, viewer: nil, windowSize: nil, resetState: true)
-        let model = AppModel(options: options, store: MemoryStore(), makeHub: { _ in MockHub.gtm() })
+        let model = AppModel(options: options, store: MemoryStore(), makeHub: { _ in MockHub.gtm() }, display: .plain)
         await model.start()
         #expect(model.availableModules == [.gtm])
     }
@@ -141,17 +141,17 @@ import Testing
         let store = MemoryStore()
         store.set(300.0, for: .sidebarWidth)
         let options = LaunchOptions(hubURL: gtmURL, hubURLDev: nil, viewer: nil, windowSize: nil, resetState: true)
-        let model = AppModel(options: options, store: store, makeHub: { _ in MockHub.gtm() })
+        let model = AppModel(options: options, store: store, makeHub: { _ in MockHub.gtm() }, display: .plain)
         #expect(model.sidebarWidth == 236)
         store.set(300.0, for: .sidebarWidth)
-        let remembered = AppModel(options: LaunchOptions(hubURL: gtmURL, hubURLDev: nil, viewer: nil, windowSize: nil, resetState: false), store: store, makeHub: { _ in MockHub.gtm() })
+        let remembered = AppModel(options: LaunchOptions(hubURL: gtmURL, hubURLDev: nil, viewer: nil, windowSize: nil, resetState: false), store: store, makeHub: { _ in MockHub.gtm() }, display: .plain)
         #expect(remembered.sidebarWidth == 300)
     }
 
     @Test func theSidebarWidthIsClampedAndRemembered() async {
         let store = MemoryStore()
         let options = LaunchOptions(hubURL: gtmURL, hubURLDev: nil, viewer: nil, windowSize: nil, resetState: true)
-        let model = AppModel(options: options, store: store, makeHub: { _ in MockHub.gtm() })
+        let model = AppModel(options: options, store: store, makeHub: { _ in MockHub.gtm() }, display: .plain)
         model.setSidebarWidth(100)
         #expect(model.sidebarWidth == 224)
         model.setSidebarWidth(500)

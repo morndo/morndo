@@ -24,7 +24,7 @@ import Testing
     @Test func itsBreadcrumbSaysHowManyWait() async {
         let hub = hub()
         let options = LaunchOptions(hubURL: URL(string: "http://127.0.0.1:5001")!, hubURLDev: nil, viewer: nil, windowSize: nil, resetState: true)
-        let model = AppModel(options: options, store: MemoryStore(), makeHub: { _ in hub })
+        let model = AppModel(options: options, store: MemoryStore(), makeHub: { _ in hub }, display: .plain)
         await model.start()
         model.navigate(to: .drafts)
         await model.loadCurrentPage()

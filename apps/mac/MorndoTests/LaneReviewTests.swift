@@ -26,8 +26,7 @@ struct LaneReviewTests {
     @Test func aFailedSendStaysWithTheLane() {
         let model = AppModel(
             options: LaunchOptions.parse(["--hub-url", "http://127.0.0.1:9", "--reset-state"]),
-            store: MemoryStore(), makeHub: { _ in MockHub() }
-        )
+            store: MemoryStore(), makeHub: { _ in MockHub() }, display: .plain)
         model.navigate(to: .lane("lane-orchard"))
         model.lane?.draft.text = "orchard note"
         _ = model.lane?.draft.begin()
@@ -67,8 +66,7 @@ struct LaneReviewTests {
         let attention = LaneAttention()
         let model = AppModel(
             options: LaunchOptions.parse(["--hub-url", "http://127.0.0.1:9", "--reset-state"]),
-            store: MemoryStore(), makeHub: { _ in MockHub() }
-        )
+            store: MemoryStore(), makeHub: { _ in MockHub() }, display: .plain)
         attention.prepare(model)
         #expect(UNUserNotificationCenter.current().delegate === attention)
     }
