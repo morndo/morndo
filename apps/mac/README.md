@@ -119,16 +119,18 @@ When the hub names no agent as a coding-agent lane's lead, the agent is the one 
 the engine `claude`); an engine this app does not know is named by its id as the hub sends it, never another engine's
 name (`LaneOverview.agentName`, `engineName`).
 
-Long conversations: the chat draws a lane's newest 24 turns, then a stretch of at most 48 that moves with you a dozen
-turns at a time: earlier ones come in as you near the top and as many of the latest let go at the bottom, and back, the
-lines you are on held where they are from the turns' measured heights (`TimelineWindow`); the stack is eager, so every
-turn it draws has its exact height. A tool row's words (an edit's line counts come from a diff) are worked out once per
-call and kept across the builds every streamed piece makes (`ToolSummaryCache`). The turning ring is turned by Core
-Animation (`MotionRing`), so a ring on screen costs the main thread nothing between frames.
+Long conversations: the chat draws a lane's newest 24 turns (a turn is one author's run of messages), then a stretch
+kept near 48 that moves with you a dozen turns at a time: earlier ones come in as you near the top, and the latest, out
+of sight below, let go in a move of their own; and back down. The lines you are on stay where they are, put back from
+the height each move adds or takes away (`TimelineWindow`); the stack is eager, so every turn it draws has its exact
+height. The lane keeps the conversation it built while nothing it is built from changes, and the view compares it by
+identity. A tool row's words (an edit's line counts come from a diff) are worked out once per call and kept across the
+builds every streamed piece makes (`ToolSummaryCache`). The turning ring is turned by Core Animation (`MotionRing`), so
+a ring on screen costs the main thread nothing between frames.
 
-Debug builds only: `MORNDO_DEBUG_PERF=<file>` writes the main run loop's busy portions (as Apple's hang reporting measures
-them) and timed steps to that file and as signposts (`PerfProbe`); `MORNDO_DEBUG_LONG_LANE=<n>` gives every session lane
-n made-up turns before its own; with either set, a Debug menu streams an answer into the open
+Debug builds only: `MORNDO_DEBUG_PERF=<file>` writes the main run loop's busy portions (as Apple's hang reporting
+measures them) and timed steps to that file and as signposts (`PerfProbe`); `MORNDO_DEBUG_LONG_LANE=<n>` gives every
+session lane n made-up turns before its own; with either set, a Debug menu streams an answer into the open
 lane (Control-Option-Command-L) and sweeps its conversation to the oldest turn and back (Control-Option-Command-W), and
 the debug script's steps `sweep`, `stream` (`stream:<words>` also types the words into the composer, a key every 60 ms)
 and `wait:<seconds>` do the same without automation (`MORNDO_DEBUG_DIR=-` draws nothing after each step).
@@ -139,11 +141,11 @@ gestures and the sweep, by keys and the window's coordinates (XCTest's accessibi
 turns). Typing while it streams is measured by the debug script's `stream:<words>`, without automation.
 
 The Manager (its sidebar row) is the mock-up's page: its intro, Everything in motion (every open lane, the most urgent
-first, with its topic or project, lead, state and next report; a lane's title and its topic open their pages), What lanes
-share, What you told it last (each ask with when, where and where it went, and Open), and "Tell the Manager what to do"
-at its foot, which files a lane as the brief's composer does. The Decide list is the mock-up's "Yours to decide" card:
-"4 open · about 10 minutes", each decision with its topic, when it is due and why it is yours, its title and what it is
-about (from the brief's card of it), Open brief and Approve; a settled one says how it was settled.
+first, with its topic or project, lead, state and next report; a lane's title and its topic open their pages), What
+lanes share, What you told it last (each ask with when, where and where it went, and Open), and "Tell the Manager what
+to do" at its foot, which files a lane as the brief's composer does. The Decide list is the mock-up's "Yours to decide"
+card: "4 open · about 10 minutes", each decision with its topic, when it is due and why it is yours, its title and what
+it is about (from the brief's card of it), Open brief and Approve; a settled one says how it was settled.
 
 The app draws its text without macOS's font smoothing, as the design does: it registers its own default
 `AppleFontSmoothing` 0 at launch (never the system's setting).
