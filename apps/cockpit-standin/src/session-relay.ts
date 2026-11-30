@@ -9,6 +9,12 @@ const SESSION_METHODS = new Set([
   "session.setModel", "session.setPermissionMode",
 ]);
 
+/** What the hub's relay refuses for a step-up (its `mayAct`): everything that acts on or types into a session. */
+const ACTING_METHODS = new Set([
+  "session.send", "session.answer", "session.interrupt", "session.input", "session.resize", "session.setModel", "session.setPermissionMode",
+]);
+const STEP_UP = -32052;
+
 type Subscription = { active: boolean; established: boolean; revoked: boolean; version: number };
 
 function object(value: unknown): value is Record<string, unknown> {
@@ -16,7 +22,11 @@ function object(value: unknown): value is Record<string, unknown> {
 }
 
 /** Relay one person's session calls over a dedicated, person-attributed daemon connection. */
-export function relaySessions(client: WebSocket, path: string | undefined, person: string, mayWork: (id: string) => boolean): () => void {
+export function relaySessions(
+  client: WebSocket, path: string | undefined, person: string, mayWork: (id: string) => boolean,
+  /** The auth mode's test control: while it holds, acting calls are refused for a step-up, as the hub refuses them. */
+  needsStepUp?: () => boolean,
+): () => void {
   const subscriptions = new Map<string, Subscription>();
   let upstream: SessionRpc | undefined;
   const end = (sessionId: string) => {
@@ -74,6 +84,10 @@ export function relaySessions(client: WebSocket, path: string | undefined, perso
     const id = value.id as Request["id"];
     const hasId = Object.hasOwn(value, "id");
     const error = (code: number, message: string) => { if (hasId) fail(id, code, message); };
+    if (needsStepUp?.() && ACTING_METHODS.has(method)) {
+      if (hasId) reply({ jsonrpc: "2.0", id: id ?? null, error: { code: STEP_UP, message: "This needs a fresh passkey.", data: { code: "step_up_required" } } });
+      return;
+    }
     const forbidden = () => error(-32050, "This person cannot use that session.");
     if (method !== "initialize" && !SESSION_METHODS.has(method)) { error(-32601, "Unknown method."); return; }
     if (value.params != null && !object(value.params)) { error(-32602, "params must be an object."); return; }

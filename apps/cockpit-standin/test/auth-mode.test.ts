@@ -204,6 +204,29 @@ describe("the stand-in's auth mode", () => {
     });
   });
 
+  it("asks for a step-up on the relay's acting calls while the control is set, and not on reads", async () => {
+    const base = await standin(true);
+    const token = await signIn(base);
+    const relay = await socket(base, "/api/cockpit/sessions", bearer(token));
+    const answers: unknown[] = [];
+    relay.ws?.on("message", data => { answers.push(JSON.parse(String(data))); });
+    const ask = (id: number, method: string) => relay.ws?.send(JSON.stringify({ jsonrpc: "2.0", id, method, params: { sessionId: "fixture-session", cols: 80, rows: 24 } }));
+    await call(`${base}/__auth/step-up-next`, { method: "POST" });
+    ask(1, "session.resize");
+    ask(2, "session.send");
+    ask(3, "session.get");
+    await new Promise(resolve => setTimeout(resolve, 300));
+    relay.ws?.close();
+    const byId = (id: number) => answers.find(a => (a as { id?: number }).id === id) as { error?: { code: number; data?: { code?: string } } } | undefined;
+    expect({
+      resize: [byId(1)?.error?.code, byId(1)?.error?.data?.code],
+      send: [byId(2)?.error?.code, byId(2)?.error?.data?.code],
+      readIsNotAStepUp: byId(3)?.error?.code !== -32052,
+    }, "acting calls need the passkey, as the hub's relay asks").toEqual({
+      resize: [-32052, "step_up_required"], send: [-32052, "step_up_required"], readIsNotAStepUp: true,
+    });
+  });
+
   it("signs out with the bearer: ok, its sockets close 4401, ok again, and the token is refused from then on", async () => {
     const base = await standin(true);
     const token = await signIn(base);
