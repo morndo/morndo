@@ -1,7 +1,8 @@
-// The manager switch, both ways, against the real daemon. The Claude CLI is MORNDO_CLAUDE_BIN when
-// that is set, and the stand-in otherwise. With the stand-in, the queue checks stay as they are and the
-// folder-trust keys are rehearsed. With a real CLI, the same drill also keeps a made-up word across both
-// directions and accepts a second note while a question is open. The first step is the command.
+// The manager switch, both ways, against the real daemon. The CLI is MORNDO_CLAUDE_BIN when that is set,
+// and the stand-in otherwise. With the stand-in, the queue checks stay as they are and the folder-trust
+// keys are rehearsed. With a real CLI, the window's first instruction and the question after the way back
+// are deliveries to the manager lane. The drill keeps a made-up word across both directions and accepts a
+// second note while a question is open. The first step is the command.
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -17,8 +18,9 @@ import { sessionsBin } from "./bin.ts";
 import { claudeWrapper, nextSessionEvent, pathWithSessiond, startRealSessiond, type LiveDaemon } from "./daemon.ts";
 import { resumed, runsOf } from "./manager-office.ts";
 import {
-  ASK_TOOL, ASK_WORD, WAITING_NOTE, WORD, askedQuestion, askPaneForWord, bothHandled,
-  claudeEnvNames, openRealWindow, openStandInWindow, paneScreen, replyText, reportCliFolders, sessionReady, watchSession, type SessionWatch,
+  ASK_TOOL, ASK_WORD, PANE_ASK, REMEMBER, WAITING_NOTE, WORD, askedQuestion, bothHandled,
+  claudeEnvNames, deliverToManager, managerSessionId, openRealWindow, openStandInWindow, paneScreen,
+  readyRealPane, repliedOk, replyText, reportCliFolders, sessionReady, watchSession, wordBelowQuestion, type SessionWatch,
 } from "./manager-switch-live.ts";
 
 const NODE = "pc";
@@ -230,9 +232,19 @@ describe("the manager switch command", () => {
     });
     await agent.waitOnline();
     const lane = CLAUDE_BIN
-      ? await openRealWindow(tmux, fleet.client, NODE, agent.home, CLAUDE_BIN)
+      ? await openRealWindow(tmux, agent.home, CLAUDE_BIN)
       : await openStandInWindow(tmux, fleet.client, NODE, agent.home);
     shellLane(tmux, { window: "keep", session: "qa" });
+    if (CLAUDE_BIN) {
+      const logPath = join(agent.home, "agent.log");
+      await untilShown("the manager window is listed", async () => {
+        const named = (await fleet.client.lanes()).filter((l) => l.name === "manager");
+        return named.length === 1 && named[0]?.conflict === false;
+      }, 20_000);
+      await deliverToManager(fleet.client, tmux, lane.paneId, logPath, "hub:switch-remember", REMEMBER);
+      await untilShown("the reply OK", () => repliedOk(paneScreen(tmux, lane.paneId)), 120_000);
+      lane.sessionId = await untilShown("the pane's session id", () => managerSessionId(fleet.client, NODE), 60_000);
+    }
     const sessionId = lane.sessionId ?? "";
     started.sessionId = sessionId;
     expect(sessionId).toMatch(/^[0-9a-f-]{36}$/);
@@ -340,7 +352,12 @@ describe("the manager switch command", () => {
     await untilShown("the input box", () => {
       try { return tmux.run("capture-pane", "-p", "-t", "qa:manager").includes("❯"); } catch { return false; }
     }, 20_000);
-    if (CLAUDE_BIN) await askPaneForWord(tmux, "qa:manager");
+    if (CLAUDE_BIN) {
+      const logPath = join(agent.home, "agent.log");
+      await readyRealPane(tmux, "qa:manager");
+      await deliverToManager(fleet.client, tmux, "qa:manager", logPath, "hub:switch-pane-ask", PANE_ASK);
+      await untilShown("the word on the pane", () => wordBelowQuestion(paneScreen(tmux, "qa:manager")), 120_000);
+    }
     const typed = await fleet.client.deliver({ id: "hub:switch-queued", lane: "manager", text: "the queued line" });
     expect(["queued", "typed", "delivered"]).toContain(typed.state);
     if (!CLAUDE_BIN) {
