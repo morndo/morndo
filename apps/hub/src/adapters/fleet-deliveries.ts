@@ -87,10 +87,20 @@ export function fleetDeliveries(client: FleetClient, now: () => number = Date.no
       if (d.commentRoute) {
         // A session send and a queued window delivery use separate idempotency stores. Keep retries on
         // the first transport, including across hub restarts and Manager moves.
-        const target = session && workerId ? workerId : "window";
+        const target = workerId;
         const previous = d.commentRoute.target;
+        if (target === null) { unstored.add(d.id); return { ok: false, inDoubt: true }; }
         if (previous !== "unbound" && previous !== target) return { ok: false, inDoubt: true };
         if (previous === "unbound") d.commentRoute.bind(target);
+        // Address a window by worker id. The fleet's lane-name endpoint may have switched to a session since lanes().
+        if (!session) {
+          try { return answered(await client.deliver({ id: d.id, workerId: target, text: d.text, ...(d.ttlMs === undefined ? {} : { ttlMs: d.ttlMs }) })); }
+          catch (e) {
+            const result = failed(e);
+            if (!result.ok && "refused" in result && previous === "unbound") d.commentRoute.release(target);
+            return result;
+          }
+        }
       }
       if (session) {
         try {
@@ -104,6 +114,7 @@ export function fleetDeliveries(client: FleetClient, now: () => number = Date.no
             const error = isRecord(value) && isRecord(value.error) ? value.error : null;
             const detail = error !== null && isRecord(error.detail) ? error.detail : null;
             const notRunning = detail?.rpcCode === -32003;
+            if (error?.executed === "no" && d.commentRoute?.target === "unbound" && workerId) d.commentRoute.release(workerId);
             if (notRunning) { unstored.add(d.id); return { ok: false, inDoubt: true }; }
             if (!error || error.executed !== "no") { sessionDoubt.add(d.id); return { ok: false, inDoubt: true }; }
             return { ok: false, refused: REFUSAL_CODES.has(String(error.code)) ? error.code as ErrorCode : "bad_args" };
@@ -112,7 +123,11 @@ export function fleetDeliveries(client: FleetClient, now: () => number = Date.no
           sessionSent.set(d.id, at);
           sessionLanes.set(d.lane, at);
           return answered({ id: d.id, node: session.node, target: { lane: d.lane }, state: "delivered", queuedAt: at, notAfter: at });
-        } catch (e) { return failed(e); }
+        } catch (e) {
+          const result = failed(e);
+          if (!result.ok && "refused" in result && d.commentRoute?.target === "unbound" && workerId) d.commentRoute.release(workerId);
+          return result;
+        }
       }
       // The name was a session and is not one claimant now (gone, or not a single pane). Hold the row. A single
       // pane is the window again: a new id is pasted, an id already delivered above is not.

@@ -1349,6 +1349,7 @@ export function startHttp(p: {
   }
   const comments = new CockpitComments({
     store: p.store, now: clock, author: principal,
+    anchorsReady: () => observation.completeLook,
     page: page => redactFeed(commentPage(page)) as CommentPageView | undefined,
     recipient: (page, target, override) => {
       if (override === "manager") return managerDestination;
@@ -1382,13 +1383,16 @@ export function startHttp(p: {
       if (!lane || lane.offline || observation.conflicted(lane.id)) return false;
       if (worker && (lane.id !== worker.id || lane.name !== worker.name)) return false;
       if (directManagerId && lane.id !== directManagerId) return false;
-      if (!worker && !directManagerId) bindManager(lane.id);
+      const firstDirectManager = !worker && !directManagerId;
+      if (firstDirectManager) bindManager(lane.id);
       const session = parseSessionLaneId(lane.id);
       if (session) {
         const sent = await sessionLanes?.op(session.node, "session.send", { sessionId: session.sessionId, text }, { key: id });
+        if (firstDirectManager && (!sent || (!sent.ok && sent.executed === "no"))) bindManager(null);
         return sent?.ok === true && { workerId: lane.id };
       }
       const result = await steering.sendComment(lane.id, lane.name, id, text, { endpointId, sessionId }, createdAt);
+      if (firstDirectManager && !result.ok && result.problem !== "duplicate" && result.problem !== "uncertain") bindManager(null);
       return result.ok || result.problem === "duplicate";
     },
     publish: event => offerCockpitEvent(cockpitFeed.comment(event)),

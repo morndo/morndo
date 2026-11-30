@@ -253,7 +253,7 @@ export class SessionFollow {
       this.#ringBytes -= dropped.bytes;
     }
     this.#lastSeq = seq;
-    if (this.#snapshot !== null) this.#apply(env.event, !gap && !this.#refreshing, Date.parse(env.at));
+    if (this.#snapshot !== null) this.#apply(env.event, !gap && !this.#refreshing);
     for (const s of [...this.#sinks]) {
       if (!s.live || s.done) continue;
       if (s.next === seq) { s.next = seq + 1; safely(() => s.sink.event(env)); }
@@ -268,7 +268,7 @@ export class SessionFollow {
   }
 
   // What an event changes in the open actions, the state, and the conversation.
-  #apply(event: Record<string, unknown>, notify = true, at = this.#now()): void {
+  #apply(event: Record<string, unknown>, notify = true): void {
     if (event.type === "action.requested" && isRecord(event.action) && typeof event.action.actionId === "string") {
       this.#pending.set(event.action.actionId, event.action as PendingAction);
     } else if (event.type === "action.resolved" && typeof event.actionId === "string") {
@@ -276,7 +276,7 @@ export class SessionFollow {
     } else if (event.type === "state" && typeof event.state === "string") {
       this.#state = event.state;
     } else if (event.type === "item.completed") {
-      this.#keepLine(event.item, Number.isFinite(at) ? at : this.#now(), notify);
+      this.#keepLine(event.item, this.#now(), notify);
     }
   }
 

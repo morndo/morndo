@@ -245,9 +245,10 @@ switch (cmd) {
     const lock = !fleet && config.paneLock ? paneLock(config.paneLock) : null;
     const typist: Tmux = !lock ? ports.tmux : {
       ...ports.tmux,
-      send: async (id, text, key) => {
-        if (id !== managerPane()) return ports.tmux.send(id, text, key);
-        const r = await lock(() => ports.tmux.send(id, text, key));
+      send: async (id, text, key, expectedName) => {
+        const type = () => ports.tmux.send(id, text, key, expectedName);
+        if (id !== managerPane()) return type();
+        const r = await lock(type);
         return r === "busy" ? { problem: "busy", typedAt: Date.now() } : r;
       },
     };

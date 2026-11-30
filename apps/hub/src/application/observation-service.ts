@@ -67,6 +67,7 @@ export class ObservationService {
   #timer: NodeJS.Timeout | null = null;
   #stopped = false;
   #busy = false;
+  #completeLook = false;
   #now: () => number;
   #sessions: Sessions | null;
   #transcripts: TranscriptSource | null;
@@ -106,6 +107,8 @@ export class ObservationService {
 
   // The hub's session lanes join the roster from the next poll on (the HTTP adapter makes them, after this service).
   attachSessionLanes(lanes: SessionLaneRows): void { this.#sessionLanes = lanes; }
+
+  get completeLook(): boolean { return this.#completeLook; }
 
   history(id: string, n = 150): Message[] { return this.#followed.get(id)?.conversation.latest(n) ?? []; }
   // A session lane is not transcript-followed: the board reads its open actions from the session lanes themselves.
@@ -209,6 +212,7 @@ export class ObservationService {
   async poll(): Promise<{ complete: boolean }> {
     if (this.#busy) return { complete: false };
     this.#busy = true;
+    this.#completeLook = false;
     try {
       const now = this.#now();
       const listing = await this.#list();
@@ -254,7 +258,8 @@ export class ObservationService {
         const m = watching === null ? undefined : newMessages.get(watching);
         if (watching !== null && m?.length) l.messages(watching, m);
       }
-      return { complete: this.#fleet === "ok" && inTime };
+      this.#completeLook = this.#fleet === "ok" && inTime;
+      return { complete: this.#completeLook };
     } finally {
       this.#busy = false;
     }
