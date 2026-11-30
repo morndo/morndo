@@ -237,7 +237,7 @@ export function fleetPorts(client: FleetClient, o: { files: LocalFileStore | nul
       }));
       return out;
     },
-    async send(id, text, key) {
+    async send(id, text, key, expectedName) {
       const refused = (problem: SendOutcome["problem"]): SendOutcome => ({ problem, typedAt: 0 });
       const ref = parseWorkerId(id);
       if (!ref) return refused("no_pane");
@@ -245,6 +245,7 @@ export function fleetPorts(client: FleetClient, o: { files: LocalFileStore | nul
       try { pane = await paneOf(id); }
       catch (e) { if (e instanceof FleetUnavailable) return refused("node_offline"); throw e; }   // nothing was sent yet
       if (!pane) { const s = view.status(ref.node); return refused(s === "offline" || s === "stale" ? "node_offline" : "no_pane"); }
+      if (expectedName !== undefined && pane.window !== expectedName) return refused("no_pane");
       const expectOf = (p: Pane): Expect => ({ server: ref.server, window: p.window, ...(p.sessionId !== undefined ? { sessionId: p.sessionId } : {}) });
       const sendTo = (p: Pane) => client.op({ workerId: id }, "pane.send", { workerId: id, text, expect: expectOf(p) }, { key: hubKey(key), timeoutMs: t.sendMs });
       let r: OpAnswer<"pane.send">;

@@ -64,7 +64,10 @@ export function fleetDeliveries(client: FleetClient, now: () => number = Date.no
         named = lanes.filter(lane => lane.name === d.lane);
         if (named.length > 1 || named.some(lane => lane.conflict)) return { ok: false, refused: "lane_conflict" };
         workerId = named[0]?.workerId ?? null;
-      } catch { workerId = null; }
+      } catch {
+        if (d.commentRoute) { unstored.add(d.id); return { ok: false, inDoubt: true }; }
+        workerId = null;
+      }
       const session = workerId === null ? null : parseSessionLaneId(workerId);
       if (fresh(sessionSent, d.id)) {
         const at = now();
@@ -80,6 +83,14 @@ export function fleetDeliveries(client: FleetClient, now: () => number = Date.no
         } catch (e) {
           if (!(e instanceof FleetMismatch)) return failed(e);
         }
+      }
+      if (d.commentRoute) {
+        // A session send and a queued window delivery use separate idempotency stores. Keep retries on
+        // the first transport, including across hub restarts and Manager moves.
+        const target = session && workerId ? workerId : "window";
+        const previous = d.commentRoute.target;
+        if (previous !== "unbound" && previous !== target) return { ok: false, inDoubt: true };
+        if (previous === "unbound") d.commentRoute.bind(target);
       }
       if (session) {
         try {

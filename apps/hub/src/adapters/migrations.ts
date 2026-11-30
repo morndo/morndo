@@ -402,6 +402,16 @@ export const MIGRATIONS: readonly Migration[] = [
       );
     `),
   },
+  {
+    version: 35,
+    name: "track comment anchor changes and pin Manager comment deliveries",
+    compat: "additive",
+    up: db => {
+      if (!hasColumn(db, "cockpit_comments", "words_changed")) db.exec("ALTER TABLE cockpit_comments ADD COLUMN words_changed INTEGER NOT NULL DEFAULT 0");
+      if (!hasColumn(db, "cockpit_comment_outbox", "direct_manager_id")) db.exec("ALTER TABLE cockpit_comment_outbox ADD COLUMN direct_manager_id TEXT");
+      if (!hasColumn(db, "manager_deliveries", "comment_target")) db.exec("ALTER TABLE manager_deliveries ADD COLUMN comment_target TEXT");
+    },
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

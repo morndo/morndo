@@ -188,7 +188,7 @@ export class SteeringService {
 
   /** Type a comment already accepted by a cockpit command, under the outbox's stable key. */
   async sendComment(
-    workerId: string, key: string, text: string, sender: { endpointId: string; sessionId: string }, now: number,
+    workerId: string, workerName: string, key: string, text: string, sender: { endpointId: string; sessionId: string }, now: number,
   ): Promise<SendResult> {
     const body = pasteText(text);
     const audit = (at = now): AccessEvent => ({
@@ -202,7 +202,7 @@ export class SteeringService {
       if (settled) return settled;
     }
     if (!this.#store.startSend(key, now)) return { ok: false, problem: "uncertain" };
-    return this.#type(key, workerId, body, audit);
+    return this.#type(key, workerId, body, audit, workerName);
   }
 
   // A send in doubt is settled with its node first; then the send is judged on arrival and typed.
@@ -372,14 +372,14 @@ export class SteeringService {
     };
   }
 
-  async #type(key: string, workerId: string, body: string, audit: () => AccessEvent): Promise<SendResult> {
+  async #type(key: string, workerId: string, body: string, audit: () => AccessEvent, expectedName?: string): Promise<SendResult> {
     let outcome: SendOutcome;
     // A throw may come after the paste: the row stays "started", so a repeat (here, or after a restart) is uncertain
     // and nothing is typed twice. A node that may have typed it (SendInDoubt) is "uncertain" at once, the hub's 409, so
     // the app says "may have been sent" and Check again asks the node (spec §3.1, §7; final review I1: a 500 read as
     // "Not sent", which invites typing it again by hand). Any other throw is passed on (a 500); a repeat that was waiting
     // gets the same outcome.
-    try { outcome = await this.#tmux.send(workerId, body, key); }
+    try { outcome = expectedName === undefined ? await this.#tmux.send(workerId, body, key) : await this.#tmux.send(workerId, body, key, expectedName); }
     catch (e) {
       if (!(e instanceof SendInDoubt)) { log.warn(`send to ${workerId} failed while typing; a repeat will be uncertain`, e); throw e; }
       keepInDoubt(this.#store, key, e);                                           // the store a repeat asks, and how far it was

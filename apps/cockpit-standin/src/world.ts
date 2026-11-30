@@ -495,6 +495,7 @@ export class World {
     const used = this.usedTodayFingerprint();
     const schedules = this.scheduleSnapshot();
     const effect = this.run(command, viewer);
+    effect.events.push(...this.refreshCommentAnchors());
     if (this.usedTodayFingerprint() !== used && !effect.events.some(event => event.type === "decisionRight.changed")) {
       effect.events.push({ type: "decisionRight.changed" });
     }
@@ -668,7 +669,7 @@ export class World {
 
   private commentView(record: { thread: CommentView; source?: string }, page: CommentPageView | undefined): CommentView {
     const { thread, source } = record;
-    return { ...thread, wordsChanged: source !== undefined && source !== commentWordsText(page, thread.target) };
+    return { ...thread, wordsChanged: thread.wordsChanged || (source !== undefined && source !== commentWordsText(page, thread.target)) };
   }
 
   private commentCommand(command: CommentCommand, viewer: Actor): Effect {
@@ -681,8 +682,11 @@ export class World {
       const source = commentWordsText(page, target);
       if (!validCommentSelection(target)) throw new Problem("badRequest", "The word selection must match its UTF-16 range.");
       if (target.kind !== "section" && !item) throw missing("item");
-      if (target.kind === "words" && source?.slice(target.words.start, target.words.end) !== target.words.quote) {
-        throw new Problem("conflict", "The selected words changed. Select them again.");
+      if (target.kind === "words") {
+        if (source === undefined) throw missing("selected field");
+        if (source.slice(target.words.start, target.words.end) !== target.words.quote) {
+          throw new Problem("conflict", "The selected words changed. Select them again.");
+        }
       }
       const lane = item?.laneId ? this.lanes.get(item.laneId) : undefined;
       const manager = blankActor("Manager");
@@ -730,6 +734,19 @@ export class World {
       const thread = this.comments.get(answer.id)?.thread;
       if (!thread || thread.state === "resolved") continue;
       thread.messages.push({ id: `cm-${randomUUID()}`, author: thread.recipient, at: this.now, text: answer.text });
+      events.push({ type: "comment.changed", page: thread.page, commentId: thread.id });
+    }
+    return events;
+  }
+
+  private refreshCommentAnchors(): Event[] {
+    const events: Event[] = [];
+    for (const record of this.comments.values()) {
+      const { source, thread } = record;
+      if (source === undefined || thread.wordsChanged) continue;
+      const page = this.commentPage(thread.page, this.owner, true);
+      if (source === commentWordsText(page, thread.target)) continue;
+      thread.wordsChanged = true;
       events.push({ type: "comment.changed", page: thread.page, commentId: thread.id });
     }
     return events;
@@ -3416,6 +3433,7 @@ export class World {
     if (Date.parse(at) <= Date.parse(this.now)) return [];
     const schedules = this.scheduleSnapshot();
     const events = this.tick(at);
+    events.push(...this.refreshCommentAnchors());
     events.push(...this.scheduleEvents(schedules, events));
     return events;
   }

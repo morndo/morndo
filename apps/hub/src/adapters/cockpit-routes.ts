@@ -31,6 +31,7 @@ export type CockpitHttp = {
   headers: Record<string, string>;
   command: (body: Record<string, unknown>, key: string | null) => Promise<CommandOutcome>;
   comments: CockpitComments;
+  commentWritesReady: () => boolean;
 };
 
 export function handleCockpit(req: IncomingMessage, res: ServerResponse, path: string, http: CockpitHttp): void {
@@ -183,6 +184,7 @@ async function runAction(req: IncomingMessage, res: ServerResponse, http: Cockpi
     const type = isRecord(body) && typeof body.type === "string" ? body.type : "";
     const key = headerText(req, "idempotency-key");
     if (isCommentCommand(type)) {
+      if (!http.commentWritesReady()) return refuse(res, { ...http.headers, "Retry-After": "1" }, 503, "internal", "The hub is updating.");
       const command = validate<CommentCommand>("Command", body);
       if (!command.ok) {
         return refuse(res, http.headers, 400, "badRequest", "The comment command is invalid.");
