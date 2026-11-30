@@ -11,7 +11,7 @@
 //! same seq, so the session recovers and a replay has no gap.
 
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufRead, BufReader, Seek, SeekFrom, Write};
+use std::io::{self, BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -37,7 +37,16 @@ struct LineRef<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     ko: Option<LogCursor>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    cp: Option<Value>,
+    cp: Option<&'a Value>,
+}
+
+/// The line of a batch without events: only its cursor and checkpoint.
+#[derive(Serialize)]
+struct LineRef0<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ko: Option<LogCursor>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cp: Option<&'a Value>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -185,6 +194,8 @@ pub struct EventLog {
     last_seq: u64,
     length: u64,
     index: Vec<(u64, u64)>,
+    /// A failed write could not be cut back off the file: the next append cuts it first.
+    torn: bool,
 }
 
 fn corrupt(message: String) -> io::Error {
@@ -291,6 +302,7 @@ impl EventLog {
             last_seq: recovered.last_seq,
             length: at,
             index,
+            torn: false,
         };
         Ok((log, recovered))
     }
@@ -300,25 +312,38 @@ impl EventLog {
         self.last_seq
     }
 
-    /// Appends a batch in one write and returns its events with their seqs.
-    pub fn append(&mut self, batch: Batch) -> io::Result<Vec<EventEnvelope>> {
+    /// Appends a batch in one write and returns its events with their seqs. A write that fails leaves the file as it
+    /// was and spends no seq.
+    pub fn append(&mut self, mut batch: Batch) -> io::Result<Vec<EventEnvelope>> {
         Ok(self
-            .append_indexed(batch)?
+            .append_kept(&mut batch)?
             .into_iter()
             .map(|(envelope, _)| envelope)
             .collect())
     }
 
     /// Like [`EventLog::append`], and tells where each event's line was written.
-    pub fn append_indexed(&mut self, batch: Batch) -> io::Result<Vec<(EventEnvelope, EventPos)>> {
+    pub fn append_indexed(
+        &mut self,
+        mut batch: Batch,
+    ) -> io::Result<Vec<(EventEnvelope, EventPos)>> {
+        self.append_kept(&mut batch)
+    }
+
+    /// Like [`EventLog::append_indexed`], and a batch the write fails for is left whole in `batch`, to be written
+    /// again. A failed write is cut back off the file, so a short write never leaves a torn line behind; when even
+    /// that fails, the next append cuts it first and writes nothing until it has.
+    pub fn append_kept(&mut self, batch: &mut Batch) -> io::Result<Vec<(EventEnvelope, EventPos)>> {
+        if self.torn {
+            self.file.set_len(self.length)?;
+            self.torn = false;
+        }
         let mut bytes = Vec::new();
-        let mut envelopes = Vec::with_capacity(batch.events.len());
+        let mut places = Vec::with_capacity(batch.events.len());
         let count = batch.events.len();
-        let mut cursor = batch.cursor;
-        let mut checkpoint = batch.checkpoint;
         let mut seq = self.last_seq;
         let mut new_index = Vec::new();
-        for (i, (at, event)) in batch.events.into_iter().enumerate() {
+        for (i, (at, event)) in batch.events.iter().enumerate() {
             seq += 1;
             let start = bytes.len();
             if seq % INDEX_EVERY == 1 {
@@ -327,52 +352,61 @@ impl EventLog {
             let last = i + 1 == count;
             let line = LineRef {
                 seq,
-                at: &at,
-                event: &event,
-                ko: if last { cursor.take() } else { None },
-                cp: if last { checkpoint.take() } else { None },
+                at,
+                event,
+                ko: if last { batch.cursor } else { None },
+                cp: if last {
+                    batch.checkpoint.as_ref()
+                } else {
+                    None
+                },
             };
             serde_json::to_writer(&mut bytes, &line).map_err(io::Error::other)?;
             bytes.push(b'\n');
-            let pos = EventPos {
+            places.push(EventPos {
                 offset: self.length + start as u64,
                 len: (bytes.len() - start) as u32,
-            };
-            envelopes.push((
-                EventEnvelope {
-                    session_id: self.session_id.clone(),
-                    seq,
-                    at,
-                    event,
-                },
-                pos,
-            ));
+            });
         }
-        if cursor.is_some() || checkpoint.is_some() {
+        if count == 0 && (batch.cursor.is_some() || batch.checkpoint.is_some()) {
             serde_json::to_writer(
                 &mut bytes,
-                &Line {
-                    seq: None,
-                    at: None,
-                    event: None,
-                    ko: cursor,
-                    cp: checkpoint,
+                &LineRef0 {
+                    ko: batch.cursor,
+                    cp: batch.checkpoint.as_ref(),
                 },
             )
             .map_err(io::Error::other)?;
             bytes.push(b'\n');
         }
         if bytes.is_empty() {
-            return Ok(envelopes);
+            return Ok(Vec::new());
         }
-        (&self.file).write_all(&bytes)?;
-        if batch.durable {
-            self.file.sync_data()?;
+        if let Err(error) = crate::disk::append(&self.file, &self.path, &bytes, batch.durable) {
+            // part of the batch may be in the file: take it back off, so the next write starts on a whole line
+            self.torn = self.file.set_len(self.length).is_err();
+            return Err(error);
         }
         self.length += bytes.len() as u64;
+        let first = self.last_seq + 1;
         self.last_seq = seq;
         self.index.extend(new_index);
-        Ok(envelopes)
+        Ok(std::mem::take(&mut batch.events)
+            .into_iter()
+            .zip(places)
+            .enumerate()
+            .map(|(i, ((at, event), pos))| {
+                (
+                    EventEnvelope {
+                        session_id: self.session_id.clone(),
+                        seq: first + i as u64,
+                        at,
+                        event,
+                    },
+                    pos,
+                )
+            })
+            .collect())
     }
 
     /// The events with seqs from `from` to `to`, both included, read back from disk.

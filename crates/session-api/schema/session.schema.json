@@ -2247,6 +2247,13 @@
             "null"
           ]
         },
+        "recordError": {
+          "description": "Set while the daemon cannot write the session's record (a full or failing disk), and why. Meanwhile nothing the\nsession did is answered as done, nothing more is read from its process, and a message, an answer, an interrupt,\na model or mode change and a restart are refused; it carries on by itself once the disk takes the record again.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "sessionId": {
           "description": "The session's id, a UUID. For a claude session it is also Claude Code's session id.",
           "type": "string"

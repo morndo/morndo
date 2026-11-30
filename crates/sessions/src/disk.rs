@@ -1,0 +1,58 @@
+//! One append to a log file (the daemon's event log, a keeper's log), and the test seam that makes an append fail.
+//!
+//! The seam exists in debug builds only: while a file named `<log>.fault` sits beside a log, every append to that log
+//! fails as the file's first word says: `enospc` before anything is written, `short` after half the bytes are written
+//! (a short write), `sync` once everything is written, at the flush (EIO). A release build has no seam.
+
+use std::fs::File;
+use std::io::{self, Write};
+use std::path::Path;
+
+/// How the seam makes an append fail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fault {
+    NoSpace,
+    Short,
+    Sync,
+}
+
+#[cfg(debug_assertions)]
+fn injected(log: &Path) -> Option<Fault> {
+    let mut name = log.file_name()?.to_os_string();
+    name.push(".fault");
+    let text = std::fs::read_to_string(log.with_file_name(name)).ok()?;
+    match text.split_whitespace().next()? {
+        "enospc" => Some(Fault::NoSpace),
+        "short" => Some(Fault::Short),
+        "sync" => Some(Fault::Sync),
+        _ => None,
+    }
+}
+
+#[cfg(not(debug_assertions))]
+fn injected(_: &Path) -> Option<Fault> {
+    None
+}
+
+/// Writes `bytes` at the end of `file`, the log at `path`, and with `durable` flushes them to the disk. An error may
+/// leave part of `bytes` written: the caller cuts the file back.
+pub(crate) fn append(file: &File, path: &Path, bytes: &[u8], durable: bool) -> io::Result<()> {
+    let mut file = file;
+    match injected(path) {
+        Some(Fault::NoSpace) => return Err(io::Error::from_raw_os_error(libc::ENOSPC)),
+        Some(Fault::Short) => {
+            file.write_all(&bytes[..bytes.len() / 2])?;
+            return Err(io::Error::from_raw_os_error(libc::ENOSPC));
+        }
+        Some(Fault::Sync) => {
+            file.write_all(bytes)?;
+            return Err(io::Error::from_raw_os_error(libc::EIO));
+        }
+        None => {}
+    }
+    file.write_all(bytes)?;
+    if durable {
+        file.sync_data()?;
+    }
+    Ok(())
+}

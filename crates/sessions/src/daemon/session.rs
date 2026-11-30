@@ -215,11 +215,57 @@ enum AfterCatchUp {
 
 impl AfterCatchUp {
     fn refuse(self, message: &str) {
+        self.refuse_with(err(ErrorCode::NotRunning, message));
+    }
+
+    fn refuse_with(self, error: ErrorObject) {
         let (Self::Send(_, _, reply) | Self::Answer(_, _, reply) | Self::Interrupt(_, reply)) =
             self;
-        let _ = reply.send(Err(err(ErrorCode::NotRunning, message)));
+        let _ = reply.send(Err(error));
     }
 }
+
+/// A batch on its way to the event log, with the replies that wait for it to be there.
+#[derive(Default)]
+struct Job {
+    events: Vec<(Timestamp, Event)>,
+    cursor: Option<LogCursor>,
+    durable: bool,
+    force: bool,
+    acks: Vec<(Reply, Value)>,
+}
+
+impl Job {
+    /// Puts a later batch behind this one: the log takes them in order, as one write.
+    fn merge(&mut self, later: Job) {
+        self.events.extend(later.events);
+        if later.cursor.is_some() {
+            self.cursor = later.cursor;
+        }
+        self.durable |= later.durable;
+        self.force |= later.force;
+        self.acks.extend(later.acks);
+    }
+}
+
+/// A batch the event log refused (a full or failing disk), held whole until it takes it.
+struct Stall {
+    job: Job,
+    pause: Duration,
+    retry_at: tokio::time::Instant,
+}
+
+/// What a held batch puts off until it is on disk.
+enum AfterStall {
+    /// The keeper is gone: read its log to the end, then end the session, for this reason, if the log does not.
+    LinkClosed(&'static str),
+    /// An incompatible keeper was stopped; the notice is what the session's history says.
+    IncompatibleEnded(String),
+}
+
+/// The first wait before a refused batch is written again; each wait doubles, up to the second.
+const REWRITE_FIRST: Duration = Duration::from_millis(100);
+const REWRITE_MOST: Duration = Duration::from_secs(5);
 
 /// The answer to `session.interrupt`.
 fn stopped(outcome: InterruptOutcome) -> Value {
@@ -290,6 +336,12 @@ struct Actor {
     handshake_deadline: Option<tokio::time::Instant>,
     cmd_tx: mpsc::UnboundedSender<Cmd>,
     msg_tx: mpsc::Sender<KeeperMsg>,
+    /// The batch the event log refused, held until the disk takes it. Meanwhile nothing more is read from the keeper.
+    stall: Option<Stall>,
+    /// Why the session cannot write its record, while it cannot.
+    record_error: Option<String>,
+    /// What waits for the held batch to be written, in order.
+    after_stall: Vec<AfterStall>,
 }
 
 fn initial_info(meta: &Meta) -> SessionInfo {
@@ -314,6 +366,7 @@ fn initial_info(meta: &Meta) -> SessionInfo {
         }),
         account: meta.account.clone(),
         waiting_since: None,
+        record_error: None,
     }
 }
 
@@ -421,6 +474,9 @@ pub async fn create(
         handshake_deadline: None,
         cmd_tx: cmd_tx.clone(),
         msg_tx,
+        stall: None,
+        record_error: None,
+        after_stall: Vec::new(),
     };
     let engine = actor.meta.engine;
     actor.start_deadline = Some(tokio::time::Instant::now() + START_GATE);
@@ -542,6 +598,9 @@ pub async fn recover(ctx: Arc<Context>, dir: SessionDir) -> anyhow::Result<Sessi
         handshake_deadline: None,
         cmd_tx: cmd_tx.clone(),
         msg_tx,
+        stall: None,
+        record_error: None,
+        after_stall: Vec::new(),
     };
     actor.reattach().await;
     tokio::spawn(actor.run(cmd_rx, msg_rx));
@@ -570,6 +629,7 @@ impl Actor {
         loop {
             let deadline = self.handshake_deadline;
             let gate = self.start_deadline;
+            let rewrite = self.stall.as_ref().map(|stall| stall.retry_at);
             tokio::select! {
                 () = async { match gate { Some(at) => tokio::time::sleep_until(at).await, None => std::future::pending().await } } => {
                     self.start_now().await;
@@ -580,7 +640,11 @@ impl Actor {
                         break;
                     }
                 }
-                message = messages.recv() => {
+                () = async { match rewrite { Some(at) => tokio::time::sleep_until(at).await, None => std::future::pending().await } } => {
+                    self.rewrite();
+                }
+                // while a batch is held, nothing more is taken from the keeper: its records wait in its log
+                message = messages.recv(), if rewrite.is_none() => {
                     let Some(first) = message else { break };
                     let mut batch = vec![first];
                     while batch.len() < 256 {
@@ -881,13 +945,7 @@ impl Actor {
             }
         }
         // no keeper answers: what its log holds is all there will be
-        self.catch_up_from_file();
-        if !matches!(self.state(), SessionState::Exited | SessionState::Failed) {
-            self.synthetic_end(
-                "the process's keeper is gone and left no exit record",
-                false,
-            );
-        }
+        self.keeper_gone("the process's keeper is gone and left no exit record");
     }
 
     async fn connect_existing(&mut self, socket: &std::path::Path) -> Result<(), ConnectError> {
@@ -942,7 +1000,8 @@ impl Actor {
         let Ok(mut reader) = LogReader::open(&path) else {
             return;
         };
-        loop {
+        // a held batch stops the reading: the rest waits in the file until the batch is on disk
+        while self.stall.is_none() {
             let mut pending = Pending::default();
             let mut count = 0;
             while count < 256 {
@@ -1038,55 +1097,146 @@ impl Actor {
         let _ = from_file;
     }
 
-    /// Writes a batch to the log, folds it into the projection and tells subscribers.
-    fn commit(&mut self, mut pending: Pending, force: bool) {
+    /// Writes a batch to the log, folds it into the projection and tells subscribers. A batch the log refuses (a full
+    /// or failing disk) is held whole: nothing it carries is answered as done, nothing more is read from the keeper,
+    /// and it is written again, with a growing pause, until the disk takes it. A later batch waits behind it.
+    fn commit(&mut self, pending: Pending, force: bool) {
+        let now = Timestamp::now();
+        let job = Job {
+            events: pending
+                .events
+                .into_iter()
+                .map(|e| (now.clone(), e))
+                .collect(),
+            cursor: pending.cursor,
+            durable: pending.durable,
+            force,
+            acks: pending.acks,
+        };
+        if let Some(stall) = &mut self.stall {
+            stall.job.merge(job);
+            return;
+        }
+        self.write_job(job);
+    }
+
+    fn write_job(&mut self, mut job: Job) {
         let checkpoint = self.eng.checkpoint();
         let checkpoint_changed = checkpoint != self.saved_checkpoint;
-        let exited = pending
-            .events
-            .iter()
-            .any(|e| matches!(e, Event::Exited { .. }));
-        let is_claude = matches!(self.eng, Eng::Claude(_));
-        let up = pending.events.iter().any(|e| {
-            if is_claude {
-                matches!(e, Event::ClaudeReady { .. })
-            } else {
-                matches!(e, Event::Started { .. })
-            }
-        });
-        if !pending.events.is_empty() || checkpoint_changed || force {
-            let now = Timestamp::now();
-            let batch = Batch {
-                events: pending.events.drain(..).map(|e| (now.clone(), e)).collect(),
-                cursor: pending.cursor,
+        let mut written = Vec::new();
+        if !job.events.is_empty() || checkpoint_changed || job.force {
+            let mut batch = Batch {
+                events: std::mem::take(&mut job.events),
+                cursor: job.cursor,
                 checkpoint: checkpoint_changed.then(|| checkpoint.clone()),
-                durable: pending.durable,
+                durable: job.durable,
             };
-            match self.log.append_indexed(batch) {
+            match self.log.append_kept(&mut batch) {
                 Ok(appended) => {
                     self.saved_checkpoint = checkpoint;
-                    let mut envelopes = Vec::with_capacity(appended.len());
+                    written.reserve(appended.len());
                     for (envelope, pos) in appended {
                         self.projection.apply_at(&envelope, Some(pos));
-                        envelopes.push(envelope);
+                        written.push(envelope);
                     }
-                    *self.info.write().unwrap_or_else(|e| e.into_inner()) = self.projection.info();
-                    self.publish(&envelopes);
                 }
-                Err(error) => crate::log!(
-                    "sessiond: session {}: cannot write the event log: {error}",
-                    self.meta.session_id
-                ),
+                Err(error) => {
+                    job.events = batch.events;
+                    self.hold(job, &error);
+                    return;
+                }
             }
         }
-        for (reply, done) in pending.acks.drain(..) {
+        if self.record_error.take().is_some() {
+            crate::log!(
+                "sessiond: session {}: the event log takes writes again; the session carries on",
+                self.meta.session_id
+            );
+        }
+        self.publish_info();
+        self.publish(&written);
+        self.after_write(job.acks, &written);
+    }
+
+    /// Keeps a batch the log refused, and says why in the session's record.
+    fn hold(&mut self, job: Job, error: &std::io::Error) {
+        let why = format!("the session cannot write its record: {error}");
+        if self.record_error.is_none() {
+            crate::log!(
+                "sessiond: session {}: {why}; holding {} event(s), and trying again until the disk takes them",
+                self.meta.session_id,
+                job.events.len()
+            );
+            // a message, answer or stop that waited for a keeper's backlog is not carried out while nothing can be
+            // recorded: it is refused, and nothing was sent
+            for command in std::mem::take(&mut self.after_catch_up) {
+                command.refuse_with(err(ErrorCode::Internal, format!("{why}; nothing was sent")));
+            }
+        }
+        self.record_error = Some(why);
+        self.stall = Some(Stall {
+            job,
+            pause: REWRITE_FIRST,
+            retry_at: tokio::time::Instant::now() + REWRITE_FIRST,
+        });
+        self.publish_info();
+    }
+
+    /// Writes the held batch again. Once it is on disk, what waited for it goes on, in order.
+    fn rewrite(&mut self) {
+        let Some(Stall { job, pause, .. }) = self.stall.take() else {
+            return;
+        };
+        self.write_job(job);
+        if let Some(stall) = &mut self.stall {
+            stall.pause = (pause * 2).min(REWRITE_MOST);
+            stall.retry_at = tokio::time::Instant::now() + stall.pause;
+            return;
+        }
+        while self.stall.is_none() && !self.after_stall.is_empty() {
+            match self.after_stall.remove(0) {
+                AfterStall::LinkClosed(why) => self.keeper_gone(why),
+                AfterStall::IncompatibleEnded(notice) => self.incompatible_ended(notice),
+            }
+        }
+    }
+
+    /// Refuses a call that acts on the session while its record cannot be written: nothing is done.
+    fn require_record(&self) -> Result<(), ErrorObject> {
+        match &self.record_error {
+            Some(why) => Err(err(ErrorCode::Internal, format!("{why}; nothing was done"))),
+            None => Ok(()),
+        }
+    }
+
+    /// The session as `session.get` reports it: its projection, and whether its record can be written.
+    fn publish_info(&self) {
+        let mut info = self.projection.info();
+        info.record_error = self.record_error.clone();
+        *self.info.write().unwrap_or_else(|e| e.into_inner()) = info;
+    }
+
+    /// What follows from a batch once it is on disk: the replies that waited for it, and the session's next steps.
+    fn after_write(&mut self, acks: Vec<(Reply, Value)>, written: &[EventEnvelope]) {
+        for (reply, done) in acks {
             let _ = reply.send(Ok(done));
         }
         self.resolving
             .retain(|id| self.projection.pending().iter().any(|a| &a.action_id == id));
+        let is_claude = matches!(self.eng, Eng::Claude(_));
+        let up = written.iter().any(|e| {
+            if is_claude {
+                matches!(e.event, Event::ClaudeReady { .. })
+            } else {
+                matches!(e.event, Event::Started { .. })
+            }
+        });
         if up {
             self.answer_restart();
         }
+        let exited = written
+            .iter()
+            .any(|e| matches!(e.event, Event::Exited { .. }));
         if exited || self.is_final() {
             let lost = std::mem::take(&mut self.held).len();
             let _ = held::save(&self.dir, &[]);
@@ -1095,19 +1245,13 @@ impl Actor {
                     level: NoticeLevel::Error,
                     text: format!("{lost} message(s) were never sent: the session ended first"),
                 };
-                let at = Timestamp::now();
-                if let Ok(appended) = self.log.append_indexed(Batch {
-                    events: vec![(at, notice)],
-                    ..Batch::default()
-                }) {
-                    let mut envelopes = Vec::new();
-                    for (envelope, pos) in appended {
-                        self.projection.apply_at(&envelope, Some(pos));
-                        envelopes.push(envelope);
-                    }
-                    *self.info.write().unwrap_or_else(|e| e.into_inner()) = self.projection.info();
-                    self.publish(&envelopes);
-                }
+                self.commit(
+                    Pending {
+                        events: vec![notice],
+                        ..Pending::default()
+                    },
+                    false,
+                );
             }
             self.ended();
         }
@@ -1189,19 +1333,46 @@ impl Actor {
     /// The keeper hung up. Anything it logged but did not stream is read from its file; if the process is
     /// still not known to have ended, the keeper died with it.
     fn link_closed(&mut self) {
+        self.keeper_gone("the process's keeper went away without an exit record");
+    }
+
+    /// No keeper answers: its log is read to the end, and a session the log does not end is ended for `why`. While a
+    /// batch is held this waits for it, since the end is decided only on what is on disk.
+    fn keeper_gone(&mut self, why: &'static str) {
         self.link = None;
         self.catch_up_from_file();
+        if self.stall.is_some() {
+            self.after_stall.push(AfterStall::LinkClosed(why));
+            return;
+        }
         if !self.is_final() {
-            self.synthetic_end(
-                "the process's keeper went away without an exit record",
-                false,
-            );
+            self.synthetic_end(why, false);
         }
         self.ended();
     }
 
+    /// An incompatible keeper was stopped: what it logged meanwhile is read, then the session ends, unless that log
+    /// ended it already. While a batch is held this waits for it.
+    fn incompatible_ended(&mut self, notice: String) {
+        if self.stall.is_none() {
+            self.catch_up_from_file();
+        }
+        if self.stall.is_some() {
+            self.after_stall.push(AfterStall::IncompatibleEnded(notice));
+            return;
+        }
+        // a session already ended by that log does not grow a second exit
+        if !matches!(self.state(), SessionState::Exited | SessionState::Failed) {
+            self.synthetic_end(&notice, true);
+        }
+    }
+
     /// Writes what the process is owed once everything it already has has been read.
     fn settle(&mut self) {
+        // nothing more goes to the process while a batch is held: it follows from what is on disk
+        if self.stall.is_some() {
+            return;
+        }
         if self.link.is_none() || self.cursor.offset < self.caught_up_to {
             return;
         }
@@ -1259,7 +1430,7 @@ impl Actor {
 
     fn release_held(&mut self) {
         let ready = matches!(&self.eng, Eng::Claude(e) if e.checkpoint().ready);
-        if !ready || self.held.is_empty() || !self.caught_up() {
+        if self.stall.is_some() || !ready || self.held.is_empty() || !self.caught_up() {
             return;
         }
         self.handshake_deadline = None;
@@ -1435,7 +1606,10 @@ impl Actor {
             Cmd::Answer { params, by, reply } => self.answer(params, by, reply),
             Cmd::Interrupt { by, reply } => self.interrupt(by, reply),
             Cmd::SetModel { model, reply } => {
-                let outcome = self.claude().map(|_| ()).and_then(|()| self.require_open());
+                let outcome = self
+                    .require_record()
+                    .and_then(|()| self.claude().map(|_| ()))
+                    .and_then(|()| self.require_open());
                 match outcome {
                     Err(e) => {
                         let _ = reply.send(Err(e));
@@ -1455,7 +1629,10 @@ impl Actor {
                 }
             }
             Cmd::SetPermissionMode { mode, reply } => {
-                let outcome = self.claude().map(|_| ()).and_then(|()| self.require_open());
+                let outcome = self
+                    .require_record()
+                    .and_then(|()| self.claude().map(|_| ()))
+                    .and_then(|()| self.require_open());
                 match outcome {
                     Err(e) => {
                         let _ = reply.send(Err(e));
@@ -1541,14 +1718,8 @@ impl Actor {
                 }
                 let _ = reply.send(outcome);
             }
-            Cmd::IncompatibleEnded { notice } => {
-                // Read what the keeper logged while it was stopping, then end. A session already
-                // ended by that log does not grow a second exit.
-                self.catch_up_from_file();
-                if !matches!(self.state(), SessionState::Exited | SessionState::Failed) {
-                    self.synthetic_end(&notice, true);
-                }
-            }
+            // Read what the keeper logged while it was stopping, then end.
+            Cmd::IncompatibleEnded { notice } => self.incompatible_ended(notice),
             Cmd::Restart { env, reply } => self.restart(env, reply).await,
             Cmd::Remove { reply } => {
                 if !self.is_final() {
@@ -1566,6 +1737,10 @@ impl Actor {
     }
 
     fn send(&mut self, text: String, by: String, reply: Reply) {
+        if let Err(error) = self.require_record() {
+            let _ = reply.send(Err(error));
+            return;
+        }
         if !self.caught_up() {
             // a stop that came first waits for the backlog too, and must be decided before this message counts
             self.after_catch_up
@@ -1618,6 +1793,10 @@ impl Actor {
     }
 
     fn interrupt(&mut self, by: String, reply: Reply) {
+        if let Err(error) = self.require_record() {
+            let _ = reply.send(Err(error));
+            return;
+        }
         if !self.caught_up() {
             // a turn the keeper logged while no daemon read it must count first: wait until the backlog is read
             self.after_catch_up.push(AfterCatchUp::Interrupt(by, reply));
@@ -1681,6 +1860,10 @@ impl Actor {
     }
 
     fn answer(&mut self, params: AnswerParams, by: String, reply: Reply) {
+        if let Err(error) = self.require_record() {
+            let _ = reply.send(Err(error));
+            return;
+        }
         if !self.caught_up() {
             // an answer the keeper logged before a crash must count first: wait until the backlog is read
             self.after_catch_up
@@ -1738,6 +1921,10 @@ impl Actor {
 
     /// Starts the process again; the reply is sent once it has started (or failed to).
     async fn restart(&mut self, env: Option<BTreeMap<String, String>>, reply: Reply) {
+        if let Err(error) = self.require_record() {
+            let _ = reply.send(Err(error));
+            return;
+        }
         if !self.is_final() {
             let _ = reply.send(Err(err(ErrorCode::Running, "the session is running")));
             return;

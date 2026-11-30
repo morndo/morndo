@@ -481,6 +481,7 @@ mod tests {
             claude: None,
             account: Some("work".into()),
             waiting_since: None,
+            record_error: None,
         }
     }
 
