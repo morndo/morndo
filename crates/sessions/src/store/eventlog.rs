@@ -5,6 +5,10 @@
 //! is one line with only those. Because a batch is one `write`, a crash leaves either all of it or (after
 //! power loss) a torn last line, which is cut off at the next open. Seqs start at 1, are never reused and
 //! have no gaps.
+//!
+//! A line may hold a part this runtime cannot read: an event type, an item kind or a state a later runtime wrote,
+//! read here after a rollback. The line stays on disk, is counted, and its event is handed out as a notice under the
+//! same seq, so the session recovers and a replay has no gap.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Seek, SeekFrom, Write};
@@ -12,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use session_api::{Event, EventEnvelope, Timestamp};
+use session_api::{Event, EventEnvelope, NoticeLevel, Timestamp};
 
 /// How far into a keeper's log a session's events have been made: which run of the process, and the
 /// offset after the last record processed.
@@ -50,6 +54,90 @@ struct Line {
     cp: Option<Value>,
 }
 
+/// A line as this runtime reads it.
+struct ReadLine {
+    seq: Option<u64>,
+    at: Option<Timestamp>,
+    event: Option<Event>,
+    ko: Option<LogCursor>,
+    cp: Option<Value>,
+    /// Whether a part of the line could not be read (and was skipped).
+    unreadable: bool,
+}
+
+/// The time given to an event whose own time could not be read.
+fn unknown_time() -> Timestamp {
+    Timestamp("1970-01-01T00:00:00.000Z".to_owned())
+}
+
+/// What stands in for an event this runtime cannot read.
+fn skipped(event: &Value) -> Event {
+    let kind: String = event
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("?")
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(80)
+        .collect();
+    Event::Notice {
+        level: NoticeLevel::Warn,
+        text: format!(
+            "an event this runtime cannot read (type {kind}) was skipped; a later runtime wrote it"
+        ),
+    }
+}
+
+/// Reads one whole line; `None` when it is not a JSON object at all (a damaged line).
+fn read_line(text: &str) -> Option<ReadLine> {
+    // every part known: the usual case, read in one pass
+    if let Ok(line) = serde_json::from_str::<Line>(text) {
+        return Some(ReadLine {
+            seq: line.seq,
+            at: line.at,
+            event: line.event,
+            ko: line.ko,
+            cp: line.cp,
+            unreadable: false,
+        });
+    }
+    let Ok(Value::Object(mut object)) = serde_json::from_str::<Value>(text) else {
+        return None;
+    };
+    let mut unreadable = false;
+    let mut part = |name: &str| object.remove(name).filter(|value| !value.is_null());
+    let seq = match part("seq") {
+        None => None,
+        Some(value) => Some(value.as_u64()?),
+    };
+    let at = part("at").map(|value| {
+        serde_json::from_value::<Timestamp>(value).unwrap_or_else(|_| {
+            unreadable = true;
+            unknown_time()
+        })
+    });
+    let event = part("event").map(|value| {
+        serde_json::from_value::<Event>(value.clone()).unwrap_or_else(|_| {
+            unreadable = true;
+            skipped(&value)
+        })
+    });
+    let ko = part("ko").and_then(|value| {
+        let cursor = serde_json::from_value::<LogCursor>(value).ok();
+        unreadable |= cursor.is_none();
+        cursor
+    });
+    let cp = part("cp");
+    Some(ReadLine {
+        seq,
+        at,
+        event,
+        ko,
+        cp,
+        unreadable,
+    })
+}
+
 /// What to append in one write.
 #[derive(Debug, Default)]
 pub struct Batch {
@@ -72,6 +160,9 @@ pub struct Recovered {
     pub cursor: Option<LogCursor>,
     /// The newest engine checkpoint.
     pub checkpoint: Option<Value>,
+    /// How many lines hold a part this runtime cannot read (a later runtime wrote them). They stay on disk; their
+    /// events were handed to `visit` as notices.
+    pub unreadable: u64,
 }
 
 /// Where one event's line sits in the log file, so it can be read back alone.
@@ -127,6 +218,7 @@ impl EventLog {
             last_seq: 0,
             cursor: None,
             checkpoint: None,
+            unreadable: 0,
         };
         let mut index = Vec::new();
         let mut at = 0u64;
@@ -139,7 +231,7 @@ impl EventLog {
             }
             let whole = text.ends_with('\n');
             let parsed = if whole {
-                serde_json::from_str::<Line>(text.trim_end()).ok()
+                read_line(text.trim_end())
             } else {
                 None
             };
@@ -152,9 +244,11 @@ impl EventLog {
                     path.display()
                 )));
             };
-            if let (Some(seq), Some(time), Some(event)) =
-                (line.seq, line.at.clone(), line.event.clone())
-            {
+            if line.unreadable {
+                recovered.unreadable += 1;
+            }
+            if let (Some(seq), Some(event)) = (line.seq, line.event) {
+                let time = line.at.unwrap_or_else(unknown_time);
                 if seq != recovered.last_seq + 1 {
                     return Err(corrupt(format!(
                         "{}: seq {seq} follows {}",
@@ -315,12 +409,14 @@ impl RangeReader {
         let file = File::open(&self.path)?;
         let mut buffer = vec![0u8; pos.len as usize];
         file.read_exact_at(&mut buffer, pos.offset)?;
-        let line: Line = serde_json::from_slice(&buffer).map_err(io::Error::other)?;
-        match (line.seq, line.at, line.event) {
-            (Some(seq), Some(at), Some(event)) => Ok(EventEnvelope {
+        let line = std::str::from_utf8(&buffer)
+            .ok()
+            .and_then(|text| read_line(text.trim_end()));
+        match line.map(|line| (line.seq, line.at, line.event)) {
+            Some((Some(seq), at, Some(event))) => Ok(EventEnvelope {
                 session_id: self.session_id.clone(),
                 seq,
-                at,
+                at: at.unwrap_or_else(unknown_time),
                 event,
             }),
             _ => Err(corrupt(format!("no event at byte {}", pos.offset))),
@@ -352,10 +448,10 @@ impl RangeReader {
             if read == 0 || read_so_far > self.length {
                 break;
             }
-            let Ok(line) = serde_json::from_str::<Line>(text.trim_end()) else {
+            let Some(line) = read_line(text.trim_end()) else {
                 break;
             };
-            if let (Some(seq), Some(at), Some(event)) = (line.seq, line.at, line.event) {
+            if let (Some(seq), Some(event)) = (line.seq, line.event) {
                 if seq > to {
                     break;
                 }
@@ -363,7 +459,7 @@ impl RangeReader {
                     out.push(EventEnvelope {
                         session_id: self.session_id.clone(),
                         seq,
-                        at,
+                        at: line.at.unwrap_or_else(unknown_time),
                         event,
                     });
                 }
