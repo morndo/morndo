@@ -13,7 +13,14 @@ enum LaneSignal: Sendable {
 
 protocol LaneRelay: Sendable {
     func call(_ method: String, params: Data) async throws -> Data
+    /// The passkey check through the system sheet, which a lane that waits for one asks for when the person presses its
+    /// button. Throws `HubFailure.stepUp` when it did not happen.
+    func confirmStepUp() async throws
     func close()
+}
+
+extension LaneRelay {
+    func confirmStepUp() async throws { throw HubFailure.stepUp(.failed) }
 }
 
 extension LaneRelay {

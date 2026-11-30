@@ -80,22 +80,29 @@ final class SignedInHub: Hub, @unchecked Sendable {
     }
 }
 
-/// A lane's relay as this Mac is signed in: an ended session signs out, and a call the hub wants a fresh passkey for is
-/// made once more after the step-up (the hub refused it before it reached the session).
+/// A lane's relay as this Mac is signed in: an ended session signs out, and a call the person made that the hub wants a
+/// fresh passkey for is made once more after the step-up (the hub refused it before it reached the session). A call the
+/// person did not make (the terminal's size, an attach, a page of history) never opens the sheet: its refusal goes to the
+/// lane, which says it waits and offers the check on a button.
 struct SignedInLaneRelay: LaneRelay {
     let base: any LaneRelay
     let events: HubAuthEvents
 
+    /// What the person sends or answers or types: the only calls that ask for the passkey on their own.
+    static let personMade: Set<String> = [
+        "session.send", "session.input", "session.interrupt", "session.answer", "session.setModel", "session.setPermissionMode",
+    ]
+
     func call(_ method: String, params: Data) async throws -> Data {
         do {
             return try await watched { try await base.call(method, params: params) }
-        } catch SessionRelayError.StepUpRequired {
+        } catch SessionRelayError.StepUpRequired where Self.personMade.contains(method) {
             try await events.stepUp()
             return try await watched { try await base.call(method, params: params) }
         }
     }
 
-    func close() { base.close() }
+    func confirmStepUp() async throws { try await events.stepUp() }
 
     private func watched(_ work: () async throws -> Data) async throws -> Data {
         do {
@@ -106,4 +113,6 @@ struct SignedInLaneRelay: LaneRelay {
             throw error
         }
     }
+
+    func close() { base.close() }
 }

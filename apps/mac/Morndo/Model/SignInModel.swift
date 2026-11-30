@@ -75,13 +75,14 @@ final class SignInModel {
 
     func state(_ origin: HubOrigin) -> State { states[origin] ?? .unknown }
 
-    func token(_ origin: HubOrigin) -> DeviceToken? { tokens[origin] }
+    /// The token kept for a hub, only for one that may be sent it (https, or this Mac): nothing goes to plain http beyond.
+    func token(_ origin: HubOrigin) -> DeviceToken? { origin.isSecure ? tokens[origin] : nil }
 
     /// Reads each origin's item from the store (at launch, and when the addresses change). An origin with a token is
     /// signed in; one the Keychain cannot read is treated as having none.
     func load(_ origins: [HubOrigin]) async {
         await forgetting?.value
-        for origin in Set(origins) where tokens[origin] == nil {
+        for origin in Set(origins) where tokens[origin] == nil && origin.isSecure {
             guard let token = try? await store.load(origin) else { continue }
             tokens[origin] = token
             states[origin] = .signedIn
@@ -92,6 +93,8 @@ final class SignInModel {
     /// in to `origin` and its token is kept.
     func signIn(hub: any Hub, address: URL, origin: HubOrigin) async -> Bool {
         guard state(origin) != .signingIn else { return false }
+        // The code, the token and every request would cross the network in clear: no sheet, no exchange.
+        guard origin.isSecure else { return false }
         states[origin] = .signingIn
         let device = deviceName(), install = installID()
         guard let request = SignInRequest.make(hub: address, device: device, install: install) else {

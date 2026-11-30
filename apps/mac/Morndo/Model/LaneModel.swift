@@ -33,12 +33,17 @@ final class LaneModel {
     private var terminalPending = Data()
     private var terminalInput = Data()
     private var sendingInput = false
+    private var wantedSize: (cols: UInt16, rows: UInt16)?
+    private var confirming = false
 
     private(set) var view: Cockpit.LaneView?
     private(set) var state: SessionAPI.SessionState?
     private(set) var relayState: HubConnection = .reconnecting
     private(set) var hubOffline = false
     private(set) var attached = false
+    /// The hub wants a fresh passkey for something this lane did on its own (the terminal's size, an attach, earlier
+    /// messages): the lane says so, and the check opens only when the person presses its button.
+    private(set) var stepUpWaiting = false
     private(set) var transcript = LaneTranscript()
     private(set) var actions: [SessionAPI.PendingAction] = []
     private(set) var resolved: [Resolution] = []
@@ -165,6 +170,8 @@ final class LaneModel {
         relayState = .reconnecting
         relayOpened = false
         subscribing = false
+        stepUpWaiting = false
+        wantedSize = nil
         state = nil
         resolved = []
         clearSession()
@@ -205,6 +212,7 @@ final class LaneModel {
         } catch SessionRelayError.Rpc(let code, _) where code == -32050 {
             if self.generation == generation { invalidateAccess() }
         } catch {
+            if self.generation == generation { noteStepUp(error) }
             // The next healthy lane read or relay connection retries the subscription.
         }
         if self.generation == generation { subscribing = false }
@@ -394,7 +402,7 @@ final class LaneModel {
     func setModel(_ model: String) async {
         guard attached, !isOffline, let relay, let session = view?.session?.sessionId else { return }
         do { _ = try await relay.call("session.setModel", SessionAPI.SetModelParams(model: model, sessionId: session)) }
-        catch { failure = "The model could not be changed. Try again." }
+        catch { failure = Self.words(error, "The model could not be changed. Try again.") }
     }
 
     func armComposer() { composerFocusNonce += 1 }
@@ -414,7 +422,9 @@ final class LaneModel {
             guard self.generation == generation, attached, transcript.items.first?.id == before else { return }
             transcript.prepend(page.items)
             older = page.more
-        } catch { if self.generation == generation { failure = "Earlier messages could not be loaded. Try again." } }
+        } catch {
+            if self.generation == generation, !noteStepUp(error) { failure = "Earlier messages could not be loaded. Try again." }
+        }
     }
 
     func expand(_ item: LaneTranscript.Entry) async {
@@ -425,7 +435,9 @@ final class LaneModel {
             let full = try JSONDecoder().decode(SessionAPI.ItemResult.self, from: data)
             guard self.generation == generation, attached else { return }
             transcript.update(full.item)
-        } catch { if self.generation == generation { failure = "The full entry could not be loaded. Try again." } }
+        } catch {
+            if self.generation == generation, !noteStepUp(error) { failure = "The full entry could not be loaded. Try again." }
+        }
     }
 
     func fullRequest(_ action: SessionAPI.PendingAction) -> SessionAPI.PendingAction? {
@@ -473,7 +485,7 @@ final class LaneModel {
                 actions.removeAll { $0.actionId == action.actionId }
             }
         } catch {
-            if self.generation == generation { failure = "The answer could not be sent. Try again." }
+            if self.generation == generation { failure = Self.words(error, "The answer could not be sent. Try again.") }
         }
     }
 
@@ -483,13 +495,16 @@ final class LaneModel {
         do {
             _ = try await relay.call("session.send", SessionAPI.SendParams(sessionId: session, text: text))
             draft.finish(text, succeeded: true)
-        } catch { draft.finish(text, succeeded: false) }
+        } catch {
+            draft.finish(text, succeeded: false)
+            if case HubFailure.stepUp = error { failure = Self.words(error, "") }
+        }
     }
 
     func interrupt() async {
         guard canInterrupt, !isOffline, let relay, let session = view?.session?.sessionId else { return }
         do { _ = try await relay.call("session.interrupt", SessionAPI.SessionParams(sessionId: session)) }
-        catch { failure = "The turn could not be stopped. Try again." }
+        catch { failure = Self.words(error, "The turn could not be stopped. Try again.") }
     }
 
     func changeLife(_ act: String) async {
@@ -525,7 +540,7 @@ final class LaneModel {
                 let bytes = terminalInput
                 terminalInput.removeAll()
                 do { _ = try await relay.call("session.input", SessionAPI.InputParams(data: bytes.base64EncodedString(), sessionId: session)) }
-                catch { failure = "Terminal input could not be sent."; break }
+                catch { failure = Self.words(error, "Terminal input could not be sent."); break }
             }
         }
     }
@@ -533,6 +548,35 @@ final class LaneModel {
     func resizeTerminal(cols: Int, rows: Int) async {
         guard let cols = UInt16(exactly: cols), let rows = UInt16(exactly: rows), cols > 0, rows > 0,
               canType, !isOffline, let session = view?.session?.sessionId, let relay else { return }
-        _ = try? await relay.call("session.resize", SessionAPI.ResizeParams(cols: cols, rows: rows, sessionId: session))
+        wantedSize = (cols, rows)
+        do { _ = try await relay.call("session.resize", SessionAPI.ResizeParams(cols: cols, rows: rows, sessionId: session)) }
+        catch { noteStepUp(error) }
+    }
+
+    /// The step-up the lane waits for, asked for by the person's press: the sheet, then what waited goes again.
+    func confirmStepUp() async {
+        guard stepUpWaiting, !confirming, let relay else { return }
+        confirming = true
+        defer { confirming = false }
+        let generation = self.generation
+        do { try await relay.confirmStepUp() } catch { return }
+        guard self.generation == generation else { return }
+        stepUpWaiting = false
+        if let size = wantedSize { await resizeTerminal(cols: Int(size.cols), rows: Int(size.rows)) }
+        if !attached, let session = view?.session?.sessionId { await subscribe(session) }
+    }
+
+    /// A refusal for a step-up of a call nobody pressed: the lane waits, and says so.
+    @discardableResult
+    private func noteStepUp(_ error: any Error) -> Bool {
+        guard case SessionRelayError.StepUpRequired = error else { return false }
+        stepUpWaiting = true
+        return true
+    }
+
+    /// What a failed call says: the step-up's own words when the passkey check did not happen, else the lane's line.
+    private static func words(_ error: any Error, _ fallback: String) -> String {
+        if case HubFailure.stepUp = error { return (error as? HubFailure)?.words() ?? fallback }
+        return fallback
     }
 }
