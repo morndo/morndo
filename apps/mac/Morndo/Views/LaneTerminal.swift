@@ -198,6 +198,11 @@ struct LaneTerminal: NSViewRepresentable {
             let screen = ScreenView(frame: .zero, font: TerminalMetrics.font)
             screen.lineSpacing = TerminalMetrics.lineSpacing
             screen.minimumContrastRatio = TerminalColors.leastContrast
+            // Option types what the keyboard layout puts behind it ([ ] { } \ | @ ~ are Option chords on a German
+            // layout), and stays Meta on the keys that carry no text (Option-Left goes back a word, Option-Backspace
+            // deletes one): SwiftTerm's "Option as Normal", as in iTerm2, kitty and Ghostty.
+            screen.optionAsMetaKey = false
+            screen.optionAsMetaKeyForFunctionalKeys = true
             screen.paint(colors)
             screen.setAccessibilityElement(true)
             screen.setAccessibilityRole(.textArea)
