@@ -25,7 +25,7 @@ struct ConversationAvatar: View {
                     .font(Fonts.sans(size * 0.48, weight: 700)).foregroundStyle(Palette.text)
                     .frame(width: size, height: size)
                     .background(Circle().fill(Palette.raised))
-                    .overlay(Circle().strokeBorder(Color(Tokens.Color.line2), lineWidth: 1))
+                    .overlay(Circle().strokeBorder(Palette.line2, lineWidth: 1))
             } else {
                 Text(author.initial)
                     .font(Fonts.sans(size * 0.48, weight: 700)).foregroundStyle(Palette.inkFg)

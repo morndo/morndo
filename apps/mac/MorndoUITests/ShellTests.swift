@@ -103,7 +103,8 @@ final class ShellTests: XCTestCase {
         XCTAssertEqual(toolbar.frame.height, 48, accuracy: 1, "the toolbar is 48 points high")
     }
 
-    /// The workspace menu switches between the go-to-market and the development module.
+    /// The workspace menu (the quick picker under the workspace's name) switches between the go-to-market and the
+    /// development module.
     @MainActor func testModuleSwitch() async throws {
         let gtm = try await Pool.fresh("gtm")
         let dev = try await Pool.fresh("dev")
@@ -111,10 +112,10 @@ final class ShellTests: XCTestCase {
         let app = launchApp(gtm: gtm, dev: dev)
         waitExists(app.el("sidebar.group.partnerships"))
         app.el("toolbar.workspace").click()
-        // the same choice may also sit in the menu bar; take the one in the menu the toolbar button opened
-        let item = app.windows.firstMatch.menuItems["Development"]
+        let item = app.el("workspace.module.dev")
         waitExists(item)
         item.click()
+        waitGone(app.el("workspace.pop"))
         for group in (devSidebar["groups"] as? [[String: Any]]) ?? [] {
             waitExists(app.el("sidebar.group.\(group["id"] as? String ?? "")"))
         }
