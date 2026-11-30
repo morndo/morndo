@@ -37,7 +37,17 @@ struct MorndoApp: App {
         if hosting { NSApplication.shared.setActivationPolicy(.prohibited) }
         let store = DefaultsStore(suiteName: options.defaultsSuite)
         self.store = store
-        let model = AppModel(options: options, store: store, makeHub: CoreHub.make)
+        // The tokens live in the Keychain only; the sheet is Apple's web authentication session.
+        var service = KeychainTokenStore.appService
+        var sheet: any AuthSheet = WebAuthSheet()
+        var device = DeviceName.current
+        #if DEBUG
+        if let name = options.keychainService { service = name }
+        if let hook = options.authSheetHook { sheet = HookAuthSheet(cancels: hook == "cancel") }
+        if let name = options.deviceName { device = { name } }
+        #endif
+        let signIn = SignInModel(store: KeychainTokenStore(service: service), sheet: sheet, device: device(), install: InstallID.current(store))
+        let model = AppModel(options: options, store: store, makeHub: CoreHub.make, signIn: signIn)
         let attention = LaneAttention()
         attention.prepare(model)
         _model = State(initialValue: model)

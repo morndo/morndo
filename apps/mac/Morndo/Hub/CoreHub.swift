@@ -14,6 +14,9 @@ final class CoreHub: Hub, @unchecked Sendable {
         } catch {
             throw HubFailure.unreachable("\(endpoint.url.absoluteString) is not a hub address")
         }
+        // The core keeps the token in memory and sends it on every cockpit request and on both upgrades. One it refuses
+        // to send (not a token's characters) leaves the client without: the hub then answers unauthorized.
+        if let token = endpoint.token { try? client.setDeviceToken(token: token.secret) }
     }
 
     /// The factory the app uses; a bad address gives a hub that says so.
@@ -46,7 +49,39 @@ final class CoreHub: Hub, @unchecked Sendable {
     }
 
     func openLaneRelay(_ receive: @escaping @MainActor @Sendable (LaneSignal) -> Void) -> (any LaneRelay)? {
-        try? CoreLaneRelay(endpoint: endpoint, receive: receive)
+        try? CoreLaneRelay(client: client, receive: receive)
+    }
+
+    func exchangeSignIn(code: String, verifier: String, device: String, install: String) async throws -> DeviceToken {
+        do {
+            let answer = try await client.exchangeAppTokenForInstall(code: code, codeVerifier: verifier, deviceName: device, installId: install)
+            return DeviceToken(answer.token())
+        } catch let error as TokenExchangeError {
+            switch error {
+            case .Refused: throw SignInFailure.refused
+            case .Unavailable: throw SignInFailure.unreachable
+            case .InvalidResponse: throw SignInFailure.unreadable
+            }
+        }
+    }
+
+    func startStepUp(state: String) async throws -> URL {
+        let page: String
+        do {
+            page = try await client.startAppStepUp(state: state)
+        } catch {
+            throw Self.failure(error)
+        }
+        guard let url = URL(string: page) else { throw HubFailure.stepUp(.refused) }
+        return url
+    }
+
+    func signOut() async throws {
+        do {
+            try await client.signOutApp()
+        } catch {
+            throw Self.failure(error)
+        }
     }
 
     var feedUpgradeStatus: Int? { client.feedUpgradeStatus().map(Int.init) }
@@ -62,7 +97,7 @@ final class CoreHub: Hub, @unchecked Sendable {
     }
 
     func subscribe(_ onSignal: @escaping @Sendable (FeedSignal) -> Void) -> any FeedSubscription {
-        let bridge = FeedBridge(onSignal)
+        let bridge = FeedBridge(onSignal) { [weak client] in client?.feedAuthError() != nil }
         client.subscribe(listener: bridge)
         return CoreSubscription(client: client)
     }
@@ -96,9 +131,12 @@ private struct CoreSubscription: FeedSubscription {
 /// Turns what the core's listener hears into the app's signals.
 private final class FeedBridge: FeedListener, @unchecked Sendable {
     private let onSignal: @Sendable (FeedSignal) -> Void
+    /// Whether the feed stopped because the hub ended this Mac's session.
+    private let ended: @Sendable () -> Bool
 
-    init(_ onSignal: @escaping @Sendable (FeedSignal) -> Void) {
+    init(_ onSignal: @escaping @Sendable (FeedSignal) -> Void, ended: @escaping @Sendable () -> Bool) {
         self.onSignal = onSignal
+        self.ended = ended
     }
 
     func onFrame(frame: Data) {
@@ -113,7 +151,8 @@ private final class FeedBridge: FeedListener, @unchecked Sendable {
         switch state {
         case .connected: onSignal(.state(.connected))
         case .reconnecting: onSignal(.state(.reconnecting))
-        case .offline: onSignal(.state(.offline))
+        // The core stops for good after 401 or 4401 and says why: signed out, never a reconnect loop.
+        case .offline: onSignal(ended() ? .signedOut : .state(.offline))
         }
     }
 }
