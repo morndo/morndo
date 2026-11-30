@@ -4,14 +4,16 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
-import { tempDir } from "../fleet-harness.ts";
+import { afterEach, describe, expect, it } from "vitest";
+import { stopAll, tempDir } from "../fleet-harness.ts";
 import { startRealSessiond } from "./daemon.ts";
 import { removeAccountCliWrites } from "./manager-switch-live.ts";
 
 const encode = (folder: string) => folder.replace(/[^a-zA-Z0-9]/g, "-");
 
 describe("the account home", () => {
+  afterEach(stopAll);
+
   it("refuses a stand-in session there", async () => {
     const dir = tempDir("morndo-bin-");
     const bin = join(dir, "claude");
