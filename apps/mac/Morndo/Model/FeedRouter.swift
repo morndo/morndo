@@ -12,11 +12,12 @@ enum FeedRouter {
         static let thread = Views(rawValue: 1 << 4)
         static let workspace = Views(rawValue: 1 << 5)
         static let manager = Views(rawValue: 1 << 6)
-        /// The open topic's or project's page, Drafts and Skills (look round 09).
+        /// The open topic's or project's page, Drafts, Skills, Settings (look round 09).
         static let topic = Views(rawValue: 1 << 7)
         static let drafts = Views(rawValue: 1 << 8)
         static let skills = Views(rawValue: 1 << 9)
-        static let all: Views = [.sidebar, .brief, .queue, .decision, .thread, .workspace, .manager, .topic, .drafts, .skills]
+        static let settings = Views(rawValue: 1 << 10)
+        static let all: Views = [.sidebar, .brief, .queue, .decision, .thread, .workspace, .manager, .topic, .drafts, .skills, .settings]
     }
 
     static func affected(by frame: Cockpit.FeedFrame) -> Views {
@@ -35,9 +36,12 @@ enum FeedRouter {
         case .draftsChanged: [.brief, .drafts]
         case .attentionRaised: [.sidebar, .brief, .topic]
         case .laneFiled, .laneChanged, .laneRemoved, .topicChanged: [.sidebar, .brief, .manager, .topic]
-        case .pinsChanged, .prefsChanged, .membersChanged, .accessChanged, .handoverChanged: .sidebar
+        // The workspace keeps the chat's place and the glass; Settings shows them.
+        case .prefsChanged: [.sidebar, .workspace, .settings]
+        case .pinsChanged, .membersChanged, .accessChanged, .handoverChanged: .sidebar
         case .skillsChanged: .skills
         case .guardrailBreached: [.topic, .skills]
+        case .moduleChanged, .decisionRightChanged, .decisionRightLimitReached: .settings
         case .forecastScored, .reportChanged, .runChanged, .checkRecorded, .resourceChanged, .scheduleChanged: .topic
         case .messagePosted, .threadChanged: .thread
         case .feedReset: .all
