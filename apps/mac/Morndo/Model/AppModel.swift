@@ -233,6 +233,11 @@ final class AppModel {
     func start() async {
         // The tokens this Mac keeps, loaded before any hub is asked anything.
         await auth.load(Module.allCases.compactMap { origin(for: $0) })
+        // A sign-out the hub never heard, kept from before the quit, goes first; one it still does not hear is tried again.
+        for module in Module.allCases {
+            guard let address = url(for: module), let origin = origin(for: module), auth.unheardToken(origin) != nil else { continue }
+            if await !tellHubOnce(origin, address: address) { tellHubLater(origin, address: address) }
+        }
         // A module that has a hub address: the saved one when it has, else the one that does.
         let usable = availableModules
         if !launchPlaceHandled, let text = options.open {
@@ -354,6 +359,21 @@ final class AppModel {
         if let address { tellHubLater(origin, address: address) }
     }
 
+    /// One try at telling the hub: true once it has heard it (a 401 counts as heard) and the pending item is gone.
+    private func tellHubOnce(_ origin: HubOrigin, address: URL) async -> Bool {
+        guard let token = auth.unheardToken(origin) else { return true }
+        let hub = makeHub(HubEndpoint(url: address, viewer: options.viewer, token: token))
+        defer { hub.close() }
+        do {
+            try await hub.signOut()
+        } catch let failure as HubFailure where failure.isSignedOut {
+        } catch {
+            return false
+        }
+        await auth.heard(origin)
+        return true
+    }
+
     /// A sign-out the hub could not hear is sent when it answers: tried again on a growing wait, with the token held only
     /// for that, until the hub has it (or says the session ended already).
     private func tellHubLater(_ origin: HubOrigin, address: URL) {
@@ -366,19 +386,8 @@ final class AppModel {
                 let wait = delays.isEmpty ? Duration.seconds(60) : delays[min(attempt, delays.count - 1)]
                 attempt += 1
                 do { try await Task.sleep(for: wait) } catch { break }
-                guard let token = self.auth.unheardToken(origin) else { break }
-                let hub = self.makeHub(HubEndpoint(url: address, viewer: self.options.viewer, token: token))
-                defer { hub.close() }
-                do {
-                    try await hub.signOut()
-                    self.auth.heard(origin)
-                    break
-                } catch let failure as HubFailure where failure.isSignedOut {
-                    self.auth.heard(origin)
-                    break
-                } catch {
-                    continue
-                }
+                guard self.auth.unheardToken(origin) != nil else { break }
+                if await self.tellHubOnce(origin, address: address) { break }
             }
             self?.tellingHub[origin] = nil
         }

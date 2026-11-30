@@ -72,13 +72,16 @@ final class SignInModel {
     @ObservationIgnored private var forgetting: Task<Void, Never>?
     /// Where a delete the Keychain refused is noted (the endpoint's id only, no token), for the next launch to retry.
     @ObservationIgnored private let notes: any SettingsStore
-    /// The origins whose sign-out the hub has not heard, with the token held only to send it. In memory only.
+    /// The origins whose sign-out the hub has not heard, with the token held only to send it. Each is also kept in the
+    /// `pending` store (its own Keychain item), so a quit does not lose it; the token in it is used for nothing else.
     @ObservationIgnored private var unheard: [HubOrigin: DeviceToken] = [:]
+    @ObservationIgnored private let pending: any TokenStore
 
     /// `device` and `install` are read when a sign-in starts: the app's are this Mac's name and this install's id.
     init(store: any TokenStore, sheet: any AuthSheet, device: @autoclosure @escaping () -> String, install: @autoclosure @escaping () -> String,
-         notes: any SettingsStore = MemoryStore()) {
+         notes: any SettingsStore = MemoryStore(), pending: any TokenStore = MemoryTokenStore()) {
         self.store = store
+        self.pending = pending
         self.sheet = sheet
         self.notes = notes
         deviceName = device
@@ -95,7 +98,14 @@ final class SignInModel {
     /// reason but "no such item" is not "no token": the window says so, and nothing deletes it.
     func load(_ origins: [HubOrigin]) async {
         await forgetting?.value
-        for origin in Set(origins) where tokens[origin] == nil && origin.isSecure {
+        // A sign-out the hub never heard, kept from an earlier run: the window is signed out until it is sent.
+        for origin in Set(origins) where unheard[origin] == nil && origin.isSecure {
+            if let token = try? await pending.load(origin) {
+                unheard[origin] = token
+                if tokens[origin] == nil, state(origin) == .unknown { states[origin] = .signedOut(.signedOutUnreached) }
+            }
+        }
+        for origin in Set(origins) where tokens[origin] == nil && origin.isSecure && unheard[origin] == nil {
             if owed.contains(origin.value) {
                 do {
                     try await store.delete(origin)
@@ -183,6 +193,7 @@ final class SignInModel {
         }
         // The new sign-in replaces this Mac on the hub by its install id: an old sign-out is not sent any more.
         unheard[origin] = nil
+        try? await pending.delete(origin)
         setOwed(origin, false)
         tokens[origin] = token
         states[origin] = .signedIn
@@ -249,7 +260,10 @@ final class SignInModel {
         // The hub object the window keeps no longer holds the token.
         hub.clearToken()
         // A hub that did not hear it is told later: the token is held for that alone.
-        if !told, let token = tokens[origin] { unheard[origin] = token }
+        if !told, let token = tokens[origin] {
+            unheard[origin] = token
+            try? await pending.save(token, for: origin)
+        }
         tokens[origin] = nil
         forget(origin)
         await forgetting?.value
@@ -261,8 +275,9 @@ final class SignInModel {
     func unheardToken(_ origin: HubOrigin) -> DeviceToken? { unheard[origin] }
 
     /// The hub has heard the sign-out (or had ended the session already): the token is let go.
-    func heard(_ origin: HubOrigin) {
+    func heard(_ origin: HubOrigin) async {
         guard unheard.removeValue(forKey: origin) != nil else { return }
+        try? await pending.delete(origin)
         if state(origin) == .signedOut(.signedOutUnreached) { states[origin] = .signedOut(.signedOutHere) }
     }
 
