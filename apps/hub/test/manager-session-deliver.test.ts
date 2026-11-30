@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import type { FleetClient } from "@morndo/fleet-client";
+import { FleetUnavailable, type FleetClient } from "@morndo/fleet-client";
 import { Store } from "../src/adapters/store.ts";
 import { fleetDeliveries } from "../src/adapters/fleet-deliveries.ts";
 import { ManagerQueue, type NewDelivery } from "../src/application/manager-queue.ts";
@@ -38,6 +38,7 @@ describe("the manager queue and a session claimant", () => {
   function world(script: {
     lanes: () => Lane[];
     sessionOp: () => unknown;
+    refuseWindowReply?: () => boolean;
   }) {
     dir = mkdtempSync(join(tmpdir(), "morndo-manager-session-"));
     store = new Store(dir);
@@ -49,6 +50,7 @@ describe("the manager queue and a session claimant", () => {
       deliver: async ({ id, text, ...target }: { id: string; text: string; lane?: string; workerId?: string }) => {
         pasted.push({ id, text });
         windowTargets.push(target);
+        if (script.refuseWindowReply?.()) throw new FleetUnavailable("The delivery answer was lost", true);
         return { id, node: "pc", target: { lane: "manager" }, state: "queued", queuedAt: T0, notAfter: T0 + 1 };
       },
       events: () => () => {},
@@ -116,8 +118,27 @@ describe("the manager queue and a session claimant", () => {
     expect(rows.managerDelivery(comment.deliveryId)?.commentTarget).toBe("unbound");
     const restarted = restart();
     workerId = PANE;
-    expect(await restarted.put(comment, "Check the sample.")).toMatchObject({ ok: true, row: { commentTarget: PANE } });
-    expect(windowTargets).toEqual([{ workerId: PANE }]);
+    expect(await restarted.put(comment, "Check the sample.")).toMatchObject({ ok: true, row: { commentTarget: "window-queue" } });
+    expect(windowTargets).toEqual([{ lane: "manager" }]);
+  });
+
+  it("uses the Manager name for a queued comment and checks status after an ambiguous reply", async () => {
+    let workerId = PANE;
+    const { q, store: rows, restart, windowTargets } = world({
+      lanes: () => [{ name: "manager", node: "pc", workerId, conflict: false }],
+      sessionOp: () => { throw new Error("An ambiguous delivery must not enter another transport."); },
+      refuseWindowReply: () => true,
+    });
+    const comment = { ...command("sample-comment"), commentTarget: "unbound" };
+    expect(await q.put(comment, "Check the sample.")).toMatchObject({ ok: false, problem: "uncertain" });
+    expect(rows.managerDelivery(comment.deliveryId)?.commentTarget).toBe("window-queue");
+    const restarted = restart();
+    workerId = SESSION;
+    expect(await restarted.put(comment, "Check the sample.")).toMatchObject({ ok: false, problem: "uncertain" });
+    workerId = PANE;
+    await restarted.poll();
+    expect(await restarted.put(comment, "Check the sample.")).toMatchObject({ ok: false, problem: "uncertain" });
+    expect(windowTargets).toEqual([{ lane: "manager" }]);
   });
 
   it("puts a send again after the daemon refused it as not running, and the first try stays sending", async () => {
