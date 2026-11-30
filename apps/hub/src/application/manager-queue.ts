@@ -117,7 +117,12 @@ export class ManagerQueue {
     this.#inFlight.set(d.deliveryId, (this.#inFlight.get(d.deliveryId) ?? 0) + 1);
     let r: Awaited<ReturnType<Deliveries["deliver"]>>;
     try {
-      r = await this.#deliveries.deliver({ id: d.deliveryId, lane: this.lane, text, ...(ttlMs === undefined ? {} : { ttlMs }) });
+      const target = known?.commentTarget ?? d.commentTarget;
+      const commentRoute = target == null ? undefined : { target, bind: (route: string) => this.#store.bindManagerComment(d.deliveryId, route) };
+      r = await this.#deliveries.deliver({
+        id: d.deliveryId, lane: this.lane, text,
+        ...(ttlMs === undefined ? {} : { ttlMs }), ...(commentRoute && { commentRoute }),
+      });
     } finally {
       const left = (this.#inFlight.get(d.deliveryId) ?? 1) - 1;
       if (left > 0) this.#inFlight.set(d.deliveryId, left);
@@ -235,6 +240,8 @@ export class ManagerQueue {
         if (d === null) {
           if (this.#inFlight.has(row.deliveryId)) continue;
           if (row.retry === "session") { this.#store.setManagerDeliveryState(row.deliveryId, "delivered", this.#now()); continue; }
+          // The durable comment outbox retries this row and observes the hub's update hold.
+          if (row.commentTarget != null) continue;
           if (row.body && (row.retry === "unstored" || row.retry === "maybe")) { await this.#putAgain(row); continue; }
           // A crash after the row was saved and before the answer was classed: ask again once the drop window has passed.
           if (row.body && row.retry == null && this.#now() - row.updatedAt >= SENDING_DROP_AFTER_MS) { await this.#putAgain(row); continue; }

@@ -102,11 +102,13 @@ export type ManagerDeliveryRow = {
   deliveryId: string; kind: "answer" | "command"; escalationId: string | null; ask: string | null; choice: string | null;
   endpointId: string; sessionId: string; requestId: string; queuedAt: number; state: ManagerDeliveryState; updatedAt: number;
   body?: string | null; retry?: ManagerRetry | null; ttlMs?: number | null;
+  commentTarget?: string | null;
 };
 type ManagerDeliverySql = {
   delivery_id: string; kind: "answer" | "command"; escalation_id: string | null; ask: string | null; choice: string | null;
   endpoint_id: string; session_id: string; request_id: string; queued_at: number; state: ManagerDeliveryState; updated_at: number;
   body?: string | null; retry?: string | null; ttl_ms?: number | null;
+  comment_target?: string | null;
 };
 const managerRetry = (v: string | null | undefined): ManagerRetry | null =>
   v === "unstored" || v === "maybe" || v === "session" ? v : null;
@@ -114,6 +116,7 @@ const managerDeliveryRow = (r: ManagerDeliverySql): ManagerDeliveryRow => ({
   deliveryId: r.delivery_id, kind: r.kind, escalationId: r.escalation_id, ask: r.ask, choice: r.choice, endpointId: r.endpoint_id,
   sessionId: r.session_id, requestId: r.request_id, queuedAt: r.queued_at, state: r.state, updatedAt: r.updated_at,
   body: r.body ?? null, retry: managerRetry(r.retry), ttlMs: r.ttl_ms ?? null,
+  ...(r.comment_target != null ? { commentTarget: r.comment_target } : {}),
 });
 const OPEN_STATES = "('sending', 'queued', 'typed', 'held')";
 
@@ -265,13 +268,16 @@ export class Store {
   // changes nothing: the row of its first attempt stands.
   saveManagerDelivery(r: ManagerDeliveryRow) {
     // ON CONFLICT, not OR IGNORE: that would also swallow a CHECK on a kind or a state this table doesn't know.
-    this.db.prepare(`INSERT INTO manager_deliveries (delivery_id, kind, escalation_id, ask, choice, endpoint_id, session_id, request_id, queued_at, state, updated_at, body, retry, ttl_ms)
-      VALUES (@deliveryId, @kind, @escalationId, @ask, @choice, @endpointId, @sessionId, @requestId, @queuedAt, @state, @updatedAt, @body, @retry, @ttlMs)
-      ON CONFLICT(delivery_id) DO NOTHING`).run({ ...r, body: r.body ?? null, retry: r.retry ?? null, ttlMs: r.ttlMs ?? null });
+    this.db.prepare(`INSERT INTO manager_deliveries (delivery_id, kind, escalation_id, ask, choice, endpoint_id, session_id, request_id, queued_at, state, updated_at, body, retry, ttl_ms, comment_target)
+      VALUES (@deliveryId, @kind, @escalationId, @ask, @choice, @endpointId, @sessionId, @requestId, @queuedAt, @state, @updatedAt, @body, @retry, @ttlMs, @commentTarget)
+      ON CONFLICT(delivery_id) DO NOTHING`).run({ ...r, body: r.body ?? null, retry: r.retry ?? null, ttlMs: r.ttlMs ?? null, commentTarget: r.commentTarget ?? null });
   }
   // What a later process needs to send this id again, or to know the session already has it.
   setManagerDeliveryRetry(id: string, retry: ManagerRetry | null, body: string | null, ttlMs: number | null) {
     this.db.prepare("UPDATE manager_deliveries SET body = ?, retry = ?, ttl_ms = ? WHERE delivery_id = ?").run(body, retry, ttlMs, id);
+  }
+  bindManagerComment(id: string, target: string): void {
+    this.db.prepare("UPDATE manager_deliveries SET comment_target = ? WHERE delivery_id = ? AND comment_target = 'unbound'").run(target, id);
   }
   managerDelivery(id: string): ManagerDeliveryRow | null {
     const r = this.db.prepare("SELECT * FROM manager_deliveries WHERE delivery_id = ?").get(id) as ManagerDeliverySql | undefined;

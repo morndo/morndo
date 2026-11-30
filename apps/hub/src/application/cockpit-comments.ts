@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { endpointId, sessionId } from "@morndo/domain";
 import {
   commentPageKey, commentTargetLabel, commentWordsText, compareComments, validCommentSelection,
   type Actor, type CommentCommand, type CommentMessage, type CommentPage, type CommentPageView, type CommentTarget,
@@ -11,15 +12,16 @@ import { commandFingerprint } from "./session-commands.ts";
 
 type StoredComment = Omit<CommentView, "state" | "wordsChanged" | "messages">;
 type CommentRow = {
-  id: string; body: string; worker_id: string | null; worker_name: string | null; source_hash: string | null; resolved: number;
+  id: string; body: string; worker_id: string | null; worker_name: string | null; source_hash: string | null; resolved: number; words_changed: number;
 };
 type SavedCommand = { fingerprint: string; comment_id: string; position: number; resolved: number; words_changed: number };
 type StoredMessage = { position: number; body: string };
-type OutgoingRow = StoredMessage & { comment_id: string; endpoint_id: string; session_id: string; created_at: number };
+type OutgoingRow = StoredMessage & { comment_id: string; endpoint_id: string; session_id: string; created_at: number; direct_manager_id: string | null };
 
 export type CommentDestination = { actor: Actor; worker: { id: string; name: string } | null };
 export type CommentDelivery = {
   id: string; worker: CommentDestination["worker"]; text: string; endpointId: string; sessionId: string; createdAt: number;
+  directManagerId: string | null; bindManager: (id: string) => void;
 };
 export type CommentEvent = Extract<Event, { type: "comment.changed" }>;
 type Refused = { ok: false; status: number; code: ErrorCode; detail: string };
@@ -29,11 +31,13 @@ type Options = {
   author: Actor;
   page: (page: CommentPage) => CommentPageView | undefined;
   recipient: (page: CommentPage, target: CommentTarget, override?: string | null) => CommentDestination | undefined;
-  deliver: (delivery: CommentDelivery) => Promise<boolean>;
+  deliver: (delivery: CommentDelivery) => Promise<boolean | { workerId: string }>;
+  startDelivery?: () => (() => void) | null;
   publish: (event: CommentEvent) => void;
 };
 
-const replyLine = /^\[reply ([a-z0-9][a-z0-9-]{0,199})\][ \t]+(?:(?:\[to (cm-[a-z0-9-]+)\])[ \t]+)?(\S.*)$/u;
+const replyLine = /^\[reply ([a-z0-9][a-z0-9-]{0,199})\][ \t]+(\S.*)$/u;
+const replyTo = /^\[to (cm-[a-z0-9-]+)\](?:[ \t]+|$)/u;
 const hash = (text: string): string => createHash("sha256").update(text).digest("hex");
 const refused = (status: number, code: ErrorCode, detail: string): Refused => ({ ok: false, status, code, detail });
 const parseComment = (row: CommentRow): StoredComment => JSON.parse(row.body) as StoredComment;
@@ -90,7 +94,7 @@ export class CockpitComments {
       if (command.type === "comment.create" || command.type === "comment.reply") {
         if (row.resolved) return refused(409, "conflict", "Reopen the comment before replying.");
         const message = this.#append(row.id, this.#options.author, at, command.text);
-        store.db.prepare("INSERT INTO cockpit_comment_outbox VALUES (?, ?, ?, ?)")
+        store.db.prepare("INSERT INTO cockpit_comment_outbox (message_id, endpoint_id, session_id, created_at) VALUES (?, ?, ?, ?)")
           .run(message.id, caller.endpoint.id, caller.session.id, at);
         changed = true;
       } else {
@@ -113,7 +117,7 @@ export class CockpitComments {
   }
 
   /** Only call with agent-authored text and the verified source lane (null is the Manager role). */
-  ingest(workerId: string | null, text: string, at: number): void {
+  ingest(workerId: string | null, text: string, at: number, sourceId?: string): void {
     if (!text.includes("[reply ")) return;
     const store = this.#options.store;
     const changes = store.transaction(() => {
@@ -121,14 +125,15 @@ export class CockpitComments {
       for (const line of text.split(/\r\n|\r|\n/)) {
         const match = replyLine.exec(line);
         if (!match) continue;
-        const [, id = "", to, answer = ""] = match;
+        const [, id = "", answer = ""] = match;
+        const marker = replyTo.exec(answer);
+        const to = marker?.[1];
+        const body = answer.slice(marker?.[0].length ?? 0).trim();
+        if (!body) continue;
         const row = this.#row(id);
         if (!row || workerId !== row.worker_id) continue;
-        if (to && !store.db.prepare("SELECT 1 FROM cockpit_comment_messages WHERE id = ? AND comment_id = ?").get(to, id)) continue;
-        const body = answer.trimEnd();
-        const fingerprint = hash(JSON.stringify([to ?? null, body]));
-        const seen = store.db.prepare("INSERT OR IGNORE INTO cockpit_comment_replies VALUES (?, ?)").run(id, fingerprint);
-        if (row.resolved || seen.changes === 0) continue;
+        if (to && !store.db.prepare("SELECT 1 FROM cockpit_comment_messages WHERE id = ? AND comment_id = ? AND json_extract(body, '$.author.kind') = 'person'").get(to, id)) continue;
+        if (this.#seenReply(id, body, to, sourceId) || row.resolved) continue;
         const comment = parseComment(row);
         this.#append(id, comment.recipient, at, body);
         changed.set(id, comment);
@@ -138,10 +143,35 @@ export class CockpitComments {
     for (const comment of changes.values()) this.#changed(comment);
   }
 
+  #seenReply(id: string, body: string, to: string | undefined, sourceId: string | undefined): boolean {
+    const insert = this.#options.store.db.prepare("INSERT OR IGNORE INTO cockpit_comment_replies VALUES (?, ?)");
+    const seen = (...claim: (string | null)[]) => insert.run(id, hash(JSON.stringify(claim))).changes === 0;
+    if (to || !sourceId) return seen(to ?? null, body);
+    if (seen("source", sourceId, body)) return true;
+    const anotherSource = seen("sourced", body);
+    const knownBody = seen(null, body);
+    // The first transcript can repeat a bare reply already posted by the agent. Later source IDs name new turns.
+    return !anotherSource && knownBody;
+  }
+
+  refreshAnchors(): void {
+    const db = this.#options.store.db;
+    const rows = db.prepare("SELECT * FROM cockpit_comments WHERE source_hash IS NOT NULL AND words_changed = 0").all() as CommentRow[];
+    for (const row of rows) {
+      const comment = parseComment(row);
+      if (!this.#wordsChanged(comment, row.source_hash)) continue;
+      db.prepare("UPDATE cockpit_comments SET words_changed = 1 WHERE id = ?").run(row.id);
+      this.#changed(comment);
+    }
+  }
+
   flush(): Promise<void> {
     if (this.#stopped) return Promise.resolve();
-    this.#flushing ??= this.#drain().catch(error => log.error("cockpit comment delivery failed", error))
-      .finally(() => { this.#flushing = undefined; });
+    if (this.#flushing) return this.#flushing;
+    const end = this.#options.startDelivery ? this.#options.startDelivery() : () => {};
+    if (end === null) return Promise.resolve();
+    this.#flushing = this.#drain().catch(error => log.error("cockpit comment delivery failed", error))
+      .finally(() => { this.#flushing = undefined; end(); });
     return this.#flushing;
   }
 
@@ -155,7 +185,7 @@ export class CockpitComments {
     const now = this.#options.now();
     db.prepare("DELETE FROM cockpit_comment_outbox WHERE created_at <= ?").run(now - DELIVERY_WINDOW_MS);
     const rows = db.prepare(`
-      SELECT m.*, o.endpoint_id, o.session_id, o.created_at
+      SELECT m.*, o.endpoint_id, o.session_id, o.created_at, o.direct_manager_id
       FROM cockpit_comment_outbox o JOIN cockpit_comment_messages m ON m.id = o.message_id
       ORDER BY m.position
     `).all() as OutgoingRow[];
@@ -166,17 +196,30 @@ export class CockpitComments {
       if (!row || blocked.has(row.worker_id)) continue;
       const message = parseMessage(pending);
       const worker = row.worker_id && row.worker_name ? { id: row.worker_id, name: row.worker_name } : null;
-      let delivered = false;
+      const { store } = this.#options;
+      const text = deliveryText(parseComment(row), message);
+      let delivered: Awaited<ReturnType<Options["deliver"]>> = false;
       try {
         delivered = await this.#options.deliver({
-          id: `hub:comment:${message.id}`, worker, text: deliveryText(parseComment(row), message),
+          id: `hub:comment:${message.id}`, worker, text,
           endpointId: pending.endpoint_id, sessionId: pending.session_id, createdAt: pending.created_at,
+          directManagerId: pending.direct_manager_id,
+          bindManager: id => { db.prepare("UPDATE cockpit_comment_outbox SET direct_manager_id = ? WHERE message_id = ? AND direct_manager_id IS NULL").run(id, message.id); },
         });
       } catch (error) {
         log.error("could not deliver a cockpit comment", error);
       }
-      if (delivered) db.prepare("DELETE FROM cockpit_comment_outbox WHERE message_id = ?").run(message.id);
-      else blocked.add(row.worker_id);
+      if (!delivered) {
+        blocked.add(row.worker_id);
+        continue;
+      }
+      store.transaction(() => {
+        const deleted = db.prepare("DELETE FROM cockpit_comment_outbox WHERE message_id = ?").run(message.id).changes;
+        if (deleted && typeof delivered === "object") store.record([{
+          type: "CommandSent", endpointId: endpointId(pending.endpoint_id), sessionId: sessionId(pending.session_id),
+          workerId: delivered.workerId, length: text.length, digest: hash(text).slice(0, 16), at: this.#options.now(),
+        }]);
+      });
     }
   }
 
@@ -188,8 +231,11 @@ export class CockpitComments {
     const { page, target, recipientId } = command;
     if (!validCommentSelection(target)) return refused(400, "badRequest", "The word selection must match its UTF-16 range.");
     const source = commentWordsText(this.#options.page(page), target);
-    if (target.kind === "words" && source !== undefined && source.slice(target.words.start, target.words.end) !== target.words.quote) {
-      return refused(409, "conflict", "The selected words changed. Select them again.");
+    if (target.kind === "words") {
+      if (source === undefined) return refused(404, "notFound", "The selected field could not be found.");
+      if (source.slice(target.words.start, target.words.end) !== target.words.quote) {
+        return refused(409, "conflict", "The selected words changed. Select them again.");
+      }
     }
     const recipient = this.#options.recipient(page, target, recipientId);
     if (!recipient) return;
@@ -198,7 +244,7 @@ export class CockpitComments {
       at: new Date(this.#options.now()).toISOString(), recipient: recipient.actor,
     };
     const row: CommentRow = {
-      id: comment.id, body: JSON.stringify(comment), resolved: 0,
+      id: comment.id, body: JSON.stringify(comment), resolved: 0, words_changed: 0,
       worker_id: recipient.worker?.id ?? null, worker_name: recipient.worker?.name ?? null,
       source_hash: source === undefined ? null : hash(source),
     };
@@ -224,7 +270,7 @@ export class CockpitComments {
     return {
       ...record, messages: messages.map(parseMessage),
       state: (saved?.resolved ?? row.resolved) ? "resolved" : "open",
-      wordsChanged: saved ? Boolean(saved.words_changed) : this.#wordsChanged(record, row.source_hash),
+      wordsChanged: saved ? Boolean(saved.words_changed) : Boolean(row.words_changed) || this.#wordsChanged(record, row.source_hash),
     };
   }
 

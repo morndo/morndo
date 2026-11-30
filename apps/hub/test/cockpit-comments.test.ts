@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FleetClient } from "@morndo/fleet-client";
@@ -98,6 +98,10 @@ it("keeps a brief selection when the lede changes and reads an unwatched lane's 
     expect(comment).toMatchObject({ wordsChanged: false, recipient: { id: laneId, name: "Sample reviewer" } });
     const id = comment!.id;
     await expect.poll(() => typed).toEqual([expect.stringContaining(`"${quote}"`)]);
+    const hold = join(hub.dir, "hold.json");
+    writeFileSync(hold, JSON.stringify({ since: new Date().toISOString(), services: ["hub"], reason: "drain", version: "0.1.0" }));
+    await expect.poll(async () => (await readCockpit(hub, "/api/health", cookie)).body, { timeout: 3000 }).toMatchObject({ held: true });
+    expect((await act("held", { type: "comment.reply", commentId: id, text: "Wait for the update." })).status).toBe(503);
     const line = (type: "user" | "assistant", uuid: string, text: string) => JSON.stringify({
       type, uuid, timestamp: new Date(now).toISOString(),
       message: { role: type, content: [{ type: "text", text }] },
@@ -105,16 +109,70 @@ it("keeps a brief selection when the lede changes and reads an unwatched lane's 
     bytes = Buffer.from(line("user", "sample-person", `[reply ${id}] It was me.`) +
       line("assistant", "sample-agent", `[reply ${id}] I checked it.`));
     await observation.poll();
+    expect((await read(`/comments/${id}`)).body).toMatchObject({ messages: [{ text: anchor.text }] });
+    rmSync(hold);
+    await expect.poll(async () => (await read(`/comments/${id}`)).body, { timeout: 3000 }).toMatchObject({
+      messages: [{ text: anchor.text }, { text: "I checked it." }],
+    });
     listed = false;
     await observation.poll();
     listed = true;
     await observation.poll();
-    open = true;
-    expect((await read(`/comments/${id}`)).body).toMatchObject({
-      wordsChanged: true, target: anchor.target, messages: [{ text: anchor.text }, { text: "I checked it." }],
-    });
+    const feed = await openFeed(hub, "/api/cockpit/feed", cookie);
+    try {
+      open = true;
+      expect((await read(`/comments/${id}`)).body).toMatchObject({
+        wordsChanged: true, target: anchor.target, messages: [{ text: anchor.text }, { text: "I checked it." }],
+      });
+      await expect.poll(() => feed.messages.map(frame => JSON.parse(frame)), { timeout: 3000 })
+        .toContainEqual(expect.objectContaining({ type: "comment.changed", commentId: id }));
+    } finally {
+      feed.ws.terminate();
+    }
     expect((await act("stale", anchor)).status).toBe(409);
     expect(await act("new", anchor)).toEqual(result);
+  } finally {
+    await hub.close();
+  }
+});
+
+it("uses the Manager window when its fleet queue is disabled", async () => {
+  const pane = "%8";
+  const typed = vi.fn(async () => ({ problem: null, typedAt: Date.now() }));
+  const deliver = vi.fn(async () => ({ ok: false as const, refused: "node_offline" as const }));
+  const observation = new ObservationService({
+    listWorkers: async () => [{ id: pane, name: "manager", location: "sample", node: "sample-node", offline: false }],
+    captureMany: async () => new Map(),
+  }, 1000);
+  const hub = await startInProcessHub({
+    observation,
+    steering: store => new SteeringService(store, { send: typed }),
+    queue: store => new ManagerQueue({
+      store, lane: "manager", on: false,
+      deliveries: {
+        deliver,
+        async cancel() { return { ok: false, unknown: true }; },
+        async get() { return null; },
+        subscribe() { return () => {}; },
+        async stickyLanes() { return ["manager"]; },
+        async laneNodeOnline() { return true; },
+      },
+    }),
+  });
+  try {
+    await observation.poll();
+    const cookie = await signedCookie(hub);
+    const result = await readCockpit(hub, "/api/cockpit/actions", cookie, {
+      method: "POST", headers: { origin: ORIGIN, "content-type": "application/json", "idempotency-key": "manager-direct" },
+      body: JSON.stringify({
+        type: "comment.create", page: { kind: "brief" },
+        target: { kind: "section", sectionId: "outcomes", label: "Outcomes" }, text: "Check the sample.",
+      }),
+    });
+    expect(result.status).toBe(200);
+    await expect.poll(() => typed.mock.calls.length).toBe(1);
+    expect(typed).toHaveBeenCalledWith(pane, expect.stringContaining("Check the sample."), expect.any(String), "manager");
+    expect(deliver).not.toHaveBeenCalled();
   } finally {
     await hub.close();
   }
@@ -170,18 +228,25 @@ it("sends a lane comment to its session and takes each complete agent answer fro
 
     const user = { kind: "user", itemId: "sample-echo", text: `[reply ${id}] An echo.` };
     const partial = { kind: "assistant", itemId: "sample-part", complete: false, text: `[reply ${id}] Part` };
-    const complete = { kind: "assistant", itemId: "sample-answer", complete: true, text: `[reply ${id}] Sample checked.` };
-    for (const [index, item] of [user, partial, complete].entries()) stream.onEvent({ seq: index + 2, event: { type: "item.completed", item } });
-    stream.onSnapshot(snapshot(4, [user, complete]));
+    const first = { kind: "assistant", itemId: "first-answer", complete: true, text: `[reply ${id}] First check complete.` };
+    const second = { kind: "assistant", itemId: "second-answer", complete: true, text: `[reply ${id}] Second check complete.` };
+    const third = { ...second, itemId: "third-answer" };
+    for (const [index, item] of [user, partial].entries()) stream.onEvent({ seq: index + 2, event: { type: "item.completed", item } });
+    stream.onEvent({ seq: 5, event: { type: "item.completed", item: second } });
+    streams.at(-1)!.onSnapshot(snapshot(6, [user, first, second, third]));
+    streams.at(-1)!.onSnapshot(snapshot(6, [user, first, second, third]));
     const thread = await readCockpit(hub, `/api/cockpit/comments/${id}`, cookie);
-    expect(thread.body).toMatchObject({ messages: [{ text: "Check the sample." }, { author: { id: laneId }, text: "Sample checked." }] });
+    expect(thread.body).toMatchObject({ messages: [
+      { text: "Check the sample." }, { author: { id: laneId }, text: "First check complete." },
+      { text: "Second check complete." }, { text: "Second check complete." },
+    ] });
   } finally {
     await hub?.close();
     deliver.mockRestore();
     sessions.mockRestore();
     events.mockRestore();
   }
-  expect(closed).toHaveBeenCalledOnce();
+  expect(closed).toHaveBeenCalledTimes(2);
 });
 
 it("delivers to the Manager's queue once and ignores repeated, foreign, and resolved agent replies", async () => {
@@ -223,6 +288,8 @@ it("delivers to the Manager's queue once and ignores repeated, foreign, and reso
     const manager = hub.agents.issue("sample-manager", "manager").secret;
     const worker = hub.agents.issue("sample-worker", "worker").secret;
     expect((await reply(worker, `[reply ${id}] Foreign answer.`, "sample-worker")).status).toBe(200);
+    const template = submitted[0]?.text.split("\n").at(-1) ?? "";
+    expect((await reply(manager, template)).status).toBe(200);
     expect((await reply(manager, `[reply ${id}] Checked.\n[reply unknown-comment] Ignore this.`)).status).toBe(200);
     expect((await reply(manager, `[reply ${id}] Checked.`)).status).toBe(200);
 

@@ -20,7 +20,10 @@ export function localTmux(tmux: PaneTmux): Tmux {
       for (const id of ids) out.set(id, await tmux.capture(id));
       return out;
     },
-    async send(id, text) {
+    async send(id, text, _key, expectedName) {
+      if (expectedName !== undefined && !(await tmux.listWorkers()).some(worker => worker.id === id && worker.name === expectedName)) {
+        return { problem: "no_pane", typedAt: 0 };
+      }
       const typedAt = Date.now();
       return { problem: await tmux.send(id, text), typedAt };
     },

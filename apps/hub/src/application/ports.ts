@@ -41,7 +41,7 @@ export type Tmux = {            // replaces the port of the same name; the adapt
   capture(id: string): Promise<string | null>;
   captureMany(ids: string[]): Promise<Map<string, string | null>>;
   // `key`: the caller's idempotency key. A node that already typed it answers the stored outcome instead of typing again.
-  send(id: string, text: string, key: string): Promise<SendOutcome>;
+  send(id: string, text: string, key: string, expectedName?: string): Promise<SendOutcome>;
 };
 // What the worker's node knows of a key (op.status, Task 14): "done" with the node's own typedAt, or not (yet), or the
 // node can't be asked. "unknown" names the store that answered: only the store that took the send can say it never
@@ -113,7 +113,10 @@ export type DeliverAnswer = { ok: true; delivery: Delivery } | { ok: false; refu
 export type CancelAnswer = DeliverAnswer | { ok: false; unknown: true };
 export type Deliveries = {
   // ttlMs: how long it may wait to be typed (the fleet's own 24 hours when absent, LIMITS.deliveryTtlMs).
-  deliver(d: { id: string; lane: string; text: string; ttlMs?: number }): Promise<DeliverAnswer>;
+  deliver(d: {
+    id: string; lane: string; text: string; ttlMs?: number;
+    commentRoute?: { target: string; bind: (target: string) => void };
+  }): Promise<DeliverAnswer>;
   // True when the last deliver of this id stored nothing (the queue was held, the session was not running, or the
   // name was not one claimant). A true maybe is in doubt and is not unstored: it may have been sent.
   unstored?(id: string): boolean;

@@ -55,11 +55,20 @@ describe("the manager queue and a session claimant", () => {
       async caps() { return { stickyLanes: ["manager"] }; },
       async nodes() { return [{ name: "pc", status: "online" }]; },
     } as unknown as FleetClient;
-    const q = new ManagerQueue({
-      store, deliveries: fleetDeliveries(client), lane: "manager", on: true, now: () => T0, pollMs: 60_000,
+    const newQueue = (db: Store) => new ManagerQueue({
+      store: db, deliveries: fleetDeliveries(client), lane: "manager", on: true, now: () => T0, pollMs: 60_000,
     });
+    const q = newQueue(store);
     queues.push(q);
-    return { q, pasted, store };
+    const restart = () => {
+      q.stop();
+      store?.close();
+      store = new Store(dir);
+      const restarted = newQueue(store);
+      queues.push(restarted);
+      return restarted;
+    };
+    return { q, pasted, store, restart };
   }
 
   it("keeps a maybe as sending and does not paste it", async () => {
@@ -70,6 +79,27 @@ describe("the manager queue and a session claimant", () => {
     const out = await q.put(command("maybe"), "are you there");
     expect(out).toMatchObject({ ok: false, problem: "uncertain" });
     expect(rows.managerDelivery("hub:ep1:maybe")?.state).toBe("sending");
+    expect(pasted).toEqual([]);
+  });
+
+  it("never reroutes a comment whose session send is in doubt to a replacement window after restart", async () => {
+    let workerId = SESSION;
+    let accepted = false;
+    const { q, pasted, store: rows, restart } = world({
+      lanes: () => [{ name: "manager", node: "pc", workerId, conflict: false }],
+      sessionOp: () => accepted ? { ok: true, result: { ok: true } }
+        : { ok: false, error: { code: "internal", executed: "maybe", message: "the answer was lost" } },
+    });
+    const comment = { ...command("sample-comment"), commentTarget: "unbound" };
+    expect(await q.put(comment, "Check the sample.")).toMatchObject({ ok: false, problem: "uncertain" });
+    expect(rows.managerDelivery(comment.deliveryId)?.commentTarget).toBe(SESSION);
+    workerId = PANE;
+    const restarted = restart();
+    expect(await restarted.put(comment, "Check the sample.")).toMatchObject({ ok: false, problem: "uncertain" });
+    expect(pasted).toEqual([]);
+    workerId = SESSION;
+    accepted = true;
+    expect(await restarted.put(comment, "Check the sample.")).toMatchObject({ ok: true });
     expect(pasted).toEqual([]);
   });
 
