@@ -1,6 +1,6 @@
 // Agent text is untrusted (prompt injection can put anything in it): render markdown, then sanitize every time.
 import DOMPurify from "dompurify";
-import { marked } from "marked";
+import { marked, Renderer } from "marked";
 
 marked.setOptions({ gfm: true, breaks: false });
 
@@ -11,8 +11,14 @@ DOMPurify.addHook("afterSanitizeAttributes", node => {
   }
 });
 
-export function renderMarkdown(text: string): string {
-  const html = marked.parse(text, { async: false });
+const literalHtml = new Renderer();
+literalHtml.html = ({ text, block }) => {
+  const escaped = text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+  return block ? `<p>${escaped}</p>` : escaped;
+};
+
+export function renderMarkdown(text: string, options?: { literalHtml: boolean }): string {
+  const html = marked.parse(text, { async: false, ...(options?.literalHtml ? { renderer: literalHtml } : {}) });
   return DOMPurify.sanitize(html, {
     FORBID_TAGS: ["style", "img", "iframe", "form", "input", "button", "svg", "math"],
     FORBID_ATTR: ["style", "class", "id"],

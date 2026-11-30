@@ -123,6 +123,28 @@ function owner(name: string) {
   };
 }
 
+// A Claude Code lane is led by the agent. A PTY lane and a tmux lane stay the owner's.
+function claudeAgent() {
+  return {
+    id: "claude",
+    name: "Claude",
+    shortName: "Claude",
+    kind: "agent" as const,
+    avatar: null,
+    role: null,
+    state: null,
+    word: null,
+    text: null,
+    skill: null,
+    engine: "Claude Code",
+    record: null,
+  };
+}
+
+function leadOf(session: SessionLaneListing | null, ownerName: string) {
+  return session?.engine === "claude" ? claudeAgent() : owner(ownerName);
+}
+
 // Ink is the contract's default theme. Glass is unset, so the ink default is 25.
 const INK = { id: "ink" as const, name: "Ink", strength: 0, glass: null, effectiveGlass: 25 };
 
@@ -140,7 +162,9 @@ export function workspaceView(input: { officeName: string; ownerName: string; ti
 }
 
 // The manager has its own row. Its tmux window is not another lane under that row.
-export function sidebarView(lanes: readonly RosterEntry[], managerWindow = "manager"): SidebarView {
+export function sidebarView(
+  lanes: readonly RosterEntry[], managerWindow = "manager", sessionOf: (id: string) => SessionLaneListing | null = () => null,
+): SidebarView {
   return {
     kindWord: "dev",
     pinLimit: 0,
@@ -152,7 +176,7 @@ export function sidebarView(lanes: readonly RosterEntry[], managerWindow = "mana
       title: lane.name,
       state: laneState(lane),
       stateWord: stateWord(lane),
-      leadName: "You",
+      leadName: sessionOf(lane.id)?.engine === "claude" ? "Claude" : "You",
       fresh: false,
     })),
   };
@@ -168,13 +192,14 @@ function laneSession(session: SessionLaneListing): LaneSession {
 
 // A tmux lane has no session record, so session is null. A session lane that needs you waits for the principal.
 export function laneView(lane: RosterEntry, ownerName: string, session: SessionLaneListing | null = null): LaneView {
+  const lead = leadOf(session, ownerName);
   return {
     id: cockpitLaneId(lane.id),
     title: lane.name,
     state: laneState(lane),
     stateWord: stateWord(lane),
-    lead: owner(ownerName),
-    leadName: "You",
+    lead,
+    leadName: lead.shortName,
     session: session === null ? null : laneSession(session),
     topicId: null,
     decisionId: null,

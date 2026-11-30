@@ -7,6 +7,7 @@ declare global {
       brief?: string;
       chat?: string;
       screen?: boolean;
+      openedSessionLane?: boolean;
     }
   }
 }

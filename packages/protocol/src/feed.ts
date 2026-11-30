@@ -11,7 +11,7 @@ import { BoardFrameSchema } from "./board.ts";
 import { DecisionBriefSchema } from "./brief.ts";
 import { JobsFrameSchema } from "./jobs.ts";
 import { UsageFrameSchema } from "./usage.ts";
-import { isWorkerOrLegacyId } from "./worker-id.ts";
+import { isSessionLaneId, isWorkerOrLegacyId } from "./worker-id.ts";
 import * as z from "./z.ts";
 
 const str = (max = 100_000) => z.string().check(z.maxLength(max));       // app → hub: limited
@@ -26,6 +26,8 @@ const count = () => z.number().check(z.gte(0));
 // (https://zod.dev/packages/mini, read 2026-10-06).
 const workerIdText = z.string().check(z.refine(isWorkerOrLegacyId));
 const workerId = z.pipe(workerIdText, z.transform(s => s as WorkerId));
+// A cached web client can send a pane watch for a session lane. Decode it so the hub can refuse it on the feed.
+const watchId = z.string().check(z.refine(id => isWorkerOrLegacyId(id) || isSessionLaneId(id)));
 // A roster entry's id isn't checked further here: the hub assigns it.
 const anyWorkerId = z.pipe(text(), z.transform(s => s as WorkerId));
 
@@ -43,7 +45,10 @@ function each<S extends z.ZodMiniType>(schema: S, where: string) {
 }
 
 // `node`: the machine the worker runs on (ADR-0012); a hub from before the fleet doesn't say: "".
-const worker = { id: anyWorkerId, name: text(), location: text(), node: orElse(text(), "") };
+const worker = {
+  id: anyWorkerId, name: text(), location: text(), node: orElse(text(), ""),
+  cockpitLaneId: z.exactOptional(z.string().check(z.regex(/^[a-z0-9][a-z0-9-]{0,199}$/))),
+};
 const state = orElse(z.enum(["active", "quiet"]), "quiet");             // a state from a newer hub: shown as quiet
 
 // What a worker waits for (S6); a hub that doesn't say reads as waiting on nothing.
@@ -55,6 +60,7 @@ export const RosterEntrySchema = z.object({
   ...worker, title: z.nullable(text()), lastMessageAt: z.nullable(count()), needsYou: z.boolean(), waitingOn: waitingOnField, state, changedAt: count(),
   offline,
 });
+export type RosterEntryWire = z.output<typeof RosterEntrySchema>;
 
 export const FeedBodySchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("WorkerAppeared"), worker: z.object(worker), state, changedAt: count(), offline }),
@@ -74,10 +80,11 @@ const FEED_BODY_TYPES = new Set(FeedBodySchema._zod.def.options.map(o => o._zod.
 
 const envelope = { epoch: text(), seq: z.int().check(z.gte(0)), at: count() };
 export const FeedEventSchema = z.object({ ...envelope, body: FeedBodySchema });
+export type FeedEventWire = z.output<typeof FeedEventSchema>;
 
 // One event of an events frame: a body type this build doesn't know (a newer hub) still has its place in the sequence
 // (O1), so the client skips it and moves its cursor on; anything else that doesn't fit is malformed.
-export type DecodedEvent = { kind: "event"; event: FeedEvent } | { kind: "unknown"; epoch: string; seq: number } | { kind: "malformed" };
+export type DecodedEvent = { kind: "event"; event: FeedEventWire } | { kind: "unknown"; epoch: string; seq: number } | { kind: "malformed" };
 const EnvelopeSchema = z.object({ ...envelope, body: z.looseObject({ type: text() }) });
 export function decodeEvent(value: unknown): DecodedEvent {
   const env = z.safeParse(EnvelopeSchema, value);
@@ -172,8 +179,8 @@ export const DecisionItemSchema = z.object({
   briefVersion: orElse(z.number(), 0),
   // Who drafted a forwarded brief. A hub that doesn't say, or a plain ask: null.
   draftedBy: orElse(z.nullable(text()), null),
-  // The cockpit id of the session lane this ask is answered in (hub relay round 07: several questions, or a permission
-  // too long for the board). A hub that doesn't say, or any other ask: absent.
+  // The cockpit id of the session lane a session ask carries, open, settled or closed. Any other ask, or a hub
+  // that doesn't say: absent.
   laneId: z.exactOptional(text()),
 });
 // Where one of this device's messages to the manager stands in the fleet's delivery queue (fleet-clients §9.1), by its
@@ -215,6 +222,7 @@ export const ServerFeedFrames = {
   events: z.object({ t: z.literal("events"), events: z.array(z.unknown()), caughtUp: z.exactOptional(z.boolean()) }),
   screen: z.object({ t: z.literal("screen"), worker: workerId, text: text(), at: count() }),
   history: z.object({ t: z.literal("history"), worker: workerId, messages: each(MessageSchema, "message"), session: SessionInfoSchema }),
+  "watch.unavailable": z.object({ t: z.literal("watch.unavailable"), worker: watchId }),
   messages: z.object({ t: z.literal("messages"), worker: workerId, messages: each(MessageSchema, "message") }),
   details: z.object({ t: z.literal("details"), worker: workerId, session: SessionInfoSchema }),
   decisions: z.object({ t: z.literal("decisions"), items: each(DecisionItemSchema, "decision"), ledger: LedgerStateSchema }),
@@ -272,7 +280,7 @@ export type AlertWire = z.infer<typeof AlertWireSchema>;
 export const ClientFeedFrames = {
   hello: z.object({ t: z.literal("hello"), epoch: z.exactOptional(str(100)), cursor: z.exactOptional(z.int().check(z.gte(0))), layout: z.exactOptional(str(16)) }),
   details: z.object({ t: z.literal("details"), worker: workerIdText }),
-  watch: z.object({ t: z.literal("watch"), worker: z.nullable(workerIdText) }),
+  watch: z.object({ t: z.literal("watch"), worker: z.nullable(watchId) }),
   ping: z.object({ t: z.literal("ping"), n: z.int().check(z.gte(0)) }),     // phase B: is this socket still alive?
   // Phase D: the principal read a Conversation up to `at` (O7), muted or unmuted it, or wants an older page (O9).
   read: z.object({ t: z.literal("read"), conversation: str(200).check(z.minLength(1)), at: count() }),

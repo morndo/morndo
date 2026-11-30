@@ -14,7 +14,7 @@
 //   written out, and is answered in the lane (`inLane`).
 // No answer carries an input's fingerprint. The session asks for one only for an input past its own 64 KiB cut
 // (crates/sessions/src/engine/answer.rs, is_cut_somewhere), and the board never offers Allow for one past its limit.
-import { redactKeyMaterial, redactLiteralKeyMaterial } from "@morndo/protocol";
+import { redactKeyMaterial, redactLiteralKeyMaterial, shownInput, writeUnseen } from "@morndo/protocol";
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const text = (v: unknown): string | null => (typeof v === "string" && v.length > 0 ? v : null);
@@ -85,12 +85,8 @@ export function sessionAskOf(raw: unknown): SessionAsk | null {
   };
 }
 
-// What a screen would not show, written out, as the domain's cards take it (packages/domain/src/card.ts): controls
-// other than a line break and a tab, format characters (a direction override, a zero-width or tag character), the
-// default-ignorable ones (a Hangul filler, a variation selector) and the Unicode line and paragraph separators.
-const UNSEEN = /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2028\u2029]/gu;
-const visible = (s: string) => s.replace(UNSEEN, ch => (ch === "\n" || ch === "\t" ? ch : `\\u{${(ch.codePointAt(0) ?? 0).toString(16).toUpperCase()}}`));
-// A terminal's colour codes go: ESC, "[", the numbers, the final letter.
+// A terminal's colour codes go: ESC, "[", the numbers, the final letter. Characters a screen would not show are
+// written by writeUnseen, which the lane's card shares.
 function uncoloured(s: string): string {
   let out = "";
   for (let i = 0; i < s.length; i++) {
@@ -105,71 +101,7 @@ function uncoloured(s: string): string {
   return out;
 }
 // The agent's own words, on one line: colour codes go, any other control is a space, and the rest is written out.
-const said = (s: string) => visible(uncoloured(s).replace(/\p{Cc}/gu, " ")).replace(/\s+/g, " ").trim();
-
-const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
-const block = (label: string, body: string) => `${label}\n${body}`;
-
-// A field that loosens a safeguard, by its name (dangerouslyDisableSandbox; one that bypasses, disables or skips a
-// check), set to anything but off.
-const LOOSENS = /^dangerous|unsafe|insecure|bypass|disable|skip|no[-_]?verify/i;
-const loosens = (name: string, value: unknown) => LOOSENS.test(name) && value !== false && value !== null && value !== "" && value !== 0;
-const field = (name: string, value: unknown) => `${name}: ${typeof value === "string" ? value : JSON.stringify(value) ?? String(value)}`;
-
-/**
- * What a permission will run, as the board shows it, and the line that names it in the title: the tool's main field
- * laid out for it, then every other field of the input as `name: value`, a field that loosens a safeguard first of
- * all. `description`: the action's own, shown as the agent's words, so a Bash input's equal `description` is not
- * repeated.
- */
-export function shownInput(toolName: string, input: unknown, description: string | null = null): { lines: string; headline: string } {
-  const main = mainInput(toolName, input);
-  if (!isRecord(input)) return main;
-  const rest = Object.entries(input).filter(([name, value]) => !main.shown.has(name) && !(toolName === "Bash" && name === "description" && value === description));
-  const first = rest.filter(([name, value]) => loosens(name, value)).map(([name, value]) => field(name, value));
-  const after = main.shown.size === 0 ? [] : rest.filter(([name, value]) => !loosens(name, value)).map(([name, value]) => field(name, value));
-  return { lines: [...first, main.lines, ...after].join("\n"), headline: main.headline };
-}
-
-// The main field of the input, laid out for its tool, and the fields that layout shows (none for the JSON of it all).
-function mainInput(toolName: string, input: unknown): { lines: string; headline: string; shown: Set<string> } {
-  const inp = isRecord(input) ? input : null;
-  const path = inp ? str(inp.file_path) : null;
-  if (toolName === "Bash" && inp && str(inp.command) !== null) {
-    const command = str(inp.command) ?? "";
-    return { lines: command, headline: command.split("\n")[0] ?? "", shown: new Set(["command"]) };
-  }
-  if (toolName === "Write" && inp && path !== null && str(inp.content) !== null) {
-    const content = str(inp.content) ?? "";
-    return { lines: `File: ${path}\n${block("Content:", content.length > 0 ? content : "(empty)")}`, headline: path, shown: new Set(["file_path", "content"]) };
-  }
-  if (toolName === "Edit" && inp && path !== null && str(inp.old_string) !== null && str(inp.new_string) !== null && (inp.replace_all === undefined || typeof inp.replace_all === "boolean")) {
-    const every = inp.replace_all === true ? " (every occurrence)" : "";
-    return {
-      lines: `File: ${path}\n${block(`Replace${every}:`, str(inp.old_string) ?? "")}\n${block("With:", str(inp.new_string) ?? "")}`, headline: path,
-      shown: new Set(["file_path", "old_string", "new_string", "replace_all"]),
-    };
-  }
-  // An edit with a field this layout does not show is shown as the JSON of it all.
-  const plainEdit = (e: unknown) => isRecord(e) && str(e.old_string) !== null && str(e.new_string) !== null
-    && (e.replace_all === undefined || typeof e.replace_all === "boolean") && Object.keys(e).every(k => k === "old_string" || k === "new_string" || k === "replace_all");
-  if (toolName === "MultiEdit" && inp && path !== null && Array.isArray(inp.edits) && inp.edits.every(plainEdit)) {
-    const edits = inp.edits as Record<string, unknown>[];
-    const parts = edits.map((e, i) => {
-      const every = e.replace_all === true ? " (every occurrence)" : "";
-      return `${block(`Edit ${i + 1} of ${edits.length}, replace${every}:`, str(e.old_string) ?? "")}\n${block("With:", str(e.new_string) ?? "")}`;
-    });
-    return { lines: [`File: ${path}`, ...parts].join("\n"), headline: path, shown: new Set(["file_path", "edits"]) };
-  }
-  if (toolName === "NotebookEdit" && inp && str(inp.notebook_path) !== null && str(inp.new_source) !== null) {
-    const notebook = str(inp.notebook_path) ?? "";
-    const head = [`Notebook: ${notebook}`, ...(str(inp.cell_id) !== null ? [`Cell: ${str(inp.cell_id)}`] : []), ...(str(inp.edit_mode) !== null ? [`Mode: ${str(inp.edit_mode)}`] : [])];
-    const shown = new Set(["notebook_path", "new_source", ...(str(inp.cell_id) !== null ? ["cell_id"] : []), ...(str(inp.edit_mode) !== null ? ["edit_mode"] : [])]);
-    return { lines: [...head, block("Source:", str(inp.new_source) ?? "")].join("\n"), headline: notebook, shown };
-  }
-  const json = input === undefined ? "(no input)" : JSON.stringify(input) ?? "(no input)";
-  return { lines: json, headline: json, shown: new Set() };
-}
+const said = (s: string) => writeUnseen(uncoloured(s).replace(/\p{Cc}/gu, " ")).replace(/\s+/g, " ").trim();
 
 const counted = (n: number, one: string, many: string) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
 
@@ -198,7 +130,7 @@ function permissionView(ask: SessionAsk): AskView {
   const raw = shownInput(ask.toolName, ask.input, ask.description);
   const blanked = redactLiteralKeyMaterial(raw.lines);
   const hidden = blanked !== raw.lines;
-  const full = visible(blanked);
+  const full = writeUnseen(blanked);
   const { shown, more } = cutToLimit(full);
   const inLane = more !== null || ask.truncated;
   const leftOut = more === null ? [] : [
@@ -215,7 +147,7 @@ function permissionView(ask: SessionAsk): AskView {
     ...(ask.description ? [`The agent says: ${said(redactKeyMaterial(ask.description))}`] : []),
     ...(ask.reason ? [`Why it asks: ${said(redactKeyMaterial(ask.reason))}`] : []),
   ];
-  const first = visible(redactLiteralKeyMaterial(raw.headline)).split("\n")[0] ?? "";
+  const first = writeUnseen(redactLiteralKeyMaterial(raw.headline)).split("\n")[0] ?? "";
   const headline = first.length > TITLE_CHARS ? `${first.slice(0, TITLE_CHARS - 1).replace(/[\uD800-\uDBFF]$/, "")}…` : first;
   return {
     title: headline ? `${ask.title}: ${headline}` : ask.title,
@@ -253,10 +185,10 @@ export function sessionAskView(ask: SessionAsk): AskView {
     };
   }
   return {
-    title: first.question,
+    title: said(first.question),
     context: null,
     contextKind: "markdown",
-    options: first.options.map((o, i) => ({ key: String(i + 1), label: o.label, detail: o.description })),
+    options: first.options.map((o, i) => ({ key: String(i + 1), label: said(o.label), detail: o.description === null ? null : said(o.description) })),
     answerBy: "tap",
     inLane: false,
   };
@@ -293,4 +225,67 @@ export function sessionAnswerOf(ask: SessionAsk, choice: { kind: "option"; key: 
   }
   if (value === null) return null;
   return { kind: "answers", answers: { [first.question]: first.multiSelect ? [value] : value } };
+}
+
+const QUESTION_COLLISION = "Two questions look the same once hidden text is removed, so this answer was not sent.";
+const CHOICE_COLLISION = "Two choices look the same once hidden text is removed, so this answer was not sent.";
+
+// The text the client sent, put back to the one original it came from. An exact original and an original whose
+// redaction is that text are both candidates. Two or more, of either kind, are a collision: never a guess.
+function matchHidden(client: string, originals: readonly string[]): { kind: "match"; value: string } | { kind: "collision" } | { kind: "none" } {
+  const hits = originals.filter(original => original === client || redactKeyMaterial(original) === client);
+  if (hits.length > 1) return { kind: "collision" };
+  if (hits.length === 1) return { kind: "match", value: hits[0] ?? client };
+  return { kind: "none" };
+}
+
+function restoreChoice(labels: readonly string[] | null, value: unknown): { ok: true; value: unknown } | { ok: false; message: string } {
+  if (labels === null) return { ok: true, value };
+  if (typeof value === "string") {
+    const hit = matchHidden(value, labels);
+    if (hit.kind === "collision") return { ok: false, message: CHOICE_COLLISION };
+    return { ok: true, value: hit.kind === "match" ? hit.value : value };
+  }
+  if (!Array.isArray(value) || value.some(item => typeof item !== "string")) return { ok: true, value };
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of value) {
+    const hit = matchHidden(item, labels);
+    if (hit.kind === "collision") return { ok: false, message: CHOICE_COLLISION };
+    const label = hit.kind === "match" ? hit.value : item;
+    if (hit.kind === "match") {
+      if (seen.has(label)) return { ok: false, message: CHOICE_COLLISION };
+      seen.add(label);
+    }
+    out.push(label);
+  }
+  return { ok: true, value: out };
+}
+
+/**
+ * A client's `session.answer` put back to the question and choice text the runtime asked. The relay shows those
+ * strings with key material blanked; the client can only send what it was shown. An answer that is not a map of
+ * question answers is unchanged. A question with no choices keeps the typed text. Two originals that blank to one
+ * string are refused, and the refusal does not name them.
+ */
+export function restoreSessionAnswer(ask: SessionAsk, answer: unknown): { ok: true; answer: unknown } | { ok: false; message: string } {
+  if (!isRecord(answer) || answer.kind !== "answers" || !isRecord(answer.answers)) return { ok: true, answer };
+  const questions = ask.questions.map(question => question.question);
+  const mapped: Record<string, unknown> = {};
+  const seen = new Set<string>();
+  for (const [clientKey, raw] of Object.entries(answer.answers)) {
+    const hit = matchHidden(clientKey, questions);
+    if (hit.kind === "collision") return { ok: false, message: QUESTION_COLLISION };
+    const question = hit.kind === "match" ? hit.value : clientKey;
+    if (hit.kind === "match") {
+      if (seen.has(question)) return { ok: false, message: QUESTION_COLLISION };
+      seen.add(question);
+    }
+    const source = ask.questions.find(item => item.question === question);
+    const labels = source && source.options.length > 0 ? source.options.map(option => option.label) : null;
+    const restored = restoreChoice(labels, raw);
+    if (!restored.ok) return restored;
+    mapped[question] = restored.value;
+  }
+  return { ok: true, answer: { ...answer, answers: mapped } };
 }

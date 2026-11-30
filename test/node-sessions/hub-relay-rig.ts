@@ -91,17 +91,18 @@ async function bodyOf(res: Response): Promise<Http> {
   return { status: res.status, headers: res.headers, body };
 }
 
-export async function startRig(o: { daemon: "real" | "fake" } = { daemon: "real" }): Promise<Rig> {
-  if (o.daemon === "real") sessionsBin();
+export async function startRig(o: { daemon?: "real" | "fake"; claudeBin?: string } = {}): Promise<Rig> {
+  const daemonKind = o.daemon ?? "real";
+  if (daemonKind === "real") sessionsBin();
   const fleet = await startFleet();
   const tmux = tmuxServer();
   const agent = await joinAgent(fleet, NODE, { tmux });
   let daemon: LiveDaemon | null = null;
   let fake: FakeSessiond | null = null;
   let env: Record<string, string>;
-  if (o.daemon === "real") {
+  if (daemonKind === "real") {
     const home = tempDir("morndo-sd-");
-    daemon = await startRealSessiond({ home, dataDir: join(home, "data"), logDir: join(home, "fake-log"), claudeBin: claudeWrapper(join(home, "bin")) });
+    daemon = await startRealSessiond({ home, dataDir: join(home, "data"), logDir: join(home, "fake-log"), claudeBin: o.claudeBin ?? claudeWrapper(join(home, "bin")) });
     env = { MORNDO_SESSIOND_SOCKET: daemon.socketPath, PATH: pathWithSessiond(agent.home) };
   } else {
     fake = await startFakeSessiond(join(tempDir("fsd-", "/tmp"), "sessiond.sock"));

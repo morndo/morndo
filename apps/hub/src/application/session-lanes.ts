@@ -244,6 +244,20 @@ export class SessionLanes {
     };
   }
 
+  /** The open action the follow holds, unredacted, so a relay answer can be put back to the runtime's text. */
+  openAsk(sessionId: string, actionId: string): SessionAsk | null {
+    const row = this.lane(sessionId);
+    if (!row) return null;
+    return this.asks(row.laneId).find(ask => ask.actionId === actionId) ?? null;
+  }
+
+  /** The agent the hub names as this lane's lead. A terminal lane has none. */
+  lead(laneId: string): string | null {
+    const ref = parseSessionLaneId(laneId);
+    const row = ref ? this.lane(ref.sessionId) : null;
+    return row?.engine === "claude" ? "Claude" : null;
+  }
+
   /** The open actions of a lane the roster shows, as the board puts them (R6a). */
   asks(laneId: string): SessionAsk[] {
     const ref = parseSessionLaneId(laneId);

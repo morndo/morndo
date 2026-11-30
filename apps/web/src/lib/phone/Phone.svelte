@@ -7,7 +7,9 @@
   import { onDestroy, onMount, untrack } from "svelte";
   import { goto, pushState, replaceState } from "$app/navigation";
   import { page } from "$app/state";
+  import { isSessionLaneId } from "@morndo/protocol";
   import { LiveFeed } from "../feed.svelte.ts";
+  import { loadSessionLane, SessionLaneLocation } from "../session/lane-location.svelte.ts";
   import LinkedNotice from "../LinkedNotice.svelte";
   import FleetNotice from "../FleetNotice.svelte";
   import { api, ApiError, explain } from "../api.ts";
@@ -96,6 +98,7 @@
   let tab = $state<Tab>((() => { try { const t = localStorage.getItem(TAB_KEY); return t === "today" || t === "status" || t === "board" || t === "home" ? t : "chats"; } catch { return "chats"; } })());
   $effect(() => { try { localStorage.setItem(TAB_KEY, tab); } catch { /* this page only */ } });
   let deciding = $state(false);                              // the decision cards, full screen, over the tab
+  const lanes = new SessionLaneLocation();
   let chat = $state<string | null>(null);                    // the open conversation, by worker id
   let settings = $state(false);
   // The cards open once the feed has said what waits (the roster, the board, the read marks), so a run holds the real
@@ -111,7 +114,7 @@
     else if (v === "activity") tab = "chats";
     else if (v === "alerts") tab = "status";                                    // the fleet's alerts are on Status
     else if (v === "dashboard") tab = "home";                                   // Home's own view name: where a usage push goes
-    if (linked || v) history.replaceState(history.state, "", location.pathname);
+    if ((linked || v) && !lanes.target) history.replaceState(history.state, "", location.pathname);
   }
   $effect(() => {
     if (!deciding || !feed.primed || !want) return;
@@ -258,6 +261,13 @@
   // whichever entry is current — the sheet's included (finding 3).
   let chatScreen = $state(false);
   function openChat(worker: string, screen = false) {
+    if (isSessionLaneId(worker)) {
+      const laneId = feed.workers.find(w => w.id === worker)?.cockpitLaneId;
+      if (laneId) {
+        lanes.open(laneId);
+        return;
+      }
+    }
     if (deciding) stopDeciding();
     chat = worker;
     chatScreen = screen;
@@ -372,8 +382,19 @@
   });
 </script>
 
-<div class="phone" class:full={deciding || chat !== null || away.open || briefId !== null}>
-  {#if deciding}
+<div class="phone" class:full={lanes.target !== null || deciding || chat !== null || away.open || briefId !== null}>
+  {#if lanes.target}
+    {#key lanes.target.laneId}
+      {#await loadSessionLane()}
+        <p class="note">Loading the lane…</p>
+      {:then { default: SessionLane }}
+        <SessionLane laneId={lanes.target.laneId} actionId={lanes.target.actionId} onBack={() => lanes.back()} {verifiedAt} onVerified={at => (verifiedAt = at)} {onSignedOut} />
+      {:catch}
+        <p class="note" role="alert">The lane view could not load. Reload to try again.</p>
+        <button class="pbtn" onclick={() => lanes.back()}>Back to chats</button>
+      {/await}
+    {/key}
+  {:else if deciding}
     <CatchUp {feed} {session} {quick} {outgoing} {verifiedFresh} {verify} onBack={stopDeciding} onDay={() => { session.finish(); stopDeciding(); }}
       onQueue={queue} onRetry={id => void outbox?.retry(id)} onDiscard={id => void outbox?.discard(id)} onCancel={id => void outbox?.cancel(id)}
       onEchoes={(worker, e) => void outbox?.echoes(worker, e, feed.workers.find(w => w.id === worker)?.name)}
@@ -398,22 +419,29 @@
         onClearSeat={account => clearSeat(account)} />
     </div>
   {/if}
-  {#if !deciding}<TabBar {tab} chats={unreadChats} decisions={feed.primed ? session.count : 0} blocked={blockedTasks} alerts={newAlerts} onTab={go} />{/if}
+  {#if !lanes.target && !deciding}<TabBar {tab} chats={unreadChats} decisions={feed.primed ? session.count : 0} blocked={blockedTasks} alerts={newAlerts} onTab={go} />{/if}
   <!-- Not under the digest: an open chat there would mark itself read while he reads the digest (review, 2026-10-05). -->
-  {#if chatWorker && !deciding && !away.open}
-    {#key chatWorker.id}
-      <Conversation {feed} worker={chatWorker} {outgoing} {pendingFiles} {now} {verifiedFresh} {verify} {desktop} verifiedAt={verifiedAt} onVerified={at => (verifiedAt = at)} screen={chatScreen} onBack={closeChat} onDecide={id => decide({ decision: id })}
-        onQueue={queue} onRetry={id => void again(id, "retry")} onDiscard={id => void outbox?.discard(id)}
-        onAgain={id => void again(id, "again")} onCancel={id => void outbox?.cancel(id)} onEchoes={echoes} />
-    {/key}
+  {#if !lanes.target && chatWorker && !deciding && !away.open}
+    {#if isSessionLaneId(chatWorker.id)}
+      <section class="list" aria-label="Session lane">
+        <p class="note" role="status">This session lane is unavailable.</p>
+        <button class="pbtn" onclick={closeChat}>Back to chats</button>
+      </section>
+    {:else}
+      {#key chatWorker.id}
+        <Conversation {feed} worker={chatWorker} {outgoing} {pendingFiles} {now} {verifiedFresh} {verify} {desktop} verifiedAt={verifiedAt} onVerified={at => (verifiedAt = at)} screen={chatScreen} onBack={closeChat} onDecide={id => decide({ decision: id })}
+          onQueue={queue} onRetry={id => void again(id, "retry")} onDiscard={id => void outbox?.discard(id)}
+          onAgain={id => void again(id, "again")} onCancel={id => void outbox?.cancel(id)} onEchoes={echoes} />
+      {/key}
+    {/if}
   {/if}
-  {#if away.open && away.pending}
+  {#if !lanes.target && away.open && away.pending}
     <Digest since={away.pending.since} until={away.pending.until} data={digestData} workers={feed.workers} decisions={feed.decisions} muted={feed.muted}
       waiting={feed.primed ? session.count : 0} onOpen={w => { away.open = false; openChat(w); }} onDecide={() => { away.open = false; decide(); }}
       onMarkRead={markDigestRead} onLater={() => (away.open = false)} />
   {/if}
-  {#if settings}<SettingsSheet setting={away.setting} {engines} {updates} onChoose={v => away.choose(v)} onClose={() => (settings = false)} />{/if}
-  {#if briefItem && briefSession}
+  {#if !lanes.target && settings}<SettingsSheet setting={away.setting} {engines} {updates} onChoose={v => away.choose(v)} onClose={() => (settings = false)} />{/if}
+  {#if !lanes.target && briefItem && briefSession}
     <BriefSheet item={briefItem} {now} clock={session.now} session={briefSession} answering={briefAnswering} refusal={briefRefusal} runAnswered={briefRunAnswered} note={briefNote}
       onPick={answerFromSheet} onUndo={() => session.undo()} onVerifyAgain={() => void verifySheetAgain()} onTryAgain={() => void trySheetAgain()} onAskBrief={askForBrief} />
   {/if}

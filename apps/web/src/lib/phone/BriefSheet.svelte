@@ -8,6 +8,7 @@
   import ExternalLink from "@lucide/svelte/icons/external-link";
   import ShieldAlert from "@lucide/svelte/icons/shield-alert";
   import Star from "@lucide/svelte/icons/star";
+  import { isSessionLaneId } from "@morndo/protocol";
   import { renderBriefInline, renderBriefMarkdown, renderMarkdown } from "../markdown.ts";
   import { MAY_HAVE_GONE, againLabel } from "../catchup/answer.ts";
   import type { AnswerSession } from "../desktop/answer-session.svelte.ts";
@@ -39,6 +40,7 @@
   const card = $derived(cardOf(view));
   const brief = $derived(view.brief);
   const open = $derived(item.status === "open");
+  const sessionAsk = $derived(item.asker.workerId !== null && isSessionLaneId(item.asker.workerId));
   const primary = $derived(brief ? brief.options.find(o => o.key === brief.recommend) ?? brief.options[0] ?? null : view.options[0] ?? null);
   const headline = $derived(card.headline ?? view.title);
   // The due line follows the page's slow clock. The undo countdown follows the session clock, the same one
@@ -94,7 +96,7 @@
     <h2 id="brief-sheet-headline" tabindex="-1" bind:this={headlineEl}>{headline}</h2>
     {#if card.spend}<p class="spend">Includes spend</p>{/if}
     {#if !card.hasBrief}
-      <p class="plain">Filed without a brief{#if session.asked} <span role="status">Asked. This decision stays open.</span>{:else if open} <button type="button" class="link" disabled={session.asking} onclick={ask}>Ask for a brief</button>{/if}</p>
+      <p class="plain">Filed without a brief{#if session.asked} <span role="status">Asked. This decision stays open.</span>{:else if open && !sessionAsk} <button type="button" class="link" disabled={session.asking} onclick={ask}>Ask for a brief</button>{/if}</p>
       {#if session.askError}<p class="err" role="alert">{session.askError}</p>{/if}
     {/if}
   </header>

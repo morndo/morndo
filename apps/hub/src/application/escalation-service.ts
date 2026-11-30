@@ -36,8 +36,8 @@ export type Watch = {
 // `notice`: a sentence on an open card: its answer through the queue never reached the manager, or reached it late.
 // `brief`, `briefVersion`, `draftedBy`: the brief the ask was filed from (ADR-0023), its version, and who drafted a
 // forwarded one; null, 0 and null for a plain ask.
-// `laneId`: the cockpit id of the session lane an ask is answered in (hub relay round 07: an ask of several questions,
-// a permission too long for the board), so a client can open it. Absent for every other ask.
+// `laneId`: the cockpit id of the session lane a session ask carries, open, settled or closed, so a client can
+// open it. Absent for every other ask.
 export type EscalationView = Escalation & {
   answerable: AnswerRefusal | null; version: string; waiting?: string; notice?: string; laneId?: string;
   brief: DecisionBrief | null; briefVersion: number; draftedBy: string | null;
@@ -60,6 +60,8 @@ export type SessionAskSource = {
   asks(laneId: string): SessionAsk[];
   answerAsk(laneId: string, actionId: string, answer: SessionAnswer, key: string): Promise<
     { ok: true } | { ok: false; executed: "no" | "maybe"; rpcCode: number | null }>;
+  /** The lead the hub names for this lane, when it is an agent. Absent, the roster name stays the asker. */
+  lead?(laneId: string): string | null;
 };
 // The fleet's key rule (apps/fleet op-body.ts). A board answer's key that does not fit it is hashed into one that does.
 const FLEET_KEY = /^[a-z]{1,16}:[\x21-\x7e]{1,239}$/;
@@ -175,8 +177,6 @@ export class EscalationService {
   #workerGraceMs: number;
   // The session lanes' open actions and their answers (hub relay R6a). Null without a fleet: no session lane asks.
   #sessions: SessionAskSource | null = null;
-  // The session lane each ask answered in the lane belongs to, by escalation id, as the last poll saw it (round 07).
-  #inLane = new Map<string, string>();
 
   constructor(p: {
     watch: Watch; ledger: (() => LedgerRead) | null; store: Store; managerName: string;
@@ -262,10 +262,11 @@ export class EscalationService {
     if (!e) return null;
     return this.#forViewer({ ...e, answerable: refusal(e, this.#now()), version: this.#version(e), ...this.#waiting(e), ...this.#notice(e), ...this.#lane(e), ...this.#briefView(e.id) }, viewer);
   }
-  // The lane an open ask is answered in, when it is one of those (round 07).
+  // A session ask keeps its lane for as long as the card does, including once it has settled or closed. The lane id
+  // is the asker's worker id, which the escalation keeps; it does not depend on the action still being open.
   #lane(e: Escalation): { laneId?: string } {
-    const laneId = e.status === "open" ? this.#inLane.get(e.id) : undefined;
-    return laneId === undefined ? {} : { laneId };
+    const workerId = e.asker.workerId;
+    return workerId && parseSessionLaneId(workerId) !== null ? { laneId: cockpitLaneId(workerId) } : {};
   }
   #briefView(id: string): { brief: DecisionBrief | null; briefVersion: number; draftedBy: string | null } {
     const b = this.#briefOf.get(id);
@@ -578,7 +579,6 @@ export class EscalationService {
   // it has been open that long, and until then it is on no board and raises no Notification. The manager's own asks are immediate.
   #workerSightings(now: number): Sighting[] {
     const out: Sighting[] = [];
-    this.#inLane.clear();
     for (const w of this.#watch.workers()) {
       const isManager = w.name === this.#managerName;
       const asker = { kind: isManager ? "manager" as const : "worker" as const, name: isManager ? "Manager" : w.name, workerId: w.id };
@@ -590,13 +590,14 @@ export class EscalationService {
       // to read. One the board does not answer (round 07: several questions, a permission too long to show) names
       // its lane.
       if (parseSessionLaneId(w.id) !== null) {
+        const lead = this.#sessions?.lead?.(w.id) ?? null;
+        const asking = lead ? { ...base, asker: { ...asker, name: lead }, project: w.name } : base;
         for (const action of this.#sessions?.asks(w.id) ?? []) {
           const view = sessionAskView(action);
           const id = escalationId(`q-${action.actionId}`);
-          if (view.inLane) this.#inLane.set(id, cockpitLaneId(w.id));
           out.push({
             ask: {
-              ...base, answerBy: view.answerBy, id, title: view.title,
+              ...asking, answerBy: view.answerBy, id, title: view.title,
               context: view.context, contextKind: view.contextKind, options: view.options,
               askedAt: action.requestedAt > 0 ? action.requestedAt : now, messageId: action.actionId,
             },

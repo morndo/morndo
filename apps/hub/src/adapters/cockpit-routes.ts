@@ -88,7 +88,7 @@ function one(
   }
   if (head === "sidebar") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for the sidebar.");
-    return send(res, http.headers, 200, sidebarView(http.lanes(), http.managerWindow));
+    return send(res, http.headers, 200, sidebarView(http.lanes(), http.managerWindow, id => http.sessionOf(id)));
   }
   if (head === "brief") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for the brief.");
