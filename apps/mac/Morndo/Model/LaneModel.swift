@@ -533,8 +533,22 @@ final class LaneModel {
             _ = try await relay.call("session.send", SessionAPI.SendParams(sessionId: session, text: text))
             draft.finish(text, succeeded: true)
         } catch {
-            draft.finish(text, succeeded: false)
+            draft.finish(text, succeeded: false, outcome: Self.sendOutcome(for: error))
             if case HubFailure.stepUp = error { failure = Self.words(error, "") }
+        }
+    }
+
+    /// Whether a send that failed may have reached the session. The relay dropped after the frame went out, or sent back
+    /// what cannot be read, or the hub says the host may have done it: the message may be there. A refusal, a busy relay or
+    /// a bad request never reached it.
+    nonisolated static func sendOutcome(for error: any Error) -> SendOutcome {
+        switch error {
+        case SessionRelayError.Disconnected, SessionRelayError.InvalidResponse:
+            return .maybe
+        case SessionRelayError.Rpc(let code, let message) where code == -32000 && message.contains("may have done this"):
+            return .maybe
+        default:
+            return .refused
         }
     }
 
