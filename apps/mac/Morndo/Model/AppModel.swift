@@ -201,6 +201,12 @@ final class AppModel {
         cursor = 0
         chatOpen = false
         paletteOpen = false
+        // The brief's composer starts fresh: a filing running for the old session never touches this one.
+        filingDirection = false
+        directionFailure = nil
+        directionDraft = ""
+        directionEngine = .auto
+        chatDockedHere = nil
     }
 
     func start() async {
@@ -694,8 +700,15 @@ final class AppModel {
             chatOpen = true
             Task { await chat.load() }
         }
+        let current = session
         Task {
-            _ = try? await hub.send(.prefsSet(.init(chatMode: docked ? .sidebar : .floating)))
+            do {
+                _ = try await hub.send(.prefsSet(.init(chatMode: docked ? .sidebar : .floating)))
+            } catch {
+                guard current == session else { return }
+                show(toast: (error as? HubFailure)?.words(record: "setting") ?? "The hub cannot be reached.")
+            }
+            guard current == session else { return }
             chatDockedHere = nil
             await refresh(.workspace)
         }

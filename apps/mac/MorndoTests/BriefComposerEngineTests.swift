@@ -98,4 +98,57 @@ import Testing
         model.chooseDirectionEngine(claude)
         #expect(model.chat.engine == "gpt")
     }
+
+    // MARK: Look round 10: a new session starts the composer fresh, and a refused dock is said
+
+    @Test func switchingModuleWhileFilingStartsTheNewSessionsComposerFresh() async throws {
+        let gtm = MockHub.gtm()
+        gtm.replyToCommands("result-file")
+        gtm.actDelay = .milliseconds(400)
+        let dev = MockHub.gtm()
+        dev.replyToCommands("result-file")
+        let options = LaunchOptions(hubURL: URL(string: "http://127.0.0.1:5001")!, hubURLDev: URL(string: "http://127.0.0.1:5002")!, viewer: nil, windowSize: nil, resetState: true)
+        let model = AppModel(options: options, store: MemoryStore(), makeHub: { $0.url.port == 5002 ? dev : gtm })
+        await model.start()
+        await model.chat.loadEngines()
+        model.chooseDirectionEngine(try #require(model.directionChoices.first { $0.name == "Claude" }))
+        model.directionDraft = "Draft the webinar recap"
+        let filing = Task { await model.fileDirection() }
+        while !model.filingDirection { await Task.yield() }
+
+        await model.switchModule(to: .dev)
+        #expect(model.module == .dev)
+        #expect(!model.filingDirection, "the new session is not filing")
+        #expect(model.directionDraft.isEmpty, "the old module's draft does not carry over")
+        #expect(model.directionEngine == .auto, "the module's default engine")
+
+        model.directionDraft = "Plan the release notes"
+        await model.fileDirection()
+        #expect(dev.sent.filter { $0["type"] as? String == "lane.file" }.count == 1, "filed in the new module")
+        #expect(model.directionDraft.isEmpty)
+
+        model.directionDraft = "Second thought"
+        await filing.value
+        #expect(model.directionDraft == "Second thought", "the old filing never touches the new session")
+        #expect(!model.filingDirection)
+    }
+
+    @Test func aHubThatRefusesTheDockIsSaidAndThePanelFollowsTheHub() async {
+        let (model, hub) = await started()
+        hub.failCommands(HubFailure.http(status: 403, problem: nil))
+        model.setChatDocked(true)
+        #expect(model.chatDocked, "kept at once, until the hub says")
+        for _ in 0..<200 where model.toast == nil { try? await Task.sleep(for: .milliseconds(10)) }
+        #expect(model.toast == "You are not allowed to do that.", "the usual words for a failed change")
+        #expect(!model.chatDocked, "the panel follows what the hub has: floating")
+    }
+
+    @Test func anUnreachableHubIsSaidWhenTheDockCannotBeKept() async {
+        let (model, hub) = await started()
+        hub.failCommands(HubFailure.unreachable("offline"))
+        model.setChatDocked(true)
+        for _ in 0..<200 where model.toast == nil { try? await Task.sleep(for: .milliseconds(10)) }
+        #expect(model.toast == "The hub cannot be reached.")
+        #expect(!model.chatDocked)
+    }
 }
