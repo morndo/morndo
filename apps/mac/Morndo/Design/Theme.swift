@@ -81,16 +81,19 @@ struct SidebarInk: Equatable, Sendable {
     /// the default lets through is set by the veil below, which the contrast arithmetic of SidebarGlassTests bounds.
     static let standard = SidebarInk(glass: 0.25)
 
-    /// How much of the frame's tint is taken off the material per unit of Glass: 1.52 in Ink, 0.76 in a colour theme (whose
-    /// default Glass is twice as much), so both start with 62% of the frame over the material (`--veil`).
-    var veilShare: Double = 1.52
+    /// The Glass at which the veil is the standard one: the theme's default, a quarter in Ink and a half in a colour.
+    var standardGlass: Double = 0.25
+
+    /// The tint over the material at the default Glass: 36%, the lowest that kept the quiet text at 4.5:1 over a bright
+    /// backdrop when measured on the real window (a bright backdrop: 4.49:1 at 31.6%, 5.01:1 at 46.8%).
+    static let standardVeil = 0.36
 
     /// The least tint kept at full Glass.
     static let veilFloor = 0.08
 
-    /// How much of a backdrop's colour reaches the surface behind the text at most, through the dark sidebar material:
-    /// an assumption of the arithmetic, one input, which the capture's pixel samples over a bright backdrop check.
-    static let materialPass = 0.5
+    /// How much of a backdrop's colour reaches the surface behind the text through the dark sidebar material: fitted to
+    /// pixels sampled on the real window over a bright backdrop (the model is within 0.1:1 of the four samples).
+    static let materialPass = 0.25
 
     /// Quiet text on glass: between cool-650 and cool-800, so it keeps 4.5:1 over a bright backdrop at the default.
     static let quietOnGlass = RGBA(hex: 0xB9BCC5)
@@ -102,12 +105,12 @@ struct SidebarInk: Equatable, Sendable {
     init(theme: Cockpit.Theme?) {
         guard let theme else { self = .standard; return }
         let colour = ThemeChoice(theme.id).map { $0 != .ink } ?? false
-        self.init(glass: Double(min(100, max(0, theme.effectiveGlass))) / 100, veilShare: colour ? 0.76 : 1.52)
+        self.init(glass: Double(min(100, max(0, theme.effectiveGlass))) / 100, standardGlass: colour ? 0.5 : 0.25)
     }
 
-    init(glass: Double, veilShare: Double = 1.52) {
+    init(glass: Double, standardGlass: Double = 0.25) {
         self.glass = min(1, max(0, glass))
-        self.veilShare = veilShare
+        self.standardGlass = standardGlass
     }
 
     /// The same sidebar under the system's display options: both of them give the solid frame, and Increase Contrast also
@@ -124,8 +127,13 @@ struct SidebarInk: Equatable, Sendable {
     /// Glass at 0 is off: the plain frame, its own solid surfaces (`data-glass="off"`).
     var isOn: Bool { glass > 0 }
 
-    /// The share of the frame's tint laid over the material: 100% - glass x share, never under the floor.
-    var veil: Double { isOn ? max(Self.veilFloor, 1 - glass * veilShare) : 1 }
+    /// The share of the frame's tint laid over the material: 100% at Glass 0, the standard veil at the default Glass, the
+    /// floor at full Glass, in straight lines between.
+    var veil: Double {
+        guard isOn else { return 1 }
+        if glass <= standardGlass { return 1 - (1 - Self.standardVeil) * glass / standardGlass }
+        return Self.standardVeil - (Self.standardVeil - Self.veilFloor) * (glass - standardGlass) / (1 - standardGlass)
+    }
 
     /// What lies behind the text: the frame alone when off, else the frame's tint with what comes through the material.
     func surface(frame: RGBA, over backdrop: RGBA) -> RGBA {

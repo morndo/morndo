@@ -19,13 +19,29 @@ final class Backdrop {
         let area = NSRect(x: frame.minX - 40, y: screenHeight - frame.maxY - 40, width: frame.width + 80, height: frame.height + 80)
         let window = NSWindow(contentRect: area, styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.level = NSWindow.Level(rawValue: -1)
+        window.level = .normal
         window.hasShadow = false
         window.ignoresMouseEvents = true
-        window.collectionBehavior = [.stationary, .ignoresCycle]
+        window.collectionBehavior = [.ignoresCycle]
         window.contentView = PictureView(frame: NSRect(origin: .zero, size: area.size), picture: picture)
-        window.orderBack(nil)
+        // Directly under Morndo's window, above every other app's: what Morndo's material blends is then this picture.
+        let morndo = ((CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]) ?? [])
+            .first { ($0[kCGWindowOwnerName as String] as? String) == "Morndo" && ($0[kCGWindowLayer as String] as? Int) == 0 }
+        if let number = morndo?[kCGWindowNumber as String] as? Int {
+            window.order(.below, relativeTo: number)
+        } else {
+            window.orderBack(nil)
+        }
         self.window = window
+    }
+
+    /// For a log: the windows on screen in front-to-back order, by owner and level (names and numbers only).
+    static func stacking() -> String {
+        let list = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]) ?? []
+        return list.filter { ($0[kCGWindowLayer as String] as? Int ?? 99) <= 0 }.prefix(14).map { w in
+            let b = w[kCGWindowBounds as String] as? [String: Any] ?? [:]
+            return "\(w[kCGWindowOwnerName as String] ?? "?") layer \(w[kCGWindowLayer as String] ?? "?") at \(b["X"] ?? "?"),\(b["Y"] ?? "?") size \(b["Width"] ?? "?")x\(b["Height"] ?? "?")"
+        }.joined(separator: " | ")
     }
 
     func close() {

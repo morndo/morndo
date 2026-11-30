@@ -23,10 +23,10 @@ import Testing
     }
 
     @Test func theDefaultLetsMoreThroughThanBefore() {
-        // Before: 77% of the slate over the material in Ink, 72.5% in a colour at its half. The light tint is lower, equal in both.
+        // Before: 77% of the slate over the material in Ink, 72.5% in a colour at its half. Measured on the real window: 36% is the lowest that keeps 4.5:1.
         let ink = SidebarInk(theme: theme(.ink)), moss = SidebarInk(theme: theme(.moss))
-        #expect(abs(ink.veil - 0.62) < 1e-9, "Ink at its quarter: \(ink.veil)")
-        #expect(abs(moss.veil - 0.62) < 1e-9, "a colour at its half: \(moss.veil)")
+        #expect(abs(ink.veil - 0.36) < 1e-9, "Ink at its quarter: \(ink.veil)")
+        #expect(abs(moss.veil - 0.36) < 1e-9, "a colour at its half: \(moss.veil)")
         #expect(SidebarInk.standard == ink)
         #expect(SidebarInk(glass: 0).veil == 1, "Glass 0 is solid")
         #expect(SidebarInk(glass: 1).veil < ink.veil, "more Glass lets more through")

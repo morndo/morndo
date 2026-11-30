@@ -51,4 +51,45 @@ final class SidebarGlassUITests: XCTestCase {
         let full = try await sidebarSurface(glass: 100, picture: .bright, standin: standin, app: app, backdrop: backdrop)
         XCTAssertGreaterThan(full, standard, "full Glass lets the most through")
     }
+
+    /// Not a check: the sidebar's real pixels at a series of Glass settings over a bright and a dark backdrop, with the
+    /// contrast of the quiet text colour against each, written as one attachment (and to MORNDO_GLASS_DIR when it is set).
+    @MainActor func testMeasureTheSurfaceAcrossGlass() async throws {
+        guard ProcessInfo.processInfo.environment["MORNDO_GLASS_DIR"] != nil else { throw XCTSkip("Set TEST_RUNNER_MORNDO_GLASS_DIR to measure the glass") }
+        let gtm = try await Pool.fresh("gtm")
+        let app = launchApp(gtm: gtm)
+        let standin = Standin(base: gtm)
+        waitExists(app.el("shell.sidebar"), timeout: 20)
+        let backdrop = Backdrop()
+        defer { backdrop.close() }
+        var attachedGeometry = ""
+        var lines = ["glass,backdrop,r,g,b,luminance,quietContrast"]
+        for picture in [Backdrop.Picture.bright, .dark] {
+            for glass in [0, 20, 25, 30, 33, 35, 40, 45, 50, 60, 100] {
+                try await standin.act(["type": "prefs.set", "theme": ["id": "ink", "glass": glass]])
+                let window = app.windows.firstMatch
+                backdrop.show(picture, covering: window.frame)
+                try await Task.sleep(for: .seconds(3))
+                let side = app.el("shell.sidebar")
+                let shot = app.windows.firstMatch.screenshot().pngRepresentation
+                let keep = XCTAttachment(data: shot, uniformTypeIdentifier: "public.png")
+                keep.name = String(format: "shot-%@-%03d", picture == .bright ? "bright" : "dark", glass)
+                keep.lifetime = .keepAlways
+                add(keep)
+                let scale = (NSBitmapImageRep(data: shot).map { Double($0.pixelsWide) / max(1, window.frame.width) }) ?? 2
+                let originX = side.frame.minX - window.frame.minX, originY = side.frame.minY - window.frame.minY
+                attachedGeometry = "side \(side.frame) window \(window.frame) scale \(scale)"
+                guard let c = Pixels.average(shot, x: Int((originX + 4) * scale), y: Int((originY + side.frame.height * 0.9) * scale), width: Int(8 * scale), height: Int(8 * scale)) else { continue }
+                let lum = Pixels.luminance(c)
+                lines.append(String(format: "%d,%@,%.1f,%.1f,%.1f,%.4f,%.2f", glass, picture == .bright ? "bright" : "dark", c.red, c.green, c.blue, lum, Pixels.contrast(Self.quietLuminance, lum)))
+            }
+        }
+        let attachment = XCTAttachment(string: lines.joined(separator: "\n"))
+        attachment.name = "glass-measure"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        print(attachedGeometry)
+
+        print(lines.joined(separator: "\n"))
+    }
 }
