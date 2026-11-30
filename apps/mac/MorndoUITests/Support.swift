@@ -117,6 +117,17 @@ extension XCUIApplication {
 }
 
 extension XCTestCase {
+    /// A test whose assertions were written for a large window skips where the screen could not give it one. The app fits
+    /// its window to the screen's visible frame, so this reads the window the app really got, when the test runs.
+    @MainActor func requireWindow(_ app: XCUIApplication, atLeast need: CGSize, for reason: String) throws {
+        let window = app.windows.firstMatch
+        XCTAssertTrue(window.waitForExistence(timeout: 10), "the app has a window")
+        let got = window.frame.size
+        if got.width + 1 < need.width || got.height + 1 < need.height {
+            throw XCTSkip("Needs a window of at least \(Int(need.width)) x \(Int(need.height)) points (\(reason)); this screen gave \(Int(got.width)) x \(Int(got.height)).")
+        }
+    }
+
     /// Waits until the element's label (or value) contains the text.
     @MainActor func waitText(_ element: XCUIElement, contains text: String, timeout: TimeInterval = 8, file: StaticString = #filePath, line: UInt = #line) {
         // XCTest evaluates the predicate on the main thread while it waits.

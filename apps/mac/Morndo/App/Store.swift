@@ -32,8 +32,9 @@ enum WindowFrames {
         return CGRect(x: parts[0], y: parts[1], width: parts[2], height: parts[3])
     }
 
-    /// Keep the most-overlapped screen, or the nearest one when the saved screen is gone.
-    static func fitted(_ frame: CGRect, to screens: [CGRect]) -> CGRect {
+    /// Keep the most-overlapped screen, or the nearest one when the saved screen is gone. The frame is reduced to the
+    /// screen's visible bounds and moved inside them; `minimum` holds wherever the screen is large enough for it.
+    static func fitted(_ frame: CGRect, to screens: [CGRect], minimum: CGSize = .zero) -> CGRect {
         func overlap(_ screen: CGRect) -> CGFloat {
             let area = screen.intersection(frame)
             return area.isNull ? 0 : area.width * area.height
@@ -47,8 +48,8 @@ enum WindowFrames {
             let a = overlap(left), b = overlap(right)
             return a == b ? distance(left) > distance(right) : a < b
         }) else { return frame }
-        let width = min(frame.width, screen.width)
-        let height = min(frame.height, screen.height)
+        let width = min(max(frame.width, minimum.width), screen.width)
+        let height = min(max(frame.height, minimum.height), screen.height)
         return CGRect(
             x: min(max(frame.minX, screen.minX), screen.maxX - width),
             y: min(max(frame.minY, screen.minY), screen.maxY - height),
