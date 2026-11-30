@@ -267,7 +267,9 @@ final class LaneModel {
 
     func apply(_ event: SessionAPI.Event, at: SessionAPI.Timestamp = "2026-01-01T00:00:00.000Z", sessionId: String = "") {
         noteTime(of: event, at: at)
-        transcript.apply(event, at: at)
+        // A program's output never touches the conversation. Left alone, the transcript does not tell the views that read
+        // it (the lane's header, by its title) to draw again for every piece of a terminal's output.
+        if case .output = event {} else { transcript.apply(event, at: at) }
         switch event {
         case .state(let update):
             state = update.state
