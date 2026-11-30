@@ -20,6 +20,8 @@ const REOPEN_MS = [1000, 2000, 5000, 10_000, 30_000] as const;
 export type Envelope = { sessionId: string; seq: number; at: string; event: Record<string, unknown> };
 export type SubscribeResult = { mode: "snapshot"; snapshot: Record<string, unknown>; nextSeq: number } | { mode: "replay"; nextSeq: number };
 export type PendingAction = Record<string, unknown> & { actionId: string };
+/** One line of the session's main conversation, as the relay already carries it. */
+export type SpokenLine = { id: string; at: number; role: "agent" | "principal"; text: string };
 
 /** One relay client's subscription to this session. Each call is made in order, and never after the sink is detached. */
 export type FollowSink = {
@@ -61,6 +63,7 @@ export class SessionFollow {
   #ringBytes = 0;
   #lastSeq = 0;
   #pending = new Map<string, PendingAction>();
+  #lines = new Map<string, SpokenLine>();
   #state: string | null = null;
   #sinks = new Set<Sink>();
   #ready: (() => void)[] = [];
@@ -205,6 +208,8 @@ export class SessionFollow {
     for (const item of Array.isArray(raw.pendingActions) ? raw.pendingActions : []) {
       if (isRecord(item) && typeof item.actionId === "string") this.#pending.set(item.actionId, item as PendingAction);
     }
+    this.#lines = new Map();
+    for (const item of Array.isArray(raw.items) ? raw.items : []) this.#keepLine(item, this.#now());
     this.#state = typeof session.state === "string" ? session.state : null;
     for (const h of this.#ring) this.#apply(h.env.event);
     // A client that misses events this snapshot now stands for subscribes again; the others carry on.
@@ -253,7 +258,12 @@ export class SessionFollow {
     if (gap && this.#snapshot !== null) this.#refresh();
   }
 
-  // What an event changes in the open actions and the state.
+  /** The main conversation, assistant text and the person's, from the snapshot and item.completed. */
+  lines(): SpokenLine[] {
+    return [...this.#lines.values()].sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  }
+
+  // What an event changes in the open actions, the state, and the conversation.
   #apply(event: Record<string, unknown>): void {
     if (event.type === "action.requested" && isRecord(event.action) && typeof event.action.actionId === "string") {
       this.#pending.set(event.action.actionId, event.action as PendingAction);
@@ -261,7 +271,23 @@ export class SessionFollow {
       this.#pending.delete(event.actionId);
     } else if (event.type === "state" && typeof event.state === "string") {
       this.#state = event.state;
+    } else if (event.type === "item.completed") {
+      this.#keepLine(event.item, this.#now());
     }
+  }
+
+  // A complete assistant line, or a person's line, in the main conversation. A subagent's line stays under its call.
+  #keepLine(item: unknown, at: number): void {
+    if (!isRecord(item)) return;
+    const id = typeof item.itemId === "string" ? item.itemId : "";
+    const text = typeof item.text === "string" ? item.text : "";
+    const parent = item.parentToolUseId;
+    if (id === "" || text === "" || (typeof parent === "string" && parent !== "")) return;
+    if (item.kind === "assistant" && item.complete === false) return;
+    const role = item.kind === "assistant" ? "agent" : item.kind === "user" ? "principal" : null;
+    if (role === null) return;
+    const had = this.#lines.get(id);
+    this.#lines.set(id, { id, at: had?.at ?? at, role, text });
   }
 
   // The snapshot and the events held reach the newest seq without a gap.

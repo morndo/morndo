@@ -7,10 +7,14 @@
 import { randomUUID } from "node:crypto";
 
 export type Claimant =
-  | { kind: "window"; workerId: string; cwd: string; sessionId: string | null; account?: string }
-  | { kind: "session"; workerId: string; sessionId: string; cwd: string; account?: string };
+  | { kind: "window"; workerId: string; cwd: string; sessionId: string | null; account?: string; permissionMode?: string }
+  | { kind: "session"; workerId: string; sessionId: string; cwd: string; account?: string; permissionMode?: string };
 
-export type SwitchNote = { name: string; cwd: string; sessionId: string; next: "create" | "start"; trip?: string; account?: string };
+export type SwitchNote = { name: string; cwd: string; sessionId: string; next: "create" | "start"; trip?: string; account?: string; permissionMode?: string };
+
+// How long the way back waits for a running turn, then how long it waits after interrupting it, before the release.
+export const TURN_WAIT_MS = 60_000;
+export const TURN_SETTLE_MS = 15_000;
 
 export function managerStepKey(step: "session" | "release" | "window", sessionId: string, trip: string): string {
   return trip === "" ? `node:manager-${step}-${sessionId}` : `node:manager-${step}-${sessionId}-${trip}`;
@@ -22,9 +26,13 @@ export type SwitchWorld = {
   folderExists(path: string): Promise<boolean>;
   hold(name: string): Promise<void | { ok: false; message: string }>;
   releaseQueue(name: string): Promise<void | { ok: false; message: string }>;
-  createSession(a: { title: string; cwd: string; resume: string; trip?: string; account?: string }): Promise<{ ok: true; sessionId: string } | { ok: false; message: string }>;
+  createSession(a: { title: string; cwd: string; resume: string; trip?: string; account?: string; permissionMode?: string }): Promise<{ ok: true; sessionId: string } | { ok: false; message: string }>;
   releaseSession(a: { sessionId: string; trip?: string }): Promise<{ ok: true } | { ok: false; message: string }>;
-  startWindow(a: { name: string; cwd: string; resume: string; trip?: string; account?: string }): Promise<{ ok: true } | { ok: false; message: string; code?: string }>;
+  startWindow(a: { name: string; cwd: string; resume: string; trip?: string; account?: string; permissionMode?: string }): Promise<{ ok: true } | { ok: false; message: string; code?: string }>;
+  // The session's state, and an interrupt, so the way back can wait out a turn before it releases. Absent in a
+  // test that does not model a turn.
+  sessionState?(sessionId: string): Promise<string>;
+  interrupt?(sessionId: string): Promise<void>;
   note(next: SwitchNote | null): Promise<void>;
   noted(name: string): Promise<SwitchNote | null>;
   sleep(ms: number): Promise<void>;
@@ -39,7 +47,7 @@ const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-
 const knownId = (id: string | null | undefined): id is string => typeof id === "string" && SESSION_ID.test(id);
 
 type Place = { cwd: string; sessionId: string };
-type Step = { trip: string; account?: string };
+type Step = { trip: string; account?: string; permissionMode?: string };
 
 export async function switchManager(req: SwitchRequest, world: SwitchWorld): Promise<SwitchResult> {
   const lines: string[] = [];
@@ -70,11 +78,13 @@ export async function switchManager(req: SwitchRequest, world: SwitchWorld): Pro
   if (held && held.ok === false) return fail(held.message);
   say("Holding the manager queue.");
   const account = one?.account ?? saved?.account;
+  const permissionMode = one?.permissionMode ?? saved?.permissionMode;
   const trip = saved?.trip ? saved.trip : randomUUID();
-  const step: Step = { trip, ...(account ? { account } : {}) };
+  const step: Step = { trip, ...(account ? { account } : {}), ...(permissionMode ? { permissionMode } : {}) };
   await world.note({
     name: req.name, cwd: place.cwd, sessionId: place.sessionId,
-    next: req.direction === "session" ? "create" : "start", trip, ...(account ? { account } : {}),
+    next: req.direction === "session" ? "create" : "start", trip,
+    ...(account ? { account } : {}), ...(permissionMode ? { permissionMode } : {}),
   });
   if (req.direction === "session") return toSession(req, world, say, lines, fail, place, step);
   return toWindow(req, world, say, lines, fail, place, step);
@@ -107,6 +117,24 @@ function plan(req: SwitchRequest, place: Place, say: (line: string) => void): vo
   say("Release the queue.");
 }
 
+// A running turn is waited out, then interrupted the way a person would, then waited on until it settles.
+// Only then does the release stop the session.
+async function waitForTurn(world: SwitchWorld, sessionId: string): Promise<void> {
+  if (!world.sessionState) return;
+  const end = world.now() + TURN_WAIT_MS;
+  let state = await world.sessionState(sessionId);
+  while (state === "running" && world.now() < end) {
+    await world.sleep(Math.min(200, Math.max(1, end - world.now())));
+    state = await world.sessionState(sessionId);
+  }
+  if (state !== "running" || !world.interrupt) return;
+  await world.interrupt(sessionId);
+  const settle = world.now() + TURN_SETTLE_MS;
+  while ((await world.sessionState(sessionId)) === "running" && world.now() < settle) {
+    await world.sleep(Math.min(200, Math.max(1, settle - world.now())));
+  }
+}
+
 async function until(req: SwitchRequest, world: SwitchWorld, ready: () => Promise<boolean>): Promise<boolean> {
   const end = world.now() + req.waitMs;
   for (;;) {
@@ -128,7 +156,9 @@ async function startWhenFree(req: SwitchRequest, world: SwitchWorld, place: Plac
   const end = world.now() + req.waitMs;
   for (;;) {
     const started = await world.startWindow({
-      name: req.name, cwd: place.cwd, resume: place.sessionId, trip: step.trip, ...(step.account ? { account: step.account } : {}),
+      name: req.name, cwd: place.cwd, resume: place.sessionId, trip: step.trip,
+      ...(step.account ? { account: step.account } : {}),
+      ...(step.permissionMode ? { permissionMode: step.permissionMode } : {}),
     });
     if (started.ok) return { ok: true };
     if (started.code === "name_taken" && await world.windowListed(req.name)) return { ok: true };
@@ -151,7 +181,9 @@ async function toSession(
   if (!closed) return giveUp(req, world, fail, "The manager window is still listed.");
   say("Creating the session.");
   const created = await world.createSession({
-    title: req.name, cwd: place.cwd, resume: place.sessionId, trip: step.trip, ...(step.account ? { account: step.account } : {}),
+    title: req.name, cwd: place.cwd, resume: place.sessionId, trip: step.trip,
+    ...(step.account ? { account: step.account } : {}),
+    ...(step.permissionMode ? { permissionMode: step.permissionMode } : {}),
   });
   if (!created.ok) return giveUp(req, world, fail, created.message);
   if (created.sessionId !== place.sessionId) return giveUp(req, world, fail, "The session did not resume that id.");
@@ -171,6 +203,8 @@ async function toWindow(
   req: SwitchRequest, world: SwitchWorld, say: (line: string) => void, lines: string[],
   fail: (reason: string) => SwitchResult, place: Place, step: Step,
 ): Promise<SwitchResult> {
+  say("Waiting for the session's turn to end.");
+  await waitForTurn(world, place.sessionId);
   say("Releasing the session.");
   const released = await world.releaseSession({ sessionId: place.sessionId, trip: step.trip });
   if (!released.ok) return giveUp(req, world, fail, released.message);

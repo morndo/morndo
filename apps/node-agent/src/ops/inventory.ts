@@ -79,6 +79,7 @@ export class Inventory {
         ...(r.title !== null ? { title: r.title } : {}),
         ...(s?.version ? { claudeVersion: s.version } : {}),
         ...(s?.account ? { account: s.account } : {}),
+        ...(s?.permissionMode ? { permissionMode: s.permissionMode } : {}),
         ...state,
         ...(titles.topic !== null ? { topic: titles.topic } : {}),
         ...(titles.lastPrompt !== null ? { lastPrompt: titles.lastPrompt } : {}),

@@ -317,6 +317,14 @@
     }
   }
   function openView(next: View) {
+    // Chats, with the Manager's session selected, opens that lane. The view stays Home, so Back lands there.
+    const laneId = next === "home" && current && isSessionLaneId(current.id)
+      ? feed.workers.find(w => w.id === current.id)?.cockpitLaneId
+      : undefined;
+    if (laneId) {
+      lanes.open(laneId);
+      return;
+    }
     lanes.leave();
     view = next;
   }

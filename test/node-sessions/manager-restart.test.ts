@@ -1,5 +1,7 @@
 // On the protected name, session.restart brings an exited session back with --resume and the same id.
 // stop, remove and the setters stay denied. One keyed remove with release is accepted once, and the name is free.
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { AS, resumed, sessionIds, startOffice, stateOf, untilRuns, type Office } from "./manager-office.ts";
@@ -10,8 +12,11 @@ describe("a protected manager session", () => {
   afterAll(async () => { await office?.stop(); });
 
   it("restarts with --resume, refuses stop and the setters, and one release frees the name", async () => {
+    const first = "11111111-1111-4111-8111-111111111111";
+    const second = "22222222-2222-4222-8222-222222222222";
+    note(office.home, office.work, first);
     const created = await office.ask("session.create", {
-      as: AS, title: "manager", cwd: office.work, engine: "claude",
+      as: AS, title: "manager", cwd: office.work, engine: "claude", resume: first,
     }, "hub:manager");
     expect(created.ok, JSON.stringify(created)).toBe(true);
     const sessionId = String((created.result as { sessionId?: string } | undefined)?.sessionId ?? "");
@@ -47,11 +52,20 @@ describe("a protected manager session", () => {
     expect(again.result).toEqual(released.result);
     const listed = sessionIds(await office.ask("session.list", { as: AS }));
     expect(listed).not.toContain(sessionId);
+    note(office.home, office.work, second);
     const freed = await office.ask("session.create", {
-      as: AS, title: "manager", cwd: office.work, engine: "claude",
+      as: AS, title: "manager", cwd: office.work, engine: "claude", resume: second,
     }, "hub:manager-free");
     expect(freed.ok, JSON.stringify(freed)).toBe(true);
     const next = String((freed.result as { sessionId?: string } | undefined)?.sessionId ?? "");
     expect(next).not.toBe(sessionId);
   });
 });
+
+function note(home: string, cwd: string, resume: string): void {
+  const dir = join(home, ".local", "state", "morndo-node");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  writeFileSync(join(dir, "manager-switch.json"), JSON.stringify({
+    name: "manager", cwd, sessionId: resume, next: "create", trip: "trip-1",
+  }), { mode: 0o600 });
+}

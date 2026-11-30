@@ -62,6 +62,8 @@ export type SessionAskSource = {
     { ok: true } | { ok: false; executed: "no" | "maybe"; rpcCode: number | null }>;
   /** The lead the hub names for this lane, when it is an agent. Absent, the roster name stays the asker. */
   lead?(laneId: string): string | null;
+  /** The session lane's own conversation, from the text the hub already relays. Absent for a window. */
+  conversation?(laneId: string): Message[];
 };
 // The fleet's key rule (apps/fleet op-body.ts). A board answer's key that does not fit it is hashed into one that does.
 const FLEET_KEY = /^[a-z]{1,16}:[\x21-\x7e]{1,239}$/;
@@ -116,6 +118,22 @@ const wordsKept = (choice: Choice): { length?: number; digest?: string } =>
 // The manager's pane: the worker named so (the first, as the legacy hub always took it), or none while that name is in
 // conflict in the fleet (two windows claim it, on one node or two, Task 14): which one asked can't be told, so its asks
 // come from the ledger alone and an answer is refused (lane_conflict), never typed into either.
+function sameOptions(a: readonly { key: string; label: string }[], b: readonly { key: string; label: string }[]): boolean {
+  return a.length === b.length && a.every((o, i) => o.key === b[i]?.key && o.label === b[i]?.label);
+}
+// The same ask, seen from the window and from the session: one Decision, the earlier message. A different
+// wording is the newer ask.
+function sameCard(prev: ButtonMessage | undefined, next: ButtonMessage): prev is ButtonMessage {
+  return prev !== undefined && prev.body === next.body && sameOptions(prev.options, next.options);
+}
+function earlierCard(a: ButtonMessage, b: ButtonMessage): ButtonMessage {
+  return a.message.at <= b.message.at ? a : b;
+}
+function laterCard(prev: ButtonMessage | undefined, next: ButtonMessage): ButtonMessage {
+  if (!prev || next.message.at >= prev.message.at) return next;
+  return prev;
+}
+
 export function managerOf(workers: readonly { id: string; name: string; conflict?: boolean }[], managerName: string): string | null {
   const named = workers.filter(w => w.name === managerName);
   return named.some(w => w.conflict) ? null : named[0]?.id ?? null;
@@ -403,13 +421,18 @@ export class EscalationService {
   #managerSightings(ledger: LedgerRead | null, now: number): Sighting[] {
     const managerId = managerOf(this.#watch.workers(), this.#managerName);
     const manager = managerId === null ? null : { id: managerId };
-    const messages = manager ? this.#watch.history(manager.id) : [];
+    const pane = manager ? this.#watch.history(manager.id) : [];
+    const session = manager ? this.#sessions?.conversation?.(manager.id) ?? [] : [];
+    const messages = [...pane, ...session];
     const buttons = new Map<string, ButtonMessage>();
     const taps = new Map<string, PaneTap>();
     for (const m of messages) {
       if (m.author.kind !== "agent" || m.kind !== "text") continue;
       const a = parseAnswer(m.text);
-      if (a.buttons) buttons.set(a.buttons.id, { message: m, body: a.body, options: a.buttons.options });   // the latest wins
+      if (!a.buttons) continue;
+      const next = { message: m, body: a.body, options: a.buttons.options };
+      const prev = buttons.get(a.buttons.id) ?? this.#buttons.get(a.buttons.id);
+      buttons.set(a.buttons.id, sameCard(prev, next) ? earlierCard(prev ?? next, next) : laterCard(prev, next));
     }
     // ADR-0010 H1 (reconciliation ruling 27): an answer queued for an older ask of the same id, typed before its
     // withdrawal could stop it, answers that ask: its echo is never a tap on the newer one.

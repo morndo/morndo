@@ -1,5 +1,7 @@
 // A second message to the Manager while a permission is open. The runtime accepts it on stdin. The fleet
 // still posts it as a pane delivery, so it is not delivered.
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startRig, type Rig } from "./hub-relay-rig.ts";
 
@@ -9,7 +11,13 @@ describe("a message while the Manager's permission is open", () => {
   afterAll(async () => { await rig?.close(); });
 
   it("is accepted by session.send, not left for a pane", async () => {
-    const made = await rig.op("session.create", { title: "manager", engine: "claude" });
+    const resume = "11111111-1111-4111-8111-111111111111";
+    const dir = join(rig.agent.home, ".local", "state", "morndo-node");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(dir, "manager-switch.json"), JSON.stringify({
+      name: "manager", cwd: "/work/harbor", sessionId: resume, next: "create", trip: "trip-1",
+    }), { mode: 0o600 });
+    const made = await rig.op("session.create", { title: "manager", engine: "claude", resume });
     expect(made.ok, JSON.stringify(made)).toBe(true);
     const result = made.result as { sessionId?: string } | undefined;
     const sessionId = String(result?.sessionId ?? "");

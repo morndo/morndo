@@ -82,4 +82,13 @@ describe("a delivery waiting for the manager's name", () => {
     await r.deliverer.drain();
     expect(r.calls.filter(c => c.op === "pane.send")).toHaveLength(1);
   });
+
+  it("credits a held lane-event batch to the system, and a person's message to the owner", async () => {
+    const r = rig(() => ({ sessionId: SID }));
+    await r.deliverer.enqueue({ id: "fleet:lane-events:4", target: MANAGER, text: "the batch" });
+    await r.deliverer.enqueue({ id: "hub:note", target: MANAGER, text: "the morning note" });
+    await r.deliverer.drain();
+    const byId = Object.fromEntries(r.calls.filter(c => c.op === "session.send").map(c => [c.key, (c.args as { as?: { personId?: string } }).as?.personId]));
+    expect(byId).toEqual({ "fleet:lane-events:4": "system", "hub:note": "owner" });
+  });
 });

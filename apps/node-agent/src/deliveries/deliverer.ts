@@ -546,7 +546,7 @@ export class Deliverer {
   async #sendToSession(d: Delivery, text: string, sessionId: string): Promise<void> {
     const reply = await this.#d.executor.handle({
       id: `deliver-${++this.#n}`, op: "session.send",
-      args: { as: { personId: "owner" }, sessionId, text },
+      args: { as: { personId: d.id.startsWith("fleet:lane-events:") ? "system" : "owner" }, sessionId, text },
       timeoutMs: TRY_TIMEOUT_MS, key: d.id,
     });
     if (reply.ok) { this.#change(d, { state: "delivered", deliveredAt: this.#d.now(), sessionId }); return; }

@@ -50,7 +50,7 @@ export const ok = <O extends OpName>(result: OpResult[O]): Outcome<O> => ({ ok: 
 export const read = <O extends OpName>(run: (args: OpArgs[O]) => Promise<Outcome<O>>): ReadOp<O> => ({ kind: "read", run });
 export const effect = <O extends OpName>(
   queue: (args: OpArgs[O]) => string, run: (args: OpArgs[O], ctx: EffectContext) => Promise<Outcome<O>>,
-  settle?: (args: OpArgs[O], key: string) => Promise<Settled<O> | null>,
+  settle?: (args: OpArgs[O], key: string, startedAt?: number) => Promise<Settled<O> | null>,
 ): EffectOp<O> => ({ kind: "effect", queue, run, ...(settle ? { settle } : {}) });
 
 // These reduce what a caller can do. A hold still lets them through.
@@ -60,7 +60,7 @@ type AnyOutcome = { ok: true; result: unknown } | Failure;
 type Answered = AnyOutcome & { discarded?: true };
 type AnySettled = { state: "made"; outcome: AnyOutcome } | { state: "none" };
 type AnyOp = { kind: "read"; run(args: unknown): Promise<AnyOutcome> }
-  | { kind: "effect"; queue(args: unknown): string; run(args: unknown, ctx: EffectContext): Promise<AnyOutcome>; settle?(args: unknown, key: string): Promise<AnySettled | null> };
+  | { kind: "effect"; queue(args: unknown): string; run(args: unknown, ctx: EffectContext): Promise<AnyOutcome>; settle?(args: unknown, key: string, startedAt?: number): Promise<AnySettled | null> };
 
 export type ExecutorDeps = {
   ops: OpTable;
@@ -119,8 +119,8 @@ export class OpExecutor {
     const hash = key === undefined ? "" : argsHash(op, args);
     return this.#queue.run(entry.queue(args), async () => {
       let inDoubt = false;
+      let prior: Prior | undefined;
       if (key !== undefined) {
-        let prior: Prior;
         try { prior = keys.lookup(key, hash); }
         catch (e) { return this.#keysFailed(op, e); }
         // ADR-0039: signin.start's record keeps no result (no sign-in link on disk), so a replay asks the runner again, unkeyed.
@@ -139,7 +139,7 @@ export class OpExecutor {
         if (key !== undefined && inDoubt) {
           // The first try's outcome is in doubt: the op says what became of it, when it can.
           let settled: AnySettled | null;
-          try { settled = await entry.settle?.(args, key) ?? null; }
+          try { settled = await entry.settle?.(args, key, prior?.state === "started" ? keys.startedAt(key) ?? undefined : undefined) ?? null; }
           catch (e) { this.#d.log.error(`op ${op}: an earlier attempt could not be settled`, e); settled = null; }
           if (settled === null) return fail("uncertain", "an earlier attempt with this key started, and its outcome is not known");
           if (settled.state === "made") {

@@ -4,7 +4,7 @@
 // MORNDO_MANAGER_WINDOW, or manager.
 import { request } from "node:http";
 import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -12,6 +12,7 @@ import { parseSessionLaneId } from "@morndo/protocol";
 import { ConfigError, loadConfig } from "./config.ts";
 import { managerStepKey, switchManager, type Claimant, type SwitchNote, type SwitchWorld } from "./manager-switch.ts";
 import { agentPaths } from "./paths.ts";
+import { sessionSocketPath, withSession } from "./sessions/daemon.ts";
 
 const USAGE = `usage: morndo-node manager session [--dry-run] [--name <window>] [--wait <seconds>]
        morndo-node manager window [--dry-run] [--name <window>] [--wait <seconds>]`;
@@ -32,7 +33,7 @@ export async function runManagerSwitch(argv: string[], io: ManagerIo): Promise<n
   }
   const socket = process.env.MORNDO_FLEET_SOCKET || defaultSocket();
   const noteFile = join(agentPaths(io.home).stateDir, "manager-switch.json");
-  const world = fleetWorld({ socket, node, noteFile, say: (line) => io.out(line) });
+  const world = fleetWorld({ socket, node, noteFile, home: io.home, say: (line) => io.out(line) });
   try {
     const result = await switchManager({
       direction: parsed.direction, name: parsed.name, dryRun: parsed.dryRun, waitMs: parsed.waitSec * 1000,
@@ -80,7 +81,7 @@ function defaultSocket(): string {
   return join(home, ".local", "state", "morndo-fleet", "fleet.sock");
 }
 
-function fleetWorld(o: { socket: string; node: string; noteFile: string; say(line: string): void }): SwitchWorld {
+function fleetWorld(o: { socket: string; node: string; noteFile: string; home: string; say(line: string): void }): SwitchWorld {
   const call = (method: "GET" | "POST", path: string, body?: unknown) => fleetJson(o.socket, method, path, body);
   const op = (opName: string, args: object, key?: string, timeoutMs = 30_000) => call("POST", "/v1/op", {
     node: o.node, op: opName, args, timeoutMs, ...(key === undefined ? {} : { key }),
@@ -105,10 +106,22 @@ function fleetWorld(o: { socket: string; node: string; noteFile: string; say(lin
       const body = await call("POST", `/v1/manager-hold/${encodeURIComponent(name)}`, { held: false });
       if (!heldIs(body, false)) return { ok: false, message: "The fleet did not release the queue." };
     },
+    async sessionState(sessionId) {
+      try {
+        const value = await withSession(sessionSocketOf(o.home), call => call("session.get", { sessionId }));
+        const top = isRecord(value) ? value : {};
+        const session = isRecord(top.session) ? top.session : top;
+        return typeof session.state === "string" ? session.state : "";
+      } catch { return ""; }
+    },
+    async interrupt(sessionId) {
+      await withSession(sessionSocketOf(o.home), call => call("session.interrupt", { sessionId }));
+    },
     async createSession(a) {
       const account = a.account && a.account !== "main" ? { account: a.account } : {};
+      const mode = a.permissionMode ? { permissionMode: a.permissionMode } : {};
       const value = await op("session.create", {
-        as: { personId: PERSON }, title: a.title, cwd: real(a.cwd), engine: "claude", resume: a.resume, ...account,
+        as: { personId: PERSON }, title: a.title, cwd: real(a.cwd), engine: "claude", resume: a.resume, ...account, ...mode,
       }, managerStepKey("session", a.resume, a.trip ?? ""));
       if (!ok(value)) return { ok: false, message: messageOf(value) };
       const sessionId = text(record(value).sessionId);
@@ -116,13 +129,39 @@ function fleetWorld(o: { socket: string; node: string; noteFile: string; say(lin
       return { ok: true, sessionId };
     },
     async releaseSession(a) {
-      const value = await op("session.remove", { as: { personId: PERSON }, sessionId: a.sessionId, release: true }, managerStepKey("release", a.sessionId, a.trip ?? ""));
-      if (ok(value) || gone(value)) return { ok: true };
-      return { ok: false, message: messageOf(value) };
+      // The fleet refuses release. This machine's session daemon stops the session, without a kill, and the
+      // remove waits until that stop has settled. A stop returns before the process has exited.
+      try {
+        await withSession(sessionSocketOf(o.home), async call => {
+          try { await call("session.stop", { sessionId: a.sessionId }); }
+          catch (e) {
+            const message = e instanceof Error ? e.message : "";
+            if (!/not running|no such|not found|unknown session/i.test(message)) throw e;
+          }
+          const end = Date.now() + 20_000;
+          for (;;) {
+            try {
+              await call("session.remove", { sessionId: a.sessionId });
+              return;
+            } catch (e) {
+              const message = e instanceof Error ? e.message : "";
+              if (/no such|not found|unknown session/i.test(message)) return;
+              if (!/running|stop it first/i.test(message) || Date.now() >= end) throw e;
+            }
+            await delay(200);
+          }
+        });
+        return { ok: true };
+      } catch (e) {
+        const message = e instanceof Error ? e.message : "the session could not be released";
+        if (/no such|not found|unknown session/i.test(message)) return { ok: true };
+        return { ok: false, message };
+      }
     },
     async startWindow(a) {
       const account = a.account && a.account !== "main" ? { account: a.account } : {};
-      const value = await op("lane.start", { name: a.name, cwd: real(a.cwd), resume: a.resume, ...account }, managerStepKey("window", a.resume, a.trip ?? ""));
+      const mode = a.permissionMode ? { permissionMode: a.permissionMode } : {};
+      const value = await op("lane.start", { name: a.name, cwd: real(a.cwd), resume: a.resume, ...account, ...mode }, managerStepKey("window", a.resume, a.trip ?? ""));
       if (ok(value)) return { ok: true };
       return { ok: false, message: messageOf(value), code: codeOf(value) };
     },
@@ -147,14 +186,37 @@ async function claimants(
     const value = await op("session.get", { as: { personId: PERSON }, sessionId: session.sessionId });
     const cwd = text(record(value).cwd) || nestedCwd(value);
     const account = text(record(value).account);
-    return [{ kind: "session", workerId: lane.workerId, sessionId: session.sessionId, cwd: real(cwd), ...(account ? { account } : {}) }];
+    const permissionMode = modeOf(value);
+    return [{
+      kind: "session", workerId: lane.workerId, sessionId: session.sessionId, cwd: real(cwd),
+      ...(account ? { account } : {}), ...(permissionMode ? { permissionMode } : {}),
+    }];
   }
   const inv = await op("inventory.get", {});
   const pane = panes(inv).find(p => p.workerId === lane.workerId) ?? panes(inv).find(p => p.window === name);
   return [{
     kind: "window", workerId: lane.workerId, cwd: real(pane?.cwd ?? ""), sessionId: pane?.sessionId ?? null,
     ...(pane?.account ? { account: pane.account } : {}),
+    ...(pane?.permissionMode ? { permissionMode: pane.permissionMode } : {}),
   }];
+}
+
+function sessionSocketOf(home: string): string {
+  const named = process.env.MORNDO_SESSIOND_SOCKET;
+  if (named) return named;
+  try {
+    const written = readFileSync(join(agentPaths(home).stateDir, "sessiond.socket"), "utf8").trim();
+    if (written) return written;
+  } catch { /* the daemon's own default */ }
+  return sessionSocketPath();
+}
+
+function modeOf(value: unknown): string | undefined {
+  const top = record(value);
+  const session = isRecord(top.session) ? top.session : top;
+  const claude = isRecord(session.claude) ? session.claude : {};
+  const raw = text(top.permissionMode) || text(session.permissionMode) || text(claude.permissionMode);
+  return /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(raw) ? raw : undefined;
 }
 
 function real(path: string): string {
@@ -178,7 +240,11 @@ async function readNote(file: string, name: string): Promise<SwitchNote | null> 
     if (typeof parsed.cwd !== "string" || typeof parsed.sessionId !== "string") return null;
     const trip = typeof parsed.trip === "string" && parsed.trip !== "" ? parsed.trip : undefined;
     const account = typeof parsed.account === "string" && parsed.account !== "" ? parsed.account : undefined;
-    return { name, cwd: parsed.cwd, sessionId: parsed.sessionId, next: parsed.next, ...(trip ? { trip } : {}), ...(account ? { account } : {}) };
+    const permissionMode = typeof parsed.permissionMode === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(parsed.permissionMode) ? parsed.permissionMode : undefined;
+    return {
+      name, cwd: parsed.cwd, sessionId: parsed.sessionId, next: parsed.next,
+      ...(trip ? { trip } : {}), ...(account ? { account } : {}), ...(permissionMode ? { permissionMode } : {}),
+    };
   } catch { return null; }
 }
 
@@ -221,12 +287,7 @@ const messageOf = (v: unknown): string => {
   const message = isRecord(v) && isRecord(v.error) && typeof v.error.message === "string" ? v.error.message : "";
   return message || "The fleet refused the step.";
 };
-const gone = (v: unknown): boolean => {
-  const message = messageOf(v).toLowerCase();
-  return message.includes("no such") || message.includes("unknown session") || message.includes("not found");
-};
-
-type PaneRow = { workerId?: string; window?: string; cwd?: string; sessionId?: string | null; account?: string };
+type PaneRow = { workerId?: string; window?: string; cwd?: string; sessionId?: string | null; account?: string; permissionMode?: string };
 function panes(v: unknown): PaneRow[] {
   const list = record(v).panes;
   if (!Array.isArray(list)) return [];
@@ -234,5 +295,6 @@ function panes(v: unknown): PaneRow[] {
     workerId: text(p.workerId), window: text(p.window), cwd: text(p.cwd),
     sessionId: typeof p.sessionId === "string" ? p.sessionId : null,
     ...(typeof p.account === "string" && p.account !== "" ? { account: p.account } : {}),
+    ...(typeof p.permissionMode === "string" && p.permissionMode !== "" ? { permissionMode: p.permissionMode } : {}),
   }));
 }

@@ -48,6 +48,7 @@ export function fleetDeliveries(client: FleetClient, now: () => number = Date.no
   };
   return {
     unstored: (id) => unstored.has(id),
+    routed: (id) => (fresh(sessionSent, id) ? "session" : null),
     async deliver(d) {
       unstored.delete(d.id);
       // A session lane is not a tmux window. The text goes to that session. A name the registry does not

@@ -111,7 +111,7 @@ export type SessionStatus = (typeof SESSION_STATUSES)[number];
 // transcript entries (Claude Code cuts the prompt to about 200 characters), which the agent keeps from its transcript
 // reads; kira shows `title || lastPrompt` and the title (fleet clients §5).
 export type Pane = { workerId: string; window: string; cwd: string; sessionId?: string; sessionName?: string; title?: string;
-  claudeVersion?: string; account?: string; status: SessionStatus | null; pid: number | null; topic?: string; lastPrompt?: string };
+  claudeVersion?: string; account?: string; permissionMode?: string; status: SessionStatus | null; pid: number | null; topic?: string; lastPrompt?: string };
 
 // Keys a client may press by name (pane.keys `names`, §5): tmux key names (tmux(1), "KEY BINDINGS"), an allow-list.
 // None starts with "-" or ends in ";", so none reads as a flag or a command separator on tmux's command line.
@@ -173,7 +173,7 @@ export type OpArgs = {
   "file.put": { upload: string; offset: number; bytes: string /* base64 */; final: boolean; name: string };
   // role or engine, at most one (reliable lanes §3.3): what the lane runs on; reason: why an engine was named instead of the
   // node's default role, for the audit.
-  "lane.start": { name: string; cwd: string; account?: string; resume?: string; prompt?: string; role?: string; engine?: string; reason?: string };
+  "lane.start": { name: string; cwd: string; account?: string; resume?: string; prompt?: string; role?: string; engine?: string; reason?: string; permissionMode?: string };
   "lane.stop": { name: string; mode?: "exit" | "kill"; keepWindow?: boolean };
   "worktree.list": { repo: string };
   "worktree.add": { repo: string; name: string; base: string };
@@ -280,7 +280,7 @@ export type OpResult = {
 // One session as inventory and session.list carry it. pendingActions is how many are open, not the actions themselves.
 export type SessionSummary = {
   sessionId: string; laneId: string; title: string; engine: "claude" | "pty"; cwd: string; state: string;
-  pendingActions: number; createdAt: string; waitingSince?: string; model?: string; account?: string;
+  pendingActions: number; createdAt: string; waitingSince?: string; model?: string; account?: string; permissionMode?: string;
 };
 // Ops with a side effect, which carry a caller's idempotency key (§5.3). Keystrokes carry none: they are never retried.
 // Nor do lane.deliver and delivery.cancel: a delivery's id is its idempotency (fleet clients §4.1), and its typing runs
@@ -553,6 +553,7 @@ export const OP_ARGS = {
   }),
   "lane.start": z.object({ name: windowName(), cwd: absolutePath(), account: z.exactOptional(account()), resume: z.exactOptional(z.uuid()),
     prompt: z.exactOptional(messageText()), role: z.exactOptional(roleName()), engine: z.exactOptional(engineEntry()), reason: z.exactOptional(reason()),
+    permissionMode: z.exactOptional(sessionWord()),
   }).check(z.refine(a => a.role === undefined || a.engine === undefined, "role or engine, not both")),
   "lane.stop": z.object({ name: windowName(), mode: z.exactOptional(z.enum(["exit", "kill"])), keepWindow: z.exactOptional(z.boolean()) }),
   "worktree.list": z.object({ repo: absolutePath() }),
@@ -625,7 +626,7 @@ export const OP_ARGS = {
 const PaneSchema = z.object({
   workerId: workerId(), window: text(), cwd: text(),
   sessionId: z.exactOptional(text()), sessionName: z.exactOptional(text()), title: z.exactOptional(text()), claudeVersion: z.exactOptional(text()),
-  account: z.exactOptional(account()),
+  account: z.exactOptional(account()), permissionMode: z.exactOptional(sessionWord()),
   topic: z.exactOptional(text()), lastPrompt: z.exactOptional(text()),
   // An agent from before session state sends neither, and Claude Code may one day write a status this protocol doesn't
   // know: either reads as null, never as a malformed inventory. A default "short-circuit[s] the parsing process. If the

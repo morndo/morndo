@@ -1,6 +1,6 @@
 // On a protected title, stop and remove stay denied. One remove that says release is accepted, and the
 // daemon is asked once for that key.
-import { mkdtempSync, realpathSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -19,14 +19,21 @@ describe("a protected session's remove", () => {
     expect(parsed?.release).toBe(true);
 
     const rig = await scripted();
-    const daemon = daemonAt(rig.path, { protected: ["manager"], windows: () => [] });
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "mgr-home-")));
+    const stateDir = join(home, "state");
+    mkdirSync(stateDir, { recursive: true, mode: 0o700 });
     const work = realpathSync(mkdtempSync(join(tmpdir(), "mgr-work-")));
+    const resume = "11111111-1111-4111-8111-111111111111";
+    writeFileSync(join(stateDir, "manager-switch.json"), JSON.stringify({
+      name: "manager", cwd: work, sessionId: resume, next: "create", trip: "trip-1",
+    }), { mode: 0o600 });
+    const daemon = daemonAt(rig.path, { protected: ["manager"], windows: () => [], home, stateDir });
     const ops = daemon.ops();
     const create = ops["session.create"];
     const stop = ops["session.stop"];
     const remove = ops["session.remove"];
     if (!create || !stop || !remove) throw new Error("session ops");
-    const made = await create.run({ as: AS, title: "manager", cwd: work, engine: "claude" }, ctx("hub:make"));
+    const made = await create.run({ as: AS, title: "manager", cwd: work, engine: "claude", resume }, ctx("hub:make"));
     expect(made.ok, JSON.stringify(made)).toBe(true);
     if (!made.ok) return;
     const sessionId = made.result.sessionId;
