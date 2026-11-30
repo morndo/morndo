@@ -94,6 +94,7 @@ export function createOpsRuntime(o: RuntimeOptions): OpsRuntime {
   const sessiond = new SessionDaemon({
     node: config.node, home: config.home, stateDir: paths.stateDir, log: o.log,
     protected: config.policy.protected, reads: sessionsPermitted(config.policy.ops),
+    windows: () => inventory.last().rows.map(r => r.window),
     ...(config.policy.sessiond !== undefined ? { sessiond: config.policy.sessiond } : {}),
     ...(config.policy.lanesRoot !== undefined ? { lanesRoot: config.policy.lanesRoot } : {}),
   });

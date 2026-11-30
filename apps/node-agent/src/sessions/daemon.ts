@@ -300,6 +300,8 @@ export type SessionDaemonOptions = {
   node: string; home: string; stateDir: string; sessiond?: string; lanesRoot?: string;
   log: { warn(m: string, e?: unknown): void };
   protected?: readonly string[]; reads?: boolean;
+  // Window names listed right now. A protected title is not created while one of them is that name.
+  windows?: () => readonly string[];
 };
 
 export class SessionDaemon {
@@ -334,6 +336,7 @@ export class SessionDaemon {
   // memory only: after a restart a repeat stays uncertain.
   #creating = new Map<string, { cwd: string; sessionId?: string }>();
   #protected: readonly string[];
+  #windows: () => readonly string[];
   #reads: boolean;
   #omitted = 0;
   #spool: Pick<Spool, "append"> | null = null;
@@ -350,6 +353,7 @@ export class SessionDaemon {
     this.#lanesRoot = o.lanesRoot ?? null;
     this.#log = o.log;
     this.#protected = o.protected ?? [];
+    this.#windows = o.windows ?? (() => []);
     this.#reads = o.reads ?? true;
   }
 
@@ -654,6 +658,10 @@ export class SessionDaemon {
   // made the session: the folder stays, the answer is in doubt, and a repeat of the key settles it (#settleCreate).
   async #create(a: OpArgs["session.create"], ctx: EffectContext): Promise<Outcome<"session.create">> {
     if (a.as.personId === NODE_CLIENT) return fail("bad_args", "morndo-node is the agent's session link, not a person");
+    const title = sessionTitle(a.title);
+    if (this.#protected.includes(title) && this.#windows().includes(title)) {
+      return fail("lane_conflict", `a window named ${title} is listed`);
+    }
     const named = a.cwd !== undefined ? this.#namedDir(a.cwd) : null;
     if (named !== null && "code" in named) return fail(named.code, named.message);
     let env: { CLAUDE_CONFIG_DIR: string } | undefined;

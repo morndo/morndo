@@ -104,10 +104,12 @@ export class SessionLanes {
   #stopEvents: () => void = () => {};
   #firstLook: (() => void) | null = null;
   #stopped = false;
+  #manager: string;
 
-  constructor(o: { client: FleetClient; now?: () => number }) {
+  constructor(o: { client: FleetClient; now?: () => number; managerWindow?: string }) {
     this.#client = o.client;
     this.#now = o.now ?? Date.now;
+    this.#manager = o.managerWindow ?? "manager";
   }
 
   /** Subscribes to the fleet's events. Resolves on the first inventory, or after a moment when the fleet is late. */
@@ -287,8 +289,14 @@ export class SessionLanes {
     return this.#follow(row).attach(fromSeq, sink);
   }
 
-  /** One session op, as the principal. */
+  /** One session op, as the principal. A session titled with the manager's window is refused while that window is listed. */
   async op(node: string, op: string, args: Record<string, unknown>, o: { key?: string; timeoutMs?: number } = {}): Promise<OpOutcome> {
+    if (op === "session.create" && await this.#managerWindowListed(args)) {
+      return {
+        ok: false, code: "lane_conflict", executed: "no",
+        message: `A window named ${this.#manager} is listed.`, rpcCode: null,
+      };
+    }
     try {
       return opOutcome(await this.#client.sessionOp({ node }, op, args, {
         personId: PRINCIPAL, timeoutMs: o.timeoutMs ?? OP_TIMEOUT_MS, ...(o.key === undefined ? {} : { key: o.key }),
@@ -297,6 +305,19 @@ export class SessionLanes {
       const reached = !(e instanceof FleetUnavailable) || e.reached;
       return { ok: false, code: "unavailable", executed: reached ? "maybe" : "no", message: "The fleet did not answer.", rpcCode: null };
     }
+  }
+
+  // A tmux window of the manager's name, or that name in conflict. A session lane of the name is not this window.
+  async #managerWindowListed(args: Record<string, unknown>): Promise<boolean> {
+    if (typeof args.title !== "string" || sessionTitle(args.title) !== this.#manager) return false;
+    let lanes: { name: string; workerId: string | null; conflict: boolean }[];
+    try { lanes = await this.#client.lanes(); }
+    catch { return false; }
+    const named = lanes.filter(lane => lane.name === this.#manager);
+    if (named.length === 0) return false;
+    if (named.length > 1 || named.some(lane => lane.conflict)) return true;
+    const id = named[0]?.workerId;
+    return id !== null && id !== undefined && parseSessionLaneId(id) === null;
   }
 
   /** The fleet's lane registry names, for a new lane's title; null when the fleet cannot be asked. */
