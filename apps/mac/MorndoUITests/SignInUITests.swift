@@ -3,6 +3,7 @@
 // revokes the session, a step-up and then the retried command, and Sign out from Settings. Each run keeps its token
 // under a Keychain service of its own and ends signed out, so nothing stays behind. Made-up names only.
 
+import CryptoKit
 import Foundation
 import XCTest
 
@@ -56,10 +57,12 @@ final class SignInUITests: XCTestCase {
 
     override func setUp() { continueAfterFailure = false }
 
-    @MainActor private func launch(_ standin: AuthStandin) -> XCUIApplication {
+    @MainActor private func launch(_ standin: AuthStandin) -> XCUIApplication { launch(url: standin.url) }
+
+    @MainActor private func launch(url: URL) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = [
-            "--hub-url", standin.url.absoluteString, "--window-size", "1440x900", "--reset-state",
+            "--hub-url", url.absoluteString, "--window-size", "1440x900", "--reset-state",
             "--defaults-suite", "com.morndo.Morndo.ui-tests", "--keychain-service", service,
             "--auth-sheet-hook", "--device-name", "Fixture Mac",
         ]
@@ -68,9 +71,11 @@ final class SignInUITests: XCTestCase {
     }
 
     /// The signed-out state, then Sign in through the hook, until the hub's pages show.
-    @MainActor private func signIn(_ app: XCUIApplication, _ standin: AuthStandin) {
+    @MainActor private func signIn(_ app: XCUIApplication, _ standin: AuthStandin) { signIn(app, name: standin.name) }
+
+    @MainActor private func signIn(_ app: XCUIApplication, name: String) {
         waitExists(app.el("signin.page"), timeout: 20)
-        waitText(app.el("signin.hub"), contains: standin.name)
+        waitText(app.el("signin.hub"), contains: name)
         app.el("signin.button").click()
         waitExists(app.el("sidebar.settings"), timeout: 20)
         XCTAssertFalse(app.el("signin.page").exists)
@@ -155,4 +160,98 @@ final class SignInUITests: XCTestCase {
         let log = try await logWhen(standin) { ($0["signOuts"] as? Int ?? 0) >= 1 }
         XCTAssertEqual(log["signOuts"] as? Int, 1, "the hub was told")
     }
+
+    /// A lane the hub's relay refuses a passkey check for, on a call nobody pressed: the terminal's size when it attaches.
+    @MainActor func testALaneWaitsForAPasskeyCheckAndOpensNoSheetUntilItsButtonIsPressed() async throws {
+        let gtm = try await Pool.fresh("gtm", sessions: true, auth: true)
+        let name = "\(gtm.host() ?? ""):\(gtm.port ?? 0)"
+        let laneId = try await Self.fileTerminalLane(on: gtm)
+        let app = launch(url: gtm)
+        signIn(app, name: name)
+        func stepUps() async throws -> Int {
+            let (data, _) = try await URLSession.shared.data(from: gtm.appending(path: "__auth/log"))
+            return ((try JSONSerialization.jsonObject(with: data) as? [String: Any])?["stepUps"] as? Int) ?? -1
+        }
+        func control(_ name: String) async throws {
+            var request = URLRequest(url: gtm.appending(path: "__auth/\(name)"))
+            request.httpMethod = "POST"
+            _ = try await URLSession.shared.data(for: request)
+        }
+        // The hub wants a passkey from here on, for anything that acts on a session, the terminal's size included.
+        try await control("step-up-next")
+        let row = app.el("sidebar.lane.\(laneId)")
+        if !row.waitForExistence(timeout: 4) { app.el("sidebar.group.content").click() }
+        waitExists(row)
+        row.click()
+        waitExists(app.el("lane.page"))
+        waitExists(app.el("lane.stepup"), timeout: 15)
+        try await Task.sleep(for: .seconds(2))
+        let before = try await stepUps()
+        XCTAssertEqual(before, 0, "the sheet did not open for a call nobody pressed")
+        XCTAssertFalse(app.el("signin.page").exists, "and the Mac is still signed in")
+        app.el("lane.stepup.confirm").click()
+        waitGone(app.el("lane.stepup"), timeout: 15)
+        let after = try await stepUps()
+        XCTAssertEqual(after, 1, "the button opened the check once")
+        try await control("revoke")
+        waitExists(app.el("signin.page"), timeout: 20)
+    }
+
+    /// The address field says why a plain http address beyond this Mac cannot sign in, and not for one on this Mac.
+    @MainActor func testTheAddressFieldSaysWhyAPlainHttpAddressIsNotSecure() async throws {
+        let standin = try AuthStandin.start(for: self)
+        let app = launch(standin)
+        waitExists(app.el("signin.page"), timeout: 20)
+        app.el("signin.address").click()
+        let field = app.el("address.gtm")
+        waitExists(field)
+        XCTAssertFalse(app.el("address.gtm.warning").exists, "the stand-in's own address is on this Mac")
+        field.click()
+        field.typeKey("a", modifierFlags: .command)
+        field.typeText("http://hub.example.test")
+        waitText(app.el("address.gtm.warning"), contains: "This hub's address is not secure. Use its https address.")
+        field.typeKey("a", modifierFlags: .command)
+        field.typeText("https://hub.example.test")
+        waitGone(app.el("address.gtm.warning"))
+    }
+
+    /// A terminal lane filed on a stand-in in auth mode: this test's own sign-in (the stand-in's known code, the S256
+    /// verifier) gets a token, and the lane is filed with it.
+    private static func fileTerminalLane(on hub: URL) async throws -> String {
+        let verifier = "fixture-verifier-for-the-lane-0123456789abcdef"
+        let challenge = Data(SHA256.hash(data: Data(verifier.utf8))).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+        var page = URLComponents(url: hub.appending(path: "pair/app"), resolvingAgainstBaseURL: false)!
+        page.queryItems = [
+            URLQueryItem(name: "state", value: "fixture-state-direct"), URLQueryItem(name: "code_challenge", value: challenge),
+            URLQueryItem(name: "code_challenge_method", value: "S256"), URLQueryItem(name: "device", value: "Direct Fixture"),
+        ]
+        // The page answers a redirect to the app's scheme: read it, never follow it.
+        _ = try await URLSession(configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil).data(from: page.url!)
+        let token = try await Self.post(hub.appending(path: "api/cockpit/auth/token"), body: [
+            "code": "standin-test-code", "codeVerifier": verifier, "deviceName": "Direct Fixture",
+        ], bearer: nil)["token"] as? String ?? ""
+        XCTAssertFalse(token.isEmpty, "the direct sign-in gave a token")
+        let filed = try await Self.post(hub.appending(path: "api/cockpit/actions"), body: [
+            "type": "lane.file", "text": "A shell for checks", "topicId": "content", "engine": "pty",
+        ], bearer: token)
+        return filed["laneId"] as? String ?? ""
+    }
+
+    private static func post(_ url: URL, body: [String: Any], bearer: String?) async throws -> [String: Any] {
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "content-type")
+        request.setValue(UUID().uuidString, forHTTPHeaderField: "idempotency-key")
+        if let bearer { request.setValue("Bearer \(bearer)", forHTTPHeaderField: "authorization") }
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (data, _) = try await URLSession.shared.data(for: request)
+        return (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+    }
+}
+
+/// Keeps a session from following a redirect (to the app's own scheme).
+private final class NoRedirect: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest) async -> URLRequest? { nil }
 }
