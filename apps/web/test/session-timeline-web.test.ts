@@ -88,6 +88,44 @@ it("draws one readable phone conversation with inert HTML, tool details, code an
   }
 });
 
+it("labels session messages by their sender, including system batches", { timeout: 30_000 }, async () => {
+  const messages: Item[] = [
+    { itemId: "owner-note", kind: "user", by: "owner", text: "Please compile the notes." },
+    { itemId: "system-note", kind: "user", by: "system", text: "The indexer sent a batch." },
+    { itemId: "named-note", kind: "user", by: "reviewer-1", text: "Review the next draft." },
+    { itemId: "initial-note", kind: "user", text: "Start the sample." },
+  ];
+  const tab = await web.browser.newPage({ viewport: { width: 390, height: 844 } });
+  try {
+    await tab.route("**/api/cockpit/lanes/*", route => route.fulfill({ json: {
+      id: LANE, title: "Notes session", session: { sessionId: SESSION, engine: "claude", state: "waiting", host: "notes-node" },
+      crew: [{ id: "reviewer-1", name: "Demo reviewer", kind: "agent" }],
+    } }));
+    await tab.routeWebSocket("**/api/feed", ws => ws.onMessage(raw => {
+      if (JSON.parse(String(raw)).t === "hello") ws.send(JSON.stringify({ t: "snapshot", epoch: "e1", seq: 0, workers: [] }));
+    }));
+    await tab.routeWebSocket("**/api/cockpit/sessions", ws => ws.onMessage(raw => {
+      const { method, id } = JSON.parse(String(raw)) as { method: string; id: number };
+      const result = method === "initialize" ? { protocolVersion: "1.0", server: { name: "hub", version: "1.0" }, engines: ["claude"] }
+        : { mode: "snapshot", snapshot: { ...snapshot, items: messages }, nextSeq: 24 };
+      ws.send(JSON.stringify({ jsonrpc: "2.0", id, result }));
+    }));
+    await tab.goto(new URL(`/?lane=${LANE}`, web.url).href);
+    const owner = tab.locator('[data-session-item="owner-note"]');
+    const system = tab.locator('[data-session-item="system-note"]');
+    const named = tab.locator('[data-session-item="named-note"]');
+    expect(await owner.locator("header strong").innerText()).toBe("You");
+    expect(await owner.locator(".av.principal").count()).toBe(1);
+    expect(await system.locator("header strong").innerText()).toBe("System");
+    expect(await system.locator(".av.system").count()).toBe(1);
+    expect(await named.locator("header strong").innerText()).toBe("Demo reviewer");
+    expect(await named.locator(".av.agent").count()).toBe(1);
+    expect(await tab.locator('[data-session-item="initial-note"] header strong').innerText()).toBe("You");
+  } finally {
+    await tab.close();
+  }
+});
+
 it("renders a PTY snapshot and its output through the existing terminal viewport", { timeout: 30_000 }, async () => {
   const tab = await web.browser.newPage({ viewport: { width: 390, height: 844 } });
   let output: (() => void) | undefined;

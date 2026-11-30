@@ -1,21 +1,35 @@
 <script lang="ts">
+  import type { LaneView } from "@morndo/cockpit-api";
+  import type { AuthorKind } from "@morndo/domain";
+  import type { Item } from "@morndo/session-api";
   import Avatar from "../desktop/Avatar.svelte";
   import type { SessionGroup } from "./items.ts";
+  import { plain } from "./plain.ts";
   import { record } from "./relay-wire.ts";
   import SessionMarkdown from "./SessionMarkdown.svelte";
   import { thoughtLine, toolLine } from "./tool-line.ts";
 
-  let { group, loading, loadFull, cwd = null }: {
+  let { group, loading, loadFull, cwd = null, crew = [] }: {
     group: SessionGroup;
     loading: ReadonlySet<string>;
     loadFull: (id: string) => void;
     cwd?: string | null;
+    crew?: LaneView["crew"];
   } = $props();
 
   const timeOf = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
 
   function labelDiff(line: string, prefix: string): string {
     return line.split("\n").map(s => `${prefix} ${s}`).join("\n");
+  }
+
+  function authorOf(item: Item): { name: string; kind: AuthorKind } {
+    if (item.kind !== "user") return { name: "Claude", kind: "agent" };
+    if (item.parentToolUseId) return { name: "Prompt", kind: "agent" };
+    if (!item.by || item.by.toLowerCase() === "owner") return { name: "You", kind: "principal" };
+    if (item.by.toLowerCase() === "system") return { name: "System", kind: "system" };
+    const actor = crew.find(member => member.id === item.by);
+    return { name: plain(actor?.name ?? item.by) || "Sender", kind: actor?.kind === "agent" ? "agent" : "peer" };
   }
 </script>
 
@@ -63,12 +77,11 @@
   {:else if item.kind === "notice"}
     <div class="event notice" data-session-item={item.itemId}>{item.text}{#if item.truncated}{@render full(item.itemId)}{/if}</div>
   {:else if item.kind === "user" || item.text}
-    {@const principal = item.kind === "user" && !item.parentToolUseId}
-    {@const author = principal ? "You" : item.kind === "user" ? "Prompt" : "Claude"}
+    {@const author = authorOf(item)}
     <article class="message" data-session-item={item.itemId}>
-      <Avatar name={author} kind={principal ? "principal" : "agent"} size={24} />
+      <Avatar name={author.name} kind={author.kind} size={24} />
       <header>
-        <strong>{author}</strong>
+        <strong>{author.name}</strong>
         {#if at && Number.isFinite(Date.parse(at))}
           <time datetime={at}>{timeOf.format(new Date(at))}</time>
         {/if}

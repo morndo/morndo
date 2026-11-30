@@ -2,7 +2,7 @@
   // One open request in the lane. Several questions are one form and one session.answer. A permission or a plan
   // whose input was cut is read whole (session.action) before Allow or Approve is offered, and that answer carries
   // the input's fingerprint. A refusal leaves the choices in place.
-  import { onDestroy } from "svelte";
+  import { onDestroy, untrack } from "svelte";
   import type { PendingAction, Question } from "@morndo/session-api";
   import { shownInput, writeUnseen } from "@morndo/protocol";
   import { explain } from "../api.ts";
@@ -10,14 +10,17 @@
   import { plain } from "./plain.ts";
   import type { SessionRelay } from "./relay.ts";
 
-  let { action, relay, sessionId }: { action: PendingAction; relay: SessionRelay; sessionId: string } = $props();
+  let { action, relay, sessionId, connected }: {
+    action: PendingAction; relay: SessionRelay; sessionId: string; connected: boolean;
+  } = $props();
 
   type Choice = { single: string | null; many: string[]; text: string };
   const empty = (): Choice => ({ single: null, many: [], text: "" });
 
   let choices = $state<Choice[]>([]);
-  let whole = $state.raw<PendingAction | null>(null);
+  let whole = $state.raw<{ preview: PendingAction; full: PendingAction } | null>(null);
   let readError = $state<string | null>(null);
+  let readAttempt = $state(0);
   let answerError = $state<string | null>(null);
   let sending = $state(false);
   let live = true;
@@ -25,7 +28,7 @@
 
   const questions = $derived(action.questions ?? []);
   const cut = $derived(action.truncated === true && action.kind !== "question");
-  const shown = $derived(cut ? whole : action);
+  const shown = $derived(cut ? (whole?.preview === action ? whole.full : null) : action);
 
   function choice(index: number): Choice {
     return choices[index] ?? empty();
@@ -47,7 +50,7 @@
   }
 
   const complete = $derived(questions.length > 0 && questions.every(filled));
-  const emptyPlan = $derived(action.kind === "plan" && !(typeof action.plan === "string" && action.plan.length > 0));
+  const emptyPlan = $derived(shown?.kind === "plan" && !shown.plan);
 
   function toggle(index: number, label: string) {
     const now = choice(index);
@@ -72,14 +75,20 @@
   }
 
   $effect(() => {
-    const id = action.actionId;
-    const needsWhole = action.truncated === true && action.kind !== "question";
-    if (!needsWhole) return;
+    const preview = action;
+    void readAttempt;
+    if (!connected || !cut || untrack(() => shown)) return;
+    readError = null;
     let current = true;
-    void relay.call("session.action", { sessionId, actionId: id }).then(result => {
-      if (current && live && result.action.actionId === id) whole = result.action;
+    void relay.call("session.action", { sessionId, actionId: preview.actionId }).then(({ action: full }) => {
+      if (!current || action !== preview) return;
+      if (full.actionId !== preview.actionId || full.kind !== preview.kind || full.truncated === true) {
+        readError = "The session did not return the whole request.";
+        return;
+      }
+      whole = { preview, full };
     }).catch((error: unknown) => {
-      if (current && live) readError = explain(error);
+      if (current && action === preview) readError = explain(error);
     });
     return () => { current = false; };
   });
@@ -121,6 +130,7 @@
   }
 
   function allow() {
+    if (!shown || emptyPlan) return;
     const sha = fingerprint();
     const carry = sha ? { inputSha256: sha } : {};
     void send(action.kind === "plan" ? { kind: "approvePlan", ...carry } : { kind: "allow", ...carry });
@@ -181,6 +191,9 @@
     {/if}
     {#if answerError}<p class="problem" role="alert">{answerError}</p>{/if}
     <div class="actions">
+      {#if !shown && readError}
+        <button type="button" disabled={!connected} onclick={() => readAttempt++}>Retry reading the request</button>
+      {/if}
       {#if shown && !emptyPlan}
         <button type="button" disabled={sending} onclick={allow}>{action.kind === "plan" ? "Approve" : "Allow"}</button>
       {/if}
