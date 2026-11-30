@@ -333,7 +333,13 @@ export async function startClientApi(socketPath: string, d: ClientApiDeps): Prom
         if (b.op === "lane.start") {
           // A plain launch refuses a worker's account (the widening that sets the account's config dir). A launch
           // whose command has `{account}` still takes the account as a word. The owner names one on either.
-          const start = b.args as { account?: unknown; role?: unknown; engine?: unknown };
+          // permissionMode is the owner's and the local switch's. A worker cannot add that flag.
+          const start = b.args as { account?: unknown; role?: unknown; engine?: unknown; permissionMode?: unknown };
+          if (typeof start.permissionMode === "string" && start.permissionMode !== "") {
+            const message = "an op can add nothing else";
+            noteRefused("op.lane.start", targetNode(b.target), message, req);
+            return json(res, 200, { ok: false, error: opError("bad_args", message), store: null, storeSeq: null });
+          }
           const plain = typeof start.role !== "string" && typeof start.engine !== "string";
           const node = targetNode(b.target);
           const account = start.account;

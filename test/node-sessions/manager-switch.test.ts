@@ -334,6 +334,12 @@ describe("the manager switch command", () => {
         const items = Array.isArray(board.body.items) ? board.body.items as { id?: string; status?: string }[] : [];
         return items.some(item => item.id === "harbour" && item.status === "open");
       }, 120_000);
+      const answered = await hub.answer("harbour", "a");
+      expect(answered.status, JSON.stringify(answered.body)).toBe(200);
+      await untilShown("the answer in the session", async () => {
+        const history = await daemon.call("session.history", { sessionId, limit: 40 }).catch(() => null);
+        return userTexts(history).filter(text => text.includes("[tap harbour] a")).length === 1;
+      }, 120_000);
       const wordFrom = watch.length();
       const wordSent = await fleet.client.sessionOp({ node: NODE }, "session.send", { sessionId, text: ASK_WORD }, { personId: "owner", key: "hub:switch-word" });
       expect(isOk(wordSent), JSON.stringify(wordSent)).toBe(true);
@@ -367,6 +373,12 @@ describe("the manager switch command", () => {
         const board = await hub.get("/api/escalations");
         const items = Array.isArray(board.body.items) ? board.body.items as { id?: string; status?: string }[] : [];
         return items.some(item => item.id === "harbour" && item.status === "open");
+      }, 20_000);
+      const answered = await hub.answer("harbour", "a");
+      expect(answered.status, JSON.stringify(answered.body)).toBe(200);
+      await untilShown("the answer in the session", async () => {
+        const history = await daemon.call("session.history", { sessionId, limit: 40 }).catch(() => null);
+        return userTexts(history).filter(text => text.includes("[tap harbour] a")).length === 1;
       }, 20_000);
       const asked = await fleet.client.sessionOp({ node: NODE }, "session.send", { sessionId, text: "SCENARIO permission" }, { personId: "owner", key: "hub:switch-ask" });
       expect(isOk(asked), JSON.stringify(asked)).toBe(true);

@@ -66,6 +66,30 @@ describe("who may release, hold, or start", () => {
     await fleet.close();
   });
 
+  it("refuses a worker's permission mode, and lets the owner name one", async () => {
+    const dir = tempDir();
+    const workerPath = join(dir, "s", "w.sock");
+    const fleet = await startTestFleet({ dir, config: { workerSocket: { path: workerPath, protectedLanes: ["manager"], startNodes: ["pc"] } } });
+    const agent = await fleet.online("pc", { caps: ["lanes", "lane.start", "plain-launch"] });
+    const worker = client(workerPath, { "x-morndo-client": "lanes" });
+    const refused = await worker.post("/v1/op", {
+      node: "pc", op: "lane.start",
+      args: { name: "notes", cwd: "/work/harbor", permissionMode: "bypassPermissions" },
+      key: "lanes:start-mode",
+    });
+    expect(refused?.body).toMatchObject({ ok: false, error: { code: "bad_args", executed: "no" } });
+    expect(agent.reqs.some(r => r.op === "lane.start")).toBe(false);
+    const owner = client(fleet.config.socketPath);
+    const allowed = await owner.post("/v1/op", {
+      node: "pc", op: "lane.start",
+      args: { name: "notes", cwd: "/work/harbor", permissionMode: "acceptEdits" },
+      key: "node:start-mode",
+    });
+    expect(allowed?.body).toMatchObject({ ok: true });
+    expect(agent.reqs.some(r => r.op === "lane.start" && (r.args as { permissionMode?: string }).permissionMode === "acceptEdits")).toBe(true);
+    await fleet.close();
+  });
+
   it("hides a hold from the worker socket and refuses a worker delivery into a held protected lane", async () => {
     const dir = tempDir();
     const workerPath = join(dir, "s", "w.sock");

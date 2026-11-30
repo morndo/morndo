@@ -1,8 +1,10 @@
 // lane.start and lane.stop (fleet core §4 "Lane names", §5.3, §8; fleet clients spec §5): typed fields only, never free
 // flags or a shell line from the op. A lane is a tmux window in the policy's session, and its name is unique on this node.
-// - The launcher is the node owner's setting (policy.launch). `{account}` in its words is the op's account, and `resume`
-//   adds `--resume <session>`; an op can add nothing else (spec §11). A command without `{account}` refuses an op that
-//   names one (bad_args), except a plain start: that one runs the same words and sets CLAUDE_CONFIG_DIR to the account
+// - The launcher is the node owner's setting (policy.launch). An op may add `{account}` where the launch words name it,
+//   `--resume <session>`, and on a plain start a `permissionMode` (a safe word). The owner socket and the local switch
+//   may name that mode. The worker socket may not: the fleet refuses it. An op can add nothing else (spec §11). A
+//   command without `{account}` refuses an op that names one (bad_args), except a plain start: that one runs the same
+//   words and sets CLAUDE_CONFIG_DIR to the account
 //   dir this node has. A command with `{account}` refuses an op that names none. A start by role or engine runs the
 //   policy's launch command for that engine's provider instead (lane-engine.ts, reliable lanes §3.3).
 // - via "direct": tmux runs the command's words as the pane's program, without `sh -c` (tmux(1) new-window: "shell-command

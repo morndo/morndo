@@ -5,7 +5,7 @@
 // adapters, read through Observation; nothing is decided from them, O4).
 import { createHash } from "node:crypto";
 import {
-  DEFAULT_POLICY, Escalations, WORKER_ASK_GRACE_MS, answered, askFromBrief, askIdentity, askVersion, decidedChoice, endpointId, escalationId, mayCommand, refusal, sameDecision, sessionId, viaFor,
+  DEFAULT_POLICY, Escalations, TAP_TTL_MS, WORKER_ASK_GRACE_MS, answered, askFromBrief, askIdentity, askVersion, decidedChoice, endpointId, escalationId, mayCommand, refusal, sameDecision, sessionId, viaFor,
   type AccessPolicy, type AnswerRefusal, type Ask, type Choice, type Decision, type DecisionBrief, type EndpointId, type Escalation, type Message, type Note, type SessionId, type Sighting,
 } from "@morndo/domain";
 import type { BriefSighting } from "./brief-service.ts";
@@ -417,6 +417,31 @@ export class EscalationService {
     return fallback;
   }
 
+  // A card's time is the first time this hub saw that message, kept with the other first-seen times, so a
+  // snapshot that stamps every line again does not make an old card new.
+  #cardAt(id: string, message: Message): number {
+    return this.#since(`card:${id}:${message.id}`, message.at);
+  }
+
+  // The same wording while the ask is open is one Decision, the earlier message, so the window and the session
+  // stay one card. Once that ask was answered, expired, or a send for it is already on its way, a later posting
+  // is a new ask and stays the ask.
+  #pickCard(id: string, prev: ButtonMessage | undefined, next: ButtonMessage, now: number): ButtonMessage {
+    if (!sameCard(prev, next)) return laterCard(prev, next);
+    const earlier = earlierCard(prev, next);
+    const later = earlier.message.id === next.message.id ? prev : next;
+    if (earlier.message.id === later.message.id) return earlier;
+    const known = this.#x.get(id);
+    if (known?.messageId === later.message.id) return later;
+    const closed = known !== undefined && known.messageId === earlier.message.id
+      && (known.decision !== null || known.status === "answered" || known.status === "expired" || known.status === "settled");
+    // A send for any earlier posting means this later one is a new ask, including one that arrives while that send
+    // is still in flight. A card that is only open, seen from the window and the session, has no such send.
+    const sent = this.#queue?.answersTo(id).some(r => r.state !== "given_up" && r.ask !== later.message.id) ?? false;
+    if (closed || sent || now - this.#cardAt(id, earlier.message) >= TAP_TTL_MS) return later;
+    return earlier;
+  }
+
   // The manager's asks: button messages in its conversation joined with its list, by id.
   #managerSightings(ledger: LedgerRead | null, now: number): Sighting[] {
     const managerId = managerOf(this.#watch.workers(), this.#managerName);
@@ -432,7 +457,7 @@ export class EscalationService {
       if (!a.buttons) continue;
       const next = { message: m, body: a.body, options: a.buttons.options };
       const prev = buttons.get(a.buttons.id) ?? this.#buttons.get(a.buttons.id);
-      buttons.set(a.buttons.id, sameCard(prev, next) ? earlierCard(prev ?? next, next) : laterCard(prev, next));
+      buttons.set(a.buttons.id, this.#pickCard(a.buttons.id, prev, next, now));
     }
     // ADR-0010 H1 (reconciliation ruling 27): an answer queued for an older ask of the same id, typed before its
     // withdrawal could stop it, answers that ask: its echo is never a tap on the newer one.
@@ -471,7 +496,7 @@ export class EscalationService {
       const l = items.get(id);
       const words = l ?? this.#filed.get(id);           // how it reads; whether it's open comes from this read only
       const onList = isLedgerId(id);
-      const askedAt = b?.message.at ?? words?.addedAt ?? this.#since(`ledger:${id}`, now);
+      const askedAt = b ? this.#cardAt(id, b.message) : words?.addedAt ?? this.#since(`ledger:${id}`, now);
       const ask: Ask = {
         id: escalationId(id),
         asker: { kind: "manager", name: "Manager", workerId: manager?.id ?? null },
@@ -704,8 +729,13 @@ export class EscalationService {
     this.#inFlight.set(id, null);
     try {
       // A session lane's ask is the session's to judge (R6a): answered only once it takes the answer, open on a refusal.
-      const asker = this.#x.get(id)?.asker.workerId ?? null;
-      if (asker !== null && parseSessionLaneId(asker) !== null && this.#sessions) return await this.#answerSession(a, id, choice, key, seen);
+      const current = this.#x.get(id);
+      const asker = current?.asker.workerId ?? null;
+      const messageId = current?.messageId;
+      const sessionAction = asker !== null && this.#sessions !== null && parseSessionLaneId(asker) !== null
+        && typeof messageId === "string"
+        && this.#sessions.asks(asker).some(x => x.actionId === messageId);
+      if (sessionAction) return await this.#answerSession(a, id, choice, key, seen);
       // A repeat of this request's answer in doubt first: whatever became of the ask since — gone from the board, or
       // asked again — it must learn what became of that answer (its row names the answer: this escalation, this choice,
       // as asked when the row was written; round 3.5 of the PR #55 review). Typed there, it is that earlier version's

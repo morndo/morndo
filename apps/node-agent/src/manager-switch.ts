@@ -33,6 +33,8 @@ export type SwitchWorld = {
   // test that does not model a turn.
   sessionState?(sessionId: string): Promise<string>;
   interrupt?(sessionId: string): Promise<void>;
+  // Whether the session daemon can take a create, asked before the window is closed.
+  canCreate?(): Promise<{ ok: true } | { ok: false; message: string }>;
   note(next: SwitchNote | null): Promise<void>;
   noted(name: string): Promise<SwitchNote | null>;
   sleep(ms: number): Promise<void>;
@@ -65,7 +67,7 @@ export async function switchManager(req: SwitchRequest, world: SwitchWorld): Pro
   let place: Place | null = null;
   if (req.direction === "session" && one?.kind === "window") place = { cwd: one.cwd, sessionId: one.sessionId ?? "" };
   else if (req.direction === "window" && one?.kind === "session") place = { cwd: one.cwd, sessionId: one.sessionId };
-  else if (saved?.name === req.name && saved.next === (req.direction === "session" ? "create" : "start")) place = { cwd: saved.cwd, sessionId: saved.sessionId };
+  else if (saved?.name === req.name && (req.direction === "window" || saved.next === "create")) place = { cwd: saved.cwd, sessionId: saved.sessionId };
   if (!place) return fail(`The name ${req.name} has no claimant.`);
   if (!knownId(place.sessionId)) return fail("The session id is unknown.");
   if (!await world.folderExists(place.cwd)) return fail("The folder does not exist.");
@@ -86,8 +88,13 @@ export async function switchManager(req: SwitchRequest, world: SwitchWorld): Pro
     next: req.direction === "session" ? "create" : "start", trip,
     ...(account ? { account } : {}), ...(permissionMode ? { permissionMode } : {}),
   });
-  if (req.direction === "session") return toSession(req, world, say, lines, fail, place, step);
-  return toWindow(req, world, say, lines, fail, place, step);
+  try {
+    if (req.direction === "session") return await toSession(req, world, say, lines, fail, place, step);
+    return await toWindow(req, world, say, lines, fail, place, step);
+  } catch (error) {
+    try { await world.releaseQueue(req.name); } catch { /* the error still stands */ }
+    throw error;
+  }
 }
 
 async function finish(req: SwitchRequest, world: SwitchWorld, say: (line: string) => void, lines: string[], line: string): Promise<SwitchResult> {
@@ -176,6 +183,10 @@ async function toSession(
   req: SwitchRequest, world: SwitchWorld, say: (line: string) => void, lines: string[],
   fail: (reason: string) => SwitchResult, place: Place, step: Step,
 ): Promise<SwitchResult> {
+  if (world.canCreate) {
+    const ready = await world.canCreate();
+    if (!ready.ok) return giveUp(req, world, fail, ready.message);
+  }
   say("Waiting for the manager window to close.");
   const closed = await until(req, world, () => windowGone(req.name, world));
   if (!closed) return giveUp(req, world, fail, "The manager window is still listed.");
@@ -185,7 +196,13 @@ async function toSession(
     ...(step.account ? { account: step.account } : {}),
     ...(step.permissionMode ? { permissionMode: step.permissionMode } : {}),
   });
-  if (!created.ok) return giveUp(req, world, fail, created.message);
+  if (!created.ok) {
+    say("Starting the manager window again.");
+    const started = await startWhenFree(req, world, place, step);
+    if (!started.ok) return giveUp(req, world, fail, created.message);
+    try { await world.releaseQueue(req.name); } catch { /* the create's reason still stands */ }
+    return fail(created.message);
+  }
   if (created.sessionId !== place.sessionId) return giveUp(req, world, fail, "The session did not resume that id.");
   const ready = await until(req, world, async () => {
     const claims = await world.claimants(req.name);

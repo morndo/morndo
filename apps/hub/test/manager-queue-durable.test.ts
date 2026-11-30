@@ -1,5 +1,6 @@
 // A true maybe stays sending and is asked about again by the poll. What a re-send needs is on the row,
 // so a second queue over the same store still delivers once after this process is gone.
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -85,6 +86,46 @@ describe("the manager queue keeps a re-send", () => {
     expect(world.sends()).toBe(2);
     await world.q.poll();
     expect(world.sends()).toBe(2);
+    world.close();
+  });
+
+  it("keeps the text until the send is delivered, then only its length and hash", async () => {
+    const text = "the harbour note";
+    let answer: unknown = { ok: false, error: { code: "internal", executed: "maybe", message: "the answer was lost" } };
+    const world = open({
+      now: () => T0,
+      lanes: () => [{ name: "manager", node: "pc", workerId: SESSION, conflict: false }],
+      sessionOp: () => answer,
+    });
+    const pending = await world.q.put(command("seal"), text);
+    expect(pending).toMatchObject({ ok: false, problem: "uncertain" });
+    const held = world.store.db.prepare("SELECT body FROM manager_deliveries WHERE delivery_id = ?").get("hub:ep1:seal") as { body: string | null };
+    expect(held.body).toBe(text);
+    answer = { ok: true, result: { ok: true } };
+    await world.q.poll();
+    const row = world.store.db.prepare("SELECT body, body_len, body_digest, state FROM manager_deliveries WHERE delivery_id = ?").get("hub:ep1:seal") as { body: string | null; body_len: number | null; body_digest: string | null; state: string };
+    expect(row.state).toBe("delivered");
+    expect(row.body).toBeNull();
+    expect(row.body_len).toBe(text.length);
+    expect(row.body_digest).toBe(createHash("sha256").update(text).digest("hex"));
+    expect(JSON.stringify(row)).not.toContain(text);
+    world.close();
+  });
+
+  it("does not type an unknown session send into the window after the way back", async () => {
+    let lanes: Lane[] = [{ name: "manager", node: "pc", workerId: SESSION, conflict: false }];
+    const world = open({
+      now: () => T0,
+      lanes: () => lanes,
+      sessionOp: () => ({ ok: false, error: { code: "internal", executed: "maybe", message: "the answer was lost" } }),
+    });
+    const first = await world.q.put(command("lost"), "are you there");
+    expect(first).toMatchObject({ ok: false, problem: "uncertain" });
+    expect(world.sends()).toBe(1);
+    lanes = [{ name: "manager", node: "pc", workerId: PANE, conflict: false }];
+    await world.q.poll();
+    expect(world.pasted).toEqual([]);
+    expect(world.sends()).toBe(1);
     world.close();
   });
 

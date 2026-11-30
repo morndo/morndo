@@ -1,6 +1,6 @@
 // SQLite adapter for the Access context (ADR-0005). The domain never sees SQL; this maps rows to domain values.
 import Database from "better-sqlite3";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { assertLocalDisk } from "@morndo/service-kit";
@@ -315,6 +315,17 @@ export class Store {
       .all(endpointId, since) as ManagerDeliverySql[]).map(managerDeliveryRow);
   }
   setManagerDeliveryState(id: string, state: ManagerDeliveryState, at: number) {
+    // Delivered or given up: the row keeps the text's length and hash, and the text itself goes.
+    if (state === "delivered" || state === "given_up") {
+      const row = this.managerDelivery(id);
+      if (row?.body) {
+        const length = row.body.length;
+        const digest = createHash("sha256").update(row.body).digest("hex");
+        this.db.prepare("UPDATE manager_deliveries SET state = ?, updated_at = ?, body = NULL, body_len = ?, body_digest = ? WHERE delivery_id = ?")
+          .run(state, at, length, digest, id);
+        return;
+      }
+    }
     this.db.prepare("UPDATE manager_deliveries SET state = ?, updated_at = ? WHERE delivery_id = ?").run(state, at, id);
   }
   dropManagerDelivery(id: string) { this.db.prepare("DELETE FROM manager_deliveries WHERE delivery_id = ?").run(id); }

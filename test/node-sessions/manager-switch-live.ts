@@ -303,6 +303,11 @@ export function removeAccountCliWrites(accountHome: string, cwds: readonly strin
     if ([...folderNames(cwd)].every(path => !wanted.has(path))) continue;
     if (pid > 1 && processAlive(pid)) continue;
     rmSync(file, { force: true });
+    if (pid > 1) {
+      for (const keyName of names) {
+        if (keyName.startsWith(`${pid}.`) && keyName.endsWith(".key")) rmSync(join(sessions, keyName), { force: true });
+      }
+    }
   }
 }
 
@@ -323,12 +328,21 @@ function encodeFolder(folder: string): string {
   return folder.replace(/[^a-zA-Z0-9]/g, "-");
 }
 
+function pathSpellings(folder: string): string[] {
+  const out = [folder];
+  if (folder.startsWith("/private/var/")) out.push(folder.slice("/private".length));
+  else if (folder.startsWith("/var/")) out.push(`/private${folder}`);
+  return out;
+}
+
 function folderEncodings(folder: string): string[] {
-  let real = folder;
-  try { real = realpathSync(folder); } catch { /* the path as given */ }
-  const names = [encodeFolder(real)];
-  const given = encodeFolder(folder);
-  if (given !== names[0]) names.push(given);
+  const names: string[] = [];
+  const add = (path: string) => {
+    const enc = encodeFolder(path);
+    if (!names.includes(enc)) names.push(enc);
+  };
+  for (const path of pathSpellings(folder)) add(path);
+  try { for (const path of pathSpellings(realpathSync(folder))) add(path); } catch { /* the path as given */ }
   return names;
 }
 
@@ -364,9 +378,13 @@ function linkDrillTranscript(agentHome: string, folder: string): string {
 }
 
 function folderNames(folder: string): Set<string> {
-  const names = new Set<string>([folder]);
-  if (folder.endsWith("/") && folder !== "/") names.add(folder.slice(0, -1));
-  try { names.add(realpathSync(folder)); } catch { /* the path as given */ }
+  const names = new Set<string>();
+  const add = (path: string) => {
+    names.add(path);
+    if (path.endsWith("/") && path !== "/") names.add(path.slice(0, -1));
+  };
+  for (const path of pathSpellings(folder)) add(path);
+  try { for (const path of pathSpellings(realpathSync(folder))) add(path); } catch { /* the path as given */ }
   return names;
 }
 

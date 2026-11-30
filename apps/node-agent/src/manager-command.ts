@@ -98,6 +98,14 @@ function fleetWorld(o: { socket: string; node: string; noteFile: string; home: s
     async folderExists(path) {
       try { await access(path); return true; } catch { return false; }
     },
+    async canCreate() {
+      try {
+        await withSession(sessionSocketOf(o.home), call => call("session.list", {}));
+        return { ok: true };
+      } catch {
+        return { ok: false, message: "the session daemon is not answering" };
+      }
+    },
     async hold(name) {
       const body = await call("POST", `/v1/manager-hold/${encodeURIComponent(name)}`, { held: true });
       if (!heldIs(body, true)) return { ok: false, message: "The fleet did not hold the queue." };

@@ -1,5 +1,5 @@
 // On the protected name, session.restart brings an exited session back with --resume and the same id.
-// stop, remove and the setters stay denied. One keyed remove with release is accepted once, and the name is free.
+// stop, remove and the setters stay denied. A release from the fleet is refused, and the session stays.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -11,9 +11,8 @@ describe("a protected manager session", () => {
   beforeAll(async () => { office = await startOffice(); });
   afterAll(async () => { await office?.stop(); });
 
-  it("restarts with --resume, refuses stop and the setters, and one release frees the name", async () => {
+  it("restarts with --resume, refuses stop and the setters, and refuses a release from the fleet", async () => {
     const first = "11111111-1111-4111-8111-111111111111";
-    const second = "22222222-2222-4222-8222-222222222222";
     note(office.home, office.work, first);
     const created = await office.ask("session.create", {
       as: AS, title: "manager", cwd: office.work, engine: "claude", resume: first,
@@ -46,19 +45,13 @@ describe("a protected manager session", () => {
     }
     const key = "hub:release";
     const released = await office.ask("session.remove", { as: AS, sessionId, release: true }, key);
-    expect(released.ok, JSON.stringify(released)).toBe(true);
+    expect(released.ok, JSON.stringify(released)).toBe(false);
+    expect((released.error as { code?: string } | undefined)?.code).toBe("not_allowed");
     const again = await office.ask("session.remove", { as: AS, sessionId, release: true }, key);
-    expect(again.ok, JSON.stringify(again)).toBe(true);
-    expect(again.result).toEqual(released.result);
+    expect(again.ok).toBe(false);
+    expect((again.error as { code?: string } | undefined)?.code).toBe("not_allowed");
     const listed = sessionIds(await office.ask("session.list", { as: AS }));
-    expect(listed).not.toContain(sessionId);
-    note(office.home, office.work, second);
-    const freed = await office.ask("session.create", {
-      as: AS, title: "manager", cwd: office.work, engine: "claude", resume: second,
-    }, "hub:manager-free");
-    expect(freed.ok, JSON.stringify(freed)).toBe(true);
-    const next = String((freed.result as { sessionId?: string } | undefined)?.sessionId ?? "");
-    expect(next).not.toBe(sessionId);
+    expect(listed).toContain(sessionId);
   });
 });
 

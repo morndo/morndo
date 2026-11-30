@@ -34,7 +34,7 @@ describe("a protected title", () => {
     expect(switched.ok, JSON.stringify(switched)).toBe(true);
   });
 
-  it("releases the session with a stop that is not a kill", async () => {
+  it("refuses a release the fleet forwarded, and does not stop or remove the session", async () => {
     const rig = await scripted();
     const home = realpathSync(mkdtempSync(join(tmpdir(), "mgr-home-")));
     const stateDir = join(home, "state");
@@ -50,10 +50,10 @@ describe("a protected title", () => {
     const made = await create.run({ as: AS, title: "manager", cwd: work, engine: "claude", resume: RESUME }, ctx("node:manager-session"));
     expect(made.ok, JSON.stringify(made)).toBe(true);
     if (!made.ok) return;
-    const released = await remove.run({ as: AS, sessionId: made.result.sessionId, release: true }, ctx("node:manager-release"));
-    expect(released.ok, JSON.stringify(released)).toBe(true);
-    const stop = rig.calls.find(c => c.method === "session.stop");
-    expect(stop?.params.force).not.toBe(true);
-    expect(rig.calls.some(c => c.method === "session.remove")).toBe(true);
+    const before = rig.calls.length;
+    const released = await remove.run({ as: AS, sessionId: made.result.sessionId, release: true }, ctx("fleet:release"));
+    expect(released.ok).toBe(false);
+    if (!released.ok) expect(released.error.code).toBe("not_allowed");
+    expect(rig.calls.length).toBe(before);
   });
 });

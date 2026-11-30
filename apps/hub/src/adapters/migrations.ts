@@ -348,6 +348,17 @@ export const MIGRATIONS: readonly Migration[] = [
       if (!hasColumn(db, "manager_deliveries", "ttl_ms")) db.exec("ALTER TABLE manager_deliveries ADD COLUMN ttl_ms INTEGER");
     },
   },
+  {
+    // A row that is still to be sent keeps its text. Once it is delivered or given up, the text goes and the row
+    // keeps the length and the hash (E9).
+    version: 33,
+    name: "manager deliveries: a finished row keeps the text's length and hash",
+    compat: "additive",
+    up: db => {
+      if (!hasColumn(db, "manager_deliveries", "body_len")) db.exec("ALTER TABLE manager_deliveries ADD COLUMN body_len INTEGER");
+      if (!hasColumn(db, "manager_deliveries", "body_digest")) db.exec("ALTER TABLE manager_deliveries ADD COLUMN body_digest TEXT");
+    },
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

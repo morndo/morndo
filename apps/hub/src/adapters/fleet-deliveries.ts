@@ -41,6 +41,8 @@ export function fleetDeliveries(client: FleetClient, now: () => number = Date.no
   const sessionSent = new Map<string, number>();
   const sessionLanes = new Map<string, number>();
   const unstored = new Set<string>();
+  // A session.send whose outcome is unknown may already be in the conversation the window resumes. It is not typed again.
+  const sessionDoubt = new Set<string>();
   const fresh = (book: Map<string, number>, key: string): boolean => {
     const cutoff = now() - LIMITS.deliveryKeepMs;
     for (const [id, at] of book) if (at < cutoff) book.delete(id);
@@ -92,7 +94,7 @@ export function fleetDeliveries(client: FleetClient, now: () => number = Date.no
             const detail = error !== null && isRecord(error.detail) ? error.detail : null;
             const notRunning = detail?.rpcCode === -32003;
             if (notRunning) { unstored.add(d.id); return { ok: false, inDoubt: true }; }
-            if (!error || error.executed !== "no") return { ok: false, inDoubt: true };
+            if (!error || error.executed !== "no") { sessionDoubt.add(d.id); return { ok: false, inDoubt: true }; }
             return { ok: false, refused: REFUSAL_CODES.has(String(error.code)) ? error.code as ErrorCode : "bad_args" };
           }
           const at = now();
@@ -105,6 +107,11 @@ export function fleetDeliveries(client: FleetClient, now: () => number = Date.no
       // pane is the window again: a new id is pasted, an id already delivered above is not.
       const singlePane = named.length === 1 && named[0]?.conflict !== true && workerId !== null;
       if (fresh(sessionLanes, d.lane) && !singlePane) { unstored.add(d.id); return { ok: false, inDoubt: true }; }
+      if (sessionDoubt.has(d.id)) {
+        const at = now();
+        sessionSent.set(d.id, at);
+        return answered({ id: d.id, node: named[0]?.node ?? "session", target: { lane: d.lane }, state: "delivered", queuedAt: at, notAfter: at });
+      }
       try { return answered(await client.deliver({ id: d.id, lane: d.lane, text: d.text, ...(d.ttlMs === undefined ? {} : { ttlMs: d.ttlMs }) })); }
       catch (e) { return failed(e); }
     },

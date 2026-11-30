@@ -1,5 +1,5 @@
-// On a protected title, stop and remove stay denied. One remove that says release is accepted, and the
-// daemon is asked once for that key.
+// On a protected title, stop and remove stay denied. A release from the fleet is refused, and the
+// daemon is not asked to stop or remove the session.
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,7 +14,7 @@ const ctx = (key: string): EffectContext => ({ ready: () => null, remainingMs: (
 describe("a protected session's remove", () => {
   afterEach(stopScripted);
 
-  it("stays denied without release, and release asks the daemon to remove it", async () => {
+  it("stays denied without release, and refuses a release the fleet forwarded", async () => {
     const parsed = parseBody(OP_ARGS["session.remove"], { as: AS, sessionId: "11111111-1111-4111-8111-111111111111", release: true });
     expect(parsed?.release).toBe(true);
 
@@ -44,8 +44,9 @@ describe("a protected session's remove", () => {
     expect(removed.ok).toBe(false);
     if (!removed.ok) expect(removed.error.code).toBe("denied");
     const before = rig.calls.filter(c => c.method === "session.remove").length;
-    const released = await remove.run({ as: AS, sessionId, release: true }, ctx("hub:release"));
-    expect(released.ok, JSON.stringify(released)).toBe(true);
-    expect(rig.calls.filter(c => c.method === "session.remove")).toHaveLength(before + 1);
+    const released = await remove.run({ as: AS, sessionId, release: true }, ctx("fleet:release"));
+    expect(released.ok).toBe(false);
+    if (!released.ok) expect(released.error.code).toBe("not_allowed");
+    expect(rig.calls.filter(c => c.method === "session.stop" || c.method === "session.remove")).toHaveLength(before);
   });
 });
