@@ -1,23 +1,28 @@
 // The manager switch, both ways, against the real daemon. The Claude CLI is MORNDO_CLAUDE_BIN when
-// that is set, and the stand-in otherwise. The first step is the command.
+// that is set, and the stand-in otherwise. With the stand-in, the queue checks stay as they are and the
+// folder-trust keys are rehearsed. With a real CLI, the same drill also keeps a made-up word across both
+// directions and accepts a second note while a question is open. The first step is the command.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { FleetClient, FleetOpFailed } from "@morndo/fleet-client";
+import { FleetOpFailed } from "@morndo/fleet-client";
 import {
-  AGENT_MAIN, FAKE_CLAUDE, cleanEnv, fakeLane, joinAgent, shellLane, startFleet, stopAll, tempDir, tmuxServer, until,
+  AGENT_MAIN, FAKE_CLAUDE, cleanEnv, joinAgent, shellLane, startFleet, stopAll, tempDir, tmuxServer, until,
   type Agent, type Fleet, type TmuxServer,
 } from "../fleet-harness.ts";
 import { sessionsBin } from "./bin.ts";
 import { claudeWrapper, nextSessionEvent, pathWithSessiond, startRealSessiond, type LiveDaemon } from "./daemon.ts";
 import { resumed, runsOf } from "./manager-office.ts";
+import {
+  ASK_TOOL, ASK_WORD, WAITING_NOTE, WORD, askedQuestion, askPaneForWord, bothHandled,
+  claudeConfigDir, openRealWindow, openStandInWindow, replyText, sessionReady, watchSession, type SessionWatch,
+} from "./manager-switch-live.ts";
 
 const NODE = "pc";
 const CLAUDE_BIN = process.env.MORNDO_CLAUDE_BIN;
 
 type Running = { child: ChildProcess; text: () => string; fault: () => string; exited: Promise<number> };
-type Opened = { paneId: string; dir: string; sessionId: string | null; transcript: string | null };
 
 function startCommand(args: string[], home: string, socket: string): Running {
   const child = spawn(process.execPath, ["--no-warnings", AGENT_MAIN, ...args], {
@@ -42,7 +47,7 @@ function paneClaude(dir: string, claudeHome: string): string {
   const script = join(dir, "claude");
   const claudeDir = shellQuote(join(claudeHome, ".claude"));
   const run = CLAUDE_BIN
-    ? `export CLAUDE_CONFIG_DIR=${claudeDir}\nexec ${shellQuote(CLAUDE_BIN)} "$@"`
+    ? `export HOME=${shellQuote(claudeHome)}\nexport CLAUDE_CONFIG_DIR=${claudeDir}\nexec ${shellQuote(CLAUDE_BIN)} "$@"`
     : `exec ${shellQuote(process.execPath)} --no-warnings ${shellQuote(FAKE_CLAUDE)} "$PWD" --claude=${claudeDir} --session="\${resume:-auto}" --tmux-session=qa`;
   const body = `#!/bin/sh
 resume=""
@@ -80,21 +85,10 @@ function sessionBody(got: unknown): { sessionId: string; cwd: string } {
   };
 }
 
-async function realWindow(tmux: TmuxServer, client: FleetClient, home: string): Promise<Opened> {
-  const dir = tempDir("morndo-lane-");
-  const bin = CLAUDE_BIN ?? "claude";
-  const paneId = tmux.run("new-session", "-d", "-s", "qa", "-n", "manager", "-c", dir, "-x", "100", "-y", "30", "-P", "-F", "#{pane_id}", bin).trim();
-  const sessionId = await until("a session id on the manager window", async () => {
-    const inv = await client.op({ node: NODE }, "inventory.get", {});
-    if (!inv.ok) return "";
-    return inv.result.panes.find((p) => p.window === "manager")?.sessionId ?? "";
-  }, 30_000);
-  return { paneId, dir, sessionId, transcript: join(home, ".claude", "projects") };
-}
-
 describe("the manager switch command", () => {
-  const started: { fleet?: Fleet; agent?: Agent; daemon?: LiveDaemon; tmux?: TmuxServer; command: ChildProcess | null } = { command: null };
+  const started: { fleet?: Fleet; agent?: Agent; daemon?: LiveDaemon; tmux?: TmuxServer; command: ChildProcess | null; watch: SessionWatch | null } = { command: null, watch: null };
   afterAll(async () => {
+    started.watch?.stop();
     started.command?.kill("SIGTERM");
     await started.daemon?.stop();
     await started.agent?.stop();
@@ -118,8 +112,11 @@ describe("the manager switch command", () => {
     writeFileSync(policyPath, `${JSON.stringify(policy, null, 2)}\n`, { mode: 0o600 });
     const home = tempDir("morndo-sd-");
     const logDir = join(home, "fake-log");
+    // A real CLI's session process takes the daemon's HOME. That home is the agent's, the same config
+    // directory the window writes, so resume reads the conversation the window started.
     const daemon = started.daemon = await startRealSessiond({
-      home, dataDir: join(home, "data"), logDir, claudeBin: CLAUDE_BIN ?? claudeWrapper(join(home, "bin")),
+      home: CLAUDE_BIN ? agent.home : home, dataDir: join(home, "data"), logDir, claudeBin: CLAUDE_BIN ?? claudeWrapper(join(home, "bin")),
+      ...(CLAUDE_BIN ? { overlay: { CLAUDE_CONFIG_DIR: claudeConfigDir(agent.home) }, drop: ["ZDOTDIR"] } : {}),
     });
     await agent.run(undefined, {
       env: {
@@ -130,8 +127,8 @@ describe("the manager switch command", () => {
     });
     await agent.waitOnline();
     const lane = CLAUDE_BIN
-      ? await realWindow(tmux, fleet.client, agent.home)
-      : await fakeLane(tmux, { window: "manager", session: "qa", claudeHome: agent.home });
+      ? await openRealWindow(tmux, fleet.client, NODE, agent.home, CLAUDE_BIN)
+      : await openStandInWindow(tmux, fleet.client, NODE, agent.home);
     shellLane(tmux, { window: "keep", session: "qa" });
     const sessionId = lane.sessionId ?? "";
     expect(sessionId).toMatch(/^[0-9a-f-]{36}$/);
@@ -164,6 +161,10 @@ describe("the manager switch command", () => {
     expect(body.sessionId).toBe(sessionId);
     expect(realpathSync(body.cwd)).toBe(folder);
 
+    if (CLAUDE_BIN) {
+      const watch = started.watch = watchSession(daemon.socketPath, sessionId);
+      await watch.wait(0, sessionReady, 120_000, "the resumed session to be ready");
+    }
     const morning = await fleet.client.deliver({ id: "hub:switch-morning", lane: "manager", text: "the morning note" });
     expect(morning.state).toBe("delivered");
     if (!CLAUDE_BIN) {
@@ -174,19 +175,47 @@ describe("the manager switch command", () => {
       }, 15_000);
     }
 
-    const asked = await fleet.client.sessionOp({ node: NODE }, "session.send", { sessionId, text: "SCENARIO permission" }, { personId: "owner", key: "hub:switch-ask" });
-    expect(isOk(asked), JSON.stringify(asked)).toBe(true);
-    if (!CLAUDE_BIN) {
+    if (CLAUDE_BIN) {
+      const watch = started.watch;
+      if (!watch) throw new Error("the session watch was not started");
+      const wordFrom = watch.length();
+      const wordSent = await fleet.client.sessionOp({ node: NODE }, "session.send", { sessionId, text: ASK_WORD }, { personId: "owner", key: "hub:switch-word" });
+      expect(isOk(wordSent), JSON.stringify(wordSent)).toBe(true);
+      await watch.wait(wordFrom, events => replyText(events).includes(WORD), 120_000, "the session to reply with the word");
+      const askFrom = watch.length();
+      const toolSent = await fleet.client.sessionOp({ node: NODE }, "session.send", { sessionId, text: ASK_TOOL }, { personId: "owner", key: "hub:switch-tool" });
+      expect(isOk(toolSent), JSON.stringify(toolSent)).toBe(true);
+      await watch.wait(askFrom, events => events.some(event => askedQuestion(event) !== null), 120_000, "the question");
+      const pending = watch.since(askFrom).map(askedQuestion).find(question => question !== null);
+      if (!pending) throw new Error("the question was not asked");
+      expect(pending.question.toLowerCase()).toContain("lamp");
+      let refused: unknown = null;
+      let second: { state?: string } | null = null;
+      try {
+        second = await fleet.client.deliver({ id: "hub:switch-waiting", lane: "manager", text: WAITING_NOTE });
+      } catch (e) { refused = e; }
+      expect(refused, refused instanceof Error ? refused.message : JSON.stringify(refused)).toBeNull();
+      expect(second?.state).toBe("delivered");
+      await daemon.call("session.answer", {
+        sessionId, actionId: pending?.actionId ?? "",
+        answer: { kind: "answers", answers: { [pending?.question ?? ""]: pending?.labels[0] ?? "" } },
+      });
+      await watch.wait(askFrom, events => bothHandled(events, WAITING_NOTE, pending?.labels[0] ?? ""), 120_000, "the turn to finish with the answer and the waiting note");
+      watch.stop();
+      started.watch = null;
+    } else {
+      const asked = await fleet.client.sessionOp({ node: NODE }, "session.send", { sessionId, text: "SCENARIO permission" }, { personId: "owner", key: "hub:switch-ask" });
+      expect(isOk(asked), JSON.stringify(asked)).toBe(true);
       const action = await nextSessionEvent(daemon.socketPath, sessionId, "action.requested");
       expect(action.action && typeof action.action === "object").toBe(true);
+      let refused: unknown = null;
+      let second: { state?: string } | null = null;
+      try {
+        second = await fleet.client.deliver({ id: "hub:switch-second", lane: "manager", text: "the second note" });
+      } catch (e) { refused = e; }
+      expect(refused, refused instanceof Error ? refused.message : JSON.stringify(refused)).toBeNull();
+      expect(second?.state).toBe("delivered");
     }
-    let refused: unknown = null;
-    let second: { state?: string } | null = null;
-    try {
-      second = await fleet.client.deliver({ id: "hub:switch-second", lane: "manager", text: "the second note" });
-    } catch (e) { refused = e; }
-    expect(refused, refused instanceof Error ? refused.message : JSON.stringify(refused)).toBeNull();
-    expect(second?.state).toBe("delivered");
 
     const back = startCommand(["manager", "window", "--wait", "45"], agent.home, fleet.socketPath);
     started.command = back.child;
@@ -207,6 +236,7 @@ describe("the manager switch command", () => {
     await until("the input box", () => {
       try { return tmux.run("capture-pane", "-p", "-t", "qa:manager").includes("❯"); } catch { return false; }
     }, 20_000);
+    if (CLAUDE_BIN) await askPaneForWord(tmux, "qa:manager");
     const typed = await fleet.client.deliver({ id: "hub:switch-queued", lane: "manager", text: "the queued line" });
     expect(["queued", "typed", "delivered"]).toContain(typed.state);
     if (!CLAUDE_BIN) {
@@ -218,5 +248,5 @@ describe("the manager switch command", () => {
     expect(existsSync(folder)).toBe(true);
     if (lane.transcript) expect(existsSync(lane.transcript)).toBe(true);
     expect(await fleet.client.delivery("hub:switch-morning")).not.toBeNull();
-  });
+  }, CLAUDE_BIN ? 600_000 : 120_000);
 });

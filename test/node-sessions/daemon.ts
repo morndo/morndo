@@ -168,7 +168,12 @@ function rpc(socketPath: string, method: string, params: Record<string, unknown>
   });
 }
 
-export async function startRealSessiond(o: { home: string; dataDir: string; logDir: string; claudeBin: string }): Promise<LiveDaemon> {
+export async function startRealSessiond(o: {
+  home: string; dataDir: string; logDir: string; claudeBin: string;
+  // Added to the daemon's environment after the usual scrub. A real CLI run sets CLAUDE_CONFIG_DIR here so the
+  // session process and the window share one config directory. `drop` removes names the scrub would have kept.
+  overlay?: Record<string, string>; drop?: string[];
+}): Promise<LiveDaemon> {
   const bin = sessionsBin();
   mkdirSync(o.dataDir, { recursive: true });
   // The daemon refuses a data folder the group or others may read (exit 78); mkdir's mode is cut by the umask.
@@ -183,6 +188,8 @@ export async function startRealSessiond(o: { home: string; dataDir: string; logD
   process.on("exit", onExit);
 
   const scrub = (text: string) => text.split(socketPath).join("<socket>").split("\n").filter(line => !/^[A-Z0-9_]+=/.test(line)).join("\n").slice(-500);
+  const env = cleanEnv(o.home, { MORNDO_SESSIOND_SOCKET: socketPath, FAKE_CLAUDE_LOG: o.logDir, ...o.overlay });
+  for (const name of o.drop ?? []) delete env[name];
 
   const spawnOnce = () => new Promise<void>((resolve, reject) => {
     rmSync(socketPath, { force: true });
@@ -190,8 +197,7 @@ export async function startRealSessiond(o: { home: string; dataDir: string; logD
     const proc = spawn(join(bin, "morndo-sessiond"), [
       "--data-dir", o.dataDir, "--claude-bin", o.claudeBin, "--keeper-bin", join(bin, "morndo-keeper"),
     ], {
-      detached: true, stdio: ["ignore", "pipe", "pipe"],
-      env: cleanEnv(o.home, { MORNDO_SESSIOND_SOCKET: socketPath, FAKE_CLAUDE_LOG: o.logDir }),
+      detached: true, stdio: ["ignore", "pipe", "pipe"], env,
     });
     running.proc = proc;
     proc.stderr?.on("data", (b: Buffer) => { stderr = (stderr + b.toString("utf8")).slice(-4000); });
