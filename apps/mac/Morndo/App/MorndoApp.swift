@@ -20,6 +20,11 @@ struct MorndoApp: App {
         // The app restores what it needs itself (its own store), so it opts out of AppKit's restoration (evidence: the
         // unified log shows launchedByLS=0 on those launches; with this default the window opens in every launch mode).
         UserDefaults.standard.register(defaults: ["ApplePersistenceIgnoreState": true])
+        // The design's text is drawn without macOS's font smoothing (the mock-up's `-webkit-font-smoothing:
+        // antialiased`): with it, every stroke of the same face, size and weight draws about a quarter heavier (look
+        // round 07 measured the same word in the mock-up, the app, and Core Text with smoothing on and off). This is the
+        // app's own default, in its registration domain, never the system's setting; a launch can still override it.
+        UserDefaults.standard.register(defaults: ["AppleFontSmoothing": 0])
         #if DEBUG
         PerfProbe.startIfRequested()
         #endif
