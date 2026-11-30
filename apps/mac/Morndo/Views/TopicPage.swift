@@ -297,14 +297,16 @@ private struct TrajectoryFigure: View {
     }
 }
 
-/// CSS's 2-point dotted border: squares of the line's width, as far apart as they are wide.
+/// The plan's swatch: a 2-point dotted border on 14 points as the mock-up's Chromium draws it (measured on its frame at
+/// 2x): a 2-point dash, then 3.5-point dashes half a point apart.
 private struct DottedRule: View {
+    static let dashes: [(CGFloat, CGFloat)] = [(0, 2), (2.5, 6), (6.5, 10), (10.5, 14)]
+
     var body: some View {
         Canvas { context, size in
-            var x: CGFloat = 0
-            while x < size.width {
-                context.fill(Path(CGRect(x: x, y: 0, width: min(size.height, size.width - x), height: size.height)), with: .color(Palette.muted))
-                x += size.height * 2
+            let scale = size.width / 14
+            for (start, end) in Self.dashes {
+                context.fill(Path(CGRect(x: start * scale, y: 0, width: (end - start) * scale, height: size.height)), with: .color(Palette.muted))
             }
         }
     }
