@@ -7,6 +7,7 @@
 
 import AppKit
 import Foundation
+import Observation
 import Testing
 @testable import Morndo
 
@@ -239,6 +240,14 @@ struct AttachedTerminal {
     func close() { board.releaseGlobally() }
 }
 
+/// Raised once, from any thread: whether an observation's change came.
+final class Flag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    var raised: Bool { lock.withLock { value } }
+    func raise() { lock.withLock { value = true } }
+}
+
 /// Waits, letting the main actor run, until `condition` holds or `timeout` passes.
 @MainActor
 func until(_ timeout: Duration = .seconds(3), _ condition: () -> Bool) async -> Bool {
@@ -327,6 +336,19 @@ struct TerminalLaneTests {
         defer { pane.close() }
         #expect(!pane.screen.optionAsMetaKey, "Option-6 on a German layout is ], and types ]")
         #expect(pane.screen.optionAsMetaKeyForFunctionalKeys, "Option-Left still goes back a word, Option-Backspace deletes one")
+    }
+
+    /// A program's output streams into the terminal without drawing the page again: the lane's header (which reads the
+    /// conversation, by its title) is not told of it. Every relay event waits for the main thread to take it, so a page
+    /// redrawn per piece of output slowed a long run down by half (`seq 1 3000`, 17 s against 12).
+    @Test func outputDoesNotRedrawTheLanesHeader() async {
+        let pane = await AttachedTerminal.open()
+        defer { pane.close() }
+        let redrawn = Flag()
+        withObservationTracking { _ = pane.lane.title } onChange: { redrawn.raise() }
+        pane.prints((1...50).map { "row-\($0)" }.joined(separator: "\r\n"))
+        #expect(pane.shown.contains("row-50"), "the output reached the terminal")
+        #expect(!redrawn.raised, "and left the conversation, and the header that reads it, alone")
     }
 
     @Test func commandKClearsTheViewsScrollBackOnlyAndSendsNothingToThePane() async throws {

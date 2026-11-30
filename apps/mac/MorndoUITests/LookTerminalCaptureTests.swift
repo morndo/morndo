@@ -6,8 +6,10 @@
 // itself. It reaches the terminal only by what the build before the slice has too (`--open`, `lane.terminal`), so one test
 // takes the before and the after.
 //
-// States, as attachments: 91 go-to-market in Ink, 92 in moss, 93 development in Ink, 94 in moss. The shell is started
-// clean (`zsh -f`) with a plain prompt, so no one's own prompt shows. Made-up names and text only.
+// States, as attachments: 91 go-to-market in Ink, 92 in moss, 93 development in Ink, 94 in moss
+// (TEST_RUNNER_MORNDO_LOOK_ONLY=92,94 takes only those). The shell is started clean (`zsh -f`) with a plain prompt, so no
+// one's own prompt shows; a run that is not the one meant (a line typed wrong on a loaded Mac) is typed again, twice at
+// most. Made-up names and text only.
 
 import XCTest
 
@@ -18,10 +20,13 @@ final class LookTerminalCaptureTests: XCTestCase {
         guard ProcessInfo.processInfo.environment["MORNDO_LOOK_DIR"]?.isEmpty == false else {
             throw XCTSkip("Set TEST_RUNNER_MORNDO_LOOK_DIR to capture the terminal")
         }
+        let only = Set((ProcessInfo.processInfo.environment["MORNDO_LOOK_ONLY"] ?? "").split(separator: ",").compactMap { Int($0) })
         var number = 91
         for module in ["gtm", "dev"] {
             for theme in ["ink", "moss"] {
-                try await capture(module: module, theme: theme, name: String(format: "%02d-terminal-%@-%@", number, module, theme))
+                if only.isEmpty || only.contains(number) {
+                    try await capture(module: module, theme: theme, name: String(format: "%02d-terminal-%@-%@", number, module, theme))
+                }
                 number += 1
             }
         }
@@ -75,13 +80,34 @@ final class LookTerminalCaptureTests: XCTestCase {
         terminal.click()
         // A clean shell with a plain prompt, then a few files and a test run with a failure: blue folders, green passes,
         // a red failure and its diff.
+        // In short pieces: one long line typed at once can outlast the time XCTest gives an event on a loaded Mac.
+        func type(_ text: String) {
+            var rest = Substring(text)
+            while !rest.isEmpty {
+                terminal.typeText(String(rest.prefix(64)))
+                rest = rest.dropFirst(64)
+            }
+        }
         for command in Self.commands {
-            terminal.typeText(command + "\r")
+            type(command + "\r")
             try await Task.sleep(for: .seconds(command.hasPrefix("exec") ? 1.5 : 0.3))
         }
-        let end = Date().addingTimeInterval(20)
-        while Date() < end, !((terminal.value as? String) ?? "").contains("fail 1") {
-            try await Task.sleep(for: .milliseconds(300))
+        func shown() -> String { (terminal.value as? String) ?? "" }
+        var tries = 0
+        while true {
+            if tries > 0 {
+                // A run typed again clears the screen before it prints its own summary.
+                let cleared = Date().addingTimeInterval(8)
+                while Date() < cleared, shown().contains("fail 1") { try await Task.sleep(for: .milliseconds(200)) }
+            }
+            let end = Date().addingTimeInterval(20)
+            while Date() < end, !shown().contains("fail 1") { try await Task.sleep(for: .milliseconds(300)) }
+            if shown().contains("pass 2") || tries == 2 { break }
+            tries += 1
+            for command in Self.commands.dropFirst(2) {
+                type(command + "\r")
+                try await Task.sleep(for: .seconds(0.3))
+            }
         }
         try await Task.sleep(for: .seconds(1))
         let png = app.windows.firstMatch.screenshot().pngRepresentation
