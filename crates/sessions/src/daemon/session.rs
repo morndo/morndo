@@ -77,6 +77,7 @@ pub enum Cmd {
     Send {
         text: String,
         by: String,
+        key: Option<String>,
         reply: Reply,
     },
     /// An answer to an action.
@@ -86,7 +87,11 @@ pub enum Cmd {
         reply: Reply,
     },
     /// Interrupt the current turn.
-    Interrupt { by: String, reply: Reply },
+    Interrupt {
+        by: String,
+        key: Option<String>,
+        reply: Reply,
+    },
     /// Change the model.
     SetModel { model: String, reply: Reply },
     /// Change the permission mode.
@@ -104,8 +109,11 @@ pub enum Cmd {
     /// Start an exited session again.
     Restart {
         env: Option<BTreeMap<String, String>>,
+        key: Option<String>,
         reply: Reply,
     },
+    /// The first call of an idempotency key was answered (sent by the session to itself).
+    KeyOutcome { key: String, result: RpcResult },
     /// The incompatible keeper was asked to stop. `notice` is what the session's history should say.
     IncompatibleEnded { notice: String },
     /// Let go of the session's files (it is being removed); only an ended session accepts.
@@ -208,9 +216,9 @@ struct Inflight {
 /// A command that waits until a reconnected keeper's backlog has been read, so it is not decided on an old record.
 /// They are taken in the order they came: a stop that came before a message is decided before the message counts.
 enum AfterCatchUp {
-    Send(String, String, Reply),
+    Send(String, String, Option<String>, Reply),
     Answer(AnswerParams, String, Reply),
-    Interrupt(String, Reply),
+    Interrupt(String, Option<String>, Reply),
 }
 
 impl AfterCatchUp {
@@ -219,7 +227,7 @@ impl AfterCatchUp {
     }
 
     fn refuse_with(self, error: ErrorObject) {
-        let (Self::Send(_, _, reply) | Self::Answer(_, _, reply) | Self::Interrupt(_, reply)) =
+        let (Self::Send(_, _, _, reply) | Self::Answer(_, _, reply) | Self::Interrupt(_, _, reply)) =
             self;
         let _ = reply.send(Err(error));
     }
@@ -233,6 +241,7 @@ struct Job {
     durable: bool,
     force: bool,
     acks: Vec<(Reply, Value)>,
+    keys: Vec<(String, Value)>,
 }
 
 impl Job {
@@ -245,6 +254,7 @@ impl Job {
         self.durable |= later.durable;
         self.force |= later.force;
         self.acks.extend(later.acks);
+        self.keys.extend(later.keys);
     }
 }
 
@@ -261,6 +271,78 @@ enum AfterStall {
     LinkClosed(&'static str),
     /// An incompatible keeper was stopped; the notice is what the session's history says.
     IncompatibleEnded(String),
+}
+
+/// How many idempotency keys a session remembers; the oldest are forgotten first.
+const KEYS_KEPT: usize = 4096;
+
+/// What a session's keyed calls came to: a repeat of a key answers its first outcome and does nothing again.
+#[derive(Default)]
+struct Keys {
+    /// The first outcome of each key. `Value::Null` stands for "the session as it is now" (a restart's answer).
+    done: std::collections::HashMap<String, Value>,
+    /// The keys of `done`, oldest first.
+    order: VecDeque<String>,
+    /// The repeats that came while their key's first call still ran: they get its outcome.
+    running: std::collections::HashMap<String, Vec<Reply>>,
+}
+
+impl Keys {
+    /// Records the first outcome of `key`, and hands back the repeats that waited for it.
+    fn finish(&mut self, key: String, outcome: Value) -> Vec<Reply> {
+        let waiting = self.running.remove(&key).unwrap_or_default();
+        if !self.done.contains_key(&key) {
+            self.order.push_back(key.clone());
+            self.done.insert(key, outcome);
+            while self.order.len() > KEYS_KEPT {
+                if let Some(oldest) = self.order.pop_front() {
+                    self.done.remove(&oldest);
+                }
+            }
+        }
+        waiting
+    }
+
+    /// The first call of `key` did nothing: its repeats get its error, and the key can be used again.
+    fn fail(&mut self, key: &str) -> Vec<Reply> {
+        self.running.remove(key).unwrap_or_default()
+    }
+}
+
+/// The idempotency key a client's write to the process carried, and what its call answered, read from the write's
+/// tag in the keeper's log: so a write a previous daemon made records its key too.
+fn written_key(record: &Record) -> Option<(String, Value)> {
+    if record.channel != Channel::Stdin {
+        return None;
+    }
+    let tag: Value = serde_json::from_slice(&record.tag).ok()?;
+    let key = tag.get("key")?.as_str()?.to_owned();
+    let outcome = match tag.get("k")?.as_str()? {
+        "interrupt" => stopped(InterruptOutcome::Now),
+        _ => json!({}),
+    };
+    Some((key, outcome))
+}
+
+/// The keys of held messages that will never be sent. Their sends were answered when they were held, so the keys
+/// keep that answer: a repeat is not sent either, and the session's history says why.
+fn answered_keys(lost: &[Held]) -> Vec<(String, Value)> {
+    lost.iter()
+        .filter_map(|message| message.key.clone().map(|key| (key, json!({}))))
+        .collect()
+}
+
+/// A write's tag as the keeper logs it, with the call's idempotency key in it when it has one. The engine reads the tag
+/// as it always did; the key beside it is for [`written_key`].
+fn tag_bytes(tag: &Tag, key: Option<&str>) -> Vec<u8> {
+    let Some(key) = key else {
+        return tag.encode();
+    };
+    let mut value = serde_json::to_value(tag).unwrap_or(Value::Null);
+    if let Some(object) = value.as_object_mut() {
+        object.insert("key".to_owned(), Value::from(key));
+    }
+    serde_json::to_vec(&value).unwrap_or_default()
 }
 
 /// The first wait before a refused batch is written again; each wait doubles, up to the second.
@@ -291,6 +373,8 @@ struct Pending {
     cursor: Option<LogCursor>,
     durable: bool,
     acks: Vec<(Reply, Value)>,
+    /// The idempotency keys whose outcome this batch records.
+    keys: Vec<(String, Value)>,
     started: bool,
 }
 
@@ -342,6 +426,8 @@ struct Actor {
     record_error: Option<String>,
     /// What waits for the held batch to be written, in order.
     after_stall: Vec<AfterStall>,
+    /// What the session's keyed calls came to.
+    keys: Keys,
 }
 
 fn initial_info(meta: &Meta) -> SessionInfo {
@@ -477,6 +563,7 @@ pub async fn create(
         stall: None,
         record_error: None,
         after_stall: Vec::new(),
+        keys: Keys::default(),
     };
     let engine = actor.meta.engine;
     actor.start_deadline = Some(tokio::time::Instant::now() + START_GATE);
@@ -565,6 +652,16 @@ pub async fn recover(ctx: Arc<Context>, dir: SessionDir) -> anyhow::Result<Sessi
         );
     }
     let held_messages = held::load(&dir);
+    // the keyed calls a previous daemon answered: in the log with what they did, or held for the handshake
+    let mut keys = Keys::default();
+    for (key, outcome) in recovered.keys {
+        keys.finish(key, outcome);
+    }
+    for message in &held_messages {
+        if let Some(key) = &message.key {
+            keys.finish(key.clone(), json!({}));
+        }
+    }
     let info = Arc::new(RwLock::new(projection.info()));
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let (msg_tx, msg_rx) = mpsc::channel(8);
@@ -601,6 +698,7 @@ pub async fn recover(ctx: Arc<Context>, dir: SessionDir) -> anyhow::Result<Sessi
         stall: None,
         record_error: None,
         after_stall: Vec::new(),
+        keys,
     };
     actor.reattach().await;
     tokio::spawn(actor.run(cmd_rx, msg_rx));
@@ -659,13 +757,13 @@ impl Actor {
                     self.handshake_deadline = None;
                     self.answer_restart();
                     if !self.held.is_empty() {
-                        let lost = std::mem::take(&mut self.held).len();
+                        let lost = std::mem::take(&mut self.held);
                         let _ = held::save(&self.dir, &[]);
                         let notice = Event::Notice {
                             level: NoticeLevel::Error,
-                            text: format!("{lost} message(s) were never sent: the agent did not finish its handshake"),
+                            text: format!("{} message(s) were never sent: the agent did not finish its handshake", lost.len()),
                         };
-                        self.commit(Pending { events: vec![notice], ..Pending::default() }, false);
+                        self.commit(Pending { events: vec![notice], keys: answered_keys(&lost), ..Pending::default() }, false);
                     }
                 }
             }
@@ -1091,6 +1189,10 @@ impl Actor {
             pending.durable = true;
         }
         pending.events.extend(events);
+        // a keyed call's write reached the process: its key is kept with what that write made
+        if let Some(keyed) = written_key(record) {
+            pending.keys.push(keyed);
+        }
         let next = offset + record.encode().len() as u64;
         self.cursor.offset = next;
         pending.cursor = Some(self.cursor);
@@ -1112,6 +1214,7 @@ impl Actor {
             durable: pending.durable,
             force,
             acks: pending.acks,
+            keys: pending.keys,
         };
         if let Some(stall) = &mut self.stall {
             stall.job.merge(job);
@@ -1124,14 +1227,14 @@ impl Actor {
         let checkpoint = self.eng.checkpoint();
         let checkpoint_changed = checkpoint != self.saved_checkpoint;
         let mut written = Vec::new();
-        if !job.events.is_empty() || checkpoint_changed || job.force {
+        if !job.events.is_empty() || checkpoint_changed || job.force || !job.keys.is_empty() {
             let mut batch = Batch {
                 events: std::mem::take(&mut job.events),
                 cursor: job.cursor,
                 checkpoint: checkpoint_changed.then(|| checkpoint.clone()),
                 durable: job.durable,
             };
-            match self.log.append_kept(&mut batch) {
+            match self.log.append_keyed(&mut batch, &job.keys) {
                 Ok(appended) => {
                     self.saved_checkpoint = checkpoint;
                     written.reserve(appended.len());
@@ -1155,7 +1258,7 @@ impl Actor {
         }
         self.publish_info();
         self.publish(&written);
-        self.after_write(job.acks, &written);
+        self.after_write(job.acks, job.keys, &written);
     }
 
     /// Keeps a batch the log refused, and says why in the session's record.
@@ -1201,6 +1304,57 @@ impl Actor {
         }
     }
 
+    /// Starts a call that may carry an idempotency key. A key seen before is answered here with its first outcome, or
+    /// waits for its first call still running, and `None` comes back: nothing more is done. Otherwise the call goes on
+    /// with the reply to hand it, which records its outcome under the key once it is answered.
+    fn keyed(&mut self, key: Option<String>, reply: Reply) -> Option<(Option<String>, Reply)> {
+        let Some(key) = key else {
+            return Some((None, reply));
+        };
+        if let Some(outcome) = self.keys.done.get(&key) {
+            let outcome = if outcome.is_null() {
+                json!({"session": self.projection.info()})
+            } else {
+                outcome.clone()
+            };
+            let _ = reply.send(Ok(outcome));
+            return None;
+        }
+        if let Some(waiting) = self.keys.running.get_mut(&key) {
+            waiting.push(reply);
+            return None;
+        }
+        self.keys.running.insert(key.clone(), Vec::new());
+        let (inner, answered) = oneshot::channel();
+        let commands = self.cmd_tx.clone();
+        let named = key.clone();
+        tokio::spawn(async move {
+            let result = answered.await.unwrap_or_else(|_| {
+                Err(err(ErrorCode::Internal, "the session dropped the request"))
+            });
+            let _ = reply.send(result.clone());
+            let _ = commands.send(Cmd::KeyOutcome { key: named, result });
+        });
+        Some((Some(key), inner))
+    }
+
+    /// Answers a keyed call whose outcome is known at once, once the key and that outcome are on disk.
+    fn answer_keyed(&mut self, key: Option<String>, reply: Reply, outcome: Value) {
+        match key {
+            None => {
+                let _ = reply.send(Ok(outcome));
+            }
+            Some(key) => self.commit(
+                Pending {
+                    keys: vec![(key, outcome.clone())],
+                    acks: vec![(reply, outcome)],
+                    ..Pending::default()
+                },
+                false,
+            ),
+        }
+    }
+
     /// Refuses a call that acts on the session while its record cannot be written: nothing is done.
     fn require_record(&self) -> Result<(), ErrorObject> {
         match &self.record_error {
@@ -1217,9 +1371,20 @@ impl Actor {
     }
 
     /// What follows from a batch once it is on disk: the replies that waited for it, and the session's next steps.
-    fn after_write(&mut self, acks: Vec<(Reply, Value)>, written: &[EventEnvelope]) {
+    fn after_write(
+        &mut self,
+        acks: Vec<(Reply, Value)>,
+        keys: Vec<(String, Value)>,
+        written: &[EventEnvelope],
+    ) {
         for (reply, done) in acks {
             let _ = reply.send(Ok(done));
+        }
+        // the keys are on disk now, with what their calls did: their repeats get that
+        for (key, outcome) in keys {
+            for waiting in self.keys.finish(key, outcome.clone()) {
+                let _ = waiting.send(Ok(outcome.clone()));
+            }
         }
         self.resolving
             .retain(|id| self.projection.pending().iter().any(|a| &a.action_id == id));
@@ -1238,16 +1403,20 @@ impl Actor {
             .iter()
             .any(|e| matches!(e.event, Event::Exited { .. }));
         if exited || self.is_final() {
-            let lost = std::mem::take(&mut self.held).len();
+            let lost = std::mem::take(&mut self.held);
             let _ = held::save(&self.dir, &[]);
-            if lost > 0 {
+            if !lost.is_empty() {
                 let notice = Event::Notice {
                     level: NoticeLevel::Error,
-                    text: format!("{lost} message(s) were never sent: the session ended first"),
+                    text: format!(
+                        "{} message(s) were never sent: the session ended first",
+                        lost.len()
+                    ),
                 };
                 self.commit(
                     Pending {
                         events: vec![notice],
+                        keys: answered_keys(&lost),
                         ..Pending::default()
                     },
                     false,
@@ -1421,9 +1590,9 @@ impl Actor {
         }
         for command in std::mem::take(&mut self.after_catch_up) {
             match command {
-                AfterCatchUp::Send(text, by, reply) => self.send(text, by, reply),
+                AfterCatchUp::Send(text, by, key, reply) => self.send(text, by, key, reply),
                 AfterCatchUp::Answer(params, by, reply) => self.answer(params, by, reply),
-                AfterCatchUp::Interrupt(by, reply) => self.interrupt(by, reply),
+                AfterCatchUp::Interrupt(by, key, reply) => self.interrupt(by, key, reply),
             }
         }
     }
@@ -1440,7 +1609,13 @@ impl Actor {
             if matches!(&self.eng, Eng::Claude(e) if e.has_sent(&message.uuid)) {
                 continue;
             }
-            self.write_user(&message.text, message.by, Some(message.uuid), None);
+            self.write_user(
+                &message.text,
+                message.by,
+                Some(message.uuid),
+                message.key.as_deref(),
+                None,
+            );
         }
         let _ = held::save(&self.dir, &self.held);
     }
@@ -1448,11 +1623,19 @@ impl Actor {
     // ---- writing to the process
 
     fn write(&mut self, tag: Tag, line: String, reply: Option<Reply>) {
-        self.write_answering(tag, line, reply, json!({}));
+        self.write_answering(tag, line, reply, json!({}), None);
     }
 
-    /// Writes to the process; `reply`, once the write is in the keeper's log, gets `done`.
-    fn write_answering(&mut self, tag: Tag, line: String, reply: Option<Reply>, done: Value) {
+    /// Writes to the process; `reply`, once the write is in the keeper's log, gets `done`. A call's idempotency `key`
+    /// goes into the write's tag, so the keeper's log holds it with what reached the process.
+    fn write_answering(
+        &mut self,
+        tag: Tag,
+        line: String,
+        reply: Option<Reply>,
+        done: Value,
+        key: Option<&str>,
+    ) {
         let Some(link) = &self.link else {
             if let Some(reply) = reply {
                 let _ = reply.send(Err(err(
@@ -1463,7 +1646,7 @@ impl Actor {
             return;
         };
         let user = matches!(tag, Tag::User { .. });
-        let (tag, data) = (tag.encode(), line.into_bytes());
+        let (tag, data) = (tag_bytes(&tag, key), line.into_bytes());
         self.inflight.push_back(Inflight {
             tag: tag.clone(),
             data: data.clone(),
@@ -1482,11 +1665,19 @@ impl Actor {
         }
     }
 
-    fn write_user(&mut self, text: &str, by: String, uuid: Option<String>, reply: Option<Reply>) {
+    fn write_user(
+        &mut self,
+        text: &str,
+        by: String,
+        uuid: Option<String>,
+        key: Option<&str>,
+        reply: Option<Reply>,
+    ) {
         let uuid = uuid.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         let frame = json!({"type": "user", "uuid": uuid,
             "message": {"role": "user", "content": text}, "parent_tool_use_id": null, "session_id": ""});
-        self.write(Tag::User { by: Some(by) }, format!("{frame}\n"), reply);
+        let line = format!("{frame}\n");
+        self.write_answering(Tag::User { by: Some(by) }, line, reply, json!({}), key);
     }
 
     fn next_request_id(&mut self, prefix: &str) -> String {
@@ -1542,6 +1733,7 @@ impl Actor {
                     | Cmd::Unsubscribe { .. }
                     | Cmd::ReplayDone { .. }
                     | Cmd::IncompatibleEnded { .. }
+                    | Cmd::KeyOutcome { .. }
             )
         {
             self.start_now().await;
@@ -1602,9 +1794,38 @@ impl Actor {
                     )),
                 });
             }
-            Cmd::Send { text, by, reply } => self.send(text, by, reply),
-            Cmd::Answer { params, by, reply } => self.answer(params, by, reply),
-            Cmd::Interrupt { by, reply } => self.interrupt(by, reply),
+            Cmd::Send {
+                text,
+                by,
+                key,
+                reply,
+            } => {
+                if let Some((key, reply)) = self.keyed(key, reply) {
+                    self.send(text, by, key, reply);
+                }
+            }
+            Cmd::Answer { params, by, reply } => {
+                if let Some((_, reply)) = self.keyed(params.idempotency_key.clone(), reply) {
+                    self.answer(params, by, reply);
+                }
+            }
+            Cmd::Interrupt { by, key, reply } => {
+                if let Some((key, reply)) = self.keyed(key, reply) {
+                    self.interrupt(by, key, reply);
+                }
+            }
+            Cmd::KeyOutcome { key, result } => match result {
+                Ok(outcome) => {
+                    for waiting in self.keys.finish(key, outcome.clone()) {
+                        let _ = waiting.send(Ok(outcome.clone()));
+                    }
+                }
+                Err(error) => {
+                    for waiting in self.keys.fail(&key) {
+                        let _ = waiting.send(Err(error.clone()));
+                    }
+                }
+            },
             Cmd::SetModel { model, reply } => {
                 let outcome = self
                     .require_record()
@@ -1720,7 +1941,11 @@ impl Actor {
             }
             // Read what the keeper logged while it was stopping, then end.
             Cmd::IncompatibleEnded { notice } => self.incompatible_ended(notice),
-            Cmd::Restart { env, reply } => self.restart(env, reply).await,
+            Cmd::Restart { env, key, reply } => {
+                if let Some((key, reply)) = self.keyed(key, reply) {
+                    self.restart(env, key, reply).await;
+                }
+            }
             Cmd::Remove { reply } => {
                 if !self.is_final() {
                     let _ = reply.send(Err(err(
@@ -1736,7 +1961,7 @@ impl Actor {
         true
     }
 
-    fn send(&mut self, text: String, by: String, reply: Reply) {
+    fn send(&mut self, text: String, by: String, key: Option<String>, reply: Reply) {
         if let Err(error) = self.require_record() {
             let _ = reply.send(Err(error));
             return;
@@ -1744,7 +1969,7 @@ impl Actor {
         if !self.caught_up() {
             // a stop that came first waits for the backlog too, and must be decided before this message counts
             self.after_catch_up
-                .push(AfterCatchUp::Send(text, by, reply));
+                .push(AfterCatchUp::Send(text, by, key, reply));
             return;
         }
         let outcome = self.claude().map(|e| e.input_closed()).and_then(|closed| {
@@ -1767,7 +1992,7 @@ impl Actor {
         }
         let ready = matches!(&self.eng, Eng::Claude(e) if e.checkpoint().ready);
         if ready && self.held.is_empty() {
-            self.write_user(&text, by, None, Some(reply));
+            self.write_user(&text, by, None, key.as_deref(), Some(reply));
         } else {
             // accepted now, written once the handshake is over (exactly once); if it never finishes, a notice
             // says the message was not sent
@@ -1775,6 +2000,7 @@ impl Actor {
                 uuid: uuid::Uuid::new_v4().to_string(),
                 text,
                 by,
+                key,
             });
             // recorded on disk before it is answered: a daemon restarted meanwhile still delivers it, once
             if let Err(error) = held::save(&self.dir, &self.held) {
@@ -1792,14 +2018,15 @@ impl Actor {
         }
     }
 
-    fn interrupt(&mut self, by: String, reply: Reply) {
+    fn interrupt(&mut self, by: String, key: Option<String>, reply: Reply) {
         if let Err(error) = self.require_record() {
             let _ = reply.send(Err(error));
             return;
         }
         if !self.caught_up() {
             // a turn the keeper logged while no daemon read it must count first: wait until the backlog is read
-            self.after_catch_up.push(AfterCatchUp::Interrupt(by, reply));
+            self.after_catch_up
+                .push(AfterCatchUp::Interrupt(by, key, reply));
             return;
         }
         if let Err(error) = self.require_open() {
@@ -1816,17 +2043,18 @@ impl Actor {
         };
         match engine.stop_plan(unrecorded) {
             StopPlan::Nothing => {
-                let _ = reply.send(Ok(stopped(InterruptOutcome::Nothing)));
+                self.answer_keyed(key, reply, stopped(InterruptOutcome::Nothing));
                 return;
             }
             StopPlan::Held => {
-                let _ = reply.send(Ok(stopped(InterruptOutcome::AtStart)));
+                self.answer_keyed(key, reply, stopped(InterruptOutcome::AtStart));
                 return;
             }
             StopPlan::Now => {
                 let request_id = self.next_request_id("int");
                 let (tag, line) = Obligation::Interrupt { request_id, by }.line();
-                self.write_answering(tag, line, Some(reply), stopped(InterruptOutcome::Now));
+                let now = stopped(InterruptOutcome::Now);
+                self.write_answering(tag, line, Some(reply), now, key.as_deref());
                 return;
             }
             StopPlan::Hold => {}
@@ -1835,12 +2063,19 @@ impl Actor {
         // Record acceptance before replying so a restarted daemon still owes this interrupt.
         engine.defer_interrupt(self.cursor.offset, by);
         let checkpoint = self.eng.checkpoint();
-        let outcome = self.log.append(Batch {
-            cursor: Some(self.cursor),
-            checkpoint: Some(checkpoint.clone()),
-            durable: true,
-            ..Batch::default()
-        });
+        let keys: Vec<(String, Value)> = key
+            .into_iter()
+            .map(|key| (key, stopped(InterruptOutcome::AtStart)))
+            .collect();
+        let outcome = self.log.append_keyed(
+            &mut Batch {
+                cursor: Some(self.cursor),
+                checkpoint: Some(checkpoint.clone()),
+                durable: true,
+                ..Batch::default()
+            },
+            &keys,
+        );
         let result = match outcome {
             Ok(_) => {
                 self.saved_checkpoint = checkpoint;
@@ -1911,7 +2146,8 @@ impl Actor {
                     resolution: mapped.resolution,
                     by: Some(by),
                 };
-                self.write(tag, mapped.line, Some(reply));
+                let key = params.idempotency_key.as_deref();
+                self.write_answering(tag, mapped.line, Some(reply), json!({}), key);
                 if self.link.is_none() {
                     self.resolving.remove(&action.action_id);
                 }
@@ -1920,7 +2156,12 @@ impl Actor {
     }
 
     /// Starts the process again; the reply is sent once it has started (or failed to).
-    async fn restart(&mut self, env: Option<BTreeMap<String, String>>, reply: Reply) {
+    async fn restart(
+        &mut self,
+        env: Option<BTreeMap<String, String>>,
+        key: Option<String>,
+        reply: Reply,
+    ) {
         if let Err(error) = self.require_record() {
             let _ = reply.send(Err(error));
             return;
@@ -1972,6 +2213,8 @@ impl Actor {
         });
         pending.cursor = Some(self.cursor);
         pending.durable = true;
+        // a repeat of the key answers the session as it is then, and starts nothing
+        pending.keys.extend(key.map(|key| (key, Value::Null)));
         self.commit(pending, true);
         self.restart_reply = Some(reply);
         let before = self.env.clone();

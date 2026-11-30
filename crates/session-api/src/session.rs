@@ -175,6 +175,10 @@ pub struct CreateParams {
     /// Options of the terminal engine; required for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pty: Option<PtyOptions>,
+    /// Names this call. A repeat of a key returns the session the first call made and makes none, also after a daemon
+    /// restart: the key is kept with that session. At most 512 bytes, no control characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotency_key: Option<String>,
 }
 
 /// How `session.subscribe` served the client.

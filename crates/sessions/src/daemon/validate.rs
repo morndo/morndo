@@ -25,6 +25,24 @@ pub fn model(model: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The most bytes an idempotency key may have.
+pub const KEY_BYTES: usize = 512;
+
+/// An idempotency key, when one is given: not empty, at most [`KEY_BYTES`] bytes, no control characters.
+pub fn idempotency_key(key: Option<&str>) -> Result<(), String> {
+    match key {
+        None => Ok(()),
+        Some("") => Err("an idempotency key is not empty".into()),
+        Some(key) if key.len() > KEY_BYTES => {
+            Err(format!("an idempotency key is at most {KEY_BYTES} bytes"))
+        }
+        Some(key) if key.chars().any(char::is_control) => {
+            Err("an idempotency key holds no control characters".into())
+        }
+        Some(_) => Ok(()),
+    }
+}
+
 /// One of Claude Code's permission modes.
 pub fn permission_mode(mode: &str) -> Result<(), String> {
     if PERMISSION_MODES.contains(&mode) {

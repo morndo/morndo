@@ -1,0 +1,214 @@
+//! Acting calls repeated under their key (review round 01, item 5): `session.create`, `session.send`,
+//! `session.answer`, `session.interrupt` and `session.restart` take an optional `idempotencyKey`; a repeated key
+//! returns the first outcome without acting again, also after a daemon restart. Every name and text here is made up.
+
+mod support;
+
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use support::*;
+
+#[test]
+fn a_repeated_create_send_and_answer_key_returns_the_first_outcome_without_acting_again() {
+    let root = scratch("keys");
+    let _cleanup = Cleanup(root.clone());
+    let cwd = work(&root);
+    let daemon = start(&root);
+    let mut client = Client::connect(&root);
+    let sid = client.create_claude(&cwd, json!({"idempotencyKey": "create:notes"}));
+    let again = client.create_claude(
+        &cwd,
+        json!({"idempotencyKey": "create:notes", "title": "another"}),
+    );
+    assert_eq!(again, sid, "the same key answers the session it made");
+    assert_eq!(
+        client.call("session.list", json!({})).unwrap()["sessions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1,
+        "and makes no second one"
+    );
+    let send = json!({"sessionId": sid, "text": "SCENARIO hello", "idempotencyKey": "send:hello"});
+    client.call("session.send", send.clone()).unwrap();
+    client.wait_state(&sid, "idle", 20);
+    client.call("session.send", send.clone()).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(
+        client.user_texts(&sid),
+        vec!["SCENARIO hello"],
+        "a repeated send key does not send again"
+    );
+    client
+        .call(
+            "session.send",
+            json!({"sessionId": sid, "text": "SCENARIO permission", "idempotencyKey": "send:permission"}),
+        )
+        .unwrap();
+    client.wait_state(&sid, "waiting", 20);
+    let action = client
+        .call("session.subscribe", json!({"sessionId": sid}))
+        .unwrap()["snapshot"]["pendingActions"][0]["actionId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let answer = |key: &str| json!({"sessionId": sid, "actionId": action, "answer": {"kind": "allow"}, "idempotencyKey": key});
+    assert_eq!(
+        client.call("session.answer", answer("answer:allow")),
+        Ok(json!({}))
+    );
+    client.wait_state(&sid, "idle", 20);
+    assert_eq!(
+        client.call("session.answer", answer("answer:allow")),
+        Ok(json!({})),
+        "a repeated answer key returns the first outcome"
+    );
+    assert_eq!(
+        code(&client.call("session.answer", answer("answer:other"))),
+        Some(-32010),
+        "another key is a new answer, to an action that is gone"
+    );
+    // the keys outlive the daemon
+    daemon.kill();
+    drop(client);
+    let _daemon = start(&root);
+    let mut client = Client::connect(&root);
+    client.wait_state(&sid, "idle", 20);
+    assert_eq!(
+        client.create_claude(&cwd, json!({"idempotencyKey": "create:notes"})),
+        sid,
+        "a create key holds across a restart"
+    );
+    assert_eq!(
+        client.call("session.send", send),
+        Ok(json!({})),
+        "a send key holds across a restart"
+    );
+    assert_eq!(
+        client.call("session.answer", answer("answer:allow")),
+        Ok(json!({})),
+        "an answer key holds across a restart"
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        client.user_texts(&sid),
+        vec!["SCENARIO hello", "SCENARIO permission"]
+    );
+    let _ = client.call("session.stop", json!({"sessionId": sid, "force": true}));
+}
+
+#[test]
+fn a_repeated_interrupt_and_restart_key_returns_the_first_outcome_without_acting_again() {
+    let root = scratch("keys-stop");
+    let _cleanup = Cleanup(root.clone());
+    let cwd = work(&root);
+    let _daemon = start(&root);
+    let mut client = Client::connect(&root);
+    let sid = client.create_claude(&cwd, json!({}));
+    client
+        .call(
+            "session.send",
+            json!({"sessionId": sid, "text": "SCENARIO slow"}),
+        )
+        .unwrap();
+    client.wait_state(&sid, "running", 20);
+    let interrupt = json!({"sessionId": sid, "idempotencyKey": "interrupt:slow"});
+    let first = client.call("session.interrupt", interrupt.clone()).unwrap();
+    assert_eq!(first, json!({"stopped": "now"}));
+    client.wait_state(&sid, "idle", 20);
+    assert_eq!(
+        client.call("session.interrupt", interrupt),
+        Ok(first),
+        "a repeated interrupt key returns the first outcome"
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    let last = client.info(&sid)["lastSeq"].as_u64().unwrap() as usize;
+    let mut watcher = Client::connect(&root);
+    let interrupted = watcher
+        .replay(&sid, 1, last)
+        .iter()
+        .filter(|e| e["event"]["type"] == "interrupted")
+        .count();
+    assert_eq!(interrupted, 1, "the turn was interrupted once");
+    client
+        .call("session.stop", json!({"sessionId": sid, "force": true}))
+        .unwrap();
+    client.wait_state(&sid, "exited", 20);
+    let meta = root.join("d/sessions").join(&sid).join("meta.json");
+    let run = || -> u64 {
+        serde_json::from_slice::<Value>(&std::fs::read(&meta).unwrap()).unwrap()["run"]
+            .as_u64()
+            .unwrap()
+    };
+    let restart = json!({"sessionId": sid, "idempotencyKey": "restart:once"});
+    client.call("session.restart", restart.clone()).unwrap();
+    assert_eq!(run(), 2);
+    let again = client.call("session.restart", restart);
+    assert!(
+        again.is_ok(),
+        "a repeated restart key returns the first outcome: {again:?}"
+    );
+    assert_eq!(run(), 2, "and does not start the process again");
+    let _ = client.call("session.stop", json!({"sessionId": sid, "force": true}));
+}
+
+#[test]
+fn a_send_held_for_the_handshake_is_kept_once_for_its_key() {
+    let root = scratch("keys-held");
+    let _cleanup = Cleanup(root.clone());
+    let cwd = work(&root);
+    let _daemon = start(&root);
+    let mut client = Client::connect(&root);
+    let sid = client.create_claude(&cwd, json!({"claude": {"model": "hold-handshake"}}));
+    let send = json!({"sessionId": sid, "text": "SCENARIO hello", "idempotencyKey": "send:early"});
+    client.call("session.send", send.clone()).unwrap();
+    client.call("session.send", send).unwrap();
+    // let the scripted CLI finish its handshake
+    let gate = root.join("fake").join(format!("{sid}.go-handshake"));
+    std::fs::write(&gate, "").unwrap();
+    client.wait_state(&sid, "idle", 20);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        client.user_texts(&sid),
+        vec!["SCENARIO hello"],
+        "one message for one key, though it was sent twice before the handshake"
+    );
+    let _ = client.call("session.stop", json!({"sessionId": sid, "force": true}));
+}
+
+#[test]
+fn two_sends_with_one_key_at_once_send_once_and_both_are_answered() {
+    let root = scratch("keys-race");
+    let _cleanup = Cleanup(root.clone());
+    let cwd = work(&root);
+    let _daemon = start(&root);
+    let mut client = Client::connect(&root);
+    let sid = client.create_claude(&cwd, json!({}));
+    client
+        .call(
+            "session.send",
+            json!({"sessionId": sid, "text": "SCENARIO hello"}),
+        )
+        .unwrap();
+    client.wait_state(&sid, "idle", 20);
+    let send =
+        json!({"sessionId": sid, "text": "SCENARIO hello again", "idempotencyKey": "send:race"});
+    let senders: Vec<_> = (0..2)
+        .map(|_| {
+            let (root, send) = (root.clone(), send.clone());
+            std::thread::spawn(move || Client::connect(&root).call("session.send", send))
+        })
+        .collect();
+    for sender in senders {
+        assert_eq!(sender.join().unwrap(), Ok(json!({})), "both are answered");
+    }
+    client.wait_state(&sid, "idle", 20);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        client.user_texts(&sid),
+        vec!["SCENARIO hello", "SCENARIO hello again"],
+        "the keyed message was sent once"
+    );
+    let _ = client.call("session.stop", json!({"sessionId": sid, "force": true}));
+}

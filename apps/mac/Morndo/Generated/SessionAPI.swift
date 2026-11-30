@@ -174,6 +174,8 @@ extension SessionAPI {
         var actionId: String
         /// The answer.
         var answer: Answer
+        /// Names this call, as `session.send`'s does: a repeat returns the first outcome and answers nothing again.
+        var idempotencyKey: String? = nil
         /// The session.
         var sessionId: String
     }
@@ -251,6 +253,9 @@ extension SessionAPI {
         /// nothing else: they are not stored and never sent to a client. `CLAUDE_CONFIG_DIR` is the exception
         /// the daemon keeps: it is the account's config folder, not a secret, and a restart needs it.
         var env: [String: String]? = nil
+        /// Names this call. A repeat of a key returns the session the first call made and makes none, also after a daemon
+        /// restart: the key is kept with that session. At most 512 bytes, no control characters.
+        var idempotencyKey: String? = nil
         /// Options of the terminal engine; required for it.
         var pty: PtyOptions? = nil
         /// A name for people.
@@ -699,6 +704,14 @@ extension SessionAPI {
         }
     }
 
+    /// `session.interrupt` params.
+    struct InterruptParams: Codable, Hashable, Sendable {
+        /// Names this call, as `session.send`'s does: a repeat returns the first outcome and stops nothing again.
+        var idempotencyKey: String? = nil
+        /// The session.
+        var sessionId: String
+    }
+
     /// `session.interrupt` result: what the stop did.
     struct InterruptResult: Codable, Hashable, Sendable {
         /// What the stop did. Every server of protocol 1.4.0 or later sends it; an earlier one answered `{}`.
@@ -1143,6 +1156,8 @@ extension SessionAPI {
         /// Environment variables for the new process. Values are never stored, so after a daemon restart
         /// the client must give them again.
         var env: [String: String]? = nil
+        /// Names this call, as `session.send`'s does: a repeat returns the session as it is now and starts nothing again.
+        var idempotencyKey: String? = nil
         /// The session.
         var sessionId: String
     }
@@ -1176,6 +1191,10 @@ extension SessionAPI {
 
     /// `session.send` params.
     struct SendParams: Codable, Hashable, Sendable {
+        /// Names this call. A repeat of a key the session has seen returns the first outcome and sends nothing again, also
+        /// after a daemon restart; the key is kept with the message it sent (the newest 4096 keys of a session). At most
+        /// 512 bytes, no control characters.
+        var idempotencyKey: String? = nil
         /// The session.
         var sessionId: String
         /// The message.
