@@ -1,8 +1,11 @@
 import { readerCopy } from "./viewer-copy.ts";
-import { createHash } from "node:crypto";
-import { loadFixtures } from "@morndo/cockpit-api";
+import { createHash, randomUUID } from "node:crypto";
+import {
+  commentItemSource, commentPageFromQuery, commentPageKey, commentWordsText, compareComments,
+  loadFixtures, validCommentSelection, type CommentCommand, type CommentPageView,
+} from "@morndo/cockpit-api";
 import type {
-  AccessView, Actor, ApiError, Ask, Attachment, BriefView, Command, CommandResult, DailyLimit,
+  AccessView, Actor, ApiError, Ask, Attachment, BriefView, Command, CommandResult, CommentPage, CommentView, CommentsView, DailyLimit,
   DecisionQueueView, DecisionView, DraftsView, Event, Forecast, GoalChange, GuardrailChange, HistoryEntry, HistoryPage, LabelKind, LaneAct,
   LaneSession, LaneView, MadeRecordView, ManagerView, MeasuredValue, MembersView, Message, MessageAudience, ModelId, ModelsView, OvernightAction, PullsView, Receipt,
   RecentView, Report, SearchView, SessionEngine, SessionState, SettingsView, SidebarView, SkillsView, SpotCheck, Target, Theme, ThemePatch, ThreadView,
@@ -247,6 +250,8 @@ export class World {
   private readonly filed = new Map<string, Receipt>();
   private readonly filedEngines = new Map<string, SessionEngine>();
   private readonly decisions = new Map<string, DecisionView>();
+  private readonly comments = new Map<string, { thread: CommentView; source?: string }>();
+  private readonly commentAnswers: { id: string; due: number; text: string }[] = [];
   private readonly threads = new Map<string, ThreadView>();
   private readonly access = new Map<string, AccessView>();
   private readonly people = new Map<string, Actor>();
@@ -438,6 +443,20 @@ export class World {
       case "Artwork": return artwork(Number(query.get("index") ?? this.briefBase.artwork.index));
       case "DecisionQueueView": return this.queue(viewer);
       case "DecisionView": return this.decisionView(key, viewer);
+      case "CommentsView": {
+        const page = commentPageFromQuery(query);
+        if (!page) throw new Problem("badRequest", "Choose a page for the comments.");
+        const view = this.commentPage(page, viewer, true);
+        return {
+          page,
+          items: [...this.comments.values()].reverse().filter(({ thread }) => commentPageKey(thread.page) === commentPageKey(page))
+            .map(record => this.commentView(record, view)).sort(compareComments),
+        } satisfies CommentsView;
+      }
+      case "CommentView": {
+        const record = requireRecord(this.comments.get(key), "comment");
+        return this.commentView(record, this.commentPage(record.thread.page, viewer, true));
+      }
       case "TopicView": return this.topicView(key, viewer, new URLSearchParams());
       case "HistoryPage": return this.historyView(key, viewer, query);
       case "AccessView": this.requireOwner(viewer); return this.accessView(key);
@@ -504,6 +523,10 @@ export class World {
       throw new Problem("forbidden", "Accept the invitation before changing shared work.");
     }
     switch (command.type) {
+      case "comment.create":
+      case "comment.reply":
+      case "comment.resolve":
+      case "comment.reopen": return this.commentCommand(command, viewer);
       case "decision.approve": return this.setDecision(command.decisionId, "approved", viewer);
       case "decision.decline": return this.setDecision(command.decisionId, "declined", viewer);
       case "decision.undo": return this.setDecision(command.decisionId, "open", viewer);
@@ -558,6 +581,10 @@ export class World {
   }
 
   authorizeReplay(command: Command, result: CommandResult, viewer: Actor): void {
+    if (result.comment) {
+      this.commentPage(result.comment.page, viewer, true);
+      return;
+    }
     if (viewer.id === this.owner.id) return;
     const forbid = () => new Problem("forbidden", "This reader no longer has access to the original command.");
     if (viewer.membershipState === "invited") throw forbid();
@@ -608,6 +635,104 @@ export class World {
 
   private checkText(text: string): void {
     if (Array.from(text).length > 4000) throw new Problem("badRequest", "Text is limited to 4,000 characters.");
+  }
+
+  private commentPage(page: CommentPage, viewer: Actor, existing = false): CommentPageView | undefined {
+    if (!this.canReadComments(page, viewer)) throw new Problem("forbidden", "That page's comments are private.");
+    switch (page.kind) {
+      case "brief": return this.brief(viewer);
+      case "lane": {
+        if (existing && (!this.lanes.has(page.id) || this.removed.has(page.id))) return;
+        return this.visibleLane(page.id, viewer);
+      }
+      case "topic": return this.topicView(page.id, viewer, new URLSearchParams());
+      case "decisions": return this.queue(viewer);
+      case "decision": return this.decisionView(page.id, viewer);
+      case "drafts": return this.draftsView(viewer);
+      case "pulls": return this.pullsView();
+      case "manager": return this.manager(viewer);
+    }
+  }
+
+  private canReadComments(page: CommentPage, viewer: Actor): boolean {
+    if (viewer.id === this.owner.id) return true;
+    if (viewer.membershipState === "invited") return false;
+    if (page.kind === "topic") return this.fullTopic(page.id, viewer);
+    if (page.kind === "decision") return this.canOpenDecision(page.id, viewer);
+    if (page.kind === "lane") {
+      const lane = this.lanes.get(page.id);
+      return Boolean(lane?.topicId && this.fullTopic(lane.topicId, viewer));
+    }
+    return false;
+  }
+
+  private commentView(record: { thread: CommentView; source?: string }, page: CommentPageView | undefined): CommentView {
+    const { thread, source } = record;
+    return { ...thread, wordsChanged: source !== undefined && source !== commentWordsText(page, thread.target) };
+  }
+
+  private commentCommand(command: CommentCommand, viewer: Actor): Effect {
+    let record: { thread: CommentView; source?: string };
+    let page: CommentPageView | undefined;
+    if (command.type === "comment.create") {
+      page = this.commentPage(command.page, viewer);
+      const { target } = command;
+      const item = target.kind === "section" ? undefined : commentItemSource(page, target.item);
+      const source = commentWordsText(page, target);
+      if (!validCommentSelection(target)) throw new Problem("badRequest", "The word selection must match its UTF-16 range.");
+      if (target.kind !== "section" && !item) throw missing("item");
+      if (target.kind === "words" && source?.slice(target.words.start, target.words.end) !== target.words.quote) {
+        throw new Problem("conflict", "The selected words changed. Select them again.");
+      }
+      const lane = item?.laneId ? this.lanes.get(item.laneId) : undefined;
+      const manager = blankActor("Manager");
+      const lead = item?.owner?.kind === "agent" ? item.owner : lane?.lead;
+      const topic = command.page.kind === "topic" ? this.topics.get(command.page.id) : undefined;
+      const pageLane = command.page.kind === "lane" ? this.lanes.get(command.page.id) : undefined;
+      const crew = topic?.crew ?? (pageLane ? [pageLane.lead, ...pageLane.crew] : []);
+      const recipient = command.recipientId == null ? (lead?.kind === "agent" ? lead : manager) :
+        [manager, ...crew, ...(lead ? [lead] : [])].find(actor => actor.id === command.recipientId && actor.kind === "agent");
+      if (!recipient) throw missing("recipient");
+      record = {
+        thread: {
+          id: `c-${randomUUID()}`, page: command.page, target, author: viewer, recipient, at: this.now,
+          state: "open", messages: [], wordsChanged: false,
+        },
+        ...(source === undefined ? {} : { source }),
+      };
+    } else {
+      record = requireRecord(this.comments.get(command.commentId), "comment");
+      page = this.commentPage(record.thread.page, viewer, true);
+    }
+    const { thread } = record;
+    let changed = true;
+    if (command.type === "comment.create" || command.type === "comment.reply") {
+      if (!command.text.trim() || !command.text.isWellFormed()) throw new Problem("badRequest", "A comment message needs valid text.");
+      if (thread.state === "resolved") throw new Problem("conflict", "Reopen the comment before replying.");
+      thread.messages.push({ id: `cm-${randomUUID()}`, author: viewer, at: this.now, text: command.text });
+      this.comments.set(thread.id, record);
+      this.commentAnswers.push({
+        id: thread.id, due: Date.parse(this.now) + 350,
+        text: command.type === "comment.create" ? "I’ll check this." : "I’ll check that too.",
+      });
+    } else {
+      const state = command.type === "comment.resolve" ? "resolved" : "open";
+      changed = state !== thread.state;
+      thread.state = state;
+    }
+    return { ...done(changed ? [{ type: "comment.changed", page: thread.page, commentId: thread.id }] : []), comment: this.commentView(record, page) };
+  }
+
+  private answerComments(now: number): Event[] {
+    const events: Event[] = [];
+    while (this.commentAnswers[0] && this.commentAnswers[0].due <= now) {
+      const answer = this.commentAnswers.shift()!;
+      const thread = this.comments.get(answer.id)?.thread;
+      if (!thread || thread.state === "resolved") continue;
+      thread.messages.push({ id: `cm-${randomUUID()}`, author: thread.recipient, at: this.now, text: answer.text });
+      events.push({ type: "comment.changed", page: thread.page, commentId: thread.id });
+    }
+    return events;
   }
 
   private requireOwner(viewer: Actor): void {
@@ -3301,7 +3426,7 @@ export class World {
     const nextBrief = this.nextBrief(this.prefsOf(this.owner).briefsPerDay);
     const busyBefore = this.busyValue();
     this.now = at;
-    const events: Event[] = [];
+    const events = this.answerComments(now);
     if (Date.parse(nextBrief) <= now) {
       this.briefBase.at = nextBrief;
       events.push({ type: "brief.published" });
@@ -3496,6 +3621,7 @@ export class World {
 
   visibleEvent(event: Event, viewer: Actor): boolean {
     if (viewer.id === this.owner.id) return true;
+    if (event.type === "comment.changed") return this.canReadComments(event.page, viewer);
     if ("threadId" in event) {
       if (!this.canReadThread(event.threadId, viewer)) return false;
       const topicId = this.threadTopic(event.threadId);

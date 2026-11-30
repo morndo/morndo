@@ -34,6 +34,7 @@ export type Listener = {
   screen(workerId: string, text: string, at: number): void;
   messages(workerId: string, messages: Message[]): void;   // new messages, appended to what the watcher holds
   history(workerId: string, messages: Message[]): void;    // replaces what the watcher holds (a follow was rebuilt)
+  transcript?(workerId: string, messages: readonly Message[]): void; // new text for any lane, including a rebuilt follow
   // A message's files once their copies were made (they showed as pending): they replace that message's attachments.
   attachments?(workerId: string, messageId: string, attachments: Attachment[]): void;
   watching(): string | null;
@@ -245,6 +246,7 @@ export class ObservationService {
       const events = bodies.map(b => this.feed.append(b, now));
       for (const l of this.#listeners) {
         if (events.length) l.events(events);
+        if (l.transcript) for (const [id, messages] of newMessages) l.transcript(id, messages);
         const watching = l.watching();
         const s = watching === null ? undefined : changedScreens.get(watching);
         if (watching !== null && s !== undefined) l.screen(watching, s, now);

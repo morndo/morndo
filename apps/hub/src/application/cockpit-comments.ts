@@ -23,6 +23,15 @@ export type CommentDelivery = {
 };
 export type CommentEvent = Extract<Event, { type: "comment.changed" }>;
 type Refused = { ok: false; status: number; code: ErrorCode; detail: string };
+type Options = {
+  store: Store;
+  now: () => number;
+  author: Actor;
+  page: (page: CommentPage) => CommentPageView | undefined;
+  recipient: (page: CommentPage, target: CommentTarget, override?: string | null) => CommentDestination | undefined;
+  deliver: (delivery: CommentDelivery) => Promise<boolean>;
+  publish: (event: CommentEvent) => void;
+};
 
 const replyLine = /^\[reply ([a-z0-9][a-z0-9-]{0,199})\][ \t]+(?:(?:\[to (cm-[a-z0-9-]+)\])[ \t]+)?(\S.*)$/u;
 const hash = (text: string): string => createHash("sha256").update(text).digest("hex");
@@ -39,19 +48,11 @@ function deliveryText(comment: StoredComment, message: CommentMessage): string {
 }
 
 export class CockpitComments {
-  #options: {
-    store: Store;
-    now: () => number;
-    author: Actor;
-    page: (page: CommentPage) => CommentPageView | undefined;
-    recipient: (page: CommentPage, target: CommentTarget, override?: string | null) => CommentDestination | undefined;
-    deliver: (delivery: CommentDelivery) => Promise<boolean>;
-    publish: (event: CommentEvent) => void;
-  };
+  readonly #options: Options;
   #flushing: Promise<void> | undefined;
   #stopped = false;
 
-  constructor(options: CockpitComments["#options"]) {
+  constructor(options: Options) {
     this.#options = options;
   }
 
@@ -165,10 +166,15 @@ export class CockpitComments {
       if (!row || blocked.has(row.worker_id)) continue;
       const message = parseMessage(pending);
       const worker = row.worker_id && row.worker_name ? { id: row.worker_id, name: row.worker_name } : null;
-      const delivered = await this.#options.deliver({
-        id: `hub:comment:${message.id}`, worker, text: deliveryText(parseComment(row), message),
-        endpointId: pending.endpoint_id, sessionId: pending.session_id, createdAt: pending.created_at,
-      });
+      let delivered = false;
+      try {
+        delivered = await this.#options.deliver({
+          id: `hub:comment:${message.id}`, worker, text: deliveryText(parseComment(row), message),
+          endpointId: pending.endpoint_id, sessionId: pending.session_id, createdAt: pending.created_at,
+        });
+      } catch (error) {
+        log.error("could not deliver a cockpit comment", error);
+      }
       if (delivered) db.prepare("DELETE FROM cockpit_comment_outbox WHERE message_id = ?").run(message.id);
       else blocked.add(row.worker_id);
     }

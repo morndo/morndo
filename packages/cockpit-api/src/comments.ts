@@ -1,6 +1,6 @@
 import type {
   Actor, BriefView, Command, CommentItem, CommentPage, CommentTarget, CommentView,
-  DecisionQueueView, DecisionView, DraftsView, LaneView, PullsView, TopicView,
+  DecisionQueueView, DecisionView, DraftsView, LaneView, ManagerView, PullsView, TopicView,
 } from "./generated.ts";
 import { validate } from "./validate.ts";
 
@@ -37,7 +37,7 @@ export function validCommentSelection(target: CommentTarget): boolean {
 }
 
 export type CommentPageView =
-  | BriefView | TopicView | LaneView | DraftsView | PullsView | DecisionView | DecisionQueueView;
+  | BriefView | TopicView | LaneView | DraftsView | PullsView | DecisionView | DecisionQueueView | ManagerView;
 
 type CommentItemSource = { record: object; laneId?: string | null; owner?: Actor | null };
 
@@ -53,7 +53,9 @@ export function commentItemSource(view: CommentPageView | undefined, item: Comme
   switch (kind) {
     case "deal": {
       if (!("tasks" in view)) return;
-      const row = view.goal?.deals.find(deal => deal.target.id === id || deal.laneId === id);
+      const deals = view.goal?.deals ?? [];
+      const forLane = deals.filter(deal => deal.target.id === id || deal.laneId === id);
+      const row = deals.find(deal => deal.name === id) ?? (forLane.length === 1 ? forLane[0] : forLane.find(deal => deal.name === item.label));
       if (row) return { record: row, laneId: row.laneId };
       return;
     }
@@ -71,7 +73,7 @@ export function commentItemSource(view: CommentPageView | undefined, item: Comme
     }
     case "lane":
       if ("steps" in view && view.id === id) return { record: view, laneId: id, owner: view.lead };
-      if ("tasks" in view) {
+      if ("lanes" in view && Array.isArray(view.lanes)) {
         const row = view.lanes.find(lane => lane.id === id);
         if (row) return { record: row, laneId: id };
       }
@@ -103,7 +105,7 @@ export function commentItemSource(view: CommentPageView | undefined, item: Comme
       if ("proposer" in view && view.id === id) return { record: view, laneId: view.laneId, owner: view.proposer };
       const rows = "decisions" in view ? view.decisions : "items" in view ? view.items : [];
       const row = rows.find(row => row.id === id && "canDecide" in row);
-      if (row && "canDecide" in row) return { record: row, laneId: row.laneId, owner: row.proposer };
+      if (row && "canDecide" in row) return { record: row, laneId: "laneId" in row ? row.laneId : null, owner: row.proposer };
       return;
     }
     case "draft":

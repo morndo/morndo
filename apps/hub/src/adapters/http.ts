@@ -15,11 +15,12 @@ import { catchUp } from "../application/catchup.ts";
 import { chats, digest } from "../application/chats.ts";
 import { CockpitFeed, COCKPIT_PING_MS, COCKPIT_SOCKETS_PER_DEVICE, offerCockpitFrame, sidebarWorkerIds } from "../application/cockpit-feed.ts";
 import { appSignInQuery } from "../application/app-signin.ts";
-import { COCKPIT_CONTRACT_VERSION, cockpitErrorCode, cockpitLaneId, cockpitProblem } from "../application/cockpit.ts";
+import { COCKPIT_CONTRACT_VERSION, briefView, cockpitErrorCode, cockpitLaneId, cockpitProblem, decisionsView, laneView, openAskCount, owner, principalName } from "../application/cockpit.ts";
+import { CockpitComments } from "../application/cockpit-comments.ts";
 import { SessionCommands } from "../application/session-commands.ts";
 import { SessionLanes } from "../application/session-lanes.ts";
 import { FleetClient } from "@morndo/fleet-client";
-import type { ErrorCode } from "@morndo/cockpit-api";
+import { commentItemSource, type CommentPage, type CommentPageView, type ErrorCode } from "@morndo/cockpit-api";
 import { handleCockpit, writeCockpitError } from "./cockpit-routes.ts";
 import { relayCockpitSessions } from "./session-relay.ts";
 import type { PresenceService } from "../application/presence-service.ts";
@@ -56,7 +57,7 @@ import {
   AnswerBody, AppPairVerifyBody, AppStepUpBody, AppStepUpVerifyBody, AppTokenBody, BoardActionBody, BoardCreateBody, CancelBody, ClientFeedFrames, ClientTerminalFrames, EnginesSaveBody, IdentityProveBody,
   LinkDecisionBody, LIMITS as PROTO_LIMITS, MemoryInvalidateBody, MemoryRememberBody, NarrowCommand, PairCheckBody, PairOptionsBody, PasskeyVerifyBody, PolicyBody, PriorityCommand, PushSubscriptionBody,
   RevokeCommand, RoleCommand, RequestSignInBody, SendBody, SignInCodeBody, StartSignInBody, TranscriptionCancelBody, TranscriptionCreateBody, UPLOAD_NAME_HEADER, UpdatesApplyBody, UpdatesResumeBody, UpdatesRollbackBody, UsageForgetBody, UsageLeaseBody, UsageLimitBody, UsagePoolBody, UsageReadingsBody, UsageReportBody, UsageSeatClearBody,
-  decode, isSessionLaneId, isWorkerOrLegacyId, parseBody, type CommandKind, type FrameOf, type Output, type Schema,
+  decode, isSessionLaneId, isWorkerOrLegacyId, parseBody, parseSessionLaneId, type CommandKind, type FrameOf, type Output, type Schema,
 } from "@morndo/protocol";
 import { log } from "./log.ts";
 import { SCHEMA_VERSION } from "./migrations.ts";
@@ -259,13 +260,34 @@ export function startHttp(p: {
   // Session lanes over the fleet (ADR-0046): the roster's session lanes, their follows, the relay and the three lane
   // commands. Their start waits a moment for the fleet's first inventory, and then retries on its own: a fleet that
   // is late (a boot, a restart) is served once it answers.
-  const sessionLanes = config.fleetSocket ? new SessionLanes({ client: new FleetClient(config.fleetSocket, { log }), now: clock, managerWindow: config.managerWindow }) : null;
+  const sessionLanes = config.fleetSocket ? new SessionLanes({
+    client: new FleetClient(config.fleetSocket, { log }), now: clock, managerWindow: config.managerWindow,
+    onLine: (lane, line) => {
+      if (line.role === "agent") ingestCommentText(lane.laneId, lane.title, line.text, line.at);
+    },
+  }) : null;
   const sessionCommands = sessionLanes ? new SessionCommands(sessionLanes, clock) : null;
   const sessionsReady = sessionLanes ? sessionLanes.start() : Promise.resolve();
   if (sessionLanes) {
     observation.attachSessionLanes(sessionLanes);
     escalations.bindSessions(sessionLanes);
   }
+  // A lane lane.file opened a moment ago, before the next poll puts it on the roster (round 07).
+  const filedLane = (id: string) => {
+    const row = sessionLanes?.filedRow(id);
+    if (!row) return null;
+    return {
+      entry: {
+        id: workerId(row.id), name: row.name, location: row.location, node: row.node, offline: row.offline,
+        state: "quiet" as const, changedAt: clock(), title: null, lastMessageAt: null, needsYou: row.session.pending > 0, waitingOn: null,
+      },
+      session: row.session,
+    };
+  };
+  const cockpitLane = (id: string) => {
+    const entry = observation.snapshot().workers.find(entry => cockpitLaneId(entry.id) === id);
+    return entry ? { entry, session: observation.sessionOf(entry.id) } : filedLane(id);
+  };
   const buckets = {
     passkeyPerCaller: new RateLimiter(limits.passkeyPerCaller, clock), passkeyGlobal: new RateLimiter(limits.passkeyGlobal, clock),
     commands: new RateLimiter(limits.commands, clock), uploads: new RateLimiter(limits.uploads, clock), feedFrames: new RateLimiter(limits.feedFrames, clock),
@@ -599,6 +621,17 @@ export function startHttp(p: {
     if (!who) return;
     const { service } = p.board;
     if (path === "/api/agent/whoami" && method === "GET") return json(res, 200, { actor: who.actor, token: { id: who.token.id, name: who.token.name, role: who.token.role, scopes: who.token.scopes } });
+    if (path === "/api/agent/comments" && method === "POST") {
+      const { text } = await readJson(req);
+      if (typeof text !== "string" || !text.isWellFormed()) return json(res, 400, { error: "bad_request" });
+      if (who.actor.kind === "manager") comments.ingest(null, text, clock());
+      if (who.actor.kind === "worker" && who.token.name === who.actor.name && who.actor.name !== config.managerWindow) {
+        const name = who.actor.name;
+        const lane = observation.snapshot().workers.filter(lane => lane.name === name);
+        if (lane.length === 1 && lane[0] && !observation.conflicted(lane[0].id)) comments.ingest(lane[0].id, text, clock());
+      }
+      return json(res, 200, { ok: true });
+    }
     if (path.startsWith("/api/agent/decisions")) return agentDecisions(req, res, path, method, who.actor);
     // A job grant (ADR-0017 §6). The body names the lane, the class and a directory hash. It has no command.
     if (path === "/api/agent/jobs/grant" && method === "POST") {
@@ -729,19 +762,9 @@ export function startHttp(p: {
         now: clock,
         lanes: () => observation.snapshot().workers,
         sessionOf: id => observation.sessionOf(id),
-        // A lane lane.file opened a moment ago, before the next poll puts it on the roster (round 07).
-        sessionLane: id => {
-          const row = sessionLanes?.filedRow(id) ?? null;
-          if (!row) return null;
-          return {
-            entry: {
-              id: workerId(row.id), name: row.name, location: row.location, node: row.node, offline: row.offline,
-              state: "quiet", changedAt: clock(), title: null, lastMessageAt: null, needsYou: row.session.pending > 0, waitingOn: null,
-            },
-            session: row.session,
-          };
-        },
+        sessionLane: filedLane,
         command: (body, key) => sessionCommands?.run(body, key) ?? Promise.resolve({ ok: false as const, status: 400, code: "badRequest" as const, detail: "The hub does not carry out cockpit commands yet." }),
+        comments,
         managerWindow: config.managerWindow,
         asks: () => escalations.board().items,
         headers: secureHeaders(),
@@ -1277,6 +1300,71 @@ export function startHttp(p: {
   const cockpitPingMs = p.cockpitPingMs ?? COCKPIT_PING_MS;
   type CockpitConn = { ws: WebSocket; endpointId: string; alive: boolean; stop: () => void };
   const cockpitConns = new Set<CockpitConn>();
+  const offerCockpitEvent = (event: unknown) => {
+    const text = JSON.stringify(redactFeed(event));
+    for (const conn of cockpitConns) {
+      try { offerCockpitFrame(conn.ws, text); } catch { /* the socket is going away */ }
+    }
+  };
+  const principal = owner(principalName(config.officeName));
+  const manager = { ...principal, id: "manager", kind: "agent" as const, name: "Manager", shortName: "Manager" };
+  const managerDestination = { actor: manager, worker: null };
+  const namedManager = () => {
+    const lanes = observation.snapshot().workers.filter(lane => lane.name === config.managerWindow);
+    return lanes.length === 1 && lanes[0] && !observation.conflicted(lanes[0].id) ? lanes[0] : undefined;
+  };
+  function ingestCommentText(id: string, name: string, text: string, at: number) {
+    if (!text.includes("[reply ") || observation.conflicted(id)) return;
+    if (name === config.managerWindow && observation.snapshot().workers.some(lane => lane.name === name && lane.id !== id)) return;
+    try { comments.ingest(name === config.managerWindow ? null : id, text, at); }
+    catch (error) { log.error("could not ingest a comment reply", error); }
+  }
+  function commentPage(page: CommentPage): CommentPageView | undefined {
+    if (page.kind === "brief") return briefView(openAskCount(escalations.board().items), clock());
+    if (page.kind === "decisions") return decisionsView();
+    if (page.kind === "lane") {
+      const lane = cockpitLane(page.id);
+      if (lane) return laneView(lane.entry, principal.name, lane.session);
+    }
+  }
+  const comments = new CockpitComments({
+    store: p.store, now: clock, author: principal,
+    page: page => redactFeed(commentPage(page)) as CommentPageView | undefined,
+    recipient: (page, target, override) => {
+      if (override === "manager") return managerDestination;
+      const item = target.kind === "section" ? undefined : commentItemSource(commentPage(page), target.item);
+      const id = override ?? item?.laneId ?? (page.kind === "lane" && target.kind !== "section" ? page.id : undefined);
+      if (id === undefined) return managerDestination;
+      const lane = cockpitLane(id);
+      if (!lane || observation.conflicted(lane.entry.id)) return;
+      if (lane.entry.name === config.managerWindow) return managerDestination;
+      const lead = laneView(lane.entry, principal.name, lane.session).lead;
+      const name = lead.kind === "agent" ? lead.name : lane.entry.name;
+      return { actor: { ...lead, id, kind: "agent", name, shortName: name }, worker: { id: lane.entry.id, name: lane.entry.name } };
+    },
+    deliver: async delivery => {
+      if (heldNow()) return false;
+      const { id, worker, text, endpointId, sessionId, createdAt } = delivery;
+      const queue = p.queue;
+      if (!worker && queue) {
+        if (queue.view(id)) return true;
+        if (!queue.on) return false;
+        return (await queue.put({
+          deliveryId: id, kind: "command", escalationId: null, ask: null, choice: null,
+          endpointId, sessionId, requestId: id, queuedAt: createdAt,
+        }, text)).ok;
+      }
+      const lane = worker ? cockpitLane(cockpitLaneId(worker.id))?.entry : namedManager();
+      if (!lane || lane.offline || observation.conflicted(lane.id)) return false;
+      if (worker && (lane.id !== worker.id || lane.name !== worker.name)) return false;
+      const session = parseSessionLaneId(lane.id);
+      if (session) return (await sessionLanes?.op(session.node, "session.send", { sessionId: session.sessionId, text }, { key: id }))?.ok === true;
+      const result = await steering.sendComment(lane.id, id, text, { endpointId, sessionId }, createdAt);
+      return result.ok || result.problem === "duplicate";
+    },
+    publish: event => offerCockpitEvent(cockpitFeed.comment(event)),
+  });
+  const commentRetry = setInterval(() => void comments.flush(), 1000).unref();
   // The session relay's sockets, a kind of their own: the cockpit feed's frames never reach them (R1b).
   type RelayConn = { ws: WebSocket; endpointId: string; close: (code: number, reason: string) => void };
   const relayConns = new Set<RelayConn>();
@@ -1302,12 +1390,7 @@ export function startHttp(p: {
       try {
         const ids = sidebarWorkerIds(events);
         if (ids.length === 0) return;
-        for (const event of cockpitFeed.publish(ids)) {
-          const text = JSON.stringify(redactFeed(event));
-          for (const conn of cockpitConns) {
-            try { offerCockpitFrame(conn.ws, text); } catch { /* the socket is going away */ }
-          }
-        }
+        for (const event of cockpitFeed.publish(ids)) offerCockpitEvent(event);
       } catch (error) {
         log.error("cockpit feed failed", error);
       }
@@ -1315,6 +1398,13 @@ export function startHttp(p: {
     screen: () => {},
     messages: () => {},
     history: () => {},
+    transcript: (id, messages) => {
+      const lane = observation.snapshot().workers.find(worker => worker.id === id);
+      if (!lane) return;
+      for (const message of messages) {
+        if (message.author.kind === "agent" && message.kind === "text") ingestCommentText(id, lane.name, message.text, message.at);
+      }
+    },
     watching: () => null,
   });
 
@@ -1704,6 +1794,7 @@ export function startHttp(p: {
     close: () => new Promise<void>(resolve => {
       watch.stop();
       stopCockpitRoster();
+      clearInterval(commentRetry);
       clearInterval(sweep); clearInterval(remoteSweep);
       for (const c of conns) c.ws.terminate();
       for (const c of cockpitConns) { c.stop(); c.ws.terminate(); }
@@ -1712,7 +1803,7 @@ export function startHttp(p: {
       relayConns.clear();
       for (const c of remoteConns) c.ws.terminate();
       sessionLanes?.stop();
-      wss.close(); relayWss.close(); remoteWss.close(); server.close(() => resolve());
+      wss.close(); relayWss.close(); remoteWss.close(); server.close(() => { void comments.close().then(resolve); });
       // close() alone waits for a connection that hasn't sent its request yet (a browser's preconnect) until Node's
       // 60 s header timeout, so stopping the service hung a minute; at shutdown every connection goes
       // (https://nodejs.org/api/http.html#servercloseallconnections, Node 18.2+).

@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { realpathSync } from "node:fs";
 import type { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { commandErrors, contractVersion, validate, type Command, type UploadInput } from "@morndo/cockpit-api";
+import { commandErrors, contractVersion, isCommentCommand, validate, type Command, type UploadInput } from "@morndo/cockpit-api";
 import { WebSocketServer } from "ws";
 import { image } from "./artwork.ts";
 import { StandinAuth } from "./auth.ts";
@@ -191,6 +191,7 @@ export async function start(
           throw new Problem("forbidden", "Terminal lanes require --allow-terminal-lanes on the stand-in.");
         }
         const key = header(req.headers["idempotency-key"]);
+        if (isCommentCommand(command.type) && !key) throw new Problem("badRequest", "A comment command needs an Idempotency-Key.");
         const scope = command.type === "module.switch" && viewer.id === world.owner.id ? "owner" : `${world.module}:${viewer.id}`;
         const result = idempotency.run(scope, key, command, () => {
           if ("attachment" in command && command.attachment) {

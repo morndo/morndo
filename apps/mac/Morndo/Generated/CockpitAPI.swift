@@ -616,6 +616,22 @@ extension Cockpit {
         var topicId: TopicId
     }
 
+    struct CommandCommentCreate: Codable, Hashable, Sendable {
+        var page: CommentPage
+        var recipientId: PersonId? = nil
+        var target: CommentTarget
+        var text: String
+    }
+    struct CommandCommentReply: Codable, Hashable, Sendable {
+        var commentId: CommentId
+        var text: String
+    }
+    struct CommandCommentResolve: Codable, Hashable, Sendable {
+        var commentId: CommentId
+    }
+    struct CommandCommentReopen: Codable, Hashable, Sendable {
+        var commentId: CommentId
+    }
     struct CommandDecisionApprove: Codable, Hashable, Sendable {
         /// Identifier of the associated decision.
         var decisionId: DecisionId
@@ -838,6 +854,10 @@ extension Cockpit {
     }
     /// A user request accepted by the cockpit.
     enum Command: Codable, Hashable, Sendable {
+        case commentCreate(CommandCommentCreate)
+        case commentReply(CommandCommentReply)
+        case commentResolve(CommandCommentResolve)
+        case commentReopen(CommandCommentReopen)
         case decisionApprove(CommandDecisionApprove)
         case decisionDecline(CommandDecisionDecline)
         case decisionUndo(CommandDecisionUndo)
@@ -880,6 +900,10 @@ extension Cockpit {
         init(from decoder: any Decoder) throws {
             let tag = try decoder.container(keyedBy: TagKey.self).decode(String.self, forKey: .tag)
             switch tag {
+            case "comment.create": self = .commentCreate(try CommandCommentCreate(from: decoder))
+            case "comment.reply": self = .commentReply(try CommandCommentReply(from: decoder))
+            case "comment.resolve": self = .commentResolve(try CommandCommentResolve(from: decoder))
+            case "comment.reopen": self = .commentReopen(try CommandCommentReopen(from: decoder))
             case "decision.approve": self = .decisionApprove(try CommandDecisionApprove(from: decoder))
             case "decision.decline": self = .decisionDecline(try CommandDecisionDecline(from: decoder))
             case "decision.undo": self = .decisionUndo(try CommandDecisionUndo(from: decoder))
@@ -923,6 +947,18 @@ extension Cockpit {
         func encode(to encoder: any Encoder) throws {
             var container = encoder.container(keyedBy: TagKey.self)
             switch self {
+            case .commentCreate(let value):
+                try container.encode("comment.create", forKey: .tag)
+                try value.encode(to: encoder)
+            case .commentReply(let value):
+                try container.encode("comment.reply", forKey: .tag)
+                try value.encode(to: encoder)
+            case .commentResolve(let value):
+                try container.encode("comment.resolve", forKey: .tag)
+                try value.encode(to: encoder)
+            case .commentReopen(let value):
+                try container.encode("comment.reopen", forKey: .tag)
+                try value.encode(to: encoder)
             case .decisionApprove(let value):
                 try container.encode("decision.approve", forKey: .tag)
                 try value.encode(to: encoder)
@@ -1037,6 +1073,8 @@ extension Cockpit {
 
     /// Receipt and sequenced updates produced by an accepted command.
     struct CommandResult: Codable, Hashable, Sendable {
+        /// Updated thread, present for a comment command.
+        var comment: CommentView? = nil
         /// Events for this record.
         var events: [FeedEvent]
         /// Identifier of the associated lane.
@@ -1047,6 +1085,278 @@ extension Cockpit {
         var ok: Bool
         /// Receipt for this record.
         @Present var receipt: Receipt?
+    }
+
+    /// Identifier of a page comment.
+    struct CommentId: RawRepresentable, Codable, Hashable, Sendable, Comparable, ExpressibleByStringLiteral, CustomStringConvertible {
+        var rawValue: String
+        init(rawValue: String) { self.rawValue = rawValue }
+        init(_ rawValue: String) { self.rawValue = rawValue }
+        init(stringLiteral value: String) { self.rawValue = value }
+        init(from decoder: any Decoder) throws { rawValue = try decoder.singleValueContainer().decode(String.self) }
+        func encode(to encoder: any Encoder) throws { var container = encoder.singleValueContainer(); try container.encode(rawValue) }
+        var description: String { rawValue }
+        static func < (left: CommentId, right: CommentId) -> Bool { left.rawValue < right.rawValue }
+    }
+
+    /// An item as identified on its page.
+    struct CommentItem: Codable, Hashable, Sendable {
+        var kind: CommentItemKind
+        var id: String
+        /// The item's visible label when the comment was written.
+        var label: String
+    }
+
+    /// The kind of item shown on a commentable page.
+    enum CommentItemKind: Codable, Hashable, Sendable {
+        case deal
+        case task
+        case decision
+        case draft
+        case step
+        case chart
+        case pull
+        case briefLine
+        case lane
+        case check
+        case blocker
+        /// A value a newer hub sends that this reader does not know.
+        case unknown(String)
+
+        init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            switch value {
+            case "deal": self = .deal
+            case "task": self = .task
+            case "decision": self = .decision
+            case "draft": self = .draft
+            case "step": self = .step
+            case "chart": self = .chart
+            case "pull": self = .pull
+            case "briefLine": self = .briefLine
+            case "lane": self = .lane
+            case "check": self = .check
+            case "blocker": self = .blocker
+            default: self = .unknown(value)
+            }
+        }
+
+        func encode(to encoder: any Encoder) throws {
+            var container = encoder.singleValueContainer()
+            switch self {
+            case .deal: try container.encode("deal")
+            case .task: try container.encode("task")
+            case .decision: try container.encode("decision")
+            case .draft: try container.encode("draft")
+            case .step: try container.encode("step")
+            case .chart: try container.encode("chart")
+            case .pull: try container.encode("pull")
+            case .briefLine: try container.encode("briefLine")
+            case .lane: try container.encode("lane")
+            case .check: try container.encode("check")
+            case .blocker: try container.encode("blocker")
+            case .unknown(let value): try container.encode(value)
+            }
+        }
+    }
+
+    /// One turn by a person or agent, in the order it was added to the thread.
+    struct CommentMessage: Codable, Hashable, Sendable {
+        var id: CommentMessageId
+        var at: Timestamp
+        var author: Actor
+        var text: String
+    }
+
+    /// Identifier of a message in a comment thread.
+    struct CommentMessageId: RawRepresentable, Codable, Hashable, Sendable, Comparable, ExpressibleByStringLiteral, CustomStringConvertible {
+        var rawValue: String
+        init(rawValue: String) { self.rawValue = rawValue }
+        init(_ rawValue: String) { self.rawValue = rawValue }
+        init(stringLiteral value: String) { self.rawValue = value }
+        init(from decoder: any Decoder) throws { rawValue = try decoder.singleValueContainer().decode(String.self) }
+        func encode(to encoder: any Encoder) throws { var container = encoder.singleValueContainer(); try container.encode(rawValue) }
+        var description: String { rawValue }
+        static func < (left: CommentMessageId, right: CommentMessageId) -> Bool { left.rawValue < right.rawValue }
+    }
+
+    struct CommentPageBrief: Codable, Hashable, Sendable {
+    }
+    struct CommentPageManager: Codable, Hashable, Sendable {
+    }
+    struct CommentPageDrafts: Codable, Hashable, Sendable {
+    }
+    struct CommentPagePulls: Codable, Hashable, Sendable {
+    }
+    struct CommentPageDecisions: Codable, Hashable, Sendable {
+    }
+    struct CommentPageTopic: Codable, Hashable, Sendable {
+        var id: TopicId
+    }
+    struct CommentPageLane: Codable, Hashable, Sendable {
+        var id: LaneId
+    }
+    struct CommentPageDecision: Codable, Hashable, Sendable {
+        var id: DecisionId
+    }
+    /// A page with its own list of comments.
+    enum CommentPage: Codable, Hashable, Sendable {
+        case brief(CommentPageBrief)
+        case manager(CommentPageManager)
+        case drafts(CommentPageDrafts)
+        case pulls(CommentPagePulls)
+        case decisions(CommentPageDecisions)
+        case topic(CommentPageTopic)
+        case lane(CommentPageLane)
+        case decision(CommentPageDecision)
+
+        private enum TagKey: String, CodingKey { case tag = "kind" }
+
+        init(from decoder: any Decoder) throws {
+            let tag = try decoder.container(keyedBy: TagKey.self).decode(String.self, forKey: .tag)
+            switch tag {
+            case "brief": self = .brief(try CommentPageBrief(from: decoder))
+            case "manager": self = .manager(try CommentPageManager(from: decoder))
+            case "drafts": self = .drafts(try CommentPageDrafts(from: decoder))
+            case "pulls": self = .pulls(try CommentPagePulls(from: decoder))
+            case "decisions": self = .decisions(try CommentPageDecisions(from: decoder))
+            case "topic": self = .topic(try CommentPageTopic(from: decoder))
+            case "lane": self = .lane(try CommentPageLane(from: decoder))
+            case "decision": self = .decision(try CommentPageDecision(from: decoder))
+            default: throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "unknown CommentPage \(tag)"))
+            }
+        }
+
+        func encode(to encoder: any Encoder) throws {
+            var container = encoder.container(keyedBy: TagKey.self)
+            switch self {
+            case .brief(let value):
+                try container.encode("brief", forKey: .tag)
+                try value.encode(to: encoder)
+            case .manager(let value):
+                try container.encode("manager", forKey: .tag)
+                try value.encode(to: encoder)
+            case .drafts(let value):
+                try container.encode("drafts", forKey: .tag)
+                try value.encode(to: encoder)
+            case .pulls(let value):
+                try container.encode("pulls", forKey: .tag)
+                try value.encode(to: encoder)
+            case .decisions(let value):
+                try container.encode("decisions", forKey: .tag)
+                try value.encode(to: encoder)
+            case .topic(let value):
+                try container.encode("topic", forKey: .tag)
+                try value.encode(to: encoder)
+            case .lane(let value):
+                try container.encode("lane", forKey: .tag)
+                try value.encode(to: encoder)
+            case .decision(let value):
+                try container.encode("decision", forKey: .tag)
+                try value.encode(to: encoder)
+            }
+        }
+    }
+
+    enum CommentState: Codable, Hashable, Sendable {
+        case open
+        case resolved
+        /// A value a newer hub sends that this reader does not know.
+        case unknown(String)
+
+        init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            switch value {
+            case "open": self = .open
+            case "resolved": self = .resolved
+            default: self = .unknown(value)
+            }
+        }
+
+        func encode(to encoder: any Encoder) throws {
+            var container = encoder.singleValueContainer()
+            switch self {
+            case .open: try container.encode("open")
+            case .resolved: try container.encode("resolved")
+            case .unknown(let value): try container.encode(value)
+            }
+        }
+    }
+
+    struct CommentTargetItem: Codable, Hashable, Sendable {
+        var item: CommentItem
+    }
+    struct CommentTargetWords: Codable, Hashable, Sendable {
+        var item: CommentItem
+        var words: CommentWords
+    }
+    struct CommentTargetSection: Codable, Hashable, Sendable {
+        /// The section heading when the comment was written.
+        var label: String
+        var sectionId: String
+    }
+    /// What the comment points at, also usable when the item has since moved or changed.
+    enum CommentTarget: Codable, Hashable, Sendable {
+        case item(CommentTargetItem)
+        case words(CommentTargetWords)
+        case section(CommentTargetSection)
+
+        private enum TagKey: String, CodingKey { case tag = "kind" }
+
+        init(from decoder: any Decoder) throws {
+            let tag = try decoder.container(keyedBy: TagKey.self).decode(String.self, forKey: .tag)
+            switch tag {
+            case "item": self = .item(try CommentTargetItem(from: decoder))
+            case "words": self = .words(try CommentTargetWords(from: decoder))
+            case "section": self = .section(try CommentTargetSection(from: decoder))
+            default: throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "unknown CommentTarget \(tag)"))
+            }
+        }
+
+        func encode(to encoder: any Encoder) throws {
+            var container = encoder.container(keyedBy: TagKey.self)
+            switch self {
+            case .item(let value):
+                try container.encode("item", forKey: .tag)
+                try value.encode(to: encoder)
+            case .words(let value):
+                try container.encode("words", forKey: .tag)
+                try value.encode(to: encoder)
+            case .section(let value):
+                try container.encode("section", forKey: .tag)
+                try value.encode(to: encoder)
+            }
+        }
+    }
+
+    /// A comment with its complete thread. The first message is the original comment.
+    struct CommentView: Codable, Hashable, Sendable {
+        var id: CommentId
+        var at: Timestamp
+        var author: Actor
+        var messages: [CommentMessage]
+        var page: CommentPage
+        var recipient: Actor
+        var state: CommentState
+        var target: CommentTarget
+        /// The selected field changed or disappeared since the comment was created.
+        var wordsChanged: Bool
+    }
+
+    /// Words selected within a named text field on an item.
+    struct CommentWords: Codable, Hashable, Sendable {
+        /// Exclusive UTF-16 offset in the field.
+        var end: UInt32
+        var field: String
+        var quote: String
+        /// Inclusive UTF-16 offset in the field.
+        var start: UInt32
+    }
+
+    /// A page's comments, open first and newest first within each state.
+    struct CommentsView: Codable, Hashable, Sendable {
+        var items: [CommentView]
+        var page: CommentPage
     }
 
     /// Connection for the cockpit.
@@ -1522,6 +1832,11 @@ extension Cockpit {
         }
     }
 
+    /// Re-read the comment and its page list after a state or thread change.
+    struct EventCommentChanged: Codable, Hashable, Sendable {
+        var commentId: CommentId
+        var page: CommentPage
+    }
     struct EventDecisionChanged: Codable, Hashable, Sendable {
         /// Identifier of the associated decision.
         var decisionId: DecisionId
@@ -1668,6 +1983,7 @@ extension Cockpit {
     }
     /// A change notification delivered to cockpit readers.
     enum Event: Codable, Hashable, Sendable {
+        case commentChanged(EventCommentChanged)
         case decisionChanged(EventDecisionChanged)
         case laneFiled(EventLaneFiled)
         case laneChanged(EventLaneChanged)
@@ -1709,6 +2025,7 @@ extension Cockpit {
         init(from decoder: any Decoder) throws {
             let tag = try decoder.container(keyedBy: TagKey.self).decode(String.self, forKey: .tag)
             switch tag {
+            case "comment.changed": self = .commentChanged(try EventCommentChanged(from: decoder))
             case "decision.changed": self = .decisionChanged(try EventDecisionChanged(from: decoder))
             case "lane.filed": self = .laneFiled(try EventLaneFiled(from: decoder))
             case "lane.changed": self = .laneChanged(try EventLaneChanged(from: decoder))
@@ -1749,6 +2066,9 @@ extension Cockpit {
         func encode(to encoder: any Encoder) throws {
             var container = encoder.container(keyedBy: TagKey.self)
             switch self {
+            case .commentChanged(let value):
+                try container.encode("comment.changed", forKey: .tag)
+                try value.encode(to: encoder)
             case .decisionChanged(let value):
                 try container.encode("decision.changed", forKey: .tag)
                 try value.encode(to: encoder)
@@ -1877,6 +2197,11 @@ extension Cockpit {
         var runs: Int64
     }
 
+    /// Re-read the comment and its page list after a state or thread change.
+    struct FeedEventBodyCommentChanged: Codable, Hashable, Sendable {
+        var commentId: CommentId
+        var page: CommentPage
+    }
     struct FeedEventBodyDecisionChanged: Codable, Hashable, Sendable {
         /// Identifier of the associated decision.
         var decisionId: DecisionId
@@ -2022,6 +2347,7 @@ extension Cockpit {
         @Present var personId: PersonId?
     }
     enum FeedEventBody: Codable, Hashable, Sendable {
+        case commentChanged(FeedEventBodyCommentChanged)
         case decisionChanged(FeedEventBodyDecisionChanged)
         case laneFiled(FeedEventBodyLaneFiled)
         case laneChanged(FeedEventBodyLaneChanged)
@@ -2063,6 +2389,7 @@ extension Cockpit {
         init(from decoder: any Decoder) throws {
             let tag = try decoder.container(keyedBy: TagKey.self).decode(String.self, forKey: .tag)
             switch tag {
+            case "comment.changed": self = .commentChanged(try FeedEventBodyCommentChanged(from: decoder))
             case "decision.changed": self = .decisionChanged(try FeedEventBodyDecisionChanged(from: decoder))
             case "lane.filed": self = .laneFiled(try FeedEventBodyLaneFiled(from: decoder))
             case "lane.changed": self = .laneChanged(try FeedEventBodyLaneChanged(from: decoder))
@@ -2103,6 +2430,9 @@ extension Cockpit {
         func encode(to encoder: any Encoder) throws {
             var container = encoder.container(keyedBy: TagKey.self)
             switch self {
+            case .commentChanged(let value):
+                try container.encode("comment.changed", forKey: .tag)
+                try value.encode(to: encoder)
             case .decisionChanged(let value):
                 try container.encode("decision.changed", forKey: .tag)
                 try value.encode(to: encoder)
@@ -3562,6 +3892,32 @@ extension Cockpit {
         @Present var url: String?
     }
 
+    /// Where the Manager runs.
+    enum ManagerKind: Codable, Hashable, Sendable {
+        case window
+        case session
+        /// A value a newer hub sends that this reader does not know.
+        case unknown(String)
+
+        init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            switch value {
+            case "window": self = .window
+            case "session": self = .session
+            default: self = .unknown(value)
+            }
+        }
+
+        func encode(to encoder: any Encoder) throws {
+            var container = encoder.singleValueContainer()
+            switch self {
+            case .window: try container.encode("window")
+            case .session: try container.encode("session")
+            case .unknown(let value): try container.encode(value)
+            }
+        }
+    }
+
     /// Manager lane for the cockpit.
     struct ManagerLane: Codable, Hashable, Sendable {
         /// Stable identifier for this record.
@@ -3584,6 +3940,14 @@ extension Cockpit {
         @Present var topicId: TopicId?
         /// Topic name for this record.
         var topicName: String
+    }
+
+    /// The Manager's own lane, as the hub's roster has it.
+    struct ManagerRef: Codable, Hashable, Sendable {
+        /// Whether the Manager runs in a window or as a session.
+        var kind: ManagerKind
+        /// Cockpit id of the Manager's lane. A session Manager's lane reads at `/lanes/{id}` with its session.
+        var laneId: LaneId
     }
 
     /// The Manager’s triage queue and shared resources.
@@ -5168,6 +5532,8 @@ extension Cockpit {
         var groups: [SidebarGroup]
         /// Kind word for this record.
         var kindWord: String
+        /// The Manager's lane and where it runs. Added in 1.5.0; absent while the Manager has no lane.
+        var manager: ManagerRef? = nil
         /// Manager lanes for this record.
         var managerLanes: [SidebarLane]
         /// Pin limit for this record.

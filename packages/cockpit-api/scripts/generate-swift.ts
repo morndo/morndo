@@ -96,6 +96,7 @@ function scalar(shape: Shape, where: string): string {
       switch (shape.format) {
         case "int64": return "Int64";
         case "uint64": return "UInt64";
+        case "uint32": return "UInt32";
         case "uint16": return "UInt16";
         case "uint8": return "UInt8";
         case undefined: return "Int";
