@@ -88,8 +88,22 @@ fn login_shell(root: &Path) -> PathBuf {
     path
 }
 
-/// A daemon on `root/d` and `root/r`, with a real keeper and the scripted CLI. Its stderr goes to `root/daemon.err`.
+/// A daemon on `root/d` and `root/r`, with a real keeper and the scripted CLI, once its socket is there. Its stderr goes
+/// to `root/daemon.err`.
 pub fn start(root: &Path) -> Daemon {
+    let daemon = spawn(root);
+    let socket = root.join("r/sessiond.sock");
+    for _ in 0..200 {
+        if socket.exists() {
+            return daemon;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("the daemon never listened");
+}
+
+/// The daemon of [`start`], started and not waited for.
+pub fn spawn(root: &Path) -> Daemon {
     private(&root.join("d"));
     private(&root.join("r"));
     std::fs::create_dir_all(root.join("fake")).unwrap();
@@ -121,14 +135,7 @@ pub fn start(root: &Path) -> Daemon {
         .stderr(Stdio::from(errors))
         .spawn()
         .unwrap();
-    let daemon = Daemon(child);
-    for _ in 0..200 {
-        if socket.exists() {
-            return daemon;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    panic!("the daemon never listened");
+    Daemon(child)
 }
 
 pub struct Client {
