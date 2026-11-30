@@ -1,0 +1,75 @@
+{
+  "page": {
+    "kind": "topic",
+    "id": "partnerships"
+  },
+  "items": [
+    {
+      "id": "c-762210b4-622a-466a-b051-ae73e7acaf92",
+      "page": {
+        "kind": "topic",
+        "id": "partnerships"
+      },
+      "target": {
+        "kind": "item",
+        "item": {
+          "kind": "deal",
+          "id": "Brightmoor Retail",
+          "label": "Brightmoor Retail"
+        }
+      },
+      "author": {
+        "id": "mara-lind",
+        "name": "Mara Lind",
+        "shortName": "Mara",
+        "kind": "person",
+        "avatar": "M",
+        "role": "Head of GTM",
+        "state": null,
+        "word": null,
+        "text": null,
+        "skill": null,
+        "engine": null,
+        "record": null
+      },
+      "recipient": {
+        "id": "manager",
+        "name": "Manager",
+        "shortName": "Manager",
+        "kind": "agent",
+        "avatar": "M",
+        "role": null,
+        "state": null,
+        "word": null,
+        "text": null,
+        "skill": null,
+        "engine": null,
+        "record": null
+      },
+      "at": "2026-11-16T07:45:00.199Z",
+      "state": "open",
+      "messages": [
+        {
+          "id": "cm-e1172acb-670d-48fb-8406-0ce4db0cf8ab",
+          "author": {
+            "id": "mara-lind",
+            "name": "Mara Lind",
+            "shortName": "Mara",
+            "kind": "person",
+            "avatar": "M",
+            "role": "Head of GTM",
+            "state": null,
+            "word": null,
+            "text": null,
+            "skill": null,
+            "engine": null,
+            "record": null
+          },
+          "at": "2026-11-16T07:45:00.199Z",
+          "text": "Find out who owns partners there before the call."
+        }
+      ],
+      "wordsChanged": false
+    }
+  ]
+}
