@@ -1,5 +1,29 @@
 import SwiftUI
 
+/// The button that brings a scrolled-up view back to its end, at the view's foot: the chat's "Jump to latest" and a
+/// terminal's "Jump to bottom" are one button (a quiet small pill on the raised surface, with its shadow, 12 from the
+/// edge).
+struct JumpButton: View {
+    let title: String
+    let id: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.down").font(.system(size: 11, weight: .semibold)).accessibilityHidden(true)
+                Text(title)
+            }
+        }
+        .buttonStyle(PillButtonStyle(kind: .quiet, small: true))
+        .background(Capsule().fill(Palette.raised))
+        .shadow(color: .black.opacity(0.4), radius: 10, y: 4)
+        .padding(12)
+        .accessibilityLabel(title)
+        .accessibilityIdentifier(id)
+    }
+}
+
 enum TimelineFollow {
     /// Pin the end when new lines arrive, and when a card below the timeline covers the end the reader was following.
     static func pinToEnd(followsEnd: Bool, userScrolling: Bool, contentChanged: Bool, uncovered: Bool) -> Bool {
@@ -234,21 +258,10 @@ struct LaneTimeline: View {
         #endif
         .overlay(alignment: .bottom) {
             if !followsEnd {
-                Button {
+                JumpButton(title: "Jump to latest", id: "lane.jump") {
                     toNewest(ids)
                     position.scrollTo(edge: .bottom)
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "arrow.down").font(.system(size: 11, weight: .semibold)).accessibilityHidden(true)
-                        Text("Jump to latest")
-                    }
                 }
-                .buttonStyle(PillButtonStyle(kind: .quiet, small: true))
-                .background(Capsule().fill(Palette.raised))
-                .shadow(color: .black.opacity(0.4), radius: 10, y: 4)
-                .padding(12)
-                .accessibilityLabel("Jump to latest")
-                .accessibilityIdentifier("lane.jump")
             }
         }
     }
