@@ -105,6 +105,91 @@ enum Clock {
 
     /// A message's time on this Mac's clock.
     static func local(_ timestamp: Cockpit.Timestamp) -> String? {
-        timestamp.date?.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits).locale(Locale(identifier: "en_GB")))
+        timestamp.date.map(localTime)
+    }
+
+    /// "08:12": a moment on this Mac's clock.
+    static func localTime(_ date: Date) -> String {
+        date.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits).locale(Locale(identifier: "en_GB")))
+    }
+
+    /// When a lane opened, on the clock it is written in, against the hub's now: "today, 02:10", "yesterday, 18:40",
+    /// "Friday, 17:30", "20 Nov, 09:00".
+    static func openedWords(_ opened: Cockpit.Timestamp, now: Date) -> String? {
+        dayAndTime(opened, now: now).map { "\($0.day), \($0.time)" }
+    }
+
+    /// When a request was sent, as the mock-up writes it under the ask ("You to the Manager, Friday 17:30"): "today
+    /// 09:12", "yesterday 18:40", "Friday 17:30", "20 Nov 09:00".
+    static func askedWords(_ sent: Cockpit.Timestamp, now: Date) -> String? {
+        dayAndTime(sent, now: now).map { "\($0.day) \($0.time)" }
+    }
+
+    private static func dayAndTime(_ moment: Cockpit.Timestamp, now: Date) -> (day: String, time: String)? {
+        guard let wall = wall(moment), let time = hourMinute(moment) else { return nil }
+        var zoned = Calendar(identifier: .gregorian)
+        zoned.timeZone = TimeZone(secondsFromGMT: offset(moment)) ?? .gmt
+        let today = zoned.dateComponents([.year, .month, .day], from: now)
+        let n = Wall(year: today.year ?? 0, month: today.month ?? 0, day: today.day ?? 0, hour: 0, minute: 0)
+        let days = calendar.dateComponents([.day], from: date(wall), to: date(n)).day ?? 0
+        switch days {
+        case 0: return ("today", time)
+        case 1: return ("yesterday", time)
+        case 2...6: return (weekday(wall), time)
+        default: return ("\(wall.day) \(months[wall.month - 1])", time)
+        }
+    }
+
+    /// How many days ahead of the hub's now a moment falls, on the clock it is written in (0 today, 1 tomorrow).
+    static func daysAhead(_ moment: Cockpit.Timestamp, now: Date) -> Int? {
+        guard let wall = wall(moment) else { return nil }
+        var zoned = Calendar(identifier: .gregorian)
+        zoned.timeZone = TimeZone(secondsFromGMT: offset(moment)) ?? .gmt
+        let today = zoned.dateComponents([.year, .month, .day], from: now)
+        let n = Wall(year: today.year ?? 0, month: today.month ?? 0, day: today.day ?? 0, hour: 0, minute: 0)
+        return calendar.dateComponents([.day], from: date(n), to: date(wall)).day
+    }
+
+    /// A day in front of words that say when: "Today", "Tomorrow", "Thursday", "20 Nov".
+    static func dayWord(_ moment: Cockpit.Timestamp, days: Int) -> String {
+        guard let wall = wall(moment) else { return "" }
+        switch days {
+        case 0: return "Today"
+        case 1: return "Tomorrow"
+        case 2...6: return weekday(wall)
+        default: return "\(wall.day) \(months[wall.month - 1])"
+        }
+    }
+
+    /// "Thu 19 Nov"
+    static func shortDate(_ moment: Cockpit.Timestamp) -> String? {
+        wall(moment).map { "\(weekday($0).prefix(3)) \($0.day) \(months[$0.month - 1])" }
+    }
+
+    /// When the reader asked something, as the Manager's page lists it: "Today 06:55", "Yesterday 18:40", "Friday 09:30",
+    /// and older than a week its day and date ("Monday 19 October").
+    static func askedDay(_ moment: Cockpit.Timestamp, now: Date) -> String? {
+        guard let wall = wall(moment), let time = hourMinute(moment), let ahead = daysAhead(moment, now: now) else { return nil }
+        switch -ahead {
+        case ...0: return "Today \(time)"
+        case 1: return "Yesterday \(time)"
+        case 2...6: return "\(weekday(wall)) \(time)"
+        default: return longDay(moment)
+        }
+    }
+
+    /// When a step changed, on this Mac's clock, as a lane's steps say it beside who did it: "09:14" today, else
+    /// "yesterday", the weekday, or the date.
+    static func stepWhen(_ moment: Date, now: Date, calendar: Calendar = .current) -> String {
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: moment), to: calendar.startOfDay(for: now)).day ?? 0
+        switch days {
+        case ...0:
+            // The 24-hour clock the app writes every time on ("09:14"), whatever this Mac's region says.
+            return moment.formatted(Date.FormatStyle(locale: Locale(identifier: "en_GB"), calendar: calendar, timeZone: calendar.timeZone)
+                .hour(.twoDigits(amPM: .omitted)).minute(.twoDigits))
+        case 1: return "yesterday"
+        case 2...6: return weekdays[calendar.component(.weekday, from: moment) - 1]
+        default: return "\(calendar.component(.day, from: moment)) \(months[calendar.component(.month, from: moment) - 1])"
+        }
     }
 }

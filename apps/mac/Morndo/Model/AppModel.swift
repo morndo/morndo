@@ -42,26 +42,44 @@ final class AppModel {
     private(set) var sidebar: SidebarModel
     private(set) var brief: BriefModel
     private(set) var queue: QueueModel
+    private(set) var manager: ManagerModel
+    /// The open topic's or project's page, while one is open (look round 09).
+    private(set) var topic: TopicModel?
+    private(set) var drafts: DraftsModel
+    private(set) var skills: SkillsModel
+    private(set) var settings: SettingsModel
     private(set) var chat: ChatModel
     private(set) var palette: PaletteModel
     private(set) var decision: DecisionModel?
     private(set) var lane: LaneModel?
-    var newLaneOpen = false
-    private(set) var newLaneText = ""
-    /// Set when Start files a lane, so the sheet's dismissal can put the keyboard in that lane's composer.
-    private var armComposerOnSheetClose = false
     private var composerClaim = 0
     private(set) var workspace: Cockpit.WorkspaceView?
+    /// Everyone in the workspace (`/members`), when this reader may read it (only the owner may); empty otherwise.
+    private(set) var members: [Cockpit.Member] = []
     private(set) var connection: HubConnection = .connected
     private(set) var chatOpen = false
+    /// The chat kept as a sidebar beside the page, as the workspace's setting says (`chatMode`), until the hub says.
+    private var chatDockedHere: Bool?
+    /// The words of the brief's composer, and whether they are on their way to the hub.
+    var directionDraft = ""
+    /// What runs the lane the brief's composer files: Auto (the hub chooses), or one of the hub's models the lanes can run.
+    var directionEngine: PaletteEngine = .auto
+    private(set) var filingDirection = false
+    private(set) var directionFailure: String?
     private(set) var paletteOpen = false
     private(set) var toast: String?
+    /// The lane a receipt toast opens ("Open"), when it is about one.
+    private(set) var toastLane: Cockpit.LaneId?
     /// Said quietly when a link names a place the viewer may not open, or that is not there.
     private(set) var linkNotice: String?
     private(set) var linkCheckNotice: String?
     private(set) var sidebarWidth: Double
     var sidebarVisible = true
     var addressSheetOpen = false
+    /// What started the latest move of a panel (the sidebar, the chat): a key snaps it, a click eases it (LD7).
+    private(set) var panelTrigger: Motion.Trigger = .click
+    /// Reads what started the change being made now (the event AppKit is handling); a test sets its own.
+    @ObservationIgnored var input: @MainActor () -> Motion.Trigger = { Motion.Trigger.current() }
 
     private struct LinkRequest {
         let id = UUID()
@@ -113,6 +131,10 @@ final class AppModel {
         sidebar = SidebarModel(hub: offline)
         brief = BriefModel(hub: offline)
         queue = QueueModel(hub: offline)
+        manager = ManagerModel(hub: offline)
+        drafts = DraftsModel(hub: offline)
+        skills = SkillsModel(hub: offline)
+        settings = SettingsModel(hub: offline)
         chat = ChatModel(hub: offline)
         palette = PaletteModel(hub: offline)
         if !options.resetState, let saved = store.string(for: .module), let module = Module(rawValue: saved) { self.module = module }
@@ -138,7 +160,6 @@ final class AppModel {
     private func connect(_ module: Module) {
         lane?.close()
         lane = nil
-        newLaneOpen = false
         subscription?.cancel()
         subscription = nil
         hub.actionKeys.observeUnreachable(nil)
@@ -161,10 +182,16 @@ final class AppModel {
         sidebar = SidebarModel(hub: next)
         brief = BriefModel(hub: next)
         queue = QueueModel(hub: next)
+        manager = ManagerModel(hub: next)
+        drafts = DraftsModel(hub: next)
+        skills = SkillsModel(hub: next)
+        settings = SettingsModel(hub: next)
+        topic = nil
         chat = ChatModel(hub: next)
-        palette = PaletteModel(hub: next)
+        palette = PaletteModel(hub: next, module: module)
         decision = nil
         workspace = nil
+        members = []
         workspaceReadFailure = nil
         feedUpgradeStatus = nil
         connection = .connected
@@ -174,6 +201,12 @@ final class AppModel {
         cursor = 0
         chatOpen = false
         paletteOpen = false
+        // The brief's composer starts fresh: a filing running for the old session never touches this one.
+        filingDirection = false
+        directionFailure = nil
+        directionDraft = ""
+        directionEngine = .auto
+        chatDockedHere = nil
     }
 
     func start() async {
@@ -232,13 +265,29 @@ final class AppModel {
 
     // MARK: Reading
 
+    /// The workspace's people, to name who answered or wrote: the reader and the members.
+    var people: PersonNames { PersonNames(me: workspace?.me, members: members) }
+
+    private func loadMembers() async {
+        let session = self.session
+        guard let view = try? await hub.read(Cockpit.MembersView.self, "/members"), self.session == session else { return }
+        members = view.items
+    }
+
     private func loadWorkspace() async {
+        // The members come on their own: the first reads, and the feed that follows them, keep their pace.
+        Task { await self.loadMembers() }
         let session = self.session
         do {
             let next = try await hub.read(Cockpit.WorkspaceView.self, "/workspace")
             guard self.session == session else { return }
             workspace = next
             workspaceReadFailure = nil
+            if chatDocked && !chatOpen {
+                chat.open(page)
+                chatOpen = true
+                Task { await chat.load() }
+            }
         } catch {
             guard self.session == session else { return }
             workspaceReadFailure = (error as? HubFailure) ?? .unreachable("workspace read failed")
@@ -250,8 +299,14 @@ final class AppModel {
         var views: FeedRouter.Views = chatOpen ? [.thread] : []
         switch page {
         case .brief: views.insert(.brief)
-        case .decide: views.insert(.queue)
+        // The Decide list's cards take their words from the brief.
+        case .decide: views.formUnion([.queue, .brief])
         case .decision: views.insert(.decision)
+        case .manager: views.insert(.manager)
+        case .topic: views.insert(.topic)
+        case .drafts: views.insert(.drafts)
+        case .skills: views.insert(.skills)
+        case .settings: views.insert(.settings)
         default: break
         }
         await refresh(views)
@@ -286,11 +341,19 @@ final class AppModel {
         var tasks: [Task<Void, Never>] = []
         if views.contains(.sidebar) { tasks.append(request(.sidebar) {
             async let sidebar: Void = self.sidebar.load()
+            // Members changing comes to the sidebar (FeedRouter); the names follow.
+            async let members: Void = self.loadMembers()
             await self.lane?.load()
             await sidebar
+            await members
         }) }
         if views.contains(.brief) { tasks.append(request(.brief) { await self.brief.load() }) }
         if views.contains(.queue), page == .decide { tasks.append(request(.queue) { await self.queue.load() }) }
+        if views.contains(.manager), page == .manager { tasks.append(request(.manager) { await self.manager.load() }) }
+        if views.contains(.topic), let topic { tasks.append(request(.topic) { await topic.load() }) }
+        if views.contains(.drafts), page == .drafts { tasks.append(request(.drafts) { await self.drafts.load() }) }
+        if views.contains(.skills), page == .skills { tasks.append(request(.skills) { await self.skills.load() }) }
+        if views.contains(.settings), page == .settings { tasks.append(request(.settings) { await self.settings.load() }) }
         if views.contains(.decision), decision != nil { tasks.append(request(.decision) { await self.decision?.load() }) }
         if views.contains(.thread), chatOpen { tasks.append(request(.thread) { await self.chat.load() }) }
         if views.contains(.workspace) { tasks.append(request(.workspace) { await self.loadWorkspace() }) }
@@ -512,7 +575,8 @@ final class AppModel {
         closeOverlays()
         lane?.close()
         if case .lane(let id) = next {
-            let opened = LaneModel(hub: hub, id: id) { [weak self] in self?.laneUnavailable($0) }
+            let opened = LaneModel(hub: hub, id: id, onUnavailable: { [weak self] in self?.laneUnavailable($0) },
+                                   people: { [weak self] in self?.people ?? PersonNames() })
             if let kept = keptDrafts[id] { opened.draft = kept }
             lane = opened
         } else {
@@ -522,6 +586,11 @@ final class AppModel {
             if decision?.id != id { decision = DecisionModel(hub: hub, id: id) }
         } else {
             decision = nil
+        }
+        if case .topic(let id) = next {
+            if topic?.id != id { topic = TopicModel(hub: hub, id: id) }
+        } else {
+            topic = nil
         }
     }
 
@@ -544,9 +613,16 @@ final class AppModel {
     }
 
     private func closeOverlays() {
-        chatOpen = false
+        if chatOpen || chatDocked { notePanelMove() }
         paletteOpen = false
-        newLaneOpen = false
+        // A chat kept as a sidebar stays, on the new page's thread.
+        if chatDocked {
+            chat.open(page)
+            chatOpen = true
+            Task { await chat.load() }
+        } else {
+            chatOpen = false
+        }
     }
 
     /// A pin: a page, a skill macro (opens New lane with the skill filled in), or a link.
@@ -561,35 +637,146 @@ final class AppModel {
 
     var breadcrumb: [String] {
         switch page {
+        // "Brief / Monday 16 November": the edition's day, on the workspace's clock.
+        case .brief: ["Brief"] + (brief.view.flatMap { Clock.longDay($0.at) }.map { [$0] } ?? [])
         case .decision: decision?.breadcrumb ?? ["Decide", "Decision"]
-        case .topic(let id): [module.name, sidebar.view?.groups.first(where: { $0.id == id })?.name ?? page.title]
-        case .lane(let id): [module.name, sidebar.view?.groups.flatMap(\.lanes).first(where: { $0.id == id })?.title ?? page.title]
+        // "Partnerships / Big-brand partners": the topic, then what it is about (its crumb), as the mock-up says it.
+        case .topic(let id): topicCrumb(id)
+        // "Drafts / 4 waiting in your mail", "Skills / Skills and setup", "Settings / Workspace".
+        case .drafts: ["Drafts"] + (drafts.view.map { [DraftWords.crumb($0.count)] } ?? [])
+        case .skills: ["Skills", "Skills and setup"]
+        case .settings: ["Settings", "Workspace"]
+        // "Partnerships / Outreach, wave 2: retail": the lane's topic (or the Manager), then its short title.
+        case .lane(let id): [laneTopic(id) ?? "Manager", laneTitle(id) ?? page.title]
+        // "Manager / Everything in motion", as the mock-up's page says where it is.
+        case .manager: ["Manager", "Everything in motion"]
         default: [module.name, page.title]
         }
     }
 
+    /// A topic's page in the breadcrumb: its name, then its crumb once the page is read.
+    private func topicCrumb(_ id: Cockpit.TopicId) -> [String] {
+        let name = topic?.view?.name ?? sidebar.view?.groups.first(where: { $0.id == id })?.name ?? page.title
+        guard let crumb = topic?.view?.crumb, !crumb.isEmpty else { return [name] }
+        return [name, crumb]
+    }
+
+    /// The topic a lane is filed under, as the sidebar names it.
+    func laneTopic(_ id: Cockpit.LaneId) -> String? {
+        sidebar.view?.groups.first { $0.lanes.contains { $0.id == id } }?.name
+    }
+
+    /// A lane's title as its page shows it: the open lane's own, else the sidebar's, cut short the same way.
+    func laneTitle(_ id: Cockpit.LaneId) -> String? {
+        if let lane, lane.id == id, lane.view != nil { return lane.title }
+        let row = sidebar.view.flatMap { tree in (tree.managerLanes + tree.groups.flatMap(\.lanes)).first { $0.id == id } }
+        return row.map { LaneTitle.short($0.title) }
+    }
+
     // MARK: Chat and palette
 
+    /// The sidebar's button and ⌃⌘S: it goes, or comes back.
+    func toggleSidebar() {
+        notePanelMove()
+        sidebarVisible.toggle()
+    }
+
+    /// Notes what started the panel move being made now, for the views' motion: a key snaps, a click eases (LD7).
+    private func notePanelMove() {
+        let trigger = input()
+        if panelTrigger != trigger { panelTrigger = trigger }
+    }
+
+    /// Whether the chat stays open as a sidebar beside the page (the mock-up's "Keep as a sidebar").
+    var chatDocked: Bool { chatDockedHere ?? (workspace?.chatMode == .sidebar) }
+
+    /// Keeps the chat as a sidebar, or lets it float again; the workspace remembers the choice.
+    func setChatDocked(_ docked: Bool) {
+        notePanelMove()
+        chatDockedHere = docked
+        if docked {
+            paletteOpen = false
+            chat.open(page)
+            chatOpen = true
+            Task { await chat.load() }
+        }
+        let current = session
+        Task {
+            do {
+                _ = try await hub.send(.prefsSet(.init(chatMode: docked ? .sidebar : .floating)))
+            } catch {
+                guard current == session else { return }
+                show(toast: (error as? HubFailure)?.words(record: "setting") ?? "The hub cannot be reached.")
+            }
+            guard current == session else { return }
+            chatDockedHere = nil
+            await refresh(.workspace)
+        }
+    }
+
     func toggleChat() {
+        notePanelMove()
         if chatOpen { chatOpen = false; return }
+        #if DEBUG
+        if conversationLane?.attached == true { PerfProbe.begin(.chatOpen) }
+        #endif
         paletteOpen = false
         chat.open(page)
+        chat.stopChange(focus: false)
         chatOpen = true
         Task { await chat.load() }
+        // On a coding-agent lane the chat is the lane's conversation: its composer takes the keyboard, as the chat's does.
+        if conversationLane != nil { scheduleComposerFocus() }
     }
 
-    func closeChat() { chatOpen = false }
+    /// The open lane when the chat holds its conversation: a lane run by a coding agent (look round 06, LD2a). Other
+    /// pages, a lane without a session and a terminal lane keep the hub's thread in the chat.
+    var conversationLane: LaneModel? { lane.flatMap { $0.converses ? $0 : nil } }
 
-    /// Opens the chat on the thread of a page (the decision page's "Change something").
-    func openChat(on place: Page) {
+    /// The page's "Answer in the chat": the chat opens (floating, or kept as a sidebar as the workspace keeps it) on the
+    /// lane's conversation at its newest, with the first open ask in view. The page never answers an ask itself.
+    func answerInChat() {
+        guard let lane = conversationLane else { return }
         paletteOpen = false
-        chat.open(place)
+        if !chatOpen {
+            notePanelMove()
+            chat.open(page)
+            chat.stopChange(focus: false)
+            chatOpen = true
+            Task { await chat.load() }
+        }
+        lane.requestAnswer()
+    }
+
+    /// The chat's width kept as a sidebar: the workspace's (`--chat-w`), or on a coding-agent lane at least the width its
+    /// conversation needs while the window keeps the page's minimum beside it (`room`: the page and the chat together).
+    func dockedChatWidth(room: CGFloat? = nil) -> CGFloat {
+        ChatWidth.docked(lane: conversationLane != nil, workspace: CGFloat(workspace?.layout.chatWidth ?? 380), room: room)
+    }
+
+    func closeChat() {
+        notePanelMove()
+        if chatDocked { setChatDocked(false) }
+        chatOpen = false
+    }
+
+    /// The decision page's Change something: the decision's chat beside the decision (kept as a sidebar, or floating with
+    /// the decide bar ending left of it), its composer writing the decision's change request, with the keyboard.
+    func changeSomething(on decision: DecisionModel) {
+        notePanelMove()
+        decision.dismissFailure()
+        paletteOpen = false
+        chat.open(decision.page)
+        chat.startChange(decision.id)
         chatOpen = true
         Task { await chat.load() }
     }
 
+    /// New lane: the palette, from the sidebar's row, ⌘K or a skill's pin (its command filled in). On a topic's page
+    /// it starts with that topic chosen.
     func openPalette(query: String = "") {
-        palette.query = query
+        let topic: Cockpit.TopicId? = if case .topic(let id) = page { id } else { nil }
+        palette.open(query: query, topic: topic, groups: sidebar.view?.groups ?? [])
         paletteOpen = true
         Task { await palette.load() }
     }
@@ -604,51 +791,84 @@ final class AppModel {
     @discardableResult
     func escape() -> Bool {
         if paletteOpen { paletteOpen = false; return true }
-        if chatOpen { chatOpen = false; return true }
+        if chatOpen && !chatDocked { notePanelMove(); chatOpen = false; return true }
         return false
     }
 
-    /// Return in the palette.
-    func runPalette() async {
-        let rows = palette.visibleRows
-        if !rows.indices.contains(palette.selection) || rows[palette.selection].action == .newLane {
-            openNewLane(text: palette.query)
-            return
-        }
-        let outcome = await palette.run()
+    /// Return in the palette, or a click on one of its rows. A lane filed (or a skill run) is said in a receipt with a
+    /// way to open it, and the palette stays open for the next one: Escape closes it.
+    func runPalette(row: String? = nil) async {
+        let current = session
+        let outcome = if let row { await palette.run(row: row) } else { await palette.run() }
+        guard current == session else { return }
         switch outcome {
         case .filed, .ranSkill:
-            paletteOpen = false
-            if let receipt = palette.receipt { show(toast: receipt) }
+            show(toast: palette.receipt.map(receiptWords) ?? "Filed as its own lane. It shows in the sidebar.", lane: palette.filedLane)
             await refresh([.sidebar, .brief])
-        case .pickedEngine, .needsWords, .failed, .busy:
+        case .choseEngine, .choseTopic, .needsWords, .failed, .busy, .unavailable, .noSkill:
             break
         }
     }
 
-    func openNewLane(text: String = "") {
-        armComposerOnSheetClose = false
-        paletteOpen = false
-        newLaneText = text
-        newLaneOpen = true
-    }
-
-    /// The new-lane sheet finished closing. When Start filed the lane, the keyboard belongs in its composer.
-    func composerAfterSheet() {
-        guard armComposerOnSheetClose else { return }
-        armComposerOnSheetClose = false
-        scheduleComposerFocus()
-    }
-
-    func fileLane(text: String, topic: Cockpit.TopicId?, engine: Cockpit.SessionEngine) async throws {
+    /// The brief's composer: the words become a lane, filed where they belong, as the palette files them.
+    func fileDirection() async {
+        let text = directionDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !filingDirection else { return }
         let current = session
-        let result = try await hub.send(.laneFile(.init(engine: engine, model: palette.engine, text: text, topicId: topic)))
-        guard current == session else { return }
-        guard let id = result?.laneId else { throw HubFailure.undecodable("lane.file") }
+        filingDirection = true
+        directionFailure = nil
+        defer { if current == session { filingDirection = false } }
+        do {
+            guard let command = PaletteModel.laneCommand(engine: directionEngine, text: text, topic: nil) else {
+                directionFailure = "\(directionEngineName) does not run in lanes yet. Choose another."
+                return
+            }
+            let result = try await hub.send(.laneFile(command))
+            guard current == session else { return }
+            if directionDraft.trimmingCharacters(in: .whitespacesAndNewlines) == text { directionDraft = "" }
+            show(toast: result?.receipt.map(receiptWords) ?? "Filed. It shows in the sidebar.")
+            await refresh([.sidebar, .brief])
+        } catch {
+            guard current == session else { return }
+            directionFailure = (error as? HubFailure)?.words(record: "lane") ?? "The hub cannot be reached."
+        }
+    }
+
+    func dismissDirectionFailure() { directionFailure = nil }
+
+    /// The models the brief's composer offers, as the palette does.
+    var directionChoices: [PaletteModel.EngineChoice] { PaletteModel.engineChoices(of: chat.engines) }
+
+    /// The chosen engine's name, for the composer's menu.
+    var directionEngineName: String {
+        switch directionEngine {
+        case .auto: "Auto"
+        case .terminal: "Terminal"
+        case .model(let id): chat.engines.first { $0.id == id }?.name ?? id.rawValue
+        }
+    }
+
+    /// A choice of the composer's menu; one the lanes cannot run chooses nothing.
+    func chooseDirectionEngine(_ choice: PaletteModel.EngineChoice) {
+        guard choice.enabled else { return }
+        directionEngine = choice.engine
+    }
+
+    /// "Filed under Partnerships. Sender leads."
+    private func receiptWords(_ receipt: Cockpit.Receipt) -> String {
+        if let place = receipt.filedUnder, place.kind == .topic, let id = place.id,
+           let topic = sidebar.view?.groups.first(where: { $0.id.rawValue == id })?.name {
+            return "Filed under \(topic). \(receipt.lead.shortName) leads."
+        }
+        return "Filed. The Manager keeps it until it knows where it belongs."
+    }
+
+    /// The receipt's Open: the lane it filed, with the keyboard in its composer.
+    func openToastLane() {
+        guard let id = toastLane else { return }
+        dismissToast()
         navigate(to: .lane(id))
-        armComposerOnSheetClose = true
         scheduleComposerFocus()
-        await refresh([.sidebar, .brief])
     }
 
     private func scheduleComposerFocus() {
@@ -676,16 +896,20 @@ final class AppModel {
         return (tree.managerLanes + tree.groups.flatMap(\.lanes)).filter(Self.needsYou)
     }
 
-    func show(toast text: String) {
+    func show(toast text: String, lane: Cockpit.LaneId? = nil) {
         toast = text
+        toastLane = lane
         toastTask?.cancel()
         toastTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(5))
-            if !Task.isCancelled { self?.toast = nil }
+            try? await Task.sleep(for: .seconds(lane == nil ? 5 : 8))
+            if !Task.isCancelled { self?.toast = nil; self?.toastLane = nil }
         }
     }
 
-    func dismissToast() { toast = nil }
+    func dismissToast() {
+        toast = nil
+        toastLane = nil
+    }
 
     // MARK: Sidebar width
 

@@ -1,27 +1,32 @@
 import Charts
 import SwiftUI
 
-/// Decide: the queue of what waits for this reader (docs/design/cockpit/ui-inventory.md, section 8).
+/// Decide: the queue of what waits for this reader (docs/design/cockpit/ui-inventory.md, section 8), as the mock-up's
+/// "Yours to decide" card draws it (look round 07, `#decide-sub`): its name, "4 open · about 10 minutes" and the count
+/// on the left; each decision with its topic, when it is due and why it is yours, its title and what it is about, then
+/// Open brief and Approve. The list is the hub's queue; a decision's card words come from the brief, which carries them.
 struct DecidePage: View {
     let model: AppModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.Space.sp7) {
-            VStack(alignment: .leading, spacing: Tokens.Space.sp2) {
-                Text("Decide").style(Styles.h1).accessibilityAddTraits(.isHeader)
-                Text(summary).style(Styles.prose)
-                    .accessibilityIdentifier("decide.summary")
-            }
             if let failure = model.queue.failure, model.queue.view == nil {
                 Prose(text: failure)
             }
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(model.queue.items, id: \.id) { item in
-                    QueueRow(item: item) { model.navigate(to: Page(target: item.target)) }
+            BriefCard(first: true, title: "Yours to decide", sub: summary, subId: "decide.summary", icon: "decide", number: "\(model.queue.openCount)") {
+                VStack(alignment: .leading, spacing: 0) {
+                    if model.queue.view != nil, model.queue.items.isEmpty {
+                        Text("Nothing waits for you.").style(Styles.prose)
+                    }
+                    ForEach(Array(model.queue.items.enumerated()), id: \.element.id) { index, item in
+                        DecideItem(model: model, item: item, card: model.brief.view?.decisions.first { $0.id == item.id })
+                            .padding(.top, index == 0 ? 0 : Tokens.Space.sp6)
+                            .padding(.bottom, index == model.queue.items.count - 1 ? 0 : Tokens.Space.sp6)
+                    }
                 }
             }
         }
-        .frame(maxWidth: 832, alignment: .leading)
+        .frame(maxWidth: 940, alignment: .leading)
         .padding(.horizontal, 36)
         .padding(.top, Tokens.Space.sp8)
         .padding(.bottom, Tokens.Space.sp7)
@@ -29,48 +34,102 @@ struct DecidePage: View {
         .landmark("decide.page", label: "Decide")
     }
 
+    /// "4 open · about 10 minutes" (the brief's reading time of its open decisions), or the all-clear.
     private var summary: String {
         guard model.queue.view != nil else { return "" }
-        return model.queue.openCount == 0 ? "All decided. Nothing waits for you." : "\(model.queue.openCount) open"
+        if model.queue.openCount == 0 { return "All decided. Nothing waits for you." }
+        if let brief = model.brief.view, Int(brief.openCount) == model.queue.openCount, brief.minutes > 0 {
+            return BriefModel.headline(open: model.queue.openCount, minutes: Int(brief.minutes))
+        }
+        return "\(model.queue.openCount) open"
     }
 }
 
-private struct QueueRow: View {
+/// One decision of the list (`.item.decision`): what it is (opening it), then Open brief and Approve while it is open, or
+/// where it stands once it is settled.
+private struct DecideItem: View {
+    let model: AppModel
     let item: Cockpit.QueueItem
-    let action: () -> Void
+    /// The brief's card of the same decision: when it is due, why it is yours, what it is about.
+    let card: Cockpit.BriefDecision?
 
     var body: some View {
-        Button(action: action) {
-            HoverReader { hovering in
-                HStack(alignment: .firstTextBaseline, spacing: Tokens.Space.sp3) {
-                    VStack(alignment: .leading, spacing: Tokens.Space.sp1) {
-                        HStack(spacing: 6) {
-                            Text(item.topicName).style(Styles.source)
-                            if let proposer = item.proposer {
-                                Text("\u{B7}").foregroundStyle(Palette.muted)
-                                Text(proposer.name)
-                            }
-                            if !item.canDecide {
-                                Text("\u{B7}").foregroundStyle(Palette.muted)
-                                Text("You may read this one")
-                            }
-                        }
-                        .style(Styles.meta)
-                        Text(item.title).style(Styles.itemTitle).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
+            Button { model.navigate(to: Page(target: item.target)) } label: {
+                VStack(alignment: .leading, spacing: Tokens.Space.sp1) {
+                    meta
+                    Text(item.title).style(Styles.itemTitle).multilineTextAlignment(.leading)
+                        .lineBox(size: Tokens.FontSize.fsTitle, multiple: Tokens.LineHeight.lhSnug)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let context = card?.context, !context.isEmpty {
+                        Text(context).style(Styles.prose).multilineTextAlignment(.leading)
+                            .lineBox(size: Tokens.FontSize.fsLg, multiple: Tokens.LineHeight.lhRead)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    Spacer(minLength: 12)
-                    stateChip
-                    IconView(name: "right", size: 14).foregroundStyle(Palette.muted)
                 }
-                .padding(.horizontal, 14).padding(.vertical, 14)
-                .background(RoundedRectangle(cornerRadius: Tokens.Radius.rMd).fill(hovering ? Palette.surface : .clear))
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
+                .opacity(item.state == .open ? 1 : 0.5)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(item.title)
+            .accessibilityValue(stateWord)
+            .accessibilityIdentifier("decide.item.\(item.id)")
+            acts.padding(.top, 2)
+        }
+    }
+
+    /// The topic, when it is due (or who proposed it, without the brief's card), and why it is the reader's.
+    private var meta: some View {
+        HStack(spacing: 6) {
+            Text(item.topicName).style(Styles.source)
+            if let card {
+                if item.state == .open {
+                    Text("\u{B7}").foregroundStyle(Palette.muted)
+                    DueWords(brief: model.brief, due: card.dueAt)
+                }
+                Text("\u{B7}").foregroundStyle(Palette.muted)
+                Text(DueWords.why(card))
+            } else if let proposer = item.proposer {
+                Text("\u{B7}").foregroundStyle(Palette.muted)
+                Text(proposer.name)
+            }
+            if !item.canDecide {
+                Text("\u{B7}").foregroundStyle(Palette.muted)
+                Text("You may read this one")
             }
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(item.title)
-        .accessibilityValue(stateWord)
-        .accessibilityIdentifier("decide.item.\(item.id)")
+        .style(Styles.meta)
+        .lineBox(size: Tokens.FontSize.fsSm, multiple: Tokens.LineHeight.lhUi)
+    }
+
+    @ViewBuilder private var acts: some View {
+        switch item.state {
+        case .open:
+            HStack(spacing: 8) {
+                Button("Open brief") { model.navigate(to: Page(target: item.target)) }
+                    .buttonStyle(PillButtonStyle(kind: .quiet))
+                    .accessibilityIdentifier("decide.item.\(item.id).open")
+                if item.canDecide {
+                    Button("Approve") { Task { await model.brief.approve(item.id) } }
+                        .buttonStyle(PillButtonStyle(kind: .ink))
+                        .disabled(model.brief.acting)
+                        .accessibilityIdentifier("decide.item.\(item.id).approve")
+                }
+            }
+        default:
+            HStack(spacing: 8) {
+                if item.state == .approved {
+                    IconView(name: "check", size: 16).foregroundStyle(Palette.ok)
+                } else {
+                    Dot(color: Palette.muted)
+                }
+                Text(card.map { $0.doneNote.isEmpty ? stateWord : $0.doneNote } ?? stateWord)
+                    .font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.text2)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("decide.item.\(item.id).state")
+        }
     }
 
     private var stateWord: String {
@@ -80,14 +139,6 @@ private struct QueueRow: View {
         case .declined: "Declined"
         case .expired: "Expired"
         case .unknown(let value): value
-        }
-    }
-
-    @ViewBuilder private var stateChip: some View {
-        if item.state != .open {
-            Text(stateWord).font(Fonts.sans(Tokens.FontSize.fsXs, weight: 500)).foregroundStyle(Palette.text)
-                .padding(.horizontal, 9).frame(height: 22)
-                .background(Capsule().fill(Palette.fill))
         }
     }
 }
@@ -109,7 +160,7 @@ struct DecisionPage: View {
                     Text("Decision").style(Styles.h1)
                     Prose(text: failure)
                 }
-                .frame(maxWidth: 832, alignment: .leading).padding(36)
+                .frame(maxWidth: DecisionLayout.column, alignment: .leading).padding(DecisionLayout.side)
             } else {
                 Color.clear.frame(height: 400)
             }
@@ -117,6 +168,7 @@ struct DecisionPage: View {
         .landmark("decision.page", label: "Decision")
     }
 
+    /// The mock-up's document (`.doc`): 832 points with 36 at each side, so a 760-point column.
     private func content(_ view: Cockpit.DecisionView) -> some View {
         VStack(alignment: .leading, spacing: Tokens.Space.sp8) {
             header(view)
@@ -124,54 +176,34 @@ struct DecisionPage: View {
                 sectionView(section, view: view, number: index + 1)
             }
         }
-        .frame(maxWidth: 832, alignment: .leading)
-        .padding(.horizontal, 36)
+        .frame(maxWidth: DecisionLayout.column, alignment: .leading)
+        .padding(.horizontal, DecisionLayout.side)
         .padding(.top, Tokens.Space.sp8)
         .padding(.bottom, Tokens.Space.sp7)
         .frame(maxWidth: .infinity)
     }
 
+    /// The chips row (`.meta`): the topic, where the decision stands (open: the due time with its dot; settled: its
+    /// state), the reading time and its place in the queue. No pill of its own: the state reads in the row.
     private func header(_ view: Cockpit.DecisionView) -> some View {
         VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
             HStack(spacing: 7) {
                 Text(view.topicName)
                     .font(Fonts.sans(Tokens.FontSize.fsXs, weight: 500)).foregroundStyle(Palette.text)
                     .padding(.horizontal, 9).frame(height: 22).background(Capsule().fill(Palette.fill))
-                HStack(spacing: 6) { Dot(color: Palette.warn); Text(view.contextLine.split(separator: "\u{B7}").dropFirst().first.map { $0.trimmingCharacters(in: .whitespaces) } ?? "") }
+                DecisionStanding(decision: decision, view: view)
                 Text("\u{B7}")
                 Text("\(view.minutes) min to read")
                 Text("\u{B7}")
                 Text("\(view.position.index) of \(view.position.of)")
-                Spacer(minLength: 8)
-                Text(decision.stateWord)
-                    .font(Fonts.sans(Tokens.FontSize.fsXs, weight: 600))
-                    .foregroundStyle(view.state == .open ? Palette.text2 : Palette.inkFg)
-                    .padding(.horizontal, 10).frame(height: 22)
-                    .background(Capsule().fill(view.state == .open ? Palette.fill : Palette.ink))
-                    .accessibilityLabel(decision.stateWord)
-                    .accessibilityIdentifier("decision.state")
             }
-            .style(Styles.meta)
-            Text(view.title).style(Styles.h1)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityAddTraits(.isHeader)
+            .font(Fonts.sans(Tokens.FontSize.fsXs)).foregroundStyle(Palette.muted)
+            PageTitle(text: view.title)
                 .accessibilityIdentifier("decision.title")
             if let provenance = view.provenance {
-                Text(provenanceLine(provenance))
-                    .style(Styles.meta)
+                ProvenanceLine(provenance: provenance, checked: view.proof != nil && view.numbers.isEmpty ? "proof" : "numbers")
             }
         }
-    }
-
-    /// "Part of the lane Search budget shift · written by Paid buyer · numbers checked by the Manager at 07:05"
-    private func provenanceLine(_ provenance: Cockpit.Provenance) -> AttributedString {
-        var line = AttributedString("Part of the lane ")
-        var lane = AttributedString(provenance.laneTitle)
-        lane.foregroundColor = Palette.text
-        lane.underlineStyle = .single
-        line += lane
-        line += AttributedString(" \u{B7} written by \(provenance.writtenBy) \u{B7} numbers checked by \(provenance.checkedBy) at \(Clock.hourMinute(provenance.checkedAt) ?? "")")
-        return line
     }
 
     @ViewBuilder
@@ -183,10 +215,24 @@ struct DecisionPage: View {
                 Prose(text: view.context ?? "").frame(maxWidth: Tokens.Size.wRead, alignment: .leading)
             }
             .landmark("decision.section.context", label: "Context")
+        case .proof:
+            if let proof = view.proof {
+                VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
+                    SectionLabel(number: number, title: "Proof")
+                    if !proof.items.isEmpty {
+                        StatGrid(minimum: DecisionLayout.statMinimumWidth(labels: proof.items.map(\.label), values: proof.items.map(StatBox.value))) {
+                            ForEach(Array(proof.items.enumerated()), id: \.offset) { _, stat in StatBox(stat: stat, id: "decision.proof.item") }
+                        }
+                    }
+                    if !proof.meta.isEmpty { ProofMeta(parts: proof.meta) }
+                    if let unchecked = proof.unchecked { NotChecked(text: unchecked) }
+                }
+                .landmark("decision.section.proof", label: "Proof")
+            }
         case .numbers:
             VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
                 SectionLabel(number: number, title: "Numbers")
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 10)], alignment: .leading, spacing: 10) {
+                StatGrid(minimum: DecisionLayout.statMinimumWidth(labels: view.numbers.map(\.label), values: view.numbers.map(StatBox.value))) {
                     ForEach(Array(view.numbers.enumerated()), id: \.offset) { _, stat in StatBox(stat: stat) }
                 }
             }
@@ -233,26 +279,180 @@ struct DecisionPage: View {
     }
 }
 
+/// One number (`.box.stat`): its label and value each on one line, the line under them wrapping, each on the mock-up's
+/// line box (the page's 1.45, the value's 1.15). Its row's height.
 private struct StatBox: View {
     let stat: Cockpit.Stat
+    var id = "decision.number"
+
+    /// CSS's half-leading: what a line box adds above and below a face's own line height.
+    private static let label = Fonts.lineSpacing(size: Tokens.FontSize.fsXs, multiple: Tokens.LineHeight.lhUi)
+    private static let figure = Fonts.lineSpacing(size: Tokens.FontSize.fs2xl, multiple: Tokens.LineHeight.lhTight, serif: true)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(stat.label).font(Fonts.sans(Tokens.FontSize.fsXs)).foregroundStyle(Palette.muted)
-            Text(value).font(Fonts.serif(Tokens.FontSize.fs2xl, weight: 500)).tracking(-0.4).foregroundStyle(Palette.text).lineLimit(1)
+            Text(stat.label).font(Fonts.sans(Tokens.FontSize.fsXs)).foregroundStyle(Palette.muted).lineLimit(1)
+                .padding(.vertical, Self.label / 2)
+            Text(Self.value(stat)).font(Fonts.serif(Tokens.FontSize.fs2xl, weight: 500)).tracking(-0.4).foregroundStyle(Palette.text).lineLimit(1)
+                .padding(.vertical, Self.figure / 2)
             if let sub = stat.sub {
                 Text(sub).font(Fonts.sans(Tokens.FontSize.fsXs)).foregroundStyle(Palette.muted)
+                    .lineSpacing(Self.label)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.vertical, Self.label / 2)
             }
         }
         .padding(.horizontal, 16).padding(.vertical, 15)
-        .frame(maxWidth: .infinity, minHeight: 112, alignment: .topLeading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(RoundedRectangle(cornerRadius: Tokens.Radius.rLg).fill(Palette.surface))
         .accessibilityElement(children: .combine)
+        .accessibilityIdentifier(id)
     }
 
-    private var value: String {
+    static func value(_ stat: Cockpit.Stat) -> String {
         if !stat.value.isEmpty { return stat.value }
         return stat.money.map(Money.text) ?? ""
+    }
+}
+
+/// The numbers row (`.grid`, `repeat(auto-fit, minmax(150px, 1fr))`): as many equal columns as fit at the boxes'
+/// minimum width (`DecisionLayout.statMinimumWidth`), never more than there are boxes; a box that does not fit goes to
+/// the next row. The boxes of a row share its height, as a grid's do.
+private struct StatGrid: Layout {
+    let minimum: CGFloat
+    var spacing = DecisionLayout.statSpacing
+
+    private func columns(_ width: CGFloat, _ count: Int) -> (count: Int, width: CGFloat) {
+        let count = DecisionLayout.statColumns(width: width, minimum: minimum, count: count)
+        return (count, max(0, (width - spacing * CGFloat(count - 1)) / CGFloat(count)))
+    }
+
+    private func rows(_ subviews: Subviews, width: CGFloat) -> [(range: Range<Int>, height: CGFloat)] {
+        let (count, column) = columns(width, subviews.count)
+        return stride(from: 0, to: subviews.count, by: count).map { start in
+            let range = start..<min(start + count, subviews.count)
+            let height = range.map { subviews[$0].sizeThatFits(ProposedViewSize(width: column, height: nil)).height }.max() ?? 0
+            return (range, height)
+        }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? minimum * CGFloat(max(1, subviews.count))
+        let rows = rows(subviews, width: width)
+        return CGSize(width: width, height: rows.map(\.height).reduce(0, +) + spacing * CGFloat(max(0, rows.count - 1)))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let (_, column) = columns(bounds.width, subviews.count)
+        var y = bounds.minY
+        for row in rows(subviews, width: bounds.width) {
+            for (offset, index) in row.range.enumerated() {
+                let x = bounds.minX + CGFloat(offset) * (column + spacing)
+                subviews[index].place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(width: column, height: row.height))
+            }
+            y += row.height + spacing
+        }
+    }
+}
+
+/// Where the decision stands, in the chips row: open, its due time after the warning dot (the hub's words); settled, its
+/// state after a check or a quiet dot.
+private struct DecisionStanding: View {
+    let decision: DecisionModel
+    let view: Cockpit.DecisionView
+
+    private var due: String {
+        view.contextLine.split(separator: "\u{B7}").dropFirst().first.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            switch view.state {
+            case .open:
+                Dot(color: Palette.warn)
+                Text(due)
+            case .approved:
+                IconView(name: "check", size: 13).foregroundStyle(Palette.ok)
+                Text(decision.stateWord)
+            default:
+                Dot(color: Palette.muted)
+                Text(decision.stateWord)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(view.state == .open ? [decision.stateWord, due].filter { !$0.isEmpty }.joined(separator: ", ") : decision.stateWord)
+        .accessibilityIdentifier("decision.state")
+    }
+}
+
+/// Where the decision comes from (`p.meta` under the title): "Part of the lane Search budget shift", who wrote it, who
+/// checked its numbers (or its proof) and when; the parts 7 points apart around their dots, as the mock-up's flex row.
+private struct ProvenanceLine: View {
+    let provenance: Cockpit.Provenance
+    /// "numbers", or "proof" for a decision that proves itself with tests and checks.
+    let checked: String
+
+    var body: some View {
+        let time = Clock.hourMinute(provenance.checkedAt).map { " at \($0)" } ?? ""
+        let row = HStack(spacing: 7) {
+            Text("Part of the lane")
+            Text(provenance.laneTitle).font(Fonts.sans(Tokens.FontSize.fsXs, weight: 500)).foregroundStyle(Palette.text).underline(true, color: Palette.text)
+            Text("\u{B7}")
+            Text("written by \(provenance.writtenBy)")
+            Text("\u{B7}")
+            Text("\(checked) checked by \(provenance.checkedBy)\(time)")
+        }
+        .lineLimit(1)
+        ViewThatFits(in: .horizontal) {
+            row
+            Text("Part of the lane \(provenance.laneTitle) \u{B7} written by \(provenance.writtenBy) \u{B7} \(checked) checked by \(provenance.checkedBy)\(time)")
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .font(Fonts.sans(Tokens.FontSize.fsXs)).foregroundStyle(Palette.muted)
+        .lineBox(size: Tokens.FontSize.fsXs, multiple: Tokens.LineHeight.lhUi)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("decision.provenance")
+    }
+}
+
+/// What a decision's proof rests on, under its boxes (`p.meta`): the pull request, the change's size, what else holds;
+/// a reference ("#412") and a change count ("+312 −87") in the monospaced face, as the mock-up sets them.
+private struct ProofMeta: View {
+    let parts: [String]
+
+    var body: some View {
+        FlowLayout(spacing: 7) {
+            ForEach(Array(parts.enumerated()), id: \.offset) { index, part in
+                if index > 0 { Text("\u{B7}") }
+                Text(part)
+                    .font(DecisionModel.proofPartIsCode(part) ? Fonts.mono(Tokens.FontSize.fsXs * 0.94) : Fonts.sans(Tokens.FontSize.fsXs))
+                    .tracking(DecisionModel.proofPartIsCode(part) ? -0.12 : 0)
+            }
+        }
+        .font(Fonts.sans(Tokens.FontSize.fsXs)).foregroundStyle(Palette.muted)
+        .padding(.vertical, Fonts.lineSpacing(size: Tokens.FontSize.fsXs, multiple: Tokens.LineHeight.lhUi) / 2)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("decision.proof.meta")
+    }
+}
+
+/// What the proof did not check (`.unchecked`): a hollow dot, then "Not checked:" and the decision's words.
+private struct NotChecked: View {
+    let text: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 9) {
+            Circle().strokeBorder(Palette.muted, lineWidth: 1.5).frame(width: 7, height: 7)
+                .alignmentGuide(.firstTextBaseline) { $0[.bottom] + 1 }
+                .accessibilityHidden(true)
+            Text("\(Text("Not checked:").font(Fonts.sans(Tokens.FontSize.fsUi, weight: 600)).foregroundStyle(Palette.text)) \(text)")
+                .font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.text2)
+                .lineBox(size: Tokens.FontSize.fsUi, multiple: 1.5)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: 670, alignment: .leading)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("decision.proof.unchecked")
     }
 }
 
@@ -263,11 +463,15 @@ private struct ScenarioCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            // `.fig figcaption`: 3 points apart, each line on its CSS line box (the page's 1.45, the headline's 1.25).
             VStack(alignment: .leading, spacing: 3) {
                 Text(scenario.label).font(Fonts.sans(Tokens.FontSize.fsXs)).foregroundStyle(Palette.muted)
-                Text(scenario.headline).font(Fonts.serif(Tokens.FontSize.fsXl, weight: 500)).foregroundStyle(Palette.text)
+                    .lineBox(size: Tokens.FontSize.fsXs, multiple: Tokens.LineHeight.lhUi)
+                Text(scenario.headline).font(Fonts.serif(Tokens.FontSize.fsXl, weight: 500)).tracking(-0.17).foregroundStyle(Palette.text)
+                    .lineBox(size: Tokens.FontSize.fsXl, multiple: 1.25, serif: true)
                     .fixedSize(horizontal: false, vertical: true)
                 Text(scenario.condition).font(Fonts.sans(Tokens.FontSize.fsSm)).foregroundStyle(Palette.text2)
+                    .lineBox(size: Tokens.FontSize.fsSm, multiple: Tokens.LineHeight.lhUi)
                     .fixedSize(horizontal: false, vertical: true)
             }
             chart
@@ -390,10 +594,14 @@ private struct StepsTable: View {
 
 }
 
-/// The bar under a decision: its buttons, or who decides, or its state with Undo.
+/// The bar under a decision (`.decidebar`): its sentence and buttons, or who decides, or its state with Undo. It stands
+/// at the foot of the page's column. While the chat floats open it ends left of the chat (`placement`, the mock-up's
+/// room for its chat), and as it narrows the sentence takes a line of its own and then Approve a row of its own, as the
+/// mock-up's container rules do: its buttons stay whole and in reach.
 struct DecisionBar: View {
     let model: AppModel
     let decision: DecisionModel
+    let placement: DecisionLayout.BarPlacement
 
     var body: some View {
         if let view = decision.view {
@@ -402,37 +610,86 @@ struct DecisionBar: View {
                 if let failure = decision.actionFailure {
                     FailureLine(words: failure, id: "decision.failure") { decision.dismissFailure() }
                         .clipShape(RoundedRectangle(cornerRadius: Tokens.Radius.rLg))
-                        .frame(maxWidth: 832)
-                        .padding(.horizontal, 36)
                 }
                 bar(view)
+            }
+            .padding(.trailing, placement.trailing)
+            .frame(maxWidth: DecisionLayout.column)
+            .padding(.horizontal, DecisionLayout.side)
+            .padding(.bottom, 16)
+            .frame(maxWidth: .infinity)
+            .motionAnimation(.decisionBar, value: placement, by: model.panelTrigger)
+        }
+    }
+
+    private var actions: [DecisionModel.Action] {
+        [DecisionModel.Action.decline, .change, .approve, .undo].filter(decision.actions.contains)
+    }
+
+    @ViewBuilder private func bar(_ view: Cockpit.DecisionView) -> some View {
+        let words = note(view)
+        Group {
+            switch placement.layout {
+            case .oneRow:
+                // `.decidebar p{flex:1 1 220px}` in a row that wraps: the buttons go under the sentence only when it
+                // cannot keep 220 points beside them.
+                ViewThatFits(in: .horizontal) {
+                    oneRow(words)
+                    twoRows(words)
+                }
+            case .twoRows:
+                twoRows(words)
+            case .threeRows:
+                VStack(alignment: .leading, spacing: 10) {
+                    if !words.isEmpty { sentence(words).padding(.horizontal, 10).padding(.top, 4) }
+                    if actions.contains(.approve) { button(.approve, fill: true) }
+                    HStack(spacing: 8) {
+                        ForEach(actions.filter { $0 != .approve }, id: \.self) { button($0, fill: true) }
+                    }
+                }
+            }
+        }
+        .disabled(decision.acting)
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        // The pill's own radius at one row, so the wide bar looks the same; on two rows or three it reads as a card.
+        .background(RoundedRectangle(cornerRadius: Self.radius).fill(Palette.field.opacity(0.94)).allowsHitTesting(false))
+        .overlay(RoundedRectangle(cornerRadius: Self.radius).stroke(Palette.rim, lineWidth: 1).allowsHitTesting(false))
+        .shadow(color: .black.opacity(0.5), radius: 22, y: 14)
+        .landmark("decision.bar")
+    }
+
+    /// `border-radius: 29px`: half the one-row bar's height (38 and 10 at each side, and its border).
+    static let radius: CGFloat = 29
+
+    /// The sentence, then Decline, Change something and Approve.
+    private func oneRow(_ words: String) -> some View {
+        HStack(spacing: 16) {
+            sentence(words)
+                .frame(minWidth: 220, idealWidth: 220, maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, 10)
+            HStack(spacing: 8) { ForEach(actions, id: \.self) { button($0) } }
+                .fixedSize()
+        }
+    }
+
+    /// The sentence on its own line, the buttons on the row below with Approve on the right.
+    private func twoRows(_ words: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if !words.isEmpty { sentence(words).padding(.horizontal, 10).padding(.top, 4) }
+            HStack(spacing: 8) {
+                ForEach(actions.filter { $0 != .approve }, id: \.self) { button($0) }
+                Spacer(minLength: 0)
+                if actions.contains(.approve) { button(.approve) }
             }
         }
     }
 
-    private func bar(_ view: Cockpit.DecisionView) -> some View {
-        Group {
-            HStack(spacing: 16) {
-                Text(note(view))
-                    .font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.muted)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.leading, 10)
-                    .accessibilityIdentifier(decision.canDecide ? "decision.note" : "decision.whoDecides")
-                HStack(spacing: 8) {
-                    ForEach([DecisionModel.Action.decline, .change, .approve, .undo].filter(decision.actions.contains), id: \.self) { action in button(action) }
-                }
-                .disabled(decision.acting)
-            }
-            .padding(10)
-            .frame(maxWidth: 832)
-            .background(Capsule().fill(Palette.field.opacity(0.94)).allowsHitTesting(false))
-            .overlay(Capsule().stroke(Palette.rim, lineWidth: 1).allowsHitTesting(false))
-            .shadow(color: .black.opacity(0.5), radius: 22, y: 14)
-            .padding(.horizontal, 36)
-            .padding(.bottom, 16)
-            .frame(maxWidth: .infinity)
-            .landmark("decision.bar")
-        }
+    private func sentence(_ words: String) -> some View {
+        Text(words)
+            .font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.muted)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier(decision.canDecide ? "decision.note" : "decision.whoDecides")
     }
 
     private func note(_ view: Cockpit.DecisionView) -> String {
@@ -440,30 +697,40 @@ struct DecisionBar: View {
         return view.state == .open ? (view.ifNoAnswer ?? "") : ""
     }
 
-    @ViewBuilder private func button(_ action: DecisionModel.Action) -> some View {
+    /// One of the bar's buttons (`.btn`, 38 points high, 17 at the sides, 14 once the bar wraps). With `fill`, it takes
+    /// its share of the row.
+    @ViewBuilder private func button(_ action: DecisionModel.Action, fill: Bool = false) -> some View {
+        let sides: CGFloat = placement.layout == .oneRow ? 17 : 14
+        let quiet = PillButtonStyle(kind: .quiet, height: Tokens.Size.hCtlL, sides: sides)
         switch action {
         case .approve:
             Button { Task { await decision.approve() } } label: {
-                HStack(spacing: 7) { IconView(name: "check"); Text(decision.approveLabel).lineLimit(1).fixedSize() }
+                HStack(spacing: 7) { IconView(name: "check"); Text(decision.approveLabel).lineLimit(1) }
+                    .frame(maxWidth: fill ? .infinity : nil)
             }
-            .buttonStyle(PillButtonStyle(kind: .ink)).controlSize(.large)
+            .buttonStyle(PillButtonStyle(kind: .ink, height: Tokens.Size.hCtlL, sides: sides))
+            .fixedSize(horizontal: !fill, vertical: false)
             .accessibilityLabel(decision.approveLabel)
             .accessibilityIdentifier("decision.approve")
         case .decline:
-            Button("Decline") { Task { await decision.decline() } }
-                .buttonStyle(PillButtonStyle(kind: .quiet))
+            Button { Task { await decision.decline() } } label: { label("Decline", fill: fill) }
+                .buttonStyle(quiet)
+                .fixedSize(horizontal: !fill, vertical: false)
                 .accessibilityIdentifier("decision.decline")
         case .change:
-            Button("Change something") {
-                decision.dismissFailure()
-                model.openChat(on: decision.page)
-            }
-                .buttonStyle(PillButtonStyle(kind: .quiet))
+            Button { model.changeSomething(on: decision) } label: { label("Change something", fill: fill) }
+                .buttonStyle(quiet)
+                .fixedSize(horizontal: !fill, vertical: false)
                 .accessibilityIdentifier("decision.change")
         case .undo:
-            Button("Undo") { Task { await decision.undo() } }
-                .buttonStyle(PillButtonStyle(kind: .quiet))
+            Button { Task { await decision.undo() } } label: { label("Undo", fill: fill) }
+                .buttonStyle(quiet)
+                .fixedSize(horizontal: !fill, vertical: false)
                 .accessibilityIdentifier("decision.undo")
         }
+    }
+
+    private func label(_ words: String, fill: Bool) -> some View {
+        Text(words).lineLimit(1).truncationMode(.tail).frame(maxWidth: fill ? .infinity : nil)
     }
 }

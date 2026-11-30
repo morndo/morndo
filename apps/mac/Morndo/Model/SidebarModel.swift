@@ -90,6 +90,22 @@ final class SidebarModel {
         }
     }
 
+    /// The name over the tree's groups: the hub's word for a group in the plural ("Topic" becomes "Topics", "Project"
+    /// "Projects"); where the hub gives another word, the module's own.
+    static func sectionTitle(kindWord: String, module: AppModel.Module) -> String {
+        switch kindWord.lowercased() {
+        case "topic": "Topics"
+        case "project": "Projects"
+        default: module == .dev ? "Projects" : "Topics"
+        }
+    }
+
+    /// What a lane's row says when it is pointed at: who leads it ("Sender leads", "You lead"). Its state is its mark,
+    /// and the mark's words are what VoiceOver reads (docs/design/cockpit/src/shell.html, `kidRow` and `leads`).
+    static func leads(_ lane: Cockpit.SidebarLane) -> String {
+        lane.leadName == "You" ? "You lead" : "\(lane.leadName) leads"
+    }
+
     /// The word for a row's state: for screen readers and for pointing at the row, never on the row itself.
     func stateWord(forLane laneId: Cockpit.LaneId, in groupId: Cockpit.TopicId) -> String? {
         view?.groups.first(where: { $0.id == groupId })?.lanes.first(where: { $0.id == laneId })?.stateWord

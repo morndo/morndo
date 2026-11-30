@@ -23,25 +23,25 @@ struct BriefPage: View {
 
     private func sheet(_ view: Cockpit.BriefView) -> some View {
         VStack(spacing: 0) {
-            // The picture, between the date and the time set in vertical rails.
-            HStack(spacing: 0) {
-                Spacer(minLength: 0)
-                HStack(alignment: .center, spacing: 0) {
-                    Rail(text: (Clock.dayMonthYear(view.at) ?? "").uppercased(), flipped: true)
-                        .frame(width: 72)
-                    Hero(view: view, model: model)
-                        .frame(maxWidth: 940)
-                    Rail(text: Clock.twelveHour(view.at) ?? "", flipped: false)
-                        .frame(width: 72)
-                }
-                .frame(maxWidth: 940 + 144)
-                Spacer(minLength: 0)
+            // The picture, between the date and the time set in vertical rails: the picture is 940 points at most and
+            // each rail stands in the middle of the room left beside it, 72 points at least (`.sheet`).
+            HStack(alignment: .center, spacing: 0) {
+                Rail(text: (Clock.dayMonthYear(view.at) ?? "").uppercased(), flipped: true)
+                    .frame(minWidth: 72, maxWidth: .infinity)
+                Hero(view: view, model: model)
+                    .frame(maxWidth: 940)
+                    .layoutPriority(1)
+                Rail(text: Clock.twelveHour(view.at) ?? "", flipped: false)
+                    .frame(minWidth: 72, maxWidth: .infinity)
             }
             .padding(.top, 14)
             .landmark("brief.masthead", label: "\(view.title), \(Clock.dayMonthYear(view.at) ?? "") \(Clock.twelveHour(view.at) ?? "")\(view.edition.map { ", edition \($0.used) of \($0.of)" } ?? "")")
 
             column {
                 under(view)
+                // The composer, where the mock-up's frame shows it at rest (its dock floats at the window's foot there,
+                // under the summary): here it stands in the page, so it covers no card and moves with the page.
+                composer
                 VStack(alignment: .leading, spacing: Tokens.Space.sp9) {
                     decisionsCard(view)
                     if !view.burns.isEmpty { burnsCard(view) }
@@ -53,6 +53,17 @@ struct BriefPage: View {
                 .padding(.bottom, Tokens.Space.sp9)
             }
         }
+    }
+
+    /// While the chat floats open the composer steps aside and keeps its room, so the page does not move (`.dock`,
+    /// visibility hidden).
+    private var composer: some View {
+        let floating = model.chatOpen && !model.chatDocked
+        return BriefComposer(model: model)
+            .padding(.top, 56)
+            .opacity(floating ? 0 : 1)
+            .allowsHitTesting(!floating)
+            .accessibilityHidden(floating)
     }
 
     /// The centred column the cards sit in: 940 points at most, with room at the sides.
@@ -72,6 +83,8 @@ struct BriefPage: View {
             VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
                 Text(view.lede)
                     .style(Styles.lede)
+                    // Half the extra line space above the first line and below the last, as CSS sets a line box.
+                    .padding(.vertical, Styles.lede.lineSpacing / 2)
                     .frame(maxWidth: 430, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("brief.lede")
@@ -85,12 +98,15 @@ struct BriefPage: View {
                 .accessibilityIdentifier("brief.next")
             }
             Spacer(minLength: 12)
-            VStack(alignment: .trailing, spacing: 0) {
+            // The caption: the picture's title, then the hub's credit ("Generated for Morndo, in the manner of ..."),
+            // which wraps in the 300-point column as the mock-up's does.
+            VStack(alignment: .trailing, spacing: Styles.credit.lineSpacing) {
                 Text(view.artwork.title)
-                Text(view.artwork.manner)
+                Text(view.artwork.credit)
             }
             .style(Styles.credit)
             .multilineTextAlignment(.trailing)
+            .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: 300, alignment: .trailing)
             .accessibilityHidden(true)
         }
@@ -101,7 +117,7 @@ struct BriefPage: View {
     // MARK: Cards
 
     private func decisionsCard(_ view: Cockpit.BriefView) -> some View {
-        Card(first: true, title: "Yours to decide", sub: brief.headline, subId: "brief.decisions", icon: "decide", number: "\(brief.openCount)") {
+        BriefCard(first: true, title: "Yours to decide", sub: brief.headline, subId: "brief.decisions", icon: "decide", number: "\(brief.openCount)") {
             VStack(alignment: .leading, spacing: 0) {
                 if view.decisions.isEmpty {
                     Text("Nothing waits for you.").style(Styles.prose)
@@ -121,7 +137,7 @@ struct BriefPage: View {
     }
 
     private func burnsCard(_ view: Cockpit.BriefView) -> some View {
-        Card(first: false, title: "Where it burns", sub: view.burnsSub ?? "Something an agent could not finish", icon: "flame", number: "\(view.burns.count)") {
+        BriefCard(first: false, title: "Where it burns", sub: view.burnsSub ?? "Something an agent could not finish", icon: "flame", number: "\(view.burns.count)") {
             VStack(alignment: .leading, spacing: Tokens.Space.sp5) {
                 ForEach(view.burns, id: \.laneId) { burn in
                     VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
@@ -159,7 +175,7 @@ struct BriefPage: View {
     }
 
     private func overnightCard(_ view: Cockpit.BriefView) -> some View {
-        Card(first: false, title: "Done while you slept", sub: "Decided by agents inside your rules, since \(Clock.hourMinute(view.overnightSinceAt) ?? "")", icon: "moon", number: "\(view.overnight.count)") {
+        BriefCard(first: false, title: "Done while you slept", sub: "Decided by agents inside your rules, since \(Clock.hourMinute(view.overnightSinceAt) ?? "")", icon: "moon", number: "\(view.overnight.count)") {
             VStack(alignment: .leading, spacing: 0) {
                 if hasMissingOvernightFailure(view), let words = brief.actionFailure?.words {
                     BriefFailureLine(brief: brief, words: words)
@@ -173,7 +189,7 @@ struct BriefPage: View {
     }
 
     private func draftsCard(_ view: Cockpit.BriefView) -> some View {
-        Card(first: false, title: "When you are done", sub: "Your summaries are already written", icon: "mail", number: "\(view.drafts.count)") {
+        BriefCard(first: false, title: "When you are done", sub: "Your summaries are already written", icon: "mail", number: "\(view.drafts.count)") {
             VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
                 Text(view.drafts.text).style(Styles.itemTitle)
                 Text(view.drafts.detail).style(Styles.prose).fixedSize(horizontal: false, vertical: true)
@@ -196,6 +212,52 @@ struct BriefPage: View {
 }
 
 // MARK: - Pieces
+
+/// The brief's composer (`.dock`): "Tell Morndo what to do", the words become a lane filed where it belongs; 720 points
+/// wide at most, centred.
+struct BriefComposer: View {
+    @Bindable var model: AppModel
+    /// The Manager's page asks in its own words, with the plus alone, under its own identifiers.
+    var placeholder = "Tell Morndo what to do"
+    var addWords: String? = "Add files or links"
+    var prefix = "brief"
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(spacing: 8) {
+            if let failure = model.directionFailure {
+                FailureLine(words: failure, id: "\(prefix).composer.failure") { model.dismissDirectionFailure() }
+                    .clipShape(RoundedRectangle(cornerRadius: Tokens.Radius.rLg))
+            }
+            ComposerFrame(
+                focused: focused,
+                addWords: addWords,
+                plainAdd: addWords == nil,
+                addID: "\(prefix).add",
+                onAddLink: { model.directionDraft = ComposerLink.appending($0, to: model.directionDraft) },
+                button: .send(enabled: !model.directionDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !model.filingDirection),
+                sendID: "\(prefix).send", stopID: "\(prefix).stop",
+                onSend: { Task { await model.fileDirection() } }
+            ) {
+                TextField(placeholder, text: $model.directionDraft, axis: .vertical)
+                    .textFieldStyle(.plain)
+                    .font(Fonts.sans(Tokens.FontSize.fsLg))
+                    .foregroundStyle(Palette.text)
+                    .lineLimit(1...4)
+                    .focused($focused)
+                    .onSubmit { Task { await model.fileDirection() } }
+                    .padding(.vertical, 9)
+                    .accessibilityIdentifier("\(prefix).composer")
+            } engine: {
+                DirectionEngineMenu(model: model)
+            }
+            .shadow(color: .black.opacity(0.45), radius: 18, y: 10)
+        }
+        .frame(maxWidth: 720)
+        .frame(maxWidth: .infinity)
+        .task { if model.chat.engines.isEmpty { await model.chat.loadEngines() } }
+    }
+}
 
 struct BriefFailureLine: View {
     static let scrollID = "brief.failure.scroll"
@@ -244,20 +306,14 @@ private struct Hero: View {
                                 Image(nsImage: image)
                                     .resizable()
                                     .scaledToFill()
-                                    .transition(.opacity)
+                                    .motionTransition(.picture)
                             }
                         }
                         .clipped()
                     LinearGradient(colors: [Color(red: 9 / 255, green: 16 / 255, blue: 18 / 255).opacity(0.5), Color(red: 9 / 255, green: 16 / 255, blue: 18 / 255).opacity(0.12), .clear], startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.55))
+                    // Nothing else is written on the picture: the edition is said to VoiceOver with the masthead.
                     Masthead(title: view.title)
                         .padding(.top, 34)
-                    if let edition = view.edition {
-                        Text("Edition \(edition.used) of \(edition.of)")
-                            .font(Fonts.mono(Tokens.FontSize.fs2xs)).foregroundStyle(Palette.sun.opacity(0.85))
-                            .padding(10)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-                            .accessibilityIdentifier("brief.edition")
-                    }
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: Tokens.Radius.rXs))
@@ -314,8 +370,9 @@ enum ArtworkLoader {
     }
 }
 
-/// A section of the brief: the first is the one card on the page; every later one stands on the page itself.
-private struct Card<Content: View>: View {
+/// A section of the brief: the first is the one card on the page; every later one stands on the page itself. The Decide
+/// list is the brief's first card on a page of its own.
+struct BriefCard<Content: View>: View {
     let first: Bool
     let title: String
     let sub: String
@@ -349,6 +406,29 @@ private struct Card<Content: View>: View {
     }
 }
 
+/// When a decision is due, in its meta row: the warning dot only when it is due today, as the mock-up marks it ("● Due
+/// today, 14:00", then "Due tomorrow"), on the hub's clock, refreshed every 30 seconds.
+struct DueWords: View {
+    let brief: BriefModel
+    let due: Cockpit.Timestamp
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            let now = brief.hubTime(at: context.date) ?? context.date
+            HStack(spacing: 6) {
+                if Clock.daysAhead(due, now: now) == 0 { Dot(color: Palette.warn) }
+                Text(Clock.due(due, nowDate: now))
+            }
+        }
+    }
+
+    /// Why the decision is the reader's ("Yours: over €500"); where the hub gives no reason, its reading time ("3 min"),
+    /// as the development mock-up's cards say.
+    nonisolated static func why(_ decision: Cockpit.BriefDecision) -> String {
+        decision.whyYours.isEmpty ? "\(decision.minutes) min" : decision.whyYours
+    }
+}
+
 /// One decision on the brief: what it is, who it is for, and Approve. Once settled: the hub's note, and Undo.
 private struct DecisionCard: View {
     let model: AppModel
@@ -364,21 +444,20 @@ private struct DecisionCard: View {
                 HStack(spacing: 6) {
                     Text(decision.topicName).style(Styles.source)
                     Text("\u{B7}").foregroundStyle(Palette.muted)
-                    HStack(spacing: 6) {
-                        Dot(color: Palette.warn)
-                        TimelineView(.periodic(from: .now, by: 30)) { context in
-                            Text(Clock.due(decision.dueAt, nowDate: model.brief.hubTime(at: context.date) ?? context.date))
-                        }
-                    }
+                    DueWords(brief: model.brief, due: decision.dueAt)
                     Text("\u{B7}").foregroundStyle(Palette.muted)
-                    Text(decision.whyYours)
+                    Text(DueWords.why(decision))
                 }
                 .style(Styles.meta)
+                .lineBox(size: Tokens.FontSize.fsSm, multiple: Tokens.LineHeight.lhUi)
                 Text(decision.title)
                     .style(Styles.itemTitle)
+                    .lineBox(size: Tokens.FontSize.fsTitle, multiple: Tokens.LineHeight.lhSnug)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("brief.decision.\(decision.id).title")
-                Text(decision.context).style(Styles.prose).fixedSize(horizontal: false, vertical: true)
+                Text(decision.context).style(Styles.prose)
+                    .lineBox(size: Tokens.FontSize.fsLg, multiple: Tokens.LineHeight.lhRead)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .opacity(settled || expired ? 0.5 : 1)
             if let words = model.brief.failure(at: .decision(decision.id)) {
@@ -407,8 +486,9 @@ private struct DecisionCard: View {
                             .disabled(model.brief.acting)
                     }
                 }
-                .transition(.opacity.combined(with: .move(edge: .top)))
+                .motionTransition(.briefNote)
             } else {
+                // `.item > .acts`: 2 points further down.
                 HStack(spacing: 8) {
                     Button("Open brief") { model.navigate(to: .decision(decision.id)) }
                         .buttonStyle(PillButtonStyle(kind: .quiet))
@@ -420,9 +500,10 @@ private struct DecisionCard: View {
                             .disabled(model.brief.acting)
                     }
                 }
+                .padding(.top, 2)
             }
         }
-        .animation(.easeOut(duration: 0.3), value: settled)
+        .motionAnimation(.briefNote, value: settled)
         .landmark("brief.decision.\(decision.id)", label: decision.title)
     }
 }

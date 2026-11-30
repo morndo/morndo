@@ -14,9 +14,10 @@ struct RootView: View {
             } else {
                 HStack(spacing: 0) {
                     if model.sidebarVisible {
+                        // The frame around the sidebar: the window's 8 points at the left and 4 before the page.
                         SidebarPane(model: model)
-                            .frame(width: model.sidebarWidth)
-                            .transition(.move(edge: .leading))
+                            .frame(width: model.sidebarWidth + SidebarFrame.inset)
+                            .motionTransition(.sidebar)
                     }
                     PagePane(model: model)
                 }
@@ -29,19 +30,27 @@ struct RootView: View {
                             onNudge: { model.nudgeSidebar(by: $0) }
                         )
                         .frame(width: 10)
-                        .offset(x: model.sidebarWidth - 5)
+                        .offset(x: model.sidebarWidth + SidebarFrame.inset - 5)
                     }
                 }
             }
             if model.paletteOpen {
                 PaletteView(model: model)
-                    .transition(.opacity)
+                    .motionTransition(.palette)
+                // A lane filed from the palette says so above its veil, where the page's receipts stand.
+                if let toast = model.toast {
+                    ToastView(text: toast, open: model.toastLane == nil ? nil : { model.openToastLane() }) { model.dismissToast() }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                        .padding(.bottom, 24)
+                        .padding(.leading, model.sidebarVisible && !model.needsAddress ? model.sidebarWidth + SidebarFrame.inset : 0)
+                        .padding(.trailing, model.chatDocked && model.chatOpen ? model.dockedChatWidth() : 0)
+                }
             }
         }
         .ignoresSafeArea()
-        .animation(.easeOut(duration: Tokens.Duration.tMove), value: model.sidebarVisible)
+        // A key's move snaps, a click's eases (LD7): the model notes which started it as it makes the move.
+        .motionAnimation(.sidebar, value: model.sidebarVisible, by: model.panelTrigger)
         .sheet(isPresented: $model.addressSheetOpen) { AddressSheet(model: model) }
-        .sheet(isPresented: $model.newLaneOpen, onDismiss: { model.composerAfterSheet() }) { NewLaneSheet(model: model) }
         .onAppear { keys.install(model) }
     }
 }
@@ -54,8 +63,9 @@ final class KeyMonitor {
     func install(_ model: AppModel) {
         guard monitor == nil else { return }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            if event.keyCode == 48 { KeyboardFocus.noteTab() }
             if event.keyCode == 53, model.escape() { return nil }
-            if !model.paletteOpen, !model.newLaneOpen, !model.addressSheetOpen,
+            if !model.paletteOpen, !model.addressSheetOpen,
                event.charactersIgnoringModifiers == ".", event.modifierFlags.contains(.command),
                let lane = model.lane, lane.canInterrupt {
                 Task { await lane.interrupt() }
@@ -66,9 +76,37 @@ final class KeyMonitor {
     }
 }
 
+/// Where the keyboard is when nobody put it anywhere. With keyboard navigation on, AppKit hands it to the window's first
+/// control (the workspace menu) when the window opens and whenever the field that held it goes away (the palette, the
+/// chat), and rings that control unasked; the mock-up, a web page, leaves it with the page. Tab still moves it there.
+@MainActor
+enum KeyboardFocus {
+    private static var lastTab: ContinuousClock.Instant?
+
+    static func noteTab() { lastTab = .now }
+
+    /// Whether the keyboard has just been moved by Tab or Shift-Tab.
+    static var movedByTab: Bool { lastTab.map { ContinuousClock.now - $0 < .milliseconds(600) } ?? false }
+
+    /// The window takes the keyboard back from a control that got it without Tab. A sheet's keyboard, and a field
+    /// someone is typing in, are left alone.
+    static func release() {
+        guard let window = NSApp.keyWindow, window.sheetParent == nil, !(window.firstResponder is NSText) else { return }
+        window.makeFirstResponder(nil)
+    }
+}
+
 /// The page, with its toolbar: only the content scrolls.
 struct PagePane: View {
     @Bindable var model: AppModel
+    /// The page's size (without a chat kept beside it), for the decide bar's room beside the floating chat.
+    @State private var pageSize: CGSize = .zero
+    /// The decide bar's height with its foot, for the chat that stands above it on a narrow page.
+    @State private var barHeight: CGFloat = 0
+    /// The page and a chat kept beside it, together: the room the docked chat shares with the page.
+    @State private var paneWidth: CGFloat = 0
+    /// The feed has been reconnecting for long enough to say so (`Reconnecting.grace`).
+    @State private var reconnectingSaid = false
 
     private func noticeAction(for notice: AppModel.Notice) -> (String, () -> Void) {
         switch notice {
@@ -78,14 +116,29 @@ struct PagePane: View {
     }
 
     var body: some View {
+        HStack(spacing: 0) {
+            page
+            if model.chatDocked && model.chatOpen {
+                // Kept as a sidebar: beside the page at the workspace's chat width, the page narrower (`--chat-w`); on a
+                // coding-agent lane as wide as its conversation needs (`ChatWidth`).
+                ChatPanel(model: model, docked: true)
+                    .frame(width: model.dockedChatWidth(room: paneWidth > 0 ? paneWidth : nil))
+                    .motionTransition(.dockedChat)
+            }
+        }
+        .motionAnimation(.dockedChat, value: model.chatDocked && model.chatOpen, by: model.panelTrigger)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { paneWidth = $0 }
+    }
+
+    private var page: some View {
         ZStack(alignment: .bottomTrailing) {
             VStack(spacing: 0) {
                 Toolbar(model: model)
                 Rectangle().fill(Palette.line).frame(height: 1)
-                if let lane = model.lane, lane.isOffline || model.connection == .offline || model.connection == .reconnecting {
+                if let lane = model.lane, lane.isOffline || model.connection == .offline || (model.connection == .reconnecting && reconnectingSaid) {
                     NoticeBar(words: "Offline. Reconnecting to the session…", tone: Palette.warn,
                               action: ("Try again", { Task { await lane.load() } }), id: "shell.offline")
-                } else if let notice = model.notice {
+                } else if let notice = model.notice, notice != .reconnecting || reconnectingSaid {
                     NoticeBar(
                         words: notice.words,
                         tone: notice == .reconnecting ? Palette.warn : Palette.bad,
@@ -99,25 +152,51 @@ struct PagePane: View {
                               id: "shell.link-check", actionID: "notice.link-check.dismiss")
                 }
                 if let lane = model.lane {
-                    LanePage(lane: lane).id(lane.id)
+                    LanePage(lane: lane, topic: model.laneTopic(lane.id), me: model.workspace?.me, people: model.people,
+                             chatShowsLane: model.chatOpen && model.conversationLane === lane,
+                             answer: { model.answerInChat() })
+                        .id(lane.id)
                 } else {
                     otherPage
                 }
             }
             .background(Palette.bg)
-            if model.chatOpen {
-                FloatingChat(model: model)
-                    .transition(.scale(scale: 0.96, anchor: .bottomTrailing).combined(with: .opacity))
+            // A reconnection that ends within the grace says nothing: the feed's first connection at every launch
+            // passes through it for a tenth of a second, and its notice flashed above the page.
+            .task(id: model.connection == .reconnecting) {
+                reconnectingSaid = false
+                guard model.connection == .reconnecting else { return }
+                try? await Task.sleep(for: Reconnecting.grace)
+                if !Task.isCancelled, model.connection == .reconnecting { reconnectingSaid = true }
             }
-            if let toast = model.toast {
-                ToastView(text: toast) { model.dismissToast() }
+            if model.chatOpen && !model.chatDocked {
+                FloatingChat(model: model, bottom: chatBottom)
+                    .motionTransition(.floatingChat)
+            }
+            if let toast = model.toast, !model.paletteOpen {
+                ToastView(text: toast, open: model.toastLane == nil ? nil : { model.openToastLane() }) { model.dismissToast() }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                     .padding(.bottom, 24)
                     .allowsHitTesting(true)
             }
         }
-        .animation(.easeOut(duration: Tokens.Duration.tMove), value: model.chatOpen)
+        .motionAnimation(.floatingChat, value: model.chatOpen, by: model.panelTrigger)
         .clipped()
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { pageSize = $0 }
+    }
+
+    /// Where the decide bar stands: at the column's foot, ending left of the chat while it floats open.
+    private var barPlacement: DecisionLayout.BarPlacement {
+        DecisionLayout.bar(page: pageSize.width, chatFloating: model.chatOpen && !model.chatDocked)
+    }
+
+    /// The floating chat's distance from the page's foot: 14, or above the decide bar where the page is too narrow for
+    /// the two side by side.
+    private var chatBottom: CGFloat {
+        guard case .decision = model.page, model.decision?.view != nil, barPlacement.chatAbove, barHeight > 0 else {
+            return DecisionLayout.chatInset
+        }
+        return barHeight + DecisionLayout.gap
     }
 
     private var otherPage: some View {
@@ -132,7 +211,12 @@ struct PagePane: View {
                 if model.page == .brief, place != nil { proxy.scrollTo(BriefFailureLine.scrollID) }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if case .decision = model.page, let decision = model.decision { DecisionBar(model: model, decision: decision) }
+                if case .decision = model.page, let decision = model.decision {
+                    DecisionBar(model: model, decision: decision, placement: barPlacement)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0 }
+                } else if model.page == .manager {
+                    ManagerDock(model: model)
+                }
             }
             .accessibilityIdentifier("shell.content")
         }
@@ -142,12 +226,19 @@ struct PagePane: View {
 
 private struct ToastView: View {
     let text: String
+    /// Opens what the receipt is about (the lane it filed), when it is about one.
+    var open: (() -> Void)?
     let dismiss: () -> Void
 
     var body: some View {
         HStack(spacing: 10) {
             IconView(name: "check", size: 14).foregroundStyle(Palette.ok)
             Text(text).font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.text)
+            if let open {
+                Button("Open", action: open)
+                    .buttonStyle(PillButtonStyle(kind: .quiet, small: true))
+                    .accessibilityIdentifier("shell.toast.open")
+            }
             Button(action: dismiss) { IconView(name: "x", size: 12) }
                 .buttonStyle(IconButtonStyle())
                 .accessibilityLabel("Dismiss")
@@ -167,7 +258,7 @@ struct Toolbar: View {
 
     var body: some View {
         HStack(spacing: 2) {
-            Button { model.sidebarVisible.toggle() } label: { IconView(name: "panel") }
+            Button { model.toggleSidebar() } label: { IconView(name: "panel") }
                 .buttonStyle(IconButtonStyle())
                 .accessibilityLabel("Show or hide the sidebar")
                 .accessibilityIdentifier("toolbar.sidebar")
@@ -184,27 +275,31 @@ struct Toolbar: View {
             Breadcrumb(parts: model.breadcrumb)
                 .padding(.leading, Tokens.Space.sp3)
             Spacer(minLength: 8)
-            Button { model.toggleChat() } label: {
-                HStack(spacing: 7) {
-                    IconView(name: "chat", size: 13)
-                    Text("Chat").font(Fonts.sans(Tokens.FontSize.fsUi, weight: 500))
-                }
-                .foregroundStyle(model.chatOpen ? Palette.text : Palette.text2)
-                .padding(.leading, 10).padding(.trailing, 12)
-                .frame(height: 30)
-                .background(RoundedRectangle(cornerRadius: Tokens.Radius.rSm).fill(model.chatOpen ? Palette.fill : Palette.surface))
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Chat")
-            .accessibilityValue(model.chatOpen ? "open" : "closed")
-            .accessibilityIdentifier("toolbar.chat")
+            if !model.chatDocked { chatButton }
         }
         .padding(.leading, Tokens.Space.sp2)
         .padding(.trailing, Tokens.Space.sp3)
         .frame(height: Tokens.Size.hBar)
         .background(WindowDragArea())
         .landmark("shell.toolbar")
+    }
+
+    private var chatButton: some View {
+        Button { model.toggleChat() } label: {
+            HStack(spacing: 7) {
+                IconView(name: "chat", size: 13)
+                Text("Chat").font(Fonts.sans(Tokens.FontSize.fsUi, weight: 500))
+            }
+            .foregroundStyle(model.chatOpen ? Palette.text : Palette.text2)
+            .padding(.leading, 10).padding(.trailing, 12)
+            .frame(height: 30)
+            .background(RoundedRectangle(cornerRadius: Tokens.Radius.rSm).fill(model.chatOpen ? Palette.fill : Palette.surface))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Chat")
+        .accessibilityValue(model.chatOpen ? "open" : "closed")
+        .accessibilityIdentifier("toolbar.chat")
     }
 }
 
@@ -231,6 +326,12 @@ struct Breadcrumb: View {
 }
 
 /// A quiet line under the toolbar: the hub cannot be reached, or a link opened nothing; with a way to go on.
+/// How long the feed reconnects before the window says so (look round 07: at launch the first connection passes through
+/// the reconnecting state for 110 to 160 ms, which flashed "Reconnecting to the hub…" above the page every time).
+enum Reconnecting {
+    static let grace: Duration = .milliseconds(800)
+}
+
 private struct NoticeBar: View {
     let words: String
     let tone: Color
@@ -264,6 +365,11 @@ struct PageContent: View {
             case .brief: BriefPage(model: model)
             case .decide: DecidePage(model: model)
             case .decision: if let decision = model.decision { DecisionPage(model: model, decision: decision) }
+            case .manager: ManagerPage(model: model)
+            case .topic: TopicPage(model: model)
+            case .drafts: DraftsPage(model: model)
+            case .skills: SkillsPage(model: model)
+            case .settings: SettingsPage(model: model)
             default: ElsewherePage(model: model)
             }
         }
@@ -277,7 +383,7 @@ struct ElsewherePage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.Space.sp4) {
-            Text(model.breadcrumb.last ?? model.page.title).style(Styles.h1)
+            PageTitle(text: model.breadcrumb.last ?? model.page.title)
             Prose(text: "This page is not in the Mac app yet. It is in the web app, with the same records.")
         }
         .frame(maxWidth: 680, alignment: .leading)

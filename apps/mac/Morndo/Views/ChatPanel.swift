@@ -1,70 +1,117 @@
 import SwiftUI
 
 /// The chat floats as a card at the bottom right, 440 by 720 points, without pushing the page. Escape, its X or
-/// changing page closes it (docs/design/cockpit/README.md, "Chat").
+/// changing page closes it (docs/design/cockpit/README.md, "Chat"). Kept as a sidebar, it stays beside the page. On a
+/// decision too narrow for the decide bar beside it, it stands above the bar (`bottom`). On a coding-agent lane it holds
+/// the lane's conversation and is as wide as that needs (`ChatWidth`).
 struct FloatingChat: View {
     let model: AppModel
+    var bottom: CGFloat = DecisionLayout.chatInset
 
     var body: some View {
         GeometryReader { proxy in
             ChatPanel(model: model)
-                .frame(width: min(440, proxy.size.width - 28), height: min(720, proxy.size.height - 72))
+                .frame(width: ChatWidth.floating(lane: model.conversationLane != nil, page: proxy.size.width),
+                       height: max(0, min(720, proxy.size.height - 58 - bottom)))
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                .padding(14)
+                .padding([.top, .leading, .trailing], DecisionLayout.chatInset)
+                .padding(.bottom, bottom)
         }
     }
 }
 
 struct ChatPanel: View {
     let model: AppModel
+    /// Kept as a sidebar: full height beside the page, no card around it, no close button.
+    var docked = false
     @FocusState private var composing: Bool
+    @Environment(\.motion) private var motion
+    @State private var scroller = ChatScroller()
 
     private var chat: ChatModel { model.chat }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            header
-            reading
-            messages
-            if let words = chat.actionFailure {
-                FailureLine(words: words, id: "chat.failure") { chat.dismissFailure() }
-            }
-            composer
-        }
-        .padding(.top, 14).padding(.horizontal, 16).padding(.bottom, 16)
-        .background(RoundedRectangle(cornerRadius: Tokens.Radius.r2xl).fill(Palette.raised))
-        .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.r2xl).stroke(Palette.rim, lineWidth: 1).allowsHitTesting(false))
-        .shadow(color: .black.opacity(0.62), radius: 40, y: 28)
-        .shadow(color: .black.opacity(0.4), radius: 6, y: 2)
-        .landmark("chat.panel", label: "Chat")
-        .onAppear { composing = true }
-    }
-
-    private var header: some View {
-        HStack(alignment: .top, spacing: 8) {
-            VStack(alignment: .leading, spacing: 0) {
-                Text(chat.thread?.title ?? "Chat")
-                    .font(Fonts.sans(Tokens.FontSize.fsUi, weight: 600)).foregroundStyle(Palette.text)
-                    .frame(height: 28)
-                if let sub = chat.thread?.sub {
-                    Text(sub).font(Fonts.sans(Tokens.FontSize.fsXs)).foregroundStyle(Palette.muted).padding(.top, -3)
+        Group {
+            if let lane = model.conversationLane {
+                LaneChat(model: model, lane: lane, docked: docked)
+            } else {
+                VStack(alignment: .leading, spacing: 14) {
+                    ChatHeader(model: model, docked: docked, title: title, sub: sub)
+                    reading
+                    messages
+                    if let words = chat.actionFailure {
+                        FailureLine(words: words, id: "chat.failure") { chat.dismissFailure() }
+                    }
+                    composer
                 }
+                .onAppear { takeKeyboard() }
+                .onChange(of: chat.focusRequest) { _, _ in takeKeyboard() }
             }
-            Spacer(minLength: 0)
-            Button { model.closeChat() } label: { IconView(name: "x") }
-                .buttonStyle(IconButtonStyle())
-                .accessibilityLabel("Close chat")
-                .accessibilityIdentifier("chat.close")
+        }
+        .padding(.top, docked ? 8 : 14).padding(.horizontal, ChatWidth.panelSides).padding(.bottom, 16)
+        .background {
+            if docked {
+                Palette.raised
+            } else {
+                RoundedRectangle(cornerRadius: Tokens.Radius.r2xl).fill(Palette.raised)
+            }
+        }
+        .overlay {
+            if !docked {
+                RoundedRectangle(cornerRadius: Tokens.Radius.r2xl).stroke(Palette.rim, lineWidth: 1).allowsHitTesting(false)
+            }
+        }
+        .overlay(alignment: .leading) {
+            if docked { Rectangle().fill(Palette.line).frame(width: 1).allowsHitTesting(false) }
+        }
+        .shadow(color: .black.opacity(docked ? 0 : 0.62), radius: 40, y: 28)
+        .shadow(color: .black.opacity(docked ? 0 : 0.4), radius: 6, y: 2)
+        .landmark("chat.panel", label: "Chat")
+    }
+
+    /// The composer takes the keyboard, and asks again a moment later: the click that opened the chat (Change something
+    /// on the decide bar) may still be handing the keyboard around as the chat appears.
+    private func takeKeyboard() {
+        composing = true
+        for delay in [0.05, 0.3] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { composing = true }
         }
     }
 
+    /// The thread's own name, or what the page is when the hub calls it just "Chat".
+    private var title: String {
+        let named = chat.thread?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !named.isEmpty, named != "Chat" { return LaneTitle.short(named) }
+        switch chat.place?.page.kind {
+        case .decision? where model.decision != nil: return model.decision?.breadcrumb.last ?? "Decision"
+        case .lane?: if case .lane(let id) = model.page, let title = model.laneTitle(id) { return title }
+        default: break
+        }
+        return named.isEmpty ? "Manager" : named
+    }
+
+    /// The one line under the title: the hub's, or what this chat is for.
+    private var sub: String? {
+        if let given = chat.thread?.sub?.trimmingCharacters(in: .whitespacesAndNewlines), !given.isEmpty { return given }
+        guard chat.thread != nil else { return nil }
+        switch chat.place?.page.kind {
+        case .decision?: return "You and the Manager, about this decision. Nothing else lives here."
+        case .lane?: return "You, the Manager and this lane's agents. Nothing else lives here."
+        case .topic?: return "You and the topic's agents."
+        default: return "Your chief of staff. It knows every topic and every lane."
+        }
+    }
+
+    /// What the chat reads with you (`.ctx`): "Reading this decision and its numbers".
     @ViewBuilder private var reading: some View {
         if let reading = chat.thread?.reading {
             HStack(spacing: 7) {
-                IconView(name: "decide", size: 13)
+                IconView(name: chat.place?.page.kind == .decision ? "decide" : "file", size: 13)
                 Text(reading).font(Fonts.sans(Tokens.FontSize.fsXs))
             }
-            .foregroundStyle(Palette.muted)
+            .foregroundStyle(Palette.text2)
+            .padding(.horizontal, 10).frame(height: 28)
+            .background(RoundedRectangle(cornerRadius: Tokens.Radius.rSm).fill(Palette.fill))
             .accessibilityElement(children: .combine)
         }
     }
@@ -72,10 +119,16 @@ struct ChatPanel: View {
     private var messages: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 17) {
                     ForEach(chat.messages, id: \.id) { message in
                         MessageRow(message: message, mine: message.author.id == model.workspace?.me.id)
                             .id(message.id)
+                            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(ChatScroller.space)).maxY } action: {
+                                scroller.row(message.id, bottom: $0)
+                            }
+                    }
+                    if let request = changeRequest {
+                        ChangeRequestRow(text: request)
                     }
                     if chat.actionFailure == nil, let failure = chat.readFailure {
                         Text(failure).font(Fonts.sans(Tokens.FontSize.fsSm)).foregroundStyle(Palette.warn)
@@ -83,15 +136,27 @@ struct ChatPanel: View {
                     }
                     suggestions
                 }
+                .padding(.vertical, 2)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(NoBounce())
+                .coordinateSpace(.named(ChatScroller.space))
+                .background(NoBounce { scroller.scrollView = $0 })
             }
             .scrollIndicators(.never)
+            // To someone else's new message in 180 ms; to the person's own, and to their change request, at once (LD7).
             .onChange(of: chat.messages.last?.id) { _, last in
-                if let last { withAnimation { proxy.scrollTo(last, anchor: .bottom) } }
+                guard let last else { return }
+                scroller.scroll(to: last, .scroll(toOwn: chat.newestIsMine(me: model.workspace?.me.id)), motion)
+            }
+            .onChange(of: changeRequest) { _, request in
+                if request != nil { Motion.perform(.sentScroll, motion) { proxy.scrollTo(ChangeRequestRow.id, anchor: .bottom) } }
             }
         }
         .frame(maxHeight: .infinity)
+    }
+
+    /// The open decision's change request, shown in its chat after the messages.
+    private var changeRequest: String? {
+        chat.changeRequest(of: model.decision?.view, me: model.workspace?.me.id)
     }
 
     @ViewBuilder private var suggestions: some View {
@@ -114,66 +179,278 @@ struct ChatPanel: View {
         }
     }
 
-    /// The words on top and a row of tools under them; Send stays grey until there is something to send.
+    /// The small composer (`.composer.s`): the words, then the plus, the engine and Send.
     private var composer: some View {
         @Bindable var chat = chat
-        return VStack(spacing: Tokens.Space.sp1) {
-            TextField(chat.thread?.placeholder ?? "Tell Morndo what to do", text: $chat.draft, axis: .vertical)
+        return ComposerFrame(
+            size: .small,
+            focused: composing,
+            addID: "chat.add",
+            onAddLink: { chat.draft = ComposerLink.appending($0, to: chat.draft) },
+            button: .send(enabled: chat.canSend && !chat.sending),
+            sendID: "chat.send", stopID: "chat.stop",
+            onSend: { Task { await chat.send() } }
+        ) {
+            TextField(chat.placeholder, text: $chat.draft, axis: .vertical)
                 .textFieldStyle(.plain)
-                .font(Fonts.sans(Tokens.FontSize.fsLg))
+                .font(Fonts.sans(Tokens.FontSize.fsMd))
                 .foregroundStyle(Palette.text)
                 .lineLimit(1...6)
                 .focused($composing)
                 .onSubmit { Task { await chat.send() } }
-                .padding(.horizontal, Tokens.Space.sp2).padding(.vertical, 10)
-                .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+                .padding(.vertical, 8)
                 .accessibilityIdentifier("chat.composer")
-            HStack(spacing: 4) {
+        } engine: {
+            if chat.changing != nil {
+                ChangeChip { chat.stopChange() }
+            } else {
                 EngineMenu(chat: chat)
-                Spacer(minLength: 0)
-                Button { Task { await chat.send() } } label: {
-                    IconView(name: "up", size: 18)
-                        .foregroundStyle(chat.canSend ? Palette.inkFg : Palette.muted)
-                        .frame(width: Tokens.Size.hCtl, height: Tokens.Size.hCtl)
-                        .background(Circle().fill(chat.canSend ? Palette.ink : Palette.fillHover))
-                }
-                .buttonStyle(.plain)
-                .disabled(!chat.canSend || chat.sending)
-                .accessibilityLabel("Send")
-                .accessibilityIdentifier("chat.send")
             }
         }
-        .padding(Tokens.Space.sp2)
-        .background(RoundedRectangle(cornerRadius: Tokens.Radius.rXl).fill(Palette.field))
-        .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.rXl).stroke(composing ? Palette.edge : Palette.rim, lineWidth: 1).allowsHitTesting(false))
+    }
+}
+
+/// What the chat is about, in one line under it, then keep as a sidebar and close (`.chat header`).
+private struct ChatHeader: View {
+    let model: AppModel
+    let docked: Bool
+    let title: String
+    let sub: String?
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(title)
+                    .font(Fonts.sans(Tokens.FontSize.fsUi, weight: 600)).foregroundStyle(Palette.text)
+                    .lineLimit(1)
+                    .frame(height: 28)
+                    .accessibilityIdentifier("chat.title")
+                if let sub {
+                    Text(sub).font(Fonts.sans(Tokens.FontSize.fsXs)).foregroundStyle(Palette.muted).padding(.top, -3)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("chat.sub")
+                }
+            }
+            Spacer(minLength: 0)
+            Button { model.setChatDocked(!docked) } label: { IconView(name: docked ? "float" : "dock") }
+                .buttonStyle(IconButtonStyle())
+                .help(docked ? "Let the chat float" : "Keep as a sidebar")
+                .accessibilityLabel(docked ? "Let the chat float" : "Keep the chat as a sidebar")
+                .accessibilityIdentifier("chat.dock")
+            if !docked {
+                Button { model.closeChat() } label: { IconView(name: "x") }
+                    .buttonStyle(IconButtonStyle())
+                    .accessibilityLabel("Close chat")
+                    .accessibilityIdentifier("chat.close")
+            }
+        }
+    }
+}
+
+/// A coding-agent lane's whole conversation, in the chat panel (look round 06, LD2a): thinking, tool lines, diffs, code,
+/// the permission, question and plan bars above the composer, and the composer with the engine and Stop. The page shows
+/// the lane's overview; asks are answered here, where their input is shown.
+struct LaneChat: View {
+    let model: AppModel
+    @Bindable var lane: LaneModel
+    let docked: Bool
+
+    var body: some View {
+        let agent = LaneOverview.agentName(lane.view)
+        VStack(alignment: .leading, spacing: 12) {
+            ChatHeader(model: model, docked: docked, title: lane.title, sub: LaneOverview.chatSubtitle(lane.view))
+            if let failure = lane.failure {
+                FailureLine(words: failure, id: "lane.failure") { lane.dismissFailure() }
+                    .clipShape(RoundedRectangle(cornerRadius: Tokens.Radius.rLg))
+            }
+            if lane.attached {
+                LaneTimeline(lane: lane, conversation: lane.conversation(me: model.workspace?.me, people: model.people))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ProgressView().controlSize(.small)
+                    .accessibilityLabel("Connecting to session")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            LaneDock(lane: lane, agent: agent)
+        }
+    }
+}
+
+/// Under the conversation, above the composer: the open requests in the decide bar's style, what the composer has to
+/// say, and the composer (`.composer.s`) with the engine and, while a turn runs and nothing is typed, Stop.
+struct LaneDock: View {
+    @Bindable var lane: LaneModel
+    let agent: String
+    @State private var editorHeight: CGFloat = LaneEditor.minHeight
+    @State private var focused = false
+    @Environment(\.motion) private var motion
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if !lane.actions.isEmpty {
+                ScrollViewReader { proxy in
+                    Bounded(height: 380) { actionStack }
+                        .onChange(of: lane.answerNonce) { _, _ in
+                            // "Answer in the chat": the first open ask in view.
+                            guard let first = lane.actions.first?.actionId else { return }
+                            Motion.perform(.askScroll, motion) { proxy.scrollTo(first, anchor: .top) }
+                        }
+                }
+            }
+            if lane.ending {
+                HStack(spacing: 12) {
+                    Dot(color: Palette.bad)
+                    Text("This lane stopped. Restart it to go on; the conversation stays.")
+                        .font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.text2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    Button("Restart") { Task { await lane.changeLife("restart") } }
+                        .buttonStyle(PillButtonStyle(kind: .ink, small: true))
+                        .disabled(lane.lifecyclePending || lane.isOffline)
+                        .accessibilityIdentifier("lane.restart")
+                }
+                .padding(.leading, 14).padding(.trailing, 8).padding(.vertical, 8)
+                .background(RoundedRectangle(cornerRadius: Tokens.Radius.rLg).fill(Palette.surface))
+            }
+            notes
+            ComposerFrame(
+                size: .small,
+                focused: focused,
+                addID: "lane.add",
+                onAddLink: { lane.draft.text = ComposerLink.appending($0, to: lane.draft.text) },
+                button: ComposerButton.state(text: lane.draft.text, canType: lane.canType, sending: lane.draft.sending,
+                                             running: lane.canInterrupt, offline: lane.isOffline),
+                sendID: "lane.send", stopID: "lane.stop",
+                onSend: { Task { await lane.send() } },
+                onStop: { Task { await lane.interrupt() } }
+            ) {
+                LaneEditor(text: $lane.draft.text, height: $editorHeight, focused: $focused,
+                           placeholder: lane.ending ? "This lane stopped" : "Message this lane",
+                           enabled: lane.canType, focusNonce: lane.composerFocusNonce) {
+                    Task { await lane.send() }
+                }
+                .frame(height: editorHeight)
+            } engine: {
+                let engine = LaneOverview.engineName(lane.view?.session?.engine) ?? agent
+                EngineButton(name: engine, small: true, id: "lane.model") {
+                    if lane.models.isEmpty {
+                        Text(lane.session?.claude?.model.map { "Model: \($0)" } ?? engine)
+                    } else {
+                        ForEach(lane.models, id: \.value) { model in
+                            Button(model.displayName ?? model.value) { Task { await lane.setModel(model.value) } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var actionStack: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(lane.actions, id: \.actionId) { action in
+                LaneActionCard(lane: lane, action: action, agent: agent)
+                    .id(action.actionId)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    @ViewBuilder private var notes: some View {
+        if lane.draft.failed {
+            HStack(spacing: 8) {
+                Dot(color: Palette.warn)
+                Text("The message did not go out. It is kept in the composer.").foregroundStyle(Palette.text2)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                Button("Retry") { Task { await lane.send() } }
+                    .buttonStyle(PillButtonStyle(kind: .quiet, small: true))
+                    .disabled(!lane.canType || lane.isOffline)
+                    .accessibilityIdentifier("lane.retry")
+                Button("Dismiss") { lane.draft.dismiss() }
+                    .buttonStyle(PillButtonStyle(kind: .quiet, small: true))
+                    .accessibilityIdentifier("lane.draft.dismiss")
+            }
+            .font(Fonts.sans(Tokens.FontSize.fsUi))
+            .padding(.horizontal, 6)
+        } else if lane.queued {
+            HStack(spacing: 7) {
+                Image(systemName: "clock").font(.system(size: 11)).accessibilityHidden(true)
+                Text("Queued for the next turn")
+            }
+            .font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.muted)
+            .padding(.horizontal, 6)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("lane.queued")
+        }
+    }
+}
+
+/// In the composer's engine place while it writes a change request: what Send does, and its x to ask instead.
+private struct ChangeChip: View {
+    let ask: () -> Void
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Text("Change request")
+                .font(Fonts.sans(Tokens.FontSize.fsSm, weight: 500)).foregroundStyle(Palette.text2)
+                .lineLimit(1)
+            Button(action: ask) {
+                IconView(name: "x", size: 12).foregroundStyle(Palette.muted).frame(width: 14, height: 14).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.trailing, -3)
+            .help("Ask about this decision instead")
+            .accessibilityLabel("Ask about this decision instead")
+            .accessibilityIdentifier("chat.change.ask")
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 24)
+        .background(Capsule().fill(Palette.fill))
+        .fixedSize()
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Change request")
+        .accessibilityIdentifier("chat.change")
+    }
+}
+
+/// The decision's change request, in the reader's own bubble (`.said`), with what it is under it.
+private struct ChangeRequestRow: View {
+    static let id = "chat.changeRequest"
+    let text: String
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 5) {
+            Text(text)
+                .font(Fonts.sans(Tokens.FontSize.fsMd)).foregroundStyle(Palette.text)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 13).padding(.vertical, 9)
+                .background(RoundedRectangle(cornerRadius: Tokens.Radius.rXl).fill(Palette.fill))
+            Text("Sent as a change request")
+                .font(Fonts.sans(Tokens.FontSize.fs2xs)).foregroundStyle(Palette.muted)
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.leading, 56)
+        .id(Self.id)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Your change request: \(text)")
+        .accessibilityIdentifier(Self.id)
     }
 }
 
 /// The model the next message goes to: Auto, or one the workspace connected.
-private struct EngineMenu: View {
+struct EngineMenu: View {
     @Bindable var chat: ChatModel
+    var small = true
+    var id = "chat.model"
 
     var body: some View {
-        Menu {
+        EngineButton(name: name, small: small, id: id) {
             Button("Auto") { chat.engine = nil }
             ForEach(chat.engines.filter { $0.id != "auto" }, id: \.id) { engine in
                 Button(engine.name) { chat.engine = engine.id }
             }
-        } label: {
-            HStack(spacing: 5) {
-                Text(name).font(Fonts.sans(Tokens.FontSize.fsSm, weight: 500))
-                IconView(name: "down", size: 11)
-            }
-            .foregroundStyle(Palette.text2)
-            .padding(.horizontal, 10).frame(height: Tokens.Size.hCtlS)
-            .contentShape(Rectangle())
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .fixedSize()
         .accessibilityLabel("Model \(name)")
-        .accessibilityIdentifier("chat.model")
     }
 
     private var name: String {
@@ -181,7 +458,24 @@ private struct EngineMenu: View {
     }
 }
 
-/// One message: yours as a soft bubble on the right, anyone else's as a name, the time and the words.
+/// The brief composer's model menu: the palette's engines without Terminal. The ones the lanes cannot run are listed and
+/// greyed ("Not in lanes yet"); the lane is filed with the one chosen, and Auto lets the hub choose.
+struct DirectionEngineMenu: View {
+    let model: AppModel
+
+    var body: some View {
+        EngineButton(name: model.directionEngineName, small: false, id: "brief.model") {
+            ForEach(model.directionChoices, id: \.engine) { choice in
+                Button(choice.title) { model.chooseDirectionEngine(choice) }
+                    .disabled(!choice.enabled)
+            }
+        }
+        .accessibilityLabel("Model \(model.directionEngineName)")
+    }
+}
+
+/// One message: yours as a soft bubble on the right (`.said`); anyone else's with their avatar, name and time, then
+/// the words (`.msg`).
 private struct MessageRow: View {
     let message: Cockpit.Message
     let mine: Bool
@@ -196,11 +490,14 @@ private struct MessageRow: View {
                     .frame(maxWidth: .infinity, alignment: .trailing)
                     .padding(.leading, 56)
             } else {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(alignment: .firstTextBaseline, spacing: 7) {
-                        Text(message.author.shortName).font(Fonts.sans(Tokens.FontSize.fsMd, weight: 600)).foregroundStyle(Palette.text)
-                        if let time = Clock.local(message.at) {
-                            Text(time).font(Fonts.sans(Tokens.FontSize.fs2xs)).foregroundStyle(Palette.muted)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 10) {
+                        ConversationAvatar(author: author, size: 24)
+                        HStack(alignment: .firstTextBaseline, spacing: 7) {
+                            Text(message.author.shortName).font(Fonts.sans(Tokens.FontSize.fsUi, weight: 600)).foregroundStyle(Palette.text)
+                            if let time = Clock.local(message.at) {
+                                Text(time).font(Fonts.sans(Tokens.FontSize.fs2xs)).foregroundStyle(Palette.muted)
+                            }
                         }
                     }
                     Text(message.text)
@@ -208,12 +505,18 @@ private struct MessageRow: View {
                         .lineSpacing(Fonts.lineSpacing(size: Tokens.FontSize.fsMd, multiple: Tokens.LineHeight.lhBody))
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
+                        .padding(.leading, 34)
                 }
             }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(mine ? "You" : message.author.shortName): \(message.text)")
         .accessibilityIdentifier("chat.message.\(message.id)")
+    }
+
+    private var author: ConversationAuthor {
+        let initial = message.author.avatar.flatMap { $0.count <= 2 ? $0 : nil } ?? ConversationAuthor.initial(of: message.author.name)
+        return ConversationAuthor(kind: message.author.kind == .person ? .person : .agent, name: message.author.shortName, initial: initial)
     }
 }
 
@@ -244,5 +547,50 @@ struct FlowLayout: Layout {
             maxX = max(maxX, x - spacing)
         }
         return (CGSize(width: maxX, height: y + rowHeight), origins)
+    }
+}
+
+/// The chat's own scroll to its newest message (LD7): to someone else's in 180 ms on the strong ease-out, to the person's
+/// own at once, both through `Motion.scroll`. It waits until the new message's row is laid out, then brings the row's
+/// bottom to the bottom of what shows, where `scrollTo(_:anchor: .bottom)` brought it. The scroll view is the one under
+/// the messages (`NoBounce` hands it over); the rows' bottoms are in the content's coordinates, from its top.
+@MainActor final class ChatScroller {
+    /// The messages' coordinate space: the scroll view's content, from its top.
+    nonisolated static let space = "chat.messages"
+    /// The scroll view under the messages; a scroll asked for before it was there starts when it is.
+    weak var scrollView: NSScrollView? {
+        didSet { if pending != nil { startSoon() } }
+    }
+    private var bottoms: [Cockpit.MessageId: CGFloat] = [:]
+    private var pending: (id: Cockpit.MessageId, kind: Motion.Kind, setting: Motion.Setting)?
+
+    /// A message's row was laid out: where its bottom is in the content.
+    func row(_ id: Cockpit.MessageId, bottom: CGFloat) {
+        if bottoms.count > 400 { bottoms.removeAll() }
+        bottoms[id] = bottom
+        if pending?.id == id { startSoon() }
+    }
+
+    /// Scrolls to a message once its row is laid out, as a kind of motion does.
+    func scroll(to id: Cockpit.MessageId, _ kind: Motion.Kind, _ setting: Motion.Setting) {
+        pending = (id, kind, setting)
+        if bottoms[id] != nil { startSoon() }
+    }
+
+    /// On a later turn of the run loop, outside SwiftUI's layout.
+    private func startSoon(tries: Int = 0) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + (tries == 0 ? 0 : 1.0 / 120)) { [weak self] in self?.start(tries: tries) }
+    }
+
+    private func start(tries: Int) {
+        guard let pending, let bottom = bottoms[pending.id], let scrollView else { return }
+        // AppKit sizes the content a moment after SwiftUI lays the row out, and a scroll started before that stops where
+        // the content ended (look round 08's probe): it waits for the content to hold the row, a quarter second at most.
+        if let document = scrollView.documentView, document.frame.height < bottom, tries < 30 {
+            startSoon(tries: tries + 1)
+            return
+        }
+        self.pending = nil
+        Motion.scroll(scrollView, toY: bottom - scrollView.contentView.bounds.height, pending.kind, pending.setting)
     }
 }
