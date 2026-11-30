@@ -158,8 +158,8 @@ struct SidebarPane: View {
     }
 }
 
-/// The frame behind the sidebar: the system's sidebar material with the veil of the frame's slate over it, or the plain
-/// frame when Glass is off.
+/// The frame behind the sidebar: the system's sidebar material with a light tint of the frame's colour over it, or the
+/// plain frame when Glass is off (Glass 0, Reduce Transparency, Increase Contrast).
 struct SidebarGlass: View {
     let ink: SidebarInk
 

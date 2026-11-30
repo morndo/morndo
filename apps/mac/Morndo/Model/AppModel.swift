@@ -33,6 +33,8 @@ final class AppModel {
     }
 
     let options: LaunchOptions
+    /// Reduce Transparency and Increase Contrast, read from the system and followed while the app runs.
+    let display: DisplayOptionsWatcher
     private let store: any SettingsStore
     private let makeHub: (HubEndpoint) -> any Hub
     /// This Mac's sign-in to each hub (sign-in part B).
@@ -142,6 +144,11 @@ final class AppModel {
         self.themeState = themeState
         self.signOutRetryDelays = signOutRetryDelays
         self.options = options
+        #if DEBUG
+        self.display = DisplayOptionsWatcher(read: { DisplayOptions.system.forcing(options) })
+        #else
+        self.display = DisplayOptionsWatcher()
+        #endif
         self.store = store
         self.makeHub = makeHub
         self.auth = signIn ?? SignInModel(store: MemoryTokenStore(), sheet: UnavailableSheet(), device: "Mac", install: "")
@@ -929,7 +936,7 @@ final class AppModel {
     var theme: Cockpit.Theme? { themePreview ?? themeHere ?? workspace?.workspace.theme }
 
     /// The sidebar's glass: from the colour in force, so it moves with a drag and an applied choice as the rest does.
-    var sidebarInk: SidebarInk { SidebarInk(theme: theme) }
+    var sidebarInk: SidebarInk { SidebarInk(theme: theme).applying(display.options) }
 
     /// The theme the hub holds, or the person's last choice that is still on its way to it: what a change starts from.
     private var committedTheme: Cockpit.Theme? { themeHere ?? workspace?.workspace.theme }
