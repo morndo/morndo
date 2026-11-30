@@ -8,6 +8,7 @@
 import AppKit
 import Foundation
 import Observation
+import SwiftUI
 import Testing
 @testable import Morndo
 
@@ -310,23 +311,49 @@ struct TerminalLaneTests {
         #expect(Screen.pasted("x", bracketed: true) == Array("\u{1b}[200~x\u{1b}[201~".utf8))
     }
 
+    @Test func aPastePastTheLimitSaysSoInTheTerminalsLine() async throws {
+        let pane = await AttachedTerminal.open()
+        defer { pane.close() }
+        pane.board.setString(String(repeating: "x", count: 1024 * 1024 + 1), forType: .string)
+        pane.screen.paste(pane.screen)
+        #expect(pane.lane.failure?.contains("too large") == true, "the line says the paste was too large: \(pane.lane.failure ?? "nothing")")
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(pane.hub.relay.typed.isEmpty, "nothing of it is sent")
+    }
+
     // MARK: The keys the terminal takes before the menu
 
     @Test func commandCVAndKAreTheTerminalsWhileItHoldsTheKeyboard() async {
         typealias Screen = LaneTerminal.ScreenView
-        #expect(Screen.keyAction([.command], "c") == .copy)
-        #expect(Screen.keyAction([.command], "v") == .paste)
-        #expect(Screen.keyAction([.command], "k") == .clearScrollback)
-        #expect(Screen.keyAction([.command, .capsLock], "K") == .clearScrollback, "Caps Lock changes nothing")
-        #expect(Screen.keyAction([.command, .shift], "k") == nil)
-        #expect(Screen.keyAction([.command, .option], "c") == nil)
-        #expect(Screen.keyAction([.control], "c") == nil, "Control-C is the program's")
-        #expect(Screen.keyAction([.command], "j") == nil, "the chat's shortcut stays the app's")
+        let (c, v, k, j): (UInt16, UInt16, UInt16, UInt16) = (8, 9, 40, 38)
+        #expect(Screen.keyAction([.command], keyCode: c) == .copy)
+        #expect(Screen.keyAction([.command], keyCode: v) == .paste)
+        #expect(Screen.keyAction([.command], keyCode: k) == .clearScrollback)
+        #expect(Screen.keyAction([.command, .capsLock], keyCode: k) == .clearScrollback, "Caps Lock changes nothing")
+        #expect(Screen.keyAction([.command, .shift], keyCode: k) == nil)
+        #expect(Screen.keyAction([.command, .option], keyCode: c) == nil)
+        #expect(Screen.keyAction([.control], keyCode: c) == nil, "Control-C is the program's")
+        #expect(Screen.keyAction([.command], keyCode: j) == nil, "the chat's shortcut stays the app's")
         let pane = await AttachedTerminal.open()
         defer { pane.close() }
         let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command], timestamp: 0, windowNumber: 0,
                                    context: nil, characters: "k", charactersIgnoringModifiers: "k", isARepeat: false, keyCode: 40)
         #expect(key.flatMap { pane.screen.keyAction(for: $0) } == nil, "a terminal that does not hold the keyboard takes no key")
+    }
+
+    /// On a Russian layout the keys at C, V and K type "с", "м" and "л": the key's place is what makes them copy, paste and clear.
+    @Test func commandCVAndKWorkOnAKeyboardWithoutLatinLetters() async {
+        typealias Screen = LaneTerminal.ScreenView
+        let pane = await AttachedTerminal.open()
+        defer { pane.close() }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.titled], backing: .buffered, defer: true)
+        window.contentView?.addSubview(pane.screen)
+        window.makeFirstResponder(pane.screen)
+        for (typed, code, action) in [("с", UInt16(8), Screen.KeyAction.copy), ("м", 9, .paste), ("л", 40, .clearScrollback)] {
+            let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command], timestamp: 0, windowNumber: window.windowNumber,
+                                       context: nil, characters: typed, charactersIgnoringModifiers: typed, isARepeat: false, keyCode: code)
+            #expect(key.flatMap { Screen.keyAction($0.modifierFlags, keyCode: $0.keyCode) } == action, "\(typed) at key \(code)")
+        }
     }
 
     /// Option types what the keyboard layout puts behind it: on a German layout [ ] { } \ | @ and ~ are Option chords,
@@ -497,5 +524,28 @@ struct TerminalLaneTests {
         let sent = pane.hub.commands
         #expect(sent.contains { $0["type"] as? String == "lane.act" && $0["act"] as? String == "restart" && $0["laneId"] as? String == TerminalStandIn.laneId.rawValue },
                 "Reattach asks the hub to start the lane's pane again: \(sent)")
+    }
+}
+
+/// A stand-in that counts how often its view is made, to see whether the modifier under test rebuilds it.
+private struct CountedView: NSViewRepresentable {
+    nonisolated(unsafe) static var made = 0
+    func makeNSView(context: Context) -> NSView { Self.made += 1; return NSView() }
+    func updateNSView(_ view: NSView, context: Context) {}
+}
+
+@MainActor
+struct TerminalMotionTests {
+    @Test func turningReduceMotionOnAndOffKeepsTheTerminalsView() async {
+        CountedView.made = 0
+        let host = NSHostingView(rootView: AnyView(CountedView().motionBell(0, in: Rectangle(), color: .red).environment(\.motion, .off)))
+        host.frame = NSRect(x: 0, y: 0, width: 200, height: 100)
+        host.layoutSubtreeIfNeeded()
+        #expect(CountedView.made == 1)
+        host.rootView = AnyView(CountedView().motionBell(0, in: Rectangle(), color: .red).environment(\.motion, .on))
+        host.layoutSubtreeIfNeeded()
+        host.rootView = AnyView(CountedView().motionBell(0, in: Rectangle(), color: .red).environment(\.motion, .off))
+        host.layoutSubtreeIfNeeded()
+        #expect(CountedView.made == 1, "the view was made \(CountedView.made) times: Reduce Motion rebuilt it")
     }
 }

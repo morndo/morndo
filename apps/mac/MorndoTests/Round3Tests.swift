@@ -9,7 +9,7 @@ private func options(gtm: String? = "http://127.0.0.1:5001", dev: String? = "htt
 }
 
 @MainActor private func model(_ opts: LaunchOptions = options(), store: MemoryStore = MemoryStore(), gtm: MockHub = .gtm(), dev: MockHub = .gtm()) -> AppModel {
-    AppModel(options: opts, store: store, makeHub: { $0.url.port == 5002 ? dev : gtm })
+    AppModel(options: opts, store: store, makeHub: { $0.url.port == 5002 ? dev : gtm }, display: .plain)
 }
 
 // MARK: A11, A12 links wait for the hub, and only 403 or 404 closes one
@@ -171,7 +171,7 @@ private func options(gtm: String? = "http://127.0.0.1:5001", dev: String? = "htt
     }
 
     @Test func keepsTryingIsSaidOnlyWhileSomethingTries() async {
-        let app = AppModel(options: options(dev: nil), store: MemoryStore(), makeHub: { _ in OfflineHub() })
+        let app = AppModel(options: options(dev: nil), store: MemoryStore(), makeHub: { _ in OfflineHub() }, display: .plain)
         await app.start()
         #expect(app.notice == .cannotReach)
         #expect(!AppModel.Notice.cannotReach.words.contains("keeps trying"))
@@ -368,7 +368,7 @@ struct BundleAndSettingsTests {
 @MainActor struct HubAddressTests {
     @Test func anAddressWithAPathIsKeptWhole() async {
         var seen: URL?
-        let app = AppModel(options: options(gtm: "https://hub.example.test/prefix/", dev: nil), store: MemoryStore(), makeHub: { seen = $0.url; return MockHub.gtm() })
+        let app = AppModel(options: options(gtm: "https://hub.example.test/prefix/", dev: nil), store: MemoryStore(), makeHub: { seen = $0.url; return MockHub.gtm() }, display: .plain)
         await app.start()
         #expect(seen?.absoluteString == "https://hub.example.test/prefix/")
     }

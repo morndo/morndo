@@ -9,6 +9,9 @@ final class SidebarGlassUITests: XCTestCase {
 
     /// The quiet text's colour on glass, the arithmetic's (SidebarInk.quietOnGlass); its luminance, 0 to 1.
     private static let quietLuminance = Pixels.luminance((red: 185, green: 188, blue: 197))
+    /// The same text at full Glass, where the veil is 8% and the text is brightened to hold 4.5:1 (SidebarInk.quiet(over:),
+    /// worked out by the same arithmetic for Ink's frame over a bright backdrop: 23% of the way to white, to 5:1 by the model).
+    private static let quietFullGlassLuminance = Pixels.luminance((red: 201, green: 203, blue: 210))
 
     /// The luminance of the sidebar's empty strip (below its last row) over each backdrop at one Glass setting.
     @MainActor private func sidebarSurface(glass: Int?, picture: Backdrop.Picture, standin: Standin, app: XCUIApplication, backdrop: Backdrop) async throws -> Double {
@@ -33,6 +36,7 @@ final class SidebarGlassUITests: XCTestCase {
     }
 
     @MainActor func testTheBackdropShowsMoreAsGlassGrowsAndTheTextKeepsItsContrast() async throws {
+        try skipWhenTheSystemReducesTransparency()
         let gtm = try await Pool.fresh("gtm")
         let app = launchApp(gtm: gtm)
         let standin = Standin(base: gtm)
@@ -50,12 +54,14 @@ final class SidebarGlassUITests: XCTestCase {
 
         let full = try await sidebarSurface(glass: 100, picture: .bright, standin: standin, app: app, backdrop: backdrop)
         XCTAssertGreaterThan(full, standard, "full Glass lets the most through")
+        XCTAssertGreaterThanOrEqual(Pixels.contrast(Self.quietFullGlassLuminance, full), 4.5, "the quiet text over a bright backdrop at full Glass")
     }
 
     /// Not a check: the sidebar's real pixels at a series of Glass settings over a bright and a dark backdrop, with the
     /// contrast of the quiet text colour against each, written as one attachment (and to MORNDO_GLASS_DIR when it is set).
     @MainActor func testMeasureTheSurfaceAcrossGlass() async throws {
         guard ProcessInfo.processInfo.environment["MORNDO_GLASS_DIR"] != nil else { throw XCTSkip("Set TEST_RUNNER_MORNDO_GLASS_DIR to measure the glass") }
+        try skipWhenTheSystemReducesTransparency()
         let gtm = try await Pool.fresh("gtm")
         let app = launchApp(gtm: gtm)
         let standin = Standin(base: gtm)

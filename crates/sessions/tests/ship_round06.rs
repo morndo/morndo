@@ -201,7 +201,7 @@ fn a_gateway_that_is_not_loopback_exits_78() {
     private(&root.join("d"));
     private(&root.join("r"));
     let token = root.join("token");
-    fs::write(&token, "0123456789abcdef").unwrap();
+    fs::write(&token, "0000000000000000").unwrap();
     fs::set_permissions(&token, fs::Permissions::from_mode(0o600)).unwrap();
     let shell = root.join("shell");
     executable(&shell, "#!/bin/sh\nexit 0\n");
@@ -239,7 +239,7 @@ fn a_token_file_others_can_read_exits_78() {
     private(&root.join("d"));
     private(&root.join("r"));
     let token = root.join("token");
-    fs::write(&token, "0123456789abcdef").unwrap();
+    fs::write(&token, "0000000000000000").unwrap();
     fs::set_permissions(&token, fs::Permissions::from_mode(0o644)).unwrap();
     let shell = root.join("shell");
     executable(&shell, "#!/bin/sh\nexit 0\n");

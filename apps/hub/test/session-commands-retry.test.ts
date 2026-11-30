@@ -33,7 +33,7 @@ function lanesWith(o: { hosts: () => string[]; answer: (call: Call, n: number) =
 }
 
 const FILE = { type: "lane.file", text: "Check the queue.", engine: "claude" };
-const KEY = "5C1E3D2A-7B4F-4A6E-9D8C-0F1E2D3C4B5A";
+const KEY = "11111111-1111-4111-8111-111111111111";
 
 describe("lane.file retried after a create in doubt", () => {
   it("goes to the node the first try went to, with the same arguments and key, and answers the lane made there", async () => {

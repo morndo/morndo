@@ -360,6 +360,11 @@ jobs:
 
       - run: cargo build --locked --release -p sessions
 
+      # The Ubuntu images ship tmux; the macOS image does not, and the lane tests start it.
+      - name: Install tmux (macOS)
+        if: runner.os == 'macOS'
+        run: brew install tmux
+
       - name: Session lanes against the built daemon
         env:
           MORNDO_SESSIONS_BIN: ${{ github.workspace }}/target/release
@@ -419,6 +424,9 @@ jobs:
         run: |
           xcodebuild build -project Morndo.xcodeproj -scheme Morndo -destination 'platform=macOS' -derivedDataPath "$RUNNER_TEMP/dd" | tee "$RUNNER_TEMP/build.log"
           if grep -E 'apps/mac/Morndo/.*warning:' "$RUNNER_TEMP/build.log"; then echo "warnings in the app target"; exit 1; fi
+
+      - name: Display options of this runner
+        run: swift -e 'import AppKit; print("reduceTransparency=\(NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency) increaseContrast=\(NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast)")'
 
       - name: Unit tests
         working-directory: apps/mac

@@ -270,7 +270,7 @@ struct LaneConversationTests {
 struct LaneBreadcrumbTests {
     @Test func aLaneIsNamedByItsTopicAndItsShortTitle() async {
         let options = LaunchOptions(hubURL: URL(string: "http://127.0.0.1:5001")!, hubURLDev: nil, viewer: nil, windowSize: nil, resetState: true)
-        let model = AppModel(options: options, store: MemoryStore(), makeHub: { _ in MockHub.gtm() })
+        let model = AppModel(options: options, store: MemoryStore(), makeHub: { _ in MockHub.gtm() }, display: .plain)
         await model.start()
         model.navigate(to: .lane("outreach-wave-2"))
         #expect(model.breadcrumb == ["Partnerships", "Outreach, wave 2: retail"])
@@ -345,7 +345,7 @@ struct MembersFallbackTests {
         let hub = MockHub.gtm()
         configure(hub)
         let options = LaunchOptions(hubURL: URL(string: "http://127.0.0.1:5001")!, hubURLDev: nil, viewer: nil, windowSize: nil, resetState: true)
-        let model = AppModel(options: options, store: MemoryStore(), makeHub: { _ in hub })
+        let model = AppModel(options: options, store: MemoryStore(), makeHub: { _ in hub }, display: .plain)
         await model.start()
         return model
     }
