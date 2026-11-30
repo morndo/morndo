@@ -823,9 +823,17 @@ struct CommentBox: View {
         return ScrollView {
             VStack(alignment: .leading, spacing: 13) {
                 ForEach(Array(thread.messages.enumerated()), id: \.element.id) { index, message in
-                    CommentMessageRow(message: message, me: model.workspace?.me.id, now: now,
-                                      sent: index == 0 ? "Sent to \(thread.recipient.name)" : nil)
-                        .accessibilityIdentifier("comment.box.message.\(index)")
+                    VStack(alignment: .leading, spacing: 3) {
+                        CommentMessageRow(message: message, me: model.workspace?.me.id, now: now)
+                            .accessibilityIdentifier("comment.box.message.\(index)")
+                        if index == 0 {
+                            // Its own element: who the comment went to, under the comment.
+                            Text("Sent to \(thread.recipient.name)")
+                                .font(Fonts.sans(Tokens.FontSize.fs2xs)).foregroundStyle(Palette.muted)
+                                .padding(.leading, 31)
+                                .accessibilityIdentifier("comment.box.sent")
+                        }
+                    }
                 }
                 switch CommentThreadWords.state(thread) {
                 case .waiting(let name):
@@ -976,7 +984,6 @@ private struct CommentMessageRow: View {
     let message: Cockpit.CommentMessage
     let me: Cockpit.PersonId?
     let now: Date
-    let sent: String?
 
     var body: some View {
         let mine = message.author.id == me || (me == nil && message.author.kind == .person)
@@ -994,11 +1001,6 @@ private struct CommentMessageRow: View {
                     .lineBox(size: Tokens.FontSize.fsMd, multiple: Tokens.LineHeight.lhBody)
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
-                if let sent {
-                    Text(sent).font(Fonts.sans(Tokens.FontSize.fs2xs)).foregroundStyle(Palette.muted)
-                        .padding(.top, 3)
-                        .accessibilityIdentifier("comment.box.sent")
-                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
