@@ -61,6 +61,14 @@ export function fleetDeliveries(client: FleetClient): Deliveries {
           state: "delivered", queuedAt: now, notAfter: now,
         });
       }
+      const heldOf = (client as { managerHeld?: (lane: string) => Promise<boolean> }).managerHeld;
+      if (typeof heldOf === "function") {
+        try {
+          if (await heldOf.call(client, d.lane)) return { ok: false, inDoubt: true };
+        } catch (e) {
+          if (!(e instanceof FleetMismatch)) return failed(e);
+        }
+      }
       if (session) {
         try {
           const value = await client.sessionOp({ node: session.node }, "session.send", {

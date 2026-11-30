@@ -61,6 +61,8 @@ export class Deliveries {
   #stickySeen = new Map<string, string>();               // sticky name → the node last written to sticky_lanes
   #sessionIds = new Set<string>();                       // delivery ids accepted by session.send
   #sessionLanes = new Set<string>();                     // lane names that send was for
+  // Lane names whose queue is held for a switch. A new post is not sent and not pasted.
+  #held = new Set<string>();
   #timers: ReturnType<typeof setInterval>[] = [];
 
   constructor(p: {
@@ -80,6 +82,10 @@ export class Deliveries {
 
   get stickyLanes(): readonly string[] { return this.#stickyLanes; }
 
+  hold(lane: string): void { this.#held.add(lane); }
+  release(lane: string): void { this.#held.delete(lane); }
+  holding(lane: string): boolean { return this.#held.has(lane); }
+
   start(): void {
     this.#safely("removing old deliveries", () => this.prune());
     this.#timers.push(
@@ -96,6 +102,9 @@ export class Deliveries {
     let node: string | null = null;
     let answer: Answer;
     if (parseBody(OP_ARGS["lane.deliver"], args) === null) answer = { ok: false, error: opError("bad_args", "an id, a target or a text that doesn't fit lane.deliver") };
+    else if ("lane" in req && this.#held.has(req.lane) && !this.#sessionIds.has(req.id)) {
+      answer = { ok: false, error: opError("uncertain", "the manager queue is held") };
+    }
     else {
       // A name that resolves to a session, and a lane-event batch for that name (those call post), goes by
       // session.send. Null means the name is still a pane, or it has not been a session in this process: lane.deliver.
