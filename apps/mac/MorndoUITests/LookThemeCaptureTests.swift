@@ -57,7 +57,7 @@ final class LookThemeCaptureTests: XCTestCase {
             add(attachment)
         }
         func strength(at x: CGFloat) async throws {
-            app.el("settings.strength.slider").coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.4)).click()
+            app.el("settings.strength.slider").coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.62)).click()
             try await Task.sleep(for: .seconds(1))
         }
 
