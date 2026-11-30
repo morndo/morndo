@@ -3562,6 +3562,32 @@ extension Cockpit {
         @Present var url: String?
     }
 
+    /// Where the Manager runs.
+    enum ManagerKind: Codable, Hashable, Sendable {
+        case window
+        case session
+        /// A value a newer hub sends that this reader does not know.
+        case unknown(String)
+
+        init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            switch value {
+            case "window": self = .window
+            case "session": self = .session
+            default: self = .unknown(value)
+            }
+        }
+
+        func encode(to encoder: any Encoder) throws {
+            var container = encoder.singleValueContainer()
+            switch self {
+            case .window: try container.encode("window")
+            case .session: try container.encode("session")
+            case .unknown(let value): try container.encode(value)
+            }
+        }
+    }
+
     /// Manager lane for the cockpit.
     struct ManagerLane: Codable, Hashable, Sendable {
         /// Stable identifier for this record.
@@ -3584,6 +3610,14 @@ extension Cockpit {
         @Present var topicId: TopicId?
         /// Topic name for this record.
         var topicName: String
+    }
+
+    /// The Manager's own lane, as the hub's roster has it.
+    struct ManagerRef: Codable, Hashable, Sendable {
+        /// Whether the Manager runs in a window or as a session.
+        var kind: ManagerKind
+        /// Cockpit id of the Manager's lane. A session Manager's lane reads at `/lanes/{id}` with its session.
+        var laneId: LaneId
     }
 
     /// The Manager’s triage queue and shared resources.
@@ -5168,6 +5202,8 @@ extension Cockpit {
         var groups: [SidebarGroup]
         /// Kind word for this record.
         var kindWord: String
+        /// The Manager's lane and where it runs. Added in 1.5.0; absent while the Manager has no lane.
+        var manager: ManagerRef? = nil
         /// Manager lanes for this record.
         var managerLanes: [SidebarLane]
         /// Pin limit for this record.

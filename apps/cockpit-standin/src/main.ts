@@ -111,7 +111,7 @@ function afterParam(query: URLSearchParams): number | null {
 
 /** `options.auth`: the opt-in auth mode for the Mac app's sign-in tests (auth.ts); off by default, and then nothing changes. */
 export async function start(
-  module: Module, port: number, clock?: () => string, host?: SessionHost, options?: { auth?: boolean },
+  module: Module, port: number, clock?: () => string, host?: SessionHost, options?: { auth?: boolean; managerSession?: string },
 ): Promise<{ port: number; close: () => Promise<void> }> {
   const started = Date.now();
   const now = clock ?? (() => new Date(Date.parse(DEMO_AT) + Date.now() - started).toISOString());
@@ -297,7 +297,17 @@ export async function start(
     server.once("error", reject);
     server.listen(port, "127.0.0.1", resolve);
   });
-  worldOf();
+  // The Manager as a session lane (the hub lists it, titled "manager", beside the lanes it keeps): its first message is
+  // the given text, which the scripted agent CLI acts on. Without a session host the Manager stays a window.
+  if (options?.managerSession && host) {
+    const world = worldOf();
+    const effect = world.act({ type: "lane.file", text: options.managerSession, toManager: true, engine: "claude" } as Command, world.owner);
+    for (const event of effect.events) {
+      if (event.type !== "lane.filed") continue;
+      world.nameManager(event.laneId);
+      sessions.file(world, event.laneId);
+    }
+  }
   const ping = setInterval(() => feed.ping(), 25000);
   const updates = setInterval(() => {
     for (const world of worlds.values()) tick(world);
@@ -349,7 +359,9 @@ if (invokedDirectly()) {
     process.exitCode = 1;
   } else {
     const host = socketPath && cwd ? { socketPath, cwd, allowTerminalLanes: process.argv.includes("--allow-terminal-lanes") } : undefined;
-    start(module, port, undefined, host, process.argv.includes("--auth") ? { auth: true } : undefined).then(hub => {
+    const managerSession = argument("--manager-session", "");
+    const options = { ...(process.argv.includes("--auth") ? { auth: true } : {}), ...(managerSession ? { managerSession } : {}) };
+    start(module, port, undefined, host, Object.keys(options).length ? options : undefined).then(hub => {
       const stop = () => {
         void hub.close().catch(() => { process.exitCode = 1; });
       };

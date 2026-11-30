@@ -378,6 +378,17 @@ export class World {
     return engine ? { engine, text } : undefined;
   }
 
+  private managerSessionLane: string | null = null;
+
+  /** Makes this lane the Manager's session: the sidebar names it in `manager`, and, as the hub does, leaves it out of the Manager's lanes. */
+  nameManager(id: string): Event[] {
+    const lane = this.lanes.get(id);
+    if (!lane || lane.topicId) return [];
+    lane.title = "manager";
+    this.managerSessionLane = id;
+    return laneUpdate(id, null);
+  }
+
   /** A session is part of its lane's work, including the transcript and any pending actions. */
   canUseLaneSession(laneId: string, sessionId: string, personId: string): boolean {
     const lane = this.lanes.get(laneId);
@@ -920,8 +931,12 @@ export class World {
       const mark = worst && ["bad", "warn", "new", "ok"].includes(worst) ? worst === "new" ? "ok" : worst : null;
       return { ...group, open: topic?.open ?? group.open, stateWord: health?.word ?? (worst ? WORDS[worst] : "Idle"), mark, lanes: inGroup.map(summarize) };
     });
+    const managerLane = this.managerSessionLane !== null && !this.removed.has(this.managerSessionLane) && this.lanes.has(this.managerSessionLane)
+      ? this.managerSessionLane : null;
     return {
-      ...this.sidebarBase, groups, pinnable, managerLanes: lanes.filter(lane => !lane.topicId).map(summarize),
+      ...this.sidebarBase, groups, pinnable,
+      managerLanes: lanes.filter(lane => !lane.topicId && lane.id !== managerLane).map(summarize),
+      ...(managerLane === null || viewer.id !== this.owner.id ? {} : { manager: { laneId: managerLane, kind: "session" as const } }),
       pins: pinIds.flatMap(id => {
         const pin = byId(pinnable, id);
         return pin ? [pin] : [];

@@ -21,7 +21,7 @@ const OPENAPI = "packages/cockpit-api/schema/cockpit.openapi.json";
 const STANDIN = "apps/cockpit-standin/src/main.ts";
 const FAKE = resolve("scripts/fixtures/fake-claude.mjs");
 const BASE = "/api/cockpit";
-const VERSION = "1.4.0";
+const VERSION = "1.5.0";
 const IDS = ["P1", "L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8", "L9", "L10", "L11", "L12", "L13"];
 const OWNER = "mara-lind";
 
