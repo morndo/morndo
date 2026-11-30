@@ -263,6 +263,7 @@ struct LaneChat: View {
                 FailureLine(words: failure, id: "lane.failure") { lane.dismissFailure() }
                     .clipShape(RoundedRectangle(cornerRadius: Tokens.Radius.rLg))
             }
+            if lane.stepUpWaiting { StepUpLine(lane: lane).clipShape(RoundedRectangle(cornerRadius: Tokens.Radius.rLg)) }
             if lane.attached {
                 LaneTimeline(lane: lane, conversation: lane.conversation(me: model.workspace?.me, people: model.people))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)

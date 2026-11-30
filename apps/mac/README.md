@@ -45,6 +45,31 @@ to that defaults suite and never to the app's own domain; the UI tests pass `com
 `--open <place>`. Without a hub address the app asks for one (Hub Address, ⌘,). At launch, the app fits a restored frame
 inside a screen's current visible area.
 
+Debug builds take three more, for the sign-in UI tests only (none of them is in a Release build): `--keychain-service
+<name>` (the Keychain service the tokens are kept under, so a run never touches the app's own items),
+`--auth-sheet-hook` (the sign-in sheet's stand-in: the app asks for the hub page itself and takes its redirect to
+`morndo://` as the callback; `--auth-sheet-hook cancel` is the person closing the sheet) and `--device-name <name>`.
+
+## Signing in
+
+A hub that answers `unauthorized` shows the signed-out state: its address and Sign in. Sign in opens Apple's web
+authentication sheet (`ASWebAuthenticationSession` with `.customScheme("morndo")`, a private browser session) at the
+hub's `/pair/app` page with a fresh state, an S256 PKCE challenge, this Mac's name and this install's random id. A
+callback whose state is not the one sent is refused; the code is exchanged through the core for the device token. The
+token lives in the Keychain only: one generic password per hub origin (service `com.morndo.Morndo`, the account the
+origin), `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`, never synchronizable, asked of the data protection keychain
+first. A build without a provisioning profile for keychain access groups (ad-hoc signed, as this project builds today)
+is refused that keychain (`errSecMissingEntitlement`) and keeps the item in the login keychain instead, where
+`kSecAttrAccessible` does not apply and the item's access list, not an access group, decides which app reads it (TN3137).
+Two modules on one origin share one token. A 401 `unauthorized` from any request, or a socket closed 4401, deletes the
+item, stops the feed and the relay, and shows "You were signed out of <hub>."; nothing reconnects or opens a sheet on its
+own. A command refused `step_up_required` opens the same sheet at the page `POST /api/cockpit/auth/step-up` answers and
+is sent once more with its own idempotency key; cancelling leaves it undone with a line. Settings' Workspace pane has
+"Signed in to <hub> on this Mac" with Sign out, which tells the hub (`POST /api/cockpit/auth/sign-out`) and deletes the
+item either way.
+
+The UI tests sign in against the stand-in's auth mode (`apps/mac/scripts/standin-auth.mjs`), never a live hub.
+
 ## Links
 
 `morndo://decision/<id>`, `morndo://lane/<id>`, `morndo://brief`, `morndo://decide`, and `dev/` or `gtm/` before the place

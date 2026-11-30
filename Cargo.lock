@@ -1060,11 +1060,15 @@ dependencies = [
 name = "morndo-core"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "futures-util",
  "httpdate",
+ "log",
  "rand",
  "reqwest",
+ "serde",
  "serde_json",
+ "sha2",
  "thiserror 2.0.21",
  "tokio",
  "tokio-tungstenite",

@@ -20,14 +20,20 @@ required-features = ["bindgen"]
 bindgen = ["uniffi/cli"]
 
 [dependencies]
+base64 = "0.23.1"
 futures-util = "0.3"
 httpdate = "1"
 rand = "0.10"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "system-proxy"] }
+serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
+sha2 = "0.11.2"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "time", "net", "sync", "macros"] }
 tokio-tungstenite = { version = "0.30", features = ["connect", "rustls-tls-native-roots"] }
 uniffi = "0.33"
 url = "2"
 uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+log = "0.4.35"

@@ -449,6 +449,36 @@ export function startHttp(p: {
     res.end(JSON.stringify({ url }));
   };
 
+  // The Mac's own sign-out. The bearer only: a cookie never signs the app out (the web signs itself out on its own page).
+  // It revokes the caller's app endpoint, journal first, which closes its sockets with 4401; an ended session answers ok
+  // again. The answer never carries the token, and nothing here logs it.
+  const signOutApp = (req: IncomingMessage, res: ServerResponse) => {
+    req.resume();
+    const header = presentedBearer(req);
+    if (header === undefined || header === "") {
+      writeCockpitError(res, secureHeaders(), 401, "unauthorized", "Sign out from the Mac app, with its own sign-in.");
+      return;
+    }
+    if (new URL(req.url ?? "/", "http://hub").searchParams.has("as")) {
+      writeCockpitError(res, secureHeaders(), 400, "badRequest", "The hub has one principal and does not act as someone else.");
+      return;
+    }
+    const ended = access.signOutApp(header);
+    if (ended === "unknown") {
+      writeCockpitError(res, secureHeaders(), 401, "unauthorized", "Sign in again to open the cockpit.");
+      return;
+    }
+    if (ended === "not_app") {
+      writeCockpitError(res, secureHeaders(), 403, "forbidden", "Only the Mac app signs out here.");
+      return;
+    }
+    res.writeHead(200, {
+      ...secureHeaders(), "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store",
+      "cockpit-contract": COCKPIT_CONTRACT_VERSION,
+    });
+    res.end(JSON.stringify({ ok: true }));
+  };
+
   // ADR-0015: the agents' side of the board. No cookie, no Origin, no proxy identity: a bearer token issued from the
   // console is the whole identity (agent-access.ts), and a worker token says which lane it acts as (X-Morndo-Lane).
   // A refusal spends the caller's refusal bucket; a call spends the token's.
@@ -689,6 +719,7 @@ export function startHttp(p: {
     if (path === "/api/cockpit" || path.startsWith("/api/cockpit/")) {
       if (path === "/api/cockpit/auth/token" && method === "POST") return exchangeAppToken(req, res);
       if (path === "/api/cockpit/auth/step-up" && method === "POST") return startAppStepUp(req, res);
+      if (path === "/api/cockpit/auth/sign-out" && method === "POST") return signOutApp(req, res);
       return handleCockpit(req, res, path, {
         caller: () => cockpitCaller(req),
         originOk: presentedBearer(req) !== undefined || originOk(req),

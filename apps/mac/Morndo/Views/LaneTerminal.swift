@@ -34,6 +34,18 @@ struct LaneTerminal: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(lane: lane) }
 
     final class ScreenView: TerminalView {
+        /// What the terminal sent by itself: its answers to queries and its focus reports, never a key or a paste.
+        var onReply: (([UInt8]) -> Void)?
+
+        // Only the terminal's own answers come through here; what the person types and pastes reaches the delegate by
+        // `TerminalView.send(data:)`.
+        nonisolated override func send(source: Terminal, data: ArraySlice<UInt8>) {
+            let bytes = Array(data)
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated { self?.onReply?(bytes) }
+            }
+        }
+
         override func accessibilityValue() -> Any? {
             visibleRowsText(0..<terminalDimensions.rows).joined(separator: "\n")
         }
@@ -48,6 +60,7 @@ struct LaneTerminal: NSViewRepresentable {
         init(lane: LaneModel) { self.lane = lane }
 
         func attach(_ screen: ScreenView) {
+            screen.onReply = { [weak self] bytes in self?.lane.typeTerminal(Data(bytes), typed: false) }
             lane.watchTerminal { [weak self, weak screen] change in
                 guard let self, let screen else { return }
                 switch change {

@@ -35,6 +35,8 @@ final class AppModel {
     let options: LaunchOptions
     private let store: any SettingsStore
     private let makeHub: (HubEndpoint) -> any Hub
+    /// This Mac's sign-in to each hub (sign-in part B).
+    let auth: SignInModel
 
     private(set) var module: Module = .gtm
     private(set) var page: Page = .brief
@@ -106,6 +108,9 @@ final class AppModel {
     private var linkExpiry: Task<Void, Never>?
     private let linkNow: () -> Date
     private let linkRetryDelays: [Duration]
+    /// The waits between the tries to tell a hub of a sign-out it has not heard; the last repeats.
+    private let signOutRetryDelays: [Duration]
+    private var tellingHub: [HubOrigin: Task<Void, Never>] = [:]
     private static let linkLifetime: TimeInterval = 120
     private static let linkCheckWindow: Duration = .seconds(30)
     /// Whether the current hub has answered a read (a link is opened only after).
@@ -117,6 +122,8 @@ final class AppModel {
 
     private var subscription: (any FeedSubscription)?
     private var session = UUID()
+    /// Whether the current hub was made with this Mac's token: a 401 from one made without says nothing about a token.
+    private var hubHasToken = false
     private var workspaceReadFailure: HubFailure?
     private var feedUpgradeStatus: Int?
     private var actionRecovery: Task<Void, Never>?
@@ -129,12 +136,15 @@ final class AppModel {
     init(
         options: LaunchOptions, store: any SettingsStore, makeHub: @escaping (HubEndpoint) -> any Hub,
         linkNow: @escaping () -> Date = { Date() }, linkRetryDelays: [Duration] = [.seconds(2), .seconds(8), .seconds(24)],
-        themeState: ThemeState = .shared
+        themeState: ThemeState = .shared,
+        signIn: SignInModel? = nil, signOutRetryDelays: [Duration] = [.seconds(10), .seconds(60), .seconds(300)]
     ) {
         self.themeState = themeState
+        self.signOutRetryDelays = signOutRetryDelays
         self.options = options
         self.store = store
         self.makeHub = makeHub
+        self.auth = signIn ?? SignInModel(store: MemoryTokenStore(), sheet: UnavailableSheet(), device: "Mac", install: "")
         self.linkNow = linkNow
         self.linkRetryDelays = linkRetryDelays
         if options.resetState { store.reset() }
@@ -185,7 +195,18 @@ final class AppModel {
         let session = UUID()
         self.session = session
         self.module = module
-        let next = url(for: module).map { makeHub(HubEndpoint(url: $0, viewer: options.viewer)) } ?? OfflineHub()
+        let next: any Hub
+        if let address = url(for: module) {
+            // The token kept for this hub's origin goes to the core, which sends it on every request and upgrade.
+            let origin = HubOrigin(address)
+            let token = origin.flatMap { auth.token($0) }
+            hubHasToken = token != nil
+            let base = makeHub(HubEndpoint(url: address, viewer: options.viewer, token: token))
+            next = origin.map { SignedInHub(base: base, events: events(origin: $0, base: base, session: session, hadToken: token != nil)) } ?? base
+        } else {
+            hubHasToken = false
+            next = OfflineHub()
+        }
         hub = next
         next.actionKeys.observeUnreachable { [weak self] in
             guard let self, self.session == session else { return }
@@ -222,6 +243,13 @@ final class AppModel {
     }
 
     func start() async {
+        // The tokens this Mac keeps, loaded before any hub is asked anything.
+        await auth.load(Module.allCases.compactMap { origin(for: $0) })
+        // A sign-out the hub never heard, kept from before the quit, goes first; one it still does not hear is tried again.
+        for module in Module.allCases {
+            guard let address = url(for: module), let origin = origin(for: module), auth.unheardToken(origin) != nil else { continue }
+            if await !tellHubOnce(origin, address: address) { tellHubLater(origin, address: address) }
+        }
         // A module that has a hub address: the saved one when it has, else the one that does.
         let usable = availableModules
         if !launchPlaceHandled, let text = options.open {
@@ -234,10 +262,11 @@ final class AppModel {
 
     private func startSession(_ module: Module) async {
         connect(module)
-        guard !needsAddress else { return }
+        guard !needsAddress, !needsSignIn else { return }
         let session = self.session
         await refresh(.all)
-        guard self.session == session else { return }
+        // A hub that refused this Mac shows the signed-out state, and nothing follows its feed.
+        guard self.session == session, !needsSignIn else { return }
         listen()
     }
 
@@ -273,6 +302,167 @@ final class AppModel {
         store.set(dev.trimmingCharacters(in: .whitespaces).isEmpty ? nil : dev.trimmingCharacters(in: .whitespaces), for: .hubURLDev)
         addressSheetOpen = false
         await start()
+    }
+
+    // MARK: Signing in
+
+    private func origin(for module: Module) -> HubOrigin? { url(for: module).flatMap(HubOrigin.init) }
+
+    private var currentOrigin: HubOrigin? { origin(for: module) }
+
+    /// Where this Mac stands with the current module's hub.
+    var signInState: SignInModel.State { currentOrigin.map { auth.state($0) } ?? .unknown }
+
+    /// The window shows the signed-out state: the hub refused this Mac, or the sheet is open.
+    var needsSignIn: Bool {
+        switch signInState {
+        case .signedOut, .signingIn: true
+        case .unknown, .signedIn: false
+        }
+    }
+
+    var signingIn: Bool { signInState == .signingIn }
+
+    /// The Keychain item could not be read: the window offers Try again.
+    var keychainUnreadable: Bool { signInState == .signedOut(.keychainUnreadable) }
+
+    /// Try again after the Keychain could not be read: reads the item again, and starts with its token when it is there.
+    func tryReadAgain() async {
+        guard let origin = currentOrigin, keychainUnreadable else { return }
+        await auth.reread(origin)
+        guard currentOrigin == origin, !needsSignIn else { return }
+        await startSession(module)
+        await openPending()
+    }
+
+    /// Signed in with a token this Mac keeps (Settings offers Sign out).
+    var signedIn: Bool { signInState == .signedIn }
+
+    /// The hub as the window names it: its host, and the port when its address has one.
+    var hubName: String { currentOrigin?.name ?? "" }
+
+    /// The signed-out state's line, when something happened to say.
+    var signInWords: String? {
+        if let origin = currentOrigin, !origin.isSecure, needsSignIn { return HubAddressWarning.insecure }
+        if case .signedOut(let line?) = signInState { return line.words(hub: hubName) }
+        return nil
+    }
+
+    /// Sign in: the sheet, then the exchange on a hub without a token; signed in, the window starts again with the token.
+    func signIn() async {
+        guard let address = url(for: module), let origin = HubOrigin(address) else { return }
+        let exchanging = makeHub(HubEndpoint(url: address, viewer: options.viewer))
+        defer { exchanging.close() }
+        guard await auth.signIn(hub: exchanging, address: address, origin: origin) else { return }
+        // The token reaches every hub on this origin at once: the module in front now, which may not be the one that asked
+        // (the person switched while the sheet was open), starts again with it.
+        guard currentOrigin == origin else { return }
+        await startSession(self.module)
+        await openPending()
+    }
+
+    /// Settings' Sign out: the feed and the relay stop, the hub ends this Mac's session, and the token goes.
+    func signOut() async {
+        guard let origin = currentOrigin, auth.state(origin) == .signedIn else { return }
+        let ending = hub
+        let address = url(for: module)
+        stopHub()
+        await auth.signOut(hub: ending, origin: origin)
+        if let address { tellHubLater(origin, address: address) }
+    }
+
+    /// One try at telling the hub: true once it has heard it (a 401 counts as heard) and the pending item is gone.
+    private func tellHubOnce(_ origin: HubOrigin, address: URL) async -> Bool {
+        guard let token = auth.unheardToken(origin) else { return true }
+        let hub = makeHub(HubEndpoint(url: address, viewer: options.viewer, token: token))
+        defer { hub.close() }
+        do {
+            try await hub.signOut()
+        } catch let failure as HubFailure where failure.isSignedOut {
+        } catch {
+            return false
+        }
+        await auth.heard(origin)
+        return true
+    }
+
+    /// A sign-out the hub could not hear is sent when it answers: tried again on a growing wait, with the token held only
+    /// for that, until the hub has it (or says the session ended already).
+    private func tellHubLater(_ origin: HubOrigin, address: URL) {
+        guard tellingHub[origin] == nil, auth.unheardToken(origin) != nil else { return }
+        tellingHub[origin] = Task { [weak self] in
+            var attempt = 0
+            while !Task.isCancelled {
+                guard let self else { return }
+                let delays = self.signOutRetryDelays
+                let wait = delays.isEmpty ? Duration.seconds(60) : delays[min(attempt, delays.count - 1)]
+                attempt += 1
+                do { try await Task.sleep(for: wait) } catch { break }
+                guard self.auth.unheardToken(origin) != nil else { break }
+                if await self.tellHubOnce(origin, address: address) { break }
+            }
+            self?.tellingHub[origin] = nil
+        }
+    }
+
+    /// The events a hub of this session reports about the sign-in (for the current hub, as `connect` binds them).
+    func authEvents(for origin: HubOrigin) -> HubAuthEvents {
+        events(origin: origin, base: (hub as? SignedInHub)?.base ?? hub, session: session, hadToken: hubHasToken)
+    }
+
+    private func events(origin: HubOrigin, base: any Hub, session: UUID, hadToken: Bool) -> HubAuthEvents {
+        HubAuthEvents(
+            signedOut: { [weak self] in self?.hubSignedOut(origin, session: session, hadToken: hadToken) },
+            stepUp: { [weak self] in
+                guard let self else { throw HubFailure.stepUp(.failed) }
+                do {
+                    try await self.auth.stepUp(hub: base, origin: origin)
+                } catch let failure as HubFailure where failure.isSignedOut {
+                    // The hub ended the session while the step-up was asked for: signed out, as from any request.
+                    self.hubSignedOut(origin, session: session, hadToken: hadToken)
+                    throw failure
+                }
+            }
+        )
+    }
+
+    /// The hub ended this Mac's session (401 `unauthorized` from any request, or a socket closed 4401): its token goes,
+    /// the feed and the relay stop, and the window shows the signed-out state. Nothing reconnects and no sheet opens.
+    private func hubSignedOut(_ origin: HubOrigin, session: UUID, hadToken: Bool) {
+        guard self.session == session else { return }
+        if !hadToken {
+            // A hub made before this Mac had a token: its 401 ends nothing that was saved since. The token reaches every hub
+            // on the origin, so a sign-in that has finished starts this module again with it, and one under way goes on.
+            if auth.token(origin) != nil {
+                stopHub()
+                let module = self.module
+                Task { await self.startSession(module) }
+                return
+            }
+            if auth.state(origin) == .signingIn { stopHub(); return }
+        }
+        auth.ended(origin)
+        hub.clearToken()
+        stopHub()
+    }
+
+    /// Lets the current hub go: its feed, its lane relay and its reads end, and whatever of it is still under way is
+    /// ignored from now on.
+    private func stopHub() {
+        session = UUID()
+        paletteOpen = false
+        chatOpen = false
+        lane?.close()
+        lane = nil
+        subscription?.cancel()
+        subscription = nil
+        hub.actionKeys.observeUnreachable(nil)
+        hub.close()
+        actionRecovery?.cancel()
+        actionRecovery = nil
+        readers.values.forEach { $0.cancel() }
+        readers.removeAll()
+        again.removeAll()
     }
 
     // MARK: Reading
@@ -333,6 +523,8 @@ final class AppModel {
             await refresh(FeedRouter.affected(by: frame))
         case .unreadable:
             await refresh(.all)
+        case .signedOut:
+            if let origin = currentOrigin { hubSignedOut(origin, session: session, hadToken: hubHasToken) }
         case .state(let state):
             let regained = state == .connected && connection != .connected
             feedUpgradeStatus = hub.feedUpgradeStatus
@@ -349,7 +541,7 @@ final class AppModel {
     /// Reads the views a change made stale. Each view is read at most once at a time; an overlapping request asks for
     /// one more read when it ends.
     private func refresh(_ views: FeedRouter.Views) async {
-        guard !views.isEmpty else { return }
+        guard !views.isEmpty, !needsSignIn else { return }
         let session = self.session
         var tasks: [Task<Void, Never>] = []
         if views.contains(.sidebar) { tasks.append(request(.sidebar) {
@@ -451,6 +643,8 @@ final class AppModel {
 
     /// A `morndo://` link, followed while the app runs or at launch.
     func open(url: URL) async {
+        // A sign-in's or a step-up's callback belongs to the sheet that asked for it, which takes it itself.
+        if url.scheme == AppScheme.name, ["auth", "step-up"].contains(url.host()) { return }
         guard let place = LinkPlace.parse(url: url) else {
             dismissLinkNotice()
             linkNotice = Self.cannotOpen
@@ -502,7 +696,9 @@ final class AppModel {
         linkRequest = request
 
         if let path = place.checkPath {
-            let probe = target == module ? nil : makeHub(HubEndpoint(url: address, viewer: options.viewer))
+            // The other module's hub is a hub of its own origin's token: signed in there, its 401 is not the answer.
+            let probe = target == module ? nil : makeHub(HubEndpoint(
+                url: address, viewer: options.viewer, token: HubOrigin(address).flatMap { auth.token($0) }))
             defer { probe?.close() }
             do {
                 try await (probe ?? hub).checkLink(path)
@@ -783,6 +979,7 @@ final class AppModel {
     func toggleChat() {
         notePanelMove()
         if chatOpen { chatOpen = false; return }
+        guard !needsSignIn else { return }
         #if DEBUG
         if conversationLane?.attached == true { PerfProbe.begin(.chatOpen) }
         #endif
@@ -841,6 +1038,8 @@ final class AppModel {
     /// New lane: the palette, from the sidebar's row, ⌘K or a skill's pin (its command filled in). On a topic's page
     /// it starts with that topic chosen.
     func openPalette(query: String = "") {
+        // Nothing that needs the hub opens while this Mac is signed out of it.
+        guard !needsSignIn else { return }
         workspaceMenuOpen = false
         let topic: Cockpit.TopicId? = if case .topic(let id) = page { id } else { nil }
         palette.open(query: query, topic: topic, groups: sidebar.view?.groups ?? [])

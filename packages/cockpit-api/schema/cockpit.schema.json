@@ -428,6 +428,19 @@
       ],
       "type": "object"
     },
+    "AppSignOut": {
+      "description": "The Mac's own sign-out: its device session has ended, now or before. Signing out again answers the same.",
+      "properties": {
+        "ok": {
+          "description": "Always true: the session this token named is over.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "type": "object"
+    },
     "AppStepUp": {
       "description": "The sheet's step-up page for the session that asked.",
       "properties": {

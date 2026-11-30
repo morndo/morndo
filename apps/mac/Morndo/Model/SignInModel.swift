@@ -1,0 +1,326 @@
+// Where this Mac stands with each hub it reaches (sign-in part B): signed in with a token from the Keychain, in the
+// sheet, or signed out with the line that says why. The window shows the signed-out state instead of the hub's pages;
+// only the person's Sign in opens the sheet.
+
+import Foundation
+import MorndoCore
+import Observation
+import SystemConfiguration
+
+/// What the signed-out state says about how it came to be.
+enum SignInLine: Equatable, Sendable {
+    /// The hub ended this Mac's session: 401 `unauthorized`, or a socket closed 4401.
+    case revoked
+    case cancelled
+    /// The sheet could not open.
+    case noSheet
+    /// A callback with another state, or for another place.
+    case notThisRequest
+    /// A refused or spent code.
+    case refused
+    case unreachable
+    case unreadable
+    /// The Keychain did not keep the token.
+    case notKept
+    /// The person signed out, and the hub ended the session.
+    case signedOutHere
+    /// The person signed out, and the hub has not heard it yet: it is sent when the hub answers.
+    case signedOutUnreached
+    /// The Keychain item could not be read (not "no item"): the token may still be there.
+    case keychainUnreadable
+    /// The Keychain item could not be deleted: it stays signed out for this run, and the next launch tries again.
+    case keychainStuck
+
+    /// The line, with the hub named by its address.
+    func words(hub: String) -> String {
+        switch self {
+        case .revoked: "You were signed out of \(hub)."
+        case .cancelled: "Sign-in was cancelled."
+        case .noSheet: "The sign-in window could not open. Try again."
+        case .notThisRequest: "That sign-in did not come back for this request. Sign in again."
+        case .refused: "The hub did not accept that sign-in. It may have taken too long, or been used already. Sign in again."
+        case .unreachable: "\(hub) cannot be reached. Sign in again when it answers."
+        case .unreadable: "The hub sent something this app cannot read yet. Update Morndo."
+        case .notKept: "Morndo could not keep the sign-in in this Mac's Keychain. Sign in again."
+        case .signedOutHere: "You signed out of \(hub) on this Mac."
+        case .signedOutUnreached: "Signed out on this Mac. \(hub) has not heard it yet. Morndo tells it when the hub answers."
+        case .keychainUnreadable: "Morndo could not read its sign-in from this Mac's Keychain. Try again, or sign in."
+        case .keychainStuck: "Morndo could not remove its sign-in from this Mac's Keychain. This window stays signed out, and the next launch tries again."
+        }
+    }
+}
+
+@MainActor @Observable
+final class SignInModel {
+    enum State: Equatable, Sendable {
+        /// No token, and the hub has not refused one yet (a hub without sign-in, such as the stand-in, never does).
+        case unknown
+        case signedIn
+        /// The sheet is open, or its code is being exchanged.
+        case signingIn
+        case signedOut(SignInLine?)
+    }
+
+    private(set) var states: [HubOrigin: State] = [:]
+    @ObservationIgnored private var tokens: [HubOrigin: DeviceToken] = [:]
+    @ObservationIgnored private let store: any TokenStore
+    @ObservationIgnored private let sheet: any AuthSheet
+    @ObservationIgnored private let deviceName: () -> String
+    @ObservationIgnored private let installID: () -> String
+    @ObservationIgnored private var steppingUp: [HubOrigin: Task<Void, Error>] = [:]
+    /// The latest Keychain delete, which a new sign-in waits for before it keeps its token.
+    @ObservationIgnored private var forgetting: Task<Void, Never>?
+    /// Where a delete the Keychain refused is noted (the endpoint's id only, no token), for the next launch to retry.
+    @ObservationIgnored private let notes: any SettingsStore
+    /// The origins whose sign-out the hub has not heard, with the token held only to send it. Each is also kept in the
+    /// `pending` store (its own Keychain item), so a quit does not lose it; the token in it is used for nothing else.
+    @ObservationIgnored private var unheard: [HubOrigin: DeviceToken] = [:]
+    @ObservationIgnored private let pending: any TokenStore
+
+    /// `device` and `install` are read when a sign-in starts: the app's are this Mac's name and this install's id.
+    init(store: any TokenStore, sheet: any AuthSheet, device: @autoclosure @escaping () -> String, install: @autoclosure @escaping () -> String,
+         notes: any SettingsStore = MemoryStore(), pending: any TokenStore = MemoryTokenStore()) {
+        self.store = store
+        self.pending = pending
+        self.sheet = sheet
+        self.notes = notes
+        deviceName = device
+        installID = install
+    }
+
+    func state(_ origin: HubOrigin) -> State { states[origin] ?? .unknown }
+
+    /// The token kept for a hub, only for one that may be sent it (https, or this Mac): nothing goes to plain http beyond.
+    func token(_ origin: HubOrigin) -> DeviceToken? { origin.isSecure ? tokens[origin] : nil }
+
+    /// Reads each origin's item from the store (at launch, and when the addresses change). An origin with a token is
+    /// signed in. A delete the Keychain refused earlier is tried again first, and an item that cannot be read for any
+    /// reason but "no such item" is not "no token": the window says so, and nothing deletes it.
+    func load(_ origins: [HubOrigin]) async {
+        await forgetting?.value
+        // A sign-out the hub never heard, kept from an earlier run: the window is signed out until it is sent.
+        for origin in Set(origins) where unheard[origin] == nil && origin.isSecure {
+            if let token = try? await pending.load(origin) {
+                unheard[origin] = token
+                if tokens[origin] == nil, state(origin) == .unknown { states[origin] = .signedOut(.signedOutUnreached) }
+            }
+        }
+        for origin in Set(origins) where tokens[origin] == nil && origin.isSecure && unheard[origin] == nil {
+            if owed.contains(origin.value) {
+                do {
+                    try await store.delete(origin)
+                    setOwed(origin, false)
+                } catch {
+                    states[origin] = .signedOut(.keychainStuck)
+                    continue
+                }
+            }
+            do {
+                guard let token = try await store.load(origin) else {
+                    if state(origin) == .signedOut(.keychainUnreadable) { states[origin] = nil }
+                    continue
+                }
+                tokens[origin] = token
+                states[origin] = .signedIn
+            } catch {
+                states[origin] = .signedOut(.keychainUnreadable)
+            }
+        }
+    }
+
+    /// The origins whose Keychain delete is still owed.
+    private var owed: Set<String> {
+        Set((notes.string(for: .keychainDeletesOwed) ?? "").split(separator: "\n").map(String.init))
+    }
+
+    private func setOwed(_ origin: HubOrigin, _ isOwed: Bool) {
+        var all = owed
+        if isOwed { all.insert(origin.value) } else { all.remove(origin.value) }
+        notes.set(all.isEmpty ? nil : all.sorted().joined(separator: "\n"), for: .keychainDeletesOwed)
+    }
+
+    /// Reads the origin's item again after the person pressed Try again.
+    func reread(_ origin: HubOrigin) async {
+        if state(origin) == .signedOut(.keychainUnreadable) { states[origin] = nil }
+        await load([origin])
+    }
+
+    /// The sheet, the state check and the exchange through `hub` (a hub without a token): true once this Mac is signed
+    /// in to `origin` and its token is kept.
+    func signIn(hub: any Hub, address: URL, origin: HubOrigin) async -> Bool {
+        guard state(origin) != .signingIn else { return false }
+        // The code, the token and every request would cross the network in clear: no sheet, no exchange.
+        guard origin.isSecure else { return false }
+        states[origin] = .signingIn
+        let device = deviceName(), install = installID()
+        guard let request = SignInRequest.make(hub: address, device: device, install: install) else {
+            states[origin] = .signedOut(.unreachable)
+            return false
+        }
+        let callback: URL
+        do {
+            callback = try await sheet.present(request.url, callbackScheme: AppScheme.name)
+        } catch AuthSheetFailure.cancelled {
+            states[origin] = .signedOut(.cancelled)
+            return false
+        } catch {
+            states[origin] = .signedOut(.noSheet)
+            return false
+        }
+        guard let code = request.code(from: callback) else {
+            states[origin] = .signedOut(.notThisRequest)
+            return false
+        }
+        let token: DeviceToken
+        do {
+            token = try await hub.exchangeSignIn(code: code, verifier: request.verifier, device: request.device, install: install)
+        } catch SignInFailure.refused {
+            states[origin] = .signedOut(.refused)
+            return false
+        } catch SignInFailure.unreadable {
+            states[origin] = .signedOut(.unreadable)
+            return false
+        } catch {
+            states[origin] = .signedOut(.unreachable)
+            return false
+        }
+        await forgetting?.value
+        do {
+            try await store.save(token, for: origin)
+        } catch {
+            states[origin] = .signedOut(.notKept)
+            return false
+        }
+        // The new sign-in replaces this Mac on the hub by its install id: an old sign-out is not sent any more.
+        unheard[origin] = nil
+        try? await pending.delete(origin)
+        setOwed(origin, false)
+        tokens[origin] = token
+        states[origin] = .signedIn
+        return true
+    }
+
+    /// The hub ended this Mac's session: the token goes from memory and the Keychain, and the window says so. Nothing
+    /// opens the sheet: the person signs in again.
+    func ended(_ origin: HubOrigin) {
+        if case .signedOut = state(origin) { return }
+        let had = tokens.removeValue(forKey: origin) != nil
+        // Never signed in here: the address and Sign in, without a line.
+        states[origin] = .signedOut(had ? .revoked : nil)
+        // An item the launch could not read goes too.
+        forget(origin)
+    }
+
+    /// A step-up through the sheet at the page the hub answers, its callback checked as a sign-in's is. One at a time per
+    /// hub: a second command that needs one waits for the first.
+    func stepUp(hub: any Hub, origin: HubOrigin) async throws {
+        if let running = steppingUp[origin] { return try await running.value }
+        let task = Task { @MainActor in try await self.runStepUp(hub: hub, origin: origin) }
+        steppingUp[origin] = task
+        defer { steppingUp[origin] = nil }
+        try await task.value
+    }
+
+    private func runStepUp(hub: any Hub, origin: HubOrigin) async throws {
+        let state = generateCallbackState()
+        let page: URL
+        do {
+            page = try await hub.startStepUp(state: state)
+        } catch let failure as HubFailure where failure.isSignedOut {
+            throw failure
+        } catch HubFailure.stepUp(let why) {
+            throw HubFailure.stepUp(why)
+        } catch {
+            throw HubFailure.stepUp(.unreachable)
+        }
+        // The sheet opens only the hub's own page.
+        guard HubOrigin(page) == origin else { throw HubFailure.stepUp(.refused) }
+        let callback: URL
+        do {
+            callback = try await sheet.present(page, callbackScheme: AppScheme.name)
+        } catch AuthSheetFailure.cancelled {
+            throw HubFailure.stepUp(.cancelled)
+        } catch {
+            throw HubFailure.stepUp(.failed)
+        }
+        guard StepUpCallback.accepts(callback, state: state) else { throw HubFailure.stepUp(.refused) }
+    }
+
+    /// The person signs this Mac out: the hub is told (it ends the session as a revocation), and the token goes either
+    /// way. When the hub cannot be told, the window says it has not heard it yet, and it is sent later.
+    func signOut(hub: any Hub, origin: HubOrigin) async {
+        var told = true
+        do {
+            try await hub.signOut()
+        } catch let failure as HubFailure where failure.isSignedOut {
+            told = true
+        } catch {
+            told = false
+        }
+        // The hub object the window keeps no longer holds the token.
+        hub.clearToken()
+        // A hub that did not hear it is told later: the token is held for that alone.
+        if !told, let token = tokens[origin] {
+            unheard[origin] = token
+            try? await pending.save(token, for: origin)
+        }
+        tokens[origin] = nil
+        forget(origin)
+        await forgetting?.value
+        let stuck = owed.contains(origin.value)
+        states[origin] = .signedOut(stuck ? .keychainStuck : told ? .signedOutHere : .signedOutUnreached)
+    }
+
+    /// The token held to tell the hub of a sign-out it has not heard, if any.
+    func unheardToken(_ origin: HubOrigin) -> DeviceToken? { unheard[origin] }
+
+    /// The hub has heard the sign-out (or had ended the session already): the token is let go.
+    func heard(_ origin: HubOrigin) async {
+        guard unheard.removeValue(forKey: origin) != nil else { return }
+        try? await pending.delete(origin)
+        if state(origin) == .signedOut(.signedOutUnreached) { states[origin] = .signedOut(.signedOutHere) }
+    }
+
+    /// Deletes the origin's item. A delete the Keychain refuses is noted (the origin, never the token) so the next launch
+    /// tries it again before it reads, and the window says so; this run stays signed out.
+    private func forget(_ origin: HubOrigin) {
+        let store = store
+        let previous = forgetting
+        forgetting = Task {
+            await previous?.value
+            do {
+                try await store.delete(origin)
+                setOwed(origin, false)
+            } catch {
+                setOwed(origin, true)
+                if case .signedOut = state(origin) { states[origin] = .signedOut(.keychainStuck) }
+            }
+        }
+    }
+}
+
+extension SignInRequest {
+    /// The name the page carries, as the exchange repeats it.
+    var device: String {
+        URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "device" }?.value ?? ""
+    }
+}
+
+/// This install's id: random, made once and kept with the app's settings. Not a secret: the hub uses it to replace this
+/// Mac when it signs in again, instead of listing it twice.
+enum InstallID {
+    static func current(_ store: any SettingsStore) -> String {
+        if let id = store.string(for: .installID), id.wholeMatch(of: /[A-Za-z0-9_-]{1,80}/) != nil { return id }
+        let id = UUID().uuidString.lowercased()
+        store.set(id, for: .installID)
+        return id
+    }
+}
+
+/// This Mac's name, as System Settings shows it ("Sharing"), for the hub's device list.
+enum DeviceName {
+    static func current() -> String {
+        let name = (SCDynamicStoreCopyComputerName(nil, nil) as String?)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return name.isEmpty ? "Mac" : String(name.prefix(SignInRequest.deviceLimit))
+    }
+}

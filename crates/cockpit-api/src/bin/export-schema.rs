@@ -121,6 +121,7 @@ fn export() -> Value {
         cockpit_api::auth::SessionPolicy,
         cockpit_api::auth::AppStepUpRequest,
         cockpit_api::auth::AppStepUp,
+        cockpit_api::auth::AppSignOut,
     );
     let defs = generator.take_definitions(true);
     for response in routes::ROUTES.iter().filter_map(|route| route.response) {

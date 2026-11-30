@@ -31,6 +31,9 @@ export function definitionFor(operation: Operation): string | undefined {
 
 const problems = {
   badRequest: [400, "Bad request"],
+  // Only the opt-in auth mode (auth.ts) answers these two.
+  unauthorized: [401, "Unauthorized"],
+  step_up_required: [403, "Step up required"],
   notFound: [404, "Not found"],
   forbidden: [403, "Forbidden"],
   conflict: [409, "Conflict"],

@@ -28,6 +28,8 @@ pub enum FeedStep {
     Send(String),
     /// Close the connection (a dropped network).
     Drop,
+    /// End the device session.
+    EndSession,
     /// Wait this long.
     Wait(u64),
 }
@@ -38,6 +40,7 @@ pub struct State {
     pub requests: Vec<Seen>,
     /// Feed targets (path and query) in the order they connected.
     pub feeds: Vec<String>,
+    pub upgrades: Vec<Seen>,
     /// The script each new feed connection plays; the last one repeats.
     pub scripts: Vec<Vec<FeedStep>>,
     pub live: Vec<mpsc::UnboundedSender<String>>,
@@ -126,10 +129,18 @@ async fn serve(mut stream: TcpStream, state: Arc<Mutex<State>>) {
         .filter_map(|l| l.split_once(':'))
         .map(|(k, v)| (k.trim().to_lowercase(), v.trim().to_string()))
         .collect();
+    let path = target.split('?').next().unwrap_or("").to_string();
     if headers
         .get("upgrade")
         .is_some_and(|v| v.eq_ignore_ascii_case("websocket"))
+        && !state.lock().unwrap().routes.contains_key(&path)
     {
+        state.lock().unwrap().upgrades.push(Seen {
+            method,
+            target: target.clone(),
+            headers,
+            body: Vec::new(),
+        });
         feed(stream, head, target, state).await;
         return;
     }
@@ -145,7 +156,6 @@ async fn serve(mut stream: TcpStream, state: Arc<Mutex<State>>) {
         }
         body.extend_from_slice(&buf[..n]);
     }
-    let path = target.split('?').next().unwrap_or("").to_string();
     let reply = {
         let mut s = state.lock().unwrap();
         s.requests.push(Seen {
@@ -206,6 +216,18 @@ async fn feed(stream: TcpStream, head: Vec<u8>, target: String, state: Arc<Mutex
                 let _ = ws.send(Message::text(text)).await;
             }
             FeedStep::Drop => return,
+            FeedStep::EndSession => {
+                use tokio_tungstenite::tungstenite::protocol::{
+                    CloseFrame, frame::coding::CloseCode,
+                };
+                let _ = ws
+                    .close(Some(CloseFrame {
+                        code: CloseCode::Library(4401),
+                        reason: "session ended".into(),
+                    }))
+                    .await;
+                return;
+            }
             FeedStep::Wait(ms) => tokio::time::sleep(Duration::from_millis(ms)).await,
         }
     }

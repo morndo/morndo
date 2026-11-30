@@ -66,6 +66,11 @@ private struct AddressForm: View {
                 .padding(.horizontal, 12).frame(height: 38)
                 .background(RoundedRectangle(cornerRadius: Tokens.Radius.rMd).fill(Palette.field))
                 .accessibilityIdentifier(id)
+            if let warning = HubAddressWarning.words(for: text.wrappedValue) {
+                Text(warning).font(Fonts.sans(Tokens.FontSize.fsXs)).foregroundStyle(Palette.warn)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("\(id).warning")
+            }
         }
     }
 }

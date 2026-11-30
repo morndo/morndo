@@ -429,6 +429,19 @@ export class AccessService {
     });
   }
 
+  // The Mac signs itself out with its own token: its app endpoint is revoked as the devices list revokes it (the journal
+  // first, its sockets closed 4401), so it leaves the active devices at once. A session that ended already (signed out,
+  // revoked, expired, or replaced by a later sign-in) answers the same, so the app can always forget its token. Only an
+  // app's own session: a phone's secret offered as a bearer never revokes the phone and the Macs its passkey approved.
+  signOutApp(secret: string): "ok" | "unknown" | "not_app" {
+    const session = secret ? this.#store.session(sessionId(hashSecret(secret))) : null;
+    const endpoint = session ? this.#store.endpoint(session.endpointId) : null;
+    if (!session || !endpoint) return "unknown";
+    if (endpoint.kind !== "app") return "not_app";
+    if (isActive(endpoint)) this.revoke(endpoint.id);
+    return "ok";
+  }
+
   devices() { return this.#store.endpoints(); }
 
   // From a device: another one only with a passkey check as fresh as a command needs (whole-branch review L8). Any
