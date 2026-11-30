@@ -337,9 +337,7 @@ struct WorkspacePopLayer: View {
 }
 
 /// The glow under the brief's composer in a colour theme (`.dock::after`): the accent, an ellipse 36 points high and as wide
-/// as 62% of the dock (520 at most), blurred by 30. The mock-up lets it breathe between 30% and 13%; here it stands still at
-/// the middle, because an animation that never ends would cost the main thread a frame at a time (look round 07's finding for
-/// the ring), and Reduce Motion asks for none.
+/// as 62% of the dock (520 at most), blurred by 30, breathing between 30% and 13% (`Motion.Breath`).
 struct DockGlow: View {
     var body: some View {
         if let accent = Palette.accent {
@@ -347,7 +345,7 @@ struct DockGlow: View {
                 Ellipse().fill(accent)
                     .frame(width: min(520, proxy.size.width * 0.62), height: 36)
                     .blur(radius: 30)
-                    .opacity(0.215)
+                    .motionBreathing()
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                     .padding(.bottom, 2)
             }

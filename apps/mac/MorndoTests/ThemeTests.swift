@@ -315,3 +315,19 @@ struct ThemeColorTests {
         #expect(hub.sent.count == count)
     }
 }
+
+struct DockGlowTests {
+    @Test func theGlowBreathesFromThirtyToThirteenPercentAndScalesTo84() {
+        let start = Motion.Breath.plan(.off, inhaled: false), far = Motion.Breath.plan(.off, inhaled: true)
+        #expect(start == Motion.Breath(opacity: 0.3, scaleX: 1, seconds: 5))
+        #expect(far == Motion.Breath(opacity: 0.13, scaleX: 0.84, seconds: 5))
+    }
+
+    @Test func withReduceMotionItStandsStillAtThirtyPercent() {
+        for inhaled in [false, true] {
+            #expect(Motion.Breath.plan(.on, inhaled: inhaled) == .resting)
+        }
+        #expect(Motion.Breath.resting.seconds == nil)
+        #expect(Motion.Breath.plan(Motion.Setting(reduced: true, reducedSpinner: .pulse), inhaled: true) == .resting)
+    }
+}
