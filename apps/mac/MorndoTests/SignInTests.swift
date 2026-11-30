@@ -463,6 +463,19 @@ enum KeychainProbe {
         #expect(script.keys.count == 1)
     }
 
+    @Test func aSessionTheHubEndedWhileAskingForTheStepUpSignsOut() async {
+        let (model, script, tokens, sheet, _) = await signInApp(token: "fixture-token-ended-step")
+        await model.start()
+        script.actFailures = [SignInFixtures.stepUpRequired]
+        script.stepUpPage = { _ in .failure(SignInFixtures.unauthorized) }
+        await #expect(throws: HubFailure.self) { try await model.hub.send(.prefsSet(.init(chatMode: .sidebar))) }
+        #expect(await settle { model.needsSignIn }, "the hub's unauthorized signs this Mac out, even from the step-up")
+        #expect(model.signInWords == "You were signed out of hub.example.test.")
+        #expect(await settle { tokens.peek(SignInFixtures.origin) == nil })
+        #expect(sheet.presented.isEmpty)
+        #expect(script.keys.count == 1)
+    }
+
     @Test func aRelayCallRefusedForAStepUpIsSentOnceMoreAfterIt() async throws {
         let (model, _, _, sheet, _) = await signInApp(token: "fixture-token-relay")
         await model.start()
