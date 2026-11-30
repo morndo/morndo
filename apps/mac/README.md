@@ -111,6 +111,13 @@ On a decision, Change something opens the decision's chat beside it with the key
 should change?"; what is sent is the decision's change request (`decision.change`), shown back in the chat. While the
 chat floats open, the decide bar ends left of it.
 
+When the hub names no agent as a coding-agent lane's lead, the agent is the one its session's engine runs (Claude for
+the engine `claude`); an engine this app does not know is named by its id as the hub sends it, never another engine's
+name (`LaneOverview.agentName`, `engineName`).
+
+The app draws its text without macOS's font smoothing, as the design does: it registers its own default
+`AppleFontSmoothing` 0 at launch (never the system's setting).
+
 Status-only readers have no lane rows, and links to lanes outside their access return to the shell with a quiet
 notice. If access is revoked while a lane is open, the app clears the lane and returns to the previous page.
 
