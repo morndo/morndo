@@ -197,12 +197,13 @@ struct WorkspacePop: View {
                 strength(theme)
                 glass(theme)
             }
-            Button("All settings") {
+            Button {
                 model.closeWorkspaceMenu()
                 model.navigate(to: .settings)
+            } label: {
+                Text("All settings").frame(maxWidth: .infinity)
             }
             .buttonStyle(PillButtonStyle(kind: .quiet))
-            .frame(maxWidth: .infinity)
             .accessibilityIdentifier("workspace.pop.settings")
         }
         .padding(14)
