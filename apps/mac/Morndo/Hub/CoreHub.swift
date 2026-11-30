@@ -84,6 +84,8 @@ final class CoreHub: Hub, @unchecked Sendable {
         }
     }
 
+    func clearToken() { client.clearDeviceToken() }
+
     var feedUpgradeStatus: Int? { client.feedUpgradeStatus().map(Int.init) }
 
     let actionKeys = ActionKeys()

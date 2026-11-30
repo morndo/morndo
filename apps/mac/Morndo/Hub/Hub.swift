@@ -116,6 +116,8 @@ protocol Hub: Sendable {
     func startStepUp(state: String) async throws -> URL
     /// Ends this Mac's session on the hub (`POST /auth/sign-out`).
     func signOut() async throws
+    /// Takes this Mac's device token out of the hub object: nothing it makes is sent with it from now on.
+    func clearToken()
 }
 
 extension Hub {
@@ -141,6 +143,8 @@ extension Hub {
     func startStepUp(state: String) async throws -> URL { throw HubFailure.unreachable("this hub has no sign-in") }
 
     func signOut() async throws { throw HubFailure.unreachable("this hub has no sign-in") }
+
+    func clearToken() {}
 
     func read<T: Decodable & Sendable>(_ type: T.Type, _ path: String) async throws -> T {
         let data = try await get(path)

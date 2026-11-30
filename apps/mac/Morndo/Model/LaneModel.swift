@@ -32,6 +32,8 @@ final class LaneModel {
     private var terminalSink: ((TerminalChange) -> Void)?
     private var terminalPending = Data()
     private var terminalInput = Data()
+    /// Whether the person typed any of what waits in `terminalInput` (a key, a paste), not only the terminal's replies.
+    private var terminalTyped = false
     private var sendingInput = false
     private var wantedSize: (cols: UInt16, rows: UInt16)?
     private var confirming = false
@@ -529,18 +531,29 @@ final class LaneModel {
         }
     }
 
-    func typeTerminal(_ data: Data) {
+    /// `typed` is false for what the terminal sent by itself (its answers to queries, focus reports): a refusal for a
+    /// passkey then waits behind the lane's line, and never opens the sheet.
+    func typeTerminal(_ data: Data, typed: Bool = true) {
         guard canType, !isOffline, terminalInput.count + data.count <= 1024 * 1024 else { return }
         terminalInput.append(data)
+        if typed { terminalTyped = true }
         guard !sendingInput else { return }
         sendingInput = true
         Task {
             defer { sendingInput = false }
             while !terminalInput.isEmpty, let relay, let session = view?.session?.sessionId, !closed {
-                let bytes = terminalInput
+                let bytes = terminalInput, byPerson = terminalTyped
                 terminalInput.removeAll()
-                do { _ = try await relay.call("session.input", SessionAPI.InputParams(data: bytes.base64EncodedString(), sessionId: session)) }
-                catch { failure = Self.words(error, "Terminal input could not be sent."); break }
+                terminalTyped = false
+                do {
+                    _ = try await relay.call("session.input", SessionAPI.InputParams(data: bytes.base64EncodedString(), sessionId: session),
+                                             byPerson: byPerson)
+                } catch {
+                    // A reply nobody typed waits behind the passkey line, and is not sent again.
+                    if !byPerson, noteStepUp(error) { break }
+                    failure = Self.words(error, "Terminal input could not be sent.")
+                    break
+                }
             }
         }
     }
