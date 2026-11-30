@@ -259,7 +259,7 @@ export function startHttp(p: {
   // Session lanes over the fleet (ADR-0046): the roster's session lanes, their follows, the relay and the three lane
   // commands. Their start waits a moment for the fleet's first inventory, and then retries on its own: a fleet that
   // is late (a boot, a restart) is served once it answers.
-  const sessionLanes = config.fleetSocket ? new SessionLanes({ client: new FleetClient(config.fleetSocket, { log }), now: clock }) : null;
+  const sessionLanes = config.fleetSocket ? new SessionLanes({ client: new FleetClient(config.fleetSocket, { log }), now: clock, managerWindow: config.managerWindow }) : null;
   const sessionCommands = sessionLanes ? new SessionCommands(sessionLanes, clock) : null;
   const sessionsReady = sessionLanes ? sessionLanes.start() : Promise.resolve();
   if (sessionLanes) {
