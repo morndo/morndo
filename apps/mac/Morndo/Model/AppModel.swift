@@ -828,6 +828,8 @@ final class AppModel {
         } else {
             topic = nil
         }
+        // A lane's page has no comment mode yet: the mode ends as the lane opens.
+        if case .lane = next { comments.leave() }
         syncComments()
     }
 

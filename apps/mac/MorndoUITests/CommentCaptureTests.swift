@@ -73,11 +73,14 @@ final class CommentCaptureTests: XCTestCase {
 
         app.el("toolbar.comment").click()
         _ = app.el("comment.bar").waitForExistence(timeout: 5)
+        app.reveal(app.el("comment.target.item.deal.Brightmoor Retail"))
         app.el("comment.target.item.deal.Brightmoor Retail").hover()
         try await take(app, "gtm-desk-02-mode")
+        app.reveal(app.el("comment.target.item.chart.forecast"))
         app.el("comment.target.item.chart.forecast").hover()
         try await take(app, "gtm-desk-03-mode-chart")
 
+        app.reveal(app.el("comment.target.item.deal.Brightmoor Retail"))
         app.el("comment.target.item.deal.Brightmoor Retail").click()
         let field = app.el("comment.box.field")
         _ = field.waitForExistence(timeout: 5)
@@ -91,6 +94,7 @@ final class CommentCaptureTests: XCTestCase {
         // Words: from "Two" to the line's end, then the bubble.
         let words = app.el("comment.words.insight")
         if words.waitForExistence(timeout: 5) {
+            app.reveal(words)
             let from = words.coordinate(withNormalizedOffset: CGVector(dx: 0.335, dy: 0.5))
             from.press(forDuration: 0.1, thenDragTo: words.coordinate(withNormalizedOffset: CGVector(dx: 0.985, dy: 0.5)))
             _ = app.el("comment.bubble").waitForExistence(timeout: 4)
@@ -110,6 +114,7 @@ final class CommentCaptureTests: XCTestCase {
         // A section: Funnel's pill, the To menu, Sender.
         let pill = app.el("comment.section.funnel")
         if pill.waitForExistence(timeout: 5) {
+            app.reveal(pill)
             pill.hover()
             try await take(app, "gtm-desk-09-section-point")
             pill.click()
@@ -145,6 +150,7 @@ final class CommentCaptureTests: XCTestCase {
         try await take(app, "gtm-desk-16-outside")
         let count = app.el("comment.pin.item.deal.Brightmoor Retail")
         if count.exists {
+            app.reveal(count)
             count.click()
             try await take(app, "gtm-desk-17-outside-open")
             app.typeKey(.escape, modifierFlags: [])
@@ -185,6 +191,7 @@ final class CommentCaptureTests: XCTestCase {
         app.el("toolbar.comment").click()
         let task = app.el("comment.target.item.task.shipment-filters")
         _ = task.waitForExistence(timeout: 5)
+        app.reveal(task)
         task.hover()
         try await take(app, "dev-desk-02-mode")
         task.click()
@@ -199,6 +206,7 @@ final class CommentCaptureTests: XCTestCase {
 
         let words = app.el("comment.words.detail")
         if words.waitForExistence(timeout: 5) {
+            app.reveal(words)
             words.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.75)).doubleClick()
             if app.el("comment.bubble").waitForExistence(timeout: 4) {
                 app.el("comment.bubble").click()
@@ -211,6 +219,7 @@ final class CommentCaptureTests: XCTestCase {
 
         let lanes = app.el("comment.section.crew")
         if lanes.waitForExistence(timeout: 5) {
+            app.reveal(lanes)
             lanes.click()
             send(app, "Who takes the session library upgrade?")
             waitFor(app.el("comment.box.message.1"), "check")
@@ -250,6 +259,7 @@ final class CommentCaptureTests: XCTestCase {
             app.typeKey(.tab, modifierFlags: [])
             try await take(app, String(format: "small-%02d-tab", index), settle: 0.6)
         }
+        app.reveal(app.el("comment.target.item.deal.Halden Freight Network"))
         app.el("comment.target.item.deal.Halden Freight Network").hover()
         try await take(app, "small-10-pointer", settle: 0.6)
     }
