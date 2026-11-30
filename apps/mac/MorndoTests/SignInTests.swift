@@ -92,6 +92,12 @@ final class SignInHub: Hub, @unchecked Sendable {
         return try page.get()
     }
 
+    private let clearLock = NSLock()
+    private var cleared = 0
+    /// How often the window had this hub forget its token.
+    var clears: Int { clearLock.withLock { cleared } }
+    func clearToken() { clearLock.withLock { cleared += 1 } }
+
     func signOut() async throws {
         let answer = await MainActor.run { () -> Result<Void, HubFailure> in
             script.signOuts += 1
