@@ -515,15 +515,14 @@ private struct MotionBell<S: InsettableShape>: ViewModifier {
     let color: Color
 
     func body(content: Content) -> some View {
-        if let bell = Motion.Bell.plan(setting) {
-            content.keyframeAnimator(initialValue: 0.0, trigger: rings) { view, light in
-                view.overlay(shape.strokeBorder(color, lineWidth: 1.5).opacity(light).allowsHitTesting(false).accessibilityHidden(true))
-            } keyframes: { _ in
-                MoveKeyframe(1.0)
-                LinearKeyframe(0.0, duration: bell.seconds * Motion.slow, timingCurve: .easeOut)
-            }
-        } else {
-            content
+        // The same view tree whatever Reduce Motion says (a branch would rebuild what is under it, a terminal's
+        // scroll-back with it): with it on the flash is simply not drawn.
+        let bell = Motion.Bell.plan(setting)
+        return content.keyframeAnimator(initialValue: 0.0, trigger: rings) { view, light in
+            view.overlay(shape.strokeBorder(color, lineWidth: 1.5).opacity(bell == nil ? 0 : light).allowsHitTesting(false).accessibilityHidden(true))
+        } keyframes: { _ in
+            MoveKeyframe(1.0)
+            LinearKeyframe(0.0, duration: (bell?.seconds ?? 0.01) * Motion.slow, timingCurve: .easeOut)
         }
     }
 }

@@ -49,6 +49,20 @@ import Testing
         }
     }
 
+    /// More Glass than the default thins the veil to 8%: the text brightens as it thins, so every Glass from 0 to 100 keeps 4.5:1 over a bright backdrop.
+    @Test(arguments: [0.0, 0.25, 0.5, 0.75, 1.0])
+    func theTextKeepsFourAndAHalfOverABrightBackdropAtEveryGlass(_ glass: Double) {
+        for choice in [ThemeChoice.ink, .moss] {
+            let frame = ThemeColors.make(choice.themeId, strength: ThemeChoice.defaultStrength).frame
+            let ink = SidebarInk(glass: glass, standardGlass: choice == .ink ? 0.25 : 0.5)
+            let surface = ink.surface(frame: frame, over: bright)
+            for (textName, text) in [("quiet", ink.quiet(over: frame)), ("secondary", Tokens.Color.cool800), ("primary", Tokens.Color.cool900)] {
+                let ratio = RGBA.contrast(text, surface)
+                #expect(ratio >= 4.5, "\(choice.rawValue) at Glass \(Int(glass * 100)): \(textName) text is \(ratio):1")
+            }
+        }
+    }
+
     @Test func theContrastArithmeticIsWcags() {
         #expect(abs(RGBA.contrast(RGBA(hex: 0xFFFFFF), RGBA(hex: 0x000000)) - 21) < 1e-9)
         #expect(abs(RGBA.contrast(RGBA(hex: 0x777777), RGBA(hex: 0x777777)) - 1) < 1e-9)
