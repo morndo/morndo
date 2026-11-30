@@ -56,16 +56,17 @@ struct TerminalBox: View {
         .background(shape.fill(Color(colors.background)))
         .overlay(shape.strokeBorder(Color(colors.border), lineWidth: TerminalMetrics.border))
         .motionBell(status.bells, in: shape, color: Color(colors.bell))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("lane.terminal.box")
         .overlay {
-            // The design's focus ring (`:focus-visible`): 2 points of the text colour, 2 points out from the box.
+            // The design's focus ring (`:focus-visible`): 2 points of the text colour, 2 points out from the box. It is
+            // drawn outside the box's element, so the box's frame is the box's.
             if status.focused {
                 shape.inset(by: -4).strokeBorder(Palette.text, lineWidth: 2)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("lane.terminal.box")
     }
 
     /// The box's one line of its own, in the log box's quiet grey.

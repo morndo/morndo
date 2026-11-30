@@ -138,7 +138,8 @@ it); in the terminal ⌘K clears the view's scroll-back and sends nothing to the
 bell lights the box's border, the title the program sets shows in the header, and scrolled up, **Jump to bottom** brings
 the end back. While the pane is not attached the box says so in one line; once it is gone (its shell ended or failed) the
 box keeps the last screen and says so, with **Reattach** (the lane's Restart). A program cannot read or write the
-pasteboard (OSC 52).
+pasteboard (OSC 52). Option types what the keyboard layout puts behind it (`[ ] { } \ | @ ~` are Option chords on a German
+layout) and stays Meta on the keys that carry no text (Option-Left goes back a word, Option-Backspace deletes one).
 
 On a decision, Change something opens the decision's chat beside it with the keyboard in a composer that asks "What
 should change?"; what is sent is the decision's change request (`decision.change`), shown back in the chat. While the
