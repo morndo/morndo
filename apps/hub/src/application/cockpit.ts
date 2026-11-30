@@ -7,7 +7,7 @@ import type { RosterEntry } from "@morndo/domain";
 import type { SessionLaneListing } from "./ports.ts";
 
 // The schema's x-contract-version. The cockpit tests compare an answer with the package. This process does not read the schema file.
-export const COCKPIT_CONTRACT_VERSION = "1.4.0";
+export const COCKPIT_CONTRACT_VERSION = "1.5.0";
 
 const ID_MAX = 200;
 const HASH_HEX = 8;
@@ -165,12 +165,17 @@ export function workspaceView(input: { officeName: string; ownerName: string; ti
 export function sidebarView(
   lanes: readonly RosterEntry[], managerWindow = "manager", sessionOf: (id: string) => SessionLaneListing | null = () => null,
 ): SidebarView {
+  // The Manager is the one lane named so. Two claimants (a conflict) say nothing: which one is the Manager can't be told.
+  const named = lanes.filter(lane => lane.name === managerWindow);
+  const only = named.length === 1 ? named[0] : undefined;
+  const manager = only === undefined ? {} : { manager: { laneId: cockpitLaneId(only.id), kind: sessionOf(only.id) === null ? "window" as const : "session" as const } };
   return {
     kindWord: "dev",
     pinLimit: 0,
     groups: [],
     pins: [],
     pinnable: [],
+    ...manager,
     managerLanes: lanes.filter(lane => lane.name !== managerWindow).map(lane => ({
       id: cockpitLaneId(lane.id),
       title: lane.name,

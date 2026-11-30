@@ -1618,6 +1618,13 @@ export type KnownTargetKind =
  */
 export type LabelKind = "question" | "request" | "done" | "decision" | "goalChange";
 /**
+ * Where the Manager runs.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "ManagerKind".
+ */
+export type ManagerKind = "window" | "session";
+/**
  * Audience allowed to receive a message in a topic.
  *
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
@@ -6610,6 +6617,22 @@ export interface ManagerLane {
   topicName: string;
 }
 /**
+ * The Manager's own lane, as the hub's roster has it.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "ManagerRef".
+ */
+export interface ManagerRef {
+  /**
+   * Whether the Manager runs in a window or as a session.
+   */
+  kind: "window" | "session";
+  /**
+   * Identifier of a lane.
+   */
+  laneId: string;
+}
+/**
  * The Manager’s triage queue and shared resources.
  *
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
@@ -8106,6 +8129,10 @@ export interface SidebarView {
    * Kind word for this record.
    */
   kindWord: string;
+  /**
+   * The Manager's lane and where it runs. Added in 1.5.0; absent while the Manager has no lane.
+   */
+  manager?: ManagerRef | null;
   /**
    * Manager lanes for this record.
    */

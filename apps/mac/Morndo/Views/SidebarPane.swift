@@ -108,8 +108,8 @@ struct SidebarPane: View {
     private var tree: some View {
         VStack(alignment: .leading, spacing: 2) {
             ManagerRow(current: model.page == .manager) { model.navigate(to: .manager) }
-            if let lanes = model.sidebar.view?.managerLanes, !lanes.isEmpty {
-                kids(lanes, in: nil)
+            if !model.sidebar.visibleManagerLanes.isEmpty {
+                kids(model.sidebar.visibleManagerLanes, in: nil)
             }
             SidebarRow(id: "sidebar.newLane", icon: "plus", name: "New lane", style: .quiet, trailing: .keys("\u{2318}K")) { model.openPalette() }
             if let view = model.sidebar.view, !view.groups.isEmpty {

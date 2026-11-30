@@ -7233,6 +7233,22 @@
       ],
       "type": "object"
     },
+    "ManagerKind": {
+      "$comment": "cockpit-reader:enum",
+      "description": "Where the Manager runs.",
+      "oneOf": [
+        {
+          "const": "window",
+          "description": "A terminal window; its chat is the hub's Manager thread.",
+          "type": "string"
+        },
+        {
+          "const": "session",
+          "description": "A session lane; its conversation is the lane's, addressed through the session relay.",
+          "type": "string"
+        }
+      ]
+    },
     "ManagerLane": {
       "description": "Manager lane for the cockpit.",
       "properties": {
@@ -7309,6 +7325,24 @@
         "state",
         "stateWord",
         "next"
+      ],
+      "type": "object"
+    },
+    "ManagerRef": {
+      "description": "The Manager's own lane, as the hub's roster has it.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ManagerKind",
+          "description": "Whether the Manager runs in a window or as a session."
+        },
+        "laneId": {
+          "$ref": "#/$defs/LaneId",
+          "description": "Cockpit id of the Manager's lane. A session Manager's lane reads at `/lanes/{id}` with its session."
+        }
+      },
+      "required": [
+        "laneId",
+        "kind"
       ],
       "type": "object"
     },
@@ -10547,6 +10581,17 @@
           "description": "Kind word for this record.",
           "type": "string"
         },
+        "manager": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ManagerRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The Manager's lane and where it runs. Added in 1.5.0; absent while the Manager has no lane."
+        },
         "managerLanes": {
           "description": "Manager lanes for this record.",
           "items": {
@@ -12802,5 +12847,5 @@
   },
   "$id": "urn:morndo:cockpit-api:1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "x-contract-version": "1.4.0"
+  "x-contract-version": "1.5.0"
 }

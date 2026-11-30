@@ -100,6 +100,31 @@ pub struct Pin {
     pub pinned: bool,
 }
 
+/// Where the Manager runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(extend("$comment" = "cockpit-reader:enum"))]
+pub enum ManagerKind {
+    /// A terminal window; its chat is the hub's Manager thread.
+    Window,
+    /// A session lane; its conversation is the lane's, addressed through the session relay.
+    Session,
+    /// A place introduced by a newer server.
+    #[serde(other)]
+    #[schemars(skip)]
+    Unknown,
+}
+
+/// The Manager's own lane, as the hub's roster has it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagerRef {
+    /// Cockpit id of the Manager's lane. A session Manager's lane reads at `/lanes/{id}` with its session.
+    pub lane_id: LaneId,
+    /// Whether the Manager runs in a window or as a session.
+    pub kind: ManagerKind,
+}
+
 /// Navigation, open lanes and ordered pins.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -117,4 +142,7 @@ pub struct SidebarView {
     pub pins: Vec<Pin>,
     /// Pinnable for this record.
     pub pinnable: Vec<Pin>,
+    /// The Manager's lane and where it runs. Added in 1.5.0; absent while the Manager has no lane.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manager: Option<ManagerRef>,
 }
