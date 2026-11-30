@@ -63,6 +63,28 @@ dismiss it or act again.
 The Swift listener handles one feed signal at a time. The Rust core collapses a backlog into a request to read
 everything again. The hub address notice uses HTTP responses to distinguish a missing cockpit from a lost connection.
 
+## The hub's pages
+
+The topic or project page, Drafts, Skills and Settings are each one view of the hub (`/topics/<id>`, `/drafts`,
+`/skills`, `/settings`). Morndo reads the view when the page opens and again when the feed says it changed: a topic's
+page on topic, lane, decision, guardrail and forecast events; Drafts on `drafts.changed`; Skills on `skills.changed`;
+Settings on prefs, module and decision-right events.
+
+- A topic with a goal is the mock-up's overview: the verdict and its three numbers, the trajectory, the rows (deals,
+  channels, pages) beside Needs you, the funnel, the guardrails as meters, then the recovery plan, the details and the
+  history, closed until opened. A project is the development page: what stops it, the lanes' agents and the tasks this
+  week. A topic without a goal shows its glance.
+- The pages send the contract's commands. Needs you's approve is `decision.approve`. A stuck project's way on is
+  `lane.act` with the action's id, and an action with a target opens it. A guardrail's switch is `guardrail.set`. Add
+  key and Sign in are `connection.connect`. A skill's Run opens New lane with the skill typed. How often and Between
+  briefs are `prefs.set`. Who decides is `decisionRight.set`; handing a risky decision to the agent first asks for a
+  daily limit (5, 20 or 60). The glass is `prefs.set` with the theme's glass, and the chat's place works as Keep as a
+  sidebar does.
+- Settings has no colour themes. The Mac app draws Ink only, so a colour picked there could not show in this window.
+- The pages set CSS's line heights on the line TextKit draws (`cssLine`). TextKit rounds a face's ascent and descent
+  to whole points each (a line of 14-point Schibsted Grotesk is 18 points, not 17.28), so the spacing is taken from
+  that and a page's rhythm holds over many lines.
+
 ## Session relay
 
 `SessionRelay` opens and initializes a viewer's connection to `/api/cockpit/sessions`. Use `call` with JSON
@@ -190,6 +212,9 @@ The look rounds compare the app with the mock-up frames (1360 x 860). Two kinds 
   filing one lane, still open. On a build with the old sheet it takes the same states in the sheet.
 - The Manager and the Decide list, real: `MorndoUITests/LookRestCaptureTests` saves frames 16 to 19 (the go-to-market
   Manager scrolled to its end, the development Manager at rest and at its end, the development Decide list).
+- The topic and project pages, Drafts, Skills and Settings, real: `MorndoUITests/LookPagesCaptureTests` saves frames 20
+  to 29 and 75 to 77: the go-to-market topic Partnerships and the development project Web app, each at its top and its
+  end, Drafts, Skills and Settings in both modules, at the top and the end.
 - Replying to a decision and the palette's choices, real: `MorndoUITests/LookDecisionCaptureTests` saves frames 49 to 59
   (decision `d1` approved, with the chat closed and floating, Change something with words typed and sent, the chat kept
   as a sidebar and Change something beside it, the chat floating in a 900 x 760 window, the development module's
