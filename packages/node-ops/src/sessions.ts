@@ -24,7 +24,7 @@ const VERSION = /^[\x21-\x7e]{1,64}$/;
 // command); null for a value the protocol doesn't know. A file whose process is gone is no session at all (byPane).
 // `engine`: set only for a lane of the engine layer (engine-sessions.ts), the name of the engine that runs it; `aliases`: the
 // other ids the lane's own hooks name it by.
-export type SessionInfo = { sessionId: string; name: string | null; pane: string; cwd: string; version: string | null; pid: number; status: SessionStatus | null; engine?: string; aliases?: string[] };
+export type SessionInfo = { sessionId: string; name: string | null; pane: string; cwd: string; version: string | null; pid: number; status: SessionStatus | null; engine?: string; aliases?: string[]; account?: string };
 const STATUSES = new Set<string>(SESSION_STATUSES);
 
 export function sessionRegistry(configDir: string) {
@@ -87,5 +87,41 @@ export function sessionRegistry(configDir: string) {
       }
       return null;
     },
+  };
+}
+
+const ACCOUNT_NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
+
+// Claude Code's own registry, and each account dir this node knows (`~/.claude-accounts/<name>`). A pane listed in
+// the main registry stays the main account. An account name that is not a short word is skipped.
+export function nodeSessions(home: string) {
+  const main = sessionRegistry(join(home, ".claude"));
+  const accounts = (): { name: string; dir: string }[] => {
+    const root = join(home, ".claude-accounts");
+    if (!existsSync(root)) return [];
+    let names: string[] = [];
+    try { names = readdirSync(root); } catch { return []; }
+    return names.filter(name => ACCOUNT_NAME.test(name)).map(name => ({ name, dir: join(root, name) }));
+  };
+  return {
+    byPane(): Map<string, SessionInfo> {
+      const out = main.byPane();
+      for (const { name, dir } of accounts()) {
+        for (const [pane, info] of sessionRegistry(dir).byPane()) {
+          if (!out.has(pane)) out.set(pane, { ...info, account: name });
+        }
+      }
+      return out;
+    },
+    transcriptPath(sessionId: string): string | null {
+      const own = main.transcriptPath(sessionId);
+      if (own) return own;
+      for (const { dir } of accounts()) {
+        const path = sessionRegistry(dir).transcriptPath(sessionId);
+        if (path) return path;
+      }
+      return null;
+    },
+    headless(sessionId: string): boolean { return main.headless(sessionId); },
   };
 }

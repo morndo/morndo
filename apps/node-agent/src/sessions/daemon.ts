@@ -485,6 +485,13 @@ export class SessionDaemon {
     };
   }
 
+  // The one live session of this title. None, or more than one, is not a claimant.
+  sessionNamed(title: string): { sessionId: string } | null {
+    const rows = this.#rows.filter(r => r.title === title && r.sessionId !== "" && r.state !== "exited" && r.state !== "failed" && r.state !== "stuck");
+    const one = rows.length === 1 ? rows[0] : undefined;
+    return one ? { sessionId: one.sessionId } : null;
+  }
+
   async summaries(): Promise<SessionSummary[]> {
     if (!this.#reads) { this.#omitted = 0; return []; }
     if (this.#state.state === "absent") return [];

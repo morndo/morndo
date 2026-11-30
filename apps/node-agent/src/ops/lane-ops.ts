@@ -2,8 +2,9 @@
 // flags or a shell line from the op. A lane is a tmux window in the policy's session, and its name is unique on this node.
 // - The launcher is the node owner's setting (policy.launch). `{account}` in its words is the op's account, and `resume`
 //   adds `--resume <session>`; an op can add nothing else (spec §11). A command without `{account}` refuses an op that
-//   names one (bad_args); a command with it refuses an op that names none. A start by role or engine runs the policy's
-//   launch command for that engine's provider instead (lane-engine.ts, reliable lanes §3.3).
+//   names one (bad_args), except a plain start: that one runs the same words and sets CLAUDE_CONFIG_DIR to the account
+//   dir this node has. A command with `{account}` refuses an op that names none. A start by role or engine runs the
+//   policy's launch command for that engine's provider instead (lane-engine.ts, reliable lanes §3.3).
 // - via "direct": tmux runs the command's words as the pane's program, without `sh -c` (tmux(1) new-window: "shell-command
 //   given as multiple arguments and executed directly", read 2026-10-06).
 // - via "shell": the window starts with no command, so tmux starts the user's shell (tmux(1) default-command: "The default
@@ -39,6 +40,7 @@
 //   oh-my-zsh in ➜, and fish in >.
 import { createHash } from "node:crypto";
 import { realpathSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { LIMITS, formatWorkerId, parseWorkerId, type OpArgs, type OpError, type OpResult } from "@morndo/protocol";
 import { deniedBy, denyConfigFromEnv, denyRoots, engineLaneBoxOnScreen, exactSession, hostTmuxServer, inputBoxOnScreen, menuOnScreen, resolvedRoots, tmuxFailure, tmuxLiteral, type PanePids, type SessionInfo, type Tmux } from "@morndo/node-ops";
@@ -221,8 +223,22 @@ export function laneOps(d: LaneDeps): Pick<OpTable, "lane.start" | "lane.stop"> 
       if (a.prompt !== undefined && firstPrompt === undefined) return fail("bad_args", "lane.start needs its key to queue a first prompt");
       const snap = await d.inventory.refresh();
       if (snap.rows.some(r => r.window === a.name)) return fail("name_taken", "a window of that name already exists on this node");
+      // A plain start on another account keeps the node's launch words and sets that account's config dir on the
+      // window. A launch command that already names `{account}` takes the account as a word, as before.
+      const plain = a.role === undefined && a.engine === undefined;
+      const templated = d.policy.launch.command.some(word => word.includes("{account}"));
+      let configDir: string | null = null;
+      let asked: OpArgs["lane.start"] = a;
+      if (plain && a.account !== undefined && a.account !== "main" && !templated) {
+        if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(a.account)) return fail("bad_args", "no such account on this node");
+        const dir = realDir(join(d.home, ".claude-accounts", a.account));
+        if (!dir) return fail("bad_args", "no such account on this node");
+        configDir = dir;
+        const { account: _account, ...rest } = a;
+        asked = rest;
+      }
       // What it runs (lane-engine.ts): the node's launch, or an engine by role or by name. A refusal started nothing.
-      const picked = await laneLaunch(d.policy, a, layer);
+      const picked = await laneLaunch(d.policy, asked, layer);
       if ("refused" in picked) return { ok: false, error: picked.refused };
       const { command } = picked;
       const exists = await sessionExists();
@@ -235,7 +251,8 @@ export function laneOps(d: LaneDeps): Pick<OpTable, "lane.start" | "lane.stop"> 
       if (late) return { ok: false, error: late };
       const shell = picked.via === "shell";
       const where = exists ? ["new-window", "-d", "-t", `${exactSession(session)}:`] : ["new-session", "-d", "-s", tmuxLiteral(session)];
-      const out = await tmuxRun(socket, [...where, "-n", tmuxLiteral(a.name), "-c", tmuxLiteral(cwd), "-P", "-F", "#{pane_id}", ...(shell ? [] : command)]);
+      const env = configDir ? ["-e", `CLAUDE_CONFIG_DIR=${configDir}`] : [];
+      const out = await tmuxRun(socket, [...where, "-n", tmuxLiteral(a.name), "-c", tmuxLiteral(cwd), ...env, "-P", "-F", "#{pane_id}", ...(shell ? [] : command)]);
       const m = /^%(\d{1,9})$/.exec(out.trim());
       if (!m) return fail("internal", "tmux did not report the new pane");
       const pane = `%${m[1]}`;

@@ -209,14 +209,15 @@ export class SessionCommands {
   async #act(body: Record<string, unknown>, key: string): Promise<CommandOutcome> {
     const row = typeof body.laneId === "string" ? this.#lanes.byCockpitId(body.laneId) : null;
     if (!row) return refused(404, "notFound", "No session lane with that id.");
-    const act = body.act === "stop" ? "session.stop" : body.act === "restart" ? "session.restart" : body.act === "release" ? "session.remove" : null;
+    if (body.act === "release") return refused(400, "badRequest", "Releasing a session is the switch command's, on the manager's own machine.");
+    const act = body.act === "stop" ? "session.stop" : body.act === "restart" ? "session.restart" : null;
     if (act === null) return refused(400, "badRequest", "That lane action is not carried out.");
-    const args = act === "session.remove" ? { sessionId: row.sessionId, release: true } : { sessionId: row.sessionId };
+    const args = { sessionId: row.sessionId };
     const out = await this.#lanes.op(row.node, act, args, { key });
     if (out.ok) return { ok: true, laneId: cockpitLaneId(row.laneId) };
     if (out.rpcCode === -32003) return refused(409, "conflict", "The session is not running.");
     if (out.rpcCode === -32004) return refused(409, "conflict", "The session is running.");
-    const what = act === "session.stop" ? "stopped the session" : act === "session.remove" ? "released the session" : "restarted the session";
+    const what = act === "session.stop" ? "stopped the session" : "restarted the session";
     return failed(out, what);
   }
 

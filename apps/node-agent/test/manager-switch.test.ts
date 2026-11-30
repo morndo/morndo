@@ -132,6 +132,70 @@ describe("switchManager", () => {
     expect(w.calls).toContain("release-queue");
   });
 
+  it("stops when the fleet does not accept the hold, and does not create", async () => {
+    const w = world({
+      hold: async () => ({ ok: false as const, message: "The fleet did not hold the queue." }),
+    });
+    let t = 0;
+    w.now = () => t;
+    w.sleep = async (ms) => { t += ms; };
+    const out = await switchManager({ direction: "session", name: "manager", dryRun: false, waitMs: 1_000 }, w);
+    expect(out.ok).toBe(false);
+    if (out.ok) return;
+    expect(out.reason).toMatch(/hold/i);
+    expect(w.calls.some(c => c.startsWith("create:"))).toBe(false);
+  });
+
+  it("releases the queue when the wait for the window times out", async () => {
+    const w = world();
+    let t = 0;
+    w.now = () => t;
+    w.sleep = async (ms) => { t += ms; };
+    const out = await switchManager({ direction: "session", name: "manager", dryRun: false, waitMs: 500 }, w);
+    expect(out.ok).toBe(false);
+    expect(w.calls).toContain("hold");
+    expect(w.calls).toContain("release-queue");
+    expect(w.calls.some(c => c.startsWith("create:"))).toBe(false);
+  });
+
+  it("moves a window on another account with that account", async () => {
+    const seen: { account?: string }[] = [];
+    const w = world({
+      createSession: async (a) => {
+        const account = a.account;
+        seen.push(account === undefined ? {} : { account });
+        return { ok: true, sessionId: a.resume };
+      },
+      startWindow: async (a) => {
+        const account = a.account;
+        seen.push(account === undefined ? {} : { account });
+        return { ok: true };
+      },
+    });
+    const windowOnAccount = { kind: "window" as const, workerId: "pc.3fa2c1d0.1", cwd: FOLDER, sessionId: SID, account: "harbor" };
+    const sessionOnAccount = { kind: "session" as const, workerId: `pc.session.${SID}`, sessionId: SID, cwd: FOLDER, account: "harbor" };
+    w.setClaims([windowOnAccount]);
+    let phase = 0;
+    w.sleep = async () => {
+      phase += 1;
+      if (phase === 1) w.setClaims([]);
+      else w.setClaims([sessionOnAccount]);
+      w.setListed(false);
+    };
+    const toSession = await switchManager({ direction: "session", name: "manager", dryRun: false, waitMs: 2_000 }, w);
+    expect(toSession.ok, JSON.stringify(toSession)).toBe(true);
+    expect(seen[0]).toEqual({ account: "harbor" });
+    w.setClaims([sessionOnAccount]);
+    phase = 0;
+    w.sleep = async () => {
+      phase += 1;
+      if (phase > 0) w.setClaims([{ kind: "window", workerId: "pc.3fa2c1d0.2", cwd: FOLDER, sessionId: SID, account: "harbor" }]);
+    };
+    const toWindow = await switchManager({ direction: "window", name: "manager", dryRun: false, waitMs: 2_000 }, w);
+    expect(toWindow.ok, JSON.stringify(toWindow)).toBe(true);
+    expect(seen.at(-1)).toEqual({ account: "harbor" });
+  });
+
   it("continues a create after the window is already gone", async () => {
     const w = world();
     w.setClaims([]);

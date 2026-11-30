@@ -1,5 +1,6 @@
-// A Manager whose id is a session's opens its structured lane on the first load, with no click, on the
-// desktop and the phone, and when the name follows from a pane onto that session.
+// Opening the app lands on Home. The Manager's structured lane opens when the person picks the Manager,
+// and when a pane they picked follows onto that session. A decision, status, or usage push does not open it.
+// Back after opening it returns where the person was.
 import { createHash } from "node:crypto";
 import type { Page } from "playwright";
 import { afterAll, beforeAll, expect, it } from "vitest";
@@ -38,7 +39,7 @@ let web: Web;
 beforeAll(async () => { web = await startWeb(PAGE); }, 60_000);
 afterAll(async () => { await web?.close(); });
 
-async function open(width: number, workers: ReturnType<typeof row>[]) {
+async function open(width: number, workers: ReturnType<typeof row>[], search = "") {
   const context = await web.browser.newContext({ viewport: { width, height: 860 } });
   const tab = await context.newPage();
   let say: (frame: unknown) => void = () => {};
@@ -72,7 +73,7 @@ async function open(width: number, workers: ReturnType<typeof row>[]) {
   await tab.route(`**/api/cockpit/lanes/${LANE}`, route => route.fulfill({
     json: { id: LANE, title: "manager", session: { engine: "claude", host: "harbor", sessionId: SESSION, state: "idle" } },
   }));
-  await tab.goto(web.url);
+  await tab.goto(search ? new URL(search, web.url).href : web.url);
   return {
     tab,
     follow() {
@@ -96,11 +97,18 @@ async function showsLane(tab: Page) {
   expect(await tab.getByText("a menu is open in the manager's terminal").count()).toBe(0);
 }
 
+async function staysPut(tab: Page, heading: string) {
+  await tab.getByRole("heading", { name: heading, level: 1 }).waitFor({ timeout: 8_000 });
+  expect(await tab.locator("section.session-lane").count()).toBe(0);
+  expect(await tab.getByText("This session lane is unavailable.").count()).toBe(0);
+  expect(await tab.getByText(MESSAGE).count()).toBe(0);
+}
+
 for (const width of [1400, 390]) {
   const phone = width === 390;
-  it(`opens the Manager's session lane on the first load, with no click, at ${phone ? "phone" : "desktop"} width`, { timeout: 40_000 }, async () => {
+  it(`lands on ${phone ? "Chats" : "Home"} and does not open the Manager lane at ${phone ? "phone" : "desktop"} width`, { timeout: 40_000 }, async () => {
     const page = await open(width, [sessionManager]);
-    try { await showsLane(page.tab); }
+    try { await staysPut(page.tab, phone ? "Chats" : "Home"); }
     finally { await page.close(); }
   });
 
@@ -118,4 +126,49 @@ for (const width of [1400, 390]) {
       await showsLane(page.tab);
     } finally { await page.close(); }
   });
+
+  it(`Back after opening the Manager lane returns without the unavailable sentence at ${phone ? "phone" : "desktop"} width`, { timeout: 40_000 }, async () => {
+    const page = await open(width, [paneManager]);
+    try {
+      if (phone) {
+        await page.tab.locator("[data-chat='manager']").click();
+        await page.tab.getByRole("textbox", { name: "Message Manager" }).waitFor({ timeout: 8_000 });
+      } else {
+        await page.tab.locator("button.row", { hasText: "Manager" }).first().click();
+        await page.tab.getByRole("tab", { name: "Terminal" }).waitFor({ timeout: 8_000 });
+      }
+      page.follow();
+      await showsLane(page.tab);
+      if (phone) await page.tab.getByRole("button", { name: "Back to chats" }).click();
+      else await page.tab.goBack();
+      await staysPut(page.tab, phone ? "Chats" : "Home");
+    } finally { await page.close(); }
+  });
 }
+
+it("a usage push, an activity push and an alert push do not open the Manager lane", { timeout: 40_000 }, async () => {
+  for (const search of ["/?view=dashboard", "/?view=activity", "/?view=alerts"]) {
+    const page = await open(1400, [sessionManager], search);
+    try { await staysPut(page.tab, search === "/?view=dashboard" ? "Home" : "Activity"); }
+    finally { await page.close(); }
+  }
+});
+
+it("a decision push, a decision link, a status push and a usage push do not open the Manager lane on the phone", { timeout: 40_000 }, async () => {
+  const page = await open(390, [sessionManager], "/?view=decisions");
+  try {
+    await page.tab.getByRole("heading", { name: "You're caught up." }).waitFor({ timeout: 8_000 });
+    expect(await page.tab.locator("section.session-lane").count()).toBe(0);
+  } finally { await page.close(); }
+  const linked = await open(390, [sessionManager], "/?decision=brief-1");
+  try {
+    await linked.tab.getByRole("heading", { name: "You're caught up." }).waitFor({ timeout: 8_000 });
+    expect(await linked.tab.locator("section.session-lane").count()).toBe(0);
+  } finally { await linked.close(); }
+  const status = await open(390, [sessionManager], "/?view=alerts");
+  try { await staysPut(status.tab, "Status"); }
+  finally { await status.close(); }
+  const usage = await open(390, [sessionManager], "/?view=dashboard");
+  try { await staysPut(usage.tab, "Home"); }
+  finally { await usage.close(); }
+});

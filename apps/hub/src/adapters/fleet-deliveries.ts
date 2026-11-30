@@ -9,7 +9,7 @@
 //   (re)subscription, since one sent meanwhile isn't replayed.
 import { createHash } from "node:crypto";
 import { FleetMismatch, FleetOpFailed, FleetUnavailable, type FleetClient } from "@morndo/fleet-client";
-import { ERROR_EXECUTED, parseSessionLaneId, type Delivery, type ErrorCode } from "@morndo/protocol";
+import { ERROR_EXECUTED, LIMITS, parseSessionLaneId, type Delivery, type ErrorCode } from "@morndo/protocol";
 import type { CancelAnswer, DeliverAnswer, Deliveries } from "../application/ports.ts";
 
 const STATES = new Set<string>(["queued", "typed", "held", "delivered", "uncertain", "given_up"]);
@@ -34,13 +34,22 @@ function failed(e: unknown): DeliverAnswer {
 }
 const answered = (d: unknown): DeliverAnswer => (isDelivery(d) ? { ok: true, delivery: d } : { ok: false, inDoubt: true });
 
-export function fleetDeliveries(client: FleetClient): Deliveries {
-  // Ids this port has delivered with session.send, and lane names that send was for. A later put of such an id
-  // is already delivered. While a name that was a session is not a single claimant, nothing is pasted into a pane.
-  const sessionSent = new Set<string>();
-  const sessionLanes = new Set<string>();
+export function fleetDeliveries(client: FleetClient, now: () => number = Date.now): Deliveries {
+  // Ids this port has delivered with session.send, and lane names that send was for, with when. A later put of such an
+  // id is already delivered, until the id is older than the fleet keeps a delivery. While a name that was a session
+  // is not a single claimant, nothing is pasted into a pane. An id whose last answer stored nothing is unstored.
+  const sessionSent = new Map<string, number>();
+  const sessionLanes = new Map<string, number>();
+  const unstored = new Set<string>();
+  const fresh = (book: Map<string, number>, key: string): boolean => {
+    const cutoff = now() - LIMITS.deliveryKeepMs;
+    for (const [id, at] of book) if (at < cutoff) book.delete(id);
+    return book.has(key);
+  };
   return {
+    unstored: (id) => unstored.has(id),
     async deliver(d) {
+      unstored.delete(d.id);
       // A session lane is not a tmux window. The text goes to that session. A name the registry does not
       // have, or a lane whose worker id is a pane, stays on the delivery queue. A name more than one lane has, or that
       // the registry has in conflict, is refused lane_conflict, as the queue refuses it, and reaches no session
@@ -54,17 +63,17 @@ export function fleetDeliveries(client: FleetClient): Deliveries {
         workerId = named[0]?.workerId ?? null;
       } catch { workerId = null; }
       const session = workerId === null ? null : parseSessionLaneId(workerId);
-      if (sessionSent.has(d.id)) {
-        const now = Date.now();
+      if (fresh(sessionSent, d.id)) {
+        const at = now();
         return answered({
           id: d.id, node: session?.node ?? named[0]?.node ?? "held", target: { lane: d.lane },
-          state: "delivered", queuedAt: now, notAfter: now,
+          state: "delivered", queuedAt: at, notAfter: at,
         });
       }
       const heldOf = (client as { managerHeld?: (lane: string) => Promise<boolean> }).managerHeld;
       if (typeof heldOf === "function") {
         try {
-          if (await heldOf.call(client, d.lane)) return { ok: false, inDoubt: true };
+          if (await heldOf.call(client, d.lane)) { unstored.add(d.id); return { ok: false, inDoubt: true }; }
         } catch (e) {
           if (!(e instanceof FleetMismatch)) return failed(e);
         }
@@ -81,19 +90,20 @@ export function fleetDeliveries(client: FleetClient): Deliveries {
             const error = isRecord(value) && isRecord(value.error) ? value.error : null;
             const detail = error !== null && isRecord(error.detail) ? error.detail : null;
             const notRunning = detail?.rpcCode === -32003;
-            if (!error || error.executed !== "no" || notRunning) return { ok: false, inDoubt: true };
+            if (notRunning) { unstored.add(d.id); return { ok: false, inDoubt: true }; }
+            if (!error || error.executed !== "no") return { ok: false, inDoubt: true };
             return { ok: false, refused: REFUSAL_CODES.has(String(error.code)) ? error.code as ErrorCode : "bad_args" };
           }
-          sessionSent.add(d.id);
-          sessionLanes.add(d.lane);
-          const now = Date.now();
-          return answered({ id: d.id, node: session.node, target: { lane: d.lane }, state: "delivered", queuedAt: now, notAfter: now });
+          const at = now();
+          sessionSent.set(d.id, at);
+          sessionLanes.set(d.lane, at);
+          return answered({ id: d.id, node: session.node, target: { lane: d.lane }, state: "delivered", queuedAt: at, notAfter: at });
         } catch (e) { return failed(e); }
       }
       // The name was a session and is not one claimant now (gone, or not a single pane). Hold the row. A single
       // pane is the window again: a new id is pasted, an id already delivered above is not.
       const singlePane = named.length === 1 && named[0]?.conflict !== true && workerId !== null;
-      if (sessionLanes.has(d.lane) && !singlePane) return { ok: false, inDoubt: true };
+      if (fresh(sessionLanes, d.lane) && !singlePane) { unstored.add(d.id); return { ok: false, inDoubt: true }; }
       try { return answered(await client.deliver({ id: d.id, lane: d.lane, text: d.text, ...(d.ttlMs === undefined ? {} : { ttlMs: d.ttlMs }) })); }
       catch (e) { return failed(e); }
     },
