@@ -2,8 +2,9 @@ import Foundation
 
 enum LaneGrant {
     /// What "Always allow" would store, in words, before the approver presses it.
+    /// Every suggestion the CLI sent is said, one line each: pressing it stores them all.
     static func explain(_ suggestions: [SessionAPI.JSONValue?]?) -> String? {
-        let lines = (suggestions ?? []).compactMap { $0.flatMap(sentence) }
+        let lines = (suggestions ?? []).compactMap { $0.map(sentence) }
         guard !lines.isEmpty else { return nil }
         return lines.joined(separator: "\n")
     }
@@ -11,6 +12,11 @@ enum LaneGrant {
     /// What "Always allow" grants, short enough for its button: "Write notes/**", "accept edits". Nil when the
     /// suggestions say nothing a person can read, or say too much for a button (the full sentence goes beside it).
     static func short(_ suggestions: [SessionAPI.JSONValue?]?) -> String? {
+        // A name that leaves out something the button also stores would hide it.
+        guard (suggestions ?? []).compactMap({ $0 }).allSatisfy({ value in
+            guard case .object(let fields) = value else { return false }
+            return ["setMode", "addRules"].contains(text(fields["type"]) ?? "")
+        }) else { return nil }
         let grants: [String] = (suggestions ?? []).compactMap { value in
             guard case .object(let fields)? = value else { return nil }
             switch text(fields["type"]) {
@@ -23,20 +29,47 @@ enum LaneGrant {
         return grant
     }
 
-    private static func sentence(_ value: SessionAPI.JSONValue) -> String? {
-        guard case .object(let fields) = value else { return nil }
+    private static func sentence(_ value: SessionAPI.JSONValue) -> String {
+        guard case .object(let fields) = value else { return "Always allow also stores \(readable(value))." }
         let destination = place(text(fields["destination"]))
-        switch text(fields["type"]) {
+        let kind = text(fields["type"])
+        switch kind {
         case "setMode":
-            guard let mode = text(fields["mode"]) else { return nil }
-            return "Always allow sets the mode to \(LaneApproval.label(mode)), stored for \(destination)."
+            if let mode = text(fields["mode"]) { return "Always allow sets the mode to \(LaneApproval.label(mode)), stored for \(destination)." }
         case "addRules":
             let listed = rules(fields["rules"]).map(LaneApproval.label)
-            guard !listed.isEmpty else { return nil }
-            return "Always allow adds \(listed.joined(separator: "; ")) to \(destination)."
+            if !listed.isEmpty { return "Always allow adds \(listed.joined(separator: "; ")) to \(destination)." }
+        case "replaceRules":
+            let listed = rules(fields["rules"]).map(LaneApproval.label)
+            return "Always allow replaces the \(behavior(fields)) rules in \(destination) with \(listed.isEmpty ? "none" : listed.joined(separator: "; "))."
+        case "removeRules":
+            let listed = rules(fields["rules"]).map(LaneApproval.label)
+            return "Always allow removes \(listed.isEmpty ? "no rules" : listed.joined(separator: "; ")) from \(destination)."
+        case "addDirectories":
+            return "Always allow adds the folders \(directories(fields["directories"])) to \(destination)."
+        case "removeDirectories":
+            return "Always allow removes the folders \(directories(fields["directories"])) from \(destination)."
         default:
-            return nil
+            break
         }
+        // Anything else, or a kind without what it needs: named and shown whole, so nothing is stored unsaid.
+        let name = kind.map { "\u{201C}\(LaneApproval.label($0))\u{201D}" } ?? "an unnamed kind of"
+        return "Always allow also stores \(name) suggestion: \(readable(value))."
+    }
+
+    private static func behavior(_ fields: [String: SessionAPI.JSONValue]) -> String {
+        text(fields["behavior"]).map(LaneApproval.label) ?? "listed"
+    }
+
+    private static func directories(_ value: SessionAPI.JSONValue?) -> String {
+        guard case .array(let items) = value else { return "none" }
+        let listed = items.compactMap { text($0) }.map(LaneApproval.label)
+        return listed.isEmpty ? "none" : listed.joined(separator: "; ")
+    }
+
+    /// A value on one line, with its strings escaped.
+    private static func readable(_ value: SessionAPI.JSONValue) -> String {
+        ApprovalPreview.describe(value, nested: true)
     }
 
     private static func rules(_ value: SessionAPI.JSONValue?) -> [String] {
