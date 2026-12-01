@@ -129,6 +129,13 @@ describe("the command pipeline answers what it did", () => {
     now += STEP_UP_CHOICES["1h"];
     for (const type of VIEW_STATE) {
       const got = await post(s.hub, s.cookie, COMMAND_BODIES[type], `pipe-view-${type}`);
+      if (CARRIED_OUT.has(type)) {
+        // Carried out (S7): past the window it is the command's own answer (these sample bodies name no pin and no page, so a 404), never the passkey's 403.
+        expect({ type, status: got.status }, "past the window a reader's own command is not asked for a passkey").not.toEqual({ type, status: 403 });
+        expect(got.body).not.toMatchObject({ code: "step_up_required" });
+        expect(got.body).not.toMatchObject({ detail: `The hub does not carry out ${type} yet.` });
+        continue;
+      }
       expect({ type, status: got.status }, "past the window a reader's own command reaches the not-yet answer").toEqual({ type, status: 400 });
       expect(got.body).toMatchObject({ code: "badRequest", detail: `The hub does not carry out ${type} yet.` });
     }
