@@ -1502,8 +1502,8 @@ export function startHttp(p: {
     // a cookie needs this hub's Origin, and one with none is refused. A background upgrade keeps no session awake.
     if (url.pathname === "/api/cockpit/sessions") {
       if (!proxyOk(req)) return refuseCockpitUpgrade(socket, 403, "forbidden", "Open the cockpit through the hub's own address.");
-      // A held hub takes no new relay socket (as it takes no terminal): the client opens it again after Retry-After.
-      if (heldNow()) return refuseCockpitUpgrade(socket, 503, "unavailable", "The hub is updating. Open the session again in a second.", ["Retry-After: 1"]);
+      // A held hub takes the relay (H7: relay reads stay open): its reads and subscriptions go on, and a write frame
+      // answers -32053 (session-relay.ts). A write forwarded before the hold is counted in flight below.
       const bearer = presentedBearer(req);
       const use = req.headers["x-morndo-background"] !== "1";
       const secret = bearer !== undefined ? bearer : (cookieValue(req, COOKIE) ?? "");
@@ -1515,6 +1515,7 @@ export function startHttp(p: {
       return relayWss.handleUpgrade(req, socket, head, ws => {
         const relay = relayCockpitSessions(ws, {
           lanes: sessionLanes, pingMs: cockpitPingMs, version: productStamp().version, held: heldNow,
+          begin: method => flight.begin({ kind: "relay", id: method }),
           caller: {
             check: touch => access.authenticate(secret, touch),
             // R1c: the step-up rule POST /actions applies; terminal input also needs a passkey within the terminal's
