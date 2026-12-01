@@ -4118,7 +4118,7 @@ export const CONTROLS: Control[] = [
     find: `(e.change.kind === "moved" && e.change.to === "review")`, replace: `(e.change.kind === "moved" && e.change.to === "nowhere")`,
     run: ["apps/hub/test/proof-service.test.ts"], expect: "has its refs verified" },
   { id: "t406-board-says-its-events", task: "T-406", file: "apps/hub/src/application/board-service.ts",
-    find: `    if (!r.ok) return { ok: false, ...r.error };\n    this.#tell();\n    this.#said(r.value.event);\n    return { ok: true, ...r.value };\n  }\n\n  // \`act\`, for the agents' door`, replace: `    if (!r.ok) return { ok: false, ...r.error };\n    this.#tell();\n    return { ok: true, ...r.value };\n  }\n\n  // \`act\`, for the agents' door`,
+    find: `    if (!r.ok) return { ok: false, ...r.error };\n    this.#tell();\n    this.#said(r.value.event);\n    return { ok: true, ...r.value };\n  }\n\n  // \`actor\`: an agents' door actor`, replace: `    if (!r.ok) return { ok: false, ...r.error };\n    this.#tell();\n    return { ok: true, ...r.value };\n  }\n\n  // \`actor\`: an agents' door actor`,
     run: ["apps/hub/test/proof-service.test.ts"], expect: "has its refs verified" },
   { id: "t406-done-refreshes-first", task: "T-406", file: "apps/hub/src/application/board-service.ts",
     find: `    if (action.action === "move" && action.to === "done" && this.#proof) await this.#proof.refresh(key);\n`, replace: "",
