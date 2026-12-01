@@ -25,6 +25,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   if (keep === undefined) delete process.env.HOME; else process.env.HOME = keep;
   rmSync(home, { recursive: true, force: true });
   rmSync(dir, { recursive: true, force: true });
@@ -60,7 +61,7 @@ describe("item 4: a lost keyring stays said until the key is back", () => {
       const pushes: boolean[] = [];
       const alerts = new AlertsService({ onNew: (_a, urgent) => pushes.push(urgent) });
       raiseKeyringMissing(alerts, store, NOW);
-      expect(alerts.view().items.map(a => [a.kind, a.detail]), start).toEqual([["record_keyring_missing", { path: ringPath }]]);
+      expect(alerts.view().items.map(a => [a.kind, a.detail]), start).toEqual([["record_keyring_missing", { file: "ring.json" }]]);
       expect(pushes, `${start}: pushed`).toEqual([true]);
       store.close();
     }
@@ -160,7 +161,8 @@ describe("item 8: a test run never opens the real keyring", () => {
     expect(openKeyring({ ...account, env: { VITEST: "true" }, home: join(home, "own-home") }).created).toBe(true);   // a test's own HOME has a path of its own
     const named = join(home, "mine", "ring.json");
     expect(openKeyring({ ...account, env: { VITEST: "true", MORNDO_RECORD_KEYS: named } }).path).toBe(named);
-    expect(openKeyring({ ...account, env: {}, home }).path).toBe(join(home, ".config", "morndo", "record-keys.json"));   // outside a test runner, as before
+    vi.stubEnv("VITEST", "");                                                   // outside a test runner (the guard reads the process too), as before
+    expect(openKeyring({ ...account, env: {}, home }).path).toBe(join(home, ".config", "morndo", "record-keys.json"));
   });
 
   it("gives every hub the e2e and demo harness starts a keyring of its own", () => {
