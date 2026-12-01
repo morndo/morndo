@@ -18,6 +18,10 @@
   // before the passkey (amendment 11); a wrong one ends the link. One from the console or a Link request needs none.
   let needsCode = $state(false);
   let typed = $state("");
+  let invitation = $state<{ workspaceName: string; personName: string } | null>(null);
+  // The console's invitation link says it is one (`i=1`), so even a link the hub refuses is answered in an invitee's words.
+  let invited = $state(false);
+  let loadAttempt = 0;
 
   function guessName() {
     const ua = navigator.userAgent;
@@ -37,44 +41,56 @@
   });
 
   async function load() {
-    problem = null; hub = null; needsCode = false; typed = "";
+    const attempt = ++loadAttempt;
+    problem = null; hub = null; needsCode = false; typed = ""; invitation = null;
     // The code travels in the fragment, which browsers never send to a server. Take it out of the address bar at once.
     const params = new URLSearchParams(location.hash.slice(1));
     token = params.get("t") ?? "";
     expected = params.get("f") ?? "";
+    invited = params.get("i") === "1";
     history.replaceState(null, "", "/pair");
     if (!token || !/^[0-9a-f]{64}$/i.test(expected)) {
-      problem = "This link is incomplete. Make a new one: Add a device on a signed-in device, or `morndo pair` on your computer.";
+      problem = "This link is incomplete. If someone invited you, ask them for a new link. To link your own device, make a new one: Add a device on a signed-in device, or `morndo pair` on your computer.";
       return;
     }
     try {
-      hub = await checkHub();
-      if (!hubIdentityMatches(expected, hub.fingerprint)) {
+      const checked = await checkHub();
+      if (attempt !== loadAttempt) return;
+      if (!hubIdentityMatches(expected, checked.fingerprint)) {
         problem = "The hub that answered isn't the one that made this QR code. Don't pair here.";
-        hub = null;
         return;
       }
-      needsCode = (await api.post<{ needsCode: boolean }>("/api/pair/check", { token })).needsCode;
+      const info = await api.post<{ needsCode: boolean; invitation?: NonNullable<typeof invitation> }>("/api/pair/check", { token });
+      if (attempt !== loadAttempt) return;
+      needsCode = info.needsCode;
+      invitation = info.invitation ?? null;
+      hub = checked;
     } catch (e) {
-      problem = explain(e);
+      if (attempt !== loadAttempt) return;
+      problem = explain(e, { invitation: invited });
       hub = null;
     }
   }
 
   async function pair() {
-    if (!hub) return;
+    const pairedHub = hub;
+    if (!pairedHub) return;
+    const attempt = loadAttempt;
     busy = true;
     problem = null;
     try {
       const { flowId, options } = await api.post<{ flowId: string; options: Parameters<typeof startRegistration>[0]["optionsJSON"] }>(
         "/api/pair/options", { token, name, ...(needsCode ? { code: typed } : {}) });
+      if (attempt !== loadAttempt) return;
       const response = await startRegistration({ optionsJSON: options });
+      if (attempt !== loadAttempt) return;
       const r = await api.post<{ endpoint: { name: string } }>("/api/pair/verify", { flowId, response });
-      writePin({ fingerprint: hub.fingerprint, device: r.endpoint.name, pairedAt: Date.now() });
+      writePin({ fingerprint: pairedHub.fingerprint, device: r.endpoint.name, pairedAt: Date.now() });
       token = "";
       await goto("/", { replaceState: true });
     } catch (e) {
-      problem = explain(e);
+      if (attempt !== loadAttempt) return;
+      problem = explain(e, { invitation: invited || invitation !== null });
       if (e instanceof ApiError && (e.code === "wrong_code" || e.code === "expired" || e.code === "used")) hub = null;   // this link is over
     } finally {
       busy = false;
@@ -85,9 +101,17 @@
 <main class="page">
   <h1>Pair this device</h1>
   {#if hub}
-    <p>Check that your terminal or your other device shows this hub identity. Every group must match.</p>
+    {#if invitation}
+      <p>Join <strong>{invitation.workspaceName}</strong> as <strong>{invitation.personName}</strong>.</p>
+      <p>Check that this hub identity matches the one from the workspace owner.</p>
+    {:else}
+      <p>Check that your terminal or your other device shows this hub identity. Every group must match.</p>
+    {/if}
     <Fingerprint value={hub.fingerprint} />
-    {#if needsCode}
+    {#if invitation}
+      <CodeInput label="Code the owner gave you" bind:value={typed} disabled={busy}
+        warning="Enter the six-digit code you got separately from the workspace owner." />
+    {:else if needsCode}
       <CodeInput label="Code shown on your signed-in device" bind:value={typed} disabled={busy}
         warning="Type the code from the signed-in device you're holding. If someone sent you a code or a QR, stop." />
     {/if}

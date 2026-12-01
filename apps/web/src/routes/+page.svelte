@@ -3,18 +3,21 @@
   import { browserSupportsWebAuthn, startAuthentication } from "@simplewebauthn/browser";
   import { hubIdentityMatches } from "@morndo/domain";
   import { api, ApiError, explain } from "$lib/api.ts";
+  import { stepUp } from "$lib/stepup.ts";
   import { checkHub, readPin, writePin, type HubCheck } from "$lib/hub.ts";
   import Fingerprint from "$lib/Fingerprint.svelte";
   import Phone from "$lib/phone/Phone.svelte";
   import Desktop from "$lib/desktop/Desktop.svelte";
   import LinkRequest from "$lib/LinkRequest.svelte";
+  import MemberDevices from "$lib/MemberDevices.svelte";
   import type { Policy } from "$lib/SecurityChoices.svelte";
-  type Me = { endpoint: { name: string }; office: string; session: { verifiedAt: number }; policy: Policy; desktop?: boolean; engines?: boolean; updates?: boolean };
+  type Me = { person?: { id: string; name: string }; endpoint: { name: string }; office: string; session: { verifiedAt: number }; policy: Policy; desktop?: boolean; engines?: boolean; updates?: boolean };
 
   type View =
     | { kind: "checking" }
     | { kind: "mismatch"; pinned: string; presented: string }
     | { kind: "locked"; paired: boolean }
+    | { kind: "member"; office: string; name: string; verified: boolean }
     | { kind: "ready"; device: string; office: string; verifiedAt: number | null; policy: Policy; desktop: boolean; engines: boolean; updates: boolean }
     | { kind: "failed"; message: string };
 
@@ -31,6 +34,43 @@
     return () => mq.removeEventListener("change", on);
   });
 
+  function signedIn(me: Me): View {
+    if (me.person?.id !== "owner" && me.person) {
+      return { kind: "member", office: me.office, name: me.person.name, verified: me.session.verifiedAt > 0 };
+    }
+    return {
+      kind: "ready", device: me.endpoint.name, office: me.office, verifiedAt: me.session.verifiedAt, policy: me.policy,
+      desktop: me.desktop === true, engines: me.engines === true, updates: me.updates === true,
+    };
+  }
+
+  async function verifyMember() {
+    if (view.kind !== "member") return;
+    busy = true;
+    error = null;
+    try {
+      await stepUp();
+      if (view.kind === "member") view = { ...view, verified: true };
+    } catch (e) {
+      error = explain(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function leaveWorkspace() {
+    busy = true;
+    error = null;
+    try {
+      await api.post("/api/logout");
+      view = { kind: "locked", paired: true };
+    } catch (e) {
+      error = explain(e);
+    } finally {
+      busy = false;
+    }
+  }
+
   async function load() {
     try {
       hub = await checkHub();
@@ -43,7 +83,7 @@
         if (e instanceof ApiError && e.status === 401) return null;
         throw e;
       });
-      view = me ? { kind: "ready", device: me.endpoint.name, office: me.office, verifiedAt: me.session.verifiedAt, policy: me.policy, desktop: me.desktop === true, engines: me.engines === true, updates: me.updates === true } : { kind: "locked", paired: pin !== null };
+      view = me ? signedIn(me) : { kind: "locked", paired: pin !== null };
     } catch (e) {
       view = { kind: "failed", message: explain(e) };
     }
@@ -61,7 +101,7 @@
       await api.post<{ endpoint: { name: string } }>("/api/login/verify", { flowId, response });
       const me = await api.get<Me>("/api/me");
       if (!readPin() && hub) writePin({ fingerprint: hub.fingerprint, device: me.endpoint.name, pairedAt: Date.now() });
-      view = { kind: "ready", device: me.endpoint.name, office: me.office, verifiedAt: me.session.verifiedAt, policy: me.policy, desktop: me.desktop === true, engines: me.engines === true, updates: me.updates === true };
+      view = signedIn(me);
     } catch (e) {
       error = explain(e);
     } finally {
@@ -98,6 +138,18 @@
         <Fingerprint value={view.presented} />
         <p>If you reinstalled the hub yourself, pair this device again with <code>morndo pair</code>.</p>
       </section>
+    {:else if view.kind === "member"}
+      <h2>{view.office}</h2>
+      <p>Signed in as {view.name}.</p>
+      <p>Use Morndo for Mac to open this workspace.</p>
+      {#if view.verified}
+        <a class="btn" href="morndo://auth">Open Morndo for Mac</a>
+      {:else}
+        <button class="btn" onclick={verifyMember} disabled={busy}>Verify with your passkey</button>
+      {/if}
+      <button class="btn quiet" onclick={leaveWorkspace} disabled={busy}>Sign out</button>
+      {#if error}<p class="error" role="alert">{error}</p>{/if}
+      <MemberDevices onSignedOut={() => (view = { kind: "locked", paired: true })} />
     {:else if view.kind === "failed"}
       <p class="error">{view.message}</p>
       <button class="btn quiet" onclick={load}>Try again</button>

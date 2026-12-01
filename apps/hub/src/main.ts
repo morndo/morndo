@@ -42,6 +42,7 @@ import { RemoteService } from "./application/remote-service.ts";
 import { ManagerQueue } from "./application/manager-queue.ts";
 import { fleetDeliveries } from "./adapters/fleet-deliveries.ts";
 import { fileStore } from "./adapters/files.ts";
+import { PEOPLE_USAGE, parsePeopleArgs, runPeople } from "./console/people.ts";
 import { parseTopicsArgs, printTopicsUsage, runTopics } from "./console/topics.ts";
 import { WorkModel } from "./application/work-model.ts";
 import { principalName, timeZoneOf } from "./application/cockpit.ts";
@@ -66,6 +67,7 @@ import { MergeLiveness } from "./application/merge-liveness.ts";
 import { NodeBuilds } from "./application/node-builds.ts";
 import { AgentAccess } from "./application/agent-access.ts";
 import { applyRevocationJournal, raiseUnreadable } from "./application/revocations.ts";
+import { RemovalJournal } from "./adapters/removal-journal.ts";
 import { UsageService } from "./application/usage-service.ts";
 import { poolProfiles } from "./adapters/pool-accounts.ts";
 import { JobsService } from "./application/jobs-service.ts";
@@ -93,6 +95,7 @@ const HELP = `morndo: your agents, on your phone.
   morndo serve            run the hub on 127.0.0.1:$MORNDO_PORT (default 8790)
   morndo pair             show a one-time QR (10 minutes) to pair a phone or laptop
   morndo devices          list paired devices
+  morndo people           invite, list or remove people
   morndo revoke <id>      revoke a device; its sessions end at once (morndo revoke --help)
   morndo audit [count]    the latest device and session events (morndo audit --help)
   morndo lanes …          every node's lanes through the fleet: list, peek, send, keys, start, stop, status,
@@ -156,10 +159,16 @@ if (auditArgs?.kind === "help") { process.stdout.write(`${AUDIT_USAGE}\n`); awai
 if (auditArgs?.kind === "refused") { process.stderr.write(`morndo audit: ${auditArgs.why} ${AUDIT_SYNOPSIS}\n`); await exitAfterOutput(2); }
 const topicsArgs = process.argv[2] === "topics" ? parseTopicsArgs(process.argv.slice(3)) : null;
 if (topicsArgs?.kind === "help" || topicsArgs?.kind === "invalid") await exitAfterOutput(printTopicsUsage(topicsArgs));
+const peopleArgs = process.argv[2] === "people" ? parsePeopleArgs(process.argv.slice(3)) : null;
+if (peopleArgs?.kind === "help") { process.stdout.write(`${PEOPLE_USAGE}\n`); await exitAfterOutput(0); }
+if (peopleArgs?.kind === "invalid") {
+  process.stderr.write(`morndo people: ${peopleArgs.detail}\n${PEOPLE_USAGE}\n`);
+  await exitAfterOutput(2);
+}
 // A word that is none of the hub's commands prints the usage and opens nothing: no database is made and no keyring is needed
 // for it. Asked for (`help`, `--help`, `-h`) the usage is on stdout and the exit 0; any other word is a usage error: the usage
 // on stderr and exit 2, as every console command refuses.
-if (!["serve", "pair", "devices", "revoke", "audit", "agent-token", "memory", "topics"].includes(process.argv[2] ?? "serve")) {
+if (!["serve", "pair", "devices", "revoke", "audit", "agent-token", "memory", "topics", "people"].includes(process.argv[2] ?? "serve")) {
   if (["help", "--help", "-h"].includes(process.argv[2] ?? "")) { process.stdout.write(`${HELP}\n`); await exitAfterOutput(0); }
   process.stderr.write(`morndo: unknown command "${process.argv[2]}".\n${HELP}\n`);
   await exitAfterOutput(2);
@@ -200,13 +209,15 @@ writeIdentityPub(config.dataDir, identity.publicKeyRaw);
 // write, and every start applies the journal again, so a database restored from an older copy brings no revoked
 // device or agent token back.
 const journal = new RevocationJournal(join(config.dataDir, "revoked.log"));
-const access = new AccessService(store, passkeys(config), Date.now, journal);
+// A removed person is journaled the same way, in removed-people.log (a restored database must not invite them again).
+const removals = new RemovalJournal(join(config.dataDir, "removed-people.log"));
+const access = new AccessService(store, passkeys(config), Date.now, journal, removals);
 const agents = new AgentAccess(store, config.managerWindow, Date.now, journal);
-const reapplied = applyRevocationJournal(journal, { access, agents });
+const reapplied = applyRevocationJournal(journal, { access, agents, removals });
 if (reapplied.applied > 0) log.info(`re-applied ${reapplied.applied} revocations from revoked.log`);
 // A bad line is reported and skipped, never a refusal to start: logged here, and an urgent Alert once `serve` has its
 // Alerts (raiseUnreadable).
-for (const b of reapplied.bad) log.error(`revoked.log line ${b.line} skipped, not a revocation entry: ${b.why}`);
+for (const b of reapplied.bad) log.error(`revoked.log or removed-people.log line ${b.line} skipped, not an entry: ${b.why}`);
 if (journal.compact()) log.info("revoked.log compacted to one entry per revocation");
 const [cmd = "serve", ...args] = process.argv.slice(2);
 const when = (t: number | null) => (t === null ? "-" : new Date(t).toLocaleString());
@@ -214,6 +225,18 @@ const when = (t: number | null) => (t === null ? "-" : new Date(t).toLocaleStrin
 const print = (text: string) => process.stdout.write(`${text}\n`);
 
 switch (cmd) {
+  case "people": {
+    if (!peopleArgs || peopleArgs.kind === "help" || peopleArgs.kind === "invalid") break;
+    let code: number;
+    try {
+      code = runPeople(peopleArgs, {
+        access, store, ownerName: principalName(config.officeName), origin: config.origin, fingerprint: identity.fingerprint,
+        topicExists: id => new WorkModel(store, Date.now, () => timeZoneOf(store.setting("time_zone"))).topic(id) !== null,
+      });
+    } finally { store.close(); }
+    await exitAfterOutput(code);
+    break;
+  }
   case "serve": {
     // A contact the push services refuse would fail every push with a 403 (Apple: BadJwtToken). Said once, here, and
     // only for `serve`: the console commands (devices, revoke, audit) must still work to put things right.
@@ -637,7 +660,9 @@ switch (cmd) {
   }
   case "devices": {
     for (const e of access.devices()) {
-      print(`${e.id}  ${e.name.padEnd(20)}  paired ${when(e.pairedAt)}  last seen ${when(e.lastSeenAt)}  ${e.revokedAt ? `REVOKED ${when(e.revokedAt)}` : "active"}`);
+      // The owner's devices first; every other one names its person.
+      const whose = e.personId === undefined ? "" : `  of ${store.person(e.personId)?.name ?? e.personId}`;
+      print(`${e.id}  ${e.name.padEnd(20)}  paired ${when(e.pairedAt)}  last seen ${when(e.lastSeenAt)}  ${e.revokedAt ? `REVOKED ${when(e.revokedAt)}` : "active"}${whose}`);
     }
     store.close();
     break;

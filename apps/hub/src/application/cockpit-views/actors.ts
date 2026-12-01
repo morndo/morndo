@@ -1,7 +1,7 @@
+import { OWNER_ID, type Person } from "@morndo/domain";
 import type { SessionLaneListing } from "../ports.ts";
 
-/** The person id of the hub's owner, the one person until members come. */
-export const OWNER_ID = "owner";
+export { OWNER_ID };
 
 export function owner(name: string) {
   return {
@@ -17,6 +17,13 @@ export function owner(name: string) {
     skill: null,
     engine: null,
     record: null,
+  };
+}
+
+export function memberActor(person: Person, self = false) {
+  return {
+    ...owner(person.name), id: person.id, shortName: self ? "You" : person.shortName, role: person.role,
+    membershipState: person.state === "removed" ? null : person.state,
   };
 }
 

@@ -1,6 +1,5 @@
 import type { ModuleId, WorkspaceView } from "@morndo/cockpit-api";
 import type { Preferences } from "../cockpit-prefs.ts";
-import { owner } from "./actors.ts";
 
 // The schema's x-contract-version. The cockpit tests compare an answer with the package. This process does not read the schema file.
 export const COCKPIT_CONTRACT_VERSION = "1.8.0";
@@ -18,13 +17,13 @@ export function moduleCards(here: ModuleId) {
 }
 
 // The reader's theme, chat mode and layout come from their stored preferences (or the defaults, H40).
-export function workspaceView(input: { officeName: string; ownerName: string; timezone: string; module: ModuleId; prefs: Preferences }): WorkspaceView {
+export function workspaceView(input: { officeName: string; me: WorkspaceView["me"]; timezone: string; module: ModuleId; prefs: Preferences }): WorkspaceView {
   return {
     contractVersion: COCKPIT_CONTRACT_VERSION,
     chatMode: input.prefs.chatMode,
     timezone: input.timezone,
     layout: input.prefs.layout,
-    me: owner(input.ownerName),
+    me: input.me,
     module: modules[input.module],
     modules: moduleCards(input.module),
     workspace: { id: "office", name: input.officeName, theme: input.prefs.theme },

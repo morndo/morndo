@@ -16,7 +16,8 @@ import { chats, digest } from "../application/chats.ts";
 import { CockpitFeed, COCKPIT_PING_MS, COCKPIT_SOCKETS_PER_DEVICE, offerCockpitFrame, sidebarWorkerIds } from "../application/cockpit-feed.ts";
 import { appSignInQuery } from "../application/app-signin.ts";
 import { COCKPIT_CONTRACT_VERSION, OWNER_ID, briefView, cockpitErrorCode, cockpitLaneId, cockpitProblem, decisionsView, laneView, openAskCount, owner, principalName, timeZoneOf } from "../application/cockpit.ts";
-import { managerActor } from "../application/cockpit-views/actors.ts";
+import { managerActor, memberActor } from "../application/cockpit-views/actors.ts";
+import { membersView } from "../application/cockpit-views/members.ts";
 import { draftsView } from "../application/cockpit-views/lists.ts";
 import { workViews } from "../application/cockpit-views/work.ts";
 import { WorkModel, isModule } from "../application/work-model.ts";
@@ -34,7 +35,7 @@ import type { PresenceService } from "../application/presence-service.ts";
 import type { Config } from "../config.ts";
 import type { HubIdentity } from "./identity.ts";
 import type { Store } from "./store.ts";
-import type { AccessService, Authenticated } from "../application/access-service.ts";
+import type { AccessService, Authenticated, PersonSession } from "../application/access-service.ts";
 import type { ObservationService, OlderResult } from "../application/observation-service.ts";
 import type { SendResult, SteeringService } from "../application/steering-service.ts";
 import type { EscalationService } from "../application/escalation-service.ts";
@@ -72,6 +73,17 @@ import { redactFeed, redactResponse } from "./view-redact.ts";
 import { RateLimiter, takeAll, type BucketConfig, type Taken } from "./rate-limit.ts";
 
 const COOKIE = "__Host-morndo";
+const DEVICE_REVOKE = /^\/api\/devices\/([\w-]{1,64})\/revoke$/;
+
+function memberWebRoute(method: string, path: string): boolean {
+  if (method === "GET") return [
+    "/api/me", "/api/devices", "/api/pair/app/options", "/api/pair/app/step-up/options",
+  ].includes(path);
+  return method === "POST" && (DEVICE_REVOKE.test(path) || [
+    "/api/logout", "/api/stepup/options", "/api/stepup/verify",
+    "/api/pair/app/verify", "/api/pair/app/step-up/verify",
+  ].includes(path));
+}
 const MAX_BODY = 64 * 1024;
 // A Note's own limits are characters (MEMORY_LIMITS): 20,000 of them can be 120 KB as JSON that escapes every character
 // (\uXXXX), so a Note's body gets room for that, and no more.
@@ -365,8 +377,7 @@ export function startHttp(p: {
     const raw = Array.isArray(header) ? header[0] ?? "" : header;
     return /^Bearer\s+(\S+)\s*$/i.exec(raw)?.[1] ?? "";
   };
-  const cockpitCaller = (req: IncomingMessage) => {
-    const use = req.headers["x-morndo-background"] !== "1";
+  const cockpitCaller = (req: IncomingMessage, use = req.headers["x-morndo-background"] !== "1") => {
     const bearer = presentedBearer(req);
     if (bearer !== undefined) return bearer ? access.authenticate(bearer, use) : null;
     return access.authenticate(cookieValue(req, COOKIE), use);
@@ -374,11 +385,13 @@ export function startHttp(p: {
   // A session gets the full check. So does a request that never passed a proxy and whose socket is loopback.
   // A missing identity header is not loopback: a tagged device or a public request gets ready only (design section 6.4).
   function health(req: IncomingMessage, res: ServerResponse) {
+    const caller = auth(req);
+    if (caller && caller.person !== OWNER_ID) return json(res, 403, { error: "forbidden" });
     const login = req.headers["tailscale-user-login"];
     const detail = healthDetail({
       remoteAddress: req.socket.remoteAddress,
       proxyLogin: typeof login === "string" ? login : undefined,
-      authenticated: auth(req) !== null,
+      authenticated: caller !== null,
     });
     if (detail === "ready") return json(res, 200, { ready: true });
     return json(res, 200, { ...productStamp(), schema: schemaVersion, ready: true, held: watch.held, inFlight: flight.list() });
@@ -402,8 +415,10 @@ export function startHttp(p: {
     return json(res, r.problem === "step_up" ? 403 : r.problem === "no_pane" ? 404 : 409, { error: r.problem });
   };
 
+  // The owner's list says whose each device is when it is not the owner's: a teammate's "iPhone" must not look like theirs.
   const deviceView = (a: Authenticated | null) => (e: ReturnType<AccessService["devices"]>[number]) => ({
     id: e.id, name: e.name, kind: e.kind === "app" ? "app" : "phone",
+    ...(e.personId !== undefined && a?.person === OWNER_ID ? { person: { id: e.personId, name: p.store.person(e.personId)?.name ?? e.personId } } : {}),
     approvedBy: e.kind === "app" ? (p.store.endpointByCredential(e.credential.id)?.name ?? null) : null,
     pairedAt: e.pairedAt, lastSeenAt: e.lastSeenAt, revokedAt: e.revokedAt, current: a?.endpoint.id === e.id,
   });
@@ -429,7 +444,10 @@ export function startHttp(p: {
     const taken = buckets.agentRefusals.take(callerOf(req));
     if (!taken.ok) throw new HttpError(429, "rate_limited", { "Retry-After": String(taken.retryAfterSeconds) });
     if (traded.reason === "too_many_endpoints") {
-      writeCockpitError(res, secureHeaders(), 409, "limitReached", "Six devices are paired already. Revoke one first under Devices.");
+      // A member has one web page, and it lists their own devices (ADR-0049): that is where they revoke one.
+      writeCockpitError(res, secureHeaders(), 409, "limitReached", traded.member
+        ? "Six devices are paired already. Revoke one first on the Morndo web page you signed in on, under Devices."
+        : "Six devices are paired already. Revoke one first under Devices.");
       return;
     }
     writeCockpitError(res, secureHeaders(), 400, "badRequest", "The sign-in code was refused.");
@@ -812,13 +830,15 @@ export function startHttp(p: {
         officeName: config.officeName,
         timeZone: () => p.store.setting<unknown>("time_zone"),
         now: clock,
+        actor: selfActor,
+        members: () => membersView(principal.name, p.store.people(), p.store.pendingInvitations(clock())),
         person: who => cockpitPersonOf(who),
         prefs: cockpitPrefs,
         sidebar: officeViews.sidebar,
         topic: officeViews.topic,
         manager: officeViews.manager,
         lane: cockpitLaneView,
-        command: (who, body, key) => cockpitCommands.run({ ...who, person: cockpitPersonOf(who) }, body, key),
+        command: (who, body, key) => cockpitCommands.run(who, body, key),
         comments,
         asks: () => escalations.board().items,
         headers: secureHeaders(),
@@ -835,6 +855,8 @@ export function startHttp(p: {
       const signature = identity.sign(Buffer.concat([Buffer.from("morndo-hub-identity:"), nonce]));
       return json(res, 200, { signature: signature.toString("base64url") }, {}, path);
     }
+    const a = auth(req);
+    if (a && a.person !== OWNER_ID && !memberWebRoute(method, path)) return json(res, 403, { error: "forbidden" });
     // The pairing page's look at its link isn't a passkey ceremony: it is limited like a poll (below), so loading the
     // page doesn't spend the passkey attempts (a wrong typed code still does, on /api/pair/options).
     if ((path.startsWith("/api/pair/") && path !== "/api/pair/check") || path.startsWith("/api/login/")) {
@@ -845,7 +867,10 @@ export function startHttp(p: {
     if (path === "/api/pair/check" && method === "POST") {
       limited(buckets.linkPolls.take(callerOf(req)));
       const r = access.tokenInfo((await readBody(req, PairCheckBody)).token);
-      return "refused" in r ? json(res, 400, { error: r.refused }, {}, path) : json(res, 200, r, {}, path);
+      if ("refused" in r) return json(res, 400, { error: r.refused }, {}, path);
+      const { personName, ...token } = r;
+      const invitation = personName === undefined ? undefined : { personName, workspaceName: config.officeName ?? "Morndo" };
+      return json(res, 200, { ...token, invitation }, {}, path);
     }
     // Phase E (AC11): a device not yet paired asks to be added, then asks with its own secret whether it was.
     if (path === "/api/link" && method === "POST") {
@@ -911,14 +936,20 @@ export function startHttp(p: {
       return json(res, 200, { endpoint: { id: r.endpoint.id, name: r.endpoint.name } }, { "Set-Cookie": setCookie(r.cookieSecret) }, path);
     }
 
-    const a = auth(req);
     if (!a) return json(res, 401, { error: "signed_out" }, { "Set-Cookie": clearCookie });
     if (path === "/api/me" && method === "GET") {
-      await p.transcription?.refresh();
-      return json(res, 200, {
+      const person = selfActor(a.person);
+      if (!person) return json(res, 401, { error: "signed_out" }, { "Set-Cookie": clearCookie });
+      const me = {
+        person,
         endpoint: { id: a.endpoint.id, name: a.endpoint.name, pairedAt: a.endpoint.pairedAt },
         session: { startedAt: a.session.startedAt, verifiedAt: a.session.verifiedAt },
         policy: access.policy(),
+      };
+      if (a.person !== OWNER_ID) return json(res, 200, { ...me, office: config.officeName ?? "Morndo" });
+      await p.transcription?.refresh();
+      return json(res, 200, {
+        ...me,
         office: config.officeName ?? hostname(),
         desktop: remote.desktop() !== null,
         // The links follow the probe, not merely whether MORNDO_ENGINES is set: a missing or too-old CLI hides them.
@@ -934,7 +965,7 @@ export function startHttp(p: {
       access.signOut(a.session);
       return json(res, 200, { ok: true }, { "Set-Cookie": clearCookie });
     }
-    if (path === "/api/devices" && method === "GET") return json(res, 200, access.devices().map(deviceView(a)));
+    if (path === "/api/devices" && method === "GET") return json(res, 200, access.devices(a.person).map(deviceView(a)));
     // Phase F (N4): the hub's VAPID key for the browser to subscribe with, and this device's one subscription.
     if (path === "/api/push/key" && method === "GET") {
       if (!p.push) return json(res, 404, { error: "push_off" });
@@ -1261,7 +1292,7 @@ export function startHttp(p: {
       }
       throw new HttpError(404, "no such route");
     }
-    const revoke = /^\/api\/devices\/([\w-]{1,64})\/revoke$/.exec(path);
+    const revoke = DEVICE_REVOKE.exec(path);
     if (revoke && method === "POST") {
       const done = access.revokeFrom(a, revoke[1] ?? "");
       if (typeof done === "object") return json(res, 403, { error: done.refused });
@@ -1318,8 +1349,16 @@ export function startHttp(p: {
       if (!path.startsWith("/api/agent/") && !proxyOk(req)) throw new HttpError(403, "not from the principal's network identity");
       if (path.startsWith("/api/")) {
         const method = req.method ?? "GET";
-        if (refusesWhenHeld(method, path) && heldNow()) throw new HttpError(503, "updating", { "Retry-After": "1" });
-        const end = refusesWhenHeld(method, path) ? flight.begin({ kind: "http", id: `${method} ${path}` }) : null;
+        const heldWrite = refusesWhenHeld(method, path);
+        if (heldWrite && heldNow()) {
+          const caller = path.startsWith("/api/cockpit/") ? cockpitCaller(req, false)
+            : access.authenticate(cookieValue(req, COOKIE), false);
+          if (caller && caller.person !== OWNER_ID && (path.startsWith("/api/cockpit/") || !memberWebRoute(method, path))) {
+            throw new HttpError(403, "forbidden");
+          }
+          throw new HttpError(503, "updating", { "Retry-After": "1" });
+        }
+        const end = heldWrite ? flight.begin({ kind: "http", id: `${method} ${path}` }) : null;
         try { return await api(req, res, path); }
         finally { end?.(); }
       }
@@ -1352,13 +1391,33 @@ export function startHttp(p: {
   // misses the previous ping is terminated, the same way /api/feed is.
   const cockpitFeed = new CockpitFeed(clock);
   const cockpitPingMs = p.cockpitPingMs ?? COCKPIT_PING_MS;
-  type CockpitConn = { ws: WebSocket; endpointId: string; alive: boolean; stop: () => void };
+  type CockpitConn = { ws: WebSocket; endpointId: string; person: string; alive: boolean; stop: () => void };
   const cockpitConns = new Set<CockpitConn>();
   const principal = owner(principalName(config.officeName));
+  const selfActor = (personId: string) => {
+    if (personId === OWNER_ID) return principal;
+    const person = p.store.person(personId);
+    return person && person.state !== "removed" ? memberActor(person, true) : null;
+  };
+  let peopleHead = p.store.auditHead();
+  const peopleSweep = setInterval(() => {
+    try {
+      const through = p.store.auditHead();
+      if (through === peopleHead) return;
+      const changes = p.store.peopleChanges(peopleHead, through);
+      peopleHead = through;
+      for (const change of changes) {
+        if (change.type === "PersonRemoved") {
+          for (const conn of cockpitConns) if (conn.person === change.personId) conn.ws.close(4401, "person removed");
+        }
+        cockpitFeed.publish([{ type: "members.changed", personId: change.personId }], { actor: OWNER_ID, audience: [OWNER_ID] });
+      }
+    } catch (error) { log.error("could not read people changes", error); }
+  }, 1000).unref();
   const manager = managerActor();
   const work = new WorkModel(p.store, clock, () => timeZoneOf(p.store.setting("time_zone")));
-  // A reader's own preferences, pins, recent pages and module: by the person each command and view is for (the owner, until members).
-  const cockpitPersonOf = (_who: Authenticated): string => OWNER_ID;
+  // A reader's own preferences, pins, recent pages and module: by the person each command and view is for, the caller's own.
+  const cockpitPersonOf = (who: PersonSession): string => who.person;
   const cockpitPrefs = new CockpitPrefs({
     store: p.store, now: clock, laneTitle: id => cockpitLaneView(id)?.title ?? null, decisionsOpen: () => decisionsView().open,
   });
@@ -1586,8 +1645,13 @@ export function startHttp(p: {
     socket.on("error", () => socket.destroy());
     let url: URL;
     try { url = new URL(req.url ?? "/", "http://hub"); } catch { return deny(400, "Bad Request"); }   // e.g. "//[": a throw here would end the hub
-    if ((url.pathname === "/api/terminal" || url.pathname === "/api/desktop") && heldNow()) return deny(503, "Service Unavailable");
-    if (url.pathname === "/api/terminal" || url.pathname === "/api/desktop") return upgradeRemote(req, socket, head, url, deny);
+    if (url.pathname === "/api/terminal" || url.pathname === "/api/desktop") {
+      if (heldNow()) {
+        const caller = access.authenticate(cookieValue(req, COOKIE), false);
+        return caller && caller.person !== OWNER_ID ? deny(403, "Forbidden") : deny(503, "Service Unavailable");
+      }
+      return upgradeRemote(req, socket, head, url, deny);
+    }
     if (url.pathname === "/api/cockpit/feed") {
       if (!proxyOk(req)) return deny(403, "Forbidden");
       const bearer = presentedBearer(req);
@@ -1606,7 +1670,7 @@ export function startHttp(p: {
       const after = raw !== null && /^\d+$/.test(raw) ? Number(raw) : Number.NaN;
       const epoch = url.searchParams.get("epoch");
       return wss.handleUpgrade(req, socket, head, ws => {
-        const conn: CockpitConn = { ws, endpointId: who.endpoint.id, alive: true, stop: () => {} };
+        const conn: CockpitConn = { ws, endpointId: who.endpoint.id, person: who.person, alive: true, stop: () => {} };
         const every = setInterval(() => {
           if (ws.readyState !== ws.OPEN) return;
           if (!access.authenticate(secret, false)) { ws.close(4401, "session ended"); return; }
@@ -1617,8 +1681,7 @@ export function startHttp(p: {
         every.unref();
         conn.stop = () => clearInterval(every);
         cockpitConns.add(conn);
-        // Until members come (S5, S9) every device is the owner's.
-        const person = OWNER_ID;
+        const person = who.person;
         const hear = cockpitFeed.listen(person, frame => offerCockpitFrame(ws, JSON.stringify(redactFeed(frame))));
         const drop = () => { conn.stop(); hear(); cockpitConns.delete(conn); };
         ws.on("pong", () => { conn.alive = true; });
@@ -1643,6 +1706,7 @@ export function startHttp(p: {
       const secret = bearer !== undefined ? bearer : (cookieValue(req, COOKIE) ?? "");
       const who = secret ? access.authenticate(secret, use) : null;
       if (!who) return refuseCockpitUpgrade(socket, 401, "unauthorized", "Sign in again to open the cockpit.");
+      if (who.person !== OWNER_ID) return refuseCockpitUpgrade(socket, 403, "forbidden", "The session relay is available to the owner.");
       if (url.searchParams.has("as")) return refuseCockpitUpgrade(socket, 400, "badRequest", "The hub has one principal and does not act as someone else.");
       if (bearer === undefined && req.headers.origin !== config.origin) return refuseCockpitUpgrade(socket, 403, "forbidden", "This request's Origin is not the hub.");
       if (cockpitSockets(who.endpoint.id) >= COCKPIT_SOCKETS_PER_DEVICE) return refuseCockpitUpgrade(socket, 429, "rateLimited", "This device has too many cockpit sockets open.");
@@ -1667,6 +1731,7 @@ export function startHttp(p: {
     const cookie = cookieValue(req, COOKIE) ?? "";
     const a = access.authenticate(cookie);
     if (!a) return deny(401, "Unauthorized");
+    if (a.person !== OWNER_ID) return deny(403, "Forbidden");
     wss.handleUpgrade(req, socket, head, ws => {
       const conn: Conn = { id: randomUUID(), ws, auth: a, cookie, watching: null, alive: true };
       conns.add(conn);
@@ -1848,6 +1913,7 @@ export function startHttp(p: {
     const cookie = cookieValue(req, COOKIE) ?? "";
     const a = access.authenticate(cookie);
     if (!a) return deny(401, "Unauthorized");
+    if (a.person !== OWNER_ID) return deny(403, "Forbidden");
     const control = url.searchParams.get("control") === "1";
     const target = url.pathname === "/api/desktop" ? { kind: "desktop" as const } : { kind: "terminal" as const, workerId: url.searchParams.get("pane") ?? "" };
     const r = remote.open(a, target, control);
@@ -1975,6 +2041,7 @@ export function startHttp(p: {
       stopCockpitRoster();
       clearInterval(commentRetry);
       clearInterval(topicSweep);
+      clearInterval(peopleSweep);
       clearInterval(commandSweep);
       clearInterval(sweep); clearInterval(remoteSweep);
       for (const c of conns) c.ws.terminate();

@@ -158,7 +158,7 @@ Aggregate **Claim**, with Evidence entities, judged against a **Done-means** val
 
 Events: ClaimSubmitted, EvidenceRecorded, ClaimVerified, ClaimRefuted, ClaimLeftUnverified.
 
-## Access: which devices speak for the principal
+## Access: which devices speak for which person
 
 Added 2026-09-30 by [ADR-0004](adr/0004-principal-web-endpoint.md). Endpoint pairing, listed as deferred above, lands here for the web endpoint. It is modeled on Signal's linked devices.
 
@@ -166,7 +166,7 @@ Added 2026-09-30 by [ADR-0004](adr/0004-principal-web-endpoint.md). Endpoint pai
 |---|---|---|
 | Hub | The principal's own server process on his machine. It serves the web endpoint and holds Access and Observation state. | A relay, a vendor service, a worker. |
 | Hub identity | The hub's key pair. Its fingerprint is pinned by each Endpoint at pairing. | The TLS certificate of the network proxy. |
-| Pairing token | A one-time secret issued from the hub's console (later: from an active Endpoint), valid for 10 minutes. | A password, a session, a reusable invite. |
+| Pairing token | A one-time secret issued from the console or an active Endpoint. Device links last ten minutes. Invitations last seven days. | A password, a session, a reusable invite. |
 | Passkey | The credential an Endpoint registered at pairing; every use requires user verification. | A shared login; a bearer token. |
 | Session | A time-limited login of one Endpoint, started by a user-verified passkey assertion. | The Endpoint itself; proof the principal read anything. |
 
@@ -174,8 +174,8 @@ Aggregates **Endpoint** (with its passkey), **PairingToken** and **Session**.
 
 | # | Invariant |
 |---|---|
-| AC1 | An Endpoint is paired only by redeeming a pairing token that is unexpired (at most 10 minutes old) and unused. A token pairs at most one Endpoint. |
-| AC2 | At most 6 Endpoints are active at once; a seventh pairing is refused. |
+| AC1 | An Endpoint pairs by redeeming an unexpired, unused pairing token. A token pairs at most one Endpoint. |
+| AC2 | At most six Endpoints per person are active at once. A seventh pairing for that person is refused. |
 | AC3 | A Session starts only for an active Endpoint, from a passkey assertion with user verification whose signature counter did not go backwards, or from the Endpoint's own pairing, once, within a minute of it (the registration was already user-verified under AC1). |
 | AC4 | Revoking an Endpoint ends its Sessions at once. A revoked Endpoint never becomes active again; pairing again creates a new Endpoint. (Amended by ADR-0019: every revocation is also appended, synced, to a journal beside the hub's database, and the hub applies that journal at every start, idempotently — a database restored from a Backup can't bring a revoked Endpoint back, however old the Backup.) |
 | AC5 | A Session is valid only within the access policy's idle and absolute limits: 12 hours (2 hours idle), 7 days (1 day idle, the default) or 30 days (7 days idle). The hub holds the policy. A Session past the limits of the policy in force is over for good: before any policy change applies, the hub ends it (SessionEnded "expired"), so loosening the policy extends only live Sessions and never revives an expired one. |
@@ -188,7 +188,7 @@ Events: PairingTokenIssued, EndpointPaired, EndpointRevoked, SessionStarted, Ses
 
 ### Adding a device from an active Endpoint
 
-Added 2026-10-02 by [ADR-0008](adr/0008-patterns-borrowed-from-signal.md), modeled on Signal's linked devices, with the product lane's constraints (§12). Two new sources of a pairing token join the console; AC1 and AC2 hold unchanged for both.
+Added 2026-10-02 by [ADR-0008](adr/0008-patterns-borrowed-from-signal.md), modeled on Signal's linked devices, with the product lane's constraints (§12). Two new sources of a pairing token join the console. Both use the same AC1 rules and the AC2 device cap.
 
 | Term | Means | Is not |
 |---|---|---|
@@ -199,8 +199,9 @@ Added 2026-10-02 by [ADR-0008](adr/0008-patterns-borrowed-from-signal.md), model
 |---|---|
 | AC10 | An active Endpoint issues a pairing token, or approves a Link request, only with a user verification from the last 5 minutes (as in AC8 and AC9). PairingTokenIssued records it as the issuer. A token issued by "Add a device" carries a 6-digit code, shown on the issuing screen and typed on the new device before it pairs; the link alone isn't enough, and a wrong code ends the token at once (amendment 11). |
 | AC11 | A Link request lives 10 minutes, at most 3 are open at once, and it is answered once: approved, which binds exactly one new pairing token to it, or denied. Approval needs the code the new device shows, typed on the approving device; a wrong one ends the request at once, with no second try (amendment 11). Only the requester's secret collects that token. An expired, denied or mistyped request yields nothing. The approving screen shows what the hub knows of the requester (when it asked, and the network's identity header if present), never the code. |
-| AC12 | An Endpoint paired with a token from an Endpoint or a Link request starts with no step-up credit: its first Command needs a fresh user verification, whatever the step-up policy. An Endpoint paired from the console keeps its registration's credit toward AC7. |
-| AC13 | When a device is linked from an Endpoint or a Link request, every active Endpoint is told: a notice in the app, and a Notification (N2). An Endpoint that wasn't connected then is told when it next connects, until it has seen it. |
+| AC12 | An Endpoint paired with a token from an Endpoint or a Link request starts with no step-up credit: its first Command needs a fresh user verification, whatever the step-up policy. A device paired with the owner's console token keeps its registration's credit toward AC7. An invited person's first device needs its own step-up. |
+| AC13 | When a device is linked from an owner Endpoint or an approved Link request, the owner's active Endpoints are told: a notice in the app, and a Notification (N2). An Endpoint that wasn't connected then is told when it next connects, until it has seen it. |
+| AC14 | The owner can invite a person after verifying their passkey in the last five minutes. The person's token expires after seven days. It needs the six-digit code the owner gives separately and is spent by pairing or a wrong code. Renewing an invitation withdraws the old token. |
 
 Events: LinkRequested, LinkApproved, LinkDenied, LinkExpired, LinkCancelled, LinkCodeMismatched; PairingTokenIssued (issuedBy the Endpoint), PairingTokenCodeMismatched, PairingTokenWithdrawn (by its issuer, or when its issuer is revoked).
 
@@ -236,6 +237,22 @@ Added 2026-10-02 by [ADR-0008](adr/0008-patterns-borrowed-from-signal.md), model
 Decision answers are not in the Outbox: E8, E10 and E11 already judge them on arrival. Events: CommandSent (as before). A refused Command is answered with its reason and logged, never with the text, and not audited.
 
 Relations: Access supplies EndpointId to the other contexts. A future Delivery to the web endpoint targets Endpoints that Access holds active. Adapters: the passkey library turns a browser response into the fact "user-verified assertion, counter n"; the network proxy's identity header is a hint and never a login.
+
+## People
+
+[ADR-0049](adr/0049-people-in-the-hub.md) defines the owner as the person with id `owner`. A device without a person id
+belongs to the owner. Other people have their own opaque ids, devices, sessions and passkeys. The owner sets one policy
+for everyone. Invited people pair as themselves before accepting. Removal ends their devices and tokens and keeps
+their identity in history; it is journaled beside the database before it is written and applied at every start, so a
+restored database cannot invite them again. The cap of six devices counts per person, and the owner's device lists name
+the person on every device that is not the owner's.
+
+## Rights
+
+Legacy routes and sockets that expose the owner's workspace require the owner. Members can manage their own devices
+and their own sign-in. While workspace and topic rights are being built, members can read their own workspace identity
+in the cockpit and receive their own private events. The owner can read the Members view.
+
 
 ## Observation: what the workers are doing
 

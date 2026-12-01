@@ -12,7 +12,7 @@ import { sealHead, sealMessage } from "./comment-seal.ts";
 import { FINAL_DELIVERY_STATES, type DeliveryState } from "@morndo/protocol";
 import {
   endpointId, pairingTokenId, sessionId, REF_STATES, START_RECORD_HOLD_MS, RECORD_CONFLICT_MS,
-  type AccessEvent, type AccountUsage, type BoardChanged, type DecisionBrief, type EnginesChanged, type EscalationAnswered, type Endpoint, type LinkRequest, type LinkState, type NotificationEvent, type PairingToken,
+  type AccessEvent, type AccountUsage, type BoardChanged, type DecisionBrief, type EnginesChanged, type EscalationAnswered, type Endpoint, type LinkRequest, type LinkState, type NotificationEvent, type PairingToken, type Person,
   type RefResult, type Session, type Task, type TaskEvent, type TaskStatus, type Transcription, type UpdateCommanded, type Upload, type MergeRecord,
   type SourceHealth, type UsageNotice, type SeatRecord, type WindowReading, type LaneRecord,
 } from "@morndo/domain";
@@ -28,7 +28,7 @@ export type BriefAudit = {
 export type SignInAudit = {
   type: "SignIn"; kind: string; node: string; runtime: string; account: string; id: string; phase: string; by: string; at: number;
 };
-export type AuditEvent = AccessEvent | NotificationEvent | (EscalationAnswered & { length?: number; digest?: string }) | EnginesChanged | BoardChanged | BriefAudit | UpdateCommanded | SignInAudit;
+export type AuditEvent = AccessEvent | NotificationEvent | (EscalationAnswered & { length?: number; digest?: string }) | EnginesChanged | BoardChanged | BriefAudit | UpdateCommanded | SignInAudit | PersonChange;
 
 export type BriefState = "draft" | "open" | "withdrawn" | "settled" | "expired" | "declined";
 // One version of a filed brief. A restate is the next row; the earlier JSON stays.
@@ -64,6 +64,12 @@ export type UsageWatchKind = "plan" | "threshold" | "cycle";
 export type UsageWatchRow = { account: string; kind: UsageWatchKind; key: string; body: unknown };
 
 type Row = Record<string, unknown>;
+export type StoredInvitation = { id: string; personId: string; tokenId: string; codeHash: string; topicId: string | null; invitedAt: number };
+// A person's pairing records the device it paired as a device pairing records it: the endpoint, its name and the token.
+type PersonChange =
+  | { type: "PersonInvited" | "PersonRemoved"; personId: string; at: number }
+  | { type: "PersonPaired"; personId: string; endpointId: string; name: string; tokenId: string; at: number };
+
 
 // A sends row, its state first (as Store.send returned it before `workerId` and `key` were added, so a failed assertion on
 // one still prints its state). `request`: "<endpoint>:<request id>" for an escalation answer, naming the endpoint whose
@@ -366,7 +372,7 @@ CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF bo
       WHERE state_changed_at IS NULL OR updated_at > state_changed_at`);
   }
 
-  transaction<T>(fn: () => T): T { return this.db.transaction(fn)(); }
+  transaction<T>(fn: () => T, mode: "deferred" | "immediate" = "deferred"): T { return this.db.transaction(fn)[mode](); }
 
   // The usage writes that must stand or fall together (fix round on PR #125, finding 4c): a watch and the notice that
   // goes with it commit as one, over better-sqlite3's transaction as `transaction` above (nested calls become savepoints).
@@ -643,14 +649,59 @@ CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF bo
     this.db.prepare("INSERT INTO conversation_prefs (conversation, muted) VALUES (?, 1) ON CONFLICT(conversation) DO UPDATE SET muted = 1").run(conversation);
   }
 
+  #person(r: Row): Person {
+    return {
+      id: r.id as string, name: r.name as string, shortName: r.short_name as string,
+      email: r.email as string | null, role: r.role as string | null, state: r.state as Person["state"],
+      invitedAt: r.invited_at as number, joinedAt: r.joined_at as number | null,
+      removedAt: r.removed_at as number | null, invitedBy: r.invited_by as string,
+    };
+  }
+  person(id: string): Person | null {
+    const row = this.db.prepare("SELECT * FROM people WHERE id = ?").get(id) as Row | undefined;
+    return row ? this.#person(row) : null;
+  }
+  people(): Person[] {
+    return (this.db.prepare("SELECT * FROM people ORDER BY invited_at, id").all() as Row[]).map(row => this.#person(row));
+  }
+  savePerson(person: Person): void {
+    this.db.prepare(`INSERT INTO people (id, name, short_name, email, role, state, invited_at, joined_at, removed_at, invited_by)
+      VALUES (@id, @name, @shortName, @email, @role, @state, @invitedAt, @joinedAt, @removedAt, @invitedBy)
+      ON CONFLICT(id) DO UPDATE SET name = excluded.name, short_name = excluded.short_name, email = excluded.email,
+        role = excluded.role, state = excluded.state, joined_at = excluded.joined_at, removed_at = excluded.removed_at`).run(person);
+  }
+  saveInvitation(invitation: StoredInvitation): void {
+    this.db.prepare(`INSERT INTO invitations (id, person_id, token_id, code_hash, topic_id, invited_at)
+      VALUES (@id, @personId, @tokenId, @codeHash, @topicId, @invitedAt)`).run(invitation);
+  }
+  pendingInvitations(now: number): Pick<StoredInvitation, "id" | "personId" | "topicId" | "invitedAt">[] {
+    return this.db.prepare(`SELECT i.id, i.person_id AS personId, i.topic_id AS topicId, i.invited_at AS invitedAt
+      FROM invitations i JOIN people p ON p.id = i.person_id LEFT JOIN pairing_tokens t ON t.id = i.token_id
+      WHERE i.withdrawn_at IS NULL AND p.state = 'invited' AND ((t.expires_at > t.issued_at AND t.expires_at > ?) OR t.redeemed_at IS NOT NULL)
+      ORDER BY i.invited_at, i.id`).all(now) as StoredInvitation[];
+  }
+  withdrawInvitations(personId: string, now: number): void {
+    this.db.prepare(`UPDATE pairing_tokens SET expires_at = issued_at
+      WHERE person_id = ? AND redeemed_at IS NULL AND expires_at > issued_at`).run(personId);
+    this.db.prepare("UPDATE invitations SET withdrawn_at = ? WHERE person_id = ? AND withdrawn_at IS NULL").run(now, personId);
+  }
+  auditHead(): number {
+    return (this.db.prepare("SELECT COALESCE(MAX(seq), 0) AS seq FROM audit").get() as { seq: number }).seq;
+  }
+  peopleChanges(after: number, through: number): PersonChange[] {
+    return (this.db.prepare(`SELECT body FROM audit WHERE seq > ? AND seq <= ?
+      AND type IN ('PersonInvited', 'PersonPaired', 'PersonRemoved') ORDER BY seq`).all(after, through) as { body: string }[])
+      .map(row => JSON.parse(row.body) as PersonChange);
+  }
+
   saveToken(t: PairingToken) {
-    this.db.prepare(`INSERT INTO pairing_tokens (id, secret_hash, issued_by, code, issued_at, expires_at, redeemed_at, redeemed_by)
-      VALUES (@id, @secretHash, @issuedBy, @code, @issuedAt, @expiresAt, @redeemedAt, @redeemedBy)
+    this.db.prepare(`INSERT INTO pairing_tokens (id, secret_hash, issued_by, code, issued_at, expires_at, redeemed_at, redeemed_by, person_id)
+      VALUES (@id, @secretHash, @issuedBy, @code, @issuedAt, @expiresAt, @redeemedAt, @redeemedBy, @personId)
       ON CONFLICT(id) DO UPDATE SET redeemed_at = excluded.redeemed_at, redeemed_by = excluded.redeemed_by, expires_at = excluded.expires_at`)
-      .run({ ...t, issuedBy: JSON.stringify(t.issuedBy) });
+      .run({ ...t, personId: t.personId ?? null, issuedBy: JSON.stringify(t.issuedBy) });
   }
   tokenBySecretHash(hash: string): PairingToken | null {
-    return this.#token(this.db.prepare("SELECT * FROM pairing_tokens WHERE secret_hash = ?").get(hash) as Row | undefined);
+    return this.#token(this.db.prepare(`SELECT t.*, i.code_hash FROM pairing_tokens t LEFT JOIN invitations i ON i.token_id = t.id WHERE t.secret_hash = ?`).get(hash) as Row | undefined);
   }
   // The tokens an Endpoint issued that are neither used nor past their time (whole-branch review M1).
   openTokensIssuedBy(endpointId: string, now: number): PairingToken[] {
@@ -658,11 +709,13 @@ CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF bo
       .all(now, endpointId) as Row[]).flatMap(r => this.#token(r) ?? []);
   }
   token(id: string): PairingToken | null {
-    return this.#token(this.db.prepare("SELECT * FROM pairing_tokens WHERE id = ?").get(id) as Row | undefined);
+    return this.#token(this.db.prepare(`SELECT t.*, i.code_hash FROM pairing_tokens t LEFT JOIN invitations i ON i.token_id = t.id WHERE t.id = ?`).get(id) as Row | undefined);
   }
   #token(r: Row | undefined): PairingToken | null {
     return r ? {
       id: pairingTokenId(r.id as string), secretHash: r.secret_hash as string, issuedBy: JSON.parse(r.issued_by as string),
+      ...(typeof r.person_id === "string" ? { personId: r.person_id } : {}),
+      ...(typeof r.code_hash === "string" ? { codeHash: r.code_hash } : {}),
       code: (r.code as string | null) ?? null, issuedAt: r.issued_at as number, expiresAt: r.expires_at as number,
       redeemedAt: (r.redeemed_at as number | null) ?? null,
       redeemedBy: r.redeemed_by === null ? null : endpointId(r.redeemed_by as string),
@@ -712,13 +765,13 @@ CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF bo
     // An app reuses the phone's passkey, which stays unique on the phone row. The app's own credential_id is a
     // random base64url id no authenticator holds, so a hub from before this column still treats it as a passkey id.
     const credentialId = app ? randomBytes(32).toString("base64url") : e.credential.id;
-    this.db.prepare(`INSERT INTO endpoints (id, name, credential_id, public_key, counter, transports, paired_at, paired_with, last_seen_at, revoked_at, kind, approved_credential_id)
-      VALUES (@id, @name, @credentialId, @publicKey, @counter, @transports, @pairedAt, @pairedWith, @lastSeenAt, @revokedAt, @kind, @approved)
+    this.db.prepare(`INSERT INTO endpoints (id, name, credential_id, public_key, counter, transports, paired_at, paired_with, last_seen_at, revoked_at, kind, approved_credential_id, person_id)
+      VALUES (@id, @name, @credentialId, @publicKey, @counter, @transports, @pairedAt, @pairedWith, @lastSeenAt, @revokedAt, @kind, @approved, @personId)
       ON CONFLICT(id) DO UPDATE SET name = excluded.name, counter = excluded.counter,
         last_seen_at = excluded.last_seen_at, revoked_at = excluded.revoked_at,
         kind = excluded.kind, approved_credential_id = excluded.approved_credential_id`)
       .run({
-        id: e.id, name: e.name, credentialId, publicKey: Buffer.from(e.credential.publicKey),
+        id: e.id, personId: e.personId ?? null, name: e.name, credentialId, publicKey: Buffer.from(e.credential.publicKey),
         counter: e.credential.counter, transports: JSON.stringify(e.credential.transports),
         pairedAt: e.pairedAt, pairedWith: e.pairedWith, lastSeenAt: e.lastSeenAt, revokedAt: e.revokedAt,
         kind: app ? "app" : "phone", approved: app ? e.credential.id : null,
@@ -737,6 +790,7 @@ CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF bo
       lastSeenAt: (r.last_seen_at as number | null) ?? null, revokedAt: (r.revoked_at as number | null) ?? null,
     };
     if (app) endpoint.kind = "app";
+    if (typeof r.person_id === "string") endpoint.personId = r.person_id;
     return endpoint;
   }
   endpoint(id: string): Endpoint | null {
@@ -767,8 +821,17 @@ CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF bo
   endpoints(): Endpoint[] {
     return (this.db.prepare("SELECT * FROM endpoints ORDER BY paired_at").all() as Row[]).map(r => this.#endpoint(r));
   }
-  activeEndpointCount(): number {
-    return (this.db.prepare("SELECT COUNT(*) AS n FROM endpoints WHERE revoked_at IS NULL").get() as { n: number }).n;
+  personEndpoints(personId: string | null): Endpoint[] {
+    return (this.db.prepare("SELECT * FROM endpoints WHERE person_id IS ? ORDER BY paired_at").all(personId) as Row[]).map(row => this.#endpoint(row));
+  }
+  activeEndpointCount(personId: string | null = null): number {
+    return (this.db.prepare("SELECT COUNT(*) AS n FROM endpoints WHERE person_id IS ? AND revoked_at IS NULL")
+      .get(personId) as { n: number }).n;
+  }
+  recentOwnerSessions(since: number, now: number): Session[] {
+    return (this.db.prepare(`SELECT s.* FROM sessions s JOIN endpoints e ON e.id = s.endpoint_id
+      WHERE e.person_id IS NULL AND e.revoked_at IS NULL AND s.ended_at IS NULL
+        AND s.verified_at > ? AND s.verified_at <= ?`).all(since, now) as Row[]).map(row => this.#session(row));
   }
 
   saveSession(s: Session) {
@@ -777,6 +840,17 @@ CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF bo
       ON CONFLICT(id) DO UPDATE SET last_seen_at = excluded.last_seen_at, verified_at = excluded.verified_at,
         ended_at = excluded.ended_at, end_reason = excluded.end_reason`)
       .run(s);
+  }
+  touchDevice(session: Session, at: number): boolean {
+    return this.transaction(() => {
+      // A console revocation may have committed since authenticate read this session.
+      const touched = this.db.prepare("UPDATE sessions SET last_seen_at = MAX(last_seen_at, ?) WHERE id = ? AND ended_at IS NULL")
+        .run(at, session.id);
+      if (touched.changes === 0) return false;
+      this.db.prepare("UPDATE endpoints SET last_seen_at = MAX(COALESCE(last_seen_at, 0), ?) WHERE id = ? AND revoked_at IS NULL")
+        .run(at, session.endpointId);
+      return true;
+    });
   }
   #session(r: Row): Session {
     return {

@@ -537,13 +537,48 @@ export const MIGRATIONS: readonly Migration[] = [
       );
     `),
   },
+  {
+    version: 40,
+    name: "people: persons, invitations, and whose each device is",
+    compat: "breaking",
+    up: db => {
+      db.exec(`
+        CREATE TABLE people (
+          id TEXT PRIMARY KEY NOT NULL,
+          name TEXT NOT NULL,
+          short_name TEXT NOT NULL,
+          email TEXT,
+          role TEXT,
+          state TEXT NOT NULL CHECK (state IN ('invited', 'active', 'removed')),
+          invited_at INTEGER NOT NULL,
+          joined_at INTEGER,
+          removed_at INTEGER,
+          invited_by TEXT NOT NULL
+        );
+        CREATE TABLE invitations (
+          id TEXT PRIMARY KEY NOT NULL,
+          person_id TEXT NOT NULL REFERENCES people(id),
+          token_id TEXT NOT NULL UNIQUE,
+          code_hash TEXT NOT NULL,
+          topic_id TEXT,
+          invited_at INTEGER NOT NULL,
+          withdrawn_at INTEGER
+        );
+        CREATE INDEX invitations_person ON invitations (person_id);
+        ALTER TABLE endpoints ADD COLUMN person_id TEXT REFERENCES people(id);
+        ALTER TABLE pairing_tokens ADD COLUMN person_id TEXT REFERENCES people(id);
+        CREATE INDEX endpoints_person ON endpoints (person_id, revoked_at);
+        CREATE INDEX pairing_tokens_person ON pairing_tokens (person_id, redeemed_at);
+      `);
+    },
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;
 
 // Runs every migration newer than the database's user_version, in order, in one IMMEDIATE transaction that ends by
 // setting user_version and the floor. Throws DatabaseFromFuture, changing nothing, if the database's floor is above
-// this hub (§11.1). Every migration so far is additive, so the hub's floor is 0.
+// this hub (§11.1). Person-bound devices raise the floor because an older hub would read them as the owner's.
 export function migrate(db: Database.Database, migrations: readonly Migration[] = MIGRATIONS): { from: number; to: number } {
   return runMigrations(db, migrations, (found, known) => new DatabaseFromFuture(found, known));
 }

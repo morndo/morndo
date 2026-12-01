@@ -15,7 +15,7 @@
     onSignedOut: () => void; onClose: () => void;
   } = $props();
 
-  type Device = { id: string; name: string; pairedAt: number; lastSeenAt: number | null; revokedAt: number | null; current: boolean; approvedBy?: string | null };
+  type Device = { id: string; name: string; pairedAt: number; lastSeenAt: number | null; revokedAt: number | null; current: boolean; approvedBy?: string | null; person?: { id: string; name: string } };
   let tab = $state("security");
   $effect.pre(() => { tab = initialTab; });
   let devices = $state<Device[]>([]);
@@ -48,6 +48,7 @@
           <Laptop size={20} />
           <div>
             <strong>{d.name}{#if d.current} <span class="tag">this device</span>{/if}</strong>
+            {#if d.person}<p>{d.person.name}'s device</p>{/if}
             <p>Paired {when(d.pairedAt)} · last seen {when(d.lastSeenAt)}{d.approvedBy ? ` · approved by ${d.approvedBy}` : ""}{d.revokedAt ? ` · revoked ${when(d.revokedAt)}` : ""}</p>
           </div>
           {#if !d.revokedAt}
@@ -64,7 +65,7 @@
     <div class="card"><div class="field"><PushToggle /></div></div>
     <div class="card"><div class="field"><AddDevice {onVerified} onAdded={load} /></div></div>
     {#if problem}<p class="err">{problem}</p>{/if}
-    <p class="foot">Up to six devices. Or pair one with <code>morndo pair</code> on the machine. <button class="ob so" onclick={signOut}>Sign out here</button></p>
+    <p class="foot">Up to six devices for each person. Or pair one with <code>morndo pair</code> on the machine. <button class="ob so" onclick={signOut}>Sign out here</button></p>
   {/if}
 </SlackModal>
 
