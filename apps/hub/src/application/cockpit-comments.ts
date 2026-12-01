@@ -53,6 +53,7 @@ const parseComment = (row: CommentRow): StoredComment => JSON.parse(row.body) as
 const parseMessage = (row: StoredMessage): CommentMessage => JSON.parse(row.body) as CommentMessage;
 // Match the maximum lifetime of a queued message. This is shorter than the fleet's retention of its delivery keys.
 const DELIVERY_WINDOW_MS = 24 * 60 * 60 * 1000;
+const CLOSE_WAIT_MS = 3000;                       // how long stopping waits for a delivery in flight
 // An agent's answer is no longer than a person's comment (the contract's 4000 characters). A longer one is cut, with a
 // marker that says how long it was: the person sees the start of the answer and knows it is not whole; refusing it would
 // drop an answer the agent has already given and will not repeat.
@@ -209,9 +210,15 @@ export class CockpitComments {
     return this.#flushing;
   }
 
+  /** Stops delivering and waits for the delivery in flight, but not for ever: a fleet that never answers must not keep
+   * the hub from stopping (the outbox keeps the row, and the next start tries again). */
   async close(): Promise<void> {
     this.#stopped = true;
-    await this.#flushing;
+    const flushing = this.#flushing;
+    if (!flushing) return;
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([flushing, new Promise<void>(resolve => { timer = setTimeout(resolve, CLOSE_WAIT_MS); })]);
+    clearTimeout(timer);
   }
 
   async #drain(): Promise<void> {

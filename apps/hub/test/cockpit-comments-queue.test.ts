@@ -153,3 +153,26 @@ it("says in the thread that a comment was not delivered once the outbox gives up
     await hub.close();
   }
 });
+
+it("stops the hub within seconds though the fleet never answers a delivery in flight", async () => {
+  let asked = 0;
+  const hub = await startInProcessHub({
+    queue: store => new ManagerQueue({
+      store, lane: "manager", on: true, pollMs: 60_000,
+      deliveries: {
+        deliver() { asked += 1; return new Promise(() => {}); },        // the fleet takes it and never answers
+        async cancel() { return { ok: false, unknown: true }; },
+        async get() { return null; },
+        subscribe() { return () => {}; },
+        async stickyLanes() { return ["manager"]; },
+        async laneNodeOnline() { return true; },
+      },
+    }),
+  });
+  await comment(hub, "never-answered");
+  await expect.poll(() => asked, { timeout: 4000 }).toBe(1);
+  const started = Date.now();
+  const outcome = await Promise.race([hub.close().then(() => "closed"), new Promise<string>(resolve => setTimeout(() => resolve("hung"), 12_000))]);
+  expect(outcome, "stopping the hub does not wait for a delivery that will never be answered").toBe("closed");
+  expect(Date.now() - started).toBeLessThan(8000);
+}, 30_000);
