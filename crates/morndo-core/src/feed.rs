@@ -8,9 +8,9 @@ use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::Message;
 use url::Url;
 
-use crate::HubAuthError;
 use crate::client::{Config, FEED_PATH};
 use crate::socket::{self, SESSION_ENDED};
+use crate::{HubAuthError, HubError};
 
 /// Where a live hub connection stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -198,21 +198,42 @@ pub(crate) async fn run_feed(
         let Some(url) = feed_url(&config, cursor, bearer.is_some()) else {
             return;
         };
-        let connecting = socket::connect(url, &config.private_http, bearer.as_deref(), None);
-        let connected = tokio::select! {
+        // The hub proves its key before each connection (H50). Another key ends the feed as a 4401 does; a hub that
+        // cannot be asked is one more failed try.
+        let checked = tokio::select! {
             _ = stop.changed() => return,
-            result = tokio::time::timeout(Duration::from_secs(10), connecting) => result,
+            checked = config.check_before_socket(bearer.is_some()) => checked,
+        };
+        if let Err(HubError::IdentityMismatch { pinned, presented }) = checked {
+            reporter.terminate(HubAuthError::IdentityMismatch { pinned, presented }, 0);
+            return;
+        }
+        let connected = match checked {
+            Ok(()) => {
+                let connecting = socket::connect(
+                    url,
+                    &config.private_http,
+                    &config.socket_tls,
+                    bearer.as_deref(),
+                    None,
+                );
+                Some(tokio::select! {
+                    _ = stop.changed() => return,
+                    result = tokio::time::timeout(Duration::from_secs(10), connecting) => result,
+                })
+            }
+            Err(_) => None,
         };
         drop(bearer);
         let mut status = 0;
-        if let Ok(Err(failure)) = &connected {
+        if let Some(Ok(Err(failure))) = &connected {
             status = failure.status;
-            if let Some(error) = failure.auth {
+            if let Some(error) = failure.auth.clone() {
                 reporter.terminate(error, status);
                 return;
             }
         }
-        if let Ok(Ok(mut socket)) = connected {
+        if let Some(Ok(Ok(mut socket))) = connected {
             failures = 0;
             reporter.report(ConnectionState::Connected, 101);
             loop {

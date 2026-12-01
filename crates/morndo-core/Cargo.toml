@@ -25,6 +25,10 @@ futures-util = "0.3"
 httpdate = "1"
 rand = "0.10"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "system-proxy"] }
+# The pinned certificate check (S8 amendment, H50): ours, around the platform's, given to reqwest and to the sockets.
+# The versions are reqwest's own; aws-lc-rs, rustls's provider here, also checks the hub's Ed25519 signatures.
+rustls = { version = "0.23.46", default-features = false, features = ["std", "aws_lc_rs"] }
+rustls-platform-verifier = "0.7.1"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.11.2"
@@ -39,6 +43,5 @@ uuid = { version = "1", features = ["v4"] }
 log = "0.4.35"
 # A test CA and the TLS stand-in for the pin's tests (tests/hub_key.rs), all in memory.
 rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs"] }
-rustls = { version = "0.23.46", default-features = false, features = ["std", "aws_lc_rs"] }
 tokio = { version = "1", features = ["test-util"] }
 tokio-rustls = { version = "0.26.6", default-features = false }
