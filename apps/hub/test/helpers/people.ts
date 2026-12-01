@@ -10,14 +10,17 @@ export const OFFICE = "Copper Annex";
 export const PERSON = { id: "p-a1b2c3d4e5f6", name: "Rin Alder", role: "Designer", email: "rin@example.test" };
 export const WEEK = 7 * 24 * 60 * 60_000;
 
-export function morndo(hub: InProcessHub, ...args: string[]) {
+// Any console command of the hub (`devices`, `audit`, `people …`), run as its own process over this hub's data folder.
+export function consoleCommand(hub: InProcessHub, ...args: string[]) {
   const home = join(hub.dir, "test-home");
   mkdirSync(home, { recursive: true });
-  return spawnSync(process.execPath, ["--no-warnings", join(import.meta.dirname, "../../src/main.ts"), "people", ...args], {
+  return spawnSync(process.execPath, ["--no-warnings", join(import.meta.dirname, "../../src/main.ts"), ...args], {
     env: { PATH: process.env.PATH, HOME: home, MORNDO_HOME: hub.dir, MORNDO_RECORD_KEYS: testKeyring(), MORNDO_ORIGIN: ORIGIN },
     encoding: "utf8", timeout: 10_000,
   });
 }
+
+export const morndo = (hub: InProcessHub, ...args: string[]) => consoleCommand(hub, "people", ...args);
 
 export function invite(hub: InProcessHub, name: string = PERSON.name, ...options: string[]) {
   const result = morndo(hub, "invite", name, ...options);
