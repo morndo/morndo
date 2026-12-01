@@ -18,22 +18,21 @@
   const when = (t: number | null) => (t ? new Date(t).toLocaleString() : "never");
 
   async function load() {
-    // A member has one web page, and it lists their own devices (ADR-0049): this page asks for the owner's policy, which
-    // a member is refused, so a member goes to theirs before anything else is read. A failed /api/me only hides Engines.
-    try {
-      const me = await api.get<{ engines?: boolean; person?: { id: string } }>("/api/me");
-      if (me.person && me.person.id !== "owner") { await goto("/"); return; }
-      engines = me.engines === true;
-    } catch { engines = false; }
-    try {
-      const [listed, chosen] = await Promise.all([
-        api.get<Device[]>("/api/devices"),
-        api.get<{ policy: Policy }>("/api/policy"),
-      ]);
-      devices = listed;
-      policy = chosen.policy;
-    }
-    catch (e) { problem = explain(e); if (/signed out/i.test(problem)) await goto("/"); }
+    // A member has one web page, and it lists their own devices (ADR-0049): the owner's policy is refused to a member, so
+    // a member goes to theirs. The three are asked together (the owner's page appears at once); only a `me` that names a
+    // person other than the owner sends the member away, whatever else came back. A `me` with no person is the owner's
+    // (H10: an older hub names none), and a failed /api/me only hides Engines.
+    const [me, list, chosen] = await Promise.allSettled([
+      api.get<{ engines?: boolean; person?: { id: string } }>("/api/me"),
+      api.get<Device[]>("/api/devices"),
+      api.get<{ policy: Policy }>("/api/policy"),
+    ]);
+    if (me.status === "fulfilled" && me.value.person && me.value.person.id !== "owner") { await goto("/"); return; }
+    engines = me.status === "fulfilled" && me.value.engines === true;
+    if (list.status === "fulfilled" && chosen.status === "fulfilled") { devices = list.value; policy = chosen.value.policy; return; }
+    const e = list.status === "rejected" ? list.reason : (chosen as PromiseRejectedResult).reason;
+    problem = explain(e);
+    if (/signed out/i.test(problem)) await goto("/");
   }
   async function revoke(d: Device) {
     try {
