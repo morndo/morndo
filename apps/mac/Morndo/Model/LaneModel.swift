@@ -543,6 +543,7 @@ final class LaneModel {
             let outcome = retry == nil ? Self.sendOutcome(for: error) : .maybe
             let keptKey = outcome == .maybe ? LaneDraft.RetryKey(sessionID: session, value: key) : nil
             draft.finish(text, succeeded: false, outcome: outcome, retryKey: keptKey)
+            if case SessionRelayError.KeyedCallsUnsupported = error { failure = "Update the hub to send messages safely from this Mac." }
             if case HubFailure.stepUp = error { failure = Self.words(error, "") }
         }
     }

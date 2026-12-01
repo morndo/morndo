@@ -182,6 +182,22 @@ struct LaneModelTests {
         #expect(draft.text == "second")
         #expect(draft.failed == false)
     }
+
+    @Test func aSendThatFailsAfterEditingKeepsTheNewDraftAndReportsTheFailure() {
+        var draft = LaneDraft()
+        draft.text = "Save the orchard note"
+        let sent = draft.begin()
+        draft.text = "Reserve the small room"
+        draft.finish(sent, succeeded: false, outcome: .maybe,
+                     retryKey: .init(sessionID: "session-orchard", value: "orchard-send"))
+
+        #expect(draft.failedWithEdits)
+        #expect(draft.notice == "The previous message may have gone out. Check the conversation.")
+        #expect(draft.retryKey == nil)
+        draft.dismiss()
+        #expect(draft.text == "Reserve the small room")
+        #expect(draft.notice == nil)
+    }
 }
 
 private final class SeenLane {

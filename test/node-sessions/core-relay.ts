@@ -205,12 +205,12 @@ export function openCoreRelay(base: string, o: { path?: string; headers?: Record
     });
     ws.on("open", () => { opened = true; status = 101; finish(); });
 
-    const ask = (id: number | string, method: string, params: Record<string, unknown>, ms: number, subscribe: Waiting["subscribe"], idempotent = false): Promise<Reply | null> => {
+    const ask = (id: number | string, method: string, params: Record<string, unknown>, ms: number, subscribe: Waiting["subscribe"]): Promise<Reply | null> => {
       if (ws.readyState !== WebSocket.OPEN) return Promise.resolve(null);
       return new Promise(resolve => {
         const giveUp = setTimeout(() => { waiting.delete(id); resolve(null); }, ms);
         waiting.set(id, { resolve: reply => { clearTimeout(giveUp); resolve(reply); }, subscribe });
-        ws.send(JSON.stringify({ jsonrpc: "2.0", method, id, params, ...(idempotent ? { idempotent: true } : {}) }));
+        ws.send(`{"jsonrpc":"2.0","method":${JSON.stringify(method)},"id":${JSON.stringify(id)},"params":${JSON.stringify(params)}}`);
       });
     };
 
@@ -235,8 +235,9 @@ export function openCoreRelay(base: string, o: { path?: string; headers?: Record
         return reply;
       },
       call(method, params, c = {}) {
-        const id = c.key ?? c.id ?? nextId++;
-        return ask(id, method, params, c.ms ?? 8000, null, c.key !== undefined);
+        const id = c.id ?? nextId++;
+        const args = c.key === undefined ? params : { ...params, idempotencyKey: c.key };
+        return ask(id, method, args, c.ms ?? 8000, null);
       },
       subscribe(sessionId, fromSeq, ms = 8000) {
         const id = nextId++;

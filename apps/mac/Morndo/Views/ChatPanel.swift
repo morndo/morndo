@@ -388,10 +388,12 @@ struct LaneDock: View {
                 Text(notice).foregroundStyle(Palette.text2)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 8)
-                Button(lane.draft.retryLabel) { Task { await lane.send() } }
-                    .buttonStyle(PillButtonStyle(kind: .quiet, small: true))
-                    .disabled(!lane.canType || lane.isOffline)
-                    .accessibilityIdentifier("lane.retry")
+                if !lane.draft.failedWithEdits {
+                    Button(lane.draft.retryLabel) { Task { await lane.send() } }
+                        .buttonStyle(PillButtonStyle(kind: .quiet, small: true))
+                        .disabled(!lane.canType || lane.isOffline)
+                        .accessibilityIdentifier("lane.retry")
+                }
                 Button("Dismiss") { lane.draft.dismiss() }
                     .buttonStyle(PillButtonStyle(kind: .quiet, small: true))
                     .accessibilityIdentifier("lane.draft.dismiss")

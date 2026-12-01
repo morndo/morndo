@@ -106,6 +106,7 @@ struct LaneDraft {
     }
     private(set) var sending = false
     private(set) var failed = false
+    private(set) var failedWithEdits = false
     private(set) var outcome = SendOutcome.refused
     private(set) var retryKey: RetryKey?
 
@@ -119,21 +120,23 @@ struct LaneDraft {
     mutating func finish(_ sent: String?, succeeded: Bool, outcome: SendOutcome = .refused, retryKey: RetryKey? = nil) {
         guard sending, let sent else { return }
         sending = false
-        guard text.utf8.elementsEqual(sent.utf8) else { return }
-        if succeeded { text = "" }
+        let kept = text.utf8.elementsEqual(sent.utf8)
+        if succeeded && kept { text = "" }
         failed = !succeeded
+        failedWithEdits = !succeeded && !kept
         self.outcome = succeeded ? .refused : outcome
-        self.retryKey = self.outcome == .maybe ? retryKey : nil
+        self.retryKey = kept && self.outcome == .maybe ? retryKey : nil
     }
 
     mutating func dismiss() {
         guard !sending else { return }
-        text = ""
+        if !failedWithEdits { text = "" }
         clearFailure()
     }
 
     private mutating func clearFailure() {
         failed = false
+        failedWithEdits = false
         outcome = .refused
         retryKey = nil
     }
@@ -141,6 +144,11 @@ struct LaneDraft {
     /// What the lane says about a send that did not complete, or nil when nothing failed.
     var notice: String? {
         guard failed else { return nil }
+        if failedWithEdits {
+            return outcome == .maybe
+                ? "The previous message may have gone out. Check the conversation."
+                : "The previous message did not go out."
+        }
         return outcome == .maybe
             ? "The message may have gone out. Look at the conversation before you send it again. It is kept in the composer."
             : "The message did not go out. It is kept in the composer."
