@@ -73,9 +73,9 @@ directory, a disk image) therefore holds words people wrote, in the clear.
    sent comment are HMAC-SHA256 values under a key derived from the keyring with HKDF (info "morndo-record-hmac"), so a
    stolen copy cannot confirm a guessed text. A hash an earlier build kept the plain way is kept as the HMAC of that hash
    (`l1:`), and a claim or a command hashed the old way finds it: every reply and every command the hub already took stays
-   recognised, in whatever form it came in, with no plain hash left. **Still plain:** the audit line's 16-character digest
+   recognised, in whatever form it came in. A digest's own form says which it is (`m1:` keyed by this build, `l1:` converted, a bare 64-hex plain), and every start converts the bare ones, so plain digests a build from main writes after a rollback and a new update are keyed again at the next start. **Still plain:** the audit line's 16-character digest
    of a message typed to a lane (`steering-service.ts`), and the length and 16-character digest of an answer's words, kept
-   in `manager_deliveries.choice` and in the audit line (`escalation-service.ts`). They sit in tables a release already ships
+   in `manager_deliveries.choice`, in the audit line, in `sends.key` (inside the answer key) and in the delivery id given to the fleet (`escalation-service.ts`). `transcriptions.body`, a released table, also keeps its form. They sit in tables a release already ships
    and reads, so a rollback to that release must find them in the form it wrote; they are truncated hashes of short texts,
    and a copy of the database can confirm a guess at one of them. Moving them waits for a release that no longer needs
    to be rolled back to.
@@ -91,7 +91,9 @@ directory, a disk image) therefore holds words people wrote, in the clear.
    start still hold the text** (the updater's copy of `morndo.db`, a disk image) until they age out; nothing here reaches
    them. Tables a release already ships keep their names and columns (`pending_answers`, board text, decision briefs, memory
    notes); text this build seals in `manager_deliveries.body` and in comments is sealed text to the release before it, so a
-   rollback to that release strands a delivery still pending and shows sealed comment text.
+   rollback to that release strands a delivery still pending and shows sealed comment text. A database an unreleased build of
+   the record made (migration 36 without the `sealed` column) is refused at the start with one plain line and exit 78: it was
+   made by an unreleased build, and the hub starts from a copy made before it. No released or deployed hub ran that build.
 9. **Backup of the keyring.** One copy goes to the owner's password manager, saved once by one process when the keyring
    is first made in production. Normal operation never reads that copy. Nothing here builds it.
 10. **Retention: nothing is dropped.** Export (a person's or a topic's record, owner only, with a fresh passkey) and

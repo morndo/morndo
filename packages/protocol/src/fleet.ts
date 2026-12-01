@@ -390,7 +390,8 @@ export type RunView = Run;
 // target's range (RL11): nothing ran, and the hold names the nodes.
 // journal_unreadable: a line of the fleet's revocation journal it could not read and skipped (updates design §11.5).
 // record_keyring_missing: the hub's own, not the fleet's (ADR-0047): sealed chat text names a key the hub's keyring lacks;
-// `detail.path` is the file to put back.
+// `detail.file` is the keyring file's name, and the fix is to add the old keys to it ("morndo keyring add"): keys are
+// added, never replaced, because text sealed since is under the newer key.
 export const ALERT_KINDS = ["instance_conflict", "source_changed", "clock_offset", "rate_limited", "lane_conflict", "dead_letter", "backlog_full", "unrouted_hook",
   "job_failed", "job_unnoticed", "connection", "delivery_waiting", "subscriber_lagging", "engine_fallback", "draft_stashed",
   "rollout_halted", "update_rolled_back", "update_rollback_failed", "update_skew_blocked",

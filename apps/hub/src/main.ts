@@ -3,7 +3,7 @@
 import QRCode from "qrcode";
 import { CONVERSATION_CAP, MORNDO_REPO, formatFingerprint, isDecisionAnswered, watchedKeys, type AccessPolicy } from "@morndo/domain";
 import { DEFAULT_PUSH_CONTACT, engineSessionsOk, fleetSocketOk, isPushContact, loadConfig, morndoRepoOk, standInNotice } from "./config.ts";
-import { Store, type SignInAudit } from "./adapters/store.ts";
+import { Store, UnreleasedRecordBuild, type SignInAudit } from "./adapters/store.ts";
 import { KeyringMissing, openKeyring } from "./adapters/record-keys.ts";
 import { raiseKeyringMissing } from "./application/record-keyring-alert.ts";
 import { lateAlertPush } from "./application/alert-push.ts";
@@ -172,6 +172,7 @@ function openStore(dir: string): Store {
   try { return new Store(dir, { keys: openKeyring({ create: (process.argv[2] ?? "serve") === "serve" }) }); }
   catch (e) {
     if (e instanceof KeyringMissing) { log.error(e.message); process.exit(EXIT_CONFIG); }
+    if (e instanceof UnreleasedRecordBuild) { log.error(e.message); process.exit(EXIT_CONFIG); }
     if (e instanceof NotLocalDisk) { log.error(e.message); process.exit(EXIT_CONFIG); }
     if (!(e instanceof DatabaseFromFuture)) throw e;
     log.error(`${dir}/morndo.db was written by a newer Morndo (schema version ${e.found}); this hub knows migrations only up to ${e.known}. Run the newer hub, or restore a backup.`);

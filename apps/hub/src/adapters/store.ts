@@ -161,6 +161,16 @@ function memoryKeys(dataDir: string): Keyring {
   return ring;
 }
 
+/** The database was made by an unreleased build of the record (migration 36 without the `sealed` column). Said as one line. */
+export class UnreleasedRecordBuild extends Error {
+  readonly file: string;
+  constructor(file: string) {
+    super(`${file} was made by an unreleased build of the record (its chat tables lack the sealed mark): this hub will not guess at it. Start from a copy of the database made before that build ran.`);
+    this.name = "UnreleasedRecordBuild";
+    this.file = file;
+  }
+}
+
 export class Store {
   readonly db: Database.Database;
   // This database file's store (RL10, §11.5), as the row beside it holds it: renewed whenever the file's inode isn't
@@ -196,6 +206,9 @@ export class Store {
     try {
       const fresh = (this.db.prepare("SELECT count(*) AS n FROM sqlite_master").get() as { n: number }).n === 0;
       migrate(this.db);                                  // numbered migrations (migrations.ts); refuses a newer database
+      for (const t of ["cockpit_comments", "cockpit_comment_messages", "manager_deliveries"]) {
+        if (!(this.db.prepare(`SELECT count(*) AS n FROM pragma_table_info('${t}') WHERE name = 'sealed'`).get() as { n: number }).n) throw new UnreleasedRecordBuild(path);
+      }
       // While sealed values name a key id the keyring lacks, every start says so (H36): the ids in use are one settings row.
       this.learnKeyIds();
       const missing = this.keyIdsInUse().filter(id => !keys.has(id));
@@ -282,8 +295,8 @@ CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF bo
       work.push(() => message.run(sealed, r.id));
     }
     const delivery = db.prepare("UPDATE manager_deliveries SET body = ?, sealed = 1 WHERE delivery_id = ?");
-    for (const r of rows<{ delivery_id: string; body: string | null }>("SELECT delivery_id, body FROM manager_deliveries WHERE sealed = 0")) {
-      blanked = true;                                    // even a row whose text an earlier build already cleared: its pages may still hold it
+    for (const r of rows<{ delivery_id: string; body: string | null; body_len: number | null }>("SELECT delivery_id, body, body_len FROM manager_deliveries WHERE sealed = 0")) {
+      if (r.body !== null || r.body_len != null) blanked = true;   // text it held (still there, or cleared with its length kept): its pages may hold it; a row that never had text does not
       work.push(() => delivery.run(r.body === null ? null : seals.seal(r.body, deliveryContext(r.delivery_id)), r.delivery_id));
     }
     const keep = (table: string, column: string, where: string) => {
@@ -293,13 +306,13 @@ CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF bo
     };
     keep("cockpit_comment_replies", "fingerprint", "fingerprint NOT LIKE 'm1:%' AND fingerprint NOT LIKE 'l1:%'");
     keep("cockpit_comment_commands", "fingerprint", "fingerprint NOT LIKE 'm1:%' AND fingerprint NOT LIKE 'l1:%'");
-    const digestsDone = this.setting<boolean>(SEALED_MARK) === true;
-    if (!digestsDone) {
-      const digest = db.prepare("UPDATE manager_deliveries SET body_digest = ? WHERE delivery_id = ?");
-      for (const r of rows<{ delivery_id: string; body_digest: string }>("SELECT delivery_id, body_digest FROM manager_deliveries WHERE body_digest IS NOT NULL")) {
-        work.push(() => digest.run(seals.hmac(r.body_digest, "earlier"), r.delivery_id));
-      }
+    // A delivered message's digest says by its own form which it is: `m1:` is this build's, `l1:` a plain one already converted,
+    // and a bare 64-hex is a plain sha256 an earlier build (or main, after a rollback) wrote. Every start converts the bare ones.
+    const digest = db.prepare("UPDATE manager_deliveries SET body_digest = ? WHERE delivery_id = ?");
+    for (const r of rows<{ delivery_id: string; body_digest: string }>("SELECT delivery_id, body_digest FROM manager_deliveries WHERE body_digest IS NOT NULL AND body_digest NOT LIKE 'm1:%' AND body_digest NOT LIKE 'l1:%'")) {
+      work.push(() => digest.run(seals.earlier(r.body_digest), r.delivery_id));
     }
+    const digestsDone = this.setting<boolean>(SEALED_MARK) === true;
     if (work.length > 0 || !digestsDone) {
       const secure = db.pragma("secure_delete", { simple: true }) as number;
       db.pragma("secure_delete = ON");
@@ -483,7 +496,7 @@ CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF bo
       const row = this.managerDelivery(id);
       if (row?.body) {
         const length = row.body.length;
-        const digest = this.seals.hmac(row.body, "delivered");
+        const digest = `m1:${this.seals.hmac(row.body, "delivered")}`;
         this.db.prepare("UPDATE manager_deliveries SET state = ?, updated_at = ?, body = NULL, body_len = ?, body_digest = ? WHERE delivery_id = ?")
           .run(state, at, length, digest, id);
         return;
@@ -500,7 +513,7 @@ CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF bo
     const clear = this.db.prepare("UPDATE manager_deliveries SET body = NULL, body_len = ?, body_digest = ? WHERE delivery_id = ?");
     for (const r of rows) {
       const text = deliveryText(r, this.seals);                     // null: sealed with a key this hub does not have, so no length or hash to keep
-      clear.run(text?.length ?? null, text === null ? null : this.seals.hmac(text, "delivered"), r.delivery_id);
+      clear.run(text?.length ?? null, text === null ? null : `m1:${this.seals.hmac(text, "delivered")}`, r.delivery_id);
     }
   }
   dropManagerDelivery(id: string) { this.db.prepare("DELETE FROM manager_deliveries WHERE delivery_id = ?").run(id); }

@@ -214,7 +214,7 @@ describe("item 10: no hash of a person's words that a copy can confirm by guessi
     };
     const one = digestUnder("ring-a.json", "d1");
     const two = digestUnder("ring-b.json", "d2");
-    expect(one).toMatch(/^[0-9a-f]{64}$/);
+    expect(one).toMatch(/^m1:[0-9a-f]{64}$/);
     expect(one).not.toBe(createHash("sha256").update(text).digest("hex"));
     expect(one).not.toBe(two);
   });
