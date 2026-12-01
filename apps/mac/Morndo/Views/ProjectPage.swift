@@ -73,7 +73,7 @@ private struct StuckBox: View {
                 }
             }
             if !stuck.checks.isEmpty {
-                HStack(spacing: 6) {
+                FlowLayout(spacing: 6) {
                     ForEach(Array(stuck.checks.enumerated()), id: \.offset) { index, check in
                         HStack(spacing: 6) {
                             IconView(name: check.passed ? "check" : "x", size: 13).foregroundStyle(check.passed ? Palette.ok : Palette.bad)
@@ -88,7 +88,6 @@ private struct StuckBox: View {
                         .commentSpot(CommentAnchors.itemKey(.check, "check-\(index + 1)"), model.comments)
                     }
                 }
-                .fixedSize()
                 .landmark("topic.stuck.checks")
             }
             if let log = stuck.log {
@@ -108,17 +107,17 @@ private struct StuckBox: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("topic.stuck.log")
             }
-            HStack(spacing: Tokens.Space.sp2) {
-                ForEach(Array(stuck.actions.enumerated()), id: \.offset) { _, action in
-                    Button(action.label) { act(action) }
-                        .buttonStyle(PillButtonStyle(kind: action.tone == .ink ? .ink : .quiet))
-                        .disabled(topic.acting)
-                        .accessibilityIdentifier("topic.stuck.\(action.id)")
+            // The ways on with the note at the row's end; where the page is too narrow for that, the buttons wrap and the
+            // note stands under them.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: Tokens.Space.sp2) {
+                    ways
+                    Spacer(minLength: Tokens.Space.sp2)
+                    if let note = stuck.note { noteText(note).multilineTextAlignment(.trailing) }
                 }
-                Spacer(minLength: Tokens.Space.sp2)
-                if let note = stuck.note {
-                    Text(note).font(Fonts.sans(Tokens.FontSize.fsXs)).foregroundStyle(Palette.muted)
-                        .multilineTextAlignment(.trailing)
+                VStack(alignment: .leading, spacing: Tokens.Space.sp2) {
+                    FlowLayout(spacing: Tokens.Space.sp2) { ways }
+                    if let note = stuck.note { noteText(note).multilineTextAlignment(.leading) }
                 }
             }
             PageFailure(words: topic.actionFailure, id: "topic.failure") { topic.dismissFailure() }
@@ -128,6 +127,20 @@ private struct StuckBox: View {
         .background(BoxGround())
         .landmark("topic.stuck", label: stuck.title)
         .commentSpot(CommentAnchors.sectionKey("stuck"), model.comments)
+    }
+
+    private var ways: some View {
+        ForEach(Array(stuck.actions.enumerated()), id: \.offset) { _, action in
+            Button(action.label) { act(action) }
+                .buttonStyle(PillButtonStyle(kind: action.tone == .ink ? .ink : .quiet))
+                .disabled(topic.acting)
+                .accessibilityIdentifier("topic.stuck.\(action.id)")
+        }
+    }
+
+    private func noteText(_ note: String) -> some View {
+        Text(note).font(Fonts.sans(Tokens.FontSize.fsXs)).foregroundStyle(Palette.muted)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     /// A way on: a place opens; anything else is the lane's act, which the hub does.
@@ -171,10 +184,11 @@ private struct TasksTable: View {
 
     var body: some View {
         let widths = TableColumns.widths(total: max(0, width - 2), natural: natural)
+        let squeezed = TableColumns.squeezed(total: max(0, width - 2), natural: natural)
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 0) {
                 ForEach(Array(["Task", "Lane", "State", "Next report"].enumerated()), id: \.offset) { index, words in
-                    head(words).frame(width: widths[index], alignment: .leading)
+                    head(words, wrap: squeezed).frame(width: widths[index], alignment: .leading)
                 }
             }
             Rectangle().fill(Palette.line).frame(height: 1)
@@ -192,9 +206,9 @@ private struct TasksTable: View {
                     }
                     .padding(.horizontal, 16).padding(.vertical, 11)
                     .frame(width: widths[0], alignment: .leading)
-                    cell(Text(task.lane)).frame(width: widths[1], alignment: .leading)
-                    state(task).frame(width: widths[2], alignment: .leading)
-                    cell(Text(TopicWords.taskNext(task, now: now))).frame(width: widths[3], alignment: .leading)
+                    cell(Text(task.lane), wrap: squeezed).frame(width: widths[1], alignment: .leading)
+                    state(task, wrap: squeezed).frame(width: widths[2], alignment: .leading)
+                    cell(Text(TopicWords.taskNext(task, now: now)), wrap: squeezed).frame(width: widths[3], alignment: .leading)
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("topic.task.\(index)")
@@ -205,35 +219,51 @@ private struct TasksTable: View {
             }
         }
         .padding(1)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        // The table takes the page's width, never more: what its columns need beyond that is theirs to wrap (`widths`).
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .background(BoxGround())
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
     }
 
-    private func head(_ words: String) -> some View {
+    /// With `wrap` (the page is narrower than the words need) a cell's words wrap in their column instead of running past it.
+    private func head(_ words: String, wrap: Bool) -> some View {
         Text(words).font(Fonts.sans(Tokens.FontSize.fsXs, weight: 500)).foregroundStyle(Palette.muted)
-            .lineLimit(1).fixedSize()
+            .modifier(OneLineOrWrap(wrap: wrap))
             .cssLine(size: Tokens.FontSize.fsXs, multiple: Tokens.LineHeight.lhUi)
             .padding(.horizontal, 16).padding(.vertical, 10)
     }
 
-    private func cell(_ text: Text) -> some View {
+    private func cell(_ text: Text, wrap: Bool) -> some View {
         text.font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.text2)
-            .lineLimit(1).fixedSize()
+            .modifier(OneLineOrWrap(wrap: wrap))
             .cssLine(size: Tokens.FontSize.fsUi, multiple: Tokens.LineHeight.lhUi)
             .padding(.horizontal, 16).padding(.vertical, 11)
     }
 
     /// The state (`td .st`): its mark and word, 7 apart, set on the mark's baseline as CSS does (`TableColumns.stateDrop`).
-    private func state(_ task: Cockpit.TaskRow) -> some View {
+    private func state(_ task: Cockpit.TaskRow, wrap: Bool) -> some View {
         let drop = TableColumns.stateDrop(markHeight: TableColumns.markHeight(task.state))
         return HStack(spacing: 7) {
             LaneStateMark(state: task.state)
             Text(task.stateWord).cssLine(size: Tokens.FontSize.fsUi, multiple: Tokens.LineHeight.lhUi)
         }
         .font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.text2)
-        .lineLimit(1).fixedSize()
+        .modifier(OneLineOrWrap(wrap: wrap))
         .padding(.top, max(0, drop)).padding(.bottom, max(0, -drop))
         .padding(.horizontal, 16).padding(.vertical, 11)
+    }
+}
+
+/// A table cell's words on one line, as wide as they are (CSS's `white-space: nowrap`), or, where the page is narrower than
+/// that, wrapped in the column they are given.
+struct OneLineOrWrap: ViewModifier {
+    let wrap: Bool
+
+    func body(content: Content) -> some View {
+        if wrap {
+            content.fixedSize(horizontal: false, vertical: true)
+        } else {
+            content.lineLimit(1).fixedSize()
+        }
     }
 }

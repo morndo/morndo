@@ -520,7 +520,10 @@ private struct DealsSection: View {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(goal.deals.enumerated()), id: \.offset) { index, deal in
                     if index > 0 { Rectangle().fill(Palette.line).frame(height: 1) }
-                    Button { model.navigate(to: Page(target: deal.target)) } label: { DealRow(goal: goal, deal: deal) }
+                    Button { model.navigate(to: Page(target: deal.target)) } label: {
+                        DealRow(goal: goal, deal: deal,
+                                countRoom: model.comments.messageCount(for: CommentAnchors.itemKey(.deal, deal.name)))
+                    }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("topic.deal.\(index)")
                         .commentSpot(CommentAnchors.itemKey(.deal, deal.name), model.comments)
@@ -535,6 +538,8 @@ private struct DealsSection: View {
 private struct DealRow: View {
     let goal: Cockpit.Goal
     let deal: Cockpit.Deal
+    /// How many messages the deal's open thread has: its count stands in the row's end, which then keeps the room.
+    var countRoom = 0
 
     var body: some View {
         HoverReader { hovering in
@@ -554,6 +559,7 @@ private struct DealRow: View {
                 ConfidencePill(confidence: TopicWords.confidence(deal))
             }
             .padding(.vertical, 8)
+            .padding(.trailing, countRoom > 0 ? CommentPin.rowRoom(countRoom) : 0)
             .frame(minHeight: 48)
             .contentShape(Rectangle())
         }

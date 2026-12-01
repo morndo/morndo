@@ -120,6 +120,8 @@ const QUESTIONS = [
   { question: "Which sections should the file have?", header: "Sections", options: [{ label: "Intro", description: "An opening" }, { label: "Summary", description: "A closing" }, { label: "Links", description: "References" }], multiSelect: true },
 ];
 const SUGGESTION = [{ type: "addRules", rules: [{ toolName: "Write", ruleContent: "notes/**" }], behavior: "allow", destination: "session" }];
+// One suggestion with two rules: "Always allow" stores both, and the button says so ("these 2 rules").
+const SUGGESTION_RULES = [{ type: "addRules", rules: [{ toolName: "Write", ruleContent: "notes/**" }, { toolName: "Read", ruleContent: "notes/**" }], behavior: "allow", destination: "session" }];
 
 const scenarios = {
   async hello() { await streamText("Hello from the fake. Ünïcödé ✓ 日本語 🙂", 5); await result("success", "Hello from the fake. Ünïcödé ✓ 日本語 🙂"); },
@@ -141,6 +143,23 @@ const scenarios = {
       await toolResult(tid, answer.message ?? "denied", true);
       await streamText("I will not write the file.");
       await result("success", "I will not write the file.", { denials: [{ tool_name: "Write", tool_use_id: tid, tool_input: input }] });
+    }
+  },
+  async permissionrules() {
+    // a permission that offers two rules; the turn ends by saying which rules Claude Code was told to keep
+    const input = { file_path: `${process.cwd()}/notes/hello.txt`, content: "hi\n" };
+    const tid = await toolUse("Write", input);
+    const answer = await ask({ tool_name: "Write", display_name: "Write", description: "notes/hello.txt", input, permission_suggestions: SUGGESTION_RULES, tool_use_id: tid });
+    if (turn?.aborted) return;
+    if (answer.behavior === "allow") {
+      const kept = (answer.updatedPermissions ?? []).flatMap(p => p.rules ?? []).map(r => `${r.toolName} ${String(r.ruleContent).replaceAll("*", "")}`); // no asterisks: the app draws markdown
+      await toolResult(tid, `File created successfully at: ${answer.updatedInput?.file_path ?? input.file_path}`);
+      const said = kept.length ? `Granted ${kept.length} rules: ${kept.join(", ")}` : "Granted no rules";
+      await streamText(said);
+      await result("success", said);
+    } else {
+      await toolResult(tid, answer.message ?? "denied", true);
+      await result("success", "denied");
     }
   },
   async bash() {

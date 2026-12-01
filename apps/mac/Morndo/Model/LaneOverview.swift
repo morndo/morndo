@@ -583,7 +583,7 @@ extension LaneModel {
     func conversation(me: Cockpit.Actor?, people: PersonNames) -> LaneConversation {
         let inputs = ConversationInputs(revision: transcript.revision, me: me, people: people, view: view, folder: folder,
                                         active: state == .running || state == .waiting, times: times.count, older: older,
-                                        started: session?.createdAt)
+                                        started: session?.createdAt, waiting: waitingNotes.map(\.id))
         if let kept = conversationKept, kept.inputs == inputs { return kept.conversation }
         let built = buildConversation(me: me, people: people)
         conversationKept = (inputs, built)
@@ -614,6 +614,9 @@ extension LaneModel {
         }
         return LaneConversation(transcript.items, folder: folder, agent: agent, person: author,
                                 time: { [weak self] entry in self?.time(of: entry).map(Clock.localTime) },
-                                active: state == .running || state == .waiting, summaries: toolSummaries)
+                                active: state == .running || state == .waiting, summaries: toolSummaries,
+                                waiting: waitingNotes.map { note in
+                                    (LaneTranscript.Entry(id: note.id, kind: .user, text: note.text, by: note.by ?? me?.id.rawValue), note.note)
+                                })
     }
 }

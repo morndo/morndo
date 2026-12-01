@@ -88,7 +88,7 @@ struct ConversationTurn: View, Equatable {
     static func quiet(_ block: LaneConversation.Block) -> Bool {
         switch block {
         case .tool, .thinking, .notice, .compaction: true
-        case .text, .said: false
+        case .text, .said, .waiting: false
         }
     }
 }
@@ -113,6 +113,23 @@ struct ConversationBlock: View {
                 ShowAll(entry: entry, lane: lane)
             }
             .landmark("lane.item.\(entry.id)", label: words)
+        case .waiting(let entry, let note):
+            let words = LanePaths.scrub(entry.text, folder: folder)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(verbatim: words)
+                    .font(Fonts.sans(ConversationMetrics.text)).foregroundStyle(Palette.prose)
+                    .lineSpacing(Fonts.lineSpacing(size: ConversationMetrics.text, multiple: Tokens.LineHeight.lhBody))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                    .landmark("lane.item.\(entry.id)", label: words)
+                HStack(spacing: 6) {
+                    Image(systemName: "clock").font(.system(size: 11)).accessibilityHidden(true)
+                    Text(note)
+                }
+                .font(Fonts.sans(Tokens.FontSize.fsSm)).foregroundStyle(Palette.muted)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("lane.waiting")
+            }
         case .text(let entry):
             let markdown = LaneMarkdown(source: LanePaths.scrub(entry.text, folder: folder), size: ConversationMetrics.text)
             VStack(alignment: .leading, spacing: 6) {

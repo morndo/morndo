@@ -102,7 +102,87 @@ private struct LanesTable: View {
     let kindWord: String
     let now: Date
 
+    @State private var width: CGFloat = 0
+
+    /// The room the table's columns after the lane's need: each as wide as its widest words (they keep one line each), 32
+    /// points of side padding included.
+    private var fixedRoom: CGFloat {
+        let ui = Tokens.FontSize.fsUi, xs = Tokens.FontSize.fsXs
+        let topics = lanes.map { TableColumns.width($0.topicId == nil && $0.topicName.isEmpty ? "Manager" : $0.topicName, size: ui) }
+        let leads = lanes.map { TableColumns.width($0.leadName, size: ui) }
+        let states = lanes.map { TableColumns.markHeight($0.state) + 7 + TableColumns.width($0.stateWord, size: ui) }
+        let nexts = lanes.map { TableColumns.width(ManagerWords.next($0, now: now), size: ui) }
+        let heads = [kindWord, "Lead", "State", "Next report"].map { TableColumns.width($0, size: xs, weight: 500) }
+        return zip(heads, [topics, leads, states, nexts]).map { max($0, $1.max() ?? 0) + 32 }.reduce(0, +)
+    }
+
+    /// The narrowest the lane's own column wraps to: its widest word with the cell's padding.
+    private var laneRoom: CGFloat {
+        let words = lanes.flatMap { lane in
+            [TableColumns.longestWord(lane.title, size: Tokens.FontSize.fsUi, weight: 500),
+             TableColumns.longestWord(ManagerWords.reason(lane) ?? "", size: Tokens.FontSize.fsXs)]
+        }
+        return (words.max() ?? 0) + 32
+    }
+
+    /// Narrower than the columns need, each lane stacks: its title and reason, then where it belongs, who leads it, its
+    /// state and its next report, so the page never runs past its window.
+    private var stacked: Bool { width > 0 && width < fixedRoom + laneRoom }
+
     var body: some View {
+        Group {
+            if stacked { stackedLanes } else { table }
+        }
+        // The page's width, never more: what the columns need beyond it is theirs to stack (`stacked`).
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: Tokens.Radius.rLg).fill(Palette.surface))
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+    }
+
+    private var stackedLanes: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(lanes.enumerated()), id: \.element.id) { index, lane in
+                VStack(alignment: .leading, spacing: 4) {
+                    laneCell(lane, padded: false)
+                    HStack(spacing: 6) {
+                        topicWords(lane)
+                        Text("\u{B7}")
+                        Text(lane.leadName).lineLimit(1)
+                    }
+                    HStack(spacing: 7) {
+                        ManagerMark(mark: ManagerWords.mark(lane.state))
+                        Text(lane.stateWord).lineLimit(1)
+                        Text("\u{B7}")
+                        Text(ManagerWords.next(lane, now: now)).lineLimit(1)
+                    }
+                }
+                .font(Fonts.sans(Tokens.FontSize.fsSm)).foregroundStyle(Palette.text2)
+                .padding(.horizontal, 16).padding(.vertical, 11)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("manager.lane.\(lane.id)")
+                if index < lanes.count - 1 {
+                    Rectangle().fill(Palette.lineSoft).frame(height: 1)
+                }
+            }
+        }
+    }
+
+    private func topicWords(_ lane: Cockpit.ManagerLane) -> some View {
+        Group {
+            if let topic = lane.topicId {
+                Button { model.navigate(to: .topic(topic)) } label: {
+                    Text(lane.topicName).underline(true, color: Palette.edge2)
+                }
+                .buttonStyle(.plain)
+            } else {
+                Text(lane.topicName.isEmpty ? "Manager" : lane.topicName)
+            }
+        }
+        .lineLimit(1)
+    }
+
+    private var table: some View {
         Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
             GridRow {
                 head("Lane").frame(maxWidth: .infinity, alignment: .leading)
@@ -127,8 +207,6 @@ private struct LanesTable: View {
                 }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: Tokens.Radius.rLg).fill(Palette.surface))
     }
 
     /// A head (`th`): 12 points on the page's 1.45 line, 10 above and below.
@@ -148,7 +226,7 @@ private struct LanesTable: View {
     }
 
     /// The lane's title, which opens it, and the hub's reason under it (`td small`, 2 points down: a parked lane's).
-    private func laneCell(_ lane: Cockpit.ManagerLane) -> some View {
+    private func laneCell(_ lane: Cockpit.ManagerLane, padded: Bool = true) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Button { model.navigate(to: .lane(lane.id)) } label: {
                 Text(lane.title)
@@ -166,7 +244,7 @@ private struct LanesTable: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(.horizontal, 16).padding(.vertical, 11)
+        .padding(.horizontal, padded ? 16 : 0).padding(.vertical, padded ? 11 : 0)
     }
 
     private func topicCell(_ lane: Cockpit.ManagerLane) -> some View {
