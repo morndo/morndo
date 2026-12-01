@@ -107,6 +107,8 @@ enum CommentKeys {
         return responder is NSTextInputClient
     }
 
+    static func controlHasKeyboard(_ responder: NSResponder?, in window: NSWindow?) -> Bool { false }
+
     static func handle(_ event: NSEvent, _ model: AppModel) -> Bool {
         guard !model.paletteOpen, !model.addressSheetOpen, !model.needsAddress, !model.needsSignIn,
               event.modifierFlags.intersection([.command, .control, .option]).isEmpty,

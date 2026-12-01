@@ -80,6 +80,8 @@ final class CommentModel {
     private(set) var recipient: Cockpit.Actor?
     private(set) var sending = false
     private(set) var failure: String?
+    /// What failed when no box is open to say it (after Resolve closed it): a note on the page.
+    private(set) var note: String?
     private(set) var selection: CommentSelection?
     /// The comment just resolved, while its note offers Undo.
     private(set) var undo: Cockpit.CommentId?
@@ -340,6 +342,7 @@ final class CommentModel {
     var canSend: Bool { !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !sending }
 
     func dismissFailure() { failure = nil }
+    func dismissNote() { note = nil }
 
     // MARK: Words
 
@@ -551,6 +554,9 @@ final class CommentModel {
 
 /// The words a thread is shown with.
 enum CommentThreadWords {
+    /// What a comment on words that changed says, and the words it was made on.
+    static func changedWords(_ thread: Cockpit.CommentView) -> (says: String, quote: String)? { nil }
+
     enum State: Equatable, Sendable {
         case waiting(for: String)
         case answered(by: String)
