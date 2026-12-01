@@ -151,7 +151,7 @@ final class CommentModeTests: XCTestCase {
         let target = items.first?["target"] as? [String: Any]
         XCTAssertEqual(target?["kind"] as? String, "item")
         XCTAssertEqual((target?["item"] as? [String: Any])?["id"] as? String, "Brightmoor Retail")
-        XCTAssertEqual((items.first?["recipient"] as? [String: Any])?["id"] as? String, "call-prep")
+        XCTAssertEqual((items.first?["recipient"] as? [String: Any])?["id"] as? String, "partner-calls", "the lane the deal sits on, as the hub names the recipient")
         // The item carries its count.
         waitText(app.el("comment.pin.item.deal.Brightmoor Retail"), contains: "2")
     }
@@ -170,7 +170,10 @@ final class CommentModeTests: XCTestCase {
         waitText(app.el("comment.box.title"), contains: "Section \u{B7} Funnel")
         waitText(app.el("comment.box.to"), contains: "Manager")
         app.el("comment.box.to").click()
-        let sender = app.el("comment.box.to.sender")
+        // The menu offers what the hub takes: the Manager and the page's lanes, never an agent's own id.
+        waitExists(app.el("comment.box.to.manager"))
+        XCTAssertFalse(app.el("comment.box.to.sender").exists, "an agent's id is not a recipient the hub takes")
+        let sender = app.el("comment.box.to.outreach-wave-2")
         waitExists(sender)
         sender.click()
         waitText(app.el("comment.box.to"), contains: "Sender")
@@ -180,7 +183,7 @@ final class CommentModeTests: XCTestCase {
         app.el("comment.box.send").click()
         waitText(app.el("comment.box.sent"), contains: "Sent to Sender")
         let items = try await CommentsOnStandin(base: gtm).wait("partnerships") { $0.count == 1 }
-        XCTAssertEqual((items.first?["recipient"] as? [String: Any])?["id"] as? String, "sender")
+        XCTAssertEqual((items.first?["recipient"] as? [String: Any])?["id"] as? String, "outreach-wave-2")
         XCTAssertEqual((items.first?["target"] as? [String: Any])?["sectionId"] as? String, "funnel")
         // Sender's answer comes after a moment: the section's count is the thread's two messages.
         waitText(app.el("comment.count.section.funnel"), contains: "2", timeout: 10)
@@ -485,6 +488,52 @@ final class CommentModeTests: XCTestCase {
         let target = items.first?["target"] as? [String: Any]
         XCTAssertEqual((target?["item"] as? [String: Any])?["kind"] as? String, "blocker")
         XCTAssertEqual((target?["words"] as? [String: Any])?["field"] as? String, "detail")
-        XCTAssertEqual((items.first?["recipient"] as? [String: Any])?["id"] as? String, "builder")
+        XCTAssertEqual((items.first?["recipient"] as? [String: Any])?["id"] as? String, "red-main")
+    }
+
+    /// With the chat open behind the Comments panel, the first press of Chat shows the chat.
+    @MainActor func testTheFirstPressOfChatWithTheChatBehindThePanelShowsTheChat() async throws {
+        let gtm = try await Pool.fresh("gtm")
+        let standin = CommentsOnStandin(base: gtm)
+        try await standin.create(brightmoor, text: "Find out who owns partners there before the call.")
+        let app = launch(gtm)
+        openPartnerships(app)
+        app.el("toolbar.chat").click()
+        waitExists(app.el("chat.panel"))
+        let count = app.el("toolbar.comment.count")
+        waitText(count, contains: "1")
+        count.click()
+        waitExists(app.el("comment.panel"))
+        app.el("toolbar.chat").click()
+        waitExists(app.el("chat.panel"))
+        waitGone(app.el("comment.panel"))
+        XCTAssertEqual(app.el("toolbar.chat").value as? String, "open", "the first press showed the chat; it did not close it")
+    }
+
+    /// Full Keyboard Access, on for this app only (its own launch argument; the system's setting is not touched): when
+    /// a control of the box has the keyboard, Tab and Space are the control's. Tab from the comment's field goes to the
+    /// To chip, and Space opens its menu, where the mode would have taken Space for the target the keyboard is on.
+    @MainActor func testWithFullKeyboardAccessAControlOfTheBoxKeepsTabAndSpace() async throws {
+        let gtm = try await Pool.fresh("gtm")
+        let app = XCUIApplication()
+        app.launchArguments = ["--hub-url", gtm.absoluteString, "--window-size", "1440x900", "--reset-state",
+                               "--defaults-suite", "com.morndo.Morndo.ui-tests", "-AppleKeyboardUIMode", "2"]
+        app.launchInForeground()
+        openPartnerships(app)
+        app.typeKey("c", modifierFlags: [])
+        waitExists(app.el("comment.bar"))
+        waitExists(app.el("comment.badge"))
+        app.typeKey(.return, modifierFlags: [])
+        waitExists(app.el("comment.box"))
+        let field = app.el("comment.box.field")
+        field.typeText("Who owns partners there?")
+        app.typeKey(.tab, modifierFlags: [])
+        let chip = app.el("comment.box.to")
+        XCTAssertTrue(chip.waitForExistence(timeout: 4))
+        XCTAssertTrue((chip.value(forKey: "hasKeyboardFocus") as? Bool) == true,
+                      "Full Keyboard Access took Tab to the To chip")
+        app.typeKey(" ", modifierFlags: [])
+        waitExists(app.el("comment.box.to.manager"))
+        XCTAssertEqual(app.el("comment.box.field").value as? String, "Who owns partners there?", "the draft stays")
     }
 }
