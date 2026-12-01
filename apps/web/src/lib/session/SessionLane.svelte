@@ -2,7 +2,7 @@
   import { tick } from "svelte";
   import ArrowLeft from "@lucide/svelte/icons/arrow-left";
   import type { LaneView } from "@morndo/cockpit-api";
-  import type { EventEnvelope, ScreenSnapshot, SessionSnapshot, SessionState } from "@morndo/session-api";
+  import type { EventEnvelope, PendingAction, ScreenSnapshot, SessionSnapshot, SessionState } from "@morndo/session-api";
   import { api, ApiError } from "../api.ts";
   import TerminalView from "../desktop/TerminalView.svelte";
   import { followKeyboard } from "../phone/chat/keyboard.ts";
@@ -33,8 +33,28 @@
   let snapshots = 0;
   let rows = $state.raw<SessionRow[]>([]);
   const grouped = $derived(groupSessionRows(rows));
-  let actions = $state.raw<SessionSnapshot["pendingActions"]>([]);
-  let notes = $state.raw<{ id: string; words: string }[]>([]);
+  type RequestRow = { id: string; after: string | null } & ({ action: PendingAction } | { words: string });
+  let requests = $state.raw<RequestRow[]>([]);
+  const requestsByItem = $derived.by(() => {
+    const placed = new Map<string | null, RequestRow[]>();
+    if (requests.length === 0) return placed;
+    // Older pages can turn an orphaned item into a tool's child. Keep its request after the visible group.
+    const roots = new Set(grouped.map(group => group.row.item.itemId));
+    const anchor = new Map<string, string | null>();
+    let root: string | null = null;
+    for (const { item } of rows) {
+      if (roots.has(item.itemId)) root = item.itemId;
+      anchor.set(item.itemId, root);
+    }
+    for (const request of requests) {
+      const after = request.after === null ? null : anchor.get(request.after);
+      if (after === undefined) continue;
+      const at = placed.get(after);
+      if (at) at.push(request);
+      else placed.set(after, [request]);
+    }
+    return placed;
+  });
   let older = $state(false);
   let paging = $state(false);
   let expanding = $state.raw<ReadonlySet<string>>(new Set());
@@ -80,7 +100,11 @@
   }
 
   function waitingOnNamed(): boolean {
-    return !!actionId && actions.some(action => action.actionId === actionId) && focusedAction !== actionId;
+    return !!actionId && hasRequest(actionId) && focusedAction !== actionId;
+  }
+
+  function hasRequest(id: string): boolean {
+    return requests.some(request => request.id === id && "action" in request);
   }
 
   function pinEnd() {
@@ -100,7 +124,8 @@
     lifeState = snapshot.session.state;
     cwd = snapshot.session.cwd;
     rows = sessionRows(snapshot.items);
-    actions = snapshot.pendingActions;
+    const after = rows.at(-1)?.item.itemId ?? null;
+    requests = snapshot.pendingActions.map(action => ({ id: action.actionId, after, action }));
     older = snapshot.olderItems ?? false;
     paging = false;
     expanding = new Set();
@@ -116,15 +141,20 @@
     switch (event.type) {
       case "state": lifeState = event.state; break;
       case "exited": if (lifeState !== "failed") lifeState = "exited"; break;
-      case "action.requested":
-        actions = [...actions.filter(action => action.actionId !== event.action.actionId), event.action];
+      case "action.requested": {
+        const action = event.action;
+        const id = action.actionId;
+        const index = requests.findIndex(request => request.id === id);
+        requests = index === -1
+          ? [...requests, { id, after: rows.at(-1)?.item.itemId ?? null, action }]
+          : requests.map(request => request.id === id ? { id, after: request.after, action } : request);
         pinEnd();
         break;
+      }
       case "action.resolved":
-        actions = actions.filter(action => action.actionId !== event.actionId);
-        if (!notes.some(note => note.id === event.actionId)) {
-          notes = [...notes, { id: event.actionId, words: resolutionNote(event.by, event.resolution) }];
-        }
+        requests = requests.map(request => request.id === event.actionId && "action" in request
+          ? { id: request.id, after: request.after, words: resolutionNote(event.by, event.resolution) }
+          : request);
         break;
       case "output":
         if (session?.engine === "pty") updateTerminal({ kind: "output", data: event.data });
@@ -147,8 +177,7 @@
     relay = null;
     attached = false;
     rows = [];
-    actions = [];
-    notes = [];
+    requests = [];
     cwd = null;
     titleOpen = false;
     older = false;
@@ -181,7 +210,7 @@
             lifeState = null;
             attached = false;
             rows = [];
-            actions = [];
+            requests = [];
             resetTerminal(null);
           }
           if (next === "signedOut") onSignedOut?.();
@@ -205,7 +234,7 @@
 
   $effect(() => {
     const target = actionId;
-    const available = target && actions.some(action => action.actionId === target);
+    const available = target && hasRequest(target);
     if (!target) { focusedAction = null; return; }
     if (!available || focusedAction === target || !scroller) return;
     void tick().then(() => {
@@ -260,6 +289,18 @@
   }
 </script>
 
+{#snippet requestRows(after: string | null)}
+  {#each requestsByItem.get(after) ?? [] as request (request.id)}
+    {#if "words" in request}
+      <p class="resolution" role="status">{request.words}</p>
+    {:else if relay && session}
+      <article class="request" tabindex="-1" data-action-id={request.id} aria-label="Pending request">
+        <SessionRequest action={request.action} {relay} sessionId={session.sessionId} connected={status === "live"} />
+      </article>
+    {/if}
+  {/each}
+{/snippet}
+
 <section class="session-lane" class:mobile={!!onBack} bind:this={region} aria-label="Session lane">
   <header class="lane-heading">
     {#if onBack}<button type="button" class="back" aria-label="Back to chats" onclick={onBack}><ArrowLeft size={20} /></button>{/if}
@@ -293,18 +334,10 @@
             {paging ? "Loading earlier messages…" : "Load earlier messages"}
           </button>
         {/if}
+        {@render requestRows(null)}
         {#each grouped as group (group.row.item.itemId)}
-          <SessionEntry {group} {cwd} loading={expanding} {loadFull} />
-        {/each}
-        {#each actions as action (action.actionId)}
-          {#if relay && session}
-            <article class="request" tabindex="-1" data-action-id={action.actionId} aria-label="Pending request">
-              <SessionRequest {action} {relay} sessionId={session.sessionId} />
-            </article>
-          {/if}
-        {/each}
-        {#each notes as note (note.id)}
-          <p class="resolution" role="status">{note.words}</p>
+          <SessionEntry {group} {cwd} crew={view?.crew} loading={expanding} {loadFull} />
+          {@render requestRows(group.row.item.itemId)}
         {/each}
       </div>
     {/if}

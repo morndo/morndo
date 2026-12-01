@@ -12,7 +12,7 @@
   import { cardOf } from "@morndo/domain";
   import type { LiveFeed } from "../feed.svelte.ts";
   import type { CatchUpSession } from "../catchup/session.svelte.ts";
-  import { OFFLINE_DECISION, PASSKEY_UNFINISHED, REFUSALS, type DecisionItem } from "../desktop/decisions.ts";
+  import { isSessionAsk, OFFLINE_DECISION, PASSKEY_UNFINISHED, REFUSALS, type DecisionItem } from "../desktop/decisions.ts";
   import { againLabel } from "../catchup/answer.ts";
   import { heroTime, horizon, keptForLater, timeLabel, untilLabel, type Row } from "./horizon.ts";
   import { actions, brief } from "./brief.ts";
@@ -99,6 +99,7 @@
   {@const isKept = d ? kept.has(d.id) : false}
   {@const ownWords = acts.some(a => a.kind === "words") && !isKept}
   {@const said = d?.context && d.contextKind === "markdown" ? d.context : null}
+  {@const sessionAsk = isSessionAsk(d)}
   {@const hasMore = !!b && d !== null && !d.brief && (!!b.more.text || !!said || !!b.more.link || !!b.more.ifNoAnswer || !!b.more.recommendation || ownWords)}
   <li class="ev" class:you={r.needsYou} data-row={r.key} data-needs={r.needsYou ? "you" : "without-you"} data-kind={d ? (d.need === "time" ? "task" : "decision") : r.item ? "answered" : "agent"}>
     {#if r.at === null}
@@ -124,6 +125,7 @@
         {#if !pending.sending}<button class="pbtn small" onclick={() => quick.undo(d.id)}>Undo</button>{/if}
       </div>
     {:else if d}
+      {#if said && d.brief && sessionAsk}<div class="md ctx">{@html renderMarkdown(said, { literalHtml: true })}</div>{/if}
       {#if failed}<p class="err" role="alert">{failed.text}</p>{/if}
       {#if note[d.id]}<p class="err" role="alert">{note[d.id]}</p>{/if}
       {#if paused(d)}<p class="note paused">{paused(d)}</p>{/if}
@@ -159,7 +161,7 @@
         <div class="more">
           {#if b.more.text}<p class="long">{b.more.text}</p>{/if}
           <!-- The manager's message that asked it (untrusted text): rendered and sanitized, as on the decision card. -->
-          {#if said}<div class="md ctx">{@html renderMarkdown(said)}</div>{/if}
+          {#if said}<div class="md ctx">{@html renderMarkdown(said, { literalHtml: sessionAsk })}</div>{/if}
           {#if b.more.recommendation}<p><b>Recommended:</b> {b.more.recommendation}</p>{/if}
           {#if b.more.ifNoAnswer}<p><b>{d.need === "time" ? "If you don't get to it:" : "If you don't answer:"}</b> {b.more.ifNoAnswer.replace(/\.?$/, ".")}</p>{/if}
           {#if b.more.link}<a class="pbtn small link" href={b.more.link} target="_blank" rel="noopener noreferrer"><ExternalLink size={16} />Open the link</a>{/if}

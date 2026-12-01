@@ -5,9 +5,9 @@
   // options are big buttons, and "Answer in my own words" is a button of its own under them, never a small link. A tap
   // says "Answered: …" with Undo for 5 seconds before it goes (CatchUp.svelte holds the window). A decision is never
   // marked read; one that closed elsewhere, or that the hub refuses, says so here and nothing is answered (E8–E11).
-  import { isSessionLaneId } from "@morndo/protocol";
   import { sessionLaneHref, useSessionLaneLink } from "../session/lane-location.svelte.ts";
   import { plain } from "../session/plain.ts";
+  import SessionMarkdown from "../session/SessionMarkdown.svelte";
   import Star from "@lucide/svelte/icons/star";
   import Clock from "@lucide/svelte/icons/clock";
   import SquareTerminal from "@lucide/svelte/icons/square-terminal";
@@ -17,7 +17,7 @@
   import ExternalLink from "@lucide/svelte/icons/external-link";
   import { cardOf } from "@morndo/domain";
   import { renderMarkdown } from "../markdown.ts";
-  import { REFUSALS, ago, deliveryLine, standingLine, type DecisionItem } from "../desktop/decisions.ts";
+  import { REFUSALS, ago, deliveryLine, isSessionAsk, standingLine, type DecisionItem } from "../desktop/decisions.ts";
   import { DELIVERED, MAY_HAVE_BEEN, QUEUED } from "../queue-words.ts";
   import { byLabel } from "./horizon.ts";
   import { actions, brief, due } from "./brief.ts";
@@ -45,7 +45,8 @@
   const open = $derived(item?.status === "open");
   const canAnswer = $derived(!!item && open && item.answerable === null && !answering);
   const askerName = $derived(item ? (item.asker.kind === "manager" ? "Manager" : item.asker.name) : "");
-  const sessionAsk = $derived(!!item && (!!item.laneId || (item.asker.workerId !== null && isSessionLaneId(item.asker.workerId))));
+  const sessionAsk = $derived(isSessionAsk(item));
+  const plan = $derived(sessionAsk && item?.contextKind === "markdown" ? item.context : null);
   const dueText = $derived(item?.deadline == null ? null : item.deadline <= now ? due(item.deadline, now) : `due ${byLabel(item.deadline, now).replace(/^by (the )?/, "")}`);
   const b = $derived(item ? brief(item, now) : null);
   const compact = $derived(item?.brief ? cardOf(item) : null);
@@ -59,7 +60,7 @@
   // With options, the recommended one is marked on its button; the reason for it waits behind More, so the options and
   // his own words fit on the card (and the kicker already says when it is due).
   const marked = $derived(acts.some(a => a.kind === "option" && a.recommended));
-  const hasMore = $derived(!compact && !!b && (!!b.more.text || !!b.more.link || !!item?.context || (marked && !!b.more.recommendation)));
+  const hasMore = $derived(!compact && !!b && (!!b.more.text || !!b.more.link || (!!item?.context && !plan) || (marked && !!b.more.recommendation)));
   const sentenceCase = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
   const left = $derived(answering ? Math.max(0, Math.ceil((answering.commitAt - now) / 1000)) : 0);
   // An answer for the manager in the fleet's queue (fleet-clients §9.1, E13): where it stands until it is in the conversation.
@@ -132,11 +133,12 @@
       <div class="why">
         {#if marked && b.more.recommendation}<p><b>Why it recommends “{plain(item?.options[0]?.label ?? "")}”:</b> {b.more.recommendation}</p>{/if}
         {#if b.more.text}<p class="long">{b.more.text}</p>{/if}
-        {#if item?.context}<div class="md">{@html renderMarkdown(item.context)}</div>{/if}
+        {#if item?.context && !plan}<div class="md">{@html renderMarkdown(item.context)}</div>{/if}
         {#if b.more.link}<a class="pbtn small link" href={b.more.link} target="_blank" rel="noopener noreferrer"><ExternalLink size={16} />Open the link</a>{/if}
       </div>
     {/if}
   {/if}
+  {#if plan}<SessionMarkdown text={plan} />{/if}
 
   {#if item && open && ((item.recommendation && !marked) || item.ifNoAnswer)}
     <div class="rec">

@@ -24,6 +24,8 @@ type Conn = { socket: Socket; name: string };
 export type FakeSessiond = {
   socketPath: string;
   calls: DaemonCall[];
+  /** The calls carried out. A repeat of a key the fake has seen (protocol 1.5 and later) is answered, not carried out. */
+  acted: DaemonCall[];
   dials: number;
   version: string;
   itemText: string;
@@ -39,6 +41,10 @@ export type FakeSessiond = {
   dropAfterNext(method: string): void;
   /** The next call of `method` is never answered (and never carried out). */
   stallNext(method: string): void;
+  /** The next call of `method` is carried out and never answered. */
+  swallowNext(method: string): void;
+  /** The next call of `method` is carried out at once and answered after `ms`. */
+  delayNext(method: string, ms: number): void;
   /** Runs before the next call of `method` is answered, refused or dropped, with its params. */
   beforeNext(method: string, f: (params: Record<string, unknown>) => void): void;
   push(sessionId: string, event: Record<string, unknown>): number;
@@ -46,6 +52,8 @@ export type FakeSessiond = {
 };
 
 const PROTOCOL = "1.3.0";
+// From this protocol on, the acting calls take an idempotency key: a repeat answers the first outcome.
+const KEYED = /^1\.(?:[5-9]|\d{2,})\./;
 
 function write(socket: Socket, value: unknown) {
   socket.write(`${JSON.stringify(value)}\n`);
@@ -58,11 +66,14 @@ function info(s: Session) {
   };
 }
 
-export async function startFakeSessiond(socketPath: string, o: { refuse?: boolean; version?: string } = {}): Promise<FakeSessiond> {
+export async function startFakeSessiond(socketPath: string, o: { refuse?: boolean; version?: string; protocol?: string } = {}): Promise<FakeSessiond> {
   mkdirSync(dirname(socketPath), { recursive: true, mode: 0o700 });
   rmSync(socketPath, { force: true });
   const version = o.version ?? "9.9.9-test";
+  const protocol = o.protocol ?? PROTOCOL;
+  const keyed = KEYED.test(protocol);
   const calls: DaemonCall[] = [];
+  const acted: DaemonCall[] = [];
   const names: string[] = [];
   const conns = new Set<Conn>();
   const sessions = new Map<string, Session>();
@@ -71,13 +82,17 @@ export async function startFakeSessiond(socketPath: string, o: { refuse?: boolea
   const drop = new Set<string>();
   const dropAfter = new Set<string>();
   const stall = new Set<string>();
+  const swallow = new Set<string>();
+  const delay = new Map<string, number>();
+  // Outcomes by method and key, kept as the daemon keeps them: the first answer to a key is every repeat's answer.
+  const outcomes = new Map<string, unknown>();
   const before = new Map<string, (params: Record<string, unknown>) => void>();
   let dials = 0;
   let closed = false;
   let afterReply: (() => void) | null = null;
   let server!: Server;
   const api: FakeSessiond = {
-    socketPath, calls, get dials() { return dials; }, set dials(n) { dials = n; }, version,
+    socketPath, calls, acted, get dials() { return dials; }, set dials(n) { dials = n; }, version,
     itemText: "hello from the session", snapshotBytes: 0, resyncOnSubscribe: false,
     openNames: () => [...conns].filter(c => !c.socket.destroyed).map(c => c.name),
     names: () => [...names],
@@ -86,6 +101,8 @@ export async function startFakeSessiond(socketPath: string, o: { refuse?: boolea
     dropNext: method => { drop.add(method); },
     dropAfterNext: method => { dropAfter.add(method); },
     stallNext: method => { stall.add(method); },
+    swallowNext: method => { swallow.add(method); },
+    delayNext: (method, ms) => { delay.set(method, ms); },
     beforeNext: (method, f) => { before.set(method, f); },
     push(sessionId, event) {
       const s = sessions.get(sessionId);
@@ -146,17 +163,39 @@ export async function startFakeSessiond(socketPath: string, o: { refuse?: boolea
       conn.name = typeof client?.name === "string" ? client.name : "";
       names.push(conn.name);
     }
-    calls.push({ method, params, id, by: conn.name });
+    const call = { method, params, id, by: conn.name };
+    calls.push(call);
     if (id === null) return;
     const first = before.get(method);
     if (first) { before.delete(method); first(params); }
+    // A repeat of a key the fake has carried out: the first outcome, and nothing is done again.
+    const keyName = keyed && typeof params.idempotencyKey === "string" ? `${method}\n${params.idempotencyKey}` : null;
+    if (keyName !== null && outcomes.has(keyName)) { write(conn.socket, { jsonrpc: "2.0", id, result: outcomes.get(keyName) }); return; }
     if (stall.delete(method)) return;
     if (drop.delete(method)) { conn.socket.destroy(); return; }
-    if (dropAfter.delete(method)) { dispatch(conn, method, params); conn.socket.destroy(); return; }
+    if (dropAfter.delete(method)) { carry(conn, call, keyName); conn.socket.destroy(); return; }
     const error = fail.get(method);
     if (error) { fail.delete(method); write(conn.socket, { jsonrpc: "2.0", id, error }); return; }
     afterReply = null;
-    const result = dispatch(conn, method, params);
+    const result = carry(conn, call, keyName);
+    if (swallow.delete(method)) return;
+    const wait = delay.get(method);
+    if (wait !== undefined) {
+      delay.delete(method);
+      setTimeout(() => { if (!conn.socket.destroyed) answer(conn, id, result); }, wait);
+      return;
+    }
+    answer(conn, id, result);
+  }
+
+  function carry(conn: Conn, call: DaemonCall, keyName: string | null): unknown {
+    const result = dispatch(conn, call.method, call.params);
+    acted.push(call);
+    if (keyName !== null && !(result instanceof Error)) outcomes.set(keyName, result);
+    return result;
+  }
+
+  function answer(conn: Conn, id: number, result: unknown) {
     if (result instanceof Error) write(conn.socket, { jsonrpc: "2.0", id, error: { code: -32602, message: result.message } });
     else {
       write(conn.socket, { jsonrpc: "2.0", id, result });
@@ -168,7 +207,7 @@ export async function startFakeSessiond(socketPath: string, o: { refuse?: boolea
 
   function dispatch(conn: Conn, method: string, params: Record<string, unknown>): unknown {
     if (method === "initialize") {
-      return { protocolVersion: PROTOCOL, engines: ["claude", "pty"], server: { name: "morndo-sessiond", version } };
+      return { protocolVersion: protocol, engines: ["claude", "pty"], server: { name: "morndo-sessiond", version } };
     }
     if (method === "session.list") return { sessions: [...sessions.values()].map(info) };
     if (method === "session.create") {

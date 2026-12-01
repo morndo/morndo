@@ -65,6 +65,26 @@ describe("the manager's deliveries", () => {
     expect(store.managerDeliveriesWithPrefix("hub:answer:ny-7:m1:").map(r => r.deliveryId)).toHaveLength(3);
     expect(store.commandDeliveriesOf("ep1", T0).map(r => r.deliveryId)).toEqual(["hub:ep1:r9"]);
   });
+  it("every final state clears the text at once and keeps its length and hash (E9)", () => {
+    for (const state of ["delivered", "uncertain", "given_up"] as const) {
+      const id = `hub:ep1:${state}`;
+      store.saveManagerDelivery(row({ deliveryId: id, kind: "command", escalationId: null, ask: null, choice: null, requestId: state, body: "made-up words" }));
+      store.setManagerDeliveryState(id, state, T0 + 9);
+      const raw = store.db.prepare("SELECT body, body_len, body_digest FROM manager_deliveries WHERE delivery_id = ?").get(id) as { body: string | null; body_len: number | null; body_digest: string | null };
+      expect(raw.body, state).toBeNull();
+      expect(raw.body_len, state).toBe("made-up words".length);
+      expect(raw.body_digest, state).toMatch(/^[0-9a-f]{64}$/);
+    }
+  });
+  it("a row already left final with its text is cleared when the store opens", () => {
+    store.saveManagerDelivery(row({ deliveryId: "hub:ep1:old", kind: "command", escalationId: null, ask: null, choice: null, requestId: "old", body: "made-up words", state: "uncertain" }));
+    store.saveManagerDelivery(row({ deliveryId: "hub:ep1:live", kind: "command", escalationId: null, ask: null, choice: null, requestId: "live", body: "still to send", state: "queued" }));
+    store.close();
+    store = new Store(dir);
+    const old = store.db.prepare("SELECT body, body_len FROM manager_deliveries WHERE delivery_id = 'hub:ep1:old'").get() as { body: string | null; body_len: number | null };
+    expect(old).toEqual({ body: null, body_len: "made-up words".length });
+    expect(store.managerDelivery("hub:ep1:live")?.body).toBe("still to send");
+  });
   it("prunes what changed before a time; drops one row", () => {
     store.saveManagerDelivery(row({ state: "delivered", updatedAt: T0 }));
     store.saveManagerDelivery(row({ deliveryId: "hub:ep1:r9", kind: "command", requestId: "r9", updatedAt: T0 + 100 }));

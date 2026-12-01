@@ -10,9 +10,9 @@
   // An answer that may have been typed (the hub's 409 "uncertain": the manager's machine may have typed it; or no answer
   // of the hub's own) keeps its body and request id, and Check again (Try again) sends exactly those again: the hub
   // asks that machine and never types it twice (fleet core §3.1, §7).
-  import { isSessionLaneId } from "@morndo/protocol";
   import { sessionLaneHref, useSessionLaneLink } from "../session/lane-location.svelte.ts";
   import { plain } from "../session/plain.ts";
+  import SessionMarkdown from "../session/SessionMarkdown.svelte";
   import CalendarClock from "@lucide/svelte/icons/calendar-clock";
   import CheckCheck from "@lucide/svelte/icons/check-check";
   import CircleCheckBig from "@lucide/svelte/icons/circle-check-big";
@@ -28,7 +28,7 @@
   import AnswerFooter from "./AnswerFooter.svelte";
   import { AnswerSession } from "./answer-session.svelte.ts";
   import type { AnswerBody, AnswerProblem } from "./answer-session.ts";
-  import { ago, deliveryLine, dueLabel, REFUSALS, urgency, type DecisionItem } from "./decisions.ts";
+  import { ago, deliveryLine, dueLabel, isSessionAsk, REFUSALS, urgency, type DecisionItem } from "./decisions.ts";
   import { CLOSED, current, noteIdOfAsk, shownFor, validUntil, type CodeOutcome, type Reveal } from "./memory-code.ts";
   import { DELIVERED, MAY_HAVE_BEEN, QUEUED } from "../queue-words.ts";
   import { clock } from "./grouping.ts";
@@ -68,7 +68,7 @@
   // Picking an option opens the confirmation inside the card: keep it in view (the chat may have it at the bottom edge).
   $effect(() => { if (session.mode !== "idle") requestAnimationFrame(() => root?.querySelector(".confirm")?.scrollIntoView({ block: "nearest" })); });
   const showTitle = $derived(!(view.context ?? "").includes(view.title.slice(0, 48)));
-  const sessionAsk = $derived(Boolean(item.laneId) || (view.asker.workerId !== null && isSessionLaneId(view.asker.workerId)));
+  const sessionAsk = $derived(isSessionAsk(view));
   const byline = $derived([
     sessionAsk ? `${view.asker.name} asks you` : asker,
     sessionAsk ? item.project : null,
@@ -162,6 +162,8 @@
     <!-- What it will run, as the phone card shows it: a session permission's input, whole, above its Allow and Deny
          (hub relay round 08). -->
     <pre class="screen input" data-shown-input>{view.context}</pre>
+  {:else if sessionAsk && view.contextKind === "markdown" && view.context}
+    <div class="plan"><SessionMarkdown text={view.context} /></div>
   {/if}
   {#if item.status === "open" && view.notice}<p class="sub" role="status">{view.notice}</p>{/if}
   {#if open && session.stale}
@@ -372,5 +374,5 @@
   .memcode p { margin: 0; font: 400 13px/18px var(--font); color: var(--muted); }
   .memcode .how { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
   .memcode .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-  .actions, .state, .err, .note, .chat, .readonly, .screen, .restated, .memcode { position: relative; z-index: 1; }
+  .actions, .state, .err, .note, .chat, .readonly, .screen, .plan, .restated, .memcode { position: relative; z-index: 1; }
 </style>

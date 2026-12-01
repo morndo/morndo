@@ -144,6 +144,11 @@ const wordsOnly = item("ny-401", {
 });
 // A brief that keeps the asker's own message and the list's link (a new version, so the session takes it as its own).
 const withAsker = item("d-7", { version: "v2", context: "The manager's button said: **ship it**", contextKind: "markdown", link: "https://example.com/ledger-row" });
+const PLAN_COMMENT = "<!-- Update the sample index too. -->";
+const sessionPlan = item("q-demo-plan", {
+  asker: { kind: "worker", name: "Harbour", workerId: "harbor.session.b7e1c4a0-2d3f-4b5a-9c6d-7e8f9012ab34" },
+  context: `1. Update the sample.\n\n${PLAN_COMMENT}`,
+});
 
 const noop = "() => {}";
 const PAGE = `<!doctype html><html><head><meta charset="utf-8"></head><body>
@@ -167,7 +172,10 @@ const PAGE = `<!doctype html><html><head><meta charset="utf-8"></head><body>
   const free = ${JSON.stringify(free)};
   const plain = ${JSON.stringify(plain)};
   const refused = ${JSON.stringify(refused)};
-  mount(SheetHarness, { target: document.getElementById("sheet"), props: { initial: spend, now: ${NOW} } });
+  const search = new URLSearchParams(location.search);
+  const plan = ${JSON.stringify(sessionPlan)};
+  const initial = search.has("plan") ? plan : spend;
+  mount(SheetHarness, { target: document.getElementById("sheet"), props: { initial, now: ${NOW} } });
   const card = (id, item) => mount(DecisionCard, { target: document.getElementById(id), props: {
     item, primed: true, index: 1, of: 1, now: ${NOW}, answering: null, refusal: null, note: null,
     onPick: async () => false, onUndo: ${noop}, onVerifyAgain: ${noop}, onTryAgain: ${noop}, onScreen: ${noop}, onNext: ${noop},
@@ -178,7 +186,8 @@ const PAGE = `<!doctype html><html><head><meta charset="utf-8"></head><body>
   card("plain", plain);
   card("refused", refused);
   const quick = new QuickAnswers(async () => ({ ok: true }));
-  const feed = { decisions: [spend, free, plain], workers: [], status: "live", primed: true, caughtUpAt: null };
+  const decisions = search.has("plan-today") ? [{ ...plan, brief: null }] : [spend, free, plain];
+  const feed = { decisions, workers: [], status: "live", primed: true, caughtUpAt: null };
   const catchup = { later: {}, cards: [], count: 0 };
   mount(Today, { target: document.getElementById("today"), props: {
     feed, session: catchup, quick, verifiedFresh: false, verify: async () => (globalThis.__passkeyOk !== false),
@@ -192,7 +201,32 @@ let tab: Page;
 beforeAll(async () => { web = await startWeb(PAGE); }, 60_000);
 afterAll(async () => { await web?.close(); });
 
+it("shows the session plan's literal comment in Today’s More", { timeout: 40_000 }, async () => {
+  const page = await web.browser.newPage({ viewport: { width: 390, height: 844 } });
+  try {
+    await page.goto(`${web.url}?plan-today`);
+    await page.waitForFunction(() => (globalThis as { __ready?: boolean }).__ready === true);
+    await page.evaluate(() => document.querySelector("dialog")?.close());
+    const row = page.locator('[data-row="d:q-demo-plan"]');
+    await row.getByRole("button", { name: "More" }).click();
+    expect(await row.getByText(PLAN_COMMENT, { exact: true }).isVisible()).toBe(true);
+  } finally {
+    await page.close();
+  }
+});
+
 describe("the phone brief sheet", () => {
+  it("shows the session plan's literal comment with a structured brief", { timeout: 40_000 }, async () => {
+    const page = await web.browser.newPage({ viewport: { width: 390, height: 844 } });
+    try {
+      await page.goto(`${web.url}?plan`);
+      await page.getByRole("dialog").getByRole("heading", { name: "From the asker" }).waitFor();
+      expect(await page.getByRole("dialog").getByText(PLAN_COMMENT, { exact: true }).isVisible()).toBe(true);
+    } finally {
+      await page.close();
+    }
+  });
+
   it("opens per factor, with a 48px footer, and Back is history", async () => {
     const context = await web.browser.newContext({ viewport: { width: 390, height: 844 } });
     tab = await context.newPage();

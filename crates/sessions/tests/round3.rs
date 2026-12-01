@@ -43,6 +43,7 @@ fn info() -> SessionInfo {
         claude: None,
         account: None,
         waiting_since: None,
+        record_error: None,
     }
 }
 
