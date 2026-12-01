@@ -4,7 +4,8 @@
 import { vi, type MockInstance } from "vitest";
 import { FleetClient } from "@morndo/fleet-client";
 
-export type FleetCall = { node: string; op: string; args: Record<string, unknown>; key: string | undefined };
+// `person` is the client the op was sent as: the owner's id for the owner, a member's person id for a member (A6).
+export type FleetCall = { node: string; op: string; args: Record<string, unknown>; key: string | undefined; person?: string };
 type Stream = Parameters<FleetClient["sessions"]>[0];
 
 export type SessionFleet = {
@@ -63,7 +64,7 @@ export function fakeSessionFleet(o: { node?: string; sessions?: { sessionId: str
     return { close: () => {}, lastSeq: () => null };
   }));
   spies.push(vi.spyOn(FleetClient.prototype, "sessionOp").mockImplementation(async (target, op, args, opts) => {
-    const call: FleetCall = { node: "node" in target ? target.node : "?", op, args: isRecord(args) ? { ...args } : {}, key: opts.key };
+    const call: FleetCall = { node: "node" in target ? target.node : "?", op, args: isRecord(args) ? { ...args } : {}, key: opts.key, person: opts.personId };
     calls.push(call);
     return await answer(call);
   }));

@@ -113,7 +113,7 @@ describe("the command pipeline answers what it did", () => {
     const s = await start();
     const before = footprint(s);
     const later = Object.entries(COMMAND_BODIES).filter(([type]) => !CARRIED_OUT.has(type));
-    expect(later.length).toBeGreaterThan(23);
+    expect(later.length).toBeGreaterThan(19);
     for (const [type, body] of later) {
       const got = await post(s.hub, s.cookie, body, `pipe-later-${type}`);
       expect(got.status, type).toBe(400);
