@@ -272,7 +272,7 @@ export class CockpitCommands {
         filingModule = checked.topic.module;
       }
       const person = owner(this.#o.ownerName());
-      if (topic !== null && typeof body.leadId === "string" && body.leadId !== OWNER_ID) {
+      if (typeof body.leadId === "string" && body.leadId !== OWNER_ID) {
         return this.#o.store.person(body.leadId)
           ? problem(403, "forbidden", "The lead needs full access to the topic.")
           : problem(404, "notFound", "No person with that id.");

@@ -169,9 +169,13 @@ export class WorkModel {
     return topic;
   }
 
+  /** The line for a board move. It is written in a savepoint inside the move's own transaction: a throw takes back only
+   * the line (and is thrown on), so the caller can keep the move and say that the line is missed. */
   taskMoved(lane: LaneIdentity, input: Pick<RecordInput, "at" | "actor" | "text">): string | null {
-    const topic = this.lanes.get(lane)?.topic ?? null;
-    if (topic !== null) this.#records.append({ ...input, topic, lane: this.lanes.noteHistory(lane), kind: "task.moved" });
-    return topic;
+    return this.#store.db.transaction((): string | null => {
+      const topic = this.lanes.get(lane)?.topic ?? null;
+      if (topic !== null) this.#records.append({ ...input, topic, lane: this.lanes.noteHistory(lane), kind: "task.moved" });
+      return topic;
+    })();
   }
 }

@@ -85,10 +85,10 @@ it("a placement an older build writes after the migration is folded into the lan
     store.close();
     store = openedStore(dir);
     expect(store.db.prepare("SELECT identity, topic FROM lane_records ORDER BY identity").all()).toEqual([
+      { identity: SESSION, topic: "sample-project" },
       { identity: "window:sample-bare", topic: "sample-project" },
       { identity: "window:sample-builder", topic: "sample-project" },
       { identity: "window:sample-kept", topic: "sample-reports" },
-      { identity: SESSION, topic: "sample-project" },
     ]);
     expect(store.db.prepare("SELECT key FROM settings WHERE key LIKE 'cockpit:placement:%' ORDER BY key").pluck().all()).toEqual([]);
     expect(store.db.prepare("SELECT value FROM settings WHERE key = 'sample'").pluck().get()).toBe("1");

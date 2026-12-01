@@ -73,8 +73,10 @@ export class LaneRecords {
       .run(identityOf(lane), topic, module, lead.kind, lead.id);
   }
 
+  /** Sets the closing time, making the record when a lane that was filed before lane records, or outside the cockpit, has none. */
   setClosed(lane: LaneIdentity, at: number | null): void {
-    this.#store.db.prepare("UPDATE lane_records SET closed_at = ? WHERE identity = ?").run(at, identityOf(lane));
+    this.#store.db.prepare(`INSERT INTO lane_records (identity, module, closed_at) VALUES (?, 'dev', ?)
+      ON CONFLICT(identity) DO UPDATE SET closed_at = excluded.closed_at`).run(identityOf(lane), at);
   }
 
   noteHistory(lane: LaneIdentity): string {

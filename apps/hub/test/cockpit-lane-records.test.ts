@@ -232,7 +232,7 @@ it("stopping a session lane that has no lane record sets its closing time", asyn
   expect((await laneView(who, receipt.laneId)).closedAt ?? null).toBeNull();
   const stopped = await send(who, { type: "lane.act", laneId: receipt.laneId, act: "stop" });
   expect(stopped.status).toBe(200);
-  expect((await laneView(who, receipt.laneId)).closedAt).toEqual(expect.any(Number));
+  expect((await laneView(who, receipt.laneId)).closedAt).toEqual(expect.stringMatching(/^\d{4}-/));
 });
 
 it("a leadId is checked with or without a topic", async () => {

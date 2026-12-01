@@ -21,6 +21,8 @@ import { membersView } from "../application/cockpit-views/members.ts";
 import { draftsView } from "../application/cockpit-views/lists.ts";
 import { laneLead } from "../application/cockpit-views/lane.ts";
 import { watchLaneTasks } from "../application/lane-board-watch.ts";
+import { raiseRecordKeyMissing } from "../application/record-keyring-alert.ts";
+import { SealError } from "./record-seal.ts";
 import { workViews } from "../application/cockpit-views/work.ts";
 import { WorkModel, isModule, placementEvents } from "../application/work-model.ts";
 import { TopicWatch } from "../application/topic-watch.ts";
@@ -1438,6 +1440,7 @@ export function startHttp(p: {
       if (ids.length) cockpitFeed.publish(ids.map(topicId => ({ type: "topic.changed" as const, topicId })), { actor: OWNER_ID, audience: [OWNER_ID] });
     } catch (error) { log.error("could not look for topics the console wrote", error); }
   }, 1000).unref();
+  let recordKeyAlerted = false;
   const stopLaneTasks = p.board ? watchLaneTasks({
     board: p.board.service, work, ownerName: principal.name,
     namedLane: name => {
@@ -1446,6 +1449,14 @@ export function startHttp(p: {
       return lane && officeViews.placeable(lane) ? lane : null;
     },
     publish: topicId => cockpitFeed.publish([{ type: "topic.changed", topicId }], { actor: OWNER_ID, audience: [OWNER_ID] }),
+    // The move has been made; only its history line is missed. A missing record key is the same alert a start raises, once.
+    missed: (error, task) => {
+      log.error(`could not write the history line for the move of task ${task}; the move was made`, error);
+      if (p.alerts && !recordKeyAlerted && (p.store.keyringLost || (error instanceof SealError && error.reason === "no-key"))) {
+        recordKeyAlerted = true;
+        raiseRecordKeyMissing(p.alerts, p.store, Date.now());
+      }
+    },
   }) : null;
   function cockpitLaneView(id: string) {
     const lane = cockpitLane(id);
