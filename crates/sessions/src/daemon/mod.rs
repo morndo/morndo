@@ -439,13 +439,18 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     {
         private_dir(parent)?;
     }
-    let _ = std::fs::remove_file(&socket_path);
-    let listener = UnixListener::bind(&socket_path)
+    // The final path appears only once the socket listens: bind and listen on a temporary name beside it, give it
+    // its mode, then rename it over any stale file. A client that connects the instant the path exists is accepted.
+    let staging = socket_path.with_file_name(format!(".sessiond-{}.sock", std::process::id()));
+    let _ = std::fs::remove_file(&staging);
+    let listener = UnixListener::bind(&staging)
         .with_context(|| format!("cannot listen on {}", socket_path.display()))?;
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&socket_path, std::fs::Permissions::from_mode(0o600))?;
+        std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o600))?;
     }
+    std::fs::rename(&staging, &socket_path)
+        .with_context(|| format!("cannot listen on {}", socket_path.display()))?;
 
     let gateway = match (&config.ws, &config.token_file) {
         (Some(_), Some(token_file)) => {

@@ -1,6 +1,6 @@
 // Reduce Motion (look round 05, LD6): the flows the setting touches, driven with the debug override on
 // (MORNDO_REDUCE_MOTION=1) so nothing breaks, and the override's two values told apart by the sidebar's slide, which a
-// slow-motion factor (MORNDO_MOTION_SLOW=20, debug builds only) stretches to about five seconds. The suite's other tests
+// slow-motion factor (`--motion-slow 20`, debug builds only) stretches to about five seconds. The suite's other tests
 // run with the override unset, which is today's motion. Made-up text only.
 
 import XCTest
@@ -12,10 +12,10 @@ final class ReduceMotionTests: XCTestCase {
         let app = XCUIApplication()
         var args = ["--hub-url", gtm.absoluteString, "--window-size", "1440x900", "--reset-state", "--defaults-suite", "com.morndo.Morndo.ui-tests"]
         if let place { args += ["--open", place] }
+        if let slow { args += ["--motion-slow", slow] }
         app.launchArguments = args
         app.launchEnvironment["MORNDO_REDUCE_MOTION"] = reduce
-        if let slow { app.launchEnvironment["MORNDO_MOTION_SLOW"] = slow }
-        app.launch()
+        app.launchInForeground()
         return app
     }
 
@@ -28,6 +28,7 @@ final class ReduceMotionTests: XCTestCase {
     }
 
     @MainActor func testTheSidebarCollapsesAtOnceWithTheSettingOnAndSlidesWithItOff() async throws {
+        try skipWhenTheSystemReducesMotion()
         let gtm = try await Pool.fresh("gtm")
         let on = launch(gtm, reduce: "1", slow: "20")
         waitExists(on.el("shell.sidebar"))

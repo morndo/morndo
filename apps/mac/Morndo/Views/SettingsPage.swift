@@ -33,7 +33,6 @@ struct SettingsPage: View {
                 strength(model.theme ?? view.theme)
                 glass(model.theme ?? view.theme)
                 chat
-                PageFailure(words: settings.actionFailure, id: "settings.failure") { settings.dismissFailure() }
             }
             if model.signedIn { thisMac }
         }
@@ -105,11 +104,13 @@ struct SettingsPage: View {
                     Task { await settings.setBriefs(count) }
                 }
             }
+            refusal(at: .briefs)
             SettingRow(title: "Between briefs", line: "Morndo interrupts you only for a decision due before the next brief, or for something stuck that puts a deadline at risk.") {
                 OnOffSwitch(on: view.interruptOnlyUrgent, label: "Interrupt only for what cannot wait", id: "settings.interrupt") {
                     Task { await settings.setInterrupt(!view.interruptOnlyUrgent) }
                 }
             }
+            refusal(at: .interrupt)
         }
         .landmark("settings.briefs", label: "Briefs")
     }
@@ -129,6 +130,7 @@ struct SettingsPage: View {
                     }
                     .padding(.horizontal, 15)
                     .frame(minHeight: 52)
+                    refusal(at: .right(index), inset: 15)
                     if confirming == right { confirm(right) }
                 }
             }
@@ -142,6 +144,23 @@ struct SettingsPage: View {
                 .frame(maxWidth: Tokens.Size.wRead, alignment: .leading)
         }
         .landmark("settings.whoDecides", label: "Who decides")
+    }
+
+    /// A refused change, said under the control that made it, with a way to dismiss it (A28).
+    @ViewBuilder private func refusal(at place: SettingsModel.Place, inset: CGFloat = 0) -> some View {
+        if let words = settings.failure(at: place) {
+            FailureLine(words: words, id: "settings.failure.\(Self.name(of: place))") { settings.dismissFailure() }
+                .clipShape(RoundedRectangle(cornerRadius: Tokens.Radius.rLg))
+                .padding(.horizontal, inset).padding(.bottom, inset > 0 ? 8 : 0)
+        }
+    }
+
+    private static func name(of place: SettingsModel.Place) -> String {
+        switch place {
+        case .briefs: "briefs"
+        case .interrupt: "interrupt"
+        case .right(let index): "right.\(index)"
+        }
     }
 
     private func pick(_ right: Cockpit.DecisionRight, _ who: Cockpit.KnownDecider) {

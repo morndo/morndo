@@ -194,7 +194,7 @@ final class RefusingRelay: LaneRelay, @unchecked Sendable {
     var methods: [String] { lock.withLock { calls } }
     func stepUpDone() { lock.withLock { steppedUp = true } }
 
-    func call(_ method: String, params: Data) async throws -> Data {
+    func call(_ method: String, params: Data, key: String?, byPerson: Bool) async throws -> Data {
         let refused = lock.withLock { () -> Bool in calls.append(method); return !steppedUp && (refusing?.contains(method) ?? true) }
         if refused { throw SessionRelayError.StepUpRequired }
         return Data("{}".utf8)

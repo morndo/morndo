@@ -1,6 +1,6 @@
 // Motion with Reduce Motion off (look round 08, LD7): a panel moved from the keyboard snaps, and the same move started by
 // a click eases out. Told apart by where an edge stands a moment after the key or the click: the slow-motion factor
-// (MORNDO_MOTION_SLOW=40, debug builds only) stretches a click's 0.18 s to about seven seconds, and a key's move has no
+// (`--motion-slow 40`, debug builds only) stretches a click's 0.18 s to about seven seconds, and a key's move has no
 // animation to stretch. Made-up text only.
 
 import XCTest
@@ -10,12 +10,11 @@ final class PanelMotionTests: XCTestCase {
 
     @MainActor private func launch(_ gtm: URL, open place: String? = nil) -> XCUIApplication {
         let app = XCUIApplication()
-        var args = ["--hub-url", gtm.absoluteString, "--window-size", "1440x900", "--reset-state", "--defaults-suite", "com.morndo.Morndo.ui-tests"]
+        var args = ["--hub-url", gtm.absoluteString, "--window-size", "1440x900", "--reset-state", "--defaults-suite", "com.morndo.Morndo.ui-tests", "--motion-slow", "40"]
         if let place { args += ["--open", place] }
         app.launchArguments = args
         app.launchEnvironment["MORNDO_REDUCE_MOTION"] = "0"
-        app.launchEnvironment["MORNDO_MOTION_SLOW"] = "40"
-        app.launch()
+        app.launchInForeground()
         return app
     }
 
@@ -48,6 +47,7 @@ final class PanelMotionTests: XCTestCase {
     }
 
     @MainActor func testTheSidebarSnapsFromTheKeyboardAndEasesFromAClick() async throws {
+        try skipWhenTheSystemReducesMotion()
         let app = launch(try await Pool.fresh("gtm"))
         waitExists(app.el("shell.sidebar"))
         let wide = left(app)
@@ -70,6 +70,7 @@ final class PanelMotionTests: XCTestCase {
     }
 
     @MainActor func testTheDockedChatSnapsFromTheKeyboardAndEasesFromAClick() async throws {
+        try skipWhenTheSystemReducesMotion()
         let app = launch(try await Pool.fresh("gtm"))
         waitExists(app.el("brief.page"))
         XCTAssertLessThan(right(app), 2, "no chat beside the page")
@@ -100,6 +101,7 @@ final class PanelMotionTests: XCTestCase {
     /// The floating chat grows from .96 at the lower right as it fades in: its frame (the accessibility frame follows the
     /// scale) is whole at once when a key opens it, and still growing a moment after a click.
     @MainActor func testTheFloatingChatOpensAtOnceFromTheKeyboardAndEasesFromAClick() async throws {
+        try skipWhenTheSystemReducesMotion()
         let app = launch(try await Pool.fresh("gtm"))
         waitExists(app.el("brief.page"))
         let panel = app.el("chat.panel")
