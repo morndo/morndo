@@ -1443,10 +1443,20 @@ export function startHttp(p: {
             queue.forget(attempt);                                         // no transport was selected
             return false;
           }
+          // A send to the Manager's session cannot be withdrawn, and its answer was lost: past its day the thread says
+          // it may have arrived, and the row is closed (the node cannot say).
+          if (parseSessionLaneId(queued.commentTarget ?? "")) {
+            queue.settleUnconfirmed(attempt);
+            return "unconfirmed";
+          }
           // Older queue entries can have a longer TTL. A missing fleet mirror, a busy node or a lost answer
           // does not establish that the node has given up. Keep following the exact attempt until it settles.
-          if (parseSessionLaneId(queued.commentTarget ?? "")) return "handed";
-          await queue.cancel(attempt, true);
+          const cancelled = await queue.cancel(attempt, true);
+          // The fleet's "unknown" means it never stored the entry: not delivered, the row closed, no further cancel.
+          if (!cancelled.ok && cancelled.problem === "unknown") {
+            queue.forget(attempt);
+            return false;
+          }
           const settled = queue.view(attempt);
           if (settled?.state === "given_up") return false;
           if (settled?.state === "delivered" || settled?.state === "uncertain") return to;

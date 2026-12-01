@@ -33,7 +33,9 @@ export type CommentDelivery = {
 };
 /** What a delivery answers: delivered (true, or the lane that has it), handed to the fleet's queue which now owns it ("handed"),
  * or not delivered (false: the outbox tries again, until its day passes). */
-export type CommentDelivered = boolean | { workerId: string } | "handed";
+// "handed": the fleet's queue holds it. "unconfirmed": past its day, with a send that may have arrived and cannot be
+// confirmed or withdrawn; the thread says so.
+export type CommentDelivered = boolean | { workerId: string } | "handed" | "unconfirmed";
 export type CommentEvent = Extract<Event, { type: "comment.changed" }>;
 type Refused = { ok: false; status: number; code: ErrorCode; detail: string };
 type Options = {
@@ -287,13 +289,16 @@ export class CockpitComments {
       // The fleet's queue holds it and keeps its order: the next message of the thread may go behind it. The outbox row
       // stays until the queue says it was delivered, so a row the fleet gives up is put again.
       if (delivered === "handed") continue;
-      if (!delivered) {
+      if (!delivered || delivered === "unconfirmed") {
         if (!expired) { blocked.add(row.id); continue; }
         // The outbox's day has passed: say it in the thread, once, and stop.
         const comment = this.#comment(row);
+        const notice = delivered === "unconfirmed"
+          ? `This comment may not have been delivered to ${comment.recipient.name}: the hub could not confirm within a day that it arrived, and has stopped trying. It may have arrived; send it again if it still matters.`
+          : `This comment was not delivered to ${comment.recipient.name}: the hub could not reach them within a day and has stopped trying. Send it again if it still matters.`;
         store.transaction(() => {
           if (!db.prepare("DELETE FROM cockpit_comment_outbox WHERE message_id = ?").run(message.id).changes) return;
-          this.#append(row.id, HUB_AUTHOR, this.#options.now(), `This comment was not delivered to ${comment.recipient.name}: the hub could not reach them within a day and has stopped trying. Send it again if it still matters.`, true);
+          this.#append(row.id, HUB_AUTHOR, this.#options.now(), notice, true);
         });
         this.#changed(comment);
         continue;

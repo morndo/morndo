@@ -184,6 +184,8 @@ export class ManagerQueue {
       return view ? [queuedCommand(row, view)] : [];
     });
   }
+  // A comment's send that cannot be confirmed past its day: the row ends in the state "the node cannot say".
+  settleUnconfirmed(id: string) { this.#store.setManagerDeliveryState(id, "uncertain", this.#now()); this.#views.delete(id); }
   // A message's row given up while the switch is off: the hub types it directly now (nothing of it was typed).
   forget(id: string) { this.#store.dropManagerDelivery(id); this.#views.delete(id); this.#latest.delete(id); }
 
