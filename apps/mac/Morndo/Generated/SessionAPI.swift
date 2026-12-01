@@ -253,8 +253,9 @@ extension SessionAPI {
         /// nothing else: they are not stored and never sent to a client. `CLAUDE_CONFIG_DIR` is the exception
         /// the daemon keeps: it is the account's config folder, not a secret, and a restart needs it.
         var env: [String: String]? = nil
-        /// Names this call. A repeat of a key returns the session the first call made and makes none, also after a daemon
-        /// restart: the key is kept with that session. At most 512 bytes, no control characters.
+        /// Names this call. A repeat with the same parameters returns the session the first call made, also after a daemon
+        /// restart. Different parameters return InvalidParams. Only environment variable names count toward the match.
+        /// At most 512 bytes, no control characters.
         var idempotencyKey: String? = nil
         /// Options of the terminal engine; required for it.
         var pty: PtyOptions? = nil
@@ -1157,6 +1158,7 @@ extension SessionAPI {
         /// the client must give them again.
         var env: [String: String]? = nil
         /// Names this call, as `session.send`'s does: a repeat returns the session as it is now and starts nothing again.
+        /// Only environment variable names count toward the match.
         var idempotencyKey: String? = nil
         /// The session.
         var sessionId: String

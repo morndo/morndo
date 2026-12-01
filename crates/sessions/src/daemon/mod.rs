@@ -8,7 +8,7 @@ pub mod session;
 pub mod transport;
 pub mod validate;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -24,6 +24,7 @@ pub use launch::KeeperLaunch;
 use session::{Cmd, SessionHandle};
 use store_dir::SessionDir;
 
+use crate::engine::claude::fingerprint;
 use crate::store::meta as store_dir;
 
 /// What `morndo-sessiond` is started with.
@@ -58,11 +59,49 @@ pub struct Daemon {
     last_created: std::sync::Mutex<i64>,
     next_connection: AtomicU64,
     /// The session each create key made. The key is kept in that session's `meta.json`, so a daemon restart finds it.
-    created: std::sync::Mutex<std::collections::HashMap<String, String>>,
+    created: std::sync::Mutex<std::collections::HashMap<String, CreatedSession>>,
+}
+
+#[derive(Clone)]
+struct CreatedSession {
+    id: String,
+    fingerprint: String,
 }
 
 fn invalid(message: impl Into<String>) -> ErrorObject {
     ErrorCode::InvalidParams.with(message)
+}
+
+fn key_reused() -> ErrorObject {
+    invalid("the idempotency key was used for a different call")
+}
+
+fn environment_names(env: Option<&BTreeMap<String, String>>) -> impl Iterator<Item = &str> {
+    env.into_iter()
+        .flat_map(|vars| vars.keys().map(String::as_str))
+}
+
+/// Uses the same inputs for a new create and for a key rebuilt from the stored metadata.
+fn create_fingerprint<'a>(params: &CreateParams, names: impl Iterator<Item = &'a str>) -> String {
+    let CreateParams {
+        engine,
+        cwd,
+        title,
+        env: _,
+        account,
+        claude,
+        pty,
+        idempotency_key: _,
+    } = params;
+    fingerprint(&json!(["session.create", {
+        "engine": engine,
+        "cwd": cwd,
+        "title": title,
+        "envNames": names.collect::<BTreeSet<_>>(),
+        "account": account,
+        "claude": claude,
+        "pty": pty,
+    }]))
 }
 
 /// Why a terminal size over the caps is refused.
@@ -142,30 +181,49 @@ impl Daemon {
     }
 
     /// The session a create key made, while it exists.
-    async fn created_by(&self, key: Option<&str>) -> Option<SessionInfo> {
-        let id = self
+    async fn created_by(
+        &self,
+        key: Option<&(String, String)>,
+    ) -> Result<Option<SessionInfo>, ErrorObject> {
+        let Some((name, fingerprint)) = key else {
+            return Ok(None);
+        };
+        let created = self
             .created
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .get(key?)
-            .cloned()?;
-        Some(self.get(&id).await.ok()?.info())
+            .get(name)
+            .cloned();
+        let Some(created) = created else {
+            return Ok(None);
+        };
+        let Ok(handle) = self.get(&created.id).await else {
+            return Ok(None);
+        };
+        if created.fingerprint != *fingerprint {
+            return Err(key_reused());
+        }
+        Ok(Some(handle.info()))
     }
 
     /// Creates a session. A repeat of a create key answers the session the first create made, and makes none.
     pub async fn create(&self, mut params: CreateParams) -> Result<SessionInfo, ErrorObject> {
-        if let Some(info) = self.created_by(params.idempotency_key.as_deref()).await {
-            return Ok(info);
-        }
         let cwd = std::path::absolute(&params.cwd)
             .map_err(|e| invalid(format!("cwd is not a path: {e}")))?;
+        params.cwd = cwd.to_string_lossy().into_owned();
+        let key = params.idempotency_key.clone().map(|name| {
+            let fingerprint = create_fingerprint(&params, environment_names(params.env.as_ref()));
+            (name, fingerprint)
+        });
+        if let Some(info) = self.created_by(key.as_ref()).await? {
+            return Ok(info);
+        }
         if !cwd.is_dir() {
             return Err(invalid(format!(
                 "the working directory {} does not exist",
                 cwd.display()
             )));
         }
-        params.cwd = cwd.to_string_lossy().into_owned();
         for name in params.env.iter().flat_map(|env| env.keys()) {
             if name.is_empty() || name.contains(['=', '\0']) {
                 return Err(invalid(format!(
@@ -201,10 +259,9 @@ impl Daemon {
         }
         let _creating = self.create_lock.lock().await;
         // a repeat that came while the first create of its key was running
-        if let Some(info) = self.created_by(params.idempotency_key.as_deref()).await {
+        if let Some(info) = self.created_by(key.as_ref()).await? {
             return Ok(info);
         }
-        let key = params.idempotency_key.clone();
         let id = match params
             .claude
             .as_ref()
@@ -246,11 +303,17 @@ impl Daemon {
         {
             Ok(handle) => {
                 let info = handle.info();
-                if let Some(key) = key {
+                if let Some((key, fingerprint)) = key {
                     self.created
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
-                        .insert(key, id.clone());
+                        .insert(
+                            key,
+                            CreatedSession {
+                                id: id.clone(),
+                                fingerprint,
+                            },
+                        );
                 }
                 self.sessions.write().await.insert(id, handle);
                 Ok(info)
@@ -274,7 +337,7 @@ impl Daemon {
             self.created
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .retain(|_, made| made != id);
+                .retain(|_, made| made.id != id);
             let dir = SessionDir::new(&self.ctx.data_dir, &handle.id);
             if let Ok(meta) = store_dir::read(&dir) {
                 self.shorts
@@ -540,10 +603,18 @@ impl Daemon {
             }
             if let Ok(meta) = store_dir::read(&dir) {
                 if let Some(key) = meta.params.idempotency_key.clone() {
+                    let fingerprint =
+                        create_fingerprint(&meta.params, meta.env_names.iter().map(String::as_str));
                     self.created
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
-                        .insert(key, meta.session_id.clone());
+                        .insert(
+                            key,
+                            CreatedSession {
+                                id: meta.session_id,
+                                fingerprint,
+                            },
+                        );
                 }
                 self.shorts
                     .lock()

@@ -365,7 +365,7 @@
           ]
         },
         "idempotencyKey": {
-          "description": "Names this call. A repeat of a key returns the session the first call made and makes none, also after a daemon\nrestart: the key is kept with that session. At most 512 bytes, no control characters.",
+          "description": "Names this call. A repeat with the same parameters returns the session the first call made, also after a daemon\nrestart. Different parameters return InvalidParams. Only environment variable names count toward the match.\nAt most 512 bytes, no control characters.",
           "type": [
             "string",
             "null"
@@ -2080,7 +2080,7 @@
           ]
         },
         "idempotencyKey": {
-          "description": "Names this call, as `session.send`'s does: a repeat returns the session as it is now and starts nothing again.",
+          "description": "Names this call, as `session.send`'s does: a repeat returns the session as it is now and starts nothing again.\nOnly environment variable names count toward the match.",
           "type": [
             "string",
             "null"

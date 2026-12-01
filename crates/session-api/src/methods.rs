@@ -201,6 +201,7 @@ pub struct RestartParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env: Option<std::collections::BTreeMap<String, String>>,
     /// Names this call, as `session.send`'s does: a repeat returns the session as it is now and starts nothing again.
+    /// Only environment variable names count toward the match.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idempotency_key: Option<String>,
 }

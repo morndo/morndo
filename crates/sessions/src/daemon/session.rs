@@ -303,10 +303,7 @@ impl CallKey {
 
     fn check(&self, first: Option<&str>) -> Result<(), ErrorObject> {
         if first.is_some() && self.fingerprint.as_deref() != first {
-            return Err(err(
-                ErrorCode::InvalidParams,
-                "the idempotency key was used for a different call",
-            ));
+            return Err(super::key_reused());
         }
         Ok(())
     }
@@ -2037,7 +2034,12 @@ impl Actor {
             // Read what the keeper logged while it was stopping, then end.
             Cmd::IncompatibleEnded { notice } => self.incompatible_ended(notice),
             Cmd::Restart { env, key, reply } => {
-                let key = key.map(|name| CallKey::new(name, json!(["session.restart", env])));
+                let key = key.map(|name| {
+                    let names: Vec<_> = super::environment_names(env.as_ref()).collect();
+                    // Keep the null encoding of a restart without environment names.
+                    let names = (!names.is_empty()).then_some(names);
+                    CallKey::new(name, json!(["session.restart", names]))
+                });
                 if let Some((key, reply)) = self.keyed(key, reply) {
                     self.restart(env, key, reply).await;
                 }

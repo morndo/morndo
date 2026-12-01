@@ -7,7 +7,134 @@ mod support;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use sessions::engine::claude::fingerprint;
 use support::*;
+
+#[test]
+fn create_keys_bind_parameters_and_ignore_environment_values_across_daemon_restarts() {
+    let root = scratch("key-create");
+    let _cleanup = Cleanup(root.clone());
+    let cwd = work(&root);
+    let daemon = start(&root);
+    let mut client = Client::connect(&root);
+    let make = |title: &str, env: Value| json!({"engine": "claude", "cwd": cwd, "title": title, "env": env, "idempotencyKey": "create:book"});
+    let params = make("book", json!({"MORNDO_FIXTURE_COLOR": "violet"}));
+    let first = client.call("session.create", params.clone()).unwrap();
+    let sid = first["session"]["sessionId"].as_str().unwrap();
+    let check = |client: &mut Client| {
+        for retry in [
+            params.clone(),
+            make("book", json!({"MORNDO_FIXTURE_COLOR": "green"})),
+        ] {
+            assert_eq!(
+                client.call("session.create", retry).unwrap()["session"]["sessionId"],
+                sid
+            );
+        }
+        let collisions = [
+            make("another book", json!({"MORNDO_FIXTURE_COLOR": "violet"})),
+            make("book", json!({"MORNDO_FIXTURE_SHADE": "violet"})),
+        ];
+        let outcomes: Vec<_> = collisions
+            .into_iter()
+            .map(|p| client.call("session.create", p))
+            .collect();
+        let codes: Vec<_> = outcomes.iter().map(code).collect();
+        assert_eq!(
+            codes,
+            vec![Some(-32602), Some(-32602)],
+            "different titles and environment names must be refused"
+        );
+        for error in outcomes.into_iter().map(Result::unwrap_err) {
+            assert!(
+                error["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("used for a different call")
+            );
+        }
+        assert_eq!(
+            client.call("session.list", json!({})).unwrap()["sessions"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+    };
+    check(&mut client);
+    client.wait_state(sid, "idle", 10);
+    daemon.kill();
+    let _daemon = start(&root);
+    let mut client = Client::connect(&root);
+    check(&mut client);
+    client
+        .call("session.stop", json!({"sessionId": sid, "force": true}))
+        .unwrap();
+}
+
+#[test]
+fn restart_fingerprints_keep_environment_names_without_values_or_their_digest() {
+    let root = scratch("key-restart-env");
+    let _cleanup = Cleanup(root.clone());
+    let cwd = work(&root);
+    let _daemon = start(&root);
+    let mut client = Client::connect(&root);
+    let first = client.create_claude(&cwd, json!({}));
+    let second = client.create_claude(&cwd, json!({}));
+    let mut fingerprints = Vec::new();
+    let mut leaked = Vec::new();
+    for (sid, value) in [(&first, "violet-fixture"), (&second, "green-fixture")] {
+        client.wait_state(sid, "idle", 10);
+        client
+            .call("session.stop", json!({"sessionId": sid, "force": true}))
+            .unwrap();
+        client.wait_state(sid, "exited", 10);
+        let env = json!({"MORNDO_FIXTURE_COLOR": value, "MORNDO_FIXTURE_BOOK": "notes"});
+        let old_digest = fingerprint(&json!(["session.restart", env]));
+        client
+            .call(
+                "session.restart",
+                json!({"sessionId": sid, "env": env, "idempotencyKey": "restart:book"}),
+            )
+            .unwrap();
+        let log = std::fs::read_to_string(root.join("d/sessions").join(sid).join("events.jsonl"))
+            .unwrap();
+        leaked.push((log.contains(value), log.contains(&old_digest)));
+        let saved = log
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .find_map(|line| {
+                line["key_fingerprints"]["restart:book"]
+                    .as_str()
+                    .map(str::to_owned)
+            })
+            .expect("the keyed restart has a fingerprint on disk");
+        fingerprints.push(saved);
+        client
+            .call("session.stop", json!({"sessionId": sid, "force": true}))
+            .unwrap();
+    }
+    assert!(
+        fingerprints[0] == fingerprints[1] && leaked == [(false, false); 2],
+        "same names must give the same fingerprint and keep the values and old digests off disk: equal={}, found (value, old digest)={leaked:?}",
+        fingerprints[0] == fingerprints[1]
+    );
+    let repeat = |env| json!({"sessionId": first, "env": env, "idempotencyKey": "restart:book"});
+    let same_names = client
+        .call(
+            "session.restart",
+            repeat(
+                json!({"MORNDO_FIXTURE_BOOK": "changed", "MORNDO_FIXTURE_COLOR": "green-fixture"}),
+            ),
+        )
+        .unwrap();
+    assert_eq!(same_names["session"]["sessionId"], first);
+    let different_names = client.call(
+        "session.restart",
+        repeat(json!({"MORNDO_FIXTURE_BOOK": "notes"})),
+    );
+    assert_eq!(code(&different_names), Some(-32602));
+}
 
 #[test]
 fn a_send_key_rejects_a_different_method_or_text() {
@@ -102,10 +229,7 @@ fn a_repeated_create_send_and_answer_key_returns_the_first_outcome_without_actin
     let daemon = start(&root);
     let mut client = Client::connect(&root);
     let sid = client.create_claude(&cwd, json!({"idempotencyKey": "create:notes"}));
-    let again = client.create_claude(
-        &cwd,
-        json!({"idempotencyKey": "create:notes", "title": "another"}),
-    );
+    let again = client.create_claude(&cwd, json!({"idempotencyKey": "create:notes"}));
     assert_eq!(again, sid, "the same key answers the session it made");
     assert_eq!(
         client.call("session.list", json!({})).unwrap()["sessions"]
