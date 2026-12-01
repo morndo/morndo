@@ -156,13 +156,14 @@ extension Hub {
     }
 
     /// Sends a command. The reply is nil when the hub accepted the command but sent something this reader cannot read
-    /// (a newer hub): the command was done either way, so that is not an error.
+    /// (a newer hub): the command was done either way, so that is not an error. A press whose reply was lost is sent again
+    /// with the key it had (`key`), so the hub does it once; without one, each press takes a fresh key.
     @discardableResult
-    func send(_ command: Cockpit.Command) async throws -> Cockpit.CommandResult? {
+    func send(_ command: Cockpit.Command, key: String? = nil) async throws -> Cockpit.CommandResult? {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         let data = try encoder.encode(command)
-        let key = actionKeys.fresh()
+        let key = key ?? actionKeys.fresh()
         let reply: Data
         do {
             reply = try await act(data, key: key)

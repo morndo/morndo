@@ -107,7 +107,14 @@ enum CommentKeys {
         return responder is NSTextInputClient
     }
 
-    static func controlHasKeyboard(_ responder: NSResponder?, in window: NSWindow?) -> Bool { false }
+    /// Whether a control (a button, a menu, anything that says it is one) has the keyboard, as it can with Full Keyboard
+    /// Access: Tab, Space and Return are then its own, not the mode's.
+    static func controlHasKeyboard(_ responder: NSResponder?, in window: NSWindow?) -> Bool {
+        guard let view = responder as? NSView, view !== window?.contentView else { return false }
+        if view is NSControl { return true }
+        guard let role = view.accessibilityRole() else { return false }
+        return [.button, .popUpButton, .menuButton, .checkBox, .radioButton, .link, .disclosureTriangle, .menuItem].contains(role)
+    }
 
     static func handle(_ event: NSEvent, _ model: AppModel) -> Bool {
         guard !model.paletteOpen, !model.addressSheetOpen, !model.needsAddress, !model.needsSignIn,
@@ -119,6 +126,9 @@ enum CommentKeys {
             return true
         }
         guard model.comments.on else { return false }
+        // A control that has the keyboard (Full Keyboard Access) keeps Tab, Space and Return.
+        let window = event.window ?? NSApp.keyWindow
+        if [48, 36, 76, 49].contains(event.keyCode), controlHasKeyboard(window?.firstResponder, in: window) { return false }
         switch event.keyCode {
         case 48:
             model.comments.moveKey(event.modifierFlags.contains(.shift) ? -1 : 1)
@@ -244,6 +254,12 @@ struct PagePane: View {
                 FloatingChat(model: model, bottom: chatBottom)
                     .motionTransition(.floatingChat)
             }
+            if let words = model.comments.note {
+                CommentFailureNote(words: words) { model.comments.dismissNote() }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .padding(.bottom, model.comments.undo != nil ? 76 : 24)
+                    .motionTransition(.briefNote)
+            }
             if model.comments.undo != nil {
                 CommentUndoNote(model: model)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
@@ -260,6 +276,7 @@ struct PagePane: View {
         .motionAnimation(.floatingChat, value: model.chatOpen, by: model.panelTrigger)
         .motionAnimation(.decisionBar, value: model.comments.on, by: model.panelTrigger)
         .motionAnimation(.briefNote, value: model.comments.undo)
+        .motionAnimation(.briefNote, value: model.comments.note)
         .clipped()
         .onGeometryChange(for: CGSize.self) { $0.size } action: { pageSize = $0 }
     }

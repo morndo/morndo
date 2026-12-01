@@ -155,7 +155,7 @@ final class WordsTextView: NSTextView {
     /// the box's own), out of it a quiet underline.
     func show(text: String, font: NSFont, color: NSColor, lineSpacing: CGFloat, inset: CGFloat, lights: [CommentLight],
               current: Cockpit.CommentId?, mode: Bool, accent: RGBA, base: RGBA) {
-        let key = "\(font.fontName)|\(font.pointSize)|\(color)|\(lineSpacing)|\(inset)|\(lights.map { "\($0.range)\($0.comment?.rawValue ?? "-")" })|\(current?.rawValue ?? "")|\(mode)|\(accent)|\(base)"
+        let key = "\(text)|\(font.fontName)|\(font.pointSize)|\(color)|\(lineSpacing)|\(inset)|\(lights.map { "\($0.range)\($0.comment?.rawValue ?? "-")" })|\(current?.rawValue ?? "")|\(mode)|\(accent)|\(base)"
         guard shown?.key != key else { return }
         showing = true
         defer { showing = false }
