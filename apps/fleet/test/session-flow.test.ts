@@ -3,7 +3,7 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
 import { LIMITS } from "@morndo/protocol";
 import { SessionLanes } from "../src/application/session-lanes.ts";
@@ -125,15 +125,13 @@ describe("a joiner after the ring has dropped its front", () => {
     const reader = await gate.connect();
     messages(reader.client);
     lanes.client(reader.server, { t: "sub", node: "pc", sessionId: SID });
-    let id = subId(sent);
+    const id = subId(sent);
     lanes.fromNode("pc", { t: "ev.session.snapshot", subId: id, snapshot: { session: { lastSeq: 0 } } });
     const total = 2001;
+    const granted = () => sent.reduce((sum, m) => sum + Number(m.credit ?? m.n ?? 0), 0);
     for (let seq = 1; seq <= total; seq++) {
-      if (lanes.fromNode("pc", { t: "ev.session", subId: id, seq, event: { type: "state", state: "idle" } }) === "close") {
-        await delay(40);
-        id = subId(sent);
-        expect(lanes.fromNode("pc", { t: "ev.session", subId: id, seq, event: { type: "state", state: "idle" } })).toBe("ok");
-      }
+      if (seq > granted()) await vi.waitFor(() => expect(granted()).toBeGreaterThanOrEqual(seq));
+      lanes.fromNode("pc", { t: "ev.session", subId: id, seq, event: { type: "state", state: "idle" } });
     }
     const plain = await gate.connect();
     const old = await gate.connect();
@@ -273,18 +271,21 @@ describe("a viewer without fromSeq", () => {
     joiner.client.close();
   });
 
-  it("closes the node on a second snapshot and on a second end", () => {
+  it("ends a subscription for a second snapshot and ignores frames for the ended subscription", () => {
     const sent: Record<string, unknown>[] = [];
-    const lanes = new SessionLanes((_node, m) => { sent.push(m as unknown as Record<string, unknown>); return true; });
+    const warnings: string[] = [];
+    const lanes = new SessionLanes((_node, m) => { sent.push(m as unknown as Record<string, unknown>); return true; }, undefined, why => warnings.push(why));
     const ws = mockSocket(0).ws;
     lanes.client(ws as never, { t: "sub", node: "pc", sessionId: SID });
     const id = subId(sent);
     expect(lanes.fromNode("pc", { t: "ev.session.snapshot", subId: id, snapshot: { session: { lastSeq: 1 } } })).toBe("ok");
-    expect(lanes.fromNode("pc", { t: "ev.session.snapshot", subId: id, snapshot: { session: { lastSeq: 1 } } })).toBe("close");
+    expect(lanes.fromNode("pc", { t: "ev.session.snapshot", subId: id, snapshot: { session: { lastSeq: 1 } } })).toBe("ok");
+    expect(sent.at(-1)).toMatchObject({ t: "session.unsub", subId: id });
+    expect(warnings).toEqual([expect.stringContaining("a second snapshot")]);
     const other = mockSocket(0).ws;
     lanes.client(other as never, { t: "sub", node: "pc", sessionId: "other-session" });
     const endId = subId(sent);
     expect(lanes.fromNode("pc", { t: "ev.session.end", subId: endId, reason: "removed" })).toBe("ok");
-    expect(lanes.fromNode("pc", { t: "ev.session.end", subId: endId, reason: "removed" })).toBe("close");
+    expect(lanes.fromNode("pc", { t: "ev.session.end", subId: endId, reason: "removed" })).toBe("ok");
   });
 });

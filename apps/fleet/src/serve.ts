@@ -200,6 +200,7 @@ export async function startFleet(config: FleetConfig, o: FleetOptions = {}): Pro
   const sessionLanes = new SessionLanes(
     (node, m) => connections.sendTo(node, m),
     node => connections.capsOf(node).includes(CAP_SESSIONS),
+    message => log.warn(message),
   );
   const router = new Router({ connections, lanes, audit, log });
   const flight = new Flight();

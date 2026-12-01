@@ -374,7 +374,7 @@ describe("the session subscription socket", () => {
     sock.close();
   });
 
-  it("closes 1008 when a node sends a session event past the credit it was granted", async () => {
+  it("ends only the subscription when a node sends a session event past the credit it was granted", async () => {
     const fleet = await startTestFleet();
     const agent = await fleet.online("pc", { caps: CAPS });
     const sock = await openSessions(fleet.config.socketPath);
@@ -394,8 +394,42 @@ describe("the session subscription socket", () => {
       agent.send({ v: 1, t: "ev.session", subId: sub?.subId, seq, event: { type: "note", text: pad } });
     }
     agent.send({ v: 1, t: "ev.session", subId: sub?.subId, seq: credit + 1, event: { type: "state", state: "idle" } });
-    expect((await agent.closed).code).toBe(1008);
+    await vi.waitFor(() => expect(sock.received).toContainEqual({ t: "end", node: "pc", sessionId: SID, reason: "resync" }));
+    expect(agent.open).toBe(true);
     sock.close();
+  });
+
+  it("accepts a live event before a snapshot and keeps other subscriptions open after a duplicate snapshot", async () => {
+    const fleet = await startTestFleet();
+    const agent = await fleet.online("pc", { caps: CAPS });
+    const sock = await openSessions(fleet.config.socketPath);
+    try {
+      const other = "another-session";
+      for (const sessionId of [SID, other]) sock.send({ t: "sub", node: "pc", sessionId });
+      const subId = async (sessionId: string) => await vi.waitFor(() => {
+        const sub = frames(agent).find(m => m.t === "session.sub" && m.sessionId === sessionId);
+        expect(sub).toBeDefined();
+        return String(sub?.subId);
+      });
+      const first = await subId(SID);
+      const second = await subId(other);
+      const push = (id: string, seq: number) => agent.send({ v: 1, t: "ev.session", subId: id, seq, event: { type: "state", state: "idle" } });
+      const snapshot = { v: 1, t: "ev.session.snapshot", subId: first, snapshot: { session: { lastSeq: 2 } } };
+      push(first, 1);
+      agent.send(snapshot);
+      push(first, 2);
+      push(first, 3);
+      await vi.waitFor(() => expect(sock.received.filter(m => m.sessionId === SID).map(m => m.seq ?? m.t)).toEqual([1, "snapshot", 3]));
+      agent.send(snapshot);
+      push(second, 1);
+      await vi.waitFor(() => expect(sock.received).toEqual(expect.arrayContaining([
+        { t: "end", node: "pc", sessionId: SID, reason: "resync" },
+        expect.objectContaining({ t: "ev", sessionId: other, seq: 1 }),
+      ])));
+      expect(agent.open).toBe(true);
+    } finally {
+      sock.close();
+    }
   });
 });
 

@@ -3,6 +3,7 @@
 // rollback to one without session frames, say) is sent no frame for a subscription it never made. Every name here is
 // made up.
 import { afterEach, describe, expect, it } from "vitest";
+import { SessionLanes } from "../../fleet/src/application/session-lanes.ts";
 import { wait } from "./helpers.ts";
 import { restoreSessionEnv, startSessionAgent, type SessionWorld } from "./session-harness.ts";
 
@@ -21,6 +22,41 @@ async function world(): Promise<SessionWorld> {
 const SESSION_FRAMES = new Set(["ev.session", "ev.session.snapshot", "ev.session.end"]);
 
 describe("the fleet's session subscriptions on the node", () => {
+  it("keeps a subscription when today's node sends a live event before its snapshot", async () => {
+    const w = await world();
+    const daemon = w.daemon;
+    if (!daemon) throw new Error("no daemon");
+    const { sessionId } = await daemon.direct("session.create", { title: "notes", cwd: w.work, engine: "claude" }) as { sessionId: string };
+    const got: Record<string, unknown>[] = [];
+    const hub = {
+      readyState: 1, OPEN: 1, bufferedAmount: 0,
+      send: (s: string) => got.push(JSON.parse(s) as Record<string, unknown>), on: () => {},
+    };
+    const lanes = new SessionLanes((_node, message) => { w.fleet.send(message); return true; });
+    stops.push(async () => lanes.stop());
+    daemon.delayNext("session.subscribe", 300);
+    // Push once the daemon subscription is installed and its snapshot is waiting for its reply timer.
+    daemon.beforeNext("session.subscribe", () => {
+      setImmediate(() => daemon.push(sessionId, { type: "state", state: "running" }));
+    });
+    const from = w.fleet.received.length;
+    const connections = w.fleet.connections();
+    lanes.client(hub as never, { t: "sub", node: "pc", sessionId });
+    const event = await w.fleet.waitFor(m => m.t === "ev.session", 2000, from);
+    const snapshot = await w.fleet.waitFor(m => m.t === "ev.session.snapshot", 2000, from);
+    expect(w.fleet.received.findIndex(r => r.msg === event)).toBeLessThan(w.fleet.received.findIndex(r => r.msg === snapshot));
+    for (const frame of [event, snapshot]) {
+      expect(lanes.fromNode("pc", frame as { t: string }), String(frame.t)).toBe("ok");
+    }
+    expect(got.filter(m => m.t === "snapshot")).toHaveLength(1);
+    const later = w.fleet.received.length;
+    daemon.push(sessionId, { type: "state", state: "idle" });
+    lanes.fromNode("pc", await w.fleet.waitFor(m => m.t === "ev.session", 2000, later) as { t: string });
+    expect(got.filter(m => m.t === "ev").map(m => m.seq)).toEqual([1, 2]);
+    expect(w.fleet.live()).toBe(true);
+    expect(w.fleet.connections()).toBe(connections);
+  });
+
   it("end with the connection that asked for them, and a new welcome starts with none", async () => {
     const w = await world();
     if (!w.daemon) throw new Error("no daemon");

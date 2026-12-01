@@ -54,7 +54,8 @@ describe("a snapshot answering a subscription made with fromSeq", () => {
     expect(lanes.fromNode("pc", { t: "ev.session", subId, seq: 32, event: { type: "state", state: "idle" } })).toBe("ok");
     expect(client.got.filter(m => m.t === "ev").map(m => m.seq)).toEqual([31, 32]);
     // and it is still the one snapshot a subscription may send
-    expect(lanes.fromNode("pc", { t: "ev.session.snapshot", subId, snapshot: daemonSnapshot(32) })).toBe("close");
+    expect(lanes.fromNode("pc", { t: "ev.session.snapshot", subId, snapshot: daemonSnapshot(32) })).toBe("ok");
+    expect(client.got.at(-1)).toMatchObject({ t: "end", reason: "resync" });
   });
 
   it("is taken after the node reconnects and resubscribes from the last seq it delivered", () => {
@@ -65,6 +66,7 @@ describe("a snapshot answering a subscription made with fromSeq", () => {
     const first = String(lastSub(sent)?.subId);
     lanes.fromNode("pc", { t: "ev.session.snapshot", subId: first, snapshot: daemonSnapshot(5) });
     for (let seq = 6; seq <= 8; seq++) lanes.fromNode("pc", { t: "ev.session", subId: first, seq, event: { type: "state", state: "idle" } });
+    lanes.fromNode("pc", { t: "ev.session.end", subId: first, reason: "daemon_restart" });
     // the node comes back; its daemon's log now ends at seq 6 (the tail after it was lost)
     lanes.welcome("pc");
     const resub = lastSub(sent);

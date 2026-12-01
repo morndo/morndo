@@ -235,7 +235,7 @@ export function runSession(ws: WebSocket, d: SessionDeps): void {
       case "ev.session.end":
         // Session events are paced by the credit the fleet granted, not by the inventory rate limit.
         if (state.kind !== "live") return close(1008, "unexpected event");
-        if (sessionLanes.fromNode(state.node, m) === "close") return close(1008, "a session event past the granted credit");
+        sessionLanes.fromNode(state.node, m);
         return;
       case "part": {
         if (state.kind !== "live") return close(1008, "unexpected part");

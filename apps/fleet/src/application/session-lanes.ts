@@ -24,10 +24,8 @@ type NodeSub = {
   held: boolean; snapshot?: unknown; snapSeq: number; events: Held[]; bytes: number; gapped: boolean; refreshing: boolean;
   // True when this subId was opened without fromSeq, so the next snapshot is the one that was asked for.
   expectSnapshot: boolean;
-  // Whether this subId has sent a snapshot or an event: a snapshot is only ever its first frame.
-  framed: boolean;
-  // The one terminal end this subId may send. A second one is an event the fleet did not ask for.
-  ended: boolean;
+  snapshotSeen: boolean;
+  firstLiveSeq?: number;
 };
 
 export class SessionLanes {
@@ -35,14 +33,13 @@ export class SessionLanes {
   #bySub = new Map<string, NodeSub>();
   #send: (node: string, m: FleetMessage) => boolean;
   #grantTimers = new Set<ReturnType<typeof setTimeout>>();
-  // Sub ids that already took their one terminal end. A second end for one of them closes the node.
-  #finished = new Set<string>();
-
   #sessions: (node: string) => boolean;
+  #warn: (message: string) => void;
 
-  constructor(send: (node: string, m: FleetMessage) => boolean, sessions?: (node: string) => boolean) {
+  constructor(send: (node: string, m: FleetMessage) => boolean, sessions?: (node: string) => boolean, warn?: (message: string) => void) {
     this.#send = send;
     this.#sessions = sessions ?? (() => true);
+    this.#warn = warn ?? (() => {});
   }
 
   stop(): void {
@@ -77,7 +74,7 @@ export class SessionLanes {
       sub = {
         node: msg.node, sessionId: msg.sessionId, subId: randomBytes(8).toString("hex"), credit: GRANT, lastDelivered: seen,
         clients: new Set(), held: false, snapSeq: 0, events: [], bytes: 0, gapped: false, refreshing: false,
-        expectSnapshot: fromSeq === 0, framed: false, ended: false,
+        expectSnapshot: fromSeq === 0, snapshotSeen: false,
       };
       this.#subs.set(key, sub);
       this.#bySub.set(sub.subId, sub);
@@ -99,7 +96,6 @@ export class SessionLanes {
     for (const sub of [...this.#subs.values()]) {
       if (sub.node !== node || !sub.held || sub.clients.size === 0) continue;
       if (!this.#sessions(sub.node)) { this.#release(sub); continue; }
-      sub.held = false;
       this.#resub(sub);
     }
   }
@@ -114,6 +110,7 @@ export class SessionLanes {
   }
 
   #resub(sub: NodeSub): void {
+    sub.held = false;
     // A refresh that met a restart still has no snapshot. Ask again without fromSeq so this viewer, and the next, get one.
     if (sub.refreshing) {
       this.#refresh(sub);
@@ -125,76 +122,75 @@ export class SessionLanes {
     this.#bySub.set(sub.subId, sub);
     sub.credit = GRANT;
     sub.expectSnapshot = fromSeq === 0;
-    sub.framed = false;
-    sub.ended = false;
+    sub.snapshotSeen = false;
+    delete sub.firstLiveSeq;
     this.#send(sub.node, {
       v: 1, t: "session.sub", subId: sub.subId, sessionId: sub.sessionId, credit: GRANT,
       ...(fromSeq > 0 ? { fromSeq } : {}),
     });
   }
 
-  // A session frame from the node. "close" means the node sent an event past the credit it was granted.
-  fromNode(node: string, msg: { t: string; subId?: unknown; seq?: unknown; event?: unknown; at?: unknown; snapshot?: unknown; reason?: unknown }): "ok" | "close" {
+  // A violation is local to the subscription. In-flight frames for an expired subId are ignored.
+  fromNode(node: string, msg: { t: string; subId?: unknown; seq?: unknown; event?: unknown; at?: unknown; snapshot?: unknown; reason?: unknown }): "ok" {
     const subId = typeof msg.subId === "string" ? msg.subId : "";
     const sub = this.#bySub.get(subId);
+    if (!sub || sub.node !== node) return "ok";
+    if (sub.held) return this.#reject(sub, "a frame after daemon_restart");
     if (msg.t === "ev.session.end") {
-      if (!sub || sub.node !== node) return this.#finished.has(subId) ? "close" : "ok";
       if (msg.reason === "daemon_restart") {
         // The lane is still there. Hold the clients and subscribe again once the daemon is up.
         sub.held = true;
         return "ok";
       }
-      if (sub.ended) return "close";
-      sub.ended = true;
-      this.#finished.add(sub.subId);
-      if (this.#finished.size > 4000) {
-        const first = this.#finished.values().next().value;
-        if (first !== undefined) this.#finished.delete(first);
-      }
       this.#fan(sub, { t: "end", node: sub.node, sessionId: sub.sessionId, reason: typeof msg.reason === "string" ? msg.reason : "resync" });
-      this.#subs.delete(`${sub.node}\n${sub.sessionId}`);
-      this.#bySub.delete(sub.subId);
+      this.#forget(sub);
       return "ok";
     }
     if (msg.t === "ev.session.snapshot") {
-      if (!sub || sub.node !== node) return "ok";
-      // A snapshot is a subscription's first frame: the one a subscription without fromSeq asked for, or the daemon's
-      // answer to a fromSeq it cannot replay from (a seq past its log's end). A second, or one after an event, is the
-      // same as an event past the granted credit.
-      if (sub.framed) return "close";
-      sub.framed = true;
+      if (sub.snapshotSeen) return this.#reject(sub, "a second snapshot");
+      sub.snapshotSeen = true;
       const snap = msg.snapshot as { session?: { lastSeq?: unknown } } | null;
       const floor = snap && typeof snap.session?.lastSeq === "number" ? snap.session.lastSeq : 0;
+      let replay = sub.events.filter(event => event.seq > floor);
       if (!sub.expectSnapshot) {
-        // The daemon could not replay from the seq asked. Its snapshot replaces what the clients hold, and what follows
-        // goes on from it: seqs past it that a client saw before belong to a record the daemon no longer has.
-        sub.lastDelivered = floor;
-        sub.events = [];
-        sub.bytes = 0;
-        for (const client of sub.clients) client.lastSent = floor;
-      } else if (floor > sub.lastDelivered) sub.lastDelivered = floor;
+        // A replay fallback replaces the old history. Only contiguous events on this subId can extend it.
+        replay = replay.filter(event => event.seq >= (sub.firstLiveSeq ?? Infinity));
+        if (replay[0]?.seq !== floor + 1 || !this.#contiguous(replay)) replay = [];
+        sub.lastDelivered = replay.at(-1)?.seq ?? floor;
+        for (const client of sub.clients) client.lastSent = replay.length === 0 ? floor : Math.min(client.lastSent, sub.lastDelivered);
+      } else sub.lastDelivered = Math.max(sub.lastDelivered, floor);
       sub.expectSnapshot = false;
       sub.snapshot = msg.snapshot;
       sub.snapSeq = floor;
-      while (sub.events.length > 0 && sub.events[0]!.seq <= floor) sub.bytes -= sub.events.shift()!.bytes;
-      sub.gapped = sub.events.length > 0 && sub.events[0]!.seq !== floor + 1;
+      sub.events = replay;
+      sub.bytes = replay.reduce((bytes, event) => bytes + event.bytes, 0);
+      sub.gapped = (replay.at(-1)?.seq ?? floor) !== sub.lastDelivered
+        || (replay.length > 0 && (replay[0]!.seq !== floor + 1 || !this.#contiguous(replay)));
       sub.refreshing = false;
       this.#fan(sub, { t: "snapshot", node: sub.node, sessionId: sub.sessionId, snapshot: msg.snapshot });
+      if (!sub.gapped) for (const event of replay) this.#fan(sub, this.#evOf(sub, event));
       return "ok";
     }
     if (msg.t !== "ev.session") return "ok";
-    if (!sub || sub.node !== node) return "ok";
     const seq = typeof msg.seq === "number" ? msg.seq : 0;
-    sub.framed = true;
-    if (seq <= sub.lastDelivered) return "ok";
-    if (sub.credit <= 0) return "close";
+    if (sub.credit <= 0) return this.#reject(sub, "an event past the granted credit");
     sub.credit -= 1;
-    sub.lastDelivered = seq;
-    const at = typeof msg.at === "string" ? msg.at : undefined;
-    this.#remember(sub, seq, msg.event, at);
-    this.#fan(sub, { t: "ev", node: sub.node, sessionId: sub.sessionId, seq, event: msg.event, ...(at === undefined ? {} : { at }) });
+    if (seq > sub.lastDelivered) {
+      sub.firstLiveSeq ??= seq;
+      sub.lastDelivered = seq;
+      const at = typeof msg.at === "string" ? msg.at : undefined;
+      this.#remember(sub, seq, msg.event, at);
+      this.#fan(sub, { t: "ev", node: sub.node, sessionId: sub.sessionId, seq, event: msg.event, ...(at === undefined ? {} : { at }) });
+    }
     if (sub.clients.size === 0) { this.#drop(sub); return "ok"; }
     if (sub.credit === 0) this.#grant(sub);
+    return "ok";
+  }
+
+  #reject(sub: NodeSub, why: string): "ok" {
+    this.#warn(`session subscription ${sub.subId} for ${sub.node}/${sub.sessionId} ended: ${why}`);
+    this.#fan(sub, { t: "end", node: sub.node, sessionId: sub.sessionId, reason: "resync" });
+    this.#drop(sub);
     return "ok";
   }
 
@@ -268,9 +264,7 @@ export class SessionLanes {
       if (fromSeq > last) return true;
       return first <= fromSeq;
     }
-    // No snapshot yet. A subscription that asked for one covers a joiner: it is fanned when it arrives.
-    // A fromSeq subscription never asked, so the joiner needs a current snapshot of its own.
-    if (sub.snapshot === undefined) return sub.expectSnapshot && sub.events.length === 0;
+    if (sub.snapshot === undefined) return false;
     if (sub.events.length === 0) return true;
     return sub.events[0]!.seq === sub.snapSeq + 1;
   }
@@ -304,8 +298,9 @@ export class SessionLanes {
     sub.bytes = 0;
     sub.snapshot = undefined;
     sub.expectSnapshot = true;
-    sub.framed = false;
-    sub.ended = false;
+    sub.snapshotSeen = false;
+    sub.held = false;
+    delete sub.firstLiveSeq;
     this.#bySub.delete(sub.subId);
     sub.subId = randomBytes(8).toString("hex");
     sub.credit = GRANT;
@@ -316,6 +311,8 @@ export class SessionLanes {
   // A joiner is written before it is added, so the next live event is not also a replay. The cache is used only
   // when it has no gap and the write fits in the buffer; otherwise the node is asked for a current snapshot.
   #catchUp(ws: WebSocket, sub: NodeSub, client: Client, fromSeq: number): void {
+    // The pending snapshot and the live events after it are fanned when it arrives.
+    if (fromSeq === 0 && sub.expectSnapshot && sub.snapshot === undefined && !sub.gapped) return;
     if (!this.#covers(sub, fromSeq)) {
       if (!sub.refreshing) this.#refresh(sub);
       return;
@@ -353,9 +350,10 @@ export class SessionLanes {
   }
 
   #refill(sub: NodeSub): void {
+    const subId = sub.subId;
     const timer = setTimeout(() => {
       this.#grantTimers.delete(timer);
-      if (!this.#subs.has(`${sub.node}\n${sub.sessionId}`) || sub.clients.size === 0) return;
+      if (sub.subId !== subId || this.#bySub.get(subId) !== sub || sub.held || sub.clients.size === 0) return;
       if (this.#behind(sub)) { this.#refill(sub); return; }
       this.#give(sub);
     }, 15);
@@ -364,14 +362,18 @@ export class SessionLanes {
 
   #release(sub: NodeSub): void {
     this.#fan(sub, { t: "end", node: sub.node, sessionId: sub.sessionId, reason: "resync" });
-    this.#subs.delete(`${sub.node}\n${sub.sessionId}`);
-    this.#bySub.delete(sub.subId);
+    this.#forget(sub);
   }
 
   #drop(sub: NodeSub): void {
+    this.#forget(sub);
+    if (this.#sessions(sub.node)) this.#send(sub.node, { v: 1, t: "session.unsub", subId: sub.subId });
+  }
+
+  #forget(sub: NodeSub): void {
     this.#subs.delete(`${sub.node}\n${sub.sessionId}`);
     this.#bySub.delete(sub.subId);
-    if (this.#sessions(sub.node)) this.#send(sub.node, { v: 1, t: "session.unsub", subId: sub.subId });
+    sub.clients.clear();
   }
 
   #write(ws: WebSocket, msg: SessionClientMsg): void {
