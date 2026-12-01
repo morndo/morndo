@@ -155,6 +155,9 @@ private struct WindowConfigurator: NSViewRepresentable {
             if let size {
                 window.setContentSize(size)
                 window.center()
+                // On a screen that holds the size asked for, when the active display (where AppKit opened it) does not.
+                let placed = WindowFrames.placed(window.frame, on: screens)
+                if placed != window.frame { window.setFrame(placed, display: true) }
             } else if restore, let frame = WindowFrames.decode(store.string(for: .windowFrame)) {
                 window.setFrame(frame, display: true)
             }
