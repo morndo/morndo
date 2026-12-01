@@ -750,7 +750,8 @@ export class World {
     while (this.commentAnswers[0] && this.commentAnswers[0].due <= now) {
       const answer = this.commentAnswers.shift()!;
       const thread = this.comments.get(answer.id)?.thread;
-      if (!thread || thread.state === "resolved") continue;
+      // An answer is kept on its thread, resolved or not, as the hub keeps it (cockpit-comments.ts ingest).
+      if (!thread) continue;
       thread.messages.push({ id: `cm-${randomUUID()}`, author: thread.recipient, at: this.now, text: answer.text });
       events.push({ type: "comment.changed", page: thread.page, commentId: thread.id });
     }
