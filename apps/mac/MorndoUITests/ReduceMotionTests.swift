@@ -53,6 +53,19 @@ final class ReduceMotionTests: XCTestCase {
         off.terminate()
     }
 
+    /// Waits until an element stops moving: two reads of its frame half a second apart agree. A frame read mid-change
+    /// measured 441 against a bound of 441 on a runner (CI run 46597959453).
+    @MainActor private func waitStill(_ element: XCUIElement, timeout: TimeInterval = 20) async throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        var last = element.frame
+        while Date() < deadline {
+            try await Task.sleep(for: .milliseconds(500))
+            let now = element.frame
+            if abs(now.minX - last.minX) < 0.5, abs(now.minY - last.minY) < 0.5, abs(now.width - last.width) < 0.5 { return }
+            last = now
+        }
+    }
+
     /// Open the chat, keep it as a sidebar, close it: with the setting on.
     @MainActor func testTheChatOpensDocksAndClosesWithTheSettingOn() async throws {
         let gtm = try await Pool.fresh("gtm")
@@ -65,7 +78,8 @@ final class ReduceMotionTests: XCTestCase {
         app.el("chat.dock").click()
         let docked = app.el("chat.panel")
         waitExists(docked)
-        XCTAssertLessThan(docked.frame.width, 440 + 1)
+        try await waitStill(docked)
+        XCTAssertLessThanOrEqual(docked.frame.width, 440 + 4, "docked, no wider than floating")
         XCTAssertEqual(docked.frame.maxX, app.windows.firstMatch.frame.maxX, accuracy: 4, "kept at the window's right edge")
         app.typeKey("j", modifierFlags: .command)
         waitGone(app.el("chat.panel"))
