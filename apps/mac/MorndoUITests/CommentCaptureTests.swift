@@ -148,6 +148,8 @@ final class CommentCaptureTests: XCTestCase {
             try await take(app, "gtm-desk-12-reply")
             app.el("comment.box.resolve").click()
             _ = app.el("comment.undo").waitForExistence(timeout: 4)
+            // The pointer rests off the page (where Resolve was it is over the chart, which it would ring and name).
+            rest(app)
             try await take(app, "gtm-desk-13-resolved", settle: 0.6)
         }
 
