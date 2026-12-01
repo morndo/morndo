@@ -42,6 +42,7 @@ final class LanePageTests: XCTestCase {
         let gtm = try await Pool.fresh("gtm", sessions: true)
         let laneId = try await fileLane(Standin(base: gtm), "SCENARIO hello")
         let app = launchApp(gtm: gtm)
+        try requireWindow(app, atLeast: CGSize(width: 1000, height: 600), for: "a coding-agent lane's chat is at least 690 points wide beside the sidebar")
         open(app, laneId)
         waitText(app.el("lane.asked"), contains: "SCENARIO hello")
         waitText(app.el("lane.asked.meta"), contains: "You to ")

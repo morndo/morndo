@@ -24,6 +24,8 @@ type NodeSub = {
   held: boolean; snapshot?: unknown; snapSeq: number; events: Held[]; bytes: number; gapped: boolean; refreshing: boolean;
   // True when this subId was opened without fromSeq, so the next snapshot is the one that was asked for.
   expectSnapshot: boolean;
+  // Whether this subId has sent a snapshot or an event: a snapshot is only ever its first frame.
+  framed: boolean;
   // The one terminal end this subId may send. A second one is an event the fleet did not ask for.
   ended: boolean;
 };
@@ -75,7 +77,7 @@ export class SessionLanes {
       sub = {
         node: msg.node, sessionId: msg.sessionId, subId: randomBytes(8).toString("hex"), credit: GRANT, lastDelivered: seen,
         clients: new Set(), held: false, snapSeq: 0, events: [], bytes: 0, gapped: false, refreshing: false,
-        expectSnapshot: fromSeq === 0, ended: false,
+        expectSnapshot: fromSeq === 0, framed: false, ended: false,
       };
       this.#subs.set(key, sub);
       this.#bySub.set(sub.subId, sub);
@@ -123,6 +125,7 @@ export class SessionLanes {
     this.#bySub.set(sub.subId, sub);
     sub.credit = GRANT;
     sub.expectSnapshot = fromSeq === 0;
+    sub.framed = false;
     sub.ended = false;
     this.#send(sub.node, {
       v: 1, t: "session.sub", subId: sub.subId, sessionId: sub.sessionId, credit: GRANT,
@@ -155,13 +158,22 @@ export class SessionLanes {
     }
     if (msg.t === "ev.session.snapshot") {
       if (!sub || sub.node !== node) return "ok";
-      // One snapshot for a subscription that asked for one. A second, or one that was never asked for, is the same
-      // as an event past the granted credit.
-      if (!sub.expectSnapshot || sub.snapshot !== undefined) return "close";
-      sub.expectSnapshot = false;
+      // A snapshot is a subscription's first frame: the one a subscription without fromSeq asked for, or the daemon's
+      // answer to a fromSeq it cannot replay from (a seq past its log's end). A second, or one after an event, is the
+      // same as an event past the granted credit.
+      if (sub.framed) return "close";
+      sub.framed = true;
       const snap = msg.snapshot as { session?: { lastSeq?: unknown } } | null;
       const floor = snap && typeof snap.session?.lastSeq === "number" ? snap.session.lastSeq : 0;
-      if (floor > sub.lastDelivered) sub.lastDelivered = floor;
+      if (!sub.expectSnapshot) {
+        // The daemon could not replay from the seq asked. Its snapshot replaces what the clients hold, and what follows
+        // goes on from it: seqs past it that a client saw before belong to a record the daemon no longer has.
+        sub.lastDelivered = floor;
+        sub.events = [];
+        sub.bytes = 0;
+        for (const client of sub.clients) client.lastSent = floor;
+      } else if (floor > sub.lastDelivered) sub.lastDelivered = floor;
+      sub.expectSnapshot = false;
       sub.snapshot = msg.snapshot;
       sub.snapSeq = floor;
       while (sub.events.length > 0 && sub.events[0]!.seq <= floor) sub.bytes -= sub.events.shift()!.bytes;
@@ -173,6 +185,7 @@ export class SessionLanes {
     if (msg.t !== "ev.session") return "ok";
     if (!sub || sub.node !== node) return "ok";
     const seq = typeof msg.seq === "number" ? msg.seq : 0;
+    sub.framed = true;
     if (seq <= sub.lastDelivered) return "ok";
     if (sub.credit <= 0) return "close";
     sub.credit -= 1;
@@ -291,6 +304,7 @@ export class SessionLanes {
     sub.bytes = 0;
     sub.snapshot = undefined;
     sub.expectSnapshot = true;
+    sub.framed = false;
     sub.ended = false;
     this.#bySub.delete(sub.subId);
     sub.subId = randomBytes(8).toString("hex");

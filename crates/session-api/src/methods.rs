@@ -93,6 +93,22 @@ pub struct SendParams {
     pub session_id: String,
     /// The message.
     pub text: String,
+    /// Names this call. A repeat of a key the session has seen returns the first outcome and sends nothing again, also
+    /// after a daemon restart; the key is kept with the message it sent (the newest 4096 keys of a session). At most
+    /// 512 bytes, no control characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotency_key: Option<String>,
+}
+
+/// `session.interrupt` params.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct InterruptParams {
+    /// The session.
+    pub session_id: String,
+    /// Names this call, as `session.send`'s does: a repeat returns the first outcome and stops nothing again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotency_key: Option<String>,
 }
 
 /// `session.interrupt` result: what the stop did.
@@ -184,6 +200,9 @@ pub struct RestartParams {
     /// the client must give them again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env: Option<std::collections::BTreeMap<String, String>>,
+    /// Names this call, as `session.send`'s does: a repeat returns the session as it is now and starts nothing again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotency_key: Option<String>,
 }
 
 /// `session.history` params.

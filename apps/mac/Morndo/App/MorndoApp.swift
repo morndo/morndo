@@ -150,12 +150,17 @@ private struct WindowConfigurator: NSViewRepresentable {
             window.isRestorable = false
             // AppKit's own frame autosave would write into the app's domain; the store keeps the frame instead.
             window.setFrameAutosaveName("")
+            let screens = NSScreen.screens.map(\.visibleFrame)
+            let minimum = window.minSize
             if let size {
                 window.setContentSize(size)
                 window.center()
             } else if restore, let frame = WindowFrames.decode(store.string(for: .windowFrame)) {
-                window.setFrame(WindowFrames.fitted(frame, to: NSScreen.screens.map(\.visibleFrame)), display: true)
+                window.setFrame(frame, display: true)
             }
+            // Whatever was asked for (an argument, a restored frame, the default), the window ends inside its screen.
+            let fitted = WindowFrames.fitted(window.frame, to: screens, minimum: minimum)
+            if fitted != window.frame { window.setFrame(fitted, display: true) }
             context.coordinator.watch(window, store: store)
         }
         return view

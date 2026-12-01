@@ -1,8 +1,14 @@
 // What a screen would not show, written out the way the hub writes a question list (session-asks.ts `said`):
 // controls other than a line break and a tab become spaces, and a direction override, a zero-width character,
-// a line separator or a default-ignorable character is written as \u{…}. Applied to text already written out, it changes nothing.
-const UNSEEN = /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2028\u2029]/gu;
-const visible = (s: string) => s.replace(UNSEEN, ch => (ch === "\n" || ch === "\t" ? ch : `\\u{${(ch.codePointAt(0) ?? 0).toString(16).toUpperCase()}}`));
+// a line separator or a default-ignorable character is written as \u{…}. Match emoji presentation selectors and
+// joined pictographs together. The web build also targets browsers without Unicode sets (`v` regexes).
+const PICTOGRAPH = String.raw`(?=\p{Emoji})\p{Extended_Pictographic}\uFE0F?\p{Emoji_Modifier}?`;
+const UNSEEN = new RegExp(
+  String.raw`${PICTOGRAPH}(?:\u200D${PICTOGRAPH})+|\p{Emoji}\uFE0F|([\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2028\u2029])`,
+  "gu",
+);
+const visible = (s: string) => s.replace(UNSEEN, (match: string, hidden: string | undefined) =>
+  hidden ? `\\u{${(hidden.codePointAt(0) ?? 0).toString(16).toUpperCase()}}` : match);
 
 function uncoloured(s: string): string {
   let out = "";

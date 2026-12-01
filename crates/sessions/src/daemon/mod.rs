@@ -57,10 +57,21 @@ pub struct Daemon {
     create_lock: tokio::sync::Mutex<()>,
     last_created: std::sync::Mutex<i64>,
     next_connection: AtomicU64,
+    /// The session each create key made. The key is kept in that session's `meta.json`, so a daemon restart finds it.
+    created: std::sync::Mutex<std::collections::HashMap<String, String>>,
 }
 
 fn invalid(message: impl Into<String>) -> ErrorObject {
     ErrorCode::InvalidParams.with(message)
+}
+
+/// Why a terminal size over the caps is refused.
+pub(crate) fn too_big() -> String {
+    format!(
+        "a terminal is at most {} columns by {} rows",
+        crate::screen::MAX_COLS,
+        crate::screen::MAX_ROWS
+    )
 }
 
 fn is_uuid(text: &str) -> bool {
@@ -130,8 +141,22 @@ impl Daemon {
         all
     }
 
-    /// Creates a session.
+    /// The session a create key made, while it exists.
+    async fn created_by(&self, key: Option<&str>) -> Option<SessionInfo> {
+        let id = self
+            .created
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(key?)
+            .cloned()?;
+        Some(self.get(&id).await.ok()?.info())
+    }
+
+    /// Creates a session. A repeat of a create key answers the session the first create made, and makes none.
     pub async fn create(&self, mut params: CreateParams) -> Result<SessionInfo, ErrorObject> {
+        if let Some(info) = self.created_by(params.idempotency_key.as_deref()).await {
+            return Ok(info);
+        }
         let cwd = std::path::absolute(&params.cwd)
             .map_err(|e| invalid(format!("cwd is not a path: {e}")))?;
         if !cwd.is_dir() {
@@ -169,9 +194,17 @@ impl Daemon {
                 if pty.cols == 0 || pty.rows == 0 {
                     return Err(invalid("a terminal needs at least one column and one row"));
                 }
+                if !crate::screen::size_fits(pty.cols, pty.rows) {
+                    return Err(invalid(too_big()));
+                }
             }
         }
         let _creating = self.create_lock.lock().await;
+        // a repeat that came while the first create of its key was running
+        if let Some(info) = self.created_by(params.idempotency_key.as_deref()).await {
+            return Ok(info);
+        }
+        let key = params.idempotency_key.clone();
         let id = match params
             .claude
             .as_ref()
@@ -213,6 +246,12 @@ impl Daemon {
         {
             Ok(handle) => {
                 let info = handle.info();
+                if let Some(key) = key {
+                    self.created
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(key, id.clone());
+                }
                 self.sessions.write().await.insert(id, handle);
                 Ok(info)
             }
@@ -232,6 +271,10 @@ impl Daemon {
         handle.call(|reply| Cmd::Remove { reply }).await?;
         let handle = self.sessions.write().await.remove(id);
         if let Some(handle) = handle {
+            self.created
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|_, made| made != id);
             let dir = SessionDir::new(&self.ctx.data_dir, &handle.id);
             if let Ok(meta) = store_dir::read(&dir) {
                 self.shorts
@@ -315,6 +358,10 @@ fn default_keeper_bin() -> anyhow::Result<PathBuf> {
 }
 
 pub async fn run(config: Config) -> anyhow::Result<()> {
+    // A stop is caught from the start: once the socket exists (what a service manager or a client takes as ready), a
+    // SIGTERM or SIGINT stops the daemon cleanly, after what it is doing at start, never by the signal's default action.
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let mut int = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
     // every refusal at start says what is wrong, before anything is created
     let gateway_address = config
         .ws
@@ -429,6 +476,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         create_lock: tokio::sync::Mutex::new(()),
         last_created: std::sync::Mutex::new(0),
         next_connection: AtomicU64::new(1),
+        created: std::sync::Mutex::new(std::collections::HashMap::new()),
     });
     daemon.recover_all().await;
 
@@ -449,8 +497,6 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         let _ = std::io::stdout().flush();
     }
 
-    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-    let mut int = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
     tokio::select! {
         _ = term.recv() => {}
         _ = int.recv() => {}
@@ -488,6 +534,12 @@ impl Daemon {
                 continue;
             }
             if let Ok(meta) = store_dir::read(&dir) {
+                if let Some(key) = meta.params.idempotency_key.clone() {
+                    self.created
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(key, meta.session_id.clone());
+                }
                 self.shorts
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())

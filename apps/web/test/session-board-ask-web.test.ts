@@ -17,6 +17,15 @@ const base = {
 };
 const OPEN = { ...base, id: "q-open", messageId: "a1", title: "2 questions to answer in the lane", status: "open" };
 const SETTLED = { ...base, id: "q-settled", messageId: "a1", title: "2 questions to answer in the lane", status: "settled", resolution: "answered", settledAt: NOW };
+const EMOJI = "⚠️ Ask the operator 👩‍💻 to deploy the sample?";
+const PANE = { ...OPEN, id: "q-pane", laneId: null, asker: { kind: "worker", name: "Harbour", workerId: "%1" }, title: EMOJI, context: null };
+const COMMENT = "<!-- Also update the sample index. -->";
+const TAG = '<span data-plan-marker="demo">Review the sample.</span>';
+const PLAN = {
+  ...OPEN, id: "q-plan", title: "Approve the plan?", context: `1. Update the sample.\n\n${COMMENT}\n\n${TAG}`,
+  contextKind: "markdown", answerBy: "tap", answerable: null,
+  options: [{ key: "approve", label: "Approve", detail: null }, { key: "reject", label: "Reject", detail: null }],
+};
 
 const page = (card: "phone" | "desktop") => `<!doctype html><html><head><meta charset="utf-8"></head><body class="${card === "phone" ? "phone" : "desk-tokens"}"><script type="module">
   import "@morndo/brand/tokens.css";
@@ -24,11 +33,18 @@ const page = (card: "phone" | "desktop") => `<!doctype html><html><head><meta ch
   import "/src/lib/desktop/desk-tokens.css";
   import { mount } from "svelte";
   import DecisionCard from "/src/lib/${card}/DecisionCard.svelte";
-  const items = ${JSON.stringify({ open: OPEN, settled: SETTLED })};
-  const item = items[new URLSearchParams(location.search).get("ask") ?? "open"];
-  mount(DecisionCard, { target: document.body, props: ${card === "phone"
+  import Brief from "/src/lib/${card}/${card === "phone" ? "BriefSheet" : "BriefModal"}.svelte";
+  import { AnswerSession } from "/src/lib/desktop/answer-session.svelte.ts";
+  const search = new URLSearchParams(location.search);
+  const items = ${JSON.stringify({ open: OPEN, settled: SETTLED, pane: PANE, plan: PLAN })};
+  const item = items[search.get("ask") ?? "open"];
+  const props = ${card === "phone"
     ? `{ item, primed: true, index: 1, of: 1, now: ${NOW}, answering: null, refusal: null, note: null, onPick: async () => true, onUndo() {}, onVerifyAgain() {}, onTryAgain() {}, onScreen() {}, onNext() {} }`
-    : `{ item, variant: "panel", now: ${NOW}, verifiedFresh: true, onAnswer: async () => null, onOpenScreen: () => {} }`} });
+    : `{ item, variant: "panel", now: ${NOW}, verifiedFresh: true, onAnswer: async () => null, onOpenScreen: () => {} }`};
+  if (search.has("brief")) mount(Brief, { target: document.body, props: {
+    ...props, session: new AnswerSession(item), clock: ${NOW}, runAnswered: false, onAskBrief: async () => ({}), onClose() {},
+  } });
+  else mount(DecisionCard, { target: document.body, props });
   window.__ready = true;
 </script></body></html>`;
 
@@ -53,6 +69,38 @@ function describeBoard(card: "phone" | "desktop") {
   let web: Web;
   beforeAll(async () => { web = await startWeb(page(card)); }, 60_000);
   afterAll(async () => { await web?.close(); });
+
+  it(`preserves emoji in a non-session ${card} ask`, async () => {
+    const tab = await web.browser.newPage();
+    try {
+      await tab.goto(`${web.url}?ask=pane`);
+      await tab.waitForFunction(() => (globalThis as { __ready?: boolean }).__ready === true);
+      expect(await tab.locator(card === "phone" ? "h2.q" : "button.headline").innerText()).toBe(EMOJI);
+      if (card === "desktop") expect(await tab.locator("article[data-decision]").getAttribute("aria-label")).toBe(`Decision: ${EMOJI}`);
+    } finally {
+      await tab.close();
+    }
+  });
+
+  for (const brief of [false, true]) {
+    it(`shows the literal session plan before Approve on the ${card} ${brief ? "brief" : "card"}`, async () => {
+      const tab = await web.browser.newPage({ viewport: card === "phone" ? { width: 390, height: 844 } : { width: 1280, height: 800 } });
+      try {
+        await tab.goto(`${web.url}?ask=plan${brief ? "&brief" : ""}`);
+        await tab.waitForFunction(() => (globalThis as { __ready?: boolean }).__ready === true);
+        const approve = tab.getByRole("button", { name: /^Approve(?: Recommended)?$/ }).first();
+        const comment = tab.getByText(COMMENT, { exact: true });
+        expect(await approve.isVisible()).toBe(true);
+        expect(await comment.isVisible()).toBe(true);
+        expect(await tab.getByText(TAG, { exact: true }).isVisible()).toBe(true);
+        expect(await tab.locator("[data-plan-marker]").count()).toBe(0);
+        const button = await approve.elementHandle();
+        expect(await comment.evaluate((el, next) => Boolean(next && el.compareDocumentPosition(next) & 4), button)).toBe(true);
+      } finally {
+        await tab.close();
+      }
+    }, 40_000);
+  }
 
   it(`on the ${card} card, names the agent and the lane, with a filled Open the lane`, { timeout: 40_000 }, async () => {
     const tab = await web.browser.newPage({ viewport: card === "phone" ? { width: 390, height: 844 } : { width: 1280, height: 800 } });

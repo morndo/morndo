@@ -30,7 +30,8 @@ function reply(socket: Socket, id: number, result: unknown): void {
   socket.write(`${JSON.stringify({ jsonrpc: "2.0", id, result })}\n`);
 }
 
-export function scripted(replyFor?: (method: string, params: Record<string, unknown>) => unknown): Promise<{ path: string; calls: RpcCall[]; close(): Promise<void> }> {
+// `protocol`: what the daemon answers initialize with (1.3.0 unless a test needs a later one).
+export function scripted(replyFor?: (method: string, params: Record<string, unknown>) => unknown, o: { protocol?: string } = {}): Promise<{ path: string; calls: RpcCall[]; close(): Promise<void> }> {
   const dir = scratch();
   const path = join(dir, "sessiond.sock");
   const calls: RpcCall[] = [];
@@ -50,7 +51,7 @@ export function scripted(replyFor?: (method: string, params: Record<string, unkn
         const id = typeof msg.id === "number" ? msg.id : null;
         if (id === null || typeof msg.method !== "string") continue;
         if (msg.method === "initialize") {
-          reply(socket, id, { protocolVersion: "1.3.0", server: { version: "9.9.9" } });
+          reply(socket, id, { protocolVersion: o.protocol ?? "1.3.0", server: { version: "9.9.9" } });
           continue;
         }
         calls.push({ method: msg.method, params });
