@@ -157,7 +157,7 @@ enum CommentAnchors {
         } else if view.kind == .project {
             if let stuck = view.stuck {
                 spots.append(section("stuck", stuck.title))
-                let lane = stuck.actions.first?.laneId ?? view.focusLaneId
+                let lane = firstLane(of: stuck) ?? view.focusLaneId
                 for (index, check) in stuck.checks.enumerated() {
                     let item = Cockpit.CommentItem(kind: .check, id: "check-\(index + 1)", label: check.name)
                     spots.append(CommentSpot(kind: .item(item), type: "Check", owner: owner(lane: lane, in: view)))
@@ -176,11 +176,16 @@ enum CommentAnchors {
         return spots
     }
 
+    /// The lane of the stuck box's first action that names one, as the hub's `commentItemSource` takes it.
+    static func firstLane(of stuck: Cockpit.StuckReport) -> Cockpit.LaneId? {
+        stuck.actions.map(\.laneId).first { !$0.rawValue.isEmpty }
+    }
+
     /// Items whose words can be commented on without being targets of their own: a project's stuck box, whose story
     /// belongs to the stuck lane's agent.
     static func wordSpots(_ view: Cockpit.TopicView) -> [CommentSpot] {
         guard view.goal == nil, view.kind == .project, let stuck = view.stuck else { return [] }
-        let lane = stuck.actions.first?.laneId ?? view.focusLaneId
+        let lane = firstLane(of: stuck) ?? view.focusLaneId
         return [CommentSpot(kind: .item(storyItem(stuck)), type: "Blocker", owner: owner(lane: lane, in: view))]
     }
 
@@ -197,9 +202,18 @@ enum CommentAnchors {
         return rows.lazy.filter { $0.kind == .agent && $0.laneId == id }.compactMap { agent(named: $0.who) }.first
     }
 
-    /// Who a comment on the page may go to: the Manager, then the page's agents.
+    /// Who a comment on the page may go to, as the hub takes it: the Manager, then the lanes of the page, each named by
+    /// the agent working on it (an agent once, at the first lane it works on). The hub's recipient is `manager` or a
+    /// lane's cockpit id, so an entry's id is its lane's, never the agent's own.
     static func recipients(_ view: Cockpit.TopicView) -> [Cockpit.Actor] {
-        [manager] + view.crew.filter { $0.kind == .agent && $0.id != manager.id }
+        var named = Set<String>()
+        var list = [manager]
+        for lane in view.lanes {
+            guard var agent = owner(lane: lane.id, in: view), agent.id != manager.id, named.insert(agent.name).inserted else { continue }
+            agent.id = Cockpit.PersonId(lane.id.rawValue)
+            list.append(agent)
+        }
+        return list
     }
 
     // MARK: Words

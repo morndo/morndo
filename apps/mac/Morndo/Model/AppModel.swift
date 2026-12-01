@@ -1056,7 +1056,11 @@ final class AppModel {
 
     func toggleChat() {
         notePanelMove()
-        if chatOpen { chatOpen = false; return }
+        if chatOpen {
+            // The chat open behind the Comments panel: the first press brings it forward; the next closes it.
+            if comments.panelOpen { comments.closePanel() } else { chatOpen = false }
+            return
+        }
         guard !needsSignIn else { return }
         #if DEBUG
         if conversationLane?.attached == true { PerfProbe.begin(.chatOpen) }

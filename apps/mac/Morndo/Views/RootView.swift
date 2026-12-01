@@ -107,16 +107,29 @@ enum CommentKeys {
         return responder is NSTextInputClient
     }
 
+    /// The roles of the things that take Tab, Space and Return as their own when they have the keyboard.
+    private static let controlRoles: [NSAccessibility.Role] = [.button, .popUpButton, .menuButton, .checkBox, .radioButton, .link, .disclosureTriangle, .menuItem]
+
     /// Whether a control (a button, a menu, anything that says it is one) has the keyboard, as it can with Full Keyboard
     /// Access: Tab, Space and Return are then its own, not the mode's.
     static func controlHasKeyboard(_ responder: NSResponder?, in window: NSWindow?) -> Bool {
         guard let view = responder as? NSView, view !== window?.contentView else { return false }
         if view is NSControl { return true }
         guard let role = view.accessibilityRole() else { return false }
-        return [.button, .popUpButton, .menuButton, .checkBox, .radioButton, .link, .disclosureTriangle, .menuItem].contains(role)
+        return controlRoles.contains(role)
     }
 
-    static func handle(_ event: NSEvent, _ model: AppModel) -> Bool {
+    /// Whether the accessibility focus, which is where Full Keyboard Access puts the keyboard on a SwiftUI button (the
+    /// window's first responder stays the page), is on a control. The page's own targets take the keyboard in the mode,
+    /// as buttons too; they are not the controls meant here.
+    static func focusIsOnControl() -> Bool {
+        guard let element = NSApp.accessibilityApplicationFocusedUIElement() as? any NSAccessibilityProtocol,
+              let role = element.accessibilityRole(), controlRoles.contains(role) else { return false }
+        return !(element.accessibilityIdentifier() ?? "").hasPrefix("comment.target.")
+    }
+
+    /// `control` says whether a control has the keyboard (the window's, by default); a test passes its own.
+    static func handle(_ event: NSEvent, _ model: AppModel, controlHasKeyboard control: (() -> Bool)? = nil) -> Bool {
         guard !model.paletteOpen, !model.addressSheetOpen, !model.needsAddress, !model.needsSignIn,
               event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
               !typing(event.window ?? NSApp.keyWindow) else { return false }
@@ -126,9 +139,11 @@ enum CommentKeys {
             return true
         }
         guard model.comments.on else { return false }
-        // A control that has the keyboard (Full Keyboard Access) keeps Tab, Space and Return.
+        // A control that has the keyboard (Full Keyboard Access) keeps Tab, Space and Return: the mode takes them only
+        // when the page's targets have it.
         let window = event.window ?? NSApp.keyWindow
-        if [48, 36, 76, 49].contains(event.keyCode), controlHasKeyboard(window?.firstResponder, in: window) { return false }
+        if [48, 36, 76, 49].contains(event.keyCode),
+           control?() ?? (controlHasKeyboard(window?.firstResponder, in: window) || focusIsOnControl()) { return false }
         switch event.keyCode {
         case 48:
             model.comments.moveKey(event.modifierFlags.contains(.shift) ? -1 : 1)
