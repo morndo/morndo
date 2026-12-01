@@ -1,7 +1,9 @@
 // The Mac app's session relay (ADR-0046; hub relay R1..R4, R1a..R1c): one JSON-RPC 2.0 message per WebSocket text
 // frame, the stand-in's method set and error codes, over the hub's session lanes. create, list, stop, restart and
 // remove are not on this socket: lane life goes through cockpit commands.
-// - The principal is `owner` on every op, whatever name initialize gave (R2).
+// - An op is the caller's own person: `owner` for the owner whatever name initialize gave (R2), a member's person id for a member
+//   (A6). A member reaches a session only while the lane it belongs to is in a topic they hold all of; otherwise -32050, as for
+//   a lane the roster does not show (S9, the rights table).
 // - A session is readable and workable only while the roster shows its lane: checked before the fleet is asked, on the
 //   reply and on every event; otherwise -32050, and the fleet is not asked. A lane that leaves sends one
 //   session.unsubscribed (forbidden) (R3).
@@ -75,6 +77,8 @@ export type RelayCaller = {
   check(use: boolean): Authenticated | null;
   /** Whether this session may act now; `terminal`: input to a terminal, under the terminal's own window. */
   mayAct(who: Authenticated, terminal: boolean): boolean;
+  /** Whether this person may use the session of the lane with this cockpit id, now (S9). Without it, anyone who got in may. */
+  mayUse?(who: Authenticated, laneId: string): boolean;
 };
 
 export type RelayOptions = {
@@ -104,6 +108,8 @@ export function relayCockpitSessions(ws: WebSocket, o: RelayOptions): { close(co
   let inFlight = 0;
   let alive = true;
   let closed = false;
+  // The caller as the last check found them: every message and every beat checks, so this is as current as the socket.
+  let known: Authenticated | null = null;
 
   const send = (frame: unknown) => {
     if (closed || ws.readyState !== ws.OPEN) return;
@@ -125,6 +131,14 @@ export function relayCockpitSessions(ws: WebSocket, o: RelayOptions): { close(co
     try { ws.close(code, reason); } catch { ws.terminate(); }
   };
 
+  // A session the person may use now: the roster shows its lane, and the person holds the lane's topic (S9).
+  const allowed = (from: SessionLanes, sessionId: string): boolean => {
+    const lane = from.lane(sessionId);
+    if (!lane) return false;
+    if (!o.caller.mayUse) return true;
+    return known !== null && o.caller.mayUse(known, lane.laneId);
+  };
+
   // A lane that left: one forbidden notice to a subscription that was answered, -32050 to one still waiting (R3).
   const stopGone = lanes?.onGone(sessionId => {
     const sub = subs.get(sessionId);
@@ -142,7 +156,8 @@ export function relayCockpitSessions(ws: WebSocket, o: RelayOptions): { close(co
   // The heartbeat, and the caller's re-check at each beat (R1c).
   const beat = setInterval(() => {
     if (closed || ws.readyState !== ws.OPEN) return;
-    if (!o.caller.check(false)) { shut(4401, "session ended"); return; }
+    known = o.caller.check(false);
+    if (!known) { shut(4401, "session ended"); return; }
     if (!alive) { closed = true; endSubs(); ws.terminate(); return; }
     alive = false;
     try { ws.ping(); } catch { /* the socket is going away */ }
@@ -179,8 +194,17 @@ export function relayCockpitSessions(ws: WebSocket, o: RelayOptions): { close(co
           : { mode: "replay", nextSeq: result.nextSeq });
       },
       event: (envelope: Envelope) => {
-        // R3, on every event: a lane the roster no longer shows sends nothing more (its notice comes from onGone).
-        if (!current() || !from.lane(sessionId)) return;
+        // R3, on every event: a lane the roster no longer shows sends nothing more (its notice comes from onGone). A person who lost
+        // the lane's topic is told once that it is forbidden, and the subscription ends (S9).
+        if (!current()) return;
+        if (!allowed(from, sessionId)) {
+          if (from.lane(sessionId)) {
+            subs.delete(sessionId);
+            sub.attached?.detach();
+            send({ jsonrpc: "2.0", method: "session.unsubscribed", params: { sessionId, reason: "forbidden" } });
+          }
+          return;
+        }
         send({ jsonrpc: "2.0", method: "session.event", params: envelope });
       },
       resync: (lastSeq: number) => {
@@ -209,6 +233,7 @@ export function relayCockpitSessions(ws: WebSocket, o: RelayOptions): { close(co
       if (hasId) fail(id, -32602, "idempotencyKey must be a string.");
       return;
     }
+    const person = known?.person;
     const key = !keyed ? undefined
       : typeof idempotencyKey === "string" ? retryKey(sessionId, idempotencyKey)
       : relayKey(sessionId, connection, hasId ? id : undefined);
@@ -216,12 +241,12 @@ export function relayCockpitSessions(ws: WebSocket, o: RelayOptions): { close(co
     // A write forwarded before an update's hold began is counted until its answer, so the drain waits for it. The end
     // is idempotent, and every settle path below runs it.
     const counted = KEYED.has(method) || KEYSTROKES.has(method) ? o.begin?.(method) : undefined;
-    void from.op(node, method, args, { ...(key === undefined ? {} : { key }), timeoutMs: OP_TIMEOUT_MS }).then((out: OpOutcome) => {
+    void from.op(node, method, args, { ...(key === undefined ? {} : { key }), timeoutMs: OP_TIMEOUT_MS, ...(person === undefined ? {} : { person }) }).then((out: OpOutcome) => {
       inFlight -= 1;
       counted?.();
       if (closed) return;
-      // R3: the lane may have left while the op was out. Its answer is not delivered as data.
-      if (!from.lane(sessionId)) { if (hasId) fail(id, FORBIDDEN, CANNOT); return; }
+      // R3: the lane may have left while the op was out, or the person lost its topic. Its answer is not delivered as data.
+      if (!allowed(from, sessionId)) { if (hasId) fail(id, FORBIDDEN, CANNOT); return; }
       if (!hasId) return;
       if (out.ok && method === "session.get") {
         // The protocol's {session: SessionInfo}: the daemon's own record, which the node passes on under `session`.
@@ -256,6 +281,8 @@ export function relayCockpitSessions(ws: WebSocket, o: RelayOptions): { close(co
       if (hasId) reply(id, {});
       return;
     }
+    // S9: a lane the person does not hold is refused as a lane the roster does not show, before a step-up is asked of them or the host is.
+    if (!allowed(lanes, sessionId)) { if (hasId) fail(id, FORBIDDEN, CANNOT); return; }
     if (KEYED.has(method) || KEYSTROKES.has(method)) {
       const who = o.caller.check(false);
       if (!who) { shut(4401, "session ended"); return; }
@@ -298,7 +325,8 @@ export function relayCockpitSessions(ws: WebSocket, o: RelayOptions): { close(co
     const id = hasId ? value.id ?? null : null;
     const error = (code: number, message: string) => { if (hasId) fail(id, code, message); };
     // R1c: the caller's device session, on every message. A write the person makes keeps it awake.
-    if (!o.caller.check(KEYED.has(method) || KEYSTROKES.has(method))) { shut(4401, "session ended"); return; }
+    known = o.caller.check(KEYED.has(method) || KEYSTROKES.has(method));
+    if (!known) { shut(4401, "session ended"); return; }
     if (method !== "initialize" && !METHODS.has(method)) { error(-32601, "Unknown method."); return; }
     if (value.params != null && !isRecord(value.params)) { error(-32602, "params must be an object."); return; }
     const params = isRecord(value.params) ? value.params : {};

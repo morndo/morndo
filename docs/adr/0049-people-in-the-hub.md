@@ -36,14 +36,63 @@ says, so a removal survives a restore like a revocation does. A pairing or Mac s
 person and the device it paired. The console prints the link with a note that, until the door below is set up, it opens
 only from a network login this hub already admits.
 
-## Access while teammate rights are being built
+## Access outside the cockpit
 
 The existing web app and its data belong to the owner. A member can see their identity and devices, revoke their own
 devices, verify their passkey and sign out. The web landing page directs them to Morndo for Mac and lists their own
 devices with Revoke; it is the one page a member has, and the six-device refusal points them to it. An invitation
-that fails tells the invitee to ask the person who invited them, as they have no signed-in device and no console. The cockpit serves
-the member's own workspace identity, and its feed is addressed to the signed-in person. Other cockpit views, commands
-and the session relay require the owner until teammate rights ship.
+that fails tells the invitee to ask the person who invited them, as they have no signed-in device and no console. Every
+other legacy route and socket requires the owner. Members use the cockpit, under the rights below.
+
+## Rights in the cockpit
+
+A person is the owner or a member. A member holds one grant on each topic: `all` (works it), `view` (sees its status) or
+`none`. The grant is kept per person and topic. Access by stage is not part of this decision: a topic has no stages, so
+the hub refuses `stages` until it has them. An invited person, who has not accepted yet, holds at most `view` of what
+they were invited to. One pure module in the domain, `rights.ts`, holds the rules. The hub's views, its commands, its
+feed's audiences, its replays and its session relay all ask it, so none of them restates a rule.
+
+| View or command | Owner | `all` | `view` | none | Invited |
+|---|---|---|---|---|---|
+| Workspace, settings, recent pages | yes | their own | their own | their own | their own |
+| Sidebar | the module's topics, the Manager's lanes and the Manager | readable topics, lanes of the `all` topics, no Manager lanes | the topic, no lanes | not listed | as `view` |
+| Topic | all of it | all of it | name, kind, icon, health, who they are on it, who else has it; no lanes, tasks or history | not found | as `view` |
+| Topic history | yes | yes | forbidden | not found | forbidden |
+| A topic's access, members, the Manager, usage, skills, pulls, comments | yes | forbidden | forbidden | forbidden | forbidden |
+| A lane in a topic | yes | yes | forbidden | not found | forbidden |
+| A lane in no topic | yes | not found | not found | not found | not found |
+| Brief, decisions | the owner's | nothing waits, empty queue | same | same | same |
+| File a lane into the topic, move it (both topics), act on it, undo its filing | yes | yes | forbidden | not found | forbidden |
+| File a lane in no topic | yes | forbidden | forbidden | forbidden | forbidden |
+| Mark a topic seen | yes | yes | yes | not found | forbidden |
+| Preferences, pins, recent pages, module | yes | yes | yes | yes | forbidden |
+| Set access, invite, revoke; comments | yes | forbidden | forbidden | forbidden | forbidden |
+| Accept an invitation | not applicable | their own | their own | their own | their own |
+| The session relay: read, answer, send | yes | lanes of `all` topics | refused | refused | refused |
+
+A record the reader has no role on is not found, not forbidden, so no topic or lane id reveals what exists. Forbidden
+means the reader may read it and not do this; the owner-only routes answer forbidden before any lookup. Two things differ
+from the stand-in: members pin and switch their own module, because pins and the module are per person, and what a member
+may pin is Brief, Decide and their readable topics. Decisions stay the owner's until their own slice.
+
+The owner invites from the cockpit with `access.invite`: the person is invited with `view` of the topic, and the answer
+carries the link and the code once. A repeat of the command answers without them, because the hub keeps only hashes.
+Inviting someone still pending renews the token and withdraws the old one; inviting someone already active answers no link
+and grants nothing. The owner needs a passkey from the last five minutes. `access.set` changes what a person holds,
+`access.revoke` withdraws a pending invitation with its person or ends an accepted person's access to its topic, and
+`access.accept` is the invitee's own: it needs a valid session and no fresh passkey, because the passkey that paired
+the device is the person's and a pairing gives no step-up credit. Each change writes a line in the topic's record.
+
+Each logged frame carries its audience, worked out when it is published: a lane's frames go to the owner and the people
+holding `all` of the lane's topic, a topic's to the owner and everyone who reads it, `access.changed` to the owner and
+the person it is about, and everything else the owner. A frame reaches a socket only while its person can still see what it
+is about, live and in a replay, so a person who loses a topic hears nothing more of it and a resume does not replay it.
+A stored answer for an Idempotency-Key is asked again under the caller's rights of now, and it is forbidden if they may no
+longer see what it did. The session relay answers `-32050` for a lane the person does not hold all of, and the runtime
+is asked as that person's id, not as the owner.
+
+Rights are kept in a `topic_grants` table, added by an additive migration: the previous release ignores it. The decisions
+and stages part of access is not decided here (C7 and C23).
 
 Teammates reach the hub through the door in [ADR-0051](0051-teammates-reach-the-hub-through-a-door.md). Until that door
 ships, only the owner's own network login reaches a live hub.

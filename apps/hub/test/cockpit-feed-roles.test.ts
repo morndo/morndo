@@ -66,7 +66,7 @@ it("a member's feed carries only what the table says", async () => {
 
   // A lane filed into the topic is the owner's and ada's; a lane filed bare is the owner's alone.
   const filed = await step("ada", { type: "lane.file", text: "Read the logs.", topicId: T1 });
-  expect(filed.owner.map(line => line.split(":")[0]).sort()).toEqual(["lane.filed", "topic.changed"]);
+  expect(filed.owner.map(line => line.split(":")[0]).sort((a, b) => String(a).localeCompare(String(b)))).toEqual(["lane.filed", "topic.changed"]);
   expect(filed.ada).toEqual(filed.owner);
   expect([filed.ben, filed.cleo, filed.dev]).toEqual([[`topic.changed:${T1}`], [], [`topic.changed:${T1}`]]);
   const bare = await step("owner", { type: "lane.file", text: "Read the other logs." });

@@ -1,8 +1,6 @@
-import type { WorkspaceView } from "@morndo/cockpit-api";
 import { expect, it } from "vitest";
 import { cockpit } from "./helpers/app-auth.ts";
-import { delay, expectApiError, expectContract, openFeed, waitUntil } from "./helpers/cockpit.ts";
-import { browserHeaders, makeFixtureMember, morndo, PERSON } from "./helpers/people.ts";
+import { browserHeaders, makeFixtureMember } from "./helpers/people.ts";
 import { startInProcessHub, type InProcessHub } from "./inprocess-hub.ts";
 
 // The fixture deliberately leaves optional ports unwired. A route's normal 404 still shows it reached its own handler.
@@ -45,39 +43,6 @@ it("a member cannot open /api/feed, /api/terminal or /api/desktop", async () => 
       catch (error) { return [path, (error as Error).message]; }
     }));
     expect(attempts.map(([, result]) => result)).toEqual(Array<string>(3).fill("upgrade refused: 403"));
-  } finally { await hub.close(); }
-});
-
-it("a member's cockpit access fails closed until S9", async () => {
-  const hub = await startInProcessHub();
-  try {
-    const owner = await hub.cookie();
-    const { cookie } = await makeFixtureMember(hub);
-    const view = await cockpit(hub, "/api/cockpit/workspace", browserHeaders(cookie));
-    expect(expectContract<WorkspaceView>("WorkspaceView", view.status, view.json).me.id).toBe(PERSON.id);
-    const hidden = ["sidebar", "manager", "drafts", "brief", "decisions", "decisions/unknown", "models", "skills", "lanes/unknown",
-      "threads/unknown", "topics/unknown", "comments/unknown", "members", "unknown"];
-    for (const path of hidden) {
-      const answer = await cockpit(hub, `/api/cockpit/${path}`, browserHeaders(cookie));
-      expect(answer.status, path).toBe(403);
-      expectApiError(answer.status, answer.json);
-    }
-    for (const body of [{ type: "module.switch", moduleId: "gtm" }, { type: "access.accept" }, { bad: "body" }]) {
-      const answer = await cockpit(hub, "/api/cockpit/actions", browserHeaders(cookie), "POST", body);
-      expect(answer.status, answer.text).toBe(403);
-      expectApiError(answer.status, answer.json);
-    }
-    await expect(hub.socket("/api/cockpit/sessions", cookie)).rejects.toThrow("403");
-    const guestFeed = await openFeed(hub, "/api/cockpit/feed", cookie);
-    const ownerFeed = await openFeed(hub, "/api/cockpit/feed", owner);
-    try {
-      const command = morndo(hub, "invite", "Tavi Flint");
-      expect(command.status, command.stderr).toBe(0);
-      await waitUntil(() => ownerFeed.messages.some(text => text.includes('"members.changed"')), 3000);
-      await delay(50);
-      expect(guestFeed.messages.map(text => JSON.parse(text) as unknown)).toEqual([{ type: "feed.reset" }]);
-      expect(guestFeed.invalid).toEqual([]);
-    } finally { guestFeed.ws.terminate(); ownerFeed.ws.terminate(); }
   } finally { await hub.close(); }
 });
 

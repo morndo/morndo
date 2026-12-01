@@ -28,6 +28,8 @@ import { WorkModel, isModule, placementEvents } from "../application/work-model.
 import { TopicWatch } from "../application/topic-watch.ts";
 import { CockpitCommands } from "../application/cockpit-commands.ts";
 import { CockpitPrefs } from "../application/cockpit-prefs.ts";
+import { CockpitRights } from "../application/cockpit-rights.ts";
+import { TopicAccess } from "../application/topic-access.ts";
 import { CockpitComments } from "../application/cockpit-comments.ts";
 import { SessionCommands } from "../application/session-commands.ts";
 import { SessionLanes } from "../application/session-lanes.ts";
@@ -684,7 +686,7 @@ export function startHttp(p: {
       if (lanes.length > 1 || observation.conflicted(lane.id)) throw new HttpError(409, "More than one lane has that name.");
       const result = work.place(lane, topicId, manager, laneLead(observation.sessionOf(lane.id), principal.name));
       if (!result.ok) throw new HttpError(result.status, result.detail);
-      if (result.changed) cockpitFeed.publish(placementEvents(cockpitLaneId(lane.id), topicId, result), { actor: OWNER_ID, audience: [OWNER_ID] });
+      if (result.changed) cockpitFeed.publish(placementEvents(cockpitLaneId(lane.id), topicId, result), { actor: OWNER_ID, audience: event => rights.audience(event) });
       return json(res, 200, { id: topicId });
     }
     const { service } = p.board;
@@ -830,7 +832,9 @@ export function startHttp(p: {
         timeZone: () => p.store.setting<unknown>("time_zone"),
         now: clock,
         actor: selfActor,
-        members: () => membersView(principal.name, p.store.people(), p.store.pendingInvitations(clock())),
+        members: () => membersView(principal.name, p.store.people(), p.store.pendingInvitations(clock()), rights.grants.held()),
+        rights,
+        access: topicId => topicAccess.view(topicId),
         person: who => cockpitPersonOf(who),
         prefs: cockpitPrefs,
         sidebar: officeViews.sidebar,
@@ -1353,7 +1357,7 @@ export function startHttp(p: {
         if (heldWrite && heldNow()) {
           const caller = path.startsWith("/api/cockpit/") ? cockpitCaller(req, false)
             : access.authenticate(cookieValue(req, COOKIE), false);
-          if (caller && caller.person !== OWNER_ID && (path.startsWith("/api/cockpit/") || !memberWebRoute(method, path))) {
+          if (caller && caller.person !== OWNER_ID && !path.startsWith("/api/cockpit/") && !memberWebRoute(method, path)) {
             throw new HttpError(403, "forbidden");
           }
           throw new HttpError(503, "updating", { "Retry-After": "1" });
@@ -1389,7 +1393,16 @@ export function startHttp(p: {
   // Beside /api/feed. A missing Origin is allowed: the Mac app sends none, and a browser always sends one on a
   // WebSocket, so a page on another origin is still refused. A ping on connect, then one every 30s. A socket that
   // misses the previous ping is terminated, the same way /api/feed is.
-  const cockpitFeed = new CockpitFeed(clock);
+  // Who may read what, and so for whom a frame is and whom it still reaches (S9). A lane's topic is the roster's record of it, or
+  // the one a lane that has left it kept.
+  const laneTopicOf = (id: string): string | null => {
+    const lane = cockpitLane(id);
+    if (lane && officeViews.placeable(lane.entry)) return work.lanes.get(lane.entry)?.topic ?? null;
+    return work.lanes.topicOfCockpitId(id);
+  };
+  const rights = new CockpitRights({ store: p.store, laneTopic: laneTopicOf });
+  const forWhom = (event: Event) => rights.audience(event);
+  const cockpitFeed = new CockpitFeed(clock, undefined, undefined, (person, frame) => rights.sees(person, frame));
   const cockpitPingMs = p.cockpitPingMs ?? COCKPIT_PING_MS;
   type CockpitConn = { ws: WebSocket; endpointId: string; person: string; alive: boolean; stop: () => void };
   const cockpitConns = new Set<CockpitConn>();
@@ -1419,10 +1432,10 @@ export function startHttp(p: {
   // A reader's own preferences, pins, recent pages and module: by the person each command and view is for, the caller's own.
   const cockpitPersonOf = (who: PersonSession): string => who.person;
   const cockpitPrefs = new CockpitPrefs({
-    store: p.store, now: clock, laneTitle: id => cockpitLaneView(id)?.title ?? null, decisionsOpen: () => decisionsView().open,
+    store: p.store, now: clock, laneTitle: id => cockpitLaneView(id)?.title ?? null, decisionsOpen: () => decisionsView().open, rights,
   });
   const officeViews = workViews({
-    work, prefs: cockpitPrefs, ownerName: principal.name, managerWindow: config.managerWindow,
+    work, prefs: cockpitPrefs, rights, people: id => p.store.person(id), ownerName: principal.name, managerWindow: config.managerWindow,
     roster: () => observation.snapshot().workers, sessionOf: id => observation.sessionOf(id),
     laneOf: id => cockpitLane(id)?.entry ?? null,
     conflicted: id => observation.conflicted(id),
@@ -1432,12 +1445,12 @@ export function startHttp(p: {
   const topicWatch = new TopicWatch(p.store, work);
   const publishWork = (events: Event[]) => {
     topicWatch.refresh();
-    cockpitFeed.publish(events, { actor: OWNER_ID, audience: [OWNER_ID] });
+    cockpitFeed.publish(events, { actor: OWNER_ID, audience: forWhom });
   };
   const topicSweep = setInterval(() => {
     try {
       const ids = topicWatch.changed();
-      if (ids.length) cockpitFeed.publish(ids.map(topicId => ({ type: "topic.changed" as const, topicId })), { actor: OWNER_ID, audience: [OWNER_ID] });
+      if (ids.length) cockpitFeed.publish(ids.map(topicId => ({ type: "topic.changed" as const, topicId })), { actor: OWNER_ID, audience: forWhom });
     } catch (error) { log.error("could not look for topics the console wrote", error); }
   }, 1000).unref();
   let recordKeyAlerted = false;
@@ -1448,7 +1461,7 @@ export function startHttp(p: {
       const lane = lanes.length === 1 ? lanes[0] : null;
       return lane && officeViews.placeable(lane) ? lane : null;
     },
-    publish: topicId => cockpitFeed.publish([{ type: "topic.changed", topicId }], { actor: OWNER_ID, audience: [OWNER_ID] }),
+    publish: topicId => cockpitFeed.publish([{ type: "topic.changed", topicId }], { actor: OWNER_ID, audience: forWhom }),
     // The move has been made; only its history line is missed. A missing record key is the same alert a start raises, once.
     missed: (error, task) => {
       log.error(`could not write the history line for the move of task ${task}; the move was made`, error);
@@ -1463,7 +1476,7 @@ export function startHttp(p: {
     if (!lane) return null;
     const record = officeViews.placeable(lane.entry) ? work.lanes.view(lane.entry) : undefined;
     return laneView(lane.entry, principal.name, lane.session, {
-      topicId: record?.topicId ?? null, manager: lane.entry.name === config.managerWindow, ...(record && { record }),
+      topicId: record?.topicId ?? null, manager: lane.entry.name === config.managerWindow, ...(record && { record }), people: personId => p.store.person(personId),
     });
   }
   const managerDestination = { actor: manager, worker: null };
@@ -1595,9 +1608,15 @@ export function startHttp(p: {
     publish: event => { cockpitFeed.publish([event], { actor: OWNER_ID, audience: [OWNER_ID] }); },
     startDelivery: () => heldNow() ? null : flight.begin({ kind: "comments", id: "comment delivery" }),
   });
+  // What the owner does with topic access, and what an invitee does to join (S9). The invitation's link is the pairing page with
+  // the secret in the fragment, which a browser never sends to the hub, and the hub's fingerprint for the app to check.
+  const topicAccess = new TopicAccess({
+    store: p.store, work, door: access, now: clock, ownerName: () => principal.name,
+    link: secret => `${config.origin}/pair#t=${secret}&f=${identity.fingerprint}&i=1`,
+  });
   // The cockpit's one command pipeline (ADR-0048): the answers it keeps are swept every hour, and past their day on each command.
   const cockpitCommands = new CockpitCommands({
-    store: p.store, now: clock, sessions: sessionCommands, comments, feed: cockpitFeed, prefs: cockpitPrefs, work,
+    store: p.store, now: clock, sessions: sessionCommands, comments, feed: cockpitFeed, prefs: cockpitPrefs, work, rights, access: topicAccess,
     lane: id => {
       const lane = cockpitLane(id);
       return lane ? { identity: lane.entry, lead: laneLead(lane.session, principal.name), placeable: officeViews.placeable(lane.entry) } : null;
@@ -1647,7 +1666,7 @@ export function startHttp(p: {
       try {
         const ids = sidebarWorkerIds(events);
         if (ids.length === 0) return;
-        cockpitFeed.lanes(ids, [OWNER_ID]);
+        cockpitFeed.lanes(ids, forWhom);
       } catch (error) {
         log.error("cockpit feed failed", error);
       }
@@ -1731,7 +1750,6 @@ export function startHttp(p: {
       const secret = bearer !== undefined ? bearer : (cookieValue(req, COOKIE) ?? "");
       const who = secret ? access.authenticate(secret, use) : null;
       if (!who) return refuseCockpitUpgrade(socket, 401, "unauthorized", "Sign in again to open the cockpit.");
-      if (who.person !== OWNER_ID) return refuseCockpitUpgrade(socket, 403, "forbidden", "The session relay is available to the owner.");
       if (url.searchParams.has("as")) return refuseCockpitUpgrade(socket, 400, "badRequest", "The hub has one principal and does not act as someone else.");
       if (bearer === undefined && req.headers.origin !== config.origin) return refuseCockpitUpgrade(socket, 403, "forbidden", "This request's Origin is not the hub.");
       if (cockpitSockets(who.endpoint.id) >= COCKPIT_SOCKETS_PER_DEVICE) return refuseCockpitUpgrade(socket, 429, "rateLimited", "This device has too many cockpit sockets open.");
@@ -1741,6 +1759,8 @@ export function startHttp(p: {
           begin: method => flight.begin({ kind: "relay", id: method }),
           caller: {
             check: touch => access.authenticate(secret, touch),
+            // S9: a member reaches the sessions of the lanes of the topics they hold all of, and no others.
+            mayUse: (a, laneId) => rights.mayWorkLane(a.person ?? OWNER_ID, cockpitLaneId(laneId)),
             // R1c: the step-up rule POST /actions applies; terminal input also needs a passkey within the terminal's
             // window (AC9).
             mayAct: (a, terminal) => mayCommand(a.session, clock(), access.policy()) && (!terminal || clock() - a.session.verifiedAt < CONTROL_FRESHNESS_MS),

@@ -1,12 +1,14 @@
 // A reader's own view state (ADR-0050, H39 to H43): their theme, chat mode, briefs per day and interrupt rule, their layout
 // (and a device's own), the module they are in, the pins they chose in each module and the pages they last opened there.
 // Every row is keyed by the person the pipeline gives the command; nothing is shared between people. What a person may
-// pin or open is the pages and topics they can open (today the owner's: all of them).
+// pin or open is the pages and topics they can open: the owner's are all of them; a member's are Brief, Decide, their settings
+// and the topics they read, and the lanes of the topics they hold all of (S9, H22).
 import type { ChatMode, Command, ErrorCode, Layout, ModuleId, Pin, RecentView, Target, TargetKind, Theme, ThemeId } from "@morndo/cockpit-api";
 import { PrefsTables } from "../adapters/prefs-tables.ts";
 import type { Store } from "../adapters/store.ts";
 import { WorkTables } from "../adapters/work-tables.ts";
 import type { NewEvent } from "./cockpit-feed.ts";
+import type { CockpitRights } from "./cockpit-rights.ts";
 import { stamp } from "./cockpit-views/common.ts";
 
 export type Preferences = { theme: Theme; chatMode: ChatMode; layout: Layout; briefsPerDay: number; interruptOnlyUrgent: boolean };
@@ -52,6 +54,8 @@ const PAGES: readonly { id: string; label: string; name: string | null; icon: st
   { id: "t-skills", label: "Skills", name: null, icon: "skills", target: { kind: "skills", id: null }, modules: ["dev", "gtm"] },
 ];
 // The pages with no record behind them: the title is the page's name.
+const MEMBER_PAGES: ReadonlySet<string> = new Set(["t-brief", "t-decide"]);
+const MEMBER_SURFACES: ReadonlySet<TargetKind> = new Set(["brief", "decision", "settings"]);
 const SURFACES: Partial<Record<TargetKind, string>> = {
   brief: "Brief", decision: "Decide", manager: "Manager", drafts: "Drafts", skills: "Skills", settings: "Settings", pull: "Pull requests",
 };
@@ -63,6 +67,8 @@ export type CockpitPrefsOptions = {
   laneTitle?: (id: string) => string | null;
   /** The open decisions, for the Decide pin's badge. */
   decisionsOpen?: () => number;
+  /** Who may open what. Without it every person is taken for the owner, as before members had rights. */
+  rights?: CockpitRights;
 };
 
 export class CockpitPrefs {
@@ -72,6 +78,7 @@ export class CockpitPrefs {
   readonly #now: () => number;
   readonly #laneTitle: (id: string) => string | null;
   readonly #decisionsOpen: () => number;
+  readonly #rights: CockpitRights | null;
 
   constructor(o: CockpitPrefsOptions) {
     this.#store = o.store;
@@ -80,6 +87,15 @@ export class CockpitPrefs {
     this.#now = o.now;
     this.#laneTitle = o.laneTitle ?? (() => null);
     this.#decisionsOpen = o.decisionsOpen ?? (() => 0);
+    this.#rights = o.rights ?? null;
+  }
+
+  // What the person may open: null for the owner (and for a hub with no rights), else the topics they read. A member's pages are the
+  // ones that are theirs: Brief and Decide.
+  #opens(person: string): ReadonlyMap<string, unknown> | null { return this.#rights?.readable(person) ?? null; }
+  #pagesOf(person: string, module: ModuleId) {
+    const own = this.#opens(person) === null;
+    return PAGES.filter(page => page.modules.includes(module) && (own || MEMBER_PAGES.has(page.id)));
   }
 
   /** The module the person is in: Development until they choose. */
@@ -113,12 +129,13 @@ export class CockpitPrefs {
   pinnable(person: string, module: ModuleId = this.moduleOf(person)): Pin[] {
     const chosen = new Set(this.#pinIds(person, module));
     const open = this.#decisionsOpen();
-    const pages = PAGES.filter(page => page.modules.includes(module)).map((page): Pin => ({
+    const pages = this.#pagesOf(person, module).map((page): Pin => ({
       id: page.id, kind: "page", label: page.label, name: page.name, note: null, icon: page.icon, run: null, target: page.target,
       badge: page.id === "t-decide" && open > 0, badgeCount: page.id === "t-decide" ? open : null, pinned: false,
     }));
     const prefix = module === "dev" ? "p" : "a";
-    const topics = this.#topics.list(module).flatMap((topic): Pin[] => {
+    const opens = this.#opens(person);
+    const topics = this.#topics.list(module).filter(topic => opens === null || opens.has(topic.id)).flatMap((topic): Pin[] => {
       const id = `${prefix}-${topic.id}`;
       // A topic id of 199 or 200 characters has no pin id of its own (the contract's pin ids stop at 200): it is not offered.
       return id.length > PIN_ID_MAX ? [] : [{
@@ -138,14 +155,15 @@ export class CockpitPrefs {
   // The ids of the pins that still exist, in order. A pin whose topic is gone is dropped here, and stays dropped once the list is saved.
   #pinIds(person: string, module: ModuleId): string[] {
     const stored = this.#tables.pins(person, module);
-    if (stored === null) return PAGES.filter(page => page.modules.includes(module)).map(page => page.id);
-    const known = new Set(this.#offeredIds(module));
+    if (stored === null) return this.#pagesOf(person, module).map(page => page.id);
+    const known = new Set(this.#offeredIds(person, module));
     return stored.filter(id => known.has(id));
   }
 
-  #offeredIds(module: ModuleId): string[] {
+  #offeredIds(person: string, module: ModuleId): string[] {
     const prefix = module === "dev" ? "p" : "a";
-    return [...PAGES.filter(page => page.modules.includes(module)).map(page => page.id), ...this.#topics.list(module).map(topic => `${prefix}-${topic.id}`)]
+    const opens = this.#opens(person);
+    return [...this.#pagesOf(person, module).map(page => page.id), ...this.#topics.list(module).filter(topic => opens === null || opens.has(topic.id)).map(topic => `${prefix}-${topic.id}`)]
       .filter(id => id.length <= PIN_ID_MAX);
   }
 
@@ -153,7 +171,7 @@ export class CockpitPrefs {
   recent(person: string): RecentView {
     const items = this.#tables.recent(person, this.moduleOf(person)).flatMap(page => {
       const target = { kind: page.kind as TargetKind, id: page.id };
-      const title = this.#title(target);
+      const title = this.#title(person, target);
       return title === null ? [] : [{ target, title, at: stamp(page.at) }];
     });
     return { items };
@@ -211,14 +229,14 @@ export class CockpitPrefs {
   }
 
   #visit(person: string, target: Target): PrefsResult {
-    if (this.#title(target) === null) return refuse(404, "notFound", "No such page to open.");
+    if (this.#title(person, target) === null) return refuse(404, "notFound", "No such page to open.");
     this.#tables.visit(person, this.moduleOf(person), target.kind, target.id, this.#now());
     return done();
   }
 
   #pin(person: string, command: Extract<PrefsCommand, { type: "pin.add" | "pin.remove" | "pin.move" }>): PrefsResult {
     const module = this.moduleOf(person);
-    if (!this.#offeredIds(module).includes(command.pinId)) return refuse(404, "notFound", "No such pin to pin.");
+    if (!this.#offeredIds(person, module).includes(command.pinId)) return refuse(404, "notFound", "No such pin to pin.");
     const ids = this.#pinIds(person, module);
     const from = ids.indexOf(command.pinId);
     if (command.type === "pin.add") {
@@ -238,10 +256,11 @@ export class CockpitPrefs {
   }
 
   // The title of a page the person can open, or null when there is none to open. A surface needs no record; a topic or a lane does.
-  #title(target: Target): string | null {
+  #title(person: string, target: Target): string | null {
     const { kind, id } = target;
-    if (kind === "topic") return id === null ? null : this.#topics.get(id)?.name ?? null;
-    if (kind === "lane") return id === null ? null : this.#laneTitle(id);
-    return id === null ? SURFACES[kind] ?? null : null;
+    const opens = this.#opens(person);
+    if (kind === "topic") return id === null || (opens !== null && !opens.has(id)) ? null : this.#topics.get(id)?.name ?? null;
+    if (kind === "lane") return id === null || (opens !== null && !this.#rights?.mayWorkLane(person, id)) ? null : this.#laneTitle(id);
+    return id === null && (opens === null || MEMBER_SURFACES.has(kind)) ? SURFACES[kind] ?? null : null;
   }
 }

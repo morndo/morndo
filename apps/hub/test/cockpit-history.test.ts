@@ -57,7 +57,8 @@ it("topic.seen marks the topic for the caller only", async () => {
     const view = await get(who, `/topics/${topic}`);
     expect(expectContract<TopicView>("TopicView", view.status, view.body).history?.seen).toEqual(page.seen);
     expect(who.hub.store.db.prepare("SELECT person, target FROM seen_marks").all()).toEqual([{ person: "owner", target: `topic:${topic}` }]);
-    expect((await get({ hub: who.hub, cookie: member.cookie }, `/topics/${topic}/history`)).status).toBe(403);
+    // a member who holds nothing of the topic does not find it (S9, H22 c)
+    expect((await get({ hub: who.hub, cookie: member.cookie }, `/topics/${topic}/history`)).status).toBe(404);
   } finally { ownerFeed.ws.terminate(); memberFeed.ws.terminate(); }
 });
 

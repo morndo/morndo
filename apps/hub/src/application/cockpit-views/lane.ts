@@ -1,16 +1,19 @@
 import type { LaneSession, LaneView } from "@morndo/cockpit-api";
-import type { RosterEntry } from "@morndo/domain";
+import { OWNER_ID, type Person, type RosterEntry } from "@morndo/domain";
 import type { LaneLead, LaneRecords } from "../lane-records.ts";
 import type { SessionLaneListing } from "../ports.ts";
-import { leadForEngine, leadOf, managerActor, owner } from "./actors.ts";
+import { leadForEngine, leadOf, managerActor, memberActor, owner } from "./actors.ts";
 import { cockpitLaneId, laneState, stamp, stateWord } from "./common.ts";
 
 function laneSession(session: SessionLaneListing): LaneSession {
   return { engine: session.engine, host: session.host, sessionId: session.sessionId, state: session.state };
 }
 
-export function laneLead(session: SessionLaneListing | null, ownerName: string, lead: LaneLead | null = null) {
-  if (lead?.kind === "person") return owner(ownerName);
+export function laneLead(session: SessionLaneListing | null, ownerName: string, lead: LaneLead | null = null, people: (id: string) => Person | null = () => null) {
+  if (lead?.kind === "person") {
+    const member = lead.id === OWNER_ID ? null : people(lead.id);
+    return member && member.state !== "removed" ? memberActor(member) : owner(ownerName);
+  }
   if (lead?.id === "claude") return leadForEngine("claude", ownerName);
   return leadOf(session, ownerName);
 }
@@ -18,10 +21,10 @@ export function laneLead(session: SessionLaneListing | null, ownerName: string, 
 // Agent-led sessions still need an owner's answer when they wait on a person.
 export function laneView(
   lane: RosterEntry, ownerName: string, session: SessionLaneListing | null = null,
-  placement: { topicId: string | null; manager: boolean; record?: ReturnType<LaneRecords["view"]> } = { topicId: null, manager: false },
+  placement: { topicId: string | null; manager: boolean; record?: ReturnType<LaneRecords["view"]>; people?: (id: string) => Person | null } = { topicId: null, manager: false },
 ): LaneView {
   const { record } = placement;
-  const lead = placement.manager ? managerActor() : laneLead(session, ownerName, record?.lead);
+  const lead = placement.manager ? managerActor() : laneLead(session, ownerName, record?.lead, placement.people);
   return {
     id: cockpitLaneId(lane.id),
     title: lane.name,

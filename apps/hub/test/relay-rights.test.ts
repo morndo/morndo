@@ -21,7 +21,7 @@ async function relay(r: Rig, who: Name) {
   const ws = await r.hub.socket("/api/cockpit/sessions", r.cookies[who]!);
   sockets.push(ws);
   const replies: Reply[] = [];
-  ws.on("message", data => { replies.push(JSON.parse(data.toString()) as Reply); });
+  ws.on("message", data => { replies.push(JSON.parse((Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data as ArrayBuffer)).toString("utf8")) as Reply); });
   let n = 0;
   const call = async (method: string, params: Record<string, unknown>): Promise<Reply> => {
     const id = ++n;

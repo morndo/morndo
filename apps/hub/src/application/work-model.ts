@@ -78,6 +78,9 @@ export class WorkModel {
     return this.#records.history(query);
   }
 
+  /** A line in a topic's record, for a change the topic's own commands made (access, S9). */
+  record(input: RecordInput): { id: string; seq: number } { return this.#records.append(input); }
+
   seen(topic: string, person: string): boolean {
     if (!this.#topics.has(topic)) return false;
     this.#records.markSeen({ topic, person, at: this.#now() });

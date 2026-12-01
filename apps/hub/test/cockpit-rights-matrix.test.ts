@@ -85,7 +85,7 @@ it("each reader gets exactly the views the table allows, cut as it says", async 
     const cut = await topic(who);
     expect([who, cut.viewer.role, cut.lanes, cut.tasks, cut.history, cut.name, cut.kind, cut.icon]).toEqual([who, "view", [], [], null, "Sample project", "project", "file"]);
     expect(cut.health).toBeTruthy();
-    expect(cut.seenBy.map(face => [face.id, face.access, face.pending]).sort()).toEqual([
+    expect(cut.seenBy.map(face => [face.id, face.access, face.pending]).sort((a, b) => String(a[0]).localeCompare(String(b[0])))).toEqual([
       [PEOPLE.ada.id, "work", false], [PEOPLE.ben.id, "view", false], [PEOPLE.dev.id, "view", true],
     ]);
   }
@@ -117,9 +117,9 @@ it("each reader may run exactly the commands the table allows", async () => {
     ["lane.file without a topic", () => ({ type: "lane.file", text: "Look at the other logs." }), [200, 403, 403, 403, 403]],
     ["lane.file to the Manager", () => ({ type: "lane.file", text: "Ask the manager.", toManager: true }), [200, 403, 403, 403, 403]],
     ["lane.move in its own topic", () => ({ type: "lane.move", laneId: build, topicId: T1 }), [200, 200, 403, 404, 403]],
-    ["lane.move of an unplaced lane", () => ({ type: "lane.move", laneId: bare, topicId: T1 }), [200, 404, 404, 404, 404]],
     ["lane.act", () => ({ type: "lane.act", laneId: build, act: "stop" }), [200, 200, 403, 404, 403]],
     ["lane.act on an unplaced lane", () => ({ type: "lane.act", laneId: bare, act: "restart" }), [200, 404, 404, 404, 404]],
+    ["lane.move of an unplaced lane", () => ({ type: "lane.move", laneId: bare, topicId: T1 }), [200, 404, 404, 404, 404]],
     ["lane.undoFile", (who: Reader) => ({ type: "lane.undoFile", laneId: undoable[who] }), [200, 200, 403, 404, 403]],
     ["topic.seen", () => ({ type: "topic.seen", topicId: T1 }), [200, 200, 200, 404, 403]],
     ["prefs.set", () => ({ type: "prefs.set", chatMode: "sidebar" }), [200, 200, 200, 200, 403]],

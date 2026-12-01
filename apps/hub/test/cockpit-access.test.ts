@@ -19,9 +19,9 @@ afterEach(async () => {
   rig = null;
 });
 
-async function start(o: { people?: boolean } = {}) {
+async function start(o: { people?: boolean; lanes?: boolean } = {}) {
   clock = START;
-  rig = await startRights({ now: () => clock, lanes: false, ...(o.people === undefined ? { people: false } : { people: o.people }) });
+  rig = await startRights({ now: () => clock, lanes: o.lanes ?? false, people: o.people ?? false });
   return rig;
 }
 
@@ -70,7 +70,7 @@ it("access.invite by the owner with a fresh passkey: the person is invited with 
   expect(r.hub.store.people().find(person => person.email === "tavi.flint@example.test")).toMatchObject({ name: "Tavi.Flint", state: "invited" });
   expect(byEmail.link.invitationId).not.toBe(link.invitationId);
   // the link is never kept: the stored rows hold hashes only
-  const kept = JSON.stringify([r.hub.store.db.prepare("SELECT * FROM invitations").all(), r.hub.store.db.prepare("SELECT * FROM pairing_tokens").all(), r.hub.store.db.prepare("SELECT answer FROM cockpit_commands").all()]);
+  const kept = JSON.stringify([r.hub.store.db.prepare("SELECT * FROM invitations").all(), r.hub.store.db.prepare("SELECT * FROM pairing_tokens").all(), r.hub.store.db.prepare("SELECT result FROM cockpit_commands").all()]);
   for (const secret of [token, link.code]) expect(kept).not.toContain(secret);
 });
 
@@ -182,7 +182,7 @@ it("access.accept makes the invitee active and tells them and the owner; another
 });
 
 it("access.set all, view and none change what the person reads; stages is 400; the owner's own access is 409", async () => {
-  const r = await start({ people: true });
+  const r = await start({ people: true, lanes: true });
   const cleo = "p-cccccccccccc";
   const set = (kind: string, extra: Record<string, unknown> = {}) =>
     r.post("owner", { type: "access.set", topicId: T1, personId: cleo, access: { kind, ...extra } });

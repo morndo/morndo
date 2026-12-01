@@ -1,5 +1,6 @@
 // The caller's own person for the preferences (S5 with S7): a member's workspace shows the defaults and their own `me`,
-// never the owner's stored theme, layout or module; a member reaches nothing else until the members slice (H48).
+// never the owner's stored theme, layout or module. The rights table (S9) takes the place of the fail-closed gate (H48): the
+// member's own views are open to them, and what they send changes nothing of the owner's.
 // Synthetic data only.
 import { afterEach, expect, it } from "vitest";
 import type { WorkspaceView } from "@morndo/cockpit-api";
@@ -32,11 +33,13 @@ it("a member's workspace shows the defaults and their own person, not the owner'
   expect(view.layout).toEqual({ sidebarWidth: 280, chatWidth: 400 });
   expect(view.chatMode).not.toBe("sidebar");
 
-  // A member reaches nothing but /workspace (H48), and what they send changes nothing of the owner's.
+  // A member reads their own settings, sidebar and recent pages (S9), and what an invited person sends changes nothing of the owner's.
   for (const path of ["/settings", "/sidebar", "/recent"]) {
-    const refused = await readCockpit(hub, `/api/cockpit${path}`, member.cookie);
-    expect(refused.status, path).toBe(403);
+    const read = await readCockpit(hub, `/api/cockpit${path}`, member.cookie);
+    expect(read.status, path).toBe(200);
   }
+  const mineSettings = await readCockpit(hub, "/api/cockpit/settings", member.cookie);
+  expect(mineSettings.body).toMatchObject({ theme: { id: "ink" }, layout: { sidebarWidth: 280, chatWidth: 400 } });
   const write = await readCockpit(hub, "/api/cockpit/actions", member.cookie, {
     method: "POST", headers: { ...browserHeaders(member.cookie), "content-type": "application/json" },
     body: JSON.stringify({ type: "prefs.set", theme: { id: "moss" } }),
