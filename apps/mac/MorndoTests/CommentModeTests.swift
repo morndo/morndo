@@ -156,6 +156,22 @@ struct CommentBadgeTests {
         #expect(CommentBadge.named(pointed: nil, keyed: nil, last: .pointer) == nil)
     }
 
+    @Test func theTargetUnderThePointerIsTheInnermostWhateverOrderThePageReportedItIn() {
+        let spots = CommentAnchors.spots(Fixture.decode(Cockpit.TopicView.self, "topic-partnerships"))
+        let frames = [
+            "spot.section.chart": CGRect(x: 0, y: 0, width: 908, height: 265),
+            "spot.item.chart.forecast": CGRect(x: 0, y: 70, width: 908, height: 195),
+            "spot.section.deals": CGRect(x: 0, y: 300, width: 495, height: 213),
+            "spot.item.deal.Brightmoor Retail": CGRect(x: 0, y: 416, width: 495, height: 48),
+        ]
+        #expect(CommentBadge.target(at: CGPoint(x: 200, y: 440), spots: spots, frames: frames) == "item.deal.Brightmoor Retail",
+                "a deal, not the section around it")
+        #expect(CommentBadge.target(at: CGPoint(x: 200, y: 440), spots: spots.reversed(), frames: frames) == "item.deal.Brightmoor Retail")
+        #expect(CommentBadge.target(at: CGPoint(x: 200, y: 330), spots: spots, frames: frames) == "section.deals", "the section's heading")
+        #expect(CommentBadge.target(at: CGPoint(x: 200, y: 100), spots: spots, frames: frames) == "item.chart.forecast")
+        #expect(CommentBadge.target(at: CGPoint(x: 700, y: 440), spots: spots, frames: frames) == nil, "beside the deals: no target")
+    }
+
     private let size = CGSize(width: 44, height: 19)
 
     @Test func theBadgeStandsOnTheRingsTopEdgeAtTheLeft() {
@@ -271,6 +287,24 @@ struct CommentModelTests {
         #expect(CommentBadge.named(pointed: comments.pointed, keyed: comments.keyed, last: comments.lastInput) == "section.funnel")
         comments.openKeyed()
         #expect(comments.box == .draft(spot("item.chart.forecast"), words: nil))
+    }
+
+    @Test func theTargetUnderThePointerStaysNamedWhateverOrderTheHoversArriveIn() {
+        let comments = model(MockHub())
+        comments.toggle()
+        // From the deals' pill onto a deal: the page says the deal before the pill says the pointer left it.
+        comments.point(at: "section.deals")
+        comments.point(at: "item.deal.Brightmoor Retail")
+        comments.pointerLeft("section.deals")
+        #expect(comments.pointed == "item.deal.Brightmoor Retail")
+        // From the deal onto the pill: the pill says so before the page says the pointer left the deal.
+        comments.point(at: "section.deals")
+        comments.pointerLeft("item.deal.Brightmoor Retail")
+        #expect(comments.pointed == "section.deals")
+        #expect(CommentBadge.named(pointed: comments.pointed, keyed: comments.keyed, last: comments.lastInput) == "section.deals")
+        // Off the pill, onto no target.
+        comments.pointerLeft("section.deals")
+        #expect(comments.pointed == nil)
     }
 
     @Test func aNewCommentShowsWhoItGoesToAndBecomesItsThread() async throws {

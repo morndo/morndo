@@ -252,6 +252,16 @@ enum CommentBadge {
         }
     }
 
+    /// The target under the pointer: the innermost of those whose frames hold the point (an item before the section
+    /// around it), whatever order the page reported their frames in; none where the pointer is on no target.
+    static func target(at point: CGPoint, spots: [CommentSpot], frames: [String: CGRect]) -> String? {
+        spots.compactMap { spot -> (key: String, area: CGFloat)? in
+            guard let frame = frames["spot.\(spot.key)"], frame.contains(point) else { return nil }
+            return (spot.key, frame.width * frame.height)
+        }
+        .min { $0.area < $1.area }?.key
+    }
+
     /// The badge's frame for a ring: on the ring's top edge at its left; where that leaves what shows of the page or
     /// meets a section's pill, inside the ring's top, then on its bottom edge, then under the ring; always inside what
     /// shows, and never on a pill.
