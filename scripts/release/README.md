@@ -21,3 +21,13 @@ The four inputs are the source commit, the bench version (`x.y.z`), a trust dire
 `sh scripts/release/bench-overlay.sh --audit <commit> <out-dir> [--repo <dir>]` compares that tree with `git archive` of the commit and refuses a difference that is not part of the overlay. Changed files are checked by content: the release-please job must be the stand-in with any `x.y.z` version, the root signer line must be the pinned bench form and differ from the source, and the promotion wait is the only edit in the feed and the signing check. A trust file still identical to the source is refused, and a file may not have more `PRIVATE KEY` lines than the same path in the source (the four trust files may have none).
 
 `scripts/release/bench-overlay/removed-tests.txt` is data, one test path per line, for tests that pin a production value. `release.test.ts` is on it because three of its tests assert the seven-day promotion wait, which the overlay shortens to 20 minutes (found by running the whole `units` suite on an overlaid tree). Extend the list when a test starts failing in the bench's `units` job.
+
+## Native executables (ship slice)
+
+`sh scripts/release/build-native.sh <dir>` (with `VERSION` set) builds the session runtime's `morndo-sessiond`,
+`morndo-keeper` and `morndo-session` for this platform: `cargo build --release --locked -p sessions` with
+`MORNDO_VERSION`, path remapping for the workspace and the cargo home, and `SOURCE_DATE_EPOCH` from the commit. The
+release workflow passes that folder to `main.ts stage --native <dir>`, which puts every executable file in it into `bin/`
+at 0555, listed in `files.json` like any file, and runs each with `--version` before the pack.
+`MORNDO_REPEATABLE_BUILD=1 npx vitest run --project=units scripts/release/repeatable-build.test.ts` builds one commit
+twice in two folders and compares the hashes.

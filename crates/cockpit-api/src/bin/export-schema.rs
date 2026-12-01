@@ -26,7 +26,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let schema = export();
     let openapi = json!({
         "openapi": "3.1.1",
-        "info": {"title": "Morndo cockpit API", "version": CONTRACT_VERSION},
+        "info": {
+            "title": "Morndo cockpit API",
+            "version": CONTRACT_VERSION,
+            "description": "Every cockpit response carries an HTTP Date header giving the hub's clock (the demo clock in the stand-in). Use it to judge undoUntilAt, due times and relative times such as ‘ago’, rather than the client's clock."
+        },
         "paths": routes::openapi_paths(),
         "components": {"schemas": openapi_refs(schema["$defs"].clone())}
     });
@@ -99,6 +103,7 @@ fn export() -> Value {
         ModelsView,
         Command,
         CommandResult,
+        CommentsView,
         Event,
         FeedEvent,
         cockpit_api::event::FeedFrame,
@@ -112,13 +117,22 @@ fn export() -> Value {
         Report,
         SpotCheck,
         ApiError,
+        cockpit_api::auth::AppTokenRequest,
+        cockpit_api::auth::AppToken,
+        cockpit_api::auth::SessionPolicy,
+        cockpit_api::auth::AppStepUpRequest,
+        cockpit_api::auth::AppStepUp,
+        cockpit_api::auth::AppSignOut,
+        cockpit_api::auth::AppLinkRequest,
+        cockpit_api::auth::AppLink,
+        cockpit_api::auth::AppLinkCollect,
+        cockpit_api::auth::AppLinkState,
     );
     let defs = generator.take_definitions(true);
-    for route in routes::ROUTES {
+    for response in routes::ROUTES.iter().filter_map(|route| route.response) {
         assert!(
-            defs.contains_key(route.response),
-            "missing route definition: {}",
-            route.response
+            defs.contains_key(response),
+            "missing route definition: {response}"
         );
     }
     json!({

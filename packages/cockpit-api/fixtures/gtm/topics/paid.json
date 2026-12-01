@@ -43,7 +43,8 @@
       "why": null,
       "decisionId": "d1",
       "laneId": "search-budget",
-      "approveLabel": "Approve the shift"
+      "approveLabel": "Approve the shift",
+      "canDecide": true
     },
     "calm": null,
     "calmSub": null,

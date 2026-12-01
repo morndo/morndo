@@ -7,8 +7,8 @@ pub struct Route {
     pub method: &'static str,
     /// Path relative to the cockpit API prefix.
     pub path: &'static str,
-    /// Definition for the successful response.
-    pub response: &'static str,
+    /// Cockpit definition for the successful response, if it uses a cockpit wire type.
+    pub response: Option<&'static str>,
     /// Error statuses the operation may return.
     pub errors: &'static [u16],
     /// Path, query, and header parameters.
@@ -18,7 +18,11 @@ pub struct Route {
 /// Common prefix for every cockpit operation.
 pub const BASE: &str = "/api/cockpit";
 const READ: &[u16] = &[400, 403, 404, 405, 500];
-const WRITE: &[u16] = &[400, 403, 404, 405, 409, 413, 415, 422, 429, 500];
+const WRITE: &[u16] = &[400, 403, 404, 405, 409, 413, 415, 422, 429, 500, 503];
+const TOKEN: &[u16] = &[400, 409, 429, 500, 503];
+const LINK: &[u16] = &[400, 404, 409, 429, 500, 503];
+const STEP: &[u16] = &[400, 401, 429, 500];
+const SIGN_OUT: &[u16] = &[400, 401, 403, 500];
 
 fn parameter(name: &str, location: &str, schema: Value) -> Value {
     json!({"name": name, "in": location, "required": location == "path", "schema": schema})
@@ -55,7 +59,7 @@ fn page() -> Vec<Value> {
 
 macro_rules! read {
     ($path:literal, $response:ident $(, $parameters:expr)*) => {
-        Route { method: "get", path: $path, response: stringify!($response), errors: READ, parameters: || vec![$($parameters),*] }
+        Route { method: "get", path: $path, response: Some(stringify!($response)), errors: READ, parameters: || vec![$($parameters),*] }
     }
 }
 
@@ -65,6 +69,19 @@ pub const ROUTES: &[Route] = &[
     read!("/sidebar", SidebarView),
     read!("/usage", UsageView),
     read!("/brief", BriefView),
+    read!(
+        "/comments",
+        CommentsView,
+        json!({
+            "name": "kind", "in": "query", "required": true,
+            "schema": { "enum": ["brief", "manager", "drafts", "pulls", "decisions", "topic", "lane", "decision"] }
+        }),
+        query(
+            "id",
+            json!({"type":"string","pattern":"^[a-z0-9][a-z0-9-]{0,199}$"})
+        )
+    ),
+    read!("/comments/{id}", CommentView, id("CommentId")),
     read!(
         "/brief/artwork",
         Artwork,
@@ -96,6 +113,13 @@ pub const ROUTES: &[Route] = &[
         ..read!("/topics/{id}/history", HistoryPage)
     },
     read!("/lanes/{id}", LaneView, id("LaneId")),
+    Route {
+        method: "get",
+        path: "/sessions",
+        response: None,
+        errors: READ,
+        parameters: Vec::new,
+    },
     read!("/manager", ManagerView),
     read!("/drafts", DraftsView),
     read!("/skills", SkillsView),
@@ -139,7 +163,7 @@ pub const ROUTES: &[Route] = &[
     Route {
         method: "post",
         path: "/uploads",
-        response: "Attachment",
+        response: Some("Attachment"),
         errors: WRITE,
         parameters: Vec::new,
     },
@@ -151,8 +175,8 @@ pub const ROUTES: &[Route] = &[
     Route {
         method: "post",
         path: "/actions",
-        response: "CommandResult",
-        errors: WRITE,
+        response: Some("CommandResult"),
+        errors: &[400, 403, 404, 405, 409, 413, 415, 422, 429, 500, 503],
         parameters: || {
             vec![parameter(
                 "Idempotency-Key",
@@ -169,6 +193,41 @@ pub const ROUTES: &[Route] = &[
             json!({"type": "integer", "minimum": 0, "maximum": 9007199254740991_u64})
         )
     ),
+    Route {
+        method: "post",
+        path: "/auth/token",
+        response: Some("AppToken"),
+        errors: TOKEN,
+        parameters: Vec::new,
+    },
+    Route {
+        method: "post",
+        path: "/auth/link",
+        response: Some("AppLink"),
+        errors: LINK,
+        parameters: Vec::new,
+    },
+    Route {
+        method: "post",
+        path: "/auth/link/{id}/collect",
+        response: Some("AppLinkState"),
+        errors: LINK,
+        parameters: || vec![parameter("id", "path", json!({"type": "string"}))],
+    },
+    Route {
+        method: "post",
+        path: "/auth/step-up",
+        response: Some("AppStepUp"),
+        errors: STEP,
+        parameters: Vec::new,
+    },
+    Route {
+        method: "post",
+        path: "/auth/sign-out",
+        response: Some("AppSignOut"),
+        errors: SIGN_OUT,
+        parameters: Vec::new,
+    },
 ];
 
 /// Produce OpenAPI operations from the route table.
@@ -178,10 +237,16 @@ pub fn openapi_paths() -> Value {
         let mut parameters = (route.parameters)();
         parameters.push(query("as", reference("PersonId")));
         let feed = route.path == "/feed";
+        let relay = route.path == "/sessions";
         let mut responses = json!({});
         if feed {
             responses["101"] = json!({
                 "description": "Upgraded to a WebSocket carrying sequenced cockpit events.",
+                "headers": response_headers(false)
+            });
+        } else if relay {
+            responses["101"] = json!({
+                "description": "Upgraded to the WebSocket session relay.",
                 "headers": response_headers(false)
             });
         } else if route.path == "/uploads/{id}" {
@@ -199,7 +264,7 @@ pub fn openapi_paths() -> Value {
         } else {
             responses["200"] = json!({
                 "description": "Successful cockpit response",
-                "content": {"application/json": {"schema": reference(route.response)}},
+                "content": {"application/json": {"schema": reference(route.response.expect("cockpit response definition"))}},
                 "headers": response_headers(false)
             });
         }
@@ -212,12 +277,29 @@ pub fn openapi_paths() -> Value {
         }
         let mut operation = json!({"parameters": parameters, "responses": responses});
         if feed {
-            operation["x-websocket-message"] = reference(route.response);
+            operation["x-websocket-message"] = reference("FeedFrame");
+        } else if relay {
+            operation["description"] = json!(
+                "Each WebSocket text frame carries one JSON-RPC 2.0 session protocol message. The hub checks access on every call and event. The workspace owner and people with full topic access or access to the lane's stage may read the session, answer and otherwise work it. Status-only viewers cannot read session contents. Session lifecycle changes go through cockpit commands. JSON-RPC error -32050 (forbidden) means the person may not do this or may not know the session. Error -32051 means no session host is connected. -32052: the call needs a fresh passkey (`data.code` step_up_required). -32053: the hub is updating; send it again in a second (`data.code` unavailable). A write frame refused with -32053 was not forwarded; reads and events go on."
+            );
         }
-        if route.method == "post" {
+        if route.path == "/auth/sign-out" {
+            // The bearer names the session to end; there is no body.
+            operation["description"] = json!(
+                "Ends the calling Mac's own device session (the bearer; a cookie is refused) as a revocation: the hub journals it, closes the session's sockets with 4401 and stops listing the Mac as an active device. A session that already ended answers the same."
+            );
+        } else if route.method == "post" {
+            let schema = match route.path {
+                "/uploads" => "UploadInput",
+                "/auth/token" => "AppTokenRequest",
+                "/auth/link" => "AppLinkRequest",
+                "/auth/link/{id}/collect" => "AppLinkCollect",
+                "/auth/step-up" => "AppStepUpRequest",
+                _ => "Command",
+            };
             operation["requestBody"] = json!({
                 "required": true,
-                "content": {"application/json": {"schema": reference(if route.path == "/uploads" { "UploadInput" } else { "Command" })}}
+                "content": {"application/json": {"schema": reference(schema)}}
             });
         }
         paths[format!("{BASE}{}", route.path)] = json!({ route.method: operation });
@@ -230,6 +312,11 @@ fn response_headers(allow: bool) -> Value {
         "cockpit-contract": {
             "required": true,
             "schema": {"type": "string", "pattern": "^1\\.[0-9]+\\.[0-9]+$"}
+        },
+        "Date": {
+            "required": true,
+            "description": "The hub's clock, as an HTTP date.",
+            "schema": {"type": "string"}
         }
     });
     if allow {

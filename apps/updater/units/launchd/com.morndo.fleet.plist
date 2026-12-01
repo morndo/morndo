@@ -19,5 +19,9 @@
   <integer>10</integer>
   <key>RunAtLoad</key>
   <true/>
+  <key>StandardOutPath</key>
+  <string>@HOME@/Library/Logs/Morndo/fleet.log</string>
+  <key>StandardErrorPath</key>
+  <string>@HOME@/Library/Logs/Morndo/fleet.log</string>
 </dict>
 </plist>

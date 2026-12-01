@@ -19,7 +19,7 @@ describe("fleet.db migrations", () => {
     expect(db.pragma("user_version", { simple: true })).toBe(LATEST);
     expect(tables(db)).toEqual([
       "_morndo_schema", "audit", "dead_letters", "deliveries", "hook_unrouted", "job_alert_since", "job_alerts", "job_routes", "job_unnoticed", "jobs",
-      "join_codes", "lane_deliveries", "lane_events", "lanes", "nodes", "outbox", "rollout_attempts", "rollouts", "sticky_lanes", "store_seqs", "stream_hwm",
+      "join_codes", "lane_deliveries", "lane_events", "lanes", "manager_holds", "nodes", "outbox", "rollout_attempts", "rollouts", "sticky_lanes", "store_seqs", "stream_hwm",
     ]);
     expect(db.prepare("SELECT floor FROM _morndo_schema WHERE id = 1").get()).toEqual({ floor: 7 });   // migration 7 is the newest breaking one (§11.1)
     expect(columns(db, "job_unnoticed")).toEqual(["node", "id"]);
@@ -32,6 +32,7 @@ describe("fleet.db migrations", () => {
     expect(columns(db, "join_codes")).toEqual(["hash", "node", "expires_at", "used_at"]);
     expect(columns(db, "stream_hwm")).toEqual(["node", "stream_id", "seq"]);
     expect(columns(db, "lanes")).toEqual(["name", "node", "worker_id", "registered_at", "conflict"]);
+    expect(columns(db, "manager_holds")).toEqual(["lane", "worker_id", "until_ms"]);
     expect(columns(db, "outbox")).toEqual(["id", "node", "stream_id", "seq", "path", "body", "created_at"]);
     expect(columns(db, "deliveries")).toEqual(["outbox_id", "subscriber", "state", "attempts", "next_at", "delivered_at"]);
     expect(columns(db, "audit")).toEqual(["seq", "at", "actor", "action", "node", "detail"]);

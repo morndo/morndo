@@ -4,6 +4,7 @@
   import { onDestroy, onMount, untrack } from "svelte";
   import { SvelteMap } from "svelte/reactivity";
   import type { Message, RosterEntry } from "@morndo/domain";
+  import { isSessionLaneId } from "@morndo/protocol";
   import { LiveFeed } from "../feed.svelte.ts";
   import { noteActivity } from "../phone/chat/away.ts";
   import ActivityView from "./ActivityView.svelte";
@@ -17,6 +18,7 @@
   import { ConversationSettings } from "./prefs.svelte.ts";
   import { withoutFileNotes } from "./present.ts";
   import ChannelView from "./ChannelView.svelte";
+  import { loadSessionLane, SessionLaneLocation } from "../session/lane-location.svelte.ts";
   import type { SentFile } from "../attach.ts";
   import type { Outgoing } from "./MessageList.svelte";
   import type { Outbox } from "../outbox/outbox.ts";
@@ -62,6 +64,9 @@
 
   let view = $state<View>("dashboard");                 // Home (ADR-0016) is where the desktop opens
   let selected = $state<string | null>(null);
+  const lanes = new SessionLaneLocation();
+  const shownView = $derived(lanes.target ? "home" : view);
+  const shownWorker = $derived(lanes.target ? feed.workers.find(w => w.cockpitLaneId === lanes.target?.laneId)?.id ?? null : selected);
   // ADR-0015: the task open beside the board, by key.
   let openTask = $state<string | null>(null);
   let openJobId = $state<string | null>(null);
@@ -159,7 +164,11 @@
       return { code: "error", text: explain(e) };
     }
   }
-  function openScreen(workerId: string) { open(workerId); overlayOpen = false; screenRequest = { worker: workerId, n: (screenRequest?.n ?? 0) + 1 }; }
+  function openScreen(workerId: string) {
+    open(workerId);
+    overlayOpen = false;
+    if (!isSessionLaneId(workerId)) screenRequest = { worker: workerId, n: (screenRequest?.n ?? 0) + 1 };
+  }
   // The console's one-time approval code for a pending Memory note (ADR-0031 round 3): a Command under step-up like the
   // approval itself, so a stale passkey check is redone first (AC7). The code crosses this once, into the card's reveal,
   // and is never kept here.
@@ -180,6 +189,11 @@
   }
   function openChat(d: DecisionItem) {
     if (!d.asker.workerId || !d.messageId) return;
+    const laneId = d.laneId ?? feed.workers.find(w => w.id === d.asker.workerId)?.cockpitLaneId;
+    if (laneId) {
+      lanes.open(laneId, d.messageId);
+      return;
+    }
     open(d.asker.workerId);
     overlayOpen = false;
     focus = { id: d.messageId, n: (focus?.n ?? 0) + 1 };
@@ -193,7 +207,11 @@
   }
   const unread = (w: RosterEntry) => !feed.muted.includes(w.name) && !!w.lastMessageAt && w.lastMessageAt > (feed.reads[w.name] ?? 0) && !(view === "home" && selected === w.id);
 
-  function openDetails(id: string, tab: "about" | "settings" = "about") { feed.askDetails(id); details = { id, tab }; }
+  function openDetails(id: string, tab: "about" | "settings" = "about") {
+    if (isSessionLaneId(id)) { open(id); return; }
+    feed.askDetails(id);
+    details = { id, tab };
+  }
   async function copy(text: string) { try { await navigator.clipboard.writeText(text); } catch { /* clipboard refused */ } }
   function menuFor(w: RosterEntry): MenuEntry[] {
     const p = prefsOf(w.name);
@@ -220,10 +238,30 @@
     const pick = feed.roster.find(w => w.name === last) ?? manager ?? feed.roster[0];
     if (pick) selected = pick.id;
   });
-  $effect(() => { if (view === "home") feed.watch(selected); });
+  // The name the person picked. A session of that name opens its lane. A load, a push, or a link does not.
+  let pickedName = $state<string | null>(null);
+  let followed = $state("");
+  $effect(() => {
+    if (!pickedName || lanes.target) return;
+    const session = feed.workers.find(w => w.name === pickedName && w.cockpitLaneId && isSessionLaneId(w.id));
+    if (!session?.cockpitLaneId || followed === session.id) return;
+    followed = session.id;
+    lanes.open(session.cockpitLaneId);
+  });
+  // Back from the lane lands on Home. The selected worker may already be the session; that is not the sentence.
+  $effect(() => {
+    if (lanes.target || view !== "home") return;
+    if (current && isSessionLaneId(current.id)) view = "dashboard";
+  });
+  $effect(() => {
+    if (lanes.target) {
+      feed.watch(null);
+      overlayOpen = false;
+    } else if (view === "home") feed.watch(selected);
+  });
   $effect(() => {
     const w = current;
-    if (!w || view !== "home") return;
+    if (!w || view !== "home" || lanes.target || isSessionLaneId(w.id)) return;
     store.set("morndo.channel", w.name);
   });
   // The read mark when a conversation's messages arrive, kept for its "New messages" divider until it is left (phase D),
@@ -264,7 +302,32 @@
   // Messages to the manager in the fleet's queue move on as the hub says (fleet-clients §9.1).
   $effect(() => { const items = feed.deliveries; if (items.length) void outboxReady.then(o => o.deliveries(items)); });
 
-  function open(id: string) { view = "home"; selected = id; }
+  function open(id: string) {
+    const w = feed.workers.find(worker => worker.id === id);
+    if (w) pickedName = w.name;
+    const laneId = w?.cockpitLaneId;
+    if (w && laneId) {
+      followed = w.id;
+      lanes.open(laneId);
+    } else {
+      followed = "";
+      lanes.leave();
+      view = "home";
+      selected = id;
+    }
+  }
+  function openView(next: View) {
+    // Chats, with the Manager's session selected, opens that lane. The view stays Home, so Back lands there.
+    const laneId = next === "home" && current && isSessionLaneId(current.id)
+      ? feed.workers.find(w => w.id === current.id)?.cockpitLaneId
+      : undefined;
+    if (laneId) {
+      lanes.open(laneId);
+      return;
+    }
+    lanes.leave();
+    view = next;
+  }
   // Resolves once the message is written down on this device; throws if it couldn't be, so the composer keeps the draft
   // (review M6). Waits for the outbox if the page has only just opened.
   async function onQueue(c: { target: string; targetName: string; text: string; uploads: string[]; images: string[]; files: SentFile[]; seen: string; held?: string }) {
@@ -312,7 +375,7 @@
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); searchEl?.focus(); return; }
     if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
       const order = [manager, ...feed.workers.filter(w => w !== manager).sort((a, b) => a.name.localeCompare(b.name))].filter(Boolean) as RosterEntry[];
-      const i = order.findIndex(w => w.id === selected);
+      const i = order.findIndex(w => w.id === shownWorker);
       const next = order[(i + (e.key === "ArrowDown" ? 1 : -1) + order.length) % order.length];
       if (next) { e.preventDefault(); open(next.id); }
     }
@@ -326,7 +389,7 @@
     if (v === "decisions") showRight();
     else if (v === "activity" || v === "alerts") view = "activity";            // the fleet's alerts are on Activity
     else if (v === "dashboard") view = "dashboard";
-    if (v) history.replaceState(history.state, "", location.pathname);
+    if (v && !lanes.target) history.replaceState(history.state, "", location.pathname);
   }
 
   onMount(() => {
@@ -384,18 +447,28 @@
   <FleetNotice available={feed.fleetAvailable} />
   <TopNav {office} {sidebarWidth} workers={feed.workers} status={feed.status} onPick={open} bind:searchEl />
   <div class="body">
-    <Rail {office} {view} needsYou={needsYouCount} managerUnread={!!manager && unread(manager)} {device} blocked={blockedTasks}
+    <Rail {office} view={shownView} needsYou={needsYouCount} managerUnread={!!manager && unread(manager)} {device} blocked={blockedTasks}
       decisions={decisionsWaiting} decisionsOpen={decisionsShown} onDecisions={showRight}
-      onView={v => (view = v)} onManager={() => manager && open(manager.id)} onPreferences={t => (preferences = t)} />
+      onView={openView} onManager={() => manager && open(manager.id)} onPreferences={t => (preferences = t)} />
     <div class="workspace">
       <div class="panel" class:over={narrow && rightShown} style:--right-w="{drawnRight}px" style:grid-template-columns="{sidebarWidth}px minmax(0, 1fr){rightShown && !narrow ? ` ${drawnRight}px` : ''}">
-        <Sidebar {office} workers={feed.workers} {manager} {selected} {view} {unread} {needsYouCount} {engines} {updates} runs={feed.boardRuns}
+        <Sidebar {office} workers={feed.workers} {manager} selected={shownWorker} view={shownView} {unread} {needsYouCount} {engines} {updates} runs={feed.boardRuns}
           decisions={decisionsWaiting} decisionsOpen={decisionsShown} onDecisions={showRight}
           {prefsOf} onMenu={(id, x, y) => (menu = { x, y, id })}
-          onSelect={open} onActivity={() => (view = "activity")} onCompose={() => { if (manager) { open(manager.id); setTimeout(() => composerEl?.focus(), 50); } }} />
+          onSelect={open} onActivity={() => openView("activity")} onCompose={() => { if (manager) { open(manager.id); setTimeout(() => composerEl?.focus(), 50); } }} />
         <div class="resizer" role="separator" aria-orientation="vertical" aria-label="Resize the sidebar" style:left="{sidebarWidth - 2}px" onpointerdown={startResize}></div>
         <main class="main">
-          {#if view === "activity"}
+          {#if lanes.target}
+            {#key lanes.target.laneId}
+              {#await loadSessionLane()}
+                <p class="empty">Loading the lane…</p>
+              {:then { default: SessionLane }}
+                <SessionLane laneId={lanes.target.laneId} actionId={lanes.target.actionId} {verifiedAt} onVerified={at => (verifiedAt = at)} {onSignedOut} />
+              {:catch}
+                <p class="empty" role="alert">The lane view could not load. Reload to try again.</p>
+              {/await}
+            {/key}
+          {:else if view === "activity"}
             <ActivityView workers={feed.workers} onOpen={open} {nameOf}
               alerts={feed.alerts} seenAt={feed.reads[SEEN_MARK] ?? 0} onSeen={at => feed.markRead(SEEN_MARK, at)} />
           {:else if view === "dashboard"}
@@ -405,6 +478,8 @@
           {:else if view === "board"}
             <BoardView tasks={feed.board} lanes={feed.boardLanes} runs={feed.boardRuns} merged={feed.boardMerged} standIn={feed.boardStandIn} live={feed.boardAt !== null} {now} open={openTask} jobs={feed.jobs} counts={feed.jobCounts} more={feed.jobsMore} openJob={openJobId} onOpen={k => (openTask = k)} onOpenJob={id => (openJobId = id)} onLoadJobs={loadHiddenJobs}
               onAct={boardAct} onCreate={boardCreate} onOpenLane={openLane} />
+          {:else if current && isSessionLaneId(current.id)}
+            <p class="empty" role="status">This session lane is unavailable.</p>
           {:else if current}
             <ChannelView worker={current} displayName={nameOf(current)} {feed} {verifiedAt} panel={rightShown}
               outgoing={outgoing.filter(r => current !== null && sentTo(r, current)).map((r): Outgoing => ({ ...r, images: previews.get(r.id) ?? [], files: sentFiles.get(r.id) ?? [] }))}

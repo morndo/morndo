@@ -17,6 +17,8 @@
 //   names neither a role nor an engine (`defaultRole`). Without `engines`, lane.start refuses a role or an engine.
 // Memory (ADR-0031; docs/design/memory/README.md): `memory.skillDirs`, the engines' skill folders memory.sync writes
 // Memory's skills into, at most 8, each absolute or under the node user's home as "~/…".
+// Session lanes (ADR-0046): `sessiond` is the daemon binary, an absolute path. `lanesRoot` is where a session.create
+// that names no folder makes the lane's directory, mode 0700, one folder per lane. Absent: <home>/Morndo/lanes.
 // A draft in the way (#64): `draftStash.lanes`, the lanes whose unsent draft the deliverer stashes (Claude Code's Ctrl+S)
 // once it has held a delivery and stayed unchanged for `draftStash.afterMin` minutes (1 to 1440). The orchestrator by
 // default: its loop stops while its box holds text. `lanes: []` turns it off.
@@ -28,6 +30,12 @@ import { MAX_TIMER_MS } from "./ops/job-limits.ts";
 import { agentPaths } from "./paths.ts";
 
 export type Launch = { command: string[]; via: "shell" | "direct" };
+// A hello names this when `launch.command` has no `{account}`. The fleet refuses a worker's account on that
+// launch only. The same word is what the fleet's client API looks for.
+export const PLAIN_LAUNCH_CAP = "plain-launch";
+export function plainLaunchCap(command: readonly string[]): string[] {
+  return command.some(word => word.includes("{account}")) ? [] : [PLAIN_LAUNCH_CAP];
+}
 // `next` (B22): whether the relay also asks a BLOCKED line with no `next:` for one; absent: ask.
 export type StatusContract = { mode: "ask" | "off"; exempt: string[]; next?: "ask" | "off" };
 export type EnginesPolicy = { cli?: string; launch: Record<string, Launch>; defaultRole?: string };
@@ -51,6 +59,8 @@ export type Policy = {
   jobsWarning?: string;
   memory: MemoryPolicy;
   draftStash: DraftStashPolicy;
+  sessiond?: string;
+  lanesRoot?: string;
 };
 export type AgentConfig = {
   node: string; fleetUrl: string; fleetKey: string; keyPath: string; dbPath: string; relayPort: number; home: string; policy: Policy;
@@ -312,7 +322,7 @@ export function jobTimeouts(jobs: JobsPolicy): Record<string, number> {
 }
 
 export function parsePolicy(value: Obj, where: string): Policy {
-  const known = ["ops", "session", "repoRoots", "fileRoots", "lockedPanes", "tmuxSocket", "launch", "protected", "statusContract", "engines", "jobs", "memory", "draftStash"];
+  const known = ["ops", "session", "repoRoots", "fileRoots", "lockedPanes", "tmuxSocket", "launch", "protected", "statusContract", "engines", "jobs", "memory", "draftStash", "sessiond", "lanesRoot"];
   const unknown = Object.keys(value).filter(k => !known.includes(k));
   if (unknown.length) throw new ConfigError(`${where}: unknown field ${unknown.join(", ")} (known: ${known.join(", ")})`);
   const policy: Policy = defaults();
@@ -344,6 +354,14 @@ export function parsePolicy(value: Obj, where: string): Policy {
       throw new ConfigError(`${where}: tmuxSocket must be null (the default server) or a tmux -L socket name`);
     }
     policy.tmuxSocket = value.tmuxSocket;
+  }
+  if (value.sessiond !== undefined) {
+    if (typeof value.sessiond !== "string" || !isAbsolute(value.sessiond)) throw new ConfigError(`${where}: sessiond must be an absolute path`);
+    policy.sessiond = value.sessiond;
+  }
+  if (value.lanesRoot !== undefined) {
+    if (typeof value.lanesRoot !== "string" || !isAbsolute(value.lanesRoot)) throw new ConfigError(`${where}: lanesRoot must be an absolute path`);
+    policy.lanesRoot = value.lanesRoot;
   }
   if (value.launch !== undefined) policy.launch = parseLaunch(value.launch, where);
   if (value.protected !== undefined) {

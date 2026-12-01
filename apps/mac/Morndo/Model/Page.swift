@@ -1,0 +1,81 @@
+import Foundation
+
+/// Where the window is. Pages the Mac app does not draw yet are named all the same, so a link to one is not lost.
+enum Page: Hashable, Sendable {
+    case brief
+    case decide
+    case decision(Cockpit.DecisionId)
+    case drafts
+    case skills
+    case manager
+    case settings
+    case topic(Cockpit.TopicId)
+    case lane(Cockpit.LaneId)
+    /// A target kind this app does not open yet: its kind and id, for the "open in the web app" note.
+    case elsewhere(kind: String, id: String?)
+
+    /// The page a link of the contract opens. A decision without an id is the queue.
+    init(target: Cockpit.Target) {
+        let id = target.id
+        switch target.kind {
+        case .brief: self = .brief
+        case .decision: self = id.map { .decision(Cockpit.DecisionId($0)) } ?? .decide
+        case .topic where id != nil: self = .topic(Cockpit.TopicId(id!))
+        case .lane where id != nil: self = .lane(Cockpit.LaneId(id!))
+        case .drafts: self = .drafts
+        case .skills: self = .skills
+        case .manager: self = .manager
+        case .settings: self = .settings
+        default: self = .elsewhere(kind: target.kind.name, id: id)
+        }
+    }
+
+    /// The thread the chat shows on this page, and the page it tells the hub it is reading.
+    var chatPlace: ChatPlace {
+        func place(_ thread: String, _ kind: Cockpit.KnownTargetKind, _ id: String? = nil) -> ChatPlace {
+            ChatPlace(threadId: Cockpit.ThreadId(thread), page: Cockpit.TargetInput(kind: kind, id: id))
+        }
+        switch self {
+        case .brief: return place("general", .brief)
+        case .decide: return place("general", .decision)
+        case .decision(let id): return place("decision:\(id)", .decision, id.rawValue)
+        case .drafts: return place("general", .drafts)
+        case .skills: return place("general", .skills)
+        case .manager: return place("manager", .manager)
+        case .settings: return place("general", .settings)
+        case .topic(let id): return place("topic:\(id)", .topic, id.rawValue)
+        case .lane(let id): return place("lane:\(id)", .lane, id.rawValue)
+        case .elsewhere: return place("general", .brief)
+        }
+    }
+
+    /// The page's own name.
+    var title: String {
+        switch self {
+        case .brief: "Brief"
+        case .decide: "Decide"
+        case .decision: "Decision"
+        case .drafts: "Drafts"
+        case .skills: "Skills"
+        case .manager: "Manager"
+        case .settings: "Settings"
+        case .topic(let id): id.rawValue
+        case .lane(let id): id.rawValue
+        case .elsewhere(let kind, _): kind.capitalized
+        }
+    }
+}
+
+/// A chat's place: its thread, and the page it reads.
+struct ChatPlace: Equatable, Sendable {
+    var threadId: Cockpit.ThreadId
+    var page: Cockpit.TargetInput
+}
+
+extension Cockpit.TargetKind {
+    /// The kind as the hub writes it ("brief", "lane", or what a newer hub added).
+    var name: String {
+        guard let data = try? JSONEncoder().encode(self), let text = try? JSONDecoder().decode(String.self, from: data) else { return "page" }
+        return text
+    }
+}

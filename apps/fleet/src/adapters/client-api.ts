@@ -6,6 +6,8 @@
 //   POST /v1/nodes/<name>/revoke       closes the node's connection, drops its lanes (the console's `node revoke`)
 //   GET  /v1/lanes                     [{ name, node, workerId, conflict }]
 //   GET  /v1/lanes/<lane name>         one lane; the name URL-encoded as one path segment
+//   GET  /v1/manager-hold/<lane>       { held }: the switch is holding that lane's queue
+//   POST /v1/manager-hold/<lane>       { held: boolean } → { held }; the worker socket refuses it
 //   GET  /v1/alerts                    Alert[]: the latest 500, oldest first
 //   GET  /v1/jobs                      { jobs, stale } filtered by node, lane and state; stale while a named node is offline
 //   GET  /v1/jobs/<node>/<id>         { job, stale } or 404. A job is the pair (node, id).
@@ -47,6 +49,7 @@ import { WebSocketServer, type WebSocket } from "ws";
 import { CLIENT_API, JobsQuerySchema, LIMITS, NODE_NAME, parseBody, parseWorkerId, type DeliveryState, type JobView, type JobsQuery, type Pane, type PrincipalAsk } from "@morndo/protocol";
 import { Flight, productStamp } from "@morndo/service-kit";
 import type { Connections } from "../application/connections.ts";
+import type { SessionLanes } from "../application/session-lanes.ts";
 import type { Deliveries } from "../application/deliveries.ts";
 import type { LaneEvents } from "../application/lane-events.ts";
 import type { LaneWatch } from "../application/lane-watch.ts";
@@ -74,6 +77,10 @@ export const API_VERSIONS = [CLIENT_API - 1, CLIENT_API].filter(v => v >= 1);
 // The ops in flight are answered at once (Connections.stop() settles them first); this bounds a file still streaming.
 export const CLOSE_DRAIN_MS = 2000;
 
+const isHold = (v: unknown): boolean | null =>
+  v !== null && typeof v === "object" && !Array.isArray(v) && typeof (v as { held?: unknown }).held === "boolean"
+    ? (v as { held: boolean }).held : null;
+
 class HttpError extends Error {
   status: number;
   constructor(status: number, message: string) { super(message); this.status = status; }
@@ -81,6 +88,7 @@ class HttpError extends Error {
 
 export type ClientApiDeps = {
   router: Router; connections: Connections; lanes: LaneRegistry; nodes: NodesStore; audit: Audit; events: EventHub; jobs: JobMirror; log: Logger;
+  sessionLanes: SessionLanes;
   deliveries: Deliveries; laneEvents: Pick<LaneEvents, "since">; laneWatch?: Pick<LaneWatch, "view">; runs?: Pick<Runs, "view">;
   rollouts: Pick<Rollouts, "committed" | "halt" | "resume" | "latest" | "controlPlane" | "aboveControlPlane" | "nodesAhead">;
   rolloutAuthority: RolloutAuthority;
@@ -106,6 +114,8 @@ export type RolloutAuthority = { updater(req: IncomingMessage): boolean; princip
 export const CLOSED_ROLLOUT_AUTHORITY: RolloutAuthority = { updater: () => false, principal: () => false };
 
 const CLIENT = /^[a-z]{1,16}$/;
+// The node agent's hello names this when its launch command has no `{account}` (config.ts, PLAIN_LAUNCH_CAP).
+const PLAIN_LAUNCH = "plain-launch";
 // The client that asks, as it names itself; anything else is "unknown" (the socket is the owner's anyway, spec 8).
 const clientOf = (req: IncomingMessage): string => {
   const h = req.headers["x-morndo-client"];
@@ -266,6 +276,32 @@ export async function startClientApi(socketPath: string, d: ClientApiDeps): Prom
       const lane = d.lanes.get(second ?? "");
       return lane ? json(res, 200, lane) : json(res, 404, { error: "no_such_lane" });
     }
+    if (s.length === 2 && first === "manager-hold") {
+      const lane = second ?? "";
+      if (!lane || lane.length > 200) throw new HttpError(400, "not a lane name");
+      if (method === "GET") {
+        if (scope.kind === "worker") return json(res, 404, { error: "no_such_lane" });
+        return json(res, 200, { held: d.deliveries.holding(lane) });
+      }
+      if (method === "POST") {
+        if (scope.kind === "worker") {
+          const message = "holding the manager queue is not allowed on the worker socket";
+          noteRefused("manager.hold", null, message, req);
+          return json(res, 403, { error: "not_allowed", message });
+        }
+        let body: unknown;
+        try { body = await readJson(req); }
+        catch (e) {
+          if (!(e instanceof HttpError)) throw e;
+          return json(res, e.status, { error: e.message });
+        }
+        const held = isHold(body);
+        if (held === null) throw new HttpError(400, "held must be true or false");
+        if (held) return json(res, 200, { held: d.deliveries.hold(lane) });
+        d.deliveries.release(lane);
+        return json(res, 200, { held: false });
+      }
+    }
     if (method === "GET" && s.length === 1 && first === "alerts") {
       const alerts = d.audit.recentAlerts();
       return json(res, 200, scope.kind === "worker" ? alerts.map(a => redactAlert(a, hide)) : alerts);
@@ -294,6 +330,26 @@ export async function startClientApi(socketPath: string, d: ClientApiDeps): Prom
       const b = parsed.body;
       let args = b.args;
       if (scope.kind === "worker") {
+        if (b.op === "lane.start") {
+          // A plain launch refuses a worker's account (the widening that sets the account's config dir). A launch
+          // whose command has `{account}` still takes the account as a word. The owner names one on either.
+          // permissionMode is the owner's and the local switch's. A worker cannot add that flag.
+          const start = b.args as { account?: unknown; role?: unknown; engine?: unknown; permissionMode?: unknown };
+          if (typeof start.permissionMode === "string" && start.permissionMode !== "") {
+            const message = "an op can add nothing else";
+            noteRefused("op.lane.start", targetNode(b.target), message, req);
+            return json(res, 200, { ok: false, error: opError("bad_args", message), store: null, storeSeq: null });
+          }
+          const plain = typeof start.role !== "string" && typeof start.engine !== "string";
+          const node = targetNode(b.target);
+          const account = start.account;
+          if (plain && node !== null && d.connections.capsOf(node).includes(PLAIN_LAUNCH)
+            && typeof account === "string" && account !== "" && account !== "main") {
+            const message = "an op can add nothing else";
+            noteRefused("op.lane.start", node, message, req);
+            return json(res, 200, { ok: false, error: opError("bad_args", message), store: null, storeSeq: null });
+          }
+        }
         const verdict = workerOpVerdict(scope.policy, { target: b.target, op: b.op, args: b.args }, look);
         if (!verdict.ok) {
           noteRefused(`op.${b.op}`, targetNode(b.target), verdict.reason, req);
@@ -321,6 +377,11 @@ export async function startClientApi(socketPath: string, d: ClientApiDeps): Prom
       }
       if (b.op === "lane.deliver" || b.op === "delivery.cancel") {
         return json(res, 400, { ok: false, error: opError("bad_args", `${b.op} is not sent as an op: use /v1/deliveries`), store: null, storeSeq: null });
+      }
+      // Releasing a session ends the protected manager. The switch command does it on this machine, through
+      // the session daemon. No caller of this API may, whatever name or key it sends.
+      if (b.op === "session.remove" && b.args.release === true) {
+        return json(res, 200, { ok: false, error: opError("not_allowed", "releasing a session is the switch command's, on the manager's own machine"), store: null, storeSeq: null });
       }
       // Cancel follows the job, not the node the caller named. The token stays in the args the owning node checks.
       if (b.op === "job.noticeResult") {
@@ -489,7 +550,9 @@ export async function startClientApi(socketPath: string, d: ClientApiDeps): Prom
   // and every lane's Run, then each event as it happens. A client that doesn't read keeps its events in our memory (ws's bufferedAmount): past
   // eventsBufferBytes it is closed with 1013 and unsubscribed, and gets the current state again when it reconnects.
   const wss = new WebSocketServer({ noServer: true, maxPayload: 4096 });
+  const sessionWss = new WebSocketServer({ noServer: true, maxPayload: LIMITS.maxMessageBytes });
   const clients = new Set<WebSocket>();
+  const sessionClients = new Set<WebSocket>();
   // An inventory answer the worker socket may show: remember the panes, then drop a protected lane's words. The outcome's
   // store and storeSeq stay; only result.panes changes.
   function shownInventory(outcome: Outcome): Outcome {
@@ -504,7 +567,10 @@ export async function startClientApi(socketPath: string, d: ClientApiDeps): Prom
   function workerEvent(e: FleetEvent): FleetEvent | null {
     if (e.t === "inventory" && d.worker !== undefined) {
       const body = e.body;
-      if (typeof body === "object" && body !== null && "panes" in body && Array.isArray(body.panes)) d.worker.identity.observe(body.panes as Pane[]);
+      if (typeof body === "object" && body !== null) {
+        if ("panes" in body && Array.isArray(body.panes)) d.worker.identity.observe(body.panes as Pane[]);
+        if ("sessions" in body && Array.isArray(body.sessions)) d.worker.identity.observeSessions(e.node, body.sessions);
+      }
     }
     return redactEvent(e, hide);
   }
@@ -512,7 +578,27 @@ export async function startClientApi(socketPath: string, d: ClientApiDeps): Prom
     socket.on("error", () => socket.destroy());
     let s: string[] | null;
     try { s = segments(req.url); } catch { s = null; }
-    if (!s || s.length !== 1 || s[0] !== "events") { socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n"); socket.destroy(); return; }
+    if (!s || s.length !== 1 || (s[0] !== "events" && s[0] !== "sessions")) { socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n"); socket.destroy(); return; }
+    if (s[0] === "sessions") {
+      if (scope.kind === "worker") {
+        const body = "the worker socket is closed to sessions\n";
+        socket.write(`HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Type: text/plain\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
+        socket.end();
+        return;
+      }
+      sessionWss.handleUpgrade(req, socket, head, ws => {
+        sessionClients.add(ws);
+        ws.on("message", raw => {
+          const text = Buffer.isBuffer(raw) ? raw.toString("utf8") : Array.isArray(raw) ? Buffer.concat(raw).toString("utf8") : Buffer.from(raw).toString("utf8");
+          let value: unknown;
+          try { value = JSON.parse(text); } catch { ws.close(1003, "bad message"); return; }
+          if (!d.sessionLanes.client(ws, value)) ws.close(1003, "bad message");
+        });
+        ws.on("error", e => d.log.warn(`sessions socket: ${e.message}`));
+        ws.on("close", () => sessionClients.delete(ws));
+      });
+      return;
+    }
     wss.handleUpgrade(req, socket, head, ws => {
       clients.add(ws);
       let unsubscribe = () => {};
@@ -572,7 +658,10 @@ export async function startClientApi(socketPath: string, d: ClientApiDeps): Prom
   // read 2026-10-07). Both sockets close, and both socket files go.
   const close = () => new Promise<void>(resolve => {
     for (const ws of clients) ws.terminate();
+    for (const ws of sessionClients) ws.terminate();
     wss.close();
+    sessionWss.close();
+    d.sessionLanes.stop();
     if (sockets.length === 0) { resolve(); return; }
     let left = sockets.length;
     for (const { server, path } of sockets) {

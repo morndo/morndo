@@ -56,10 +56,12 @@ export function keySetDocument(keys: Keys, o: {
 // A Version's tree, archive, signed-list digest and manifest, all consistent with each other. `tamper` rewrites the
 // archive (the file-list cases): the manifest then vouches for the tampered bytes against the untampered list's
 // digest, which is exactly the attack the file_list check exists for.
-const TREE = (version: string): TreeFile[] => [
+// `extraBin` names more bin/ files (the session runtime's native executables, a name a later Version adds).
+const TREE = (version: string, extraBin: readonly string[] = []): TreeFile[] => [
   { path: "README.md", mode: "0444", bytes: Buffer.from(`morndo ${version}\n`) },
   { path: "app/run.sh", mode: "0555", bytes: Buffer.from(`#!/bin/sh\necho ${version}\n`) },
   { path: "bin/morndo", mode: "0555", link: "../app/run.sh" },
+  ...extraBin.map((name): TreeFile => ({ path: `bin/${name}`, mode: "0555", bytes: Buffer.from(`#!/bin/sh\necho ${name} ${version}\n`) })),
 ];
 
 export type ReleaseFixture = {
@@ -80,12 +82,13 @@ export function releaseFixture(o: {
   version: string; platform?: Platform; now: number; name?: string;
   protocol?: { agent: [number, number]; clientApi: [number, number] };
   tamper?: (tree: TreeFile[], filesJson: string) => Buffer;
+  extraBin?: readonly string[];
 }): ReleaseFixture {
   // This machine's platform by default, mapped as the CLI maps it: a test that drives the CLI stages only an
   // Artifact for the machine it runs on (the release's linux-arm64 units job failed "no_artifact" on a linux-x64
   // default). Elsewhere linux-x64, a name only.
   const platform = o.platform ?? platformWord(process.platform, process.arch) ?? "linux-x64";
-  const tree = TREE(o.version);
+  const tree = TREE(o.version, o.extraBin);
   const built = buildRelease(tree);
   const archive = o.tamper === undefined ? built.gz : o.tamper(tree, built.filesJson);
   const name = o.name ?? artifactName(o.version, platform);

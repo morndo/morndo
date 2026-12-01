@@ -183,6 +183,8 @@ function readFrom(machine: "cp" | "node", path: string): string {
 // One container from the run's image: #109's own flags (systemd as PID 1 without --privileged) plus this run's
 // two additions — the shared bridge network and the hostname the story reads ("cp" / "node"; the planted failure
 // in G is gated on the machine being named "node").
+// A host whose AppArmor profile forbids the entrypoint's cgroup remount cannot boot the machine. Off unless asked for.
+const looseProfile = process.env.E2E_APPARMOR_UNCONFINED === "1" ? ["--security-opt", "apparmor=unconfined"] : [];
 const MACHINE_FLAGS = ["--cap-add", "SYS_ADMIN", "--cap-drop", "AUDIT_WRITE", "--cgroupns=private",
   "-e", "container=docker", "--tmpfs", "/run", "--tmpfs", "/run/lock", "--tmpfs", "/tmp"] as const;
 
@@ -240,7 +242,7 @@ try {
   networkUp = true;
   for (const [name, host, isCp] of [[CP, "cp", true], [NODE, "node", false]] as const) {
     const startedRun = docker(["run", "-d", "--name", name, ...ownerLabels(OWNER), "--hostname", host,
-      "--network", NETWORK, ...MACHINE_FLAGS, IMAGE]);
+      "--network", NETWORK, ...MACHINE_FLAGS, ...looseProfile, IMAGE]);
     if (startedRun.code !== 0) throw new Error(`docker run of ${name} failed: ${startedRun.err}`);
     if (isCp) cpUp = true; else nodeUp = true;
     await bootWait(name);

@@ -24,6 +24,58 @@ pub enum LaneState {
     Unknown,
 }
 
+/// Engine running the lane's session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(extend("$comment" = "cockpit-reader:enum"))]
+pub enum SessionEngine {
+    /// Claude Code's structured conversation.
+    Claude,
+    /// A program running in a pseudo-terminal.
+    Pty,
+    /// An engine introduced by a newer server.
+    #[serde(other)]
+    #[schemars(skip)]
+    Unknown,
+}
+
+/// Life cycle of a lane's session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(extend("$comment" = "cockpit-reader:enum"))]
+pub enum SessionState {
+    /// The process is starting.
+    Starting,
+    /// Claude is between turns.
+    Idle,
+    /// A turn or terminal program is running.
+    Running,
+    /// An action needs an answer.
+    Waiting,
+    /// The process has ended and its record remains available.
+    Exited,
+    /// The process failed to start.
+    Failed,
+    /// A state introduced by a newer server.
+    #[serde(other)]
+    #[schemars(skip)]
+    Unknown,
+}
+
+/// The session backing a lane, addressed through the cockpit session relay.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LaneSession {
+    /// Identifier used by the session protocol.
+    pub session_id: String,
+    /// Engine running the lane.
+    pub engine: SessionEngine,
+    /// Hub's identifier for the session host. The stand-in uses `local`.
+    pub host: String,
+    /// Current life-cycle state.
+    pub state: SessionState,
+}
+
 /// Step kind for the cockpit.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -144,6 +196,9 @@ pub struct Handover {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct LaneView {
+    /// Live session or retained session record, or null if the lane has no session.
+    #[serde(deserialize_with = "Present::deserialize")]
+    pub session: Present<LaneSession>,
     /// Time for the next step after approval.
     pub after_next_at: Present<Timestamp>,
     /// Time the next report or action is due.

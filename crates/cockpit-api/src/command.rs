@@ -1,7 +1,10 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{ActionId, DecisionId, LaneId, MessageId, PersonId, PinId, SkillId, ThreadId, TopicId};
+use crate::{
+    ActionId, DecisionId, LaneId, MessageId, PersonId, PinId, SessionEngine, SkillId, ThreadId,
+    TopicId,
+};
 
 use crate::access::AccessGrantInput;
 use crate::event::FeedEvent;
@@ -9,6 +12,7 @@ use crate::input::{self, Known};
 use crate::present::Present;
 use crate::settings::{ChatMode, DailyLimit, Decider, DecisionRule, LayoutPatch, ThemePatch};
 use crate::thread::{LabelKind, Message};
+use crate::{CommentId, CommentPage, CommentTarget, CommentView};
 use crate::{ConnectionId, InvitationId, ModelId, ModuleId, PullId, Target};
 
 /// A file or link dropped onto a topic, or attached to a filed lane.
@@ -42,6 +46,27 @@ pub struct AttachmentInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all_fields = "camelCase", deny_unknown_fields)]
 pub enum Command {
+    #[serde(rename = "comment.create")]
+    CommentCreate {
+        page: CommentPage,
+        target: CommentTarget,
+        #[serde(default)]
+        recipient_id: Option<PersonId>,
+        #[schemars(schema_with = "input::text_schema")]
+        #[serde(deserialize_with = "input::text")]
+        text: String,
+    },
+    #[serde(rename = "comment.reply")]
+    CommentReply {
+        comment_id: CommentId,
+        #[schemars(schema_with = "input::text_schema")]
+        #[serde(deserialize_with = "input::text")]
+        text: String,
+    },
+    #[serde(rename = "comment.resolve")]
+    CommentResolve { comment_id: CommentId },
+    #[serde(rename = "comment.reopen")]
+    CommentReopen { comment_id: CommentId },
     #[serde(rename = "decision.approve")]
     DecisionApprove {
         /// Identifier of the associated decision.
@@ -78,6 +103,14 @@ pub enum Command {
     },
     #[serde(rename = "lane.file")]
     LaneFile {
+        /// Start the lane with this session engine when a host is connected.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "input::optional_known"
+        )]
+        #[schemars(with = "SessionEngine")]
+        engine: Option<SessionEngine>,
         /// To manager for this record.
         #[serde(default)]
         to_manager: bool,
@@ -353,6 +386,13 @@ pub enum Command {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandResult {
+    /// Updated thread, present for a comment command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comment: Option<CommentView>,
+    /// The link that lets the invited person sign in, present only in the answer to the access.invite that made it. The
+    /// hub shows it once: a repeat of the command answers without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invitation: Option<InvitationLink>,
     /// Receipt for this record.
     pub receipt: Present<Receipt>,
     /// Ok for this record.
@@ -363,6 +403,22 @@ pub struct CommandResult {
     pub lane_id: Present<LaneId>,
     /// Message for this record.
     pub message: Present<Message>,
+}
+
+/// The link and the code that let an invited person sign in, shown once to the person who invited them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct InvitationLink {
+    /// The invitation this link belongs to.
+    pub invitation_id: crate::InvitationId,
+    /// The hub's pair page, with the invitation's token in the fragment (which a browser never sends to the hub).
+    #[schemars(extend("format" = "uri"))]
+    pub url: String,
+    /// Six digits to read out when the link is passed on by voice.
+    #[schemars(regex(pattern = "^[0-9]{6}$"))]
+    pub code: String,
+    /// Time the link stops working.
+    pub expires_at: crate::Timestamp,
 }
 
 /// Context supplied by a composer when sending a message.

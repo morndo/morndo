@@ -48,6 +48,18 @@ export const validResult = (op: string, node: string): unknown => {
     "update.apply": { accepted: true },
     "signin.accounts": { accounts: [] }, "signin.start": { link: "https://claude.com/cai/oauth/authorize?x=1", userCode: null, needsCode: false, recipient: null, expiresAt: 0 },
     "signin.code": { accepted: true }, "signin.status": { phase: "waiting", identity: null, problem: null }, "signin.cancel": { cancelled: true },
+    "session.create": { sessionId: "3f1c2d4e-5b6a-4c7d-8e9f-0a1b2c3d4e5f", laneId: `${node || "node"}.session.3f1c2d4e-5b6a-4c7d-8e9f-0a1b2c3d4e5f` },
+    "session.list": { sessions: [] },
+    "session.get": {
+      sessionId: "3f1c2d4e-5b6a-4c7d-8e9f-0a1b2c3d4e5f", laneId: `${node || "node"}.session.3f1c2d4e-5b6a-4c7d-8e9f-0a1b2c3d4e5f`,
+      title: "notes", engine: "claude", cwd: "/work/notes", state: "idle", pendingActions: 0, createdAt: "2026-11-28T12:00:00.000Z",
+    },
+    "session.send": { ok: true }, "session.answer": { ok: true }, "session.interrupt": { ok: true }, "session.stop": { ok: true },
+    "session.restart": { ok: true }, "session.remove": { ok: true }, "session.setModel": { ok: true }, "session.setPermissionMode": { ok: true },
+    "session.history": { items: [], more: false },
+    "session.item": { item: { itemId: "item-1", kind: "user" } },
+    "session.action": { action: { actionId: "act-1", kind: "permission" } },
+    "session.input": { ok: true }, "session.resize": { ok: true },
   };
   return Object.hasOwn(results, op) ? results[op as keyof OpResult] : {};
 };

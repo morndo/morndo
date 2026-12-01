@@ -112,17 +112,28 @@ export class ManagerQueue {
   // heard as usual, and view() has the latest). `ttlMs`: how long it may wait to be typed (absent: the fleet's 24 hours).
   async put(d: NewDelivery, text: string, ttlMs?: number): Promise<PutResult> {
     const known = this.#store.managerDelivery(d.deliveryId);
-    if (!known) this.#store.saveManagerDelivery({ ...d, state: "sending", updatedAt: this.#now() });
+    if (known?.retry === "session") return this.#alreadyInSession(known);
+    if (!known) this.#store.saveManagerDelivery({ ...d, state: "sending", updatedAt: this.#now(), body: text, ttlMs: ttlMs ?? null });
     this.#inFlight.set(d.deliveryId, (this.#inFlight.get(d.deliveryId) ?? 0) + 1);
     let r: Awaited<ReturnType<Deliveries["deliver"]>>;
     try {
-      r = await this.#deliveries.deliver({ id: d.deliveryId, lane: this.lane, text, ...(ttlMs === undefined ? {} : { ttlMs }) });
+      const target = known?.commentTarget ?? d.commentTarget;
+      const commentRoute = target == null ? undefined : {
+        target,
+        bind: (route: string) => this.#store.bindManagerComment(d.deliveryId, route),
+        release: (route: string) => this.#store.releaseManagerComment(d.deliveryId, route),
+      };
+      r = await this.#deliveries.deliver({
+        id: d.deliveryId, lane: this.lane, text,
+        ...(ttlMs === undefined ? {} : { ttlMs }), ...(commentRoute && { commentRoute }),
+      });
     } finally {
       const left = (this.#inFlight.get(d.deliveryId) ?? 1) - 1;
       if (left > 0) this.#inFlight.set(d.deliveryId, left);
       else this.#inFlight.delete(d.deliveryId);
     }
     if (r.ok) {
+      this.#remember(d.deliveryId, text, ttlMs, this.#deliveries.routed?.(d.deliveryId) === "session" ? "session" : null);
       this.#apply(r.delivery, false);
       const row = this.#store.managerDelivery(d.deliveryId);
       if (!row) return { ok: false, problem: "internal" };                          // pruned meanwhile: never in practice
@@ -133,9 +144,12 @@ export class ManagerQueue {
       const heard = this.#latest.get(d.deliveryId);
       const row = this.#store.managerDelivery(d.deliveryId);
       if (heard && row && row.state !== "sending") return { ok: true, row, view: this.view(d.deliveryId) ?? viewOf(heard), delivery: heard };
+      const kind = this.#deliveries.unstored?.(d.deliveryId) ? "unstored" : "maybe";
+      this.#remember(d.deliveryId, text, ttlMs, kind);
       log.warn(`${d.deliveryId}: the fleet took it and never answered; it may be queued, and a repeat asks again`);
       return { ok: false, problem: "uncertain" };
     }
+    this.#remember(d.deliveryId, null, undefined, null);
     // Nothing queued now. A row from an earlier attempt that is still "sending" may be queued (it was in doubt):
     // this refusal (the fleet gone, the node offline) is not the last word, so the caller stays uncertain.
     if (known?.state === "sending") {
@@ -207,6 +221,7 @@ export class ManagerQueue {
   // has no mirror until that replay.
   async #sendingNeverArrived(row: ManagerDeliveryRow): Promise<boolean> {
     if (row.state !== "sending" || this.#inFlight.has(row.deliveryId)) return false;
+    if (row.retry === "unstored" || row.retry === "maybe" || row.retry === "session" || row.body) return false;
     if (this.#now() - row.updatedAt <= SENDING_DROP_AFTER_MS) return false;
     const online = await this.#deliveries.laneNodeOnline(this.lane);
     return !this.#stopped && online === true;                            // stopped: the store may be closed, drop nothing
@@ -227,6 +242,13 @@ export class ManagerQueue {
         }
         this.#unreadable.delete(row.deliveryId);
         if (d === null) {
+          if (this.#inFlight.has(row.deliveryId)) continue;
+          if (row.retry === "session") { this.#store.setManagerDeliveryState(row.deliveryId, "delivered", this.#now()); continue; }
+          // The durable comment outbox retries this row and observes the hub's update hold.
+          if (row.commentTarget != null) continue;
+          if (row.body && (row.retry === "unstored" || row.retry === "maybe")) { await this.#putAgain(row); continue; }
+          // A crash after the row was saved and before the answer was classed: ask again once the drop window has passed.
+          if (row.body && row.retry == null && this.#now() - row.updatedAt >= SENDING_DROP_AFTER_MS) { await this.#putAgain(row); continue; }
           if (await this.#sendingNeverArrived(row)) this.#store.dropManagerDelivery(row.deliveryId);
           continue;
         }
@@ -289,6 +311,48 @@ export class ManagerQueue {
       await new Promise<void>(resolve => setTimeout(resolve, wait));
       waited += wait;
     }
+  }
+
+  // The session already has this id. A later put, including one after a restart, does not paste it.
+  #alreadyInSession(known: ManagerDeliveryRow): PutResult {
+    if (known.state === "sending") this.#store.setManagerDeliveryState(known.deliveryId, "delivered", this.#now());
+    const row = this.#store.managerDelivery(known.deliveryId);
+    if (!row) return { ok: false, problem: "internal" };
+    const delivery: Delivery = {
+      id: row.deliveryId, node: "session", target: { lane: this.lane }, state: "delivered", queuedAt: row.queuedAt, notAfter: row.queuedAt,
+    };
+    return { ok: true, row, view: this.view(row.deliveryId) ?? viewOf(delivery), delivery };
+  }
+
+  #remember(id: string, text: string | null, ttlMs: number | undefined, retry: "unstored" | "maybe" | "session" | null): void {
+    const row = this.#store.managerDelivery(id);
+    if (!row) return;
+    this.#store.setManagerDeliveryRetry(id, retry, text ?? row.body ?? null, ttlMs ?? row.ttlMs ?? null);
+  }
+
+  // Asks again for a delivery the fleet stored nothing of, or whose answer was a true maybe. The same id, so a send
+  // that did land is answered once. The text is on the row, so a queue built after a restart can ask.
+  async #putAgain(row: ManagerDeliveryRow): Promise<void> {
+    const text = row.body;
+    if (!text || this.#stopped || this.#inFlight.has(row.deliveryId)) return;
+    this.#inFlight.set(row.deliveryId, 1);
+    let r: Awaited<ReturnType<Deliveries["deliver"]>>;
+    try {
+      r = await this.#deliveries.deliver({ id: row.deliveryId, lane: this.lane, text, ...(row.ttlMs == null ? {} : { ttlMs: row.ttlMs }) });
+    } finally {
+      this.#inFlight.delete(row.deliveryId);
+    }
+    if (this.#stopped) return;
+    if (r.ok) {
+      this.#remember(row.deliveryId, text, row.ttlMs ?? undefined, this.#deliveries.routed?.(row.deliveryId) === "session" ? "session" : null);
+      this.#apply(r.delivery, true);
+      return;
+    }
+    if ("inDoubt" in r) {
+      this.#remember(row.deliveryId, text, row.ttlMs ?? undefined, this.#deliveries.unstored?.(row.deliveryId) ? "unstored" : "maybe");
+      return;
+    }
+    this.#remember(row.deliveryId, null, undefined, null);
   }
 
   #safeApply(d: Delivery) {

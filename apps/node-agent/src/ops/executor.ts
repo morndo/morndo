@@ -11,6 +11,9 @@
 //   refusal that says `executed: "no"`, kept `started` when the outcome is unknown. The key's hash covers only what
 //   decides the effect (done-keys.ts, EFFECT_FIELDS); a repeat whose hash differs is `uncertain`: that key's op may
 //   have run. A store that fails before `started` is committed answers internal with executed "no": nothing ran.
+// - a repeat of a key still `started` is `uncertain`, unless the op can say what became of the first try (`settle`,
+//   session.create's since hub relay round 07): it acted (its outcome is the repeat's, and `done` once it is ok), it
+//   never did (the key is released and the repeat runs the op), or it cannot tell (uncertain).
 // Each op's own module calls `ctx.ready()` immediately before its side effect: the deadline's last check.
 // `afterStarted` runs right after a keyed op's `started` is committed (the test hook dropAfterStarted cuts the connection
 // there); when it answers true, the op runs on and its reply says `discarded`, for agent.ts never to send.
@@ -31,7 +34,13 @@ export type Outcome<O extends OpName> = { ok: true; result: OpResult[O] } | Fail
 // RECONCILIATION.md ruling 7), and lane.stop types /exit under `<key>:exit` (fleet clients spec §5).
 export type EffectContext = { ready(): OpError | null; remainingMs(): number; key?: string };
 export type ReadOp<O extends OpName> = { kind: "read"; run(args: OpArgs[O]): Promise<Outcome<O>> };
-export type EffectOp<O extends OpName> = { kind: "effect"; queue(args: OpArgs[O]): string; run(args: OpArgs[O], ctx: EffectContext): Promise<Outcome<O>> };
+// What became of a first try whose outcome was in doubt: it acted, with this outcome, or it never did.
+export type Settled<O extends OpName> = { state: "made"; outcome: Outcome<O> } | { state: "none" };
+export type EffectOp<O extends OpName> = {
+  kind: "effect"; queue(args: OpArgs[O]): string; run(args: OpArgs[O], ctx: EffectContext): Promise<Outcome<O>>;
+  /** A repeat of a key whose first try is in doubt: what became of it, or null when that is not known. */
+  settle?(args: OpArgs[O], key: string): Promise<Settled<O> | null>;
+};
 export type OpTable = { [O in OpName]?: ReadOp<O> | EffectOp<O> };
 export type Request = { id: string; op: string; args: unknown; timeoutMs: number; key?: string };
 export type Reply = { id: string; invVersion: number; discarded?: true } & ({ ok: true; result: unknown } | { ok: false; error: OpError });
@@ -39,16 +48,19 @@ export type Reply = { id: string; invVersion: number; discarded?: true } & ({ ok
 export const fail = (code: ErrorCode, message: string): Failure => ({ ok: false, error: { code, executed: ERROR_EXECUTED[code], message } });
 export const ok = <O extends OpName>(result: OpResult[O]): Outcome<O> => ({ ok: true, result });
 export const read = <O extends OpName>(run: (args: OpArgs[O]) => Promise<Outcome<O>>): ReadOp<O> => ({ kind: "read", run });
-export const effect = <O extends OpName>(queue: (args: OpArgs[O]) => string, run: (args: OpArgs[O], ctx: EffectContext) => Promise<Outcome<O>>): EffectOp<O> =>
-  ({ kind: "effect", queue, run });
+export const effect = <O extends OpName>(
+  queue: (args: OpArgs[O]) => string, run: (args: OpArgs[O], ctx: EffectContext) => Promise<Outcome<O>>,
+  settle?: (args: OpArgs[O], key: string, startedAt?: number) => Promise<Settled<O> | null>,
+): EffectOp<O> => ({ kind: "effect", queue, run, ...(settle ? { settle } : {}) });
 
 // These reduce what a caller can do. A hold still lets them through.
 const ALLOWED_WHILE_HELD = new Set<OpName>(["connections.revoke", "connections.narrow", "lane.stop", "job.cancel", "delivery.cancel"]);
 
 type AnyOutcome = { ok: true; result: unknown } | Failure;
 type Answered = AnyOutcome & { discarded?: true };
+type AnySettled = { state: "made"; outcome: AnyOutcome } | { state: "none" };
 type AnyOp = { kind: "read"; run(args: unknown): Promise<AnyOutcome> }
-  | { kind: "effect"; queue(args: unknown): string; run(args: unknown, ctx: EffectContext): Promise<AnyOutcome> };
+  | { kind: "effect"; queue(args: unknown): string; run(args: unknown, ctx: EffectContext): Promise<AnyOutcome>; settle?(args: unknown, key: string, startedAt?: number): Promise<AnySettled | null> };
 
 export type ExecutorDeps = {
   ops: OpTable;
@@ -62,6 +74,12 @@ export type ExecutorDeps = {
   flight?: Flight;
   afterEffect?: (key: string) => void;
 };
+
+// A replay answers with what was stored. session.action is a read, so nothing is stored for it: a retry runs it
+// again and the answer still holds `input`.
+export function storedOutcome(_op: OpName, result: unknown): unknown {
+  return result;
+}
 
 export class OpExecutor {
   #d: ExecutorDeps;
@@ -90,7 +108,8 @@ export class OpExecutor {
     if (args === null) return fail("bad_args", `arguments that don't fit ${op}`);
     const keyed = KEYED_OPS.has(op);
     if (keyed && !validKey(req.key)) return fail("bad_args", `${op} needs a key`);
-    if (!keyed && req.key !== undefined) return fail("bad_args", `${op} takes no key`);
+    // session.item and session.action are reads. A key on either is ignored, so a caller that always sends a key still gets the answer.
+    if (!keyed && req.key !== undefined && op !== "session.item" && op !== "session.action") return fail("bad_args", `${op} takes no key`);
     if (entry.kind === "read") return entry.run(args);
     return this.#effect(op, entry, args, keyed ? req.key : undefined, deadline);
   }
@@ -99,15 +118,17 @@ export class OpExecutor {
     const keys = this.#d.doneKeys;
     const hash = key === undefined ? "" : argsHash(op, args);
     return this.#queue.run(entry.queue(args), async () => {
+      let inDoubt = false;
+      let prior: Prior | undefined;
       if (key !== undefined) {
-        let prior: Prior;
         try { prior = keys.lookup(key, hash); }
         catch (e) { return this.#keysFailed(op, e); }
         // ADR-0039: signin.start's record keeps no result (no sign-in link on disk), so a replay asks the runner again, unkeyed.
         if (prior.state === "done" && op === "signin.start") key = undefined;
         else if (prior.state === "done") return { ok: true, result: prior.outcome };
-        if (prior.state === "started") return fail("uncertain", "an earlier attempt with this key started, and its outcome is not known");
+        if (prior.state === "started" && !entry.settle) return fail("uncertain", "an earlier attempt with this key started, and its outcome is not known");
         if (prior.state === "mismatch") return fail("uncertain", "this key was used with other arguments: its op may have run");
+        inDoubt = prior.state === "started";
       }
       if (this.#d.held?.() && !ALLOWED_WHILE_HELD.has(op)) return fail("updating", "this node is not taking new work while it updates");
       if (deadline.expired()) return fail("timeout", "the deadline passed before the op could start");
@@ -115,6 +136,18 @@ export class OpExecutor {
       // stop or an updater's safe point must count the op while it waits on the disk, not only once it acts.
       const end = (this.#d.flight ?? new Flight()).begin({ kind: op, id: key ?? op });
       try {
+        if (key !== undefined && inDoubt) {
+          // The first try's outcome is in doubt: the op says what became of it, when it can.
+          let settled: AnySettled | null;
+          try { settled = await entry.settle?.(args, key, prior?.state === "started" ? keys.startedAt(key) ?? undefined : undefined) ?? null; }
+          catch (e) { this.#d.log.error(`op ${op}: an earlier attempt could not be settled`, e); settled = null; }
+          if (settled === null) return fail("uncertain", "an earlier attempt with this key started, and its outcome is not known");
+          if (settled.state === "made") {
+            if (settled.outcome.ok) keys.finish(key, storedOutcome(op, settled.outcome.result));
+            return settled.outcome;
+          }
+          keys.release(key);                                // it never acted: as if the key never came
+        }
         if (key !== undefined) {
           let started: boolean;
           try { started = await keys.start(key, hash); }   // durable before the side effect
@@ -135,7 +168,7 @@ export class OpExecutor {
         }
         if (key !== undefined && out.ok) this.#d.afterEffect?.(key);
         if (key !== undefined) {
-          if (out.ok) keys.finish(key, op === "signin.start" ? null : out.result);
+          if (out.ok) keys.finish(key, op === "signin.start" ? null : storedOutcome(op, out.result));
           else if (out.error.executed === "no") keys.release(key);
         }
         return discarded ? { ...out, discarded } : out;

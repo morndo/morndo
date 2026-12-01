@@ -51,6 +51,8 @@ export type PasskeyCredential = {
 export type Endpoint = {
   id: EndpointId;
   name: string;
+  /** Absent on a phone, the device the passkey was registered on. "app" reuses that passkey for the Mac. */
+  kind?: "phone" | "app";
   credential: PasskeyCredential;
   pairedAt: number;
   pairedWith: PairingTokenId;

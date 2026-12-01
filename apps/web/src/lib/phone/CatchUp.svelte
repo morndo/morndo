@@ -7,7 +7,7 @@
   import { onDestroy } from "svelte";
   import ChevronLeft from "@lucide/svelte/icons/chevron-left";
   import { newSince } from "@morndo/domain";
-  import type { CatchUpConversationWire } from "@morndo/protocol";
+  import { isSessionLaneId, type CatchUpConversationWire } from "@morndo/protocol";
   import type { LiveFeed } from "../feed.svelte.ts";
   import { MAY_HAVE_GONE, type CatchUpSession } from "../catchup/session.svelte.ts";
   import { OFFLINE_DECISION, PASSKEY_UNFINISHED, STILL_OFFLINE } from "../desktop/decisions.ts";
@@ -16,6 +16,7 @@
   import type { NewCommand } from "../outbox/outbox.ts";
   import type { Echo, OutboxRecord } from "../outbox/state.ts";
   import { withoutFileNotes } from "../desktop/present.ts";
+  import { useSessionLaneOpener } from "../session/lane-location.svelte.ts";
   import Chat from "./Chat.svelte";
   import CaughtUp from "./CaughtUp.svelte";
   import DecisionCard from "./DecisionCard.svelte";
@@ -56,9 +57,20 @@
 
   // The conversation opened from a card ("Open the chat", a tap on a message); the phone's back closes it.
   let chat = $state<{ worker: string; name: string; focus: string | null } | null>(null);
+  const openLane = useSessionLaneOpener();
   function openChat(worker: string, name: string, focus: string | null) {
     chat = { worker, name, focus };
     history.pushState({ morndoChat: true }, "");
+  }
+  function openDecisionChat() {
+    const workerId = item?.asker.workerId;
+    if (!workerId) return;
+    const laneId = item?.laneId ?? feed.workers.find(worker => worker.id === workerId)?.cockpitLaneId ?? null;
+    if (laneId && openLane && (item?.laneId || isSessionLaneId(workerId))) {
+      openLane({ laneId, actionId: item?.messageId ?? null });
+      return;
+    }
+    openChat(workerId, item?.asker.kind === "manager" ? "Manager" : item?.asker.name ?? "Claude", item?.messageId ?? null);
   }
   function closeChat() { if (history.state?.morndoChat) history.back(); else chat = null; }
   $effect(() => {
@@ -223,7 +235,7 @@
     <div class="actions">
       {#if top.kind === "decision"}
         <button class="pbtn" onclick={aside} disabled={!!answering}>Later</button>
-        <button class="pbtn" disabled={!item?.asker.workerId} onclick={() => item?.asker.workerId && openChat(item.asker.workerId, item.asker.kind === "manager" ? "Manager" : item.asker.name, item.messageId)}>Open the chat</button>
+        <button class="pbtn" disabled={!item?.asker.workerId} onclick={openDecisionChat}>Open the chat</button>
       {:else}
         <button class="pbtn" onclick={aside}>Keep unread</button>
         <button class="pbtn primary" onclick={markRead} use:hold={markAll}>Mark as read</button>

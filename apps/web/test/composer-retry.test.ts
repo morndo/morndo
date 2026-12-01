@@ -10,16 +10,10 @@
 // plugin and run in headless Chromium, as in composer-lost-message.test.ts; the hub is faked at the browser's edges
 // only (fetch and the feed WebSocket) and behaves like the real one; the passkey check is fresh, so no step-up runs.
 // The page's clock is Playwright's: it runs on its own, and the test jumps it forward through any backoff.
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { svelte } from "@sveltejs/vite-plugin-svelte";
-import { chromium, type Browser, type Page } from "playwright";
-import { steady } from "./harness.ts";
-import { createServer, type Plugin, type ViteDevServer } from "vite";
+import type { Page } from "playwright";
+import { startWeb, type Web } from "./harness.ts";
 import { afterAll, beforeAll, beforeEach, afterEach, describe, expect, it } from "vitest";
 
-const WEB = join(import.meta.dirname, "..");
 const TEXT = "ship the alpha release";
 const MENU = "alpha is showing a menu. Answer it in the Terminal tab first.";   // MessageList.svelte's PROBLEMS.menu_open
 const TIMEOUT = "The hub didn't answer within 2 minutes. Retry checks whether it went in; it is never typed twice.";   // REASONS.timeout
@@ -29,16 +23,6 @@ const PAGE = `<!doctype html><html><head><meta charset="utf-8"></head><body><scr
   import Desktop from "/src/lib/desktop/Desktop.svelte";
   mount(Desktop, { target: document.body, props: { device: "dev-1", office: "Test office", verifiedAt: Date.now(), policy: { stay: "7d", stepUp: "1h" }, desktop: false, onSignedOut: () => {} } });
 </script></body></html>`;
-
-const page = (): Plugin => ({
-  name: "composer-retry-page",
-  configureServer(server) {
-    server.middlewares.use((req, res, next) => {
-      if (req.url !== "/") return next();
-      void server.transformIndexHtml("/", PAGE).then(html => { res.setHeader("content-type", "text/html"); res.end(html); }, next);
-    });
-  },
-});
 
 // What happens to one POST /send, attempt by attempt (the last step repeats for any further attempt):
 // "hub", it reaches the hub, which types it in (or answers a repeat "duplicate") and the answer gets back;
@@ -143,30 +127,13 @@ function fakeHub(plan: Plan) {
   w.WebSocket = FakeWebSocket;
 }
 
-let server: ViteDevServer;
-let browser: Browser;
-let cacheDir: string;
+let web: Web;
 let tab: Page;
 
-beforeAll(async () => {
-  cacheDir = mkdtempSync(join(tmpdir(), "morndo-composer-retry-vite-"));
-  server = await createServer({
-    configFile: false, root: WEB, cacheDir, logLevel: "error", clearScreen: false,
-    plugins: [svelte({ configFile: false }), page()],
-    server: { host: "127.0.0.1", port: 0, hmr: false, watch: null },
-    optimizeDeps: { noDiscovery: true, include: [] },             // see composer-target.test.ts
-  });
-  await server.listen();
-  browser = steady(await chromium.launch());               // reloads a page a network change cut (harness.ts)
-}, 60_000);
+beforeAll(async () => { web = await startWeb(PAGE); }, 60_000);
+afterAll(async () => { await web?.close(); });
 
-afterAll(async () => {
-  await browser?.close();
-  await server?.close();
-  rmSync(cacheDir, { recursive: true, force: true });
-});
-
-beforeEach(async () => { tab = await browser.newPage(); }, 60_000);
+beforeEach(async () => { tab = await web.browser.newPage(); }, 60_000);
 afterEach(async () => { await tab.close(); });
 
 const openConversation = async (name: string) => {
@@ -178,7 +145,7 @@ const openConversation = async (name: string) => {
 async function send(plan: Plan) {
   await tab.clock.install();                                       // time still flows; the test jumps it forward
   await tab.addInitScript(fakeHub, plan);
-  await tab.goto(server.resolvedUrls?.local[0] ?? "");
+  await tab.goto(web.url);
   await openConversation("alpha");
   const box = tab.getByRole("textbox", { name: "Message alpha" });
   await box.fill(TEXT);

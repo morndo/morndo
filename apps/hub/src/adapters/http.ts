@@ -2,15 +2,27 @@
 // Hardening per ADR-0004: Origin checks on every state change and upgrade, __Host- cookie, proxy identity gate,
 // CSP with hashes of the app's inline scripts, small bodies, rate limits on the passkey endpoints.
 import { createHash, randomUUID } from "node:crypto";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer, STATUS_CODES, type IncomingMessage, type ServerResponse } from "node:http";
+import type { AuthenticationResponseJSON } from "@simplewebauthn/server";
 import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
 import { extname, join, normalize, sep } from "node:path";
 import { hostname } from "node:os";
+import type { Duplex } from "node:stream";
 import { WebSocketServer, type WebSocket } from "ws";
-import { CONVERSATION_CAP, LONGEST_SESSION_MS, STAY_CHOICES, STEP_UP_CHOICES, formatFingerprint, type BoardActor, type FeedEvent, type Transcription } from "@morndo/domain";
+import { CONTROL_FRESHNESS_MS, CONVERSATION_CAP, LONGEST_SESSION_MS, STAY_CHOICES, STEP_UP_CHOICES, formatFingerprint, mayCommand, type BoardActor, type FeedEvent, type Transcription } from "@morndo/domain";
 import { Flight, HoldWatch, productStamp } from "@morndo/service-kit";
 import { catchUp } from "../application/catchup.ts";
 import { chats, digest } from "../application/chats.ts";
+import { CockpitFeed, COCKPIT_PING_MS, COCKPIT_SOCKETS_PER_DEVICE, offerCockpitFrame, sidebarWorkerIds } from "../application/cockpit-feed.ts";
+import { appSignInQuery } from "../application/app-signin.ts";
+import { COCKPIT_CONTRACT_VERSION, briefView, cockpitErrorCode, cockpitLaneId, cockpitProblem, decisionsView, laneView, openAskCount, owner, principalName } from "../application/cockpit.ts";
+import { CockpitComments } from "../application/cockpit-comments.ts";
+import { SessionCommands } from "../application/session-commands.ts";
+import { SessionLanes } from "../application/session-lanes.ts";
+import { FleetClient } from "@morndo/fleet-client";
+import { commentItemSource, type CommentPage, type CommentPageView, type ErrorCode } from "@morndo/cockpit-api";
+import { handleCockpit, writeCockpitError } from "./cockpit-routes.ts";
+import { relayCockpitSessions } from "./session-relay.ts";
 import type { PresenceService } from "../application/presence-service.ts";
 import type { Config } from "../config.ts";
 import type { HubIdentity } from "./identity.ts";
@@ -40,12 +52,12 @@ import { BRIEF_TEMPLATE } from "./brief-template.ts";
 import { bridgeDesktop } from "./rfb.ts";
 import { servingHeaders, type Files } from "./files.ts";
 import type { Inbox } from "./uploads.ts";
-import { MAX_UPLOAD_BYTES, unreachable } from "@morndo/domain";
+import { MAX_UPLOAD_BYTES, unreachable, workerId } from "@morndo/domain";
 import {
-  AnswerBody, BoardActionBody, BoardCreateBody, CancelBody, ClientFeedFrames, ClientTerminalFrames, EnginesSaveBody, IdentityProveBody,
+  AnswerBody, AppPairVerifyBody, AppStepUpBody, AppStepUpVerifyBody, AppTokenBody, BoardActionBody, BoardCreateBody, CancelBody, ClientFeedFrames, ClientTerminalFrames, EnginesSaveBody, IdentityProveBody,
   LinkDecisionBody, LIMITS as PROTO_LIMITS, MemoryInvalidateBody, MemoryRememberBody, NarrowCommand, PairCheckBody, PairOptionsBody, PasskeyVerifyBody, PolicyBody, PriorityCommand, PushSubscriptionBody,
   RevokeCommand, RoleCommand, RequestSignInBody, SendBody, SignInCodeBody, StartSignInBody, TranscriptionCancelBody, TranscriptionCreateBody, UPLOAD_NAME_HEADER, UpdatesApplyBody, UpdatesResumeBody, UpdatesRollbackBody, UsageForgetBody, UsageLeaseBody, UsageLimitBody, UsagePoolBody, UsageReadingsBody, UsageReportBody, UsageSeatClearBody,
-  decode, isWorkerOrLegacyId, parseBody, type CommandKind, type FrameOf, type Output, type Schema,
+  decode, isSessionLaneId, isWorkerOrLegacyId, parseBody, parseSessionLaneId, type CommandKind, type FrameOf, type Output, type Schema,
 } from "@morndo/protocol";
 import { log } from "./log.ts";
 import { SCHEMA_VERSION } from "./migrations.ts";
@@ -187,6 +199,15 @@ export function workerIdFromSegment(segment: string): string | null {
   return id !== null && isWorkerOrLegacyId(id) ? id : null;
 }
 
+// The web uses the cockpit id for its lane URL and the worker id for the roster and board.
+function webWorker<T extends { id: string }>(worker: T): T & { cockpitLaneId?: string } {
+  return isSessionLaneId(worker.id) ? { ...worker, cockpitLaneId: cockpitLaneId(worker.id) } : worker;
+}
+
+function webFeedEvent(event: FeedEvent) {
+  return event.body.type === "WorkerAppeared" ? { ...event, body: { ...event.body, worker: webWorker(event.body.worker) } } : event;
+}
+
 function transcriptionView(row: Transcription) {
   return {
     id: row.id, recording: row.recording, language: row.language, state: row.state,
@@ -213,7 +234,7 @@ export function healthDetail(opts: { remoteAddress: string | undefined; proxyLog
 
 export function startHttp(p: {
   config: Config; identity: HubIdentity; access: AccessService; observation: ObservationService; steering: SteeringService; escalations: EscalationService;
-  remote: RemoteService; store: Store; files?: Files | null; inbox?: Inbox | null; limits?: Limits; now?: () => number; heartbeatMs?: number;
+  remote: RemoteService; store: Store; files?: Files | null; inbox?: Inbox | null; limits?: Limits; now?: () => number; heartbeatMs?: number; cockpitPingMs?: number;
   reading?: ReadingService | null;
   updates?: { schema?: number; holdPath?: string; now?: () => number };
   presence?: PresenceService | null;                                        // ADR-0011: his last activity per device
@@ -236,6 +257,37 @@ export function startHttp(p: {
   const inbox = p.inbox ?? null;
   const limits = p.limits ?? LIMITS;
   const clock = p.now ?? Date.now;
+  // Session lanes over the fleet (ADR-0046): the roster's session lanes, their follows, the relay and the three lane
+  // commands. Their start waits a moment for the fleet's first inventory, and then retries on its own: a fleet that
+  // is late (a boot, a restart) is served once it answers.
+  const sessionLanes = config.fleetSocket ? new SessionLanes({
+    client: new FleetClient(config.fleetSocket, { log }), now: clock, managerWindow: config.managerWindow,
+    onLine: (lane, line) => {
+      if (line.role === "agent") ingestCommentText(lane.laneId, lane.title, line.text, line.at, line.id);
+    },
+  }) : null;
+  const sessionCommands = sessionLanes ? new SessionCommands(sessionLanes, clock) : null;
+  const sessionsReady = sessionLanes ? sessionLanes.start() : Promise.resolve();
+  if (sessionLanes) {
+    observation.attachSessionLanes(sessionLanes);
+    escalations.bindSessions(sessionLanes);
+  }
+  // A lane lane.file opened a moment ago, before the next poll puts it on the roster (round 07).
+  const filedLane = (id: string) => {
+    const row = sessionLanes?.filedRow(id);
+    if (!row) return null;
+    return {
+      entry: {
+        id: workerId(row.id), name: row.name, location: row.location, node: row.node, offline: row.offline,
+        state: "quiet" as const, changedAt: clock(), title: null, lastMessageAt: null, needsYou: row.session.pending > 0, waitingOn: null,
+      },
+      session: row.session,
+    };
+  };
+  const cockpitLane = (id: string) => {
+    const entry = observation.snapshot().workers.find(entry => cockpitLaneId(entry.id) === id);
+    return entry ? { entry, session: observation.sessionOf(entry.id) } : filedLane(id);
+  };
   const buckets = {
     passkeyPerCaller: new RateLimiter(limits.passkeyPerCaller, clock), passkeyGlobal: new RateLimiter(limits.passkeyGlobal, clock),
     commands: new RateLimiter(limits.commands, clock), uploads: new RateLimiter(limits.uploads, clock), feedFrames: new RateLimiter(limits.feedFrames, clock),
@@ -266,6 +318,13 @@ export function startHttp(p: {
   const refusesWhenHeld = (method: string, path: string) => {
     if (method === "GET" || method === "HEAD" || method === "OPTIONS") return false;
     if (path.endsWith("/revoke") || path.endsWith("/narrow")) return false;
+    // Every cockpit write is held: a command acts on nodes now, and an upload and a sign-in (the token exchange, the
+    // link routes) create a file or a device. They answer 503 `unavailable` as an ApiError (the catch below), and are
+    // counted in flight while they run. A step-up and a sign-out are not held: a sign-out is a revocation, and the
+    // Mac's step-up is the same ceremony as the web's, which a hold already lets through.
+    if (path === "/api/cockpit/actions" || path === "/api/cockpit/uploads" || path === "/api/cockpit/auth/token" || path.startsWith("/api/cockpit/auth/link")) return true;
+    if (path.startsWith("/api/pair/app/step-up/")) return false;
+    if (path === "/api/cockpit" || path.startsWith("/api/cockpit/")) return false;
     if (path === "/api/login/options" || path === "/api/login/verify" || path === "/api/logout") return false;
     if (path.startsWith("/api/stepup/") || path.startsWith("/api/identity")) return false;
     return true;
@@ -291,6 +350,20 @@ export function startHttp(p: {
   // A check the app makes on its own (a poll, not the principal acting) says so, and doesn't keep the Session from
   // going idle (AC5; review M3).
   const auth = (req: IncomingMessage) => access.authenticate(cookieValue(req, COOKIE), req.headers["x-morndo-background"] !== "1");
+  // A bearer is the Mac app's device token. Present, it is the only credential: a bad one does not fall back to a
+  // cookie. Absent, the device cookie is the caller. A background read does not keep either session awake.
+  const presentedBearer = (req: IncomingMessage): string | undefined => {
+    const header = req.headers.authorization;
+    if (header === undefined) return undefined;
+    const raw = Array.isArray(header) ? header[0] ?? "" : header;
+    return /^Bearer\s+(\S+)\s*$/i.exec(raw)?.[1] ?? "";
+  };
+  const cockpitCaller = (req: IncomingMessage) => {
+    const use = req.headers["x-morndo-background"] !== "1";
+    const bearer = presentedBearer(req);
+    if (bearer !== undefined) return bearer ? access.authenticate(bearer, use) : null;
+    return access.authenticate(cookieValue(req, COOKIE), use);
+  };
   // A session gets the full check. So does a request that never passed a proxy and whose socket is loopback.
   // A missing identity header is not loopback: a tagged device or a public request gets ready only (design section 6.4).
   function health(req: IncomingMessage, res: ServerResponse) {
@@ -323,8 +396,110 @@ export function startHttp(p: {
   };
 
   const deviceView = (a: Authenticated | null) => (e: ReturnType<AccessService["devices"]>[number]) => ({
-    id: e.id, name: e.name, pairedAt: e.pairedAt, lastSeenAt: e.lastSeenAt, revokedAt: e.revokedAt, current: a?.endpoint.id === e.id,
+    id: e.id, name: e.name, kind: e.kind === "app" ? "app" : "phone",
+    approvedBy: e.kind === "app" ? (p.store.endpointByCredential(e.credential.id)?.name ?? null) : null,
+    pairedAt: e.pairedAt, lastSeenAt: e.lastSeenAt, revokedAt: e.revokedAt, current: a?.endpoint.id === e.id,
   });
+
+  // The one-time code is exchanged here and nowhere else. The token is written into this response and into no log.
+  // A refusal spends the same bucket a guessed agent token spends. The bucket is looked at before the code is tried.
+  const exchangeAppToken = async (req: IncomingMessage, res: ServerResponse) => {
+    limited(buckets.agentRefusals.peek(callerOf(req)));
+    const body = await readBody(req, AppTokenBody);
+    const traded = access.exchangeAppCode({
+      code: body.code, codeVerifier: body.codeVerifier, deviceName: body.deviceName,
+      ...(body.installId !== undefined ? { installId: body.installId } : {}),
+    });
+    if (traded.ok) {
+      const body = JSON.stringify({ token: traded.token, endpointId: traded.endpointId, policy: traded.policy });
+      res.writeHead(200, {
+        ...secureHeaders(), "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store",
+        "cockpit-contract": COCKPIT_CONTRACT_VERSION,
+      });
+      res.end(body);
+      return;
+    }
+    const taken = buckets.agentRefusals.take(callerOf(req));
+    if (!taken.ok) throw new HttpError(429, "rate_limited", { "Retry-After": String(taken.retryAfterSeconds) });
+    if (traded.reason === "too_many_endpoints") {
+      writeCockpitError(res, secureHeaders(), 409, "limitReached", "Six devices are paired already. Revoke one first under Devices.");
+      return;
+    }
+    writeCockpitError(res, secureHeaders(), 400, "badRequest", "The sign-in code was refused.");
+  };
+  // The page opens the callback itself. A fetch cannot follow a redirect to a custom scheme, and the code must not
+  // pass through the response redactor.
+  const writeCallback = (res: ServerResponse, callback: string) => {
+    res.writeHead(200, { ...secureHeaders(), "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+    res.end(JSON.stringify({ callback }));
+  };
+  // Bearer only, with the cockpit caller's refusals: a cookie, a foreign Origin, or ?as= does not start a step-up.
+  const startAppStepUp = async (req: IncomingMessage, res: ServerResponse) => {
+    const requestUrl = new URL(req.url ?? "/", "http://hub");
+    const header = presentedBearer(req);
+    const use = req.headers["x-morndo-background"] !== "1";
+    const caller = header !== undefined
+      ? (header ? access.authenticate(header, use) : null)
+      : access.authenticate(cookieValue(req, COOKIE), use);
+    if (!caller) {
+      writeCockpitError(res, secureHeaders(), 401, "unauthorized", "Sign in again to open the cockpit.");
+      return;
+    }
+    if (requestUrl.searchParams.has("as")) {
+      writeCockpitError(res, secureHeaders(), 400, "badRequest", "The hub has one principal and does not act as someone else.");
+      return;
+    }
+    if (header === undefined && req.headers.origin !== config.origin) {
+      writeCockpitError(res, secureHeaders(), 403, "forbidden", "This request's Origin is not the hub.");
+      return;
+    }
+    if (header === undefined || header === "") {
+      writeCockpitError(res, secureHeaders(), 401, "unauthorized", "Sign in again to open the cockpit.");
+      return;
+    }
+    const body = await readBody(req, AppStepUpBody);
+    const started = await access.startAppStepUp(caller, body.state);
+    if ("refused" in started) {
+      writeCockpitError(res, secureHeaders(), 400, "badRequest", "The step-up could not start.");
+      return;
+    }
+    const url = `${config.origin}/step-up/app?${new URLSearchParams({ flow: started.flowId, state: body.state }).toString()}`;
+    res.writeHead(200, {
+      ...secureHeaders(), "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store",
+      "cockpit-contract": COCKPIT_CONTRACT_VERSION,
+    });
+    res.end(JSON.stringify({ url }));
+  };
+
+  // The Mac's own sign-out. The bearer only: a cookie never signs the app out (the web signs itself out on its own page).
+  // It revokes the caller's app endpoint, journal first, which closes its sockets with 4401; an ended session answers ok
+  // again. The answer never carries the token, and nothing here logs it.
+  const signOutApp = (req: IncomingMessage, res: ServerResponse) => {
+    req.resume();
+    const header = presentedBearer(req);
+    if (header === undefined || header === "") {
+      writeCockpitError(res, secureHeaders(), 401, "unauthorized", "Sign out from the Mac app, with its own sign-in.");
+      return;
+    }
+    if (new URL(req.url ?? "/", "http://hub").searchParams.has("as")) {
+      writeCockpitError(res, secureHeaders(), 400, "badRequest", "The hub has one principal and does not act as someone else.");
+      return;
+    }
+    const ended = access.signOutApp(header);
+    if (ended === "unknown") {
+      writeCockpitError(res, secureHeaders(), 401, "unauthorized", "Sign in again to open the cockpit.");
+      return;
+    }
+    if (ended === "not_app") {
+      writeCockpitError(res, secureHeaders(), 403, "forbidden", "Only the Mac app signs out here.");
+      return;
+    }
+    res.writeHead(200, {
+      ...secureHeaders(), "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store",
+      "cockpit-contract": COCKPIT_CONTRACT_VERSION,
+    });
+    res.end(JSON.stringify({ ok: true }));
+  };
 
   // ADR-0015: the agents' side of the board. No cookie, no Origin, no proxy identity: a bearer token issued from the
   // console is the whole identity (agent-access.ts), and a worker token says which lane it acts as (X-Morndo-Lane).
@@ -446,6 +621,19 @@ export function startHttp(p: {
     if (!who) return;
     const { service } = p.board;
     if (path === "/api/agent/whoami" && method === "GET") return json(res, 200, { actor: who.actor, token: { id: who.token.id, name: who.token.name, role: who.token.role, scopes: who.token.scopes } });
+    if (path === "/api/agent/comments" && method === "POST") {
+      const { text } = await readJson(req);
+      if (heldNow()) throw new HttpError(503, "updating", { "Retry-After": "1" });
+      if (typeof text !== "string" || !text.isWellFormed()) return json(res, 400, { error: "bad_request" });
+      flushHeldCommentReplies();
+      if (who.actor.kind === "manager") comments.ingest(null, text, clock());
+      if (who.actor.kind === "worker" && who.token.name === who.actor.name && who.actor.name !== config.managerWindow) {
+        const name = who.actor.name;
+        const lane = observation.snapshot().workers.filter(lane => lane.name === name);
+        if (lane.length === 1 && lane[0] && !observation.conflicted(lane[0].id)) comments.ingest(lane[0].id, text, clock());
+      }
+      return json(res, 200, { ok: true });
+    }
     if (path.startsWith("/api/agent/decisions")) return agentDecisions(req, res, path, method, who.actor);
     // A job grant (ADR-0017 §6). The body names the lane, the class and a directory hash. It has no command.
     if (path === "/api/agent/jobs/grant" && method === "POST") {
@@ -561,6 +749,34 @@ export function startHttp(p: {
   async function api(req: IncomingMessage, res: ServerResponse, path: string) {
     const method = req.method ?? "GET";
     if (path.startsWith("/api/agent/")) return agentApi(req, res, path);
+    // Reads stay ahead of the Origin rule: the Mac app sends no Origin. A cookie write is checked inside
+    // handleCockpit. Errors here are ApiError, so they never fall through to the web's `{error}` body.
+    if (path === "/api/cockpit" || path.startsWith("/api/cockpit/")) {
+      if (path === "/api/cockpit/auth/token" && method === "POST") return exchangeAppToken(req, res);
+      if (path === "/api/cockpit/auth/step-up" && method === "POST") return startAppStepUp(req, res);
+      if (path === "/api/cockpit/auth/sign-out" && method === "POST") return signOutApp(req, res);
+      return handleCockpit(req, res, path, {
+        caller: () => cockpitCaller(req),
+        originOk: presentedBearer(req) !== undefined || originOk(req),
+        policy: () => access.policy(),
+        officeName: config.officeName,
+        timeZone: () => p.store.setting<unknown>("time_zone"),
+        now: clock,
+        lanes: () => observation.snapshot().workers,
+        sessionOf: id => observation.sessionOf(id),
+        sessionLane: filedLane,
+        command: (body, key) => sessionCommands?.run(body, key) ?? Promise.resolve({ ok: false as const, status: 400, code: "badRequest" as const, detail: "The hub does not carry out cockpit commands yet." }),
+        comments,
+        commentWritesReady: () => {
+          if (heldNow()) return false;
+          flushHeldCommentReplies();
+          return true;
+        },
+        managerWindow: config.managerWindow,
+        asks: () => escalations.board().items,
+        headers: secureHeaders(),
+      });
+    }
     if (method !== "GET" && method !== "HEAD" && !originOk(req)) throw new HttpError(403, "origin not allowed");
 
     if (path === "/api/identity" && method === "GET") {
@@ -614,6 +830,31 @@ export function startHttp(p: {
       const r = await access.pairVerify(body.flowId, body.response as never);
       if ("refused" in r) return json(res, 400, { error: r.refused });
       return json(res, 200, { endpoint: { id: r.endpoint.id, name: r.endpoint.name }, fingerprint: identity.fingerprint }, { "Set-Cookie": setCookie(r.cookieSecret) }, path);
+    }
+    if (path === "/api/pair/app/options" && method === "GET") {
+      const query = appSignInQuery(new URL(req.url ?? "/", "http://hub").searchParams);
+      if (!query) throw new HttpError(400, "bad_request");
+      const offered = await access.appPairOptions(query);
+      return "refused" in offered ? json(res, 400, { error: offered.refused }, {}, path) : json(res, 200, offered, {}, path);
+    }
+    if (path === "/api/pair/app/verify" && method === "POST") {
+      const body = await readBody(req, AppPairVerifyBody);
+      const issued = await access.issueAppCode({ flowId: body.flowId, response: body.response as unknown as AuthenticationResponseJSON });
+      if ("refused" in issued) return json(res, 400, { error: issued.refused }, {}, path);
+      writeCallback(res, issued.callback);
+      return;
+    }
+    if (path === "/api/pair/app/step-up/options" && method === "GET") {
+      const flow = new URL(req.url ?? "/", "http://hub").searchParams.get("flow") ?? "";
+      const offered = access.appStepUpOptions(flow);
+      return "refused" in offered ? json(res, 400, { error: offered.refused }, {}, path) : json(res, 200, offered, {}, path);
+    }
+    if (path === "/api/pair/app/step-up/verify" && method === "POST") {
+      const body = await readBody(req, AppStepUpVerifyBody);
+      const verified = await access.verifyAppStepUp(body.flow, body.response as unknown as AuthenticationResponseJSON);
+      if ("refused" in verified) return json(res, 400, { error: verified.refused }, {}, path);
+      writeCallback(res, verified.callback);
+      return;
     }
     if (path === "/api/login/options" && method === "POST") return json(res, 200, await access.loginOptions(), {}, path);
     if (path === "/api/login/verify" && method === "POST") {
@@ -798,7 +1039,7 @@ export function startHttp(p: {
       const r = await escalations.answer(a, answer[1] ?? "", choice, body.requestId, body.seen);
       if (r.ok) return json(res, 200, r);
       const status = r.problem === "step_up" ? 403 : r.problem === "unknown" || r.problem === "no_pane" ? 404 : 409;
-      return json(res, status, { error: r.problem, item: r.item });
+      return json(res, status, { error: r.problem, item: r.item, ...(r.rpcCode === undefined ? {} : { rpcCode: r.rpcCode }), ...(r.message === undefined ? {} : { message: r.message }) });
     }
     // ADR-0013: which provider and model does each role's work. Reading is a look; saving is a Command (AC7) and goes
     // through the engine layer's CLI. 503 with its words when the CLI can't answer.
@@ -1021,8 +1262,9 @@ export function startHttp(p: {
   // Every request is handled to the end here (its own catch), so the promise is dropped on purpose.
   const server = createServer((req, res) => void handle(req, res));
   async function handle(req: IncomingMessage, res: ServerResponse) {
+    let path = "";
     try {
-      const path = new URL(req.url ?? "/", "http://hub").pathname;
+      path = new URL(req.url ?? "/", "http://hub").pathname;
       if (path === "/api/health" && (req.method === "GET" || req.method === "HEAD")) return health(req, res);
       // The agents' routes carry their own identity (a bearer token), and a lane on another node reaches the hub through
       // the proxy as a tagged device, with no identity header (ADR-0012 decision 4).
@@ -1039,6 +1281,12 @@ export function startHttp(p: {
     } catch (e) {
       const status = e instanceof HttpError ? e.status : 500;
       if (status === 500) log.error(`${req.method ?? "?"} request failed`, e);            // no URL: it may be what failed to parse
+      if (!res.headersSent && (path === "/api/cockpit" || path.startsWith("/api/cockpit/"))) {
+        const detail = status === 500 ? "The cockpit could not finish the request." : (e instanceof Error ? e.message : "The cockpit could not finish the request.");
+        const extra = e instanceof HttpError ? e.headers : {};
+        writeCockpitError(res, secureHeaders(), status, cockpitErrorCode(status), detail, extra);
+        return;
+      }
       if (!res.headersSent) json(res, status, { error: status === 500 ? "internal error" : (e as Error).message }, e instanceof HttpError ? e.headers : {});
       else res.end();
     }
@@ -1046,8 +1294,174 @@ export function startHttp(p: {
 
   // ---- live feed over WebSocket (ws README: noServer + authenticate in "upgrade"; ping/pong heartbeat)
   const wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 });
+  // The session relay carries a session.action whole. The feed's 16 KiB cap would close it. Its 101 carries the
+  // hub's Date and the contract version, as every cockpit answer does.
+  const relayWss = new WebSocketServer({ noServer: true, maxPayload: 32 * 1024 * 1024 });
+  relayWss.on("headers", headers => { headers.push(`Date: ${new Date(clock()).toUTCString()}`, `cockpit-contract: ${COCKPIT_CONTRACT_VERSION}`); });
   type Conn = { id: string; ws: WebSocket; auth: Authenticated; cookie: string; watching: string | null; alive: boolean };
   const conns = new Set<Conn>();
+  // Beside /api/feed. A missing Origin is allowed: the Mac app sends none, and a browser always sends one on a
+  // WebSocket, so a page on another origin is still refused. A ping on connect, then one every 30s. A socket that
+  // misses the previous ping is terminated, the same way /api/feed is.
+  const cockpitFeed = new CockpitFeed(clock);
+  const cockpitPingMs = p.cockpitPingMs ?? COCKPIT_PING_MS;
+  type CockpitConn = { ws: WebSocket; endpointId: string; alive: boolean; stop: () => void };
+  const cockpitConns = new Set<CockpitConn>();
+  const offerCockpitEvent = (event: unknown) => {
+    const text = JSON.stringify(redactFeed(event));
+    for (const conn of cockpitConns) {
+      try { offerCockpitFrame(conn.ws, text); } catch { /* the socket is going away */ }
+    }
+  };
+  const principal = owner(principalName(config.officeName));
+  const manager = { ...principal, id: "manager", kind: "agent" as const, name: "Manager", shortName: "Manager" };
+  const managerDestination = { actor: manager, worker: null };
+  const namedManager = () => {
+    const lanes = observation.snapshot().workers.filter(lane => lane.name === config.managerWindow);
+    return lanes.length === 1 && lanes[0] && !observation.conflicted(lanes[0].id) ? lanes[0] : undefined;
+  };
+  const heldReplies: { workerId: string | null; text: string; at: number; source: string; laneId: string }[] = [];
+  function ingestCommentText(id: string, name: string, text: string, at: number, messageId: string) {
+    if (!text.includes("[reply ") || observation.conflicted(id)) return;
+    if (name === config.managerWindow && observation.snapshot().workers.some(lane => lane.name === name && lane.id !== id)) return;
+    const reply = { workerId: name === config.managerWindow ? null : id, text, at, source: JSON.stringify([id, messageId]), laneId: id };
+    if (heldNow()) {
+      if (!draining) heldReplies.push(reply);
+      return;
+    }
+    flushHeldCommentReplies();
+    ingestReply(reply);
+  }
+  function ingestReply(reply: (typeof heldReplies)[number]) {
+    try { comments.ingest(reply.workerId, reply.text, reply.at, reply.source, reply.laneId); }
+    catch (error) { log.error("could not ingest a comment reply", error); }
+  }
+  function flushHeldCommentReplies() {
+    for (const reply of heldReplies.splice(0)) ingestReply(reply);
+  }
+  function commentPage(page: CommentPage): CommentPageView | undefined {
+    if (page.kind === "brief") return briefView(openAskCount(escalations.board().items), clock());
+    if (page.kind === "decisions") return decisionsView();
+    if (page.kind === "lane") {
+      const lane = cockpitLane(page.id);
+      if (lane) return laneView(lane.entry, principal.name, lane.session);
+    }
+  }
+  const comments = new CockpitComments({
+    store: p.store, now: clock, author: principal,
+    anchorsReady: () => observation.completeLook,
+    page: page => redactFeed(commentPage(page)) as CommentPageView | undefined,
+    // The lane an item sits on gets its comment, whoever leads the lane; the Manager only when no lane works on it.
+    recipient: (page, target, override) => {
+      if (override === "manager") return managerDestination;
+      const item = target.kind === "section" ? undefined : commentItemSource(commentPage(page), target.item);
+      const id = override ?? item?.laneId ?? (page.kind === "lane" && target.kind !== "section" ? page.id : undefined);
+      if (id === undefined) return managerDestination;
+      const lane = cockpitLane(id);
+      if (!lane || observation.conflicted(lane.entry.id)) return;
+      if (lane.session?.engine === "pty") return override ? undefined : managerDestination;
+      if (lane.entry.name === config.managerWindow) return managerDestination;
+      const lead = laneView(lane.entry, principal.name, lane.session).lead;
+      const name = lead.kind === "agent" ? lead.name : lane.entry.name;
+      return { actor: { ...lead, id, kind: "agent", name, shortName: name }, worker: { id: lane.entry.id, name: lane.entry.name } };
+    },
+    deliver: async delivery => {
+      if (heldNow()) return false;
+      const { id, worker, text, endpointId, sessionId, createdAt, directManagerId, bindManager, expired } = delivery;
+      const queue = p.queue;
+      // The Manager's window queue. The outbox owns the retry: a put in doubt is put again here, with the same delivery
+      // id, until the fleet stores it or reports it done. The queue's own poll leaves a comment's row to this.
+      const attempt = queue?.idFor(id.startsWith("hub:") ? id.slice(4) : id) ?? id;     // the next id once an attempt was given up
+      const queued = queue?.row(attempt);
+      if (!worker && !directManagerId && queue && (queue.on || queued)) {
+        const to = { workerId: namedManager()?.id ?? `lane:${config.managerWindow}` };
+        const view = queue.view(attempt);
+        // Delivered (or the node cannot say: uncertain, which is never typed again). A row given up or cancelled is not
+        // delivered: `attempt` is then the next one, and has no row yet.
+        if (view?.state === "delivered" || view?.state === "uncertain") return to;
+        if (view) return "handed";                                          // queued, typed or held: the fleet owns it
+        if (!queue.on) { if (queued) return false; }                         // an earlier try is in doubt: wait for it
+        else {
+          if (expired) return false;
+          const result = await queue.put({
+            deliveryId: attempt, kind: "command", escalationId: null, ask: null, choice: null,
+            endpointId, sessionId, requestId: id, queuedAt: createdAt,
+            commentTarget: "unbound",
+          }, text);
+          if (!result.ok) return false;
+          return result.view.state === "delivered" || result.view.state === "uncertain" ? to : "handed";
+        }
+      }
+      // Past the outbox's day nothing is sent now: the thread says it was not delivered.
+      if (expired) return false;
+      const lane = worker ? cockpitLane(cockpitLaneId(worker.id))?.entry : namedManager();
+      if (!lane || lane.offline || observation.conflicted(lane.id)) return false;
+      if (worker && (lane.id !== worker.id || lane.name !== worker.name)) return false;
+      if (directManagerId && lane.id !== directManagerId) return false;
+      const firstDirectManager = !worker && !directManagerId;
+      if (firstDirectManager) bindManager(lane.id);
+      const session = parseSessionLaneId(lane.id);
+      if (session) {
+        const sent = await sessionLanes?.op(session.node, "session.send", { sessionId: session.sessionId, text }, { key: id });
+        if (firstDirectManager && (!sent || (!sent.ok && sent.executed === "no"))) bindManager(null);
+        return sent?.ok === true && { workerId: lane.id };
+      }
+      const result = await steering.sendComment(lane.id, lane.name, id, text, { endpointId, sessionId }, createdAt);
+      if (firstDirectManager && !result.ok && !p.store.send(id)) bindManager(null);
+      return result.ok || result.problem === "duplicate";
+    },
+    publish: event => offerCockpitEvent(cockpitFeed.comment(event)),
+    startDelivery: () => heldNow() ? null : flight.begin({ kind: "comments", id: "comment delivery" }),
+  });
+  const commentRetry = setInterval(() => {
+    if (heldNow()) return;
+    flushHeldCommentReplies();
+    try { comments.refreshAnchors(); }
+    catch (error) { log.error("could not refresh comment anchors", error); }
+    void comments.flush();
+  }, 1000).unref();
+  // The session relay's sockets, a kind of their own: the cockpit feed's frames never reach them (R1b).
+  type RelayConn = { ws: WebSocket; endpointId: string; close: (code: number, reason: string) => void };
+  const relayConns = new Set<RelayConn>();
+  // A device's cockpit sockets, the feed's and the relay's together.
+  const cockpitSockets = (endpointId: string) => {
+    let open = 0;
+    for (const conn of cockpitConns) if (conn.endpointId === endpointId) open += 1;
+    for (const conn of relayConns) if (conn.endpointId === endpointId) open += 1;
+    return open;
+  };
+  // A refused cockpit upgrade answers as every cockpit route does (map R10, L12; R1b): the hub's Date, the contract
+  // version and an ApiError of its status.
+  const refuseCockpitUpgrade = (socket: Duplex, status: number, code: ErrorCode, detail: string, headers: string[] = []) => {
+    const body = JSON.stringify(cockpitProblem(status, code, detail));
+    socket.end([
+      `HTTP/1.1 ${status} ${STATUS_CODES[status] ?? "Error"}`, `Date: ${new Date(clock()).toUTCString()}`, `cockpit-contract: ${COCKPIT_CONTRACT_VERSION}`, ...headers,
+      "Content-Type: application/problem+json; charset=utf-8", "Cache-Control: no-store", `Content-Length: ${Buffer.byteLength(body)}`, "Connection: close",
+      "", body,
+    ].join("\r\n"));
+  };
+  const stopCockpitRoster = observation.subscribe({
+    events: (events) => {
+      try {
+        const ids = sidebarWorkerIds(events);
+        if (ids.length === 0) return;
+        for (const event of cockpitFeed.publish(ids)) offerCockpitEvent(event);
+      } catch (error) {
+        log.error("cockpit feed failed", error);
+      }
+    },
+    screen: () => {},
+    messages: () => {},
+    history: () => {},
+    transcript: (id, messages) => {
+      const lane = observation.snapshot().workers.find(worker => worker.id === id);
+      if (!lane) return;
+      for (const message of messages) {
+        if (message.author.kind === "agent" && message.kind === "text") ingestCommentText(id, lane.name, message.text, message.at, message.id);
+      }
+    },
+    watching: () => null,
+  });
 
   server.on("upgrade", (req, socket, head) => {
     const deny = (code: number, text: string) => { socket.write(`HTTP/1.1 ${code} ${text}\r\n\r\n`); socket.destroy(); };
@@ -1056,6 +1470,77 @@ export function startHttp(p: {
     try { url = new URL(req.url ?? "/", "http://hub"); } catch { return deny(400, "Bad Request"); }   // e.g. "//[": a throw here would end the hub
     if ((url.pathname === "/api/terminal" || url.pathname === "/api/desktop") && heldNow()) return deny(503, "Service Unavailable");
     if (url.pathname === "/api/terminal" || url.pathname === "/api/desktop") return upgradeRemote(req, socket, head, url, deny);
+    if (url.pathname === "/api/cockpit/feed") {
+      if (!proxyOk(req)) return deny(403, "Forbidden");
+      const bearer = presentedBearer(req);
+      const use = req.headers["x-morndo-background"] !== "1";
+      const secret = bearer !== undefined ? bearer : (cookieValue(req, COOKIE) ?? "");
+      const who = bearer !== undefined ? (bearer ? access.authenticate(bearer, use) : null) : access.authenticate(cookieValue(req, COOKIE), use);
+      if (!who) {
+        const problem = JSON.stringify(cockpitProblem(401, "unauthorized", "Sign in again to open the cockpit."));
+        socket.end(`HTTP/1.1 401 Unauthorized\r\ncontent-type: application/json\r\ncontent-length: ${Buffer.byteLength(problem)}\r\nconnection: close\r\n\r\n${problem}`);
+        return;
+      }
+      if (url.searchParams.has("as")) return deny(400, "Bad Request");
+      if (bearer === undefined && req.headers.origin !== undefined && req.headers.origin !== config.origin) return deny(403, "Forbidden");
+      if (cockpitSockets(who.endpoint.id) >= COCKPIT_SOCKETS_PER_DEVICE) return deny(429, "Too Many Requests");
+      const raw = url.searchParams.get("after");
+      const after = raw !== null && /^\d+$/.test(raw) ? Number(raw) : Number.NaN;
+      const epoch = url.searchParams.get("epoch");
+      return wss.handleUpgrade(req, socket, head, ws => {
+        const conn: CockpitConn = { ws, endpointId: who.endpoint.id, alive: true, stop: () => {} };
+        const every = setInterval(() => {
+          if (ws.readyState !== ws.OPEN) return;
+          if (!access.authenticate(secret, false)) { ws.close(4401, "session ended"); return; }
+          if (!conn.alive) { ws.terminate(); return; }
+          conn.alive = false;
+          ws.ping();
+        }, cockpitPingMs);
+        every.unref();
+        conn.stop = () => clearInterval(every);
+        cockpitConns.add(conn);
+        const drop = () => { conn.stop(); cockpitConns.delete(conn); };
+        ws.on("pong", () => { conn.alive = true; });
+        ws.on("close", drop);
+        ws.on("error", () => ws.terminate());
+        ws.ping();
+        try {
+          const resumed = cockpitFeed.resume(after, epoch);
+          if (resumed === "reset") offerCockpitFrame(ws, JSON.stringify({ type: "feed.reset" }));
+          else for (const event of resumed) offerCockpitFrame(ws, JSON.stringify(redactFeed(event)));
+        } catch { /* the socket is going away */ }
+      });
+    }
+    // The session relay (ADR-0046; hub relay R1..R4, R1a..R1c). A bearer is the Mac's device token and needs no Origin;
+    // a cookie needs this hub's Origin, and one with none is refused. A background upgrade keeps no session awake.
+    if (url.pathname === "/api/cockpit/sessions") {
+      if (!proxyOk(req)) return refuseCockpitUpgrade(socket, 403, "forbidden", "Open the cockpit through the hub's own address.");
+      // A held hub takes the relay (H7: relay reads stay open): its reads and subscriptions go on, and a write frame
+      // answers -32053 (session-relay.ts). A write forwarded before the hold is counted in flight below.
+      const bearer = presentedBearer(req);
+      const use = req.headers["x-morndo-background"] !== "1";
+      const secret = bearer !== undefined ? bearer : (cookieValue(req, COOKIE) ?? "");
+      const who = secret ? access.authenticate(secret, use) : null;
+      if (!who) return refuseCockpitUpgrade(socket, 401, "unauthorized", "Sign in again to open the cockpit.");
+      if (url.searchParams.has("as")) return refuseCockpitUpgrade(socket, 400, "badRequest", "The hub has one principal and does not act as someone else.");
+      if (bearer === undefined && req.headers.origin !== config.origin) return refuseCockpitUpgrade(socket, 403, "forbidden", "This request's Origin is not the hub.");
+      if (cockpitSockets(who.endpoint.id) >= COCKPIT_SOCKETS_PER_DEVICE) return refuseCockpitUpgrade(socket, 429, "rateLimited", "This device has too many cockpit sockets open.");
+      return relayWss.handleUpgrade(req, socket, head, ws => {
+        const relay = relayCockpitSessions(ws, {
+          lanes: sessionLanes, pingMs: cockpitPingMs, version: productStamp().version, held: heldNow,
+          begin: method => flight.begin({ kind: "relay", id: method }),
+          caller: {
+            check: touch => access.authenticate(secret, touch),
+            // R1c: the step-up rule POST /actions applies; terminal input also needs a passkey within the terminal's
+            // window (AC9).
+            mayAct: (a, terminal) => mayCommand(a.session, clock(), access.policy()) && (!terminal || clock() - a.session.verifiedAt < CONTROL_FRESHNESS_MS),
+          },
+        });
+        const conn: RelayConn = { ws, endpointId: who.endpoint.id, close: (code, reason) => relay.close(code, reason) };
+        relayConns.add(conn);
+        ws.on("close", () => { relayConns.delete(conn); });
+      });
+    }
     if (url.pathname !== "/api/feed") return deny(404, "Not Found");
     if (!proxyOk(req) || !originOk(req)) return deny(403, "Forbidden");
     const cookie = cookieValue(req, COOKIE) ?? "";
@@ -1071,7 +1556,7 @@ export function startHttp(p: {
         send({ t: "history", worker, messages, session: info ? { name: info.name, cwd: info.cwd, version: info.version } : null });
       };
       const unsubscribe = observation.subscribe({
-        events: (events: FeedEvent[]) => send({ t: "events", events }),
+        events: events => send({ t: "events", events: events.map(webFeedEvent) }),
         screen: (worker, text, at) => send({ t: "screen", worker, text, at }),
         messages: (worker, messages) => send({ t: "messages", worker, messages }),
         history: (worker, messages) => sendHistory(worker, messages),
@@ -1124,8 +1609,11 @@ export function startHttp(p: {
         switch (m.t) {
           case "hello": {
             const r = m.epoch !== undefined && m.cursor !== undefined ? observation.feed.since(m.epoch, m.cursor) : { kind: "resync" as const };
-            if (r.kind === "events") send({ t: "events", events: r.events, caughtUp: true });
-            else send({ t: "snapshot", ...observation.snapshot() });
+            if (r.kind === "events") send({ t: "events", events: r.events.map(webFeedEvent), caughtUp: true });
+            else {
+              const { workers, ...snapshot } = observation.snapshot();
+              send({ t: "snapshot", ...snapshot, workers: workers.map(webWorker) });
+            }
             send({ t: "fleet", available: observation.fleet() === "ok" });   // a resumed feed may have missed a change
             send({ t: "decisions", ...escalations.seenBy(conn.auth.endpoint.id) });
             if (p.board) send({ t: "board", ...p.board.service.view() });   // ADR-0015: whole, after every hello
@@ -1172,10 +1660,19 @@ export function startHttp(p: {
             break;
           }
           case "watch": {
-            conn.watching = m.worker;
-            const text = conn.watching ? observation.screen(conn.watching) : undefined;
-            if (conn.watching && text !== undefined) send({ t: "screen", worker: conn.watching, text, at: Date.now() });
-            if (conn.watching) sendHistory(conn.watching);
+            conn.watching = null;
+            const { worker } = m;
+            if (worker === null) break;
+            // A session lane has no pane this feed can show. Every other well-formed pane id is watched, and its
+            // history goes out at once, empty when this hub does not know the pane.
+            if (isSessionLaneId(worker)) {
+              send({ t: "watch.unavailable", worker });
+              break;
+            }
+            conn.watching = worker;
+            const text = observation.screen(worker);
+            if (text !== undefined) send({ t: "screen", worker, text, at: Date.now() });
+            sendHistory(worker);
             break;
           }
           // Catch-up (ADR-0009): what is new since the Read marks, for every conversation or the one asked for (C5);
@@ -1336,13 +1833,16 @@ export function startHttp(p: {
   access.onLinked(e => { for (const c of conns) if (c.ws.readyState === c.ws.OPEN) c.ws.send(JSON.stringify(redactFeed({ t: "linked", ...e }))); });
   access.onRevoked(id => {
     for (const c of conns) if (c.auth.endpoint.id === id) c.ws.close(4401, "device revoked");
+    for (const c of cockpitConns) if (c.endpointId === id) c.ws.close(4401, "device revoked");
+    for (const c of relayConns) if (c.endpointId === id) c.close(4401, "device revoked");
     for (const c of remoteConns) holds(c, false);           // AC4: its terminal and desktop connections end too
   });
 
-  const ready = new Promise<void>((resolve, reject) => {
+  const listening = new Promise<void>((resolve, reject) => {
     server.once("listening", () => resolve());
     server.once("error", reject);
   });
+  const ready = Promise.all([listening, sessionsReady]).then(() => undefined);
   server.listen(config.port, "127.0.0.1");
   return {
     server,
@@ -1351,10 +1851,17 @@ export function startHttp(p: {
     idle: (timeoutMs = 10_000) => { draining = true; return flight.idle(timeoutMs); },
     close: () => new Promise<void>(resolve => {
       watch.stop();
+      stopCockpitRoster();
+      clearInterval(commentRetry);
       clearInterval(sweep); clearInterval(remoteSweep);
       for (const c of conns) c.ws.terminate();
+      for (const c of cockpitConns) { c.stop(); c.ws.terminate(); }
+      cockpitConns.clear();
+      for (const c of relayConns) c.ws.terminate();
+      relayConns.clear();
       for (const c of remoteConns) c.ws.terminate();
-      wss.close(); remoteWss.close(); server.close(() => resolve());
+      sessionLanes?.stop();
+      wss.close(); relayWss.close(); remoteWss.close(); server.close(() => { void comments.close().then(resolve); });
       // close() alone waits for a connection that hasn't sent its request yet (a browser's preconnect) until Node's
       // 60 s header timeout, so stopping the service hung a minute; at shutdown every connection goes
       // (https://nodejs.org/api/http.html#servercloseallconnections, Node 18.2+).

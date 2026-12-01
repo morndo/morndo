@@ -3,7 +3,7 @@
 // A typo must never widen what an op may start.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
-import { ConfigError, DEFAULT_POLICY, loadPolicy } from "../src/config.ts";
+import { ConfigError, DEFAULT_POLICY, PLAIN_LAUNCH_CAP, loadPolicy, plainLaunchCap } from "../src/config.ts";
 import { agentPaths } from "../src/paths.ts";
 import { tempHome } from "./helpers.ts";
 
@@ -31,6 +31,12 @@ describe("policy.json: launch and protected", () => {
     expect(loadPolicy(policyFile({ launch: { via: "direct" } })).launch).toEqual({ command: ["claude"], via: "direct" });
     expect(loadPolicy(policyFile({ protected: [] })).protected).toEqual([]);
     expect(DEFAULT_POLICY.launch.command).toEqual(["claude"]);                  // a parse never changes the defaults
+  });
+
+  it("names a plain launch, and not one whose command takes {account}", () => {
+    expect(plainLaunchCap(["claude"])).toEqual([PLAIN_LAUNCH_CAP]);
+    expect(plainLaunchCap(["claude-as", "{account}"])).toEqual([]);
+    expect(plainLaunchCap(["run", "--profile={account}", "claude"])).toEqual([]);
   });
 
   it("refuses a launcher or protected names that don't fit, naming the field (negative controls for a typo widening what an op may start)", () => {

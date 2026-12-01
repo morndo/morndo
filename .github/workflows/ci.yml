@@ -67,11 +67,12 @@ jobs:
       - name: Negative controls apply
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         run: node scripts/negative-controls.ts --check
-      # The fleet's drills run in their own job below, beside this one (`--project=!fleet` leaves them out;
+      # The fleet's drills run in their own job below, beside this one (`--project=!fleet` leaves them out, and
+      # `--project=!sessiond` leaves the session-daemon project to the sessions job;
       # https://vitest.dev/guide/cli.html, --project, v5.0.3, read 2026-10-06).
       - name: Tests (units, then the Chromium files)
         if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
-        run: npx vitest run --project='!fleet'
+        run: npx vitest run --project='!fleet' --project='!sessiond'
       - id: build
         name: Build
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
@@ -86,6 +87,10 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.tools.outcome == 'success' }}
         env: { E2E_OUT: "${{ runner.temp }}/e2e/web-endpoint" }
         run: node e2e/web-endpoint.e2e.ts
+      - name: e2e mac sign-in
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.tools.outcome == 'success' }}
+        env: { E2E_OUT: "${{ runner.temp }}/e2e/mac-signin" }
+        run: node e2e/mac-signin.e2e.ts
       - name: e2e desktop
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.tools.outcome == 'success' }}
         env: { E2E_OUT: "${{ runner.temp }}/e2e/desktop" }
@@ -290,6 +295,17 @@ jobs:
       - run: cargo run --locked -p cockpit-api --bin export-schema -- --check
 
       - run: node scripts/cockpit-contract-check.ts
+      - run: node packages/session-api/scripts/generate.ts --check
+
+      # The Mac app's generated Swift (ADR-0045: the generated Swift is checked in CI like generated.ts), and the checks
+      # of its generators.
+      - run: node packages/cockpit-api/scripts/generate-swift.ts --check
+      - run: node packages/session-api/scripts/generate-swift.ts --check
+      - run: node --test apps/mac/scripts/session-generator.test.ts
+      - run: node apps/mac/scripts/tokens.ts --check
+      - run: node apps/mac/scripts/icons.ts --check
+      - run: node --test apps/mac/scripts/generators.test.ts
+      - run: node --test apps/mac/scripts/ci.test.ts
 
       - name: Check compatibility and released baselines
         env:
@@ -308,3 +324,178 @@ jobs:
 
       - run: node scripts/cockpit-contract-v3-check.ts
       - run: node scripts/cockpit-contract-v4-check.ts
+
+  sessions:
+    # The session runtime (ADR-0046) on both Linux architectures (the arm build ships) and on macOS: build, unit tests, schema, and the locked black-box check.
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: package.json # engines.node
+          cache: npm
+
+      - run: npm ci
+
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            ~/.cargo/git/db
+            target
+          key: sessions-rust-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+
+      - run: cargo test --locked -p session-api -p sessions
+
+      - run: cargo run --locked -p session-api --bin export-session-schema -- --check
+
+      - run: cargo build --locked --release -p sessions
+
+      # The Ubuntu images ship tmux; the macOS image does not, and the lane tests start it.
+      - name: Install tmux (macOS)
+        if: runner.os == 'macOS'
+        run: brew install tmux
+
+      - name: Session lanes against the built daemon
+        env:
+          MORNDO_SESSIONS_BIN: ${{ github.workspace }}/target/release
+        run: npx vitest run --project sessiond
+
+      - run: node scripts/sessions-check.ts --bin target/release --times
+      - run: node scripts/cockpit-contract-v5-check.ts --sessions-bin target/release
+
+  mac:
+    # The Mac app (ADR-0045): the core for Apple silicon, the app with no warnings, the unit tests and the locked UI
+    # suite against stand-ins started from the repository. Automation mode is switched on for the UI tests.
+    runs-on: macos-26
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: package.json # engines.node
+          cache: npm
+
+      - run: npm ci
+
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            ~/.cargo/git/db
+            apps/mac/.build/cargo
+          key: mac-rust-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+
+      - run: brew install xcodegen
+
+      - run: apps/mac/scripts/build-core.sh
+
+      - run: xcodegen generate
+        working-directory: apps/mac
+
+      - name: Prepare lane runtimes
+        run: |
+          CARGO_TARGET_DIR="$RUNNER_TEMP/session-runtime" cargo build --release --locked -p sessions
+          # SwiftTerm 1.99.1 has one build plugin. Approve that exact revision (its tag's commit) for this runner.
+          swiftpm_security="$HOME/Library/org.swift.swiftpm/security"
+          mkdir -p "$swiftpm_security"
+          cat > "$swiftpm_security/plugins.json" <<'JSON'
+          [{"packageIdentity":"swiftterm","targetName":"SwiftTermBuildInfoPlugin","fingerprint":"2f573f73af5e768d90847dce20c97fa9535d7164"}]
+          JSON
+
+      - name: Build the app (no warnings in the app target)
+        working-directory: apps/mac
+        run: |
+          xcodebuild build -project Morndo.xcodeproj -scheme Morndo -destination 'platform=macOS' -derivedDataPath "$RUNNER_TEMP/dd" | tee "$RUNNER_TEMP/build.log"
+          if grep -E 'apps/mac/Morndo/.*warning:' "$RUNNER_TEMP/build.log"; then echo "warnings in the app target"; exit 1; fi
+
+      - name: Display options of this runner
+        run: |
+          swift -e 'import AppKit; print("reduceTransparency=\(NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency) increaseContrast=\(NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast) reduceMotion=\(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)")'
+          swift -e 'import AppKit; print("screens=\(NSScreen.screens.count)"); for (i, s) in NSScreen.screens.enumerated() { print("screen \(i)\(s == NSScreen.main ? " (main)" : ""): frame=\(s.frame) visibleFrame=\(s.visibleFrame) scale=\(s.backingScaleFactor)") }'
+          system_profiler SPDisplaysDataType | grep -iE 'display|resolution|ui looks|main|mirror|framebuffer' || true
+
+      - name: Display mode of at least 1440 x 960 points, if the runner offers one
+        continue-on-error: true
+        run: |
+          cat > "$RUNNER_TEMP/display-mode.swift" <<'SWIFT'
+          // Sets the main display to the smallest mode of at least 1440 x 960 points, if the machine offers one. It never fails the
+          // job: no such mode, or a refusal, is said and the screen stays as it is. The change lasts for the login session.
+          import CoreGraphics
+          import Foundation
+
+          let wantWidth = 1440
+          let wantHeight = 960
+          let display = CGMainDisplayID()
+
+          func describe(_ mode: CGDisplayMode) -> String {
+              "\(mode.width)x\(mode.height) points, \(mode.pixelWidth)x\(mode.pixelHeight) pixels, \(Int(mode.refreshRate)) Hz"
+          }
+
+          if let current = CGDisplayCopyDisplayMode(display) { print("before: \(describe(current))") } else { print("before: unknown") }
+
+          let options = [kCGDisplayShowDuplicateLowResolutionModes: kCFBooleanTrue] as CFDictionary
+          let modes = (CGDisplayCopyAllDisplayModes(display, options) as? [CGDisplayMode]) ?? []
+          print("the display offers \(modes.count) modes")
+          let fitting = modes
+              .filter { $0.isUsableForDesktopGUI() && $0.width >= wantWidth && $0.height >= wantHeight }
+              .sorted { ($0.width * $0.height, $0.pixelWidth) < ($1.width * $1.height, $1.pixelWidth) }
+
+          if let mode = fitting.first {
+              var config: CGDisplayConfigRef?
+              if CGBeginDisplayConfiguration(&config) == .success,
+                 CGConfigureDisplayWithDisplayMode(config, display, mode, nil) == .success,
+                 CGCompleteDisplayConfiguration(config, .forSession) == .success {
+                  print("set: \(describe(mode))")
+              } else {
+                  CGCancelDisplayConfiguration(config)
+                  print("the display refused \(describe(mode)); the screen stays as it is")
+              }
+          } else {
+              print("no display mode of at least \(wantWidth)x\(wantHeight) points is offered; the screen stays as it is")
+          }
+
+          Thread.sleep(forTimeInterval: 2)
+          if let now = CGDisplayCopyDisplayMode(display) { print("after: \(describe(now))") } else { print("after: unknown") }
+          SWIFT
+          swift "$RUNNER_TEMP/display-mode.swift" || echo "the display mode step could not run; the screen stays as it is"
+          swift -e 'import AppKit; if let s = NSScreen.main { print("main screen now: frame=\(s.frame) visibleFrame=\(s.visibleFrame) scale=\(s.backingScaleFactor)") }' || true
+
+      - name: Unit tests
+        working-directory: apps/mac
+        run: xcodebuild test -project Morndo.xcodeproj -scheme Morndo -destination 'platform=macOS' -derivedDataPath "$RUNNER_TEMP/dd" -only-testing:MorndoTests
+
+      - name: UI tests (automation mode on)
+        env:
+          MORNDO_SESSIONS_BIN: ${{ runner.temp }}/session-runtime/release
+        run: |
+          sudo automationmodetool enable-automationmode-without-authentication
+          apps/mac/scripts/ui-test.sh "$RUNNER_TEMP/dd" -test-timeouts-enabled YES -maximum-test-execution-time-allowance 300 -resultBundlePath "$RUNNER_TEMP/ui-tests.xcresult"
+
+      # The evidence of a failed UI run: the result bundle (every test's steps, screenshots and the app's crash logs).
+      # actions/upload-artifact v7.0.1 README: `retention-days` is the days the artifact is kept, `if-no-files-found` is
+      # warn, error or ignore.
+      - name: Keep the UI test result bundle
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: mac-ui-test-results
+          path: ${{ runner.temp }}/ui-tests.xcresult
+          if-no-files-found: warn
+          retention-days: 7

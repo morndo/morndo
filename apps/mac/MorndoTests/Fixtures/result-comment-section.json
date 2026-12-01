@@ -1,0 +1,82 @@
+{
+  "ok": true,
+  "events": [
+    {
+      "type": "comment.changed",
+      "page": {
+        "kind": "topic",
+        "id": "partnerships"
+      },
+      "commentId": "c-91db7d99-b93e-4b92-a37f-03588d34aa04",
+      "seq": 7,
+      "at": "2026-11-16T07:45:03.400Z"
+    }
+  ],
+  "laneId": null,
+  "message": null,
+  "receipt": null,
+  "comment": {
+    "id": "c-91db7d99-b93e-4b92-a37f-03588d34aa04",
+    "page": {
+      "kind": "topic",
+      "id": "partnerships"
+    },
+    "target": {
+      "kind": "section",
+      "sectionId": "funnel",
+      "label": "Funnel"
+    },
+    "author": {
+      "id": "mara-lind",
+      "name": "Mara Lind",
+      "shortName": "Mara",
+      "kind": "person",
+      "avatar": "M",
+      "role": "Head of GTM",
+      "state": null,
+      "word": null,
+      "text": null,
+      "skill": null,
+      "engine": null,
+      "record": null
+    },
+    "recipient": {
+      "id": "sender",
+      "name": "Sender",
+      "shortName": "Sender",
+      "kind": "agent",
+      "avatar": "S",
+      "role": null,
+      "state": "ok",
+      "word": "Working",
+      "text": "Personal emails from your mail, and follow-ups",
+      "skill": "/outbound-sequence",
+      "engine": "Claude",
+      "record": "51 of 52 emails passed Lea's check; 1 read-back corrected today"
+    },
+    "at": "2026-11-16T07:45:03.386Z",
+    "state": "open",
+    "messages": [
+      {
+        "id": "cm-d4300663-8f6c-4876-8776-d2e658844003",
+        "author": {
+          "id": "mara-lind",
+          "name": "Mara Lind",
+          "shortName": "Mara",
+          "kind": "person",
+          "avatar": "M",
+          "role": "Head of GTM",
+          "state": null,
+          "word": null,
+          "text": null,
+          "skill": null,
+          "engine": null,
+          "record": null
+        },
+        "at": "2026-11-16T07:45:03.386Z",
+        "text": "Why is booking below plan?"
+      }
+    ],
+    "wordsChanged": false
+  }
+}

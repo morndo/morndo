@@ -5,7 +5,7 @@
 // machine's own doors). The feed is faked the same way with the fixtures' own signed documents, so the tick's
 // check stages from a feed the test signed, and the apply that follows is the real walk on the real machine
 // files with nothing of the machine itself running.
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import Database from "better-sqlite3";
@@ -71,7 +71,7 @@ const feedOf = (keys: Keys, releases: readonly ReleaseFixture[]) => {
 };
 
 let worldCount = 0;
-async function world(o: { running?: UpdateService[]; preStageB?: boolean; offerB?: boolean } = {}): Promise<World> {
+async function world(o: { running?: UpdateService[]; preStageB?: boolean; offerB?: boolean; bBins?: readonly string[] } = {}): Promise<World> {
   const home = join(scratch, `home-${(worldCount += 1)}`);
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const paths = updaterPaths(home);
@@ -80,7 +80,7 @@ async function world(o: { running?: UpdateService[]; preStageB?: boolean; offerB
   // The CLI runs on the real clock, so the key set must outlive it: the fixtures' own NOW is a made-up past.
   const keySet = keySetDocument(keys, { version: 1, expiresAt: NOW + 20 * YEAR });
   const a = releaseFixture({ version: A, now: NOW - 2 * DAY });
-  const b = releaseFixture({ version: B, now: NOW - DAY });
+  const b = releaseFixture({ version: B, now: NOW - DAY, ...(o.bBins === undefined ? {} : { extraBin: o.bBins }) });
   const installer = new DirsInstaller({ releases: paths.releases });
   const install = async (fixture: ReleaseFixture): Promise<void> => {
     const archive = join(home, `${fixture.version}.tar.gz`);
@@ -143,6 +143,26 @@ async function world(o: { running?: UpdateService[]; preStageB?: boolean; offerB
   if (o.preStageB) await w.stageB();
   return w;
 }
+
+// Ship slice S5: an update links every bin/ name of the new Version into ~/.local/bin through `current`, a name the
+// Version adds included (the install linked only the names it shipped, so a runtime added later was never reachable).
+describe("an update links the new Version's bin/ names (S5)", () => {
+  it("links the names a Version adds, through current, and leaves a person's own file in that folder alone", async () => {
+    const w = await world({ bBins: ["morndo-sessiond", "morndo-keeper", "morndo-session"] });
+    const bin = join(w.home, ".local/bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "morndo-session"), "#!/bin/sh\n# a person's own\n", { mode: 0o755 });
+    await w.stageB();
+    // The probation wall is the domain's 60 s whatever the timing says, so this walk ends rolled back on the real
+    // clock (not_up); what is asserted is the swap, which is where the links are made, and that it was walked.
+    await w.run(["update", "apply", "--version", B], {}, { timing: { drainMs: 400, pollMs: 5, healthMs: 500, probationMs: 5, holdAckMs: 200 } });
+    expect(w.store.recentUpdates(1)[0]!.doneMarks, "the swap ran").toContain("swapping");
+    for (const name of ["morndo-sessiond", "morndo-keeper"]) {
+      expect(readlinkSync(join(bin, name)), name).toBe(`../share/morndo-releases/current/bin/${name}`);
+    }
+    expect(readFileSync(join(bin, "morndo-session"), "utf8")).toContain("a person's own");   // a file that is not a link stays
+  }, 60_000);
+});
 
 describe("`morndo update` — check, then apply what stands staged (§8.1)", () => {
   it("with nothing staged prints and exits as the check did: up to date, exit 0", async () => {

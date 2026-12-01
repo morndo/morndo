@@ -198,6 +198,9 @@ export function fleetPorts(client: FleetClient, o: { files: LocalFileStore | nul
       for (const n of nodes) if (n.status === "online" && !view.has(n.name)) behind.add(n.name);
       for (const l of lanes) {
         if (l.workerId === null || view.status(l.node) !== "online") continue;
+        // A session lane is not a pane. Its worker id never matches an inventory row, and asking again every poll
+        // is what made the roster re-read a node whose only new lane was a session.
+        if (parseWorkerId(l.workerId) === null) continue;
         if (view.pane(l.workerId)?.window !== l.name) behind.add(l.node);
       }
       for (const p of view.all()) {
@@ -212,6 +215,8 @@ export function fleetPorts(client: FleetClient, o: { files: LocalFileStore | nul
       for (const l of lanes) {
         if (l.workerId !== null && !view.has(l.node) && parseWorkerId(l.workerId)?.node === l.node) listed.push(worker(l.workerId, l.name, "", l.node));
       }
+      // Session lanes are not panes: the hub's session lanes list them (application/session-lanes.ts), each followed on
+      // one long-lived stream, never a snapshot per poll.
       return listed;
     },
     async capture(id) { return (await tmux.captureMany([id])).get(id) ?? null; },
@@ -232,7 +237,7 @@ export function fleetPorts(client: FleetClient, o: { files: LocalFileStore | nul
       }));
       return out;
     },
-    async send(id, text, key) {
+    async send(id, text, key, expectedName) {
       const refused = (problem: SendOutcome["problem"]): SendOutcome => ({ problem, typedAt: 0 });
       const ref = parseWorkerId(id);
       if (!ref) return refused("no_pane");
@@ -240,6 +245,7 @@ export function fleetPorts(client: FleetClient, o: { files: LocalFileStore | nul
       try { pane = await paneOf(id); }
       catch (e) { if (e instanceof FleetUnavailable) return refused("node_offline"); throw e; }   // nothing was sent yet
       if (!pane) { const s = view.status(ref.node); return refused(s === "offline" || s === "stale" ? "node_offline" : "no_pane"); }
+      if (expectedName !== undefined && pane.window !== expectedName) return refused("no_pane");
       const expectOf = (p: Pane): Expect => ({ server: ref.server, window: p.window, ...(p.sessionId !== undefined ? { sessionId: p.sessionId } : {}) });
       const sendTo = (p: Pane) => client.op({ workerId: id }, "pane.send", { workerId: id, text, expect: expectOf(p) }, { key: hubKey(key), timeoutMs: t.sendMs });
       let r: OpAnswer<"pane.send">;

@@ -281,6 +281,15 @@ export const MIGRATIONS: readonly Migration[] = [
       ALTER TABLE nodes ADD COLUMN enrolment TEXT;
       UPDATE nodes SET enrolment = lower(hex(randomblob(16))) WHERE enrolment IS NULL;`),
   },
+  {
+    version: 19,
+    name: "a manager queue hold: the name, the pane it was holding, and when the hold ends",
+    compat: "additive",
+    up: db => db.exec(`
+      CREATE TABLE manager_holds (
+        lane TEXT PRIMARY KEY, worker_id TEXT, until_ms INTEGER NOT NULL);
+    `),
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

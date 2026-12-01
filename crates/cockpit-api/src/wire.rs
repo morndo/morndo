@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use crate::Present;
 
 /// Current version of the cockpit wire contract.
-pub const CONTRACT_VERSION: &str = "1.2.0";
+pub const CONTRACT_VERSION: &str = "1.7.0";
 /// Schema identifier for this major version.
 pub const CONTRACT_ID: &str = "urn:morndo:cockpit-api:1";
 
@@ -77,6 +77,8 @@ slug_ids! {
     PinId => "Identifier of a sidebar pin.",
     ActionId => "Identifier of an action recorded in history.",
     SkillId => "Identifier of a runnable skill.",
+    CommentId => "Identifier of a page comment.",
+    CommentMessageId => "Identifier of a message in a comment thread.",
     DraftId => "Identifier of a draft.",
     PullId => "Identifier of a pull request.",
     ConnectionId => "Identifier of a service connection.",

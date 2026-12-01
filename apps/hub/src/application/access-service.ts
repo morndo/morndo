@@ -1,8 +1,8 @@
 // Application service for the Access context: orchestrates the domain, the store and the passkey adapter.
-import { createHash, createHmac, randomBytes, randomInt, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
 import {
-  DEFAULT_POLICY, MAX_ACTIVE_ENDPOINTS, cancelLink, changePolicy, collectLink, decideLink, endExpiredSessions, endSession, expireLink, isPolicy, endpointId, isActive,
+  DEFAULT_POLICY, MAX_ACTIVE_ENDPOINTS, cancelLink, changePolicy, collectLink, counterRegressed, decideLink, endExpiredSessions, endSession, expireLink, isPolicy, endpointId, isActive,
   issueFromEndpoint, issuePairingToken, matchTokenCode, mayCommand, openLinkRequest, pairEndpoint, pairingTokenId, reverifySession, revokeEndpoint, sessionId, sessionState, startSession,
   tokenProblem, touchSession, withdrawToken, type Issuer,
   type AccessPolicy, type Endpoint, type LinkRequest, type PairingRefusal, type Session, type SessionRefusal, type TokenProblem,
@@ -11,6 +11,7 @@ import type { Store } from "../adapters/store.ts";
 import type { Passkeys } from "../adapters/passkeys.ts";
 import type { RevocationJournal } from "@morndo/service-kit";
 import { log } from "../adapters/log.ts";
+import { APP_CODE_TTL_MS, appCallback, appStepUpCallback, type AppSignInQuery } from "./app-signin.ts";
 
 const FLOW_TTL_MS = 5 * 60_000;
 const TOUCH_WRITE_EVERY_MS = 60_000;                   // persist lastSeenAt at most once a minute per session
@@ -29,10 +30,32 @@ export type Collected = { state: "waiting" | "denied" | "expired" | "cancelled" 
 export type Linked = { name: string; at: number; by: string | null };
 const LINKED_SHOWN_MS = 7 * 24 * 3_600_000;           // a device that stays away longer hears of it on the Devices page
 
+type CeremonyOptions = Awaited<ReturnType<Passkeys["authenticationOptions"]>>;
 type Flow =
   | { kind: "pair"; challenge: string; tokenId: string; secretHash: string; deviceName: string; typedCode: string | null; expires: number }
   | { kind: "login"; challenge: string; expires: number }
-  | { kind: "stepup"; challenge: string; sessionId: string; expires: number };
+  | { kind: "stepup"; challenge: string; sessionId: string; expires: number }
+  | { kind: "apppair"; challenge: string; codeChallenge: string; state: string; deviceName: string; installId: string; expires: number }
+  | { kind: "appstepup"; challenge: string; sessionId: string; state: string; options: CeremonyOptions; expires: number };
+
+// The one-time code for the Mac sheet. Only its hash is kept. It is spent on any exchange, matching or not.
+// counterBefore is the phone's counter before this assertion, so the app session can record the new one.
+type AppGrant = {
+  challenge: string;
+  credentialId: string;
+  newCounter: number;
+  counterBefore: number;
+  expires: number;
+  spent: boolean;
+  deviceName: string;
+  installId: string;
+};
+
+const sameText = (left: string, right: string) => {
+  const a = Buffer.from(left);
+  const b = Buffer.from(right);
+  return a.length === b.length && timingSafeEqual(a, b);
+};
 
 export type Authenticated = { session: Session; endpoint: Endpoint };
 
@@ -42,6 +65,7 @@ export class AccessService {
   #now: () => number;
   #journal: RevocationJournal | null;
   #flows = new Map<string, Flow>();
+  #appGrants = new Map<string, AppGrant>();
   #onRevoked: (endpointId: string) => void = () => {};
   #onLinked = new Set<(e: Linked) => void>();
 
@@ -115,6 +139,18 @@ export class AccessService {
     this.#flows.delete(id);                               // one attempt per challenge
     if (!f || f.kind !== kind || f.expires <= this.#now()) return null;
     return f as Extract<Flow, { kind: K }>;
+  }
+
+  // Every row that holds this passkey moves to the counter the authenticator just signed, or none of them do.
+  #counterOk(credentialId: string, next: number): boolean {
+    const holders = this.#store.endpointsHolding(credentialId);
+    return holders.length > 0 && holders.every(holder => holder.credential.counter === next || !counterRegressed(holder.credential.counter, next));
+  }
+  #writeCounter(credentialId: string, next: number) {
+    for (const holder of this.#store.endpointsHolding(credentialId)) {
+      if (holder.credential.counter === next) continue;
+      this.#store.saveEndpoint({ ...holder, credential: { ...holder.credential, counter: next } });
+    }
   }
 
   // The console is the trust root (ADR-0004): only the principal's own machine issues the first token.
@@ -393,6 +429,19 @@ export class AccessService {
     });
   }
 
+  // The Mac signs itself out with its own token: its app endpoint is revoked as the devices list revokes it (the journal
+  // first, its sockets closed 4401), so it leaves the active devices at once. A session that ended already (signed out,
+  // revoked, expired, or replaced by a later sign-in) answers the same, so the app can always forget its token. Only an
+  // app's own session: a phone's secret offered as a bearer never revokes the phone and the Macs its passkey approved.
+  signOutApp(secret: string): "ok" | "unknown" | "not_app" {
+    const session = secret ? this.#store.session(sessionId(hashSecret(secret))) : null;
+    const endpoint = session ? this.#store.endpoint(session.endpointId) : null;
+    if (!session || !endpoint) return "unknown";
+    if (endpoint.kind !== "app") return "not_app";
+    if (isActive(endpoint)) this.revoke(endpoint.id);
+    return "ok";
+  }
+
   devices() { return this.#store.endpoints(); }
 
   // From a device: another one only with a passkey check as fresh as a command needs (whole-branch review L8). Any
@@ -407,22 +456,192 @@ export class AccessService {
     // RL10 (updates design §11.5): the journal line goes down, fsynced, before the transaction. A crash between the
     // two leaves a revocation the next start applies; the other order could leave one only morndo.db knows, which a
     // database restored from an older copy would forget.
-    const current = this.#store.endpoint(id);
-    if (current !== null && isActive(current)) this.#journal?.append({ kind: "endpoint", id, at: this.#now() });
+    // A phone's passkey approved every Mac signed in with it. Those Macs end in the same journaled step.
+    const root = this.#store.endpoint(id);
+    const ids = [id];
+    if (root && root.kind !== "app" && isActive(root)) {
+      for (const app of this.#store.appsApprovedBy(root.credential.id)) if (app.id !== id) ids.push(app.id);
+    }
+    const now = this.#now();
+    for (const target of ids) {
+      const row = this.#store.endpoint(target);
+      if (row !== null && isActive(row)) this.#journal?.append({ kind: "endpoint", id: target, at: now });
+    }
+    const revoked: string[] = [];
     const done = this.#store.transaction(() => {
-      const endpoint = this.#store.endpoint(id);
-      if (!endpoint) return false;
-      const now = this.#now();
-      const r = revokeEndpoint(endpoint, this.#store.openSessionsOf(id), now, this.#store.openTokensIssuedBy(id, now));
-      this.#store.saveEndpoint(r.endpoint);
-      for (const s of r.sessions) this.#store.saveSession(s);
-      for (const t of r.tokens) this.#store.saveToken(t);
-      this.#store.record(r.events);
-      // N4: its push subscription goes with it, so a revoked device hears nothing more.
-      if (this.#store.deletePushSubscription(id)) this.#store.record([{ type: "PushUnsubscribed", endpointId: id, reason: "revoked", at: this.#now() }]);
-      return r.events.length > 0;
+      for (const target of ids) if (this.#revokeStored(target, now)) revoked.push(target);
+      return revoked.includes(id);
     });
-    if (done) this.#onRevoked(id);                        // AC4: live connections of that device close at once
+    if (done) for (const target of revoked) this.#onRevoked(target);   // AC4: live connections of each device close at once
     return done;
+  }
+
+  #revokeStored(id: string, now: number): boolean {
+    const endpoint = this.#store.endpoint(id);
+    if (!endpoint) return false;
+    const r = revokeEndpoint(endpoint, this.#store.openSessionsOf(id), now, this.#store.openTokensIssuedBy(id, now));
+    this.#store.saveEndpoint(r.endpoint);
+    for (const s of r.sessions) this.#store.saveSession(s);
+    for (const t of r.tokens) this.#store.saveToken(t);
+    this.#store.record(r.events);
+    // N4: its push subscription goes with it, so a revoked device hears nothing more.
+    if (this.#store.deletePushSubscription(id)) this.#store.record([{ type: "PushUnsubscribed", endpointId: id, reason: "revoked", at: now }]);
+    return r.events.length > 0;
+  }
+
+  // The sheet's ceremony. One fresh challenge, bound to this PKCE request, spent by the verify that follows.
+  // The device cap is the same refusal phone pairing gives, before any passkey prompt. A Mac that already has this
+  // install id is replaced by the exchange, so it does not take another seat.
+  async appPairOptions(query: AppSignInQuery): Promise<{ flowId: string; options: CeremonyOptions & { userVerification: "required" } } | { refused: "too_many_endpoints" }> {
+    const installId = query.installId ?? "";
+    const replacing = installId.length > 0 && this.#store.appsByInstall(installId).some(isActive);
+    if (!replacing && this.#store.activeEndpointCount() >= MAX_ACTIVE_ENDPOINTS) return { refused: "too_many_endpoints" };
+    const options = await this.#passkeys.authenticationOptions();
+    const flowId = this.#putFlow({
+      kind: "apppair", challenge: options.challenge, codeChallenge: query.challenge, state: query.state,
+      deviceName: query.device, installId, expires: this.#now() + FLOW_TTL_MS,
+    });
+    return { flowId, options: { ...options, userVerification: "required" } };
+  }
+
+  // A user-verified assertion over that challenge approves one code, bound to the flow's PKCE challenge and to that
+  // passkey. The flow is spent either way. The raw code is returned once, inside the callback the page opens.
+  async issueAppCode(p: { flowId: string; response: AuthenticationResponseJSON }): Promise<{ callback: string } | { refused: string }> {
+    const flow = this.#takeFlow(p.flowId, "apppair");
+    if (!flow) return { refused: "bad_flow" };
+    const id = p.response?.id;
+    if (typeof id !== "string" || id.length === 0) return { refused: "unknown_device" };
+    const endpoint = this.#store.endpointByCredential(id);
+    if (!endpoint || !isActive(endpoint) || endpoint.kind === "app") return { refused: "unknown_device" };
+    let checked: { userVerified: boolean; newCounter: number } | null = null;
+    try {
+      checked = await this.#passkeys.verifyAuthentication(p.response, flow.challenge, endpoint.credential);
+    } catch {
+      return { refused: "not_verified" };
+    }
+    if (!checked) return { refused: "not_verified" };
+    if (!checked.userVerified) return { refused: "no_user_verification" };
+    const next = checked.newCounter;
+    if (!this.#counterOk(endpoint.credential.id, next)) return { refused: "counter_regressed" };
+    const code = newSecret();
+    const now = this.#now();
+    for (const [key, grant] of this.#appGrants) {
+      if (grant.spent || grant.expires < now) this.#appGrants.delete(key);
+    }
+    this.#store.transaction(() => { this.#writeCounter(endpoint.credential.id, next); });
+    this.#appGrants.set(hashSecret(code), {
+      challenge: flow.codeChallenge, credentialId: endpoint.credential.id, newCounter: next,
+      counterBefore: endpoint.credential.counter, expires: now + APP_CODE_TTL_MS, spent: false,
+      deviceName: flow.deviceName, installId: flow.installId,
+    });
+    return { callback: appCallback(code, flow.state) };
+  }
+
+  // The code becomes a device token. A miss, a reuse, an expiry, or a verifier that does not match spends it.
+  // The cap is checked again: a device added after the prompt still stops the exchange. The name and the install id
+  // are the ones the person approved on the sheet. deviceName on the exchange is accepted and does not override that
+  // name. A non-empty install id that differs from the sheet spends the code and signs nothing in. The same install
+  // id replaces that Mac in this step: the journal is written while its session is still open, then the revoke and
+  // the new device commit together.
+  exchangeAppCode(p: { code: string; codeVerifier: string; deviceName: string; installId?: string }):
+    | { ok: true; token: string; endpointId: string; policy: AccessPolicy }
+    | { ok: false; reason?: "too_many_endpoints" } {
+    const grant = this.#appGrants.get(hashSecret(p.code));
+    if (!grant || grant.spent) return { ok: false };
+    const now = this.#now();
+    const verifier = createHash("sha256").update(p.codeVerifier).digest("base64url");
+    const matches = now <= grant.expires && sameText(verifier, grant.challenge);
+    grant.spent = true;
+    if (!matches) return { ok: false };
+    const offered = (p.installId ?? "").trim();
+    if (offered.length > 0 && offered !== grant.installId) return { ok: false };
+    const source = this.#store.endpointByCredential(grant.credentialId);
+    if (!source || !isActive(source) || source.kind === "app") return { ok: false };
+    const installId = grant.installId;
+    const previous = installId.length > 0 ? this.#store.appsByInstall(installId).filter(isActive) : [];
+    if (this.#store.activeEndpointCount() - previous.length >= MAX_ACTIVE_ENDPOINTS) return { ok: false, reason: "too_many_endpoints" };
+    const token = newSecret();
+    const id = endpointId(randomUUID());
+    const name = grant.deviceName.trim().slice(0, 40) || "Device";
+    const drafted: Endpoint = {
+      id, name, kind: "app",
+      credential: { ...source.credential, counter: grant.counterBefore },
+      pairedAt: now, pairedWith: pairingTokenId(randomUUID()), lastSeenAt: now, revokedAt: null,
+    };
+    const started = startSession({
+      endpoint: drafted, id: sessionId(hashSecret(token)),
+      proof: { kind: "assertion", userVerified: true, newCounter: grant.newCounter }, now,
+    });
+    if (!started.ok) return { ok: false };
+    const revoked: string[] = [];
+    for (const old of previous) this.#journal?.append({ kind: "endpoint", id: old.id, at: now });
+    this.#store.transaction(() => {
+      for (const old of previous) if (this.#revokeStored(old.id, now)) revoked.push(old.id);
+      this.#store.saveEndpoint(started.value.endpoint);
+      if (installId.length > 0) this.#store.setInstallId(started.value.endpoint.id, installId);
+      this.#store.saveSession(started.value.session);
+      this.#store.record([
+        ...started.value.events,
+        { type: "EndpointPaired", endpointId: id, name, tokenId: drafted.pairedWith, issuedBy: { kind: "endpoint", endpointId: source.id }, at: now },
+      ]);
+    });
+    for (const target of revoked) this.#onRevoked(target);
+    this.#told({ name, at: now, by: source.name });   // AC13: a Mac that signs in is a device added
+    return { ok: true, token, endpointId: id, policy: this.policy() };
+  }
+
+  // The signed-in app asks for a step-up. The challenge belongs to that session, and only its verify spends it.
+  async startAppStepUp(a: Authenticated, state: string): Promise<{ flowId: string } | { refused: "bad_request" }> {
+    if (state.length === 0 || state.length > 200) return { refused: "bad_request" };
+    const options = await this.#passkeys.authenticationOptions([a.endpoint.credential]);
+    const flowId = this.#putFlow({
+      kind: "appstepup", challenge: options.challenge, sessionId: a.session.id, state, options,
+      expires: this.#now() + FLOW_TTL_MS,
+    });
+    return { flowId };
+  }
+
+  appStepUpOptions(flowId: string): { flowId: string; options: CeremonyOptions & { userVerification: "required" } } | { refused: "bad_flow" } {
+    const flow = this.#flows.get(flowId);
+    if (!flow || flow.kind !== "appstepup" || flow.expires <= this.#now()) return { refused: "bad_flow" };
+    return { flowId, options: { ...flow.options, userVerification: "required" } };
+  }
+
+  // Spends the flow either way. A user-verified assertion over its challenge steps up exactly that session.
+  // The passkey check waits outside the transaction. The session and the endpoint are read again inside it, as the
+  // web's step-up does, so a revoke that landed during the check is not written back.
+  async verifyAppStepUp(flowId: string, response: AuthenticationResponseJSON): Promise<{ callback: string } | { refused: string }> {
+    const flow = this.#takeFlow(flowId, "appstepup");
+    if (!flow) return { refused: "bad_flow" };
+    const earlier = this.#store.session(flow.sessionId);
+    const earlierEndpoint = earlier ? this.#store.endpoint(earlier.endpointId) : null;
+    if (!earlier || !earlierEndpoint || earlier.endedAt !== null || !isActive(earlierEndpoint)) return { refused: "ended" };
+    if (!response || response.id !== earlierEndpoint.credential.id) return { refused: "wrong_device" };
+    let checked: { userVerified: boolean; newCounter: number } | null = null;
+    try {
+      checked = await this.#passkeys.verifyAuthentication(response, flow.challenge, earlierEndpoint.credential);
+    } catch {
+      return { refused: "not_verified" };
+    }
+    if (!checked) return { refused: "not_verified" };
+    if (!checked.userVerified) return { refused: "no_user_verification" };
+    const userVerified = checked.userVerified;
+    const next = checked.newCounter;
+    let refusal: string | null = null;
+    this.#store.transaction(() => {
+      const session = this.#store.session(flow.sessionId);
+      const endpoint = session ? this.#store.endpoint(session.endpointId) : null;
+      if (!session || !endpoint) { refusal = "ended"; return; }
+      const reverified = reverifySession({
+        session, endpoint, userVerified, newCounter: next, now: this.#now(), policy: this.policy(),
+      });
+      if (!reverified.ok) { refusal = reverified.error; return; }
+      this.#writeCounter(endpoint.credential.id, next);
+      this.#store.saveSession(reverified.value.session);
+      this.#store.saveEndpoint(reverified.value.endpoint);
+      this.#store.record(reverified.value.events);
+    });
+    if (refusal !== null) return { refused: refusal };
+    return { callback: appStepUpCallback(flow.state) };
   }
 }

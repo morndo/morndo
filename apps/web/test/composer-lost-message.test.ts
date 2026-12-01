@@ -3,32 +3,16 @@
 // as a failed message with the reason, and must never reach the other one (F15 stays fixed). The real Desktop client,
 // built by Vite with the Svelte plugin and run in headless Chromium, as in composer-target.test.ts; the hub and the
 // passkey prompt are faked at the browser's edges only.
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { svelte } from "@sveltejs/vite-plugin-svelte";
-import { chromium, type Browser, type Page } from "playwright";
-import { steady } from "./harness.ts";
-import { createServer, type Plugin, type ViteDevServer } from "vite";
+import type { Page } from "playwright";
+import { startWeb, type Web } from "./harness.ts";
 import { afterAll, beforeAll, beforeEach, afterEach, describe, expect, it } from "vitest";
 
-const WEB = join(import.meta.dirname, "..");
 const TEXT = "ship the alpha release";
 const PAGE = `<!doctype html><html><head><meta charset="utf-8"></head><body><script type="module">
   import { mount } from "svelte";
   import Desktop from "/src/lib/desktop/Desktop.svelte";
   mount(Desktop, { target: document.body, props: { device: "dev-1", office: "Test office", verifiedAt: null, policy: { stay: "7d", stepUp: "1h" }, desktop: false, onSignedOut: () => {} } });
 </script></body></html>`;
-
-const page = (): Plugin => ({
-  name: "composer-lost-message-page",
-  configureServer(server) {
-    server.middlewares.use((req, res, next) => {
-      if (req.url !== "/") return next();
-      void server.transformIndexHtml("/", PAGE).then(html => { res.setHeader("content-type", "text/html"); res.end(html); }, next);
-    });
-  },
-});
 
 // The page's globals as the fake hub and the checks use them: this file is type-checked without the DOM lib.
 type Socket = new (url: string | URL, protocols?: string | string[]) => unknown;
@@ -96,35 +80,18 @@ function fakeHub(how: How) {
   w.WebSocket = FakeWebSocket;
 }
 
-let server: ViteDevServer;
-let browser: Browser;
-let cacheDir: string;
+let web: Web;
 let tab: Page;
 
-beforeAll(async () => {
-  cacheDir = mkdtempSync(join(tmpdir(), "morndo-composer-lost-vite-"));
-  server = await createServer({
-    configFile: false, root: WEB, cacheDir, logLevel: "error", clearScreen: false,
-    plugins: [svelte({ configFile: false }), page()],
-    server: { host: "127.0.0.1", port: 0, hmr: false, watch: null },
-    optimizeDeps: { noDiscovery: true, include: [] },             // see composer-target.test.ts
-  });
-  await server.listen();
-  browser = steady(await chromium.launch());               // reloads a page a network change cut (harness.ts)
-}, 60_000);
-
-afterAll(async () => {
-  await browser?.close();
-  await server?.close();
-  rmSync(cacheDir, { recursive: true, force: true });
-});
+beforeAll(async () => { web = await startWeb(PAGE); }, 60_000);
+afterAll(async () => { await web?.close(); });
 
 const load = async (how: How, clock = false) => {
   if (clock) await tab.clock.install();                          // time still flows; the test may jump it forward
   await tab.addInitScript(fakeHub, how);
-  await tab.goto(server.resolvedUrls?.local[0] ?? "");
+  await tab.goto(web.url);
 };
-beforeEach(async () => { tab = await browser.newPage(); }, 60_000);
+beforeEach(async () => { tab = await web.browser.newPage(); }, 60_000);
 afterEach(async () => { await tab.close(); });
 
 const openConversation = async (name: string) => {

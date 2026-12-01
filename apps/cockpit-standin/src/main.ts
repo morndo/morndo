@@ -1,11 +1,17 @@
+import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { realpathSync } from "node:fs";
+import type { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { commandErrors, contractVersion, validate, type Command, type UploadInput } from "@morndo/cockpit-api";
+import { commandErrors, contractVersion, isCommentCommand, validate, type Command, type UploadInput } from "@morndo/cockpit-api";
 import { WebSocketServer } from "ws";
 import { image } from "./artwork.ts";
+import { StandinAuth } from "./auth.ts";
 import { Feed } from "./feed.ts";
 import { Idempotency } from "./idempotency.ts";
+import { LaneSessions, type SessionHost } from "./lane-sessions.ts";
+import { relaySessions } from "./session-relay.ts";
+import { SESSION_REQUEST_LIMIT } from "./session-rpc.ts";
 import { Uploads } from "./uploads.ts";
 import { BASE, definitionFor, matchRoute, missing, Problem } from "./protocol.ts";
 import { DEMO_AT, World, type Module } from "./world.ts";
@@ -103,7 +109,10 @@ function afterParam(query: URLSearchParams): number | null {
   return after;
 }
 
-export async function start(module: Module, port: number, clock?: () => string): Promise<{ port: number; close: () => Promise<void> }> {
+/** `options.auth`: the opt-in auth mode for the Mac app's sign-in tests (auth.ts); off by default, and then nothing changes. */
+export async function start(
+  module: Module, port: number, clock?: () => string, host?: SessionHost, options?: { auth?: boolean; managerSession?: string },
+): Promise<{ port: number; close: () => Promise<void> }> {
   const started = Date.now();
   const now = clock ?? (() => new Date(Date.parse(DEMO_AT) + Date.now() - started).toISOString());
   const worlds = new Map<Module, World>();
@@ -113,18 +122,35 @@ export async function start(module: Module, port: number, clock?: () => string):
   };
   let active = module;
   const worldOf = (): World => {
-    const world = worlds.get(active) ?? new World(active, origin);
+    const world = worlds.get(active) ?? new World(active, origin, host ? () => `new-${randomUUID()}` : undefined);
     worlds.set(active, world);
     return world;
   };
   const feed = new Feed();
+  const sessions = new LaneSessions(host, (world, events) => feed.publish(world, events, now()));
+  const checkRelayAccess = new Set<() => void>();
+  // The test control `/__hold`: the hub is updating. Every write the hub holds answers 503 `unavailable`, Retry-After 1,
+  // before anything runs; reads, the feed and the relay go on. DELETE ends it.
+  let held = false;
+  const heldWrite = (method: string, path: string) => method === "POST"
+    && (path === `${BASE}/actions` || path === `${BASE}/uploads` || path === `${BASE}/auth/token` || path === `${BASE}/auth/link` || path.startsWith(`${BASE}/auth/link/`));
+  const hubDate = () => new Date(Date.parse(now())).toUTCString();
+  const refuseUpgrade = (socket: Duplex, problem: Problem["body"]) => {
+    if (!validate("ApiError", problem).ok) { socket.destroy(); return; }
+    const body = JSON.stringify(problem);
+    socket.end(`HTTP/1.1 ${problem.status} ${problem.title}\r\ncontent-type: application/problem+json\r\ncockpit-contract: ${contractVersion}\r\nDate: ${hubDate()}\r\ncontent-length: ${Buffer.byteLength(body)}\r\nconnection: close\r\n\r\n${body}`);
+  };
   const idempotency = new Idempotency();
   const uploads = new Uploads(origin);
+  const auth = options?.auth ? new StandinAuth(origin, respond, readJson) : undefined;
   const tick = (world: World) => {
     const at = now();
     const audience = world.hasTimedWorkChange(at) ? world.notificationAudience() : undefined;
     const events = world.advance(at);
-    if (events.length) feed.publish(world, events, at, audience ? { audience } : undefined);
+    if (events.length) {
+      for (const check of checkRelayAccess) check();
+      feed.publish(world, events, at, audience ? { audience } : undefined);
+    }
   };
   const requireLocal = (req: IncomingMessage) => {
     const address = server.address();
@@ -136,11 +162,31 @@ export async function start(module: Module, port: number, clock?: () => string):
     }
   };
   const ws = new WebSocketServer({ noServer: true, maxPayload: 1024 });
-  ws.on("headers", headers => headers.push(`cockpit-contract: ${contractVersion}`));
+  const relay = new WebSocketServer({ noServer: true, maxPayload: SESSION_REQUEST_LIMIT });
+  for (const webSockets of [ws, relay]) {
+    webSockets.on("headers", headers => headers.push(`cockpit-contract: ${contractVersion}`, `Date: ${hubDate()}`));
+    webSockets.on("wsClientError", (_error, socket) => refuseUpgrade(socket, new Problem("badRequest", "Invalid WebSocket upgrade.").body));
+  }
   const server = createServer((req, res) => {
+    // The Date header is the hub's clock (the demo clock here), so clients judge windows such as undoUntilAt by it.
+    res.setHeader("date", hubDate());
     void (async () => {
       requireLocal(req);
       const url = parseUrl(req);
+      if (url.pathname === "/__hold" && (req.method === "POST" || req.method === "DELETE")) {
+        held = req.method === "POST";
+        req.resume();
+        res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+        res.end("{}");
+        return;
+      }
+      if (held && heldWrite(req.method ?? "", url.pathname)) {
+        req.resume();
+        res.setHeader("retry-after", "1");
+        throw new Problem("unavailable", "The hub is updating. Send the same request again in a second.");
+      }
+      if (auth && await auth.serve(req, res, url)) return;
+      const session = auth && (url.pathname === BASE || url.pathname.startsWith(`${BASE}/`)) ? auth.require(req) : undefined;
       const route = matchRoute(url.pathname);
       if (!route) throw missing("route");
       const method = req.method?.toLowerCase() ?? "";
@@ -149,15 +195,20 @@ export async function start(module: Module, port: number, clock?: () => string):
         res.setHeader("allow", Object.keys(route.operations).map(value => value.toUpperCase()).join(", "));
         throw new Problem("methodNotAllowed", "That method is not available on this route.");
       }
-      if (operation["x-websocket-message"]) throw new Problem("badRequest", "Use a WebSocket to read the feed.");
+      if (operation.responses["101"]) throw new Problem("badRequest", "Use a WebSocket for this route.");
       const world = worldOf();
       const reader = url.searchParams.get("as");
       const viewer = world.viewer(reader);
       tick(world);
       const definition = definitionFor(operation);
       if (method === "post" && definition === "CommandResult") {
+        if (auth && session) auth.command(session, req, res);
         const command = await readCommand(req);
+        if (command.type === "lane.file" && command.engine === "pty" && !host?.allowTerminalLanes) {
+          throw new Problem("forbidden", "Terminal lanes require --allow-terminal-lanes on the stand-in.");
+        }
         const key = header(req.headers["idempotency-key"]);
+        if (isCommentCommand(command.type) && !key) throw new Problem("badRequest", "A comment command needs an Idempotency-Key.");
         const scope = command.type === "module.switch" && viewer.id === world.owner.id ? "owner" : `${world.module}:${viewer.id}`;
         const result = idempotency.run(scope, key, command, () => {
           if ("attachment" in command && command.attachment) {
@@ -165,6 +216,15 @@ export async function start(module: Module, port: number, clock?: () => string):
           }
           const audience = world.notificationAudience(command);
           const effect = world.act(command, viewer);
+          for (const event of effect.events) {
+            if (event.type === "lane.filed") sessions.file(world, event.laneId);
+            if (event.type === "lane.removed") sessions.remove(world, event.laneId);
+          }
+          if (command.type === "lane.act" && effect.laneId && (command.act === "stop" || command.act === "restart")) {
+            if (!sessions.act(world, effect.laneId, command.act)) {
+              throw new Problem("badRequest", "That choice is not available on this lane.");
+            }
+          }
           const settings = command.type.startsWith("pin.") || command.type === "prefs.set" || command.type === "topic.seen" || command.type === "since.edit";
           const privateTo = (event: (typeof effect.events)[number]) =>
             settings || event.type === "drafts.changed" || (command.type === "decisionRight.set" && event.type === "prefs.changed") ? viewer.id : undefined;
@@ -181,6 +241,7 @@ export async function start(module: Module, port: number, clock?: () => string):
             active = command.moduleId;
             feed.moduleSwitched();
           }
+          for (const check of checkRelayAccess) check();
           return { ...effect, events };
         }, saved => world.authorizeReplay(command, saved, viewer));
         respond(res, 200, definition, {
@@ -225,33 +286,50 @@ export async function start(module: Module, port: number, clock?: () => string):
     try {
       requireLocal(req);
       const url = parseUrl(req);
-      if (!matchRoute(url.pathname)?.operations.get?.["x-websocket-message"]) throw missing("route");
+      const session = auth?.require(req);
+      const route = matchRoute(url.pathname);
+      if (!route?.operations.get?.responses["101"]) throw missing("route");
       const world = worldOf();
       const id = url.searchParams.get("as");
       const viewer = world.viewer(id);
+      if (route.path === `${BASE}/sessions`) {
+        relay.handleUpgrade(req, socket, head, client => {
+          if (auth && session) auth.track(session, client);
+          const check = relaySessions(client, host?.socketPath, viewer.id, sessionId => sessions.canUse(worldOf(), sessionId, viewer.id), session && (() => session.stepUpNeeded));
+          checkRelayAccess.add(check);
+          client.once("close", () => checkRelayAccess.delete(check));
+        });
+        return;
+      }
       const after = afterParam(url.searchParams);
       tick(world);
       ws.handleUpgrade(req, socket, head, client => {
+        if (auth && session) auth.track(session, client);
         feed.subscribe(client, { world: id ? () => world : worldOf, viewer: id ? () => viewer.id : () => worldOf().owner.id, named: Boolean(id) }, after);
       });
     } catch (error) {
-      const problem = refused(error).body;
-      if (!validate("ApiError", problem).ok) {
-        socket.destroy();
-        return;
-      }
-      const body = JSON.stringify(problem);
-      socket.end(`HTTP/1.1 ${problem.status} ${problem.title}\r\ncontent-type: application/problem+json\r\ncockpit-contract: ${contractVersion}\r\ncontent-length: ${Buffer.byteLength(body)}\r\nconnection: close\r\n\r\n${body}`);
+      refuseUpgrade(socket, refused(error).body);
     }
   });
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(port, "127.0.0.1", resolve);
   });
-  worldOf();
+  // The Manager as a session lane (the hub lists it, titled "manager", beside the lanes it keeps): its first message is
+  // the given text, which the scripted agent CLI acts on. Without a session host the Manager stays a window.
+  if (options?.managerSession && host) {
+    const world = worldOf();
+    const effect = world.act({ type: "lane.file", text: options.managerSession, toManager: true, engine: "claude" } as Command, world.owner);
+    for (const event of effect.events) {
+      if (event.type !== "lane.filed") continue;
+      world.nameManager(event.laneId);
+      sessions.file(world, event.laneId);
+    }
+  }
   const ping = setInterval(() => feed.ping(), 25000);
   const updates = setInterval(() => {
     for (const world of worlds.values()) tick(world);
+    sessions.maintain();
   }, 1000);
   const cleanup = setInterval(() => {
     idempotency.sweep();
@@ -260,16 +338,22 @@ export async function start(module: Module, port: number, clock?: () => string):
   const address = server.address();
   const bound = typeof address === "object" && address ? address.port : port;
   console.log(`cockpit-standin listening on http://127.0.0.1:${bound}`);
+  let closed: Promise<void> | undefined;
   return {
     port: bound,
-    close: () => new Promise((resolve, reject) => {
-      clearInterval(ping);
-      clearInterval(updates);
-      clearInterval(cleanup);
-      feed.close();
-      ws.close();
-      server.close(error => error ? reject(error) : resolve());
-    }),
+    close: () => closed ??= Promise.all([
+      new Promise<void>((resolve, reject) => {
+        clearInterval(ping);
+        clearInterval(updates);
+        clearInterval(cleanup);
+        feed.close();
+        for (const client of relay.clients) client.terminate();
+        ws.close();
+        relay.close();
+        server.close(error => error ? reject(error) : resolve());
+      }),
+      sessions.close(),
+    ]).then(() => {}),
   };
 }
 
@@ -286,11 +370,22 @@ function invokedDirectly(): boolean {
 if (invokedDirectly()) {
   const module = argument("--module", "gtm");
   const port = Number(argument("--port", "0"));
-  if ((module !== "gtm" && module !== "dev") || !Number.isInteger(port) || port < 0 || port > 65535) {
-    console.error("Use --module gtm|dev and --port 0..65535.");
+  const socketPath = argument("--sessiond-socket", "");
+  const cwd = argument("--session-cwd", "");
+  if ((module !== "gtm" && module !== "dev") || !Number.isInteger(port) || port < 0 || port > 65535 || Boolean(socketPath) !== Boolean(cwd)) {
+    console.error("Use --module gtm|dev and --port 0..65535. Provide --sessiond-socket and --session-cwd together.");
     process.exitCode = 1;
   } else {
-    start(module, port).catch((error: unknown) => {
+    const host = socketPath && cwd ? { socketPath, cwd, allowTerminalLanes: process.argv.includes("--allow-terminal-lanes") } : undefined;
+    const managerSession = argument("--manager-session", "");
+    const options = { ...(process.argv.includes("--auth") ? { auth: true } : {}), ...(managerSession ? { managerSession } : {}) };
+    start(module, port, undefined, host, Object.keys(options).length ? options : undefined).then(hub => {
+      const stop = () => {
+        void hub.close().catch(() => { process.exitCode = 1; });
+      };
+      process.once("SIGINT", stop);
+      process.once("SIGTERM", stop);
+    }).catch((error: unknown) => {
       console.error(error instanceof Error ? error.message : error);
       process.exitCode = 1;
     });

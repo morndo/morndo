@@ -429,6 +429,210 @@
         ],
         "type": "object"
       },
+      "AppLink": {
+        "description": "A started link sign-in: what the Mac shows, and the secret it keeps to collect the answer.",
+        "properties": {
+          "code": {
+            "description": "Six digits the person sees on both screens, to know the link they approve is this Mac's.",
+            "pattern": "^[0-9]{6}$",
+            "type": "string"
+          },
+          "expiresAt": {
+            "$ref": "#/components/schemas/Timestamp",
+            "description": "Time the link stops working."
+          },
+          "linkId": {
+            "description": "Identifier of this link sign-in.",
+            "type": "string"
+          },
+          "secret": {
+            "description": "Kept by the Mac and sent to collect the answer. It is shown in this response and nowhere else.",
+            "type": "string"
+          },
+          "url": {
+            "description": "The hub's page to open on a device that is signed in.",
+            "format": "uri",
+            "type": "string"
+          }
+        },
+        "required": [
+          "linkId",
+          "secret",
+          "code",
+          "url",
+          "expiresAt"
+        ],
+        "type": "object"
+      },
+      "AppLinkCollect": {
+        "description": "The secret the Mac holds, to ask where its link sign-in stands.",
+        "properties": {
+          "secret": {
+            "description": "The secret from the start of this link sign-in.",
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "secret"
+        ],
+        "type": "object"
+      },
+      "AppLinkRequest": {
+        "description": "The Mac asks to be signed in by a link: it names itself and receives a link to open on a device that is signed in.",
+        "properties": {
+          "deviceName": {
+            "description": "Name the person will see when they approve this Mac.",
+            "maxLength": 80,
+            "minLength": 1,
+            "type": "string"
+          },
+          "installId": {
+            "description": "Install id of this Mac. The same id on a later sign-in replaces that Mac. Absent when the app has none.",
+            "maxLength": 80,
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "deviceName"
+        ],
+        "type": "object"
+      },
+      "AppLinkState": {
+        "description": "The answer to a collect: the state, and the device token once, in the answer that says approved.",
+        "properties": {
+          "state": {
+            "$ref": "#/components/schemas/AppLinkStatus",
+            "description": "Where the link sign-in stands."
+          },
+          "token": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AppToken"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The device token, only with `approved` and only once; null in every other answer."
+          }
+        },
+        "required": [
+          "state",
+          "token"
+        ],
+        "type": "object"
+      },
+      "AppLinkStatus": {
+        "$comment": "cockpit-reader:enum",
+        "description": "Where a link sign-in stands. A reader that does not know a state keeps the response.",
+        "enum": [
+          "waiting",
+          "approved",
+          "collected",
+          "denied",
+          "expired",
+          "cancelled"
+        ],
+        "type": "string"
+      },
+      "AppSignOut": {
+        "description": "The Mac's own sign-out: its device session has ended, now or before. Signing out again answers the same.",
+        "properties": {
+          "ok": {
+            "description": "Always true: the session this token named is over.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "type": "object"
+      },
+      "AppStepUp": {
+        "description": "The sheet's step-up page for the session that asked.",
+        "properties": {
+          "url": {
+            "description": "`<hub>/step-up/app?flow=<id>&state=<the app's state>`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "type": "object"
+      },
+      "AppStepUpRequest": {
+        "description": "The app's state, echoed on the step-up page and in its callback.",
+        "properties": {
+          "state": {
+            "description": "State the app sent with the step-up.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object"
+      },
+      "AppToken": {
+        "description": "The device token, the app endpoint it belongs to, and the hub's access policy.",
+        "properties": {
+          "endpointId": {
+            "description": "The app endpoint this token signs in.",
+            "type": "string"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/SessionPolicy",
+            "description": "The hub's access policy."
+          },
+          "token": {
+            "description": "Device token. It is shown in this response and nowhere else.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token",
+          "endpointId",
+          "policy"
+        ],
+        "type": "object"
+      },
+      "AppTokenRequest": {
+        "description": "The one-time code from the sign-in sheet, its PKCE verifier, and the Mac's name.",
+        "properties": {
+          "code": {
+            "description": "One-time code from the sign-in sheet.",
+            "type": "string"
+          },
+          "codeVerifier": {
+            "description": "PKCE verifier for that code.",
+            "type": "string"
+          },
+          "deviceName": {
+            "description": "Name the app sent. The hub records the name the person approved on the sheet.",
+            "type": "string"
+          },
+          "installId": {
+            "description": "Install id of this Mac. The same id on a later sign-in replaces that Mac. Absent when the app has none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "code",
+          "codeVerifier",
+          "deviceName"
+        ],
+        "type": "object"
+      },
       "Artwork": {
         "description": "Artwork for the cockpit.",
         "properties": {
@@ -1256,6 +1460,101 @@
           {
             "additionalProperties": false,
             "properties": {
+              "page": {
+                "$ref": "#/components/schemas/CommentPage"
+              },
+              "recipientId": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/PersonId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "target": {
+                "$ref": "#/components/schemas/CommentTarget"
+              },
+              "text": {
+                "maxLength": 4000,
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": {
+                "const": "comment.create",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "page",
+              "target",
+              "text"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "commentId": {
+                "$ref": "#/components/schemas/CommentId"
+              },
+              "text": {
+                "maxLength": 4000,
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": {
+                "const": "comment.reply",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "commentId",
+              "text"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "commentId": {
+                "$ref": "#/components/schemas/CommentId"
+              },
+              "type": {
+                "const": "comment.resolve",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "commentId"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "commentId": {
+                "$ref": "#/components/schemas/CommentId"
+              },
+              "type": {
+                "const": "comment.reopen",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "commentId"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
               "decisionId": {
                 "$ref": "#/components/schemas/DecisionId",
                 "description": "Identifier of the associated decision."
@@ -1382,6 +1681,10 @@
                 ],
                 "default": null,
                 "description": "Attachment for this record."
+              },
+              "engine": {
+                "$ref": "#/components/schemas/SessionEngine",
+                "description": "Start the lane with this session engine when a host is connected."
               },
               "leadId": {
                 "anyOf": [
@@ -2245,12 +2548,34 @@
       "CommandResult": {
         "description": "Receipt and sequenced updates produced by an accepted command.",
         "properties": {
+          "comment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CommentView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Updated thread, present for a comment command."
+          },
           "events": {
             "description": "Events for this record.",
             "items": {
               "$ref": "#/components/schemas/FeedEvent"
             },
             "type": "array"
+          },
+          "invitation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InvitationLink"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The link that lets the invited person sign in, present only in the answer to the access.invite that made it. The\nhub shows it once: a repeat of the command answers without it."
           },
           "laneId": {
             "anyOf": [
@@ -2296,6 +2621,384 @@
           "events",
           "laneId",
           "message"
+        ],
+        "type": "object"
+      },
+      "CommentId": {
+        "description": "Identifier of a page comment.",
+        "pattern": "^[a-z0-9][a-z0-9-]{0,199}$",
+        "type": "string"
+      },
+      "CommentItem": {
+        "additionalProperties": false,
+        "description": "An item as identified on its page.",
+        "properties": {
+          "id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/CommentItemKind"
+          },
+          "label": {
+            "description": "The item's visible label when the comment was written.",
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "label"
+        ],
+        "type": "object"
+      },
+      "CommentItemKind": {
+        "description": "The kind of item shown on a commentable page.",
+        "enum": [
+          "deal",
+          "task",
+          "decision",
+          "draft",
+          "step",
+          "chart",
+          "pull",
+          "briefLine",
+          "lane",
+          "check",
+          "blocker"
+        ],
+        "type": "string"
+      },
+      "CommentMessage": {
+        "description": "One turn by a person or agent, in the order it was added to the thread.",
+        "properties": {
+          "at": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "author": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "id": {
+            "$ref": "#/components/schemas/CommentMessageId"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "author",
+          "at",
+          "text"
+        ],
+        "type": "object"
+      },
+      "CommentMessageId": {
+        "description": "Identifier of a message in a comment thread.",
+        "pattern": "^[a-z0-9][a-z0-9-]{0,199}$",
+        "type": "string"
+      },
+      "CommentPage": {
+        "description": "A page with its own list of comments.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "brief",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "manager",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "drafts",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "pulls",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "decisions",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/TopicId"
+              },
+              "kind": {
+                "const": "topic",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "id"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/LaneId"
+              },
+              "kind": {
+                "const": "lane",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "id"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/DecisionId"
+              },
+              "kind": {
+                "const": "decision",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "id"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "CommentState": {
+        "description": "Whether a comment's thread is open to replies or resolved.",
+        "enum": [
+          "open",
+          "resolved"
+        ],
+        "type": "string"
+      },
+      "CommentTarget": {
+        "description": "What the comment points at, also usable when the item has since moved or changed.",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "item": {
+                "$ref": "#/components/schemas/CommentItem"
+              },
+              "kind": {
+                "const": "item",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "item"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "item": {
+                "$ref": "#/components/schemas/CommentItem"
+              },
+              "kind": {
+                "const": "words",
+                "type": "string"
+              },
+              "words": {
+                "$ref": "#/components/schemas/CommentWords"
+              }
+            },
+            "required": [
+              "kind",
+              "item",
+              "words"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "section",
+                "type": "string"
+              },
+              "label": {
+                "description": "The section heading when the comment was written.",
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              "sectionId": {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "sectionId",
+              "label"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "CommentView": {
+        "description": "A comment with its complete thread. The first message is the original comment.",
+        "properties": {
+          "at": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "author": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "id": {
+            "$ref": "#/components/schemas/CommentId"
+          },
+          "messages": {
+            "items": {
+              "$ref": "#/components/schemas/CommentMessage"
+            },
+            "type": "array"
+          },
+          "page": {
+            "$ref": "#/components/schemas/CommentPage"
+          },
+          "recipient": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "state": {
+            "$ref": "#/components/schemas/CommentState"
+          },
+          "target": {
+            "$ref": "#/components/schemas/CommentTarget"
+          },
+          "wordsChanged": {
+            "description": "The selected field changed or disappeared since the comment was created.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "page",
+          "target",
+          "author",
+          "at",
+          "recipient",
+          "state",
+          "wordsChanged",
+          "messages"
+        ],
+        "type": "object"
+      },
+      "CommentWords": {
+        "additionalProperties": false,
+        "description": "Words selected within a named text field on an item.",
+        "properties": {
+          "end": {
+            "description": "Exclusive UTF-16 offset in the field.",
+            "format": "uint32",
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "field": {
+            "pattern": "^[a-zA-Z][a-zA-Z0-9]{0,63}$",
+            "type": "string"
+          },
+          "quote": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "start": {
+            "description": "Inclusive UTF-16 offset in the field.",
+            "format": "uint32",
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "field",
+          "start",
+          "end",
+          "quote"
+        ],
+        "type": "object"
+      },
+      "CommentsView": {
+        "description": "A page's comments, open first and newest first within each state.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CommentView"
+            },
+            "type": "array"
+          },
+          "page": {
+            "$ref": "#/components/schemas/CommentPage"
+          }
+        },
+        "required": [
+          "page",
+          "items"
         ],
         "type": "object"
       },
@@ -3135,7 +3838,7 @@
       },
       "ErrorCode": {
         "$comment": "cockpit-reader:enum",
-        "description": "Stable application code for a failed request.",
+        "description": "Stable application code for a failed request. 1.4.0 adds unauthorized (signed out, revoked, or the device token expired) and step_up_required (the command needs a fresh passkey). 1.7.0 adds unavailable (the hub cannot take this now, because it is updating). All three are reader-fallback values: a reader that does not know one keeps the response.",
         "enum": [
           "badRequest",
           "notFound",
@@ -3148,7 +3851,10 @@
           "methodNotAllowed",
           "internal",
           "idempotencyKeyReused",
-          "rateLimited"
+          "rateLimited",
+          "unauthorized",
+          "step_up_required",
+          "unavailable"
         ],
         "type": "string"
       },
@@ -3156,6 +3862,27 @@
         "$comment": "cockpit-reader:tag:type",
         "description": "A change notification delivered to cockpit readers.",
         "oneOf": [
+          {
+            "description": "Re-read the comment and its page list after a state or thread change.",
+            "properties": {
+              "commentId": {
+                "$ref": "#/components/schemas/CommentId"
+              },
+              "page": {
+                "$ref": "#/components/schemas/CommentPage"
+              },
+              "type": {
+                "const": "comment.changed",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "commentId",
+              "page"
+            ],
+            "type": "object"
+          },
           {
             "properties": {
               "decisionId": {
@@ -3876,6 +4603,27 @@
         "$comment": "cockpit-reader:tag:type",
         "description": "A sequenced event on the resumable workspace feed.",
         "oneOf": [
+          {
+            "description": "Re-read the comment and its page list after a state or thread change.",
+            "properties": {
+              "commentId": {
+                "$ref": "#/components/schemas/CommentId"
+              },
+              "page": {
+                "$ref": "#/components/schemas/CommentPage"
+              },
+              "type": {
+                "const": "comment.changed",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "commentId",
+              "page"
+            ],
+            "type": "object"
+          },
           {
             "properties": {
               "decisionId": {
@@ -5439,6 +6187,12 @@
             ],
             "description": "Approve label for this record."
           },
+          "canDecide": {
+            "$comment": "cockpit-reader:default",
+            "default": true,
+            "description": "Whether this reader may decide it, as on the decision's own page: the owner always may, a reader with full topic\naccess may through a decision right assigned to them, and never a goal change. When false, show the decision as it\nstands and hide Approve and Undo. Added in 1.7.0: a writer of 1.6.0 sends none, and a reader then takes it as\ntrue, as 1.6.0 behaved. The hub refuses a decision this reader may not make either way.",
+            "type": "boolean"
+          },
           "decisionId": {
             "anyOf": [
               {
@@ -6160,6 +6914,36 @@
         "pattern": "^[a-z0-9][a-z0-9-]{0,199}$",
         "type": "string"
       },
+      "InvitationLink": {
+        "description": "The link and the code that let an invited person sign in, shown once to the person who invited them.",
+        "properties": {
+          "code": {
+            "description": "Six digits to read out when the link is passed on by voice.",
+            "pattern": "^[0-9]{6}$",
+            "type": "string"
+          },
+          "expiresAt": {
+            "$ref": "#/components/schemas/Timestamp",
+            "description": "Time the link stops working."
+          },
+          "invitationId": {
+            "$ref": "#/components/schemas/InvitationId",
+            "description": "The invitation this link belongs to."
+          },
+          "url": {
+            "description": "The hub's pair page, with the invitation's token in the fragment (which a browser never sends to the hub).",
+            "format": "uri",
+            "type": "string"
+          }
+        },
+        "required": [
+          "invitationId",
+          "url",
+          "code",
+          "expiresAt"
+        ],
+        "type": "object"
+      },
       "InvitationState": {
         "$comment": "cockpit-reader:enum",
         "description": "Progress of an invitation.",
@@ -6447,6 +7231,34 @@
         "pattern": "^[a-z0-9][a-z0-9-]{0,199}$",
         "type": "string"
       },
+      "LaneSession": {
+        "description": "The session backing a lane, addressed through the cockpit session relay.",
+        "properties": {
+          "engine": {
+            "$ref": "#/components/schemas/SessionEngine",
+            "description": "Engine running the lane."
+          },
+          "host": {
+            "description": "Hub's identifier for the session host. The stand-in uses `local`.",
+            "type": "string"
+          },
+          "sessionId": {
+            "description": "Identifier used by the session protocol.",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/SessionState",
+            "description": "Current life-cycle state."
+          }
+        },
+        "required": [
+          "sessionId",
+          "engine",
+          "host",
+          "state"
+        ],
+        "type": "object"
+      },
       "LaneState": {
         "$comment": "cockpit-reader:enum",
         "description": "Lane state for the cockpit.",
@@ -6723,6 +7535,17 @@
             ],
             "description": "Schedule that filed the lane, or null when it was not filed by one."
           },
+          "session": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LaneSession"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Live session or retained session record, or null if the lane has no session."
+          },
           "short": {
             "anyOf": [
               {
@@ -6836,6 +7659,7 @@
           }
         },
         "required": [
+          "session",
           "afterNextAt",
           "nextAt",
           "attachment",
@@ -7096,6 +7920,22 @@
         ],
         "type": "object"
       },
+      "ManagerKind": {
+        "$comment": "cockpit-reader:enum",
+        "description": "Where the Manager runs.",
+        "oneOf": [
+          {
+            "const": "window",
+            "description": "A terminal window; its chat is the hub's Manager thread.",
+            "type": "string"
+          },
+          {
+            "const": "session",
+            "description": "A session lane; its conversation is the lane's, addressed through the session relay.",
+            "type": "string"
+          }
+        ]
+      },
       "ManagerLane": {
         "description": "Manager lane for the cockpit.",
         "properties": {
@@ -7172,6 +8012,24 @@
           "state",
           "stateWord",
           "next"
+        ],
+        "type": "object"
+      },
+      "ManagerRef": {
+        "description": "The Manager's own lane, as the hub's roster has it.",
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/ManagerKind",
+            "description": "Whether the Manager runs in a window or as a session."
+          },
+          "laneId": {
+            "$ref": "#/components/schemas/LaneId",
+            "description": "Cockpit id of the Manager's lane. A session Manager's lane reads at `/lanes/{id}` with its session."
+          }
+        },
+        "required": [
+          "laneId",
+          "kind"
         ],
         "type": "object"
       },
@@ -9939,6 +10797,76 @@
         ],
         "type": "object"
       },
+      "SessionEngine": {
+        "$comment": "cockpit-reader:enum",
+        "description": "Engine running the lane's session.",
+        "oneOf": [
+          {
+            "const": "claude",
+            "description": "Claude Code's structured conversation.",
+            "type": "string"
+          },
+          {
+            "const": "pty",
+            "description": "A program running in a pseudo-terminal.",
+            "type": "string"
+          }
+        ]
+      },
+      "SessionPolicy": {
+        "description": "How long a sign-in lasts, and how fresh a passkey check must be before a command.",
+        "properties": {
+          "stay": {
+            "description": "How long a sign-in lasts.",
+            "type": "string"
+          },
+          "stepUp": {
+            "description": "How fresh a passkey check must be before a command.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "stay",
+          "stepUp"
+        ],
+        "type": "object"
+      },
+      "SessionState": {
+        "$comment": "cockpit-reader:enum",
+        "description": "Life cycle of a lane's session.",
+        "oneOf": [
+          {
+            "const": "starting",
+            "description": "The process is starting.",
+            "type": "string"
+          },
+          {
+            "const": "idle",
+            "description": "Claude is between turns.",
+            "type": "string"
+          },
+          {
+            "const": "running",
+            "description": "A turn or terminal program is running.",
+            "type": "string"
+          },
+          {
+            "const": "waiting",
+            "description": "An action needs an answer.",
+            "type": "string"
+          },
+          {
+            "const": "exited",
+            "description": "The process has ended and its record remains available.",
+            "type": "string"
+          },
+          {
+            "const": "failed",
+            "description": "The process failed to start.",
+            "type": "string"
+          }
+        ]
+      },
       "SettingsView": {
         "description": "Editable cockpit preferences and decision rights.",
         "properties": {
@@ -10339,6 +11267,17 @@
           "kindWord": {
             "description": "Kind word for this record.",
             "type": "string"
+          },
+          "manager": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ManagerRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The Manager's lane and where it runs. Added in 1.5.0; absent while the Manager has no lane."
           },
           "managerLanes": {
             "description": "Manager lanes for this record.",
@@ -12595,8 +13534,9 @@
     }
   },
   "info": {
+    "description": "Every cockpit response carries an HTTP Date header giving the hub's clock (the demo clock in the stand-in). Use it to judge undoUntilAt, due times and relative times such as ‘ago’, rather than the client's clock.",
     "title": "Morndo cockpit API",
-    "version": "1.2.0"
+    "version": "1.7.0"
   },
   "openapi": "3.1.1",
   "paths": {
@@ -12642,6 +13582,13 @@
             },
             "description": "Successful cockpit response",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -12661,6 +13608,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -12680,6 +13634,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -12699,6 +13660,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -12724,6 +13692,13 @@
                   "type": "string"
                 }
               },
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -12743,6 +13718,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -12762,6 +13744,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -12781,6 +13770,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -12800,6 +13796,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -12819,6 +13822,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -12838,6 +13848,948 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/cockpit/auth/link": {
+      "post": {
+        "parameters": [
+          {
+            "in": "query",
+            "name": "as",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/PersonId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AppLinkRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppLink"
+                }
+              }
+            },
+            "description": "Successful cockpit response",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/cockpit/auth/link/{id}/collect": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "as",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/PersonId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AppLinkCollect"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppLinkState"
+                }
+              }
+            },
+            "description": "Successful cockpit response",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/cockpit/auth/sign-out": {
+      "post": {
+        "description": "Ends the calling Mac's own device session (the bearer; a cookie is refused) as a revocation: the hub journals it, closes the session's sockets with 4401 and stops listing the Mac as an active device. A session that already ended answers the same.",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "as",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/PersonId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppSignOut"
+                }
+              }
+            },
+            "description": "Successful cockpit response",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/cockpit/auth/step-up": {
+      "post": {
+        "parameters": [
+          {
+            "in": "query",
+            "name": "as",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/PersonId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AppStepUpRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppStepUp"
+                }
+              }
+            },
+            "description": "Successful cockpit response",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/cockpit/auth/token": {
+      "post": {
+        "parameters": [
+          {
+            "in": "query",
+            "name": "as",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/PersonId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AppTokenRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppToken"
+                }
+              }
+            },
+            "description": "Successful cockpit response",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -12873,6 +14825,13 @@
             },
             "description": "Successful cockpit response",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -12892,6 +14851,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -12911,6 +14877,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -12930,6 +14903,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -12955,6 +14935,13 @@
                   "type": "string"
                 }
               },
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -12974,6 +14961,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -13018,6 +15012,13 @@
             },
             "description": "Successful cockpit response",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -13037,6 +15038,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -13056,6 +15064,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -13075,6 +15090,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -13100,6 +15122,13 @@
                   "type": "string"
                 }
               },
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -13119,6 +15148,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -13171,6 +15207,13 @@
             },
             "description": "Brief artwork image",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -13190,6 +15233,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -13209,6 +15259,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -13228,6 +15285,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -13253,6 +15317,13 @@
                   "type": "string"
                 }
               },
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -13272,6 +15343,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -13315,6 +15393,13 @@
             },
             "description": "Successful cockpit response",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -13334,6 +15419,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -13353,6 +15445,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -13372,6 +15471,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -13397,6 +15503,13 @@
                   "type": "string"
                 }
               },
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -13416,6 +15529,403 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/cockpit/comments": {
+      "get": {
+        "parameters": [
+          {
+            "in": "query",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "enum": [
+                "brief",
+                "manager",
+                "drafts",
+                "pulls",
+                "decisions",
+                "topic",
+                "lane",
+                "decision"
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "id",
+            "required": false,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9-]{0,199}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "as",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/PersonId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommentsView"
+                }
+              }
+            },
+            "description": "Successful cockpit response",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Allow": {
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/cockpit/comments/{id}": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/CommentId"
+            }
+          },
+          {
+            "in": "query",
+            "name": "as",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/PersonId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommentView"
+                }
+              }
+            },
+            "description": "Successful cockpit response",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Allow": {
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -13451,6 +15961,13 @@
             },
             "description": "Successful cockpit response",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -13470,6 +15987,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -13489,6 +16013,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -13508,6 +16039,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -13533,6 +16071,13 @@
                   "type": "string"
                 }
               },
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -13552,6 +16097,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -13595,6 +16147,13 @@
             },
             "description": "Successful cockpit response",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -13614,6 +16173,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -13633,6 +16199,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -13652,6 +16225,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -13677,6 +16257,13 @@
                   "type": "string"
                 }
               },
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -13696,6 +16283,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -13731,6 +16325,13 @@
             },
             "description": "Successful cockpit response",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -13750,6 +16351,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -13769,6 +16377,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -13788,6 +16403,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -13813,6 +16435,13 @@
                   "type": "string"
                 }
               },
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -13832,6 +16461,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -13870,6 +16506,13 @@
           "101": {
             "description": "Upgraded to a WebSocket carrying sequenced cockpit events.",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -13889,6 +16532,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -13908,6 +16558,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -13927,6 +16584,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -13952,6 +16616,13 @@
                   "type": "string"
                 }
               },
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -13971,6 +16642,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -14017,6 +16695,13 @@
             },
             "description": "Successful cockpit response",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -14036,6 +16721,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -14055,6 +16747,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -14074,6 +16773,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -14099,6 +16805,13 @@
                   "type": "string"
                 }
               },
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -14118,6 +16831,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -14153,6 +16873,13 @@
             },
             "description": "Successful cockpit response",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -14172,6 +16899,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -14191,6 +16925,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -14210,6 +16951,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -14235,6 +16983,13 @@
                   "type": "string"
                 }
               },
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -14254,6 +17009,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -14289,6 +17051,13 @@
             },
             "description": "Successful cockpit response",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -14308,6 +17077,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -14327,6 +17103,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -14346,6 +17129,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -14371,6 +17161,13 @@
                   "type": "string"
                 }
               },
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -14390,6 +17187,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -14425,6 +17229,13 @@
             },
             "description": "Successful cockpit response",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -14444,6 +17255,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -14463,6 +17281,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -14482,6 +17307,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -14507,6 +17339,13 @@
                   "type": "string"
                 }
               },
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -14526,6 +17365,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -14561,6 +17407,13 @@
             },
             "description": "Successful cockpit response",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -14580,6 +17433,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -14599,6 +17459,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -14618,6 +17485,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -14643,6 +17517,13 @@
                   "type": "string"
                 }
               },
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -14662,6 +17543,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -14697,6 +17585,13 @@
             },
             "description": "Successful cockpit response",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -14716,6 +17611,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -14735,6 +17637,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -14754,6 +17663,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -14779,6 +17695,13 @@
                   "type": "string"
                 }
               },
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -14798,6 +17721,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -14841,6 +17771,13 @@
             },
             "description": "Successful cockpit response",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -14860,6 +17797,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -14879,6 +17823,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -14898,6 +17849,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -14923,6 +17881,13 @@
                   "type": "string"
                 }
               },
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -14942,6 +17907,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -14985,6 +17957,13 @@
             },
             "description": "Successful cockpit response",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -15004,6 +17983,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -15023,6 +18009,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -15042,6 +18035,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -15067,6 +18067,13 @@
                   "type": "string"
                 }
               },
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -15086,6 +18093,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -15138,6 +18152,13 @@
             },
             "description": "Successful cockpit response",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -15157,6 +18178,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -15176,6 +18204,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -15195,6 +18230,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -15220,6 +18262,13 @@
                   "type": "string"
                 }
               },
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -15239,6 +18288,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -15310,6 +18366,13 @@
             },
             "description": "Successful cockpit response",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -15329,6 +18392,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -15348,6 +18418,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -15367,6 +18444,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -15392,6 +18476,13 @@
                   "type": "string"
                 }
               },
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -15411,6 +18502,185 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/cockpit/sessions": {
+      "get": {
+        "description": "Each WebSocket text frame carries one JSON-RPC 2.0 session protocol message. The hub checks access on every call and event. The workspace owner and people with full topic access or access to the lane's stage may read the session, answer and otherwise work it. Status-only viewers cannot read session contents. Session lifecycle changes go through cockpit commands. JSON-RPC error -32050 (forbidden) means the person may not do this or may not know the session. Error -32051 means no session host is connected. -32052: the call needs a fresh passkey (`data.code` step_up_required). -32053: the hub is updating; send it again in a second (`data.code` unavailable). A write frame refused with -32053 was not forwarded; reads and events go on.",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "as",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/PersonId"
+            }
+          }
+        ],
+        "responses": {
+          "101": {
+            "description": "Upgraded to the WebSocket session relay.",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Allow": {
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -15456,6 +18726,13 @@
             },
             "description": "Successful cockpit response",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -15475,6 +18752,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -15494,6 +18778,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -15513,6 +18804,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -15538,6 +18836,13 @@
                   "type": "string"
                 }
               },
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -15557,6 +18862,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -15592,6 +18904,13 @@
             },
             "description": "Successful cockpit response",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -15611,6 +18930,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -15630,6 +18956,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -15649,6 +18982,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -15674,6 +19014,13 @@
                   "type": "string"
                 }
               },
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -15693,6 +19040,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -15728,6 +19082,13 @@
             },
             "description": "Successful cockpit response",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -15747,6 +19108,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -15766,6 +19134,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -15785,6 +19160,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -15810,6 +19192,13 @@
                   "type": "string"
                 }
               },
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -15829,6 +19218,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -15891,6 +19287,13 @@
             },
             "description": "Successful cockpit response",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -15910,6 +19313,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -15929,6 +19339,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -15948,6 +19365,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -15973,6 +19397,13 @@
                   "type": "string"
                 }
               },
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -15992,6 +19423,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -16035,6 +19473,13 @@
             },
             "description": "Successful cockpit response",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -16054,6 +19499,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -16073,6 +19525,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -16092,6 +19551,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -16117,6 +19583,13 @@
                   "type": "string"
                 }
               },
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -16136,6 +19609,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -16179,6 +19659,13 @@
             },
             "description": "Successful cockpit response",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -16198,6 +19685,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -16217,6 +19711,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -16236,6 +19737,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -16261,6 +19769,13 @@
                   "type": "string"
                 }
               },
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -16280,6 +19795,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -16350,6 +19872,13 @@
             },
             "description": "Successful cockpit response",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -16369,6 +19898,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -16388,6 +19924,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -16407,6 +19950,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -16432,6 +19982,13 @@
                   "type": "string"
                 }
               },
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -16451,6 +20008,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -16494,6 +20058,13 @@
             },
             "description": "Successful cockpit response",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -16513,6 +20084,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -16532,6 +20110,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -16551,6 +20136,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -16576,6 +20168,13 @@
                   "type": "string"
                 }
               },
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -16595,6 +20194,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -16640,6 +20246,13 @@
             },
             "description": "Successful cockpit response",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -16659,6 +20272,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -16678,6 +20298,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -16697,6 +20324,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -16722,6 +20356,13 @@
                   "type": "string"
                 }
               },
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -16741,6 +20382,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -16760,6 +20408,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -16779,6 +20434,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -16798,6 +20460,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -16817,6 +20486,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -16836,6 +20512,39 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -16875,6 +20584,13 @@
             },
             "description": "Downloaded file",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -16894,6 +20610,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -16913,6 +20636,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -16932,6 +20662,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -16957,6 +20694,13 @@
                   "type": "string"
                 }
               },
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -16976,6 +20720,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -17011,6 +20762,13 @@
             },
             "description": "Successful cockpit response",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -17030,6 +20788,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -17049,6 +20814,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -17068,6 +20840,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -17093,6 +20872,13 @@
                   "type": "string"
                 }
               },
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -17112,6 +20898,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -17157,6 +20950,13 @@
             },
             "description": "Successful cockpit response",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -17176,6 +20976,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -17195,6 +21002,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -17214,6 +21028,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -17239,6 +21060,13 @@
                   "type": "string"
                 }
               },
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {
@@ -17258,6 +21086,13 @@
             },
             "description": "Request failed",
             "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
               "cockpit-contract": {
                 "required": true,
                 "schema": {

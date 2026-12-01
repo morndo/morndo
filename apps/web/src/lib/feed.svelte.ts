@@ -1,8 +1,8 @@
 // The live feed (Observation). Snapshot first, then sequenced events; a gap or a new hub run means resync (O1, O2).
 // Screens arrive only for the watched worker, latest state only (O3).
 // Every frame is decoded with the shared protocol (ADR-0008, A2): a malformed one is dropped, an unknown type ignored.
-import { unreachable, type FeedEvent, type Message, type RosterEntry, type UsageNotice } from "@morndo/domain";
-import { ServerFeedFrames, decode, decodeEvent, onDropped, type AlertWire, type CatchUpConversationWire, type ChatRowWire, type QueuedCommand, type ServerFeedFrame, type SessionInfoWire } from "@morndo/protocol";
+import { unreachable, type Message, type UsageNotice } from "@morndo/domain";
+import { ServerFeedFrames, decode, decodeEvent, isSessionLaneId, onDropped, type AlertWire, type CatchUpConversationWire, type ChatRowWire, type FeedEventWire, type QueuedCommand, type RosterEntryWire, type ServerFeedFrame, type SessionInfoWire } from "@morndo/protocol";
 import type { DecisionItem, LedgerState } from "./desktop/decisions.ts";
 import { decodeMerged, decodeRuns, decodeTasks, type MergedView, type Run, type Task } from "./desktop/board.ts";
 import { decodeJobs, type JobCount, type ShownJob } from "./desktop/jobs.ts";
@@ -32,7 +32,7 @@ export class LiveFeed {
   // Which layout this tab is (phone or desk). A reconnect says so, so the hub can drop this tab's previous socket.
   layout: string | null = null;
   status = $state<ConnState>("connecting");
-  workers = $state<RosterEntry[]>([]);
+  workers = $state<RosterEntryWire[]>([]);
   screen = $state<Screen | null>(null);
   messages = $state<Message[]>([]);          // the watched worker's conversation
   session = $state<SessionInfo>(null);
@@ -238,6 +238,7 @@ export class LiveFeed {
   }
 
   watch(worker: string | null) {
+    if (worker && isSessionLaneId(worker)) worker = null;
     if (this.#watching === worker) return;
     this.#watching = worker;
     if (this.screen && this.screen.worker !== worker) this.screen = null;
@@ -277,7 +278,10 @@ export class LiveFeed {
   }
 
   // Catch-up (ADR-0009): ask what is new since the Read marks, for every conversation or one (C5).
-  requestCatchUp(worker?: string) { return this.#send(worker ? { t: "catchup", worker } : { t: "catchup" }); }
+  requestCatchUp(worker?: string) {
+    if (worker && isSessionLaneId(worker)) return false;
+    return this.#send(worker ? { t: "catchup", worker } : { t: "catchup" });
+  }
   // ADR-0011: the chat list, the digest since `since`, and his last activity elsewhere. Each false when not on the socket.
   requestChats() { return this.#send({ t: "chats" }); }
   requestDigest(since: number) { return this.#send({ t: "digest", since: Math.max(0, Math.floor(since)) }); }
@@ -340,7 +344,7 @@ export class LiveFeed {
 
   get watching() { return this.#watching; }
 
-  askDetails(worker: string) { if (worker !== ABSENT_MANAGER) this.#send({ t: "details", worker }); }
+  askDetails(worker: string) { if (worker !== ABSENT_MANAGER && !isSessionLaneId(worker)) this.#send({ t: "details", worker }); }
 
   #send(m: unknown): boolean { return this.#conn.send(m); }
   #noteManager() { const m = this.workers.find(w => w.name === MANAGER); if (m) this.#lastManager = m.id; }
@@ -370,6 +374,17 @@ export class LiveFeed {
       }
       case "screen":
         if (m.worker === this.#watching) this.screen = { worker: m.worker, text: m.text, at: m.at };
+        break;
+      case "watch.unavailable":
+        if (m.worker === this.#watching) {
+          this.messages = [];
+          this.session = null;
+          this.screen = null;
+          this.detached = false;
+          this.newWhileDetached = 0;
+          this.historyFor = m.worker;
+          this.older = { loading: false, done: true, failed: false };
+        }
         break;
       case "history": {
         if (m.worker !== this.#watching) break;
@@ -554,7 +569,7 @@ export class LiveFeed {
     this.#hello();
   }
 
-  #apply(e: FeedEvent) {
+  #apply(e: FeedEventWire) {
     const b = e.body;
     const find = (id: string) => this.workers.find(w => w.id === id);
     switch (b.type) {

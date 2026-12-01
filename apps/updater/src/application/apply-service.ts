@@ -13,8 +13,8 @@ import { ManifestSchema } from "@morndo/protocol";
 import { CHECKOUT_SENTENCE } from "./check-service.ts";
 import {
   ApplyInterrupted, type ApplyDeps, type ApplyTiming, type StepCtx, abandonAttempt, baselineBefore, continueAfterSwap,
-  done, finish, holdForProbation, mark, runRollback, startServices, stopServices, takeBackups, timingOf, waitHoldSeen,
-  waitSafePoint,
+  done, finish, holdForProbation, mark, placeUnits, reconcileShipped, runRollback, servicesFor, startServices, stopServices, takeBackups,
+  timingOf, waitHoldSeen, waitSafePoint,
 } from "./apply-steps.ts";
 import type {
   AlertSink, ApplyingMarker, Backup, Clock, HoldWriter, Installer, Layout, Revocations, RoleProbe,
@@ -54,6 +54,8 @@ export class ApplyService {
     hold: HoldWriter; applying: ApplyingMarker; installer: Installer; store: UpdateStore; clock: Clock;
     sleeper: Sleeper; alerts: AlertSink; verifier: Pick<Verifier, "sha256">; timing?: Partial<ApplyTiming>;
     state: UpdateStateSink; soakMinutes: number;
+    /** The disable switches are on: this run must not change what is running. The caller reads them. */
+    updatesOff?: boolean;
     /** §5.4's attempt id, when the caller brings none (the control plane's own applies): 16 random bytes, base64url. */
     mintAttempt: () => string;
   };
@@ -62,7 +64,7 @@ export class ApplyService {
     services: ServiceManager; probe: RoleProbe; schemas: SchemaInspector; backup: Backup; revocations: Revocations;
     hold: HoldWriter; applying: ApplyingMarker; installer: Installer; store: UpdateStore; clock: Clock;
     sleeper: Sleeper; alerts: AlertSink; verifier: Pick<Verifier, "sha256">; timing?: Partial<ApplyTiming>;
-    state: UpdateStateSink; soakMinutes: number; mintAttempt: () => string;
+    state: UpdateStateSink; soakMinutes: number; updatesOff?: boolean; mintAttempt: () => string;
   }) {
     this.#p = p;
   }
@@ -96,6 +98,9 @@ export class ApplyService {
     let running: UpdateService[] = [];
     let baseline: Record<string, string[]> | null = null;
     try {
+      // A service the current Version ships and that is new on this machine is brought up before this walk
+      // decides anything, including when nothing is staged: the tick that finds the machine up to date still runs.
+      if (this.#p.updatesOff !== true) await reconcileShipped({ services, installer, store, clock });
       const staged = store.staged();
       if (staged === null || !installer.has(staged.version)) return { kind: "nothing_staged" };
       const target = parseVersion(staged.version);
@@ -126,7 +131,10 @@ export class ApplyService {
       // The units the swap will render, judged now, before anything is recorded, held or stopped: a unit of one of
       // our names that Morndo did not write (and is not the setup before it, which the render adopts) would fail the
       // render after the services were down. Only `morndo install --force` replaces such a file.
-      const foreign = await services.foreignUnits(staged.version, { services: services.services() });
+      const installed = services.services();
+      const active = await services.active();
+      const next = servicesFor(installer, staged.version, installed);
+      const foreign = await services.foreignUnits(staged.version, { services: [...new Set([...installed, ...next])] });
       if (foreign.length > 0) {
         return { kind: "abandoned", reason: `${foreign.join(", ")}: not written by Morndo, so nothing was stopped; move ${foreign.length === 1 ? "it" : "them"} away, or run morndo install --force` };
       }
@@ -148,9 +156,12 @@ export class ApplyService {
       // The walk has begun: state.json says so from here until one of its endings rewrites it (§6.3, §7), under
       // the attempt id every later record of this Update carries too (§5.4) — the id the fleet holds a halt against.
       state.write({ state: "applying", version: oldText, target: staged.version, attempt, at: clock.now() });
-      running = services.services();
-
-      if (o.boot === true) return await bootApply(ctx, { staged: staged.version, oldText, plan: plan.value, running });
+      // A unit that is installed and not started (a node that has not joined) has nothing in flight.
+      running = servicesFor(installer, oldText, installed).filter(s => active.includes(s));
+      if (o.boot === true) return await bootApply(ctx, { staged: staged.version, oldText, plan: plan.value, running: next });
+      // What was running before the swap. The rollback starts this set, not whatever the target left running.
+      ctx.u = { ...ctx.u, wasRunning: [...running] };
+      store.saveUpdate(ctx.u);
 
       // §6.3: the machine's own word that nothing is in flight. Work in flight is never skipped, `--now` or not;
       // the poll ends at the drain's wall and the answer is deferred, with nothing written and nothing stopped.
@@ -209,14 +220,15 @@ export class ApplyService {
 
       // Step 4: the services stop, in the one order that never half-shuts-down twice.
       mark(ctx, "stopping");
-      await stopServices(deps, running);
+      const stopping = installed.filter(s => active.includes(s));
+      await stopServices(deps, stopping);
       done(ctx, "stopping");
 
       // Step 5 (RL5): the backups, then the gate. Any failure here abandons — the hold comes off, the services
       // come back on the old Version, nothing has moved.
       const abandon = async (reason: string): Promise<ApplyOutcome> => {
         hold.clear();
-        await startServices(deps, running);
+        await startServices(deps, stopping);
         finish(ctx, "abandoned");
         return { kind: "abandoned", reason };
       };
@@ -230,9 +242,12 @@ export class ApplyService {
       // Step 6: the units, then the links — the adapter's own order, previous first, is what makes a crash between
       // the two renames still run the old Version.
       mark(ctx, "swapping");
-      await services.renderUnits(staged.version, { services: running });   // the machine's own units only
+      await placeUnits(deps, staged.version, installed, next);
       installer.swap({ current: staged.version, previous: oldText });
       done(ctx, "swapping");
+      // Start what was already running, and a service this Version adds. Do not start a unit that was
+      // installed and left stopped, such as a node waiting to be joined.
+      running = next.filter(s => active.includes(s) || !installed.includes(s));
 
       // Steps 7 through 10: probation, health, the commit — or the whole way back (§6.5).
       return await continueAfterSwap(ctx, { running, baseline });
@@ -299,7 +314,7 @@ export class ApplyService {
       state.write({ state: "applying", version: layout.current, target: layout.current, attempt: firstSave.attempt!, at: clock.now() });
       // §5's `applying` mark before anything moves: a death past this point is the recovery unit's to finish.
       applying.set(ctx.u.id);
-      const running = services.services();
+      const running = (await services.active());
       return await runRollback(ctx, { running, cause: "the principal asked for the previous Version", baseline: null });
     } catch (error) {
       if (error instanceof ApplyInterrupted) throw error;
@@ -353,13 +368,15 @@ async function bootApply(ctx: StepCtx, o: {
     if (!gate.ok) { finish(ctx, "abandoned"); return { kind: "abandoned", reason: `${gate.error.database}: ${gate.error.reason}` }; }
     done(ctx, "backing_up");
     mark(ctx, "swapping");
-    await deps.services.renderUnits(o.staged, { services: deps.services.services() });
+    const installed = [...deps.services.services()];
+    const wanted = servicesFor(deps.installer, o.staged, installed);
+    await placeUnits(deps, o.staged, installed, wanted);
     deps.installer.swap({ current: o.staged, previous: o.oldText });
     done(ctx, "swapping");
     mark(ctx, "starting");
     // The probation hold goes on before any service can start reading it (RL9): if the recovery's rollback would
     // restore a database, every write but a revocation is held from the first start.
-    holdForProbation(deps, o.running, { plan: o.plan, version: o.staged });
+    holdForProbation(deps, wanted, { plan: o.plan, version: o.staged });
     // What the recovery judges against from here (§6.7): the last commit's recorded baseline, not a fresh read —
     // nothing answers yet, and what passed at the last commit is what must pass after this one. It travels in the
     // record, so the commit the recovery writes carries it on (§6.7's commit).
@@ -378,7 +395,8 @@ async function bootApply(ctx: StepCtx, o: {
     if (deps.installer.layout().current === formatVersion(open.target)) {
       return await runRollback(reCtx, { running: o.running, cause: message, baseline: null });
     }
-    await abandonAttempt(reCtx, o.running);
+    // Nothing has moved, so what starts is the Version that is still current, not the one this boot was bringing.
+    await abandonAttempt(reCtx, servicesFor(deps.installer, o.oldText, deps.services.services()));
     return { kind: "abandoned", reason: message };
   }
 }

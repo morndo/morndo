@@ -7,12 +7,12 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import {
-  compareVersions, formatVersion, parseVersion, rollbackRestores, DEFAULT_SOAK_MINUTES,
+  compareVersions, formatVersion, parseVersion, rollbackRestores, servicesForInstall, DEFAULT_SOAK_MINUTES,
   type Channel, type Platform, type ProtocolRange, type UpdateService, type Version, type Window,
 } from "@morndo/domain";
 import { ATTEMPT_ID, KeySetSchema, ManifestSchema, UpdateStatusSchema } from "@morndo/protocol";
 import { ApplyService, type ApplyOutcome } from "./application/apply-service.ts";
-import { planOf, type ApplyTiming } from "./application/apply-steps.ts";
+import { planOf, reconcileShipped, treeServices, type ApplyTiming } from "./application/apply-steps.ts";
 import { CHECKOUT_SENTENCE, CheckService, type CheckOutcome } from "./application/check-service.ts";
 import { doctor } from "./application/doctor-service.ts";
 import { FEED_CHECK_MS, FRESH_VIEW_MS, applyUnitGate, controlPlaneSkew, deferSentence, nodeGate, nodeToGate } from "./application/fleet-follow.ts";
@@ -40,7 +40,8 @@ import { SqliteRevocations } from "./adapters/revocations-sqlite.ts";
 import { SqliteSchemas } from "./adapters/schema-sqlite.ts";
 import { StateFileWriter } from "./adapters/state-file.ts";
 import { SystemdServices, systemdUserManager } from "./adapters/services-systemd.ts";
-import { databasePaths, updaterPaths } from "./adapters/paths.ts";
+import { databasePaths, sessionsSocket, updaterPaths } from "./adapters/paths.ts";
+import { listSessions } from "./adapters/session-client.ts";
 import { openUpdateStore, SqliteUpdateStore, UpdateDbFromFuture } from "./adapters/store-sqlite.ts";
 import { SshSigVerifier, randomAttemptId } from "./adapters/verifier-sshsig.ts";
 
@@ -66,7 +67,7 @@ const USAGE = `usage: morndo-update update [--yes] [--now] [--detach] [--staged 
        morndo-update update --to <version> --check [--json]   stage exactly <version>; apply nothing
        morndo-update update --check [--json]        check the channel feed, verify, and stage what passes
        morndo-update update --status [--json]       what this machine believes, the last updates included
-       morndo-update update --rollback [--yes] [--detach] [--typed rollback]   back to the previous Version (a restore asks for the typed word; --typed carries it under --yes)
+       morndo-update update --rollback [--yes] [--detach] [--force] [--typed rollback]   back to the previous Version (a restore asks for the typed word; --typed carries it under --yes; --force continues a rollback that would end live sessions)
        morndo-update update --rollback --preview --json   what a rollback would drop, as JSON; writes and starts nothing
        morndo-update update apply --version <v> [--attempt <id>]   one apply, as the apply unit runs it
        morndo-update update tick | boot | recover   the timer's, the boot unit's and the recovery unit's commands
@@ -263,7 +264,7 @@ export async function runUpdater(
     | { cmd: "status" }
     | { cmd: "doctor" }
     | { cmd: "update"; yes: boolean; now: boolean; detach: boolean; staged?: string; to?: Version }
-    | { cmd: "rollback"; yes: boolean; detach: boolean; preview: boolean; typed?: string }
+    | { cmd: "rollback"; yes: boolean; detach: boolean; preview: boolean; force: boolean; typed?: string }
     | { cmd: "apply-unit"; version: string; attempt?: string }
     | { cmd: "tick" } | { cmd: "boot" } | { cmd: "recover" }
     | { cmd: "settings"; change: SettingsChange }
@@ -316,13 +317,14 @@ export async function runUpdater(
       // The ask's own words: --yes answers it, --detach hands the walk to §5's unit (PR 6c), --preview --json is
       // the hub's read-only look, and --typed carries the word a restore demands even under --yes (§11.4, review
       // round 1) — the hub's --yes must not skip what a terminal would make a person type.
-      let yes = false, detach = false, preview = false, asJson = false, typed: string | undefined;
+      let yes = false, detach = false, preview = false, asJson = false, force = false, typed: string | undefined;
       let wellFormed = true;
       for (let i = 0; i < flags.length; i++) {
         const f = flags[i]!;
         if (f === "--rollback") continue;
         else if (f === "--yes") yes = true;
         else if (f === "--detach") detach = true;
+        else if (f === "--force") force = true;
         else if (f === "--preview") preview = true;
         else if (f === "--json") asJson = true;
         else if (f === "--typed") {
@@ -335,7 +337,7 @@ export async function runUpdater(
       if (!wellFormed) return usage();
       // The preview is exactly the hub's form — a look, nothing to answer or start: no --yes to answer, no unit
       // to detach, no word to carry; and --json rides the rollback for it alone.
-      if (preview && (!asJson || yes || detach || typed !== undefined)) return usage();
+      if (preview && (!asJson || yes || detach || force || typed !== undefined)) return usage();
       if (!preview && asJson) return usage();
       // The word answers --yes's ask: a terminal types it at the prompt, not on the command line.
       if (typed !== undefined && !yes) return usage();
@@ -343,7 +345,7 @@ export async function runUpdater(
         io.err(`--typed wants the word rollback — the same word the terminal asks for when a restore drops writes — not ${JSON.stringify(typed)}\n`);
         return EXIT_USAGE;
       }
-      parsed = { cmd: "rollback", yes, detach, preview, ...(typed === undefined ? {} : { typed }) };
+      parsed = { cmd: "rollback", yes, detach, preview, force, ...(typed === undefined ? {} : { typed }) };
     } else if (flags.length === 0 || flags[0] === "--yes" || flags[0] === "--now" || flags[0] === "--json" || flags[0] === "--detach" || flags[0] === "--staged") {
       // `--staged <v>` (PR 6c round 2, R3) names the Version the hub's Updates screen pressed — the only one this
       // run applies (the guard below), so a Release staged between the screen's look and the press never starts by
@@ -475,7 +477,7 @@ export async function runUpdater(
     return EXIT_CONFIG;
   }
   try {
-    const installer = new DirsInstaller({ releases: paths.releases });
+    const installer = new DirsInstaller({ releases: paths.releases, binDir: join(home, ".local/bin") });
     const verifier = new SshSigVerifier();
     const dbPaths = databasePaths(home, env);
 
@@ -495,6 +497,7 @@ export async function runUpdater(
       hubUrl: `http://127.0.0.1:${env.MORNDO_PORT ?? 8790}`,
       fleetSocket: env.MORNDO_FLEET_SOCKET || join(home, ".local/state/morndo-fleet/fleet.sock"),
       nodeStatus: join(home, ".local/state/morndo-node/status.json"),
+      sessionsSocket: sessionsSocket(env, process.platform, typeof process.getuid === "function" ? process.getuid() : 0),
       ownerPath: {
         ...(env.MORNDO_ORIGIN !== undefined ? { origin: env.MORNDO_ORIGIN } : {}),
         managerLane: true,
@@ -642,6 +645,7 @@ export async function runUpdater(
       applying: new ApplyingFileMarker({ state: paths.state }),
       installer, store, clock: systemClock, sleeper: realSleeper, alerts, verifier,
       state: stateSink, soakMinutes: soakOf(), mintAttempt,
+      updatesOff: env.MORNDO_DISABLE_UPDATES === "1" || env.MORNDO_DISABLE_AUTOUPDATE === "1",
       ...(deps.timing !== undefined ? { timing: deps.timing } : {}),
     });
     const printOutcome = (line: string, code: number): number => {
@@ -990,6 +994,24 @@ export async function runUpdater(
           return EXIT_OK;
         }
       }
+      // A rollback that retires the runtime ends every session. With sessions running, or a daemon that
+      // does not answer, that waits for --force. A version that still ships the runtime keeps them, so
+      // the rollback goes ahead, the same way an update does.
+      if (!parsed.force && !installer.shipsSessionRuntime(layout.previous)) {
+        const named = env.MORNDO_SESSIOND_SOCKET !== undefined && env.MORNDO_SESSIOND_SOCKET !== "";
+        const socket = sessionsSocket(env, process.platform, typeof process.getuid === "function" ? process.getuid() : 0);
+        if (named || existsSync(socket)) {
+          const live = await listSessions(socket, 10_000);
+          if (!live.answered) {
+            io.err("the session daemon did not answer, so it is not known whether sessions are running; pass --force to roll back anyway\n");
+            return EXIT_USAGE;
+          }
+          if (live.ids.length > 0) {
+            io.err(`${live.ids.length} sessions are running and would end; pass --force to roll back anyway\n`);
+            return EXIT_USAGE;
+          }
+        }
+      }
       const m = needManager();
       if (m === null) return EXIT_CONFIG;
       const startedAt = Date.now();
@@ -1027,6 +1049,7 @@ export async function runUpdater(
       if (env.MORNDO_DISABLE_UPDATES === "1" || env.MORNDO_DISABLE_AUTOUPDATE === "1") return EXIT_OK;
       const read = settings.read();
       if (read.mode === "off") return EXIT_OK;
+      if (services !== null) await reconcileShipped({ services, installer, store, clock: systemClock });
       const m = await manager();
       const running = m === null ? [] : m.services();
       const controlPlane = running.includes("hub") && running.includes("fleet");
@@ -1093,10 +1116,12 @@ export async function runUpdater(
       // follows stops nothing, swaps, and leaves the judging to the recovery unit. A feed that cannot be reached
       // at boot leaves the old Version running; the tick tries again once the network is back.
       if (env.MORNDO_DISABLE_UPDATES === "1" || env.MORNDO_DISABLE_AUTOUPDATE === "1") return EXIT_OK;
+      const read = settings.read();
+      if (read.mode === "off") return EXIT_OK;
+      if (services !== null) await reconcileShipped({ services, installer, store, clock: systemClock });
       const staged = store.staged();
       if (staged === null || !installer.has(staged.version)) return EXIT_OK;
-      const read = settings.read();
-      if (read.mode === "off" || read.pin !== null) return EXIT_OK;
+      if (read.pin !== null) return EXIT_OK;
       const m = needManager();
       if (m === null) return EXIT_OK;                                   // no manager here: the tick decides later
       const running = m.services();
@@ -1200,7 +1225,7 @@ export async function runUpdater(
     }
     // The unit files, checked before anything is written too: a unit of one of our names that Morndo did not
     // write is someone's own, and only --force replaces it — kept beside it as <name>.before-morndo.
-    const roleServices: readonly UpdateService[] = parsed.role === "control-plane" ? ["hub", "fleet", "node"] : ["node"];
+    const roleServices = servicesForInstall(parsed.role, existsSync(join(tree, "bin", "morndo-sessiond")));
     const foreign = await m.foreignUnits(versionText, { services: roleServices }, { tree });   // not installed yet: the tree's own units
     if (foreign.length > 0 && !parsed.force) {
       io.err(`${foreign.join(", ")}: not written by Morndo; move ${foreign.length === 1 ? "it" : "them"} away, or run with --force to keep ${foreign.length === 1 ? "it" : "them"} as <name>.before-morndo; nothing was installed\n`);
@@ -1217,6 +1242,7 @@ export async function runUpdater(
     // settings only when the file is absent — a user's config is never rewritten (§11.6) — through the same
     // locked write a settings command uses.
     store.recordCommitted(versionText, systemClock.now(), null);
+    store.recordShipped(versionText, treeServices(installer, versionText));
     store.saveTrust({ keySet: keySet.data, highestFeedSeq: { stable: 0, latest: 0 } });
     if (!existsSync(paths.config)) {
       try { settings.change({ kind: "channel", channel: parsed.channel }); }
@@ -1239,9 +1265,11 @@ export async function runUpdater(
     }
     const UPDATE_UNITS = ["morndo-update.timer", "morndo-update-boot.service", "morndo-update-recover.service", "morndo-update-recover.timer"] as const;
     const joined = existsSync(join(home, ".config/morndo-node/config.json"));
+    // The session runtime needs no join: it starts with the machine, on a role whose tree ships it.
+    const sessions: readonly UpdateService[] = roleServices.includes("sessions") ? ["sessions"] : [];
     const startable: readonly UpdateService[] = parsed.role === "control-plane"
-      ? ["hub", "fleet", ...(joined ? (["node"] as const) : [])]
-      : joined ? (["node"] as const) : [];
+      ? ["hub", "fleet", ...(joined ? (["node"] as const) : []), ...sessions]
+      : [...(joined ? (["node"] as const) : []), ...sessions];
     await m.enable([...UPDATE_UNITS, ...startable.map(s => `morndo-${s}.service`)]);
     io.out(`Morndo ${versionText} installed (${parsed.role}, channel ${parsed.channel}).\n`);
     // §10.3's last step: the Feed read and verified, so its word is on record from the first minute. Only that: no

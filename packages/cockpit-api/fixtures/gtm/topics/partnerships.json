@@ -46,7 +46,8 @@
       "why": null,
       "decisionId": "d4",
       "laneId": "halden-offer",
-      "approveLabel": "Send the offer"
+      "approveLabel": "Send the offer",
+      "canDecide": true
     },
     "calm": null,
     "calmSub": null,

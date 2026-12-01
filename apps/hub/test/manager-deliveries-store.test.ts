@@ -1,6 +1,6 @@
 // Migration 16 (fleet-clients §9.1, plan.md Databases; 13 to 15 are the board, Home's usage and #29's pending_answers,
 // which stays, unused): manager_deliveries, one row per delivery of an answer or a message to the manager, so a hub
-// restart keeps following it; never the text. And the decisions row of a queued answer, changed or dropped only while it
+// restart keeps following it. The text a re-send needs is on the row, and goes when the row goes. And the decisions row of a queued answer, changed or dropped only while it
 // is still the Decision that was queued (a newer answer's row is left alone; #29's code review B3). Real SQLite files in
 // a temp dir.
 import Database from "better-sqlite3";
@@ -20,7 +20,7 @@ afterEach(() => { store.close(); rmSync(dir, { recursive: true, force: true }); 
 const row = (o: Partial<ManagerDeliveryRow> = {}): ManagerDeliveryRow => ({
   deliveryId: "hub:answer:ny-7:m1:option:ship", kind: "answer", escalationId: "ny-7", ask: "m1",
   choice: JSON.stringify({ kind: "option", key: "ship", label: "Ship it" }), endpointId: "ep1", sessionId: "s1", requestId: "r1",
-  queuedAt: T0, state: "sending", updatedAt: T0, ...o,
+  queuedAt: T0, state: "sending", updatedAt: T0, body: null, retry: null, ttlMs: null, ...o,
 });
 
 describe("migration 18", () => {
@@ -64,6 +64,26 @@ describe("the manager's deliveries", () => {
       .toEqual(["hub:answer:ny-7:m1:option:ship", "hub:answer:ny-7:m1:option:ship~2"]);   // never another key that starts so
     expect(store.managerDeliveriesWithPrefix("hub:answer:ny-7:m1:").map(r => r.deliveryId)).toHaveLength(3);
     expect(store.commandDeliveriesOf("ep1", T0).map(r => r.deliveryId)).toEqual(["hub:ep1:r9"]);
+  });
+  it("every final state clears the text at once and keeps its length and hash (E9)", () => {
+    for (const state of ["delivered", "uncertain", "given_up"] as const) {
+      const id = `hub:ep1:${state}`;
+      store.saveManagerDelivery(row({ deliveryId: id, kind: "command", escalationId: null, ask: null, choice: null, requestId: state, body: "made-up words" }));
+      store.setManagerDeliveryState(id, state, T0 + 9);
+      const raw = store.db.prepare("SELECT body, body_len, body_digest FROM manager_deliveries WHERE delivery_id = ?").get(id) as { body: string | null; body_len: number | null; body_digest: string | null };
+      expect(raw.body, state).toBeNull();
+      expect(raw.body_len, state).toBe("made-up words".length);
+      expect(raw.body_digest, state).toMatch(/^[0-9a-f]{64}$/);
+    }
+  });
+  it("a row already left final with its text is cleared when the store opens", () => {
+    store.saveManagerDelivery(row({ deliveryId: "hub:ep1:old", kind: "command", escalationId: null, ask: null, choice: null, requestId: "old", body: "made-up words", state: "uncertain" }));
+    store.saveManagerDelivery(row({ deliveryId: "hub:ep1:live", kind: "command", escalationId: null, ask: null, choice: null, requestId: "live", body: "still to send", state: "queued" }));
+    store.close();
+    store = new Store(dir);
+    const old = store.db.prepare("SELECT body, body_len FROM manager_deliveries WHERE delivery_id = 'hub:ep1:old'").get() as { body: string | null; body_len: number | null };
+    expect(old).toEqual({ body: null, body_len: "made-up words".length });
+    expect(store.managerDelivery("hub:ep1:live")?.body).toBe("still to send");
   });
   it("prunes what changed before a time; drops one row", () => {
     store.saveManagerDelivery(row({ state: "delivered", updatedAt: T0 }));

@@ -56,6 +56,13 @@ export type ActionTone = "ink" | "quiet";
  */
 export type ActorKind = "person" | "agent";
 /**
+ * Where a link sign-in stands. A reader that does not know a state keeps the response.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "AppLinkStatus".
+ */
+export type AppLinkStatus = "waiting" | "approved" | "collected" | "denied" | "expired" | "cancelled";
+/**
  * Identifier of a lane.
  *
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
@@ -167,29 +174,49 @@ export type ScheduleId = string;
  */
 export type Command =
   | {
+      page: CommentPage;
+      recipientId?: PersonId | null;
+      target: CommentTarget;
+      text: string;
+      type: "comment.create";
+    }
+  | {
+      commentId: CommentId;
+      text: string;
+      type: "comment.reply";
+    }
+  | {
+      commentId: CommentId;
+      type: "comment.resolve";
+    }
+  | {
+      commentId: CommentId;
+      type: "comment.reopen";
+    }
+  | {
       /**
-       * Identifier of the associated decision.
+       * Identifier of a decision.
        */
       decisionId: string;
       type: "decision.approve";
     }
   | {
       /**
-       * Identifier of the associated decision.
+       * Identifier of a decision.
        */
       decisionId: string;
       type: "decision.decline";
     }
   | {
       /**
-       * Identifier of the associated decision.
+       * Identifier of a decision.
        */
       decisionId: string;
       type: "decision.undo";
     }
   | {
       /**
-       * Identifier of the associated decision.
+       * Identifier of a decision.
        */
       decisionId: string;
       /**
@@ -217,6 +244,10 @@ export type Command =
        * Attachment for this record.
        */
       attachment?: AttachmentInput | null;
+      /**
+       * Start the lane with this session engine when a host is connected.
+       */
+      engine?: "claude" | "pty";
       /**
        * Identifier of the associated lead.
        */
@@ -563,12 +594,92 @@ export type Command =
       type: "recent.visit";
     };
 /**
+ * A page with its own list of comments.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "CommentPage".
+ */
+export type CommentPage =
+  | {
+      kind: "brief";
+    }
+  | {
+      kind: "manager";
+    }
+  | {
+      kind: "drafts";
+    }
+  | {
+      kind: "pulls";
+    }
+  | {
+      kind: "decisions";
+    }
+  | {
+      id: TopicId;
+      kind: "topic";
+    }
+  | {
+      id: LaneId;
+      kind: "lane";
+    }
+  | {
+      id: DecisionId;
+      kind: "decision";
+    };
+/**
+ * Identifier of a decision.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "DecisionId".
+ */
+export type DecisionId = string;
+/**
  * Identifier of an actor, whether a person or an agent.
  *
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
  * via the `definition` "PersonId".
  */
 export type PersonId = string;
+/**
+ * What the comment points at, also usable when the item has since moved or changed.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "CommentTarget".
+ */
+export type CommentTarget =
+  | {
+      item: CommentItem;
+      kind: "item";
+    }
+  | {
+      item: CommentItem;
+      kind: "words";
+      words: CommentWords;
+    }
+  | {
+      kind: "section";
+      /**
+       * The section heading when the comment was written.
+       */
+      label: string;
+      sectionId: string;
+    };
+/**
+ * The kind of item shown on a commentable page.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "CommentItemKind".
+ */
+export type CommentItemKind =
+  "deal" | "task" | "decision" | "draft" | "step" | "chart" | "pull" | "briefLine" | "lane" | "check" | "blocker";
+/**
+ * Identifier of a page comment.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "CommentId".
+ */
+export type CommentId = string;
 /**
  * Identifier of a selectable model.
  *
@@ -598,6 +709,20 @@ export type KnownThemeId = "ink" | "ember" | "sand" | "moss" | "tide" | "sky" | 
  */
 export type DailyLimit = 5 | 20 | 60;
 /**
+ * Identifier of a message in a comment thread.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "CommentMessageId".
+ */
+export type CommentMessageId = string;
+/**
+ * Whether a comment's thread is open to replies or resolved.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "CommentState".
+ */
+export type CommentState = "open" | "resolved";
+/**
  * A sequenced event on the resumable workspace feed.
  *
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
@@ -615,8 +740,13 @@ export type FeedEvent = {
 } & FeedEvent1;
 export type FeedEvent1 =
   | {
+      commentId: CommentId;
+      page: CommentPage;
+      type: "comment.changed";
+    }
+  | {
       /**
-       * Identifier of the associated decision.
+       * Identifier of a decision.
        */
       decisionId: string;
       /**
@@ -835,13 +965,6 @@ export type FeedEvent1 =
       type: "members.changed";
     };
 /**
- * Identifier of a decision.
- *
- * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
- * via the `definition` "DecisionId".
- */
-export type DecisionId = string;
-/**
  * Identifier of a sidebar pin.
  *
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
@@ -912,7 +1035,7 @@ export type StepKind = "ok" | "now" | "todo";
  */
 export type DraftId = string;
 /**
- * Stable application code for a failed request.
+ * Stable application code for a failed request. 1.4.0 adds unauthorized (signed out, revoked, or the device token expired) and step_up_required (the command needs a fresh passkey). 1.7.0 adds unavailable (the hub cannot take this now, because it is updating). All three are reader-fallback values: a reader that does not know one keeps the response.
  *
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
  * via the `definition` "ErrorCode".
@@ -929,7 +1052,10 @@ export type ErrorCode =
   | "methodNotAllowed"
   | "internal"
   | "idempotencyKeyReused"
-  | "rateLimited";
+  | "rateLimited"
+  | "unauthorized"
+  | "step_up_required"
+  | "unavailable";
 /**
  * A change notification delivered to cockpit readers.
  *
@@ -937,6 +1063,11 @@ export type ErrorCode =
  * via the `definition` "Event".
  */
 export type Event =
+  | {
+      commentId: CommentId;
+      page: CommentPage;
+      type: "comment.changed";
+    }
   | {
       /**
        * Identifier of a decision.
@@ -1182,8 +1313,13 @@ export type FeedEvent2 = {
   seq: number;
 } & (
   | {
+      commentId: CommentId;
+      page: CommentPage;
+      type: "comment.changed";
+    }
+  | {
       /**
-       * Identifier of the associated decision.
+       * Identifier of a decision.
        */
       decisionId: string;
       /**
@@ -1612,6 +1748,13 @@ export type KnownTargetKind =
  */
 export type LabelKind = "question" | "request" | "done" | "decision" | "goalChange";
 /**
+ * Where the Manager runs.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "ManagerKind".
+ */
+export type ManagerKind = "window" | "session";
+/**
  * Audience allowed to receive a message in a topic.
  *
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
@@ -1740,6 +1883,20 @@ export type SearchKind = "topic" | "lane" | "person" | "decision" | "skill";
  */
 export type SearchState =
   "open" | "approved" | "declined" | "expired" | "new" | "ok" | "warn" | "bad" | "done" | "idle" | "next" | "parked";
+/**
+ * Engine running the lane's session.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "SessionEngine".
+ */
+export type SessionEngine = "claude" | "pty";
+/**
+ * Life cycle of a lane's session.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "SessionState".
+ */
+export type SessionState = "starting" | "idle" | "running" | "waiting" | "exited" | "failed";
 /**
  * Identifier of a runnable skill.
  *
@@ -2273,7 +2430,10 @@ export interface ApiError {
     | "methodNotAllowed"
     | "internal"
     | "idempotencyKeyReused"
-    | "rateLimited";
+    | "rateLimited"
+    | "unauthorized"
+    | "step_up_required"
+    | "unavailable";
   /**
    * Explanation specific to this request.
    */
@@ -2310,6 +2470,168 @@ export interface FieldError {
    * JSON Pointer to the field.
    */
   path: string;
+}
+/**
+ * A started link sign-in: what the Mac shows, and the secret it keeps to collect the answer.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "AppLink".
+ */
+export interface AppLink {
+  /**
+   * Six digits the person sees on both screens, to know the link they approve is this Mac's.
+   */
+  code: string;
+  /**
+   * A point in time with an RFC 3339 UTC offset.
+   */
+  expiresAt: string;
+  /**
+   * Identifier of this link sign-in.
+   */
+  linkId: string;
+  /**
+   * Kept by the Mac and sent to collect the answer. It is shown in this response and nowhere else.
+   */
+  secret: string;
+  /**
+   * The hub's page to open on a device that is signed in.
+   */
+  url: string;
+}
+/**
+ * The secret the Mac holds, to ask where its link sign-in stands.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "AppLinkCollect".
+ */
+export interface AppLinkCollect {
+  /**
+   * The secret from the start of this link sign-in.
+   */
+  secret: string;
+}
+/**
+ * The Mac asks to be signed in by a link: it names itself and receives a link to open on a device that is signed in.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "AppLinkRequest".
+ */
+export interface AppLinkRequest {
+  /**
+   * Name the person will see when they approve this Mac.
+   */
+  deviceName: string;
+  /**
+   * Install id of this Mac. The same id on a later sign-in replaces that Mac. Absent when the app has none.
+   */
+  installId?: string | null;
+}
+/**
+ * The answer to a collect: the state, and the device token once, in the answer that says approved.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "AppLinkState".
+ */
+export interface AppLinkState {
+  /**
+   * Where the link sign-in stands.
+   */
+  state: "waiting" | "approved" | "collected" | "denied" | "expired" | "cancelled";
+  /**
+   * The device token, only with `approved` and only once; null in every other answer.
+   */
+  token: AppToken | null;
+}
+/**
+ * The device token, the app endpoint it belongs to, and the hub's access policy.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "AppToken".
+ */
+export interface AppToken {
+  /**
+   * The app endpoint this token signs in.
+   */
+  endpointId: string;
+  policy: SessionPolicy;
+  /**
+   * Device token. It is shown in this response and nowhere else.
+   */
+  token: string;
+}
+/**
+ * The hub's access policy.
+ */
+export interface SessionPolicy {
+  /**
+   * How long a sign-in lasts.
+   */
+  stay: string;
+  /**
+   * How fresh a passkey check must be before a command.
+   */
+  stepUp: string;
+}
+/**
+ * The Mac's own sign-out: its device session has ended, now or before. Signing out again answers the same.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "AppSignOut".
+ */
+export interface AppSignOut {
+  /**
+   * Always true: the session this token named is over.
+   */
+  ok: boolean;
+}
+/**
+ * The sheet's step-up page for the session that asked.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "AppStepUp".
+ */
+export interface AppStepUp {
+  /**
+   * `<hub>/step-up/app?flow=<id>&state=<the app's state>`.
+   */
+  url: string;
+}
+/**
+ * The app's state, echoed on the step-up page and in its callback.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "AppStepUpRequest".
+ */
+export interface AppStepUpRequest {
+  /**
+   * State the app sent with the step-up.
+   */
+  state: string;
+}
+/**
+ * The one-time code from the sign-in sheet, its PKCE verifier, and the Mac's name.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "AppTokenRequest".
+ */
+export interface AppTokenRequest {
+  /**
+   * One-time code from the sign-in sheet.
+   */
+  code: string;
+  /**
+   * PKCE verifier for that code.
+   */
+  codeVerifier: string;
+  /**
+   * Name the app sent. The hub records the name the person approved on the sheet.
+   */
+  deviceName: string;
+  /**
+   * Install id of this Mac. The same id on a later sign-in replaces that Mac. Absent when the app has none.
+   */
+  installId?: string | null;
 }
 /**
  * Artwork for the cockpit.
@@ -3432,6 +3754,38 @@ export interface Money9 {
   currency: string;
 }
 /**
+ * An item as identified on its page.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "CommentItem".
+ */
+export interface CommentItem {
+  id: string;
+  kind: CommentItemKind;
+  /**
+   * The item's visible label when the comment was written.
+   */
+  label: string;
+}
+/**
+ * Words selected within a named text field on an item.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "CommentWords".
+ */
+export interface CommentWords {
+  /**
+   * Exclusive UTF-16 offset in the field.
+   */
+  end: number;
+  field: string;
+  quote: string;
+  /**
+   * Inclusive UTF-16 offset in the field.
+   */
+  start: number;
+}
+/**
  * Context supplied by a composer when sending a message.
  *
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
@@ -3554,9 +3908,18 @@ export interface TargetInput1 {
  */
 export interface CommandResult {
   /**
+   * Updated thread, present for a comment command.
+   */
+  comment?: CommentView | null;
+  /**
    * Events for this record.
    */
   events: FeedEvent[];
+  /**
+   * The link that lets the invited person sign in, present only in the answer to the access.invite that made it. The
+   * hub shows it once: a repeat of the command answers without it.
+   */
+  invitation?: InvitationLink | null;
   /**
    * Identifier of the associated lane.
    */
@@ -3573,6 +3936,38 @@ export interface CommandResult {
    * Receipt for this record.
    */
   receipt: Receipt | null;
+}
+/**
+ * A comment with its complete thread. The first message is the original comment.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "CommentView".
+ */
+export interface CommentView {
+  at: Timestamp;
+  author: Actor1;
+  id: CommentId;
+  messages: CommentMessage[];
+  page: CommentPage;
+  recipient: Actor1;
+  state: CommentState;
+  target: CommentTarget;
+  /**
+   * The selected field changed or disappeared since the comment was created.
+   */
+  wordsChanged: boolean;
+}
+/**
+ * One turn by a person or agent, in the order it was added to the thread.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "CommentMessage".
+ */
+export interface CommentMessage {
+  at: Timestamp;
+  author: Actor1;
+  id: CommentMessageId;
+  text: string;
 }
 /**
  * Message for this record.
@@ -3799,6 +4194,30 @@ export interface ThreadCard {
   title: string;
 }
 /**
+ * The link and the code that let an invited person sign in, shown once to the person who invited them.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "InvitationLink".
+ */
+export interface InvitationLink {
+  /**
+   * Six digits to read out when the link is passed on by voice.
+   */
+  code: string;
+  /**
+   * A point in time with an RFC 3339 UTC offset.
+   */
+  expiresAt: string;
+  /**
+   * The invitation this link belongs to.
+   */
+  invitationId: string;
+  /**
+   * The hub's pair page, with the invitation's token in the fragment (which a browser never sends to the hub).
+   */
+  url: string;
+}
+/**
  * Message for the cockpit.
  *
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
@@ -3969,6 +4388,16 @@ export interface Actor4 {
    * Word for this record.
    */
   word: string | null;
+}
+/**
+ * A page's comments, open first and newest first within each state.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "CommentsView".
+ */
+export interface CommentsView {
+  items: CommentView[];
+  page: CommentPage;
 }
 /**
  * Connection for the cockpit.
@@ -5394,6 +5823,13 @@ export interface GoalDecision {
    */
   approveLabel: string | null;
   /**
+   * Whether this reader may decide it, as on the decision's own page: the owner always may, a reader with full topic
+   * access may through a decision right assigned to them, and never a goal change. When false, show the decision as it
+   * stands and hide Approve and Undo. Added in 1.7.0: a writer of 1.6.0 sends none, and a reader then takes it as
+   * true, as 1.6.0 behaved. The hub refuses a decision this reader may not make either way.
+   */
+  canDecide?: boolean;
+  /**
    * Identifier of the associated decision.
    */
   decisionId: DecisionId | null;
@@ -5985,6 +6421,30 @@ export interface LaneAct {
   tone: "ink" | "quiet";
 }
 /**
+ * The session backing a lane, addressed through the cockpit session relay.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "LaneSession".
+ */
+export interface LaneSession {
+  /**
+   * Engine running the lane.
+   */
+  engine: "claude" | "pty";
+  /**
+   * Hub's identifier for the session host. The stand-in uses `local`.
+   */
+  host: string;
+  /**
+   * Identifier used by the session protocol.
+   */
+  sessionId: string;
+  /**
+   * Current life-cycle state.
+   */
+  state: "starting" | "idle" | "running" | "waiting" | "exited" | "failed";
+}
+/**
  * A work item and its record of progress. The lane's chat is shared with whoever works the lane.
  *
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
@@ -6105,6 +6565,10 @@ export interface LaneView {
    * Schedule that filed the lane, or null when it was not filed by one.
    */
   scheduleId: ScheduleId | null;
+  /**
+   * Live session or retained session record, or null if the lane has no session.
+   */
+  session: LaneSession | null;
   /**
    * Short for this record.
    */
@@ -6468,6 +6932,22 @@ export interface ManagerLane {
    * Topic name for this record.
    */
   topicName: string;
+}
+/**
+ * The Manager's own lane, as the hub's roster has it.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "ManagerRef".
+ */
+export interface ManagerRef {
+  /**
+   * Whether the Manager runs in a window or as a session.
+   */
+  kind: "window" | "session";
+  /**
+   * Identifier of a lane.
+   */
+  laneId: string;
 }
 /**
  * The Manager’s triage queue and shared resources.
@@ -7796,6 +8276,22 @@ export interface SeenMarker2 {
   at: Timestamp | null;
 }
 /**
+ * How long a sign-in lasts, and how fresh a passkey check must be before a command.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "SessionPolicy".
+ */
+export interface SessionPolicy1 {
+  /**
+   * How long a sign-in lasts.
+   */
+  stay: string;
+  /**
+   * How fresh a passkey check must be before a command.
+   */
+  stepUp: string;
+}
+/**
  * Editable cockpit preferences and decision rights.
  *
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
@@ -7950,6 +8446,10 @@ export interface SidebarView {
    * Kind word for this record.
    */
   kindWord: string;
+  /**
+   * The Manager's lane and where it runs. Added in 1.5.0; absent while the Manager has no lane.
+   */
+  manager?: ManagerRef | null;
   /**
    * Manager lanes for this record.
    */

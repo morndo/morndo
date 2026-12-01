@@ -5,7 +5,7 @@
 // whether or not the fleet is connected, and is sent meanwhile: a lane state event may wait for a menu to draw, and the
 // inventory never waits for it (review #11). A round ends once both are done. A failure there is logged and never stops
 // the loop.
-import { LIMITS, type AgentMessage, type Health } from "@morndo/protocol";
+import { LIMITS, type AgentMessage, type Health, type SessionSummary } from "@morndo/protocol";
 import type { Logger } from "./log.ts";
 import type { Inventory, Snapshot } from "./ops/inventory.ts";
 
@@ -23,12 +23,14 @@ export type EventLoopOptions = {
   pollMs?: number;
   healthMs?: number;
   onInventory?: (s: Snapshot) => void | Promise<void>;
+  sessions?: () => Promise<SessionSummary[] | { sessions: SessionSummary[]; omitted?: number }>;
 };
 
 export class EventLoops {
   #o: EventLoopOptions;
   #online = false;
   #sentVersion = -1;
+  #sessionsKey = "";
   #timers = new Set<NodeJS.Timeout>();
   #stopped = false;
 
@@ -75,11 +77,28 @@ export class EventLoops {
       try { await this.#o.onInventory?.(s); }
       catch (e) { this.#o.log.warn("acting on the inventory failed", e); }
     })();
-    if (this.#online && s.invVersion !== this.#sentVersion && this.#o.send({ v: 1, t: "ev.inventory", invVersion: s.invVersion, panes: s.panes })) {
+    let sessions: SessionSummary[] = [];
+    let omitted = 0;
+    try {
+      const listed = await this.#o.sessions?.() ?? [];
+      sessions = Array.isArray(listed) ? listed : listed.sessions;
+      omitted = Array.isArray(listed) ? 0 : listed.omitted ?? 0;
+    }
+    catch (e) { this.#o.log.warn("reading session lanes failed", e); }
+    const sessionsKey = JSON.stringify({ sessions, omitted });
+    if (this.#online && (s.invVersion !== this.#sentVersion || sessionsKey !== this.#sessionsKey)
+      && this.#o.send({
+        v: 1, t: "ev.inventory", invVersion: s.invVersion, panes: s.panes,
+        ...(sessions.length ? { sessions } : {}),
+        ...(omitted > 0 ? { sessionsOmitted: omitted } : {}),
+      })) {
       this.#sentVersion = s.invVersion;
+      this.#sessionsKey = sessionsKey;
     }
     await acting;
   }
+
+  pulse(): void { void this.#health(); }
 
   async #health(): Promise<void> {
     if (!this.#online) return;

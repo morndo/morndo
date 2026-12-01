@@ -315,6 +315,103 @@ export const MIGRATIONS: readonly Migration[] = [
       if (!hasColumn(db, "agent_tokens", "last_unbound_at")) db.exec("ALTER TABLE agent_tokens ADD COLUMN last_unbound_at INTEGER");
     },
   },
+  {
+    // The Mac app is its own endpoint (H3). It stores the passkey that approved it in approved_credential_id, and a
+    // distinct credential_id, so the phone that registered that passkey keeps the unique column login looks up.
+    version: 30,
+    name: "app devices: a Mac signed in through the sheet is its own endpoint and keeps the passkey that approved it",
+    compat: "additive",
+    up: db => {
+      if (!hasColumn(db, "endpoints", "kind")) db.exec("ALTER TABLE endpoints ADD COLUMN kind TEXT NOT NULL DEFAULT 'phone'");
+      if (!hasColumn(db, "endpoints", "approved_credential_id")) db.exec("ALTER TABLE endpoints ADD COLUMN approved_credential_id TEXT");
+    },
+  },
+  {
+    // The Mac's install id, so signing that Mac in again replaces it. Nullable: a phone has none, and an older hub's
+    // INSERT leaves it null.
+    version: 31,
+    name: "app install id: a later sign-in of the same Mac replaces that endpoint",
+    compat: "additive",
+    up: db => {
+      if (!hasColumn(db, "endpoints", "install_id")) db.exec("ALTER TABLE endpoints ADD COLUMN install_id TEXT");
+    },
+  },
+  {
+    // The text a re-send needs, and whether the last answer stored nothing, was a true maybe, or reached the session.
+    // A hub that stops during a hold still has the message. The row goes, and the text with it.
+    version: 32,
+    name: "manager deliveries: the text a restart needs to send again",
+    compat: "additive",
+    up: db => {
+      if (!hasColumn(db, "manager_deliveries", "body")) db.exec("ALTER TABLE manager_deliveries ADD COLUMN body TEXT");
+      if (!hasColumn(db, "manager_deliveries", "retry")) db.exec("ALTER TABLE manager_deliveries ADD COLUMN retry TEXT");
+      if (!hasColumn(db, "manager_deliveries", "ttl_ms")) db.exec("ALTER TABLE manager_deliveries ADD COLUMN ttl_ms INTEGER");
+    },
+  },
+  {
+    // A row that is still to be sent keeps its text. Once it is delivered or given up, the text goes and the row
+    // keeps the length and the hash (E9).
+    version: 33,
+    name: "manager deliveries: a finished row keeps the text's length and hash",
+    compat: "additive",
+    up: db => {
+      if (!hasColumn(db, "manager_deliveries", "body_len")) db.exec("ALTER TABLE manager_deliveries ADD COLUMN body_len INTEGER");
+      if (!hasColumn(db, "manager_deliveries", "body_digest")) db.exec("ALTER TABLE manager_deliveries ADD COLUMN body_digest TEXT");
+    },
+  },
+  {
+    version: 34,
+    name: "cockpit page comments, their conversation and pending deliveries",
+    compat: "additive",
+    up: db => db.exec(`
+      CREATE TABLE IF NOT EXISTS cockpit_comments (
+        id TEXT PRIMARY KEY,
+        page_key TEXT NOT NULL,
+        body TEXT NOT NULL,
+        worker_id TEXT,
+        worker_name TEXT,
+        source_hash TEXT,
+        resolved INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX IF NOT EXISTS cockpit_comments_page ON cockpit_comments(page_key);
+      CREATE TABLE IF NOT EXISTS cockpit_comment_messages (
+        position INTEGER PRIMARY KEY,
+        id TEXT NOT NULL UNIQUE,
+        comment_id TEXT NOT NULL REFERENCES cockpit_comments(id),
+        body TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS cockpit_comment_thread ON cockpit_comment_messages(comment_id, position);
+      CREATE TABLE IF NOT EXISTS cockpit_comment_commands (
+        key TEXT PRIMARY KEY,
+        fingerprint TEXT NOT NULL,
+        comment_id TEXT NOT NULL REFERENCES cockpit_comments(id),
+        position INTEGER NOT NULL,
+        resolved INTEGER NOT NULL,
+        words_changed INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS cockpit_comment_outbox (
+        message_id TEXT PRIMARY KEY REFERENCES cockpit_comment_messages(id),
+        endpoint_id TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS cockpit_comment_replies (
+        comment_id TEXT NOT NULL REFERENCES cockpit_comments(id),
+        fingerprint TEXT NOT NULL,
+        PRIMARY KEY (comment_id, fingerprint)
+      );
+    `),
+  },
+  {
+    version: 35,
+    name: "track comment anchor changes and pin Manager comment deliveries",
+    compat: "additive",
+    up: db => {
+      if (!hasColumn(db, "cockpit_comments", "words_changed")) db.exec("ALTER TABLE cockpit_comments ADD COLUMN words_changed INTEGER NOT NULL DEFAULT 0");
+      if (!hasColumn(db, "cockpit_comment_outbox", "direct_manager_id")) db.exec("ALTER TABLE cockpit_comment_outbox ADD COLUMN direct_manager_id TEXT");
+      if (!hasColumn(db, "manager_deliveries", "comment_target")) db.exec("ALTER TABLE manager_deliveries ADD COLUMN comment_target TEXT");
+    },
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

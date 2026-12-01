@@ -88,6 +88,12 @@ describe("lane.start", () => {
     expect(await until(() => argv("claude")?.length === 3)).toBe(true);
     expect(argv("claude")).toEqual(["claude", "--resume", SID]);
   });
+  it("starts plain claude with the permission mode it was given", async () => {
+    t.tmux("new-session", "-d", "-s", "main", "-n", "base", "sleep 600");
+    expect(await h.call("lane.start", { name: "moded", cwd: work, permissionMode: "acceptEdits" }, { key: "hub:ls-mode" })).toMatchObject({ ok: true });
+    expect(await until(() => argv("claude") !== null)).toBe(true);
+    expect(argv("claude")).toEqual(["claude", "--permission-mode", "acceptEdits"]);
+  });
   it("refuses a name already taken on this node (not executed, key freed), a bad cwd and free-form flags", async () => {
     t.tmux("new-session", "-d", "-s", "main", "-n", "api", "sleep 600");
     expect(await h.call("lane.start", { name: "api", cwd: work }, { key: "hub:ls4" })).toMatchObject({ ok: false, error: { code: "name_taken", executed: "no" } });

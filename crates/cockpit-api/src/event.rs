@@ -12,6 +12,12 @@ use crate::thread::Message;
 #[serde(tag = "type", rename_all_fields = "camelCase")]
 #[schemars(extend("$comment" = "cockpit-reader:tag:type"))]
 pub enum Event {
+    /// Re-read the comment and its page list after a state or thread change.
+    #[serde(rename = "comment.changed")]
+    CommentChanged {
+        comment_id: crate::CommentId,
+        page: crate::CommentPage,
+    },
     #[serde(rename = "decision.changed")]
     DecisionChanged {
         /// Identifier of the associated decision.

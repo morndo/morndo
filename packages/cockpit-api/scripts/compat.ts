@@ -1,4 +1,4 @@
-// Compare the current contract to the immutable baseline for its major version.
+// Compare the current contract to its immutable major baseline and, when supplied, the base revision.
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
@@ -50,6 +50,21 @@ function branchKey(shape: Shape): string {
   if (shape.enum) return `enum:${typeKey(shape.type)}`;
   if (shape.$ref) return `ref:${shape.$ref}`;
   return `type:${typeKey(shape.type)}`;
+}
+
+// Response fields that earlier minors (1.1 to 1.6) added as required, before this check looked at older writers. A
+// 1.0 writer sends none of them. They are frozen as they are: a field added in a minor from now on may not join this
+// list, it must be optional (with a decoding default where a reader needs one).
+const addedRequiredBeforeTheCheck = new Set([
+  "BriefDecision.canDecide", "DecisionView.canDecide", "QueueItem.canDecide",
+  'Event/tag:"guardrail.breached".guardrailId', 'FeedEvent/tag:"guardrail.breached".guardrailId',
+  "MadeRecordView.checks", "ManagerView.schedules", "Receipt.groupLaneIds",
+  "SharedResource.laneIds", "SharedResource.order", "SharedResource.writers", "SharedResource.readers",
+]);
+
+/** A property that may be null: a `Present` field. Not held to this rule: Rust's `Present` reads an absent field as null. */
+function nullable(shape: Shape | undefined): boolean {
+  return Boolean(shape?.anyOf?.some(item => item.type === "null")) || (Array.isArray(shape?.type) && shape.type.includes("null"));
 }
 
 function reachable(defs: Contract["$defs"], root: string): Set<string> {
@@ -137,21 +152,26 @@ function compareRoutes(released: OpenApi, current: OpenApi): string[] {
   return failures;
 }
 
-function checkBaseline(ref: string, path: string, current: URL): void {
-  const git = (args: string[]) => spawnSync("git", args, { encoding: "utf8" });
-  const revision = git(["rev-parse", "--verify", "--end-of-options", ref + "^{commit}"]);
+function baseRevision(ref: string): string {
+  const revision = spawnSync("git", ["rev-parse", "--verify", "--end-of-options", ref + "^{commit}"], { encoding: "utf8" });
   if (revision.status !== 0) throw new Error("Could not read baseline revision");
-  const tracked = git(["ls-tree", "--name-only", revision.stdout.trim(), "--", path]);
+  return revision.stdout.trim();
+}
+
+function fileAt(revision: string, path: string): string | undefined {
+  const tracked = spawnSync("git", ["ls-tree", "--name-only", revision, "--", path], { encoding: "utf8" });
   if (tracked.status !== 0) throw new Error("Could not inspect baseline revision");
-  // A baseline is released once the base revision (the PR's base, or the previous push) holds it; before that it may
-  // still be rewritten on its branch. A released baseline never changes within its major version.
-  const references = new Set(tracked.stdout.trim() ? [revision.stdout.trim()] : []);
-  const bytes = readFileSync(current, "utf8");
-  for (const version of references) {
-    const previous = git(["show", `${version}:${path}`]);
-    if (previous.status !== 0 || previous.stdout !== bytes) {
-      throw new Error(`${path} changed within its major version`);
-    }
+  if (!tracked.stdout.trim()) return undefined;
+  const file = spawnSync("git", ["show", `${revision}:${path}`], { encoding: "utf8" });
+  if (file.status !== 0) throw new Error(`Could not read ${path} at the baseline revision`);
+  return file.stdout;
+}
+
+function checkBaseline(revision: string, path: string, current: URL): void {
+  // A baseline is immutable once the base revision holds it.
+  const previous = fileAt(revision, path);
+  if (previous !== undefined && previous !== readFileSync(current, "utf8")) {
+    throw new Error(`${path} changed within its major version`);
   }
 }
 
@@ -195,6 +215,12 @@ function compare(released: Contract, current: Contract, routes: OpenApi): string
       for (const field of next.required ?? []) if (!old.required?.includes(field)) fail(`${path}.${field}`, "new required input");
     } else {
       for (const field of old.required ?? []) if (!next.required?.includes(field)) fail(`${path}.${field}`, "response field became optional");
+      // The other direction: a reader of this version decodes what an older 1.x writer sent, which has no such field.
+      // A field added in a minor is optional (a decoding default may stand for it), never required.
+      for (const field of next.required ?? []) {
+        const shape = next.properties?.[field];
+        if (!old.required?.includes(field) && !nullable(shape) && !addedRequiredBeforeTheCheck.has(`${path}.${field}`)) fail(`${path}.${field}`, "new required response field (an older writer does not send it)");
+      }
     }
     for (const [field, shape] of Object.entries(old.properties ?? {})) {
       const replacement = next.properties?.[field];
@@ -255,22 +281,35 @@ try {
   const baselineUrl = new URL(`../schema/released/${major}.json`, import.meta.url);
   const baselineRoutes = new URL(`../schema/released/${major}.openapi.json`, import.meta.url);
   const ref = options.get("--base-ref");
-  if (ref) {
-    checkBaseline(ref, `packages/cockpit-api/schema/released/${major}.json`, baselineUrl);
-    checkBaseline(ref, `packages/cockpit-api/schema/released/${major}.openapi.json`, baselineRoutes);
+  const revision = ref ? baseRevision(ref) : undefined;
+  if (revision) {
+    checkBaseline(revision, `packages/cockpit-api/schema/released/${major}.json`, baselineUrl);
+    checkBaseline(revision, `packages/cockpit-api/schema/released/${major}.openapi.json`, baselineRoutes);
   }
+
   const baseline = read(baselineUrl);
-  const readRoutes = (path: string | URL) => JSON.parse(readFileSync(path, "utf8")) as OpenApi;
-  const releasedRoutes = readRoutes(baselineRoutes);
-  const issues = [
-    ...compare(baseline, current, releasedRoutes),
-    ...compareRoutes(releasedRoutes, readRoutes(options.get("--current-openapi") ?? new URL("../schema/cockpit.openapi.json", import.meta.url))),
-  ];
+  const routeDocument = options.get("--current-openapi") ?? new URL("../schema/cockpit.openapi.json", import.meta.url);
+  const currentRoutes = JSON.parse(readFileSync(routeDocument, "utf8")) as OpenApi;
+  const releasedRoutes = JSON.parse(readFileSync(baselineRoutes, "utf8")) as OpenApi;
+  const issues = [...compare(baseline, current, releasedRoutes), ...compareRoutes(releasedRoutes, currentRoutes)];
+  let comparedVersion = baseline["x-contract-version"];
+  if (revision) {
+    const previousSchema = fileAt(revision, "packages/cockpit-api/schema/cockpit.schema.json");
+    const previous = previousSchema ? JSON.parse(previousSchema) as Contract : undefined;
+    if (previous?.$id === current.$id) {
+      const previousOpenApi = fileAt(revision, "packages/cockpit-api/schema/cockpit.openapi.json");
+      if (!previousOpenApi) throw new Error("Missing cockpit.openapi.json at the baseline revision");
+      const previousRoutes = JSON.parse(previousOpenApi) as OpenApi;
+      issues.push(...compare(previous, current, previousRoutes), ...compareRoutes(previousRoutes, currentRoutes));
+      comparedVersion = previous["x-contract-version"];
+    }
+  }
+
   if (issues.length) {
-    console.error(issues.join("\n"));
+    console.error([...new Set(issues)].join("\n"));
     process.exitCode = 1;
   } else {
-    console.log(`Cockpit schema ${current["x-contract-version"]} is compatible with ${baseline["x-contract-version"]}.`);
+    console.log(`Cockpit schema ${current["x-contract-version"]} is compatible with ${comparedVersion}.`);
   }
 } catch (error) {
   console.error(error instanceof Error ? error.message : error);

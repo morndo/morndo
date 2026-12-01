@@ -140,6 +140,10 @@ const makeHome = (o: { install?: boolean } = {}): string => {
   chmodSync(join(vdir, "install.json"), 0o444);
   for (const dir of dirsDeepestFirst(vdir)) chmodSync(dir, 0o555);
   symlinkSync(A, join(updaterPaths(home).releases, "current"));
+  // The launcher link an install writes into ~/.local/bin, through current.
+  const binDir = join(home, ".local/bin");
+  mkdirSync(binDir, { recursive: true, mode: 0o700 });
+  symlinkSync("../share/morndo-releases/current/bin/morndo", join(binDir, "morndo"));
 
   // A machine the updater updated once: update.db holds A's own record, so the doctor can re-verify it (§8.1).
   const paths = updaterPaths(home);

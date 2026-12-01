@@ -4,8 +4,7 @@ import type { ApiError, ErrorCode, FieldError } from "@morndo/cockpit-api";
 export const BASE = "/api/cockpit";
 
 interface Operation {
-  responses: { "200"?: { content: { "application/json"?: { schema: { $ref: string } } } } };
-  "x-websocket-message"?: { $ref: string };
+  responses: { "101"?: object; "200"?: { content: { "application/json"?: { schema: { $ref: string } } } } };
 }
 
 const document = JSON.parse(readFileSync(new URL("../../../packages/cockpit-api/schema/cockpit.openapi.json", import.meta.url), "utf8")) as {
@@ -32,6 +31,9 @@ export function definitionFor(operation: Operation): string | undefined {
 
 const problems = {
   badRequest: [400, "Bad request"],
+  // Only the opt-in auth mode (auth.ts) answers these two.
+  unauthorized: [401, "Unauthorized"],
+  step_up_required: [403, "Step up required"],
   notFound: [404, "Not found"],
   forbidden: [403, "Forbidden"],
   conflict: [409, "Conflict"],
@@ -43,6 +45,8 @@ const problems = {
   rateLimited: [429, "Too many requests"],
   idempotencyKeyReused: [422, "Idempotency key reused"],
   internal: [500, "Internal error"],
+  // Only the test control `/__hold` makes the stand-in answer this one: a hub that is updating.
+  unavailable: [503, "Unavailable"],
 } as const satisfies Partial<Record<ErrorCode, readonly [number, string]>>;
 
 export class Problem extends Error {

@@ -11,7 +11,7 @@
 // through the executor. So the table reaches both late, through closures over the two made just below it, by the time an
 // op runs.
 import type Database from "better-sqlite3";
-import { combineSessions, engineSessionRegistry, sessionRegistry, stampServer, tmuxAdapter, type PaneLock, type PanePids, type SessionSource, type Tmux } from "@morndo/node-ops";
+import { combineSessions, engineSessionRegistry, nodeSessions, stampServer, tmuxAdapter, type PaneLock, type PanePids, type SessionSource, type Tmux } from "@morndo/node-ops";
 import type { Delivery } from "@morndo/protocol";
 import type { Flight } from "@morndo/service-kit";
 import type { AgentConfig } from "../config.ts";
@@ -21,6 +21,7 @@ import { DeliveryStore } from "../deliveries/store.ts";
 import { agentPaneView, agentTranscripts, draftSaver } from "../deliveries/views.ts";
 import type { Logger } from "../log.ts";
 import { agentPaths } from "../paths.ts";
+import { SessionDaemon, sessionsPermitted } from "../sessions/daemon.ts";
 import { killOnce, wallClock, type TestHooks } from "../test-hooks.ts";
 import { DoneKeys } from "./done-keys.ts";
 import { OpExecutor } from "./executor.ts";
@@ -28,7 +29,7 @@ import { Inventory } from "./inventory.ts";
 import type { LaneWaits } from "./lane-ops.ts";
 import type { GuardInput } from "./pane-ops.ts";
 import { jobOps, type JobControl } from "./job-ops.ts";
-import { buildOps, claudeDir, enginesSessionsDir, enginesTranscriptsDir } from "./table.ts";
+import { buildOps, enginesSessionsDir, enginesTranscriptsDir } from "./table.ts";
 import type { CommandRunner } from "./update-ops.ts";
 import { panePidsOf } from "./tmux-panes.ts";
 import { TranscriptTitles } from "./transcript-titles.ts";
@@ -46,6 +47,7 @@ export type OpsRuntime = {
   deliverer: Deliverer;
   panes: PaneView;                                        // the deliverer's view of the lanes
   bindJobs(control: JobControl): void;
+  sessiond: SessionDaemon;
 };
 
 export type RuntimeOptions = {
@@ -76,7 +78,7 @@ export function createOpsRuntime(o: RuntimeOptions): OpsRuntime {
   // found inside its pane, so the registry reads the panes' process ids as the inventory last listed them.
   const panePids = (): PanePids => panePidsOf(inventory.last().rows);
   const engines = engineSessionRegistry(enginesSessionsDir(config.home), { transcripts: enginesTranscriptsDir(config.home) });
-  const registry = combineSessions(sessionRegistry(claudeDir(config.home)), engines, panePids);
+  const registry = combineSessions(nodeSessions(config.home), engines, panePids);
   // topic and lastPrompt (RECONCILIATION.md ruling 13): each session's transcript, found through the same registry.
   const titles = new TranscriptTitles(sessionId => registry.transcriptPath(sessionId));
   const inventory = new Inventory({
@@ -89,8 +91,15 @@ export function createOpsRuntime(o: RuntimeOptions): OpsRuntime {
   const tmux = tmuxAdapter({ socket: config.policy.tmuxSocket, session: config.policy.session });
   const deliveries = new DeliveryStore(o.db, now, config.node, o.walSync);
   const panes = agentPaneView({ inventory, tmux });
+  const sessiond = new SessionDaemon({
+    node: config.node, home: config.home, stateDir: paths.stateDir, log: o.log,
+    protected: config.policy.protected, reads: sessionsPermitted(config.policy.ops),
+    windows: () => inventory.last().rows.map(r => r.window),
+    ...(config.policy.sessiond !== undefined ? { sessiond: config.policy.sessiond } : {}),
+    ...(config.policy.lanesRoot !== undefined ? { lanesRoot: config.policy.lanesRoot } : {}),
+  });
   const ops = buildOps({
-    config, paths, db: o.db, doneKeys, inventory, inbox, registry, now, tmux, panes,
+    config, paths, db: o.db, doneKeys, inventory, inbox, registry, now, tmux, panes, sessiond,
     deliverer: () => deliverer, send: req => executor.handle(req),
     ...(guard ? { guard } : {}), ...(o.lock ? { lock: o.lock } : {}), ...(o.laneWaits ? { laneWaits: o.laneWaits } : {}),
     ...(o.runCommand ? { runCommand: o.runCommand } : {}),
@@ -105,10 +114,11 @@ export function createOpsRuntime(o: RuntimeOptions): OpsRuntime {
   const deliverer = new Deliverer({
     store: deliveries, executor, panes, transcripts: agentTranscripts(sessionId => registry.transcriptPath(sessionId)),
     now, emit: o.emitDelivery ?? (() => {}), log: o.log, hooks,
+    sessionFor: lane => sessiond.sessionNamed(lane),
     stash: { lanes: config.policy.draftStash.lanes, afterMs: config.policy.draftStash.afterMin * 60_000, save: draftSaver(paths.draftsDir) },
   });
   return {
-    inventory, doneKeys, inbox, registry, executor, now, tmux, deliveries, deliverer, panes,
+    inventory, doneKeys, inbox, registry, executor, now, tmux, deliveries, deliverer, panes, sessiond,
     bindJobs: control => { Object.assign(ops, jobOps(control)); },
   };
 }

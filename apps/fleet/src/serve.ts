@@ -9,7 +9,7 @@ import type Database from "better-sqlite3";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { DEFAULT_SOAK_MINUTES } from "@morndo/domain";
-import type { Delivery, Health, Pane } from "@morndo/protocol";
+import { CAP_SESSIONS, type Delivery, type Health, type Pane } from "@morndo/protocol";
 import { Flight, HoldWatch, RevocationJournal, assertLocalDisk, holdFile, productBuild } from "@morndo/service-kit";
 import { workerSocketOf, type FleetConfig } from "./config.ts";
 import { Audit } from "./adapters/audit.ts";
@@ -24,11 +24,13 @@ import { NodesStore } from "./adapters/nodes-store.ts";
 import { OutboxStore } from "./adapters/outbox-store.ts";
 import type { BucketConfig } from "./adapters/rate-limit.ts";
 import { clearStaleSocket, prepareSocketDir } from "./adapters/socket-dir.ts";
+import { ManagerHoldsStore } from "./adapters/manager-holds-store.ts";
 import { StickyLanesStore } from "./adapters/sticky-lanes-store.ts";
 import { StoreSeqsStore } from "./adapters/store-seqs.ts";
 import { RolloutsStore } from "./adapters/rollouts-store.ts";
 import { startAgentEndpoint } from "./adapters/agent-endpoint.ts";
 import { Connections } from "./application/connections.ts";
+import { SessionLanes } from "./application/session-lanes.ts";
 import { Deliveries } from "./application/deliveries.ts";
 import { JobMirror, NOTICE_RETRY_MS } from "./application/job-mirror.ts";
 import { JobsStore } from "./adapters/jobs-store.ts";
@@ -152,16 +154,19 @@ export async function startFleet(config: FleetConfig, o: FleetOptions = {}): Pro
     }
   });
   const deliveries = new Deliveries({
-    store: new LaneDeliveriesStore(db), sticky: new StickyLanesStore(db), stickyLanes: config.stickyLanes, lanes, connections, audit, events, log, now,
+    store: new LaneDeliveriesStore(db), sticky: new StickyLanesStore(db), stickyLanes: config.stickyLanes, lanes, connections,
+    holds: new ManagerHoldsStore(db), audit, events, log, now,
   });
   // Per node, the pane of each window that runs a session of the agent CLI now, by worker ID: the lane watch nudges only
   // those, at that pane. A window with two such panes is nudged at neither (null).
   const sessions = new Map<string, Map<string, string | null>>();
   events.subscribe(e => {
     if (e.t !== "inventory") return;
-    const panes = (e.body as { panes: Pane[] }).panes;
+    const body = e.body as { panes: Pane[]; sessions?: { title: string; laneId: string }[] };
+    const panes = body.panes;
     identity.observe(panes);
-    lanes.inventory(e.node, panes);
+    const listed = Array.isArray(body.sessions) ? body.sessions.filter(s => typeof s?.title === "string" && typeof s?.laneId === "string") : [];
+    lanes.inventory(e.node, panes, listed);
     deliveries.inventory(e.node, panes);
     const running = new Map<string, string | null>();
     for (const p of panes) if (p.sessionId !== undefined) running.set(p.window, running.has(p.window) ? null : p.workerId);
@@ -192,6 +197,11 @@ export async function startFleet(config: FleetConfig, o: FleetOptions = {}): Pro
   events.subscribe(e => { if (e.t === "inventory") laneWatch.panes(e.node, (e.body as { panes: Pane[] }).panes); });
   laneEvents.watchWith(laneWatch);
   events.subscribe(e => { if (e.t === "delivery") laneEventsPush.delivery(e.body as Delivery); });
+  const sessionLanes = new SessionLanes(
+    (node, m) => connections.sendTo(node, m),
+    node => connections.capsOf(node).includes(CAP_SESSIONS),
+    message => log.warn(message),
+  );
   const router = new Router({ connections, lanes, audit, log });
   const flight = new Flight();
   const watch = new HoldWatch({
@@ -250,7 +260,7 @@ export async function startFleet(config: FleetConfig, o: FleetOptions = {}): Pro
   });
   runs = laneRuns;
   const agents = startAgentEndpoint({
-    host: config.listen.host, port: config.listen.port, deps: { connections, nodes, audit, fleetKey: key, hooks: intake, deliveries, jobs, log, rollouts, build },
+    host: config.listen.host, port: config.listen.port, deps: { connections, nodes, audit, fleetKey: key, hooks: intake, deliveries, jobs, log, rollouts, build, sessionLanes },
     ...(o.agentLimits ? { limits: o.agentLimits } : {}), ...(o.handshakeLimits ? { handshakeLimits: o.handshakeLimits } : {}),
     ...(o.handshakeMs === undefined ? {} : { handshakeMs: o.handshakeMs }),
   });
@@ -258,7 +268,7 @@ export async function startFleet(config: FleetConfig, o: FleetOptions = {}): Pro
   try {
     await agents.ready;
     api = await startClientApi(config.socketPath, {
-      router, connections, lanes, nodes, audit, events, deliveries, laneEvents, laneWatch, jobs, runs: laneRuns, rollouts,
+      router, connections, lanes, nodes, audit, events, deliveries, laneEvents, laneWatch, jobs, runs: laneRuns, rollouts, sessionLanes,
       worker: { socketPath: worker.path, scope: { protectedLanes: new Set(worker.protectedLanes), startNodes: new Set(worker.startNodes) }, identity },
       rolloutAuthority: o.rolloutAuthority
         ?? (config.principalKey !== undefined
@@ -271,6 +281,7 @@ export async function startFleet(config: FleetConfig, o: FleetOptions = {}): Pro
   } catch (e) {
     watch.stop();
     updaterWatch.stop();
+    sessionLanes.stop();
     await agents.close();
     intake.stop();
     db.close();

@@ -4,6 +4,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { type AccountProfile, type ProofMode, type Task } from "@morndo/domain";
 import type { RunView, Transcriber, TranscriberProbe } from "@morndo/protocol";
+import type { RevocationJournal } from "@morndo/service-kit";
 import type { Liveness } from "@morndo/domain";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -77,7 +78,20 @@ export type InProcessHub = {
 // `orphans`: the to do tasks the board frame flags as waiting for a lane the fleet no longer lists (B2; default none),
 // as the projector would flag them.
 export async function startInProcessHub(o: {
-  limits?: Limits; heartbeatMs?: number; now?: () => number; observation?: ObservationService;
+  limits?: Limits; heartbeatMs?: number; cockpitPingMs?: number; now?: () => number; observation?: ObservationService;
+  // `passkeys`: the ceremony adapter (a test's own). Absent: the fake that accepts every ceremony.
+  passkeys?: Passkeys;
+  // `journal`: the revocation journal, built on this hub's store (a test's own). Absent: nothing is journalled.
+  journal?: (store: Store) => RevocationJournal;
+  requireProxyIdentity?: boolean; principalLogin?: string | null; managerWindow?: string;
+  // `officeName`: MORNDO_OFFICE_NAME for this hub. Absent, or null: unset, so the workspace uses the host name and me is You.
+  officeName?: string | null;
+  // `fleetSocket`: this hub's fleet, the absolute path MORNDO_FLEET_SOCKET is for the process. A test with a fleet
+  // passes it, and it is set on the config. Without one, the property stays off the config.
+  fleetSocket?: string;
+  // `deferNotificationBoard`: skip the empty first board. A test that polls and then takes that look itself, as the
+  // process does after its first poll, passes true. The default still takes the empty board, so a later decision pushes.
+  deferNotificationBoard?: boolean;
   profiles?: () => ReadonlyMap<string, AccountProfile>;
   // S3 (plan 4.5 item 4): where a lane runs, as main.ts reads it from the fleet's lane list (a test's own).
   laneNode?: (lane: string) => string | null;
@@ -116,18 +130,29 @@ export async function startInProcessHub(o: {
   // No identity required, so callers can differ by header; the gate itself is tested elsewhere.
   const config: Config = {
     dataDir: dir, port: 0, origin: ORIGIN, rpId: "hub.example.test", rpName: "Morndo",
-    requireProxyIdentity: false, principalLogin: null, tmuxSocket: null, tmuxSession: null, claudeDir: null, webDir: web, officeName: null, pollMs: 1000, quietAfterMs: 1000,
-    managerWindow: "manager", ledgerPath: null, poolUsageFile: null, paneLock: null, vnc: null, filesDir: join(dir, "files"), inboxDir: join(dir, "inbox"),
+    requireProxyIdentity: o.requireProxyIdentity ?? false, principalLogin: o.principalLogin ?? null, tmuxSocket: null, tmuxSession: null, claudeDir: null, webDir: web, officeName: o.officeName ?? null, pollMs: 1000, quietAfterMs: 1000,
+    managerWindow: o.managerWindow ?? "manager", ledgerPath: null, poolUsageFile: null, paneLock: null, vnc: null, filesDir: join(dir, "files"), inboxDir: join(dir, "inbox"),
     ...(o.readingsGate ? { usageReadingsGate: o.readingsGate } : {}),
+    ...(o.fleetSocket ? { fleetSocket: o.fleetSocket } : {}),
   };
   let n = 0;
-  const passkeys: Passkeys = {
+  const passkeys: Passkeys = o.passkeys ?? {
     registrationOptions: async () => ({ challenge: `reg-${++n}` }) as never,
     verifyRegistration: async () => ({ credential: { id: `cred-${++n}`, publicKey: new Uint8Array([1]), counter: 1, transports: [] }, userVerified: true }),
     authenticationOptions: async () => ({ challenge: `auth-${++n}` }) as never,
-    verifyAuthentication: async () => ({ userVerified: true, newCounter: ++n }),
+    verifyAuthentication: async (response: unknown, expected: string) => {
+      const raw = (response as { response?: { clientDataJSON?: string } }).response?.clientDataJSON;
+      if (typeof raw === "string" && raw.length > 0) {
+        let challenge = "";
+        try { challenge = (JSON.parse(Buffer.from(raw, "base64url").toString("utf8")) as { challenge?: string }).challenge ?? ""; }
+        catch { challenge = ""; }
+        if (challenge !== expected) return null;
+      }
+      return { userVerified: true, newCounter: ++n };
+    },
   };
-  const access = new AccessService(store, passkeys, o.now);
+  const journal = o.journal?.(store);
+  const access = new AccessService(store, passkeys, o.now, journal);
   // `manager`: the manager's window, if it has one; `typed`: each pane a send typed into, in order.
   const tmux = { listWorkers: async () => [], capture: async () => null, captureMany: async () => new Map<string, string | null>(), send: async (pane: string) => { o.typed?.push(pane); return { problem: null, typedAt: Date.now() }; } };
   const watch: Watch = o.watch ?? { workers: () => [], history: () => [], openQuestions: () => [], screen: () => undefined };
@@ -154,7 +179,7 @@ export async function startInProcessHub(o: {
     decisionSettleMs: 0, store, ...(o.now ? { now: o.now } : {}),
     send: async (s, payload) => { pushes.push({ endpoint: s.endpoint, payload: JSON.parse(payload.toString()) as unknown }); return { status: 201 }; },
   });
-  notifications.board([]);
+  if (!o.deferNotificationBoard) notifications.board([]);
   access.onLinked(() => notifications.linked());
   const vapid = loadOrCreateVapid(dir, "mailto:test@example.test");
   // ADR-0015: the board, with the lanes a test's observation lists (none by default). `liveness`: a merge's liveness as
@@ -203,7 +228,7 @@ export async function startInProcessHub(o: {
     }) : null,
     transcription,
     signin: o.signin ?? null,
-    ...(o.limits ? { limits: o.limits } : {}), ...(o.heartbeatMs ? { heartbeatMs: o.heartbeatMs } : {}), ...(o.now ? { now: o.now } : {}),
+    ...(o.limits ? { limits: o.limits } : {}), ...(o.heartbeatMs ? { heartbeatMs: o.heartbeatMs } : {}), ...(o.cockpitPingMs !== undefined ? { cockpitPingMs: o.cockpitPingMs } : {}), ...(o.now ? { now: o.now } : {}),
   });
   await http.ready;
   const base = `http://127.0.0.1:${(http.server.address() as AddressInfo).port}`;

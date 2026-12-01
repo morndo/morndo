@@ -2,6 +2,16 @@
 
 **Phase: design, 2026-11-17. No product code.** This replaces the Slack-style desktop of [ADR-0006](../../adr/0006-slack-style-desktop-client.md) once it is decided. The target after the design is a native Mac app; its decision record comes with the proof of concept, not before.
 
+The hub now serves the first cockpit routes from its own records: `GET /api/cockpit/workspace`, `/sidebar`, `/lanes/{id}`, `/brief`, `/decisions`, `/models` and `/skills`, `WS /api/cockpit/feed`, and `POST /api/cockpit/actions` (refused until a command is supported). A thread or a decision by id is 404. Those answers follow `packages/cockpit-api`.
+
+Contract 1.4.0 adds two error codes, `unauthorized` and `step_up_required`, the token exchange and the step-up start, on the major-1 snapshot (`schema/released/1.json` stays the baseline; both codes are reader-fallback enum values). The Mac's sign-in sheet is the web app's `/pair/app` page.
+
+Contract 1.5.0 adds an optional `manager` to the sidebar: the Manager's lane id and whether it runs as a `window` or a `session` (a reader-fallback enum), from the hub's roster. It is absent while the Manager has no lane.
+
+Contract 1.6.0 adds [page comments](comments.md): comments on an item, on words in an item's text or on a section of a page, their threads with the agent's answers, and `comment.changed` feed events. A comment goes to the agent working on the item, also when a person leads its lane, and to the Manager only when no agent works on it.
+
+Contract 1.7.0 is additive over 1.6.0. The error code `unavailable` (503 with `Retry-After`) is what a hub answers a write while it updates: the same request is sent again with the same key after the wait, at most five seconds each and a minute in all; on the session relay the same is JSON-RPC -32053 (and -32052 for a step-up). `CommandResult.invitation` carries the link and code of a new invitation, once. The link sign-in routes (`POST /auth/link`, `POST /auth/link/{id}/collect`) start a Mac's sign-in from a device that is signed in. `GoalDecision.canDecide` says whether this reader may decide what Needs you shows; the Mac offers Undo only then. It is optional on the wire, so a 1.6.0 writer's `TopicView` still decodes: a reader takes an absent `canDecide` as true (Approve and Undo shown, as in 1.6.0), and the hub refuses a decision the reader may not make either way. A field a later minor adds is never required: `packages/cockpit-api/scripts/compat.ts` fails when a 1.x reader's schema requires a response field that an older 1.x writer's schema did not. The stand-in's test controls: `POST` and `DELETE /__hold`, and in auth mode `POST /__auth/link-approve`.
+
 Open the mockups in any browser. Each is one self-contained file:
 
 | File | What it shows |

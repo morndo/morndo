@@ -22,6 +22,10 @@ const OPS: Record<OpName, "client" | "agent"> = {
   // updates §5.4: the control plane asks a node to move to a Version. A client's ask (the hub's board sends it);
   // Connections refuses it without CAP_UPDATE, above the control plane's own Version (RL11) or on a halted Rollout (RL12).
   "update.apply": "client",
+  "session.create": "client", "session.list": "client", "session.get": "client", "session.send": "client", "session.answer": "client",
+  "session.interrupt": "client", "session.stop": "client", "session.restart": "client", "session.remove": "client",
+  "session.setModel": "client", "session.setPermissionMode": "client", "session.history": "client", "session.item": "client",
+  "session.action": "client", "session.input": "client", "session.resize": "client",
 };
 const FIELDS = new Set(["node", "workerId", "lane", "op", "args", "key", "timeoutMs"]);
 // A client's namespace, a colon, then printable ASCII (spec 5.3: keys are namespaced by client, e.g. "hub:", "kira:"):

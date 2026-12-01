@@ -1,12 +1,15 @@
 import { readerCopy } from "./viewer-copy.ts";
-import { createHash } from "node:crypto";
-import { loadFixtures } from "@morndo/cockpit-api";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import {
+  commentItemSource, commentPageFromQuery, commentPageKey, commentWordsText, compareComments,
+  loadFixtures, validCommentSelection, type CommentCommand, type CommentPageView,
+} from "@morndo/cockpit-api";
 import type {
-  AccessView, Actor, ApiError, Ask, Attachment, BriefView, Command, CommandResult, DailyLimit,
+  AccessView, Actor, ApiError, Ask, Attachment, BriefView, Command, CommandResult, CommentPage, CommentView, CommentsView, DailyLimit,
   DecisionQueueView, DecisionView, DraftsView, Event, Forecast, GoalChange, GuardrailChange, HistoryEntry, HistoryPage, LabelKind, LaneAct,
-  LaneView, MadeRecordView, ManagerView, MeasuredValue, MembersView, Message, MessageAudience, ModelId, ModelsView, OvernightAction, PullsView, Receipt,
-  RecentView, Report, SearchView, SettingsView, SidebarView, SkillsView, SpotCheck, Target, Theme, ThemePatch, ThreadView,
-  TopicView, UsageView, WorkspaceView,
+  LaneSession, LaneView, MadeRecordView, ManagerView, MeasuredValue, MembersView, Message, MessageAudience, ModelId, ModelsView, OvernightAction, PullsView, Receipt,
+  RecentView, Report, SearchView, SessionEngine, SessionState, SettingsView, SidebarView, SkillsView, SpotCheck, Target, Theme, ThemePatch, ThreadView,
+  InvitationLink, TopicView, UsageView, WorkspaceView,
 } from "@morndo/cockpit-api";
 import { artwork } from "./artwork.ts";
 import { measuredNumber, readGoalRequest, type GoalAsk, type TopicFact } from "./goal-ask.ts";
@@ -58,11 +61,21 @@ type FileOptions = {
   leadId?: string | null;
   attachment?: Attachment | null;
   model?: ModelId | null;
+  engine?: SessionEngine | null;
   fromChat?: boolean;
   route?: boolean;
   authorize?: HistoryAction["authorize"];
 };
 type Preferences = Pick<SettingsView, "theme" | "chatMode" | "layout" | "briefsPerDay" | "interruptOnlyUrgent">;
+const SESSION_STANDING = {
+  starting: ["new", "Starting", "The session is starting."],
+  idle: ["idle", "Idle", "The session is ready for a message."],
+  running: ["ok", "Working", "The session is running."],
+  waiting: ["warn", "Waiting", "An action in the session needs an answer."],
+  exited: ["idle", "Stopped", "The session has ended. Restart to continue."],
+  failed: ["bad", "Failed", "The session could not start."],
+} as const satisfies Record<SessionState, readonly [LaneView["state"], string, string]>;
+
 type FileResult = { lane: LaneView; receipt: Receipt; message: Message; events: Event[] };
 
 function requireRecord<T>(record: T | undefined | null, kind: string): T {
@@ -235,7 +248,10 @@ export class World {
   private readonly lanes = new Map<string, LaneView>();
   private readonly removed = new Set<string>();
   private readonly filed = new Map<string, Receipt>();
+  private readonly filedEngines = new Map<string, SessionEngine>();
   private readonly decisions = new Map<string, DecisionView>();
+  private readonly comments = new Map<string, { thread: CommentView; source?: string }>();
+  private readonly commentAnswers: { id: string; due: number; text: string }[] = [];
   private readonly threads = new Map<string, ThreadView>();
   private readonly access = new Map<string, AccessView>();
   private readonly people = new Map<string, Actor>();
@@ -264,9 +280,11 @@ export class World {
   private messageSerial = 0;
   private now = DEMO_AT;
   private readonly origin: () => string;
+  private readonly newLaneId: () => string;
 
-  constructor(module: Module, origin = () => "https://status.example.test") {
+  constructor(module: Module, origin = () => "https://status.example.test", newLaneId?: () => string) {
     this.origin = origin;
+    this.newLaneId = newLaneId ?? (() => `new-${++this.serial}`);
     this.module = module;
     this.routes = module === "dev" ? DEV_ROUTES : GTM_ROUTES;
     const files = loadFixtures(module);
@@ -356,6 +374,58 @@ export class World {
     return person;
   }
 
+  /** Return the ask and effective engine for a newly filed lane. */
+  sessionWork(id: string): { engine: SessionEngine; text: string } | undefined {
+    const lane = this.lanes.get(id);
+    if (!lane || this.removed.has(id) || lane.session) return undefined;
+    const engine = this.filedEngines.get(id) ?? (lane.lead.kind === "agent" ? "claude" : undefined);
+    const text = this.threads.get(`lane:${id}`)?.messages[0]?.text ?? lane.asked;
+    return engine ? { engine, text } : undefined;
+  }
+
+  private managerSessionLane: string | null = null;
+
+  /** Makes this lane the Manager's session: the sidebar names it in `manager`, and, as the hub does, leaves it out of the Manager's lanes. */
+  nameManager(id: string): Event[] {
+    const lane = this.lanes.get(id);
+    if (!lane || lane.topicId) return [];
+    lane.title = "manager";
+    this.managerSessionLane = id;
+    return laneUpdate(id, null);
+  }
+
+  /** A session is part of its lane's work, including the transcript and any pending actions. */
+  canUseLaneSession(laneId: string, sessionId: string, personId: string): boolean {
+    const lane = this.lanes.get(laneId);
+    const viewer = this.people.get(personId);
+    return Boolean(lane?.session?.sessionId === sessionId && !this.removed.has(laneId)
+      && viewer && this.mayWorkLane(lane, viewer));
+  }
+
+  /** Update the lane from the runtime and announce an actual change to its readers. */
+  updateLaneSession(id: string, session: LaneSession | null): Event[] {
+    const lane = this.lanes.get(id);
+    if (!lane) return [];
+    if (!session) {
+      if (lane.session || lane.standing.headline === "No agent host is connected.") return [];
+      lane.standing = { headline: "No agent host is connected.", detail: lane.status };
+    } else {
+      if (lane.session?.sessionId === session.sessionId && lane.session.state === session.state) return [];
+      lane.session = session;
+      const [state, stateWord, detail] = SESSION_STANDING[session.state];
+      lane.state = state;
+      lane.stateWord = stateWord;
+      lane.status = detail;
+      lane.standing = { headline: stateWord, detail };
+      lane.waitsFor = session.state === "waiting" ? this.sessionResponder(lane) : null;
+      const final = session.state === "exited" || session.state === "failed";
+      lane.closedAt = null;
+      lane.acts = lane.acts.filter(act => act.id !== "stop" && act.id !== "restart");
+      lane.acts.push({ id: final ? "restart" : "stop", label: final ? "Restart" : "Stop", tone: "quiet", personId: null, target: null });
+    }
+    return this.removed.has(id) ? [] : laneUpdate(id, lane.topicId);
+  }
+
   get(path: string, query: URLSearchParams): Outcome {
     try {
       const route = matchRoute(BASE + path);
@@ -384,6 +454,20 @@ export class World {
       case "Artwork": return artwork(Number(query.get("index") ?? this.briefBase.artwork.index));
       case "DecisionQueueView": return this.queue(viewer);
       case "DecisionView": return this.decisionView(key, viewer);
+      case "CommentsView": {
+        const page = commentPageFromQuery(query);
+        if (!page) throw new Problem("badRequest", "Choose a page for the comments.");
+        const view = this.commentPage(page, viewer, true);
+        return {
+          page,
+          items: [...this.comments.values()].reverse().filter(({ thread }) => commentPageKey(thread.page) === commentPageKey(page))
+            .map(record => this.commentView(record, view)).sort(compareComments),
+        } satisfies CommentsView;
+      }
+      case "CommentView": {
+        const record = requireRecord(this.comments.get(key), "comment");
+        return this.commentView(record, this.commentPage(record.thread.page, viewer, true));
+      }
       case "TopicView": return this.topicView(key, viewer, new URLSearchParams());
       case "HistoryPage": return this.historyView(key, viewer, query);
       case "AccessView": this.requireOwner(viewer); return this.accessView(key);
@@ -422,6 +506,7 @@ export class World {
     const used = this.usedTodayFingerprint();
     const schedules = this.scheduleSnapshot();
     const effect = this.run(command, viewer);
+    effect.events.push(...this.refreshCommentAnchors());
     if (this.usedTodayFingerprint() !== used && !effect.events.some(event => event.type === "decisionRight.changed")) {
       effect.events.push({ type: "decisionRight.changed" });
     }
@@ -450,6 +535,10 @@ export class World {
       throw new Problem("forbidden", "Accept the invitation before changing shared work.");
     }
     switch (command.type) {
+      case "comment.create":
+      case "comment.reply":
+      case "comment.resolve":
+      case "comment.reopen": return this.commentCommand(command, viewer);
       case "decision.approve": return this.setDecision(command.decisionId, "approved", viewer);
       case "decision.decline": return this.setDecision(command.decisionId, "declined", viewer);
       case "decision.undo": return this.setDecision(command.decisionId, "open", viewer);
@@ -504,6 +593,10 @@ export class World {
   }
 
   authorizeReplay(command: Command, result: CommandResult, viewer: Actor): void {
+    if (result.comment) {
+      this.commentPage(result.comment.page, viewer, true);
+      return;
+    }
     if (viewer.id === this.owner.id) return;
     const forbid = () => new Problem("forbidden", "This reader no longer has access to the original command.");
     if (viewer.membershipState === "invited") throw forbid();
@@ -556,6 +649,128 @@ export class World {
     if (Array.from(text).length > 4000) throw new Problem("badRequest", "Text is limited to 4,000 characters.");
   }
 
+  private commentPage(page: CommentPage, viewer: Actor, existing = false): CommentPageView | undefined {
+    if (!this.canReadComments(page, viewer)) throw new Problem("forbidden", "That page's comments are private.");
+    switch (page.kind) {
+      case "brief": return this.brief(viewer);
+      case "lane": {
+        if (existing && (!this.lanes.has(page.id) || this.removed.has(page.id))) return;
+        return this.visibleLane(page.id, viewer);
+      }
+      case "topic": return this.topicView(page.id, viewer, new URLSearchParams());
+      case "decisions": return this.queue(viewer);
+      case "decision": return this.decisionView(page.id, viewer);
+      case "drafts": return this.draftsView(viewer);
+      case "pulls": return this.pullsView();
+      case "manager": return this.manager(viewer);
+    }
+  }
+
+  private canReadComments(page: CommentPage, viewer: Actor): boolean {
+    if (viewer.id === this.owner.id) return true;
+    if (viewer.membershipState === "invited") return false;
+    if (page.kind === "topic") return this.fullTopic(page.id, viewer);
+    if (page.kind === "decision") return this.canOpenDecision(page.id, viewer);
+    if (page.kind === "lane") {
+      const lane = this.lanes.get(page.id);
+      return Boolean(lane?.topicId && this.fullTopic(lane.topicId, viewer));
+    }
+    return false;
+  }
+
+  private commentView(record: { thread: CommentView; source?: string }, page: CommentPageView | undefined): CommentView {
+    const { thread, source } = record;
+    return { ...thread, wordsChanged: thread.wordsChanged || (source !== undefined && source !== commentWordsText(page, thread.target)) };
+  }
+
+  private commentCommand(command: CommentCommand, viewer: Actor): Effect {
+    let record: { thread: CommentView; source?: string };
+    let page: CommentPageView | undefined;
+    if (command.type === "comment.create") {
+      page = this.commentPage(command.page, viewer);
+      const { target } = command;
+      const item = target.kind === "section" ? undefined : commentItemSource(page, target.item);
+      const source = commentWordsText(page, target);
+      if (!validCommentSelection(target)) throw new Problem("badRequest", "The word selection must match its UTF-16 range.");
+      if (target.kind !== "section" && !item) throw missing("item");
+      if (target.kind === "words") {
+        if (source === undefined) throw missing("selected field");
+        if (source.slice(target.words.start, target.words.end) !== target.words.quote) {
+          throw new Problem("conflict", "The selected words changed. Select them again.");
+        }
+      }
+      const lane = item?.laneId ? this.lanes.get(item.laneId) : undefined;
+      const manager = blankActor("Manager");
+      const topic = command.page.kind === "topic" ? this.topics.get(command.page.id) : undefined;
+      const pageLane = command.page.kind === "lane" ? this.lanes.get(command.page.id) : undefined;
+      const crew = topic?.crew ?? (pageLane ? [pageLane.lead, ...pageLane.crew] : []);
+      // A comment goes to the agent working on the item: the item's own agent, the agent leading its lane, or, when a
+      // person leads the lane, the agent the page shows working on it. The Manager gets it only when none does.
+      const rows = page && "plan" in page ? (page.plan?.stages ?? []).flatMap(stage => stage.rows ?? []) : [];
+      const working = item?.laneId && lane?.lead.kind !== "agent"
+        ? crew.find(actor => actor.kind === "agent" && rows.some(row => row.laneId === item.laneId && row.kind === "agent" && row.who === actor.name))
+          ?? (pageLane && item.laneId === pageLane.id ? pageLane.crew.find(actor => actor.kind === "agent") : undefined)
+        : undefined;
+      const lead = item?.owner?.kind === "agent" ? item.owner : lane?.lead.kind === "agent" ? lane.lead : working ?? lane?.lead;
+      const recipient = command.recipientId == null ? (lead?.kind === "agent" ? lead : manager) :
+        [manager, ...crew, ...(lead ? [lead] : [])].find(actor => actor.id === command.recipientId && actor.kind === "agent");
+      if (!recipient) throw missing("recipient");
+      record = {
+        thread: {
+          id: `c-${randomUUID()}`, page: command.page, target, author: viewer, recipient, at: this.now,
+          state: "open", messages: [], wordsChanged: false,
+        },
+        ...(source === undefined ? {} : { source }),
+      };
+    } else {
+      record = requireRecord(this.comments.get(command.commentId), "comment");
+      page = this.commentPage(record.thread.page, viewer, true);
+    }
+    const { thread } = record;
+    let changed = true;
+    if (command.type === "comment.create" || command.type === "comment.reply") {
+      if (!command.text.trim() || !command.text.isWellFormed()) throw new Problem("badRequest", "A comment message needs valid text.");
+      if (thread.state === "resolved") throw new Problem("conflict", "Reopen the comment before replying.");
+      thread.messages.push({ id: `cm-${randomUUID()}`, author: viewer, at: this.now, text: command.text });
+      this.comments.set(thread.id, record);
+      this.commentAnswers.push({
+        id: thread.id, due: Date.parse(this.now) + 350,
+        text: command.type === "comment.create" ? "I’ll check this." : "I’ll check that too.",
+      });
+    } else {
+      const state = command.type === "comment.resolve" ? "resolved" : "open";
+      changed = state !== thread.state;
+      thread.state = state;
+    }
+    return { ...done(changed ? [{ type: "comment.changed", page: thread.page, commentId: thread.id }] : []), comment: this.commentView(record, page) };
+  }
+
+  private answerComments(now: number): Event[] {
+    const events: Event[] = [];
+    while (this.commentAnswers[0] && this.commentAnswers[0].due <= now) {
+      const answer = this.commentAnswers.shift()!;
+      const thread = this.comments.get(answer.id)?.thread;
+      // An answer is kept on its thread, resolved or not, as the hub keeps it (cockpit-comments.ts ingest).
+      if (!thread) continue;
+      thread.messages.push({ id: `cm-${randomUUID()}`, author: thread.recipient, at: this.now, text: answer.text });
+      events.push({ type: "comment.changed", page: thread.page, commentId: thread.id });
+    }
+    return events;
+  }
+
+  private refreshCommentAnchors(): Event[] {
+    const events: Event[] = [];
+    for (const record of this.comments.values()) {
+      const { source, thread } = record;
+      if (source === undefined || thread.wordsChanged) continue;
+      const page = this.commentPage(thread.page, this.owner, true);
+      if (source === commentWordsText(page, thread.target)) continue;
+      thread.wordsChanged = true;
+      events.push({ type: "comment.changed", page: thread.page, commentId: thread.id });
+    }
+    return events;
+  }
+
   private requireOwner(viewer: Actor): void {
     if (viewer.id !== this.owner.id) throw new Problem("forbidden", "Only the workspace owner can do that.");
   }
@@ -598,6 +813,15 @@ export class World {
     const entry = this.accessEntry(lane.topicId, viewer);
     const stage = this.laneStage(lane);
     return Boolean(entry?.access.kind === "stages" && stage && entry.access.stages?.includes(stage));
+  }
+
+  private mayWorkLane(lane: LaneView, viewer: Actor): boolean {
+    return viewer.kind === "person" && viewer.membershipState !== "invited" && this.sharedLane(lane, viewer);
+  }
+
+  private sessionResponder(lane: LaneView): Actor {
+    const lead = this.people.get(lane.lead.id);
+    return lead && this.mayWorkLane(lane, lead) ? lead : this.owner;
   }
 
   private hasDecisionRight(decision: DecisionView, viewer: Actor): boolean {
@@ -653,6 +877,12 @@ export class World {
     const canDecide = decision && this.hasDecisionRight(decision, viewer);
     const standing = lane.standing;
     if (viewer.id !== this.owner.id) this.shareLaneCopy(lane);
+    if (lane.session?.state === "waiting") {
+      const responder = this.sessionResponder(lane);
+      lane.waitsFor = responder;
+      lane.stateWord = `Waits for ${responder.id === viewer.id ? "you" : responder.shortName}`;
+      lane.standing.headline = lane.stateWord;
+    }
     lane.leadName = labelFor(lane, viewer);
     if (decision && (decision.state === "approved" || decision.state === "declined")) {
       const actor = this.decisionAction(decision.id)?.row.actor ?? this.owner;
@@ -851,8 +1081,12 @@ export class World {
       const mark = worst && ["bad", "warn", "new", "ok"].includes(worst) ? worst === "new" ? "ok" : worst : null;
       return { ...group, open: topic?.open ?? group.open, stateWord: health?.word ?? (worst ? WORDS[worst] : "Idle"), mark, lanes: inGroup.map(summarize) };
     });
+    const managerLane = this.managerSessionLane !== null && !this.removed.has(this.managerSessionLane) && this.lanes.has(this.managerSessionLane)
+      ? this.managerSessionLane : null;
     return {
-      ...this.sidebarBase, groups, pinnable, managerLanes: lanes.filter(lane => !lane.topicId).map(summarize),
+      ...this.sidebarBase, groups, pinnable,
+      managerLanes: lanes.filter(lane => !lane.topicId && lane.id !== managerLane).map(summarize),
+      ...(managerLane === null || viewer.id !== this.owner.id ? {} : { manager: { laneId: managerLane, kind: "session" as const } }),
       pins: pinIds.flatMap(id => {
         const pin = byId(pinnable, id);
         return pin ? [pin] : [];
@@ -1039,7 +1273,9 @@ export class World {
     const lanes = this.allLanes(viewer).filter(lane => lane.state !== "done" && (this.module !== "dev" || lane.state !== "next"))
       .sort((a, b) => (order.get(a.id) ?? -1) - (order.get(b.id) ?? -1) || sortLanes(a, b));
     const projects = new Set(lanes.flatMap(lane => lane.topicId ? [lane.topicId] : []));
-    const waiting = lanes.filter(lane => !lane.waitsFor && (lane.state === "warn" || (this.module === "gtm" && lane.state === "bad"))).length;
+    const waiting = lanes.filter(lane => lane.waitsFor
+      ? lane.waitsFor.id === viewer.id
+      : lane.state === "warn" || (this.module === "gtm" && lane.state === "bad")).length;
     const asks: Ask[] = [...this.filed.values()].reverse().flatMap(receipt => {
       const lane = this.lane(receipt.laneId);
       if (!lane) return [];
@@ -1159,6 +1395,8 @@ export class World {
     if (view.goal) {
       const goal = view.goal;
       const decision = goal.decision?.decisionId && this.decisions.get(goal.decision.decisionId);
+      // As the decision's own page says it: the owner always may, a teammate through a decision right.
+      if (goal.decision) goal.decision.canDecide = decision ? this.hasDecisionRight(decision, viewer) : viewer.id === this.owner.id;
       if (goal.decision && decision && (decision.state !== "open" || !this.hasDecisionRight(decision, viewer))) {
         goal.decision.approveLabel = null;
       }
@@ -2201,7 +2439,15 @@ export class World {
     if (person.membershipState === "invited") {
       access.invitations.push({ id: invitationId, personId: person.id, nameOrEmail: name, state: "pending", invitedAt: this.now, acceptedAt: null, topicId: id, invitedBy: this.owner });
     }
-    return done([{ type: "access.changed", topicId: id, personId: person.id }, { type: "topic.changed", topicId: id }, { type: "members.changed", personId: person.id }]);
+    // The link the owner passes on: this stand-in's own origin, the token in the fragment, and a code to read out. It is
+    // shown in this answer only (the idempotency replay leaves it out).
+    const invitation = {
+      invitationId: invitationId as InvitationLink["invitationId"],
+      url: `${this.origin()}/pair#${randomBytes(18).toString("base64url")}`,
+      code: "246810",
+      expiresAt: new Date(Date.parse(this.now) + 7 * 24 * 3_600_000).toISOString(),
+    };
+    return { ...done([{ type: "access.changed", topicId: id, personId: person.id }, { type: "topic.changed", topicId: id }, { type: "members.changed", personId: person.id }]), invitation };
   }
 
   private acceptInvitation(id: string, viewer: Actor): Effect {
@@ -2365,14 +2611,14 @@ export class World {
     const assigned = proposedLead ?? (topic && leadFor(topic, text, this.routes)) ?? blankActor("Manager");
     const requester = viewer.id === this.owner.id ? "your" : `${viewer.shortName}'s`;
     const lead = { ...assigned, state: "new", word: "Leads", text: `Reading ${requester} ask`, engine: model?.name ?? assigned.engine ?? "Auto" } satisfies Actor;
-    const id = `new-${++this.serial}`;
+    const id = this.newLaneId();
     const chain = /\b(then|once|after|before)\b/i.test(text);
     const source = options.fromChat && topic ? `In the ${topic.name} chat` : `${viewer.id === this.owner.id ? "You" : viewer.name} to the Manager`;
     const note = topic ? `Filed under ${topic.name}. ${lead.name} leads.` : "The Manager keeps it until it knows where it belongs.";
     const status = topic ? `${lead.name} is reading ${requester} ask and will set what done means before starting.` : note;
     const askText = options.attachment ? `${text} (with ${options.attachment.name})` : text;
     const lane: LaneView = {
-      id, topicId, title: text, state: "new", stateWord: "Starting", lead, waitsFor: null,
+      id, topicId, title: text, session: null, state: "new", stateWord: "Starting", lead, waitsFor: null,
       openedAt: this.now, closedAt: null, next: null, nextAt: new Date(Date.parse(this.now) + 3600000).toISOString(),
       afterNext: null, afterNextAt: null, decisionId: null,
       short: null, ask: null, shortAfter: null, recommendation: null, yours: null, checks: [], delay: null,
@@ -2401,6 +2647,7 @@ export class World {
     if (topic) topic.open = true;
     this.lanes.set(id, lane);
     this.filed.set(id, receipt);
+    if (options.engine) this.filedEngines.set(id, options.engine);
     this.threads.set(`lane:${id}`, {
       id: `lane:${id}`, title: text, sub: topic?.name ?? null, placeholder: "Message the lane",
       reading: null, since: null, pinned: null, agents: null, suggestions: [], messages: [ask, message], scope: null, nextCursor: null,
@@ -2467,7 +2714,7 @@ export class World {
   private fileCommand(command: Extract<Command, { type: "lane.file" }>, viewer: Actor): Effect {
     const options: FileOptions = {
       topicId: command.toManager ? null : command.topicId ?? null, leadId: command.leadId ?? null,
-      attachment: command.attachment ?? null, model: command.model ?? null, route: !command.toManager,
+      attachment: command.attachment ?? null, model: command.model ?? null, engine: command.engine ?? null, route: !command.toManager,
     };
     const filed = this.fileAsk(command.text, viewer, options);
     return done(filed.events, filed.lane.id, filed.message, filed.receipt);
@@ -2502,6 +2749,10 @@ export class World {
   private laneAct(id: string, actionId: string, viewer: Actor): Effect {
     const lane = this.visibleLane(id, viewer);
     if (lane.topicId) this.writableTopic(lane.topicId, viewer, lane);
+    if (lane.session && (actionId === "stop" || actionId === "restart")) {
+      if (!this.mayWorkLane(lane, viewer)) throw new Problem("forbidden", "This reader cannot change that work.");
+      return done([], id);
+    }
     const action = byId(lane.acts, actionId);
     if (actionId === "undo-file" && action) return this.undo(`file-${id}`, true, viewer);
     if (lane.decisionId && actionId === "undo" && action) return this.setDecision(lane.decisionId, "open", viewer);
@@ -3215,6 +3466,7 @@ export class World {
     if (Date.parse(at) <= Date.parse(this.now)) return [];
     const schedules = this.scheduleSnapshot();
     const events = this.tick(at);
+    events.push(...this.refreshCommentAnchors());
     events.push(...this.scheduleEvents(schedules, events));
     return events;
   }
@@ -3225,7 +3477,7 @@ export class World {
     const nextBrief = this.nextBrief(this.prefsOf(this.owner).briefsPerDay);
     const busyBefore = this.busyValue();
     this.now = at;
-    const events: Event[] = [];
+    const events = this.answerComments(now);
     if (Date.parse(nextBrief) <= now) {
       this.briefBase.at = nextBrief;
       events.push({ type: "brief.published" });
@@ -3420,6 +3672,7 @@ export class World {
 
   visibleEvent(event: Event, viewer: Actor): boolean {
     if (viewer.id === this.owner.id) return true;
+    if (event.type === "comment.changed") return this.canReadComments(event.page, viewer);
     if ("threadId" in event) {
       if (!this.canReadThread(event.threadId, viewer)) return false;
       const topicId = this.threadTopic(event.threadId);

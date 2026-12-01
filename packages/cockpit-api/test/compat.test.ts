@@ -105,6 +105,14 @@ it("refuses to rewrite the release baseline at the same major", () => {
     git("-c", "user.name=Demo", "-c", "user.email=demo@example.test", "-c", "core.hooksPath=/dev/null", "commit", "-qm", "Release contract");
     const check = () => spawnSync(process.execPath, [script, "--base-ref", "HEAD"], { cwd: dir, encoding: "utf8" });
     expect(check().status).toBe(0);
+    const current = join(schemaDir, "cockpit.schema.json");
+    const original = readFileSync(current, "utf8");
+    const breaking = JSON.parse(original) as { $defs: { LaneView: Shape } };
+    delete breaking.$defs.LaneView.properties?.session;
+    writeFileSync(current, JSON.stringify(breaking));
+    expect(check().stderr).toContain("LaneView.session: removed property");
+    writeFileSync(current, original);
+
     writeFileSync(candidate, readFileSync(candidate, "utf8") + "\n");
     const edited = check();
     expect(edited.status).toBe(1);
@@ -151,4 +159,37 @@ it("rejects required upload fields and narrowed upload limits as input changes",
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }
+});
+
+it("refuses a required response field that an older 1.x writer does not send", () => {
+  const contract = JSON.parse(readFileSync(released, "utf8")) as { $defs: Record<string, Shape> };
+  const view = contract.$defs.LaneView;
+  if (!view?.properties) throw new Error("Missing lane view");
+  const folder = mkdtempSync(join(tmpdir(), "cockpit-reader-compat-"));
+  try {
+    const path = join(folder, "schema.json");
+    const compare = () => {
+      writeFileSync(path, JSON.stringify(contract));
+      return spawnSync(process.execPath, [compat.pathname, "--current", path], { encoding: "utf8" });
+    };
+    view.properties.newer = { type: "boolean" };
+    expect(compare().status, "an added optional response field is additive").toBe(0);
+    const required = view.required ?? [];
+    view.required = [...required, "newer"];
+    const refused = compare();
+    expect(refused.status).toBe(1);
+    expect(refused.stderr).toContain("LaneView.newer: new required response field");
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+it("holds the current contract to every older 1.x writer, GoalDecision.canDecide included", () => {
+  const current = JSON.parse(readFileSync(new URL("../schema/cockpit.schema.json", import.meta.url), "utf8")) as { $defs: Record<string, Shape & { properties?: Record<string, Shape & { default?: unknown }> }> };
+  const decision = current.$defs.GoalDecision;
+  expect(decision?.required ?? [], "a 1.6.0 writer does not send canDecide, so a 1.7.0 reader may not require it").not.toContain("canDecide");
+  expect(decision?.properties?.canDecide?.default, "an absent canDecide reads as it did before: the person may decide").toBe(true);
+  const run = spawnSync(process.execPath, [compat.pathname], { encoding: "utf8" });
+  expect(run.stderr).toBe("");
+  expect(run.status).toBe(0);
 });
