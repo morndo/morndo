@@ -275,10 +275,29 @@ enum CSSLine {
 /// The tables' columns as CSS's automatic table layout sets them (`table{width:100%}`): each column as wide as its widest
 /// cell, and what is left of the table's width shared among them in proportion to those widths.
 enum TableColumns {
-    static func widths(total: CGFloat, natural: [CGFloat]) -> [CGFloat] {
+    static func widths(total: CGFloat, natural: [CGFloat], floor: CGFloat = 150) -> [CGFloat] {
         let sum = natural.reduce(0, +)
-        guard sum > 0, total > sum else { return natural }
-        return natural.map { $0 + (total - sum) * $0 / sum }
+        guard sum > 0 else { return natural }
+        if total > sum { return natural.map { $0 + (total - sum) * $0 / sum } }
+        guard squeezed(total: total, natural: natural) else { return natural }
+        // Narrower than the words need: the first column (the one that wraps well) gives up its room first, down to a
+        // floor; the others then share what is still missing, so the table never runs past its page.
+        let over = sum - total
+        let give = min(over, max(0, natural[0] - floor))
+        let rest = over - give
+        let others = sum - natural[0]
+        let factor = rest > 0 && others > 0 ? max(0.4, (others - rest) / others) : 1
+        return natural.enumerated().map { index, width in index == 0 ? width - give : width * factor }
+    }
+
+    /// Whether the room is known and narrower than the columns' words need on one line each.
+    static func squeezed(total: CGFloat, natural: [CGFloat]) -> Bool {
+        total > 0 && total < natural.reduce(0, +)
+    }
+
+    /// The widest word of a text at a size and weight: the narrowest its column can wrap to.
+    static func longestWord(_ text: String, size: CGFloat, weight: CGFloat = 400) -> CGFloat {
+        text.split(whereSeparator: \.isWhitespace).map { width(String($0), size: size, weight: weight) }.max() ?? 0
     }
 
     /// A line of the sans face's width at a size and weight.
