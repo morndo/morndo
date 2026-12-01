@@ -722,11 +722,11 @@ struct CommentPin: View {
     static func width(_ count: Int) -> CGFloat { CGFloat(30 + 7 * String(count).count) }
 
     /// How far in from a row's end its count stands.
-    static let rowInset: CGFloat = 8
+    nonisolated static let rowInset: CGFloat = 8
 
     /// The count of a row (a deal's): inside the row at its end, vertically centred on it, never on the divider between
     /// two rows. The row keeps the room for it (`rowRoom`).
-    static func place(inRow row: CGRect, size: CGSize) -> CGRect {
+    nonisolated static func place(inRow row: CGRect, size: CGSize) -> CGRect {
         CGRect(x: row.maxX - rowInset - size.width, y: row.midY - size.height / 2, width: size.width, height: size.height)
     }
 
