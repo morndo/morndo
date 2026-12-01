@@ -219,19 +219,19 @@ final class SignInUITests: XCTestCase {
         waitGone(warning)
     }
 
-    /// A terminal lane filed on a stand-in in auth mode: this test's own sign-in (the stand-in's known code, the S256
+    /// A terminal lane filed on a stand-in in auth mode: this test's own sign-in (the registered sheet, the stand-in's known code, the S256
     /// verifier) gets a token, and the lane is filed with it.
     private static func fileTerminalLane(on hub: URL) async throws -> String {
         let verifier = "fixture-verifier-for-the-lane-0123456789abcdef"
         let challenge = Data(SHA256.hash(data: Data(verifier.utf8))).base64EncodedString()
             .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
-        var page = URLComponents(url: hub.appending(path: "pair/app"), resolvingAgainstBaseURL: false)!
-        page.queryItems = [
-            URLQueryItem(name: "state", value: "fixture-state-direct"), URLQueryItem(name: "code_challenge", value: challenge),
-            URLQueryItem(name: "code_challenge_method", value: "S256"), URLQueryItem(name: "device", value: "Direct Fixture"),
-        ]
+        // The sheet is registered first, as the app does (no token, no Origin); its page carries only the flow.
+        let sheet = try await Self.post(hub.appending(path: "api/cockpit/auth/sheet"), body: [
+            "codeChallenge": challenge, "codeChallengeMethod": "S256", "state": "fixture-state-direct", "deviceName": "Direct Fixture",
+        ], bearer: nil)
+        let page = try XCTUnwrap((sheet["url"] as? String).flatMap(URL.init(string:)), "the hub registered the sheet")
         // The page answers a redirect to the app's scheme: read it, never follow it.
-        _ = try await URLSession(configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil).data(from: page.url!)
+        _ = try await URLSession(configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil).data(from: page)
         let token = try await Self.post(hub.appending(path: "api/cockpit/auth/token"), body: [
             "code": "standin-test-code", "codeVerifier": verifier, "deviceName": "Direct Fixture",
         ], bearer: nil)["token"] as? String ?? ""
