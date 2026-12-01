@@ -15,7 +15,7 @@ final class ReduceMotionTests: XCTestCase {
         if let slow { args += ["--motion-slow", slow] }
         app.launchArguments = args
         app.launchEnvironment["MORNDO_REDUCE_MOTION"] = reduce
-        app.launch()
+        app.launchInForeground()
         return app
     }
 

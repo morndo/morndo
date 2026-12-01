@@ -14,7 +14,7 @@ final class PanelMotionTests: XCTestCase {
         if let place { args += ["--open", place] }
         app.launchArguments = args
         app.launchEnvironment["MORNDO_REDUCE_MOTION"] = "0"
-        app.launch()
+        app.launchInForeground()
         return app
     }
 

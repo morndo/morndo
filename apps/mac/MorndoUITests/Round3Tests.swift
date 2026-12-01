@@ -5,6 +5,7 @@ import XCTest
 
 final class Round3Tests: XCTestCase {
     override func setUp() { continueAfterFailure = false }
+    override func tearDown() async throws { await MainActor.run { quitTheApp() } }
 
     /// A link that launches the app (`app.open` starts it with the link, as a click on a morndo:// link does) before its
     /// hub answers is kept and opens the decision once the hub does: no notice that the place is closed.
@@ -15,7 +16,7 @@ final class Round3Tests: XCTestCase {
         try await proxy.control("pause")
         let app = XCUIApplication()
         app.launchArguments = ["--hub-url", proxy.url.absoluteString, "--window-size", "1440x900", "--reset-state", "--defaults-suite", "com.morndo.Morndo.ui-tests"]
-        app.open(URL(string: "morndo://decision/d1")!)
+        app.launchInForeground(opening: URL(string: "morndo://decision/d1")!)
         sleep(3)
         XCTAssertFalse(app.el("decision.page").exists, "the hub has not answered yet")
         try await proxy.control("resume")
@@ -33,7 +34,7 @@ final class Round3Tests: XCTestCase {
         try await proxy.control("down")
         let app = XCUIApplication()
         app.launchArguments = ["--hub-url", proxy.url.absoluteString, "--window-size", "1440x900", "--reset-state", "--defaults-suite", "com.morndo.Morndo.ui-tests"]
-        app.open(URL(string: "morndo://decision/d1")!)
+        app.launchInForeground(opening: URL(string: "morndo://decision/d1")!)
         waitExists(app.el("shell.notice"), timeout: 20)
         XCTAssertFalse(app.el("shell.notice").label.contains("link"), "the hub being down is not the link being closed")
         try await proxy.control("up")

@@ -2,6 +2,7 @@ import XCTest
 
 final class Round4Tests: XCTestCase {
     override func setUp() { continueAfterFailure = false }
+    override func tearDown() async throws { await MainActor.run { quitTheApp() } }
 
     @MainActor func testLowerDecisionRefusalIsBesideTheCardAndVisible() async throws {
         let standin = try await Pool.fresh("gtm")
@@ -35,7 +36,7 @@ final class Round4Tests: XCTestCase {
         let app = launchApp(gtm: gtm, dev: proxy.url)
         waitExists(app.el("brief.page"))
 
-        app.open(URL(string: "morndo://dev/decision/d1")!)
+        app.launchInForeground(opening: URL(string: "morndo://dev/decision/d1")!)
         waitText(app.el("shell.link-check"), contains: "Could not check the link")
         XCTAssertFalse(app.el("decision.page").exists)
         try await proxy.control("up")
