@@ -46,7 +46,11 @@ export const COMMAND_BODIES: Record<string, unknown> = {
   "recent.visit": { type: "recent.visit", target: { kind: "lane", id: "lane-1" } },
 };
 
-// The commands the hub carries out in S3: the three session lane commands and the four comment commands.
-export const CARRIED_OUT = new Set(["lane.file", "lane.act", "lane.undoFile", "comment.create", "comment.reply", "comment.resolve", "comment.reopen"]);
+// The commands the hub carries out: the three session lane commands and the four comment commands (S3), and a reader's own
+// preferences, pins, recent pages and module (S7).
+export const CARRIED_OUT = new Set([
+  "lane.file", "lane.act", "lane.undoFile", "comment.create", "comment.reply", "comment.resolve", "comment.reopen",
+  "prefs.set", "pin.add", "pin.remove", "pin.move", "recent.visit", "module.switch",
+]);
 // A reader's own view state: a valid session is enough for these, no fresh passkey (H5).
 export const VIEW_STATE = ["prefs.set", "pin.add", "pin.remove", "pin.move", "recent.visit", "topic.seen", "since.edit", "module.switch"] as const;

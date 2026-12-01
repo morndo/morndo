@@ -2,8 +2,9 @@
 // and refuses what the hub does not do. The cockpit tests check the answer against the contract.
 import { hostname } from "node:os";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { commentPageFromQuery, type ErrorCode, type LaneView, type ManagerView, type MembersView, type ModuleId, type SidebarView, type TopicView, type WorkspaceView } from "@morndo/cockpit-api";
+import { commentPageFromQuery, type ErrorCode, type LaneView, type ManagerView, type MembersView, type SidebarView, type TopicView, type WorkspaceView } from "@morndo/cockpit-api";
 import type { PersonSession } from "../application/access-service.ts";
+import { validDeviceId, type CockpitPrefs } from "../application/cockpit-prefs.ts";
 import type { CockpitComments } from "../application/cockpit-comments.ts";
 import type { Answer } from "../application/cockpit-commands.ts";
 import {
@@ -12,6 +13,7 @@ import {
 } from "../application/cockpit.ts";
 import { OWNER_ID } from "../application/cockpit-views/actors.ts";
 import { draftsView } from "../application/cockpit-views/lists.ts";
+import { settingsView } from "../application/cockpit-views/settings.ts";
 import { log } from "./log.ts";
 import { redactFeed } from "./view-redact.ts";
 
@@ -21,10 +23,13 @@ export type CockpitHttp = {
   officeName: string | null;
   timeZone: () => unknown;
   now: () => number;
-  activeModule: () => ModuleId;
   actor: (personId: string) => WorkspaceView["me"] | null;
   members: () => MembersView;
-  sidebar: () => SidebarView;
+  /** The person this caller is: their own. Their preferences, pins, recent pages and module are theirs alone. */
+  person: (who: PersonSession) => string;
+  /** The reader's own preferences, pins, recent pages and module (application/cockpit-prefs.ts). */
+  prefs: CockpitPrefs;
+  sidebar: (person: string) => SidebarView;
   topic: (id: string) => TopicView | null;
   manager: () => ManagerView;
   lane: (id: string) => LaneView | null;
@@ -106,19 +111,31 @@ function one(
   who: PersonSession,
 ): void | Promise<void> {
   const read = method === "GET" || method === "HEAD";
-  if (head === "workspace") {
-    if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for the workspace.");
-    const me = http.actor(who.person);
+  if (head === "workspace" || head === "settings") {
+    if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", `Use GET for ${head === "workspace" ? "the workspace" : "settings"}.`);
+    // The layout of one device: `?deviceId=`, 1 to 200 characters. Without it, the reader's own default.
+    const query = new URL(req.url ?? "/", "http://hub").searchParams;
+    const device = query.get("deviceId");
+    if (device !== null && !validDeviceId(device)) return refuse(res, http.headers, 400, "badRequest", "The deviceId has 1 to 200 characters.");
+    const reader = http.person(who);
+    const prefs = http.prefs.preferences(reader, device);
+    const module = http.prefs.moduleOf(reader);
+    if (head === "settings") return send(res, http.headers, 200, settingsView(prefs, module));
+    const me = http.actor(reader);
     if (!me) return refuse(res, http.headers, 401, "unauthorized", "Sign in again to open the cockpit.");
-    return send(res, http.headers, 200, workspaceView({ officeName: place, me, timezone: zone, module: who.person === OWNER_ID ? http.activeModule() : "dev" }));
+    return send(res, http.headers, 200, workspaceView({ officeName: place, me, timezone: zone, module, prefs }));
   }
   if (head === "members") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for members.");
     return send(res, http.headers, 200, http.members());
   }
+  if (head === "recent") {
+    if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for recent pages.");
+    return send(res, http.headers, 200, http.prefs.recent(http.person(who)));
+  }
   if (head === "sidebar") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for the sidebar.");
-    return send(res, http.headers, 200, http.sidebar());
+    return send(res, http.headers, 200, http.sidebar(http.person(who)));
   }
   if (head === "manager") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for the Manager.");

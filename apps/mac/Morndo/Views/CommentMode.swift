@@ -946,7 +946,7 @@ struct CommentBox: View {
                     .frame(maxWidth: .infinity)
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("comment.box.resolved")
-                case .answered:
+                case .answered, .notice:
                     EmptyView()
                 }
             }
@@ -1041,7 +1041,7 @@ struct CommentBox: View {
                                 }
                             }
                             Spacer(minLength: 4)
-                            if comments.recipientName == actor.name { IconView(name: "check", size: 13).foregroundStyle(CommentInk.mark) }
+                            if comments.recipient.map({ $0.id == actor.id }) ?? (comments.recipientName == actor.name) { IconView(name: "check", size: 13).foregroundStyle(CommentInk.mark) }
                         }
                         .padding(.leading, 8).padding(.trailing, 10).padding(.vertical, 5)
                         .frame(minHeight: 40)
@@ -1083,8 +1083,9 @@ private struct CommentMessageRow: View {
     let now: Date
 
     var body: some View {
-        let mine = message.author.id == me || (me == nil && message.author.kind == .person)
-        let name = mine ? "You" : message.author.name
+        let notice = message.system == true
+        let mine = !notice && (message.author.id == me || (me == nil && message.author.kind == .person))
+        let name = notice ? "Notice" : mine ? "You" : message.author.name
         HStack(alignment: .top, spacing: 9) {
             CommentAvatar(name: message.author.name, person: message.author.kind == .person, size: 22)
             VStack(alignment: .leading, spacing: 2) {
@@ -1232,6 +1233,8 @@ struct CommentsPanel: View {
                             CommentAvatar(name: name, person: false, size: 18)
                         case .waiting:
                             Dot(color: CommentInk.mark)
+                        case .notice:
+                            Dot(color: Palette.warn)
                         case .resolved:
                             CommentAvatar(name: thread.recipient.name, person: thread.recipient.kind == .person, size: 18)
                         }

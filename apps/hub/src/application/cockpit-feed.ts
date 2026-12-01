@@ -24,6 +24,8 @@ export type Audience = { actor: string; audience: readonly string[]; private?: b
 export type NewEvent = Event;
 
 type Entry = { frame: FeedEvent; to: ReadonlySet<string> };
+/** Frames numbered for a change that is not committed yet: nothing has been sent or logged, and no number is used up. */
+export type Staged = { readonly frames: readonly FeedEvent[]; readonly entries: readonly Entry[] };
 
 // Sidebar fields are the lane's name, whether it is listed, and the state word. A move, a transcript
 // title, or a spoken line does not change those.
@@ -104,6 +106,27 @@ export class CockpitFeed {
     return published;
   }
 
+  /**
+   * The frames of a change that is still inside its transaction, numbered as they will be (the next numbers), but not sent,
+   * not logged and not counted: a transaction that rolls back leaves the feed as it was. `release` sends them once it has
+   * committed. Nothing may publish between the two (a transaction is synchronous, so nothing does).
+   */
+  stage(events: readonly NewEvent[], who: Audience): Staged {
+    const entries = events.map((event, index): Entry => {
+      const to = new Set(who.private === true || PRIVATE.has(event.type) ? [who.actor] : who.audience);
+      return { frame: { ...event, seq: this.#seq + 1 + index, at: new Date(this.#now()).toISOString() } as FeedEvent, to };
+    });
+    return { frames: entries.map(entry => entry.frame), entries };
+  }
+
+  /** Sends and logs staged frames, in order. They keep the numbers `stage` gave them. */
+  release(staged: Staged): void {
+    for (const entry of staged.entries) {
+      if (entry.frame.seq !== this.#seq + 1) throw new Error("the feed published between a frame's staging and its release");
+      this.#append(entry.frame, entry.to);
+    }
+  }
+
   /** One lane.changed per lane the roster changed, even when the caller repeats a worker id in the same batch. */
   lanes(workerIds: readonly string[], audience: readonly string[]): FeedEvent[] {
     const seen = new Set<string>();
@@ -117,8 +140,9 @@ export class CockpitFeed {
     return this.publish(events, { actor: "", audience });
   }
 
-  #append(event: NewEvent, to: ReadonlySet<string>): FeedEvent {
-    const frame = { ...event, seq: ++this.#seq, at: new Date(this.#now()).toISOString() } as FeedEvent;
+  #append(event: NewEvent | FeedEvent, to: ReadonlySet<string>): FeedEvent {
+    const frame = "seq" in event ? event : { ...event, seq: this.#seq + 1, at: new Date(this.#now()).toISOString() } as FeedEvent;
+    this.#seq = frame.seq;
     this.#log.push({ frame, to });
     if (this.#log.length > this.#cap) { const gone = this.#log.shift(); if (gone) this.#dropped = gone.frame.seq; }
     for (const listener of [...this.#listeners]) {
