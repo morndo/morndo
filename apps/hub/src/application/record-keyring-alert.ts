@@ -6,9 +6,14 @@ import { basename } from "node:path";
 import type { Store } from "../adapters/store.ts";
 import type { AlertsService } from "./alerts-service.ts";
 
+/** The alert itself: a write that needed the record's key and could not have it raises it too, not only a start. */
+export function raiseRecordKeyMissing(alerts: AlertsService, store: Pick<Store, "keyringPath">, at: number): void {
+  alerts.raise("record_keyring_missing", { file: store.keyringPath ? basename(store.keyringPath) : "" }, at);
+}
+
 /** Raises the alert when this start has lost the keyring; true when it did. */
 export function raiseKeyringMissing(alerts: AlertsService, store: Pick<Store, "keyringLost" | "keyringPath">, at: number): boolean {
   if (!store.keyringLost) return false;
-  alerts.raise("record_keyring_missing", { file: store.keyringPath ? basename(store.keyringPath) : "" }, at);
+  raiseRecordKeyMissing(alerts, store, at);
   return true;
 }

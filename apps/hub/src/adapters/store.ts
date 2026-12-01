@@ -5,7 +5,7 @@ import { mkdirSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { assertLocalDisk } from "@morndo/service-kit";
 import { log } from "./log.ts";
-import { migrate } from "./migrations.ts";
+import { foldPlacements, migrate } from "./migrations.ts";
 import { Keyring } from "./record-keys.ts";
 import { SealError, Sealer } from "./record-seal.ts";
 import { sealHead, sealMessage } from "./comment-seal.ts";
@@ -212,6 +212,7 @@ export class Store {
     try {
       const fresh = (this.db.prepare("SELECT count(*) AS n FROM sqlite_master").get() as { n: number }).n === 0;
       migrate(this.db);                                  // numbered migrations (migrations.ts); refuses a newer database
+      foldPlacements(this.db);                           // a placement an older build wrote after a rollback (ADR-0019 11.2)
       for (const t of ["cockpit_comments", "cockpit_comment_messages", "manager_deliveries"]) {
         if (!(this.db.prepare(`SELECT count(*) AS n FROM pragma_table_info('${t}') WHERE name = 'sealed'`).get() as { n: number }).n) throw new UnreleasedRecordBuild(path);
       }

@@ -8,6 +8,7 @@ import type { MemoryBackend, MemoryPane } from "./fake-fleet.ts";
 import { localNode, memoryBackend } from "./fake-fleet.ts";
 import { TEST_NODE, TEST_SERVER, fleetRig, observationFor } from "./hub-mode.ts";
 import { startInProcessHub, type InProcessHub } from "../inprocess-hub.ts";
+import type { AlertsService } from "../../src/application/alerts-service.ts";
 import type { ObservationService } from "../../src/application/observation-service.ts";
 
 export const COCKPIT_ID = /^[a-z0-9][a-z0-9-]{0,199}$/;
@@ -72,7 +73,7 @@ export function expectOwner(actor: Actor, name: string): void {
   expect(actor.membershipState ?? null).toBeNull();
 }
 
-export async function startRosterHub(officeName: string | null = "North Annex"): Promise<RosterHub> {
+export async function startRosterHub(officeName: string | null = "North Annex", extra: { alerts?: AlertsService } = {}): Promise<RosterHub> {
   const online = memoryBackend({
     "%1": { name: "Alpha", cwd: "/work/alpha", screen: QUIET },
     "%2": { name: "alpha", cwd: "/work/alpha-lower", screen: QUIET },
@@ -95,7 +96,7 @@ export async function startRosterHub(officeName: string | null = "North Annex"):
     await rig.fleet.setStatus("edge", "offline");
     await observation.poll();
     assertRoster(observation);
-    const hub = await startInProcessHub({ observation, officeName });
+    const hub = await startInProcessHub({ observation, officeName, ...(extra.alerts ? { alerts: extra.alerts } : {}) });
     return {
       hub, observation, online, edge,
       close: async () => { try { await hub.close(); } finally { await rig.close(); } },

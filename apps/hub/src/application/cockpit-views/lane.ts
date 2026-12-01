@@ -1,19 +1,27 @@
 import type { LaneSession, LaneView } from "@morndo/cockpit-api";
 import type { RosterEntry } from "@morndo/domain";
+import type { LaneLead, LaneRecords } from "../lane-records.ts";
 import type { SessionLaneListing } from "../ports.ts";
-import { leadOf, managerActor, owner } from "./actors.ts";
+import { leadForEngine, leadOf, managerActor, owner } from "./actors.ts";
 import { cockpitLaneId, laneState, stamp, stateWord } from "./common.ts";
 
 function laneSession(session: SessionLaneListing): LaneSession {
   return { engine: session.engine, host: session.host, sessionId: session.sessionId, state: session.state };
 }
 
-// A tmux lane has no session record, so session is null. A session lane that needs you waits for the principal.
+export function laneLead(session: SessionLaneListing | null, ownerName: string, lead: LaneLead | null = null) {
+  if (lead?.kind === "person") return owner(ownerName);
+  if (lead?.id === "claude") return leadForEngine("claude", ownerName);
+  return leadOf(session, ownerName);
+}
+
+// Agent-led sessions still need an owner's answer when they wait on a person.
 export function laneView(
   lane: RosterEntry, ownerName: string, session: SessionLaneListing | null = null,
-  placement: { topicId: string | null; manager: boolean } = { topicId: null, manager: false },
+  placement: { topicId: string | null; manager: boolean; record?: ReturnType<LaneRecords["view"]> } = { topicId: null, manager: false },
 ): LaneView {
-  const lead = placement.manager ? managerActor() : leadOf(session, ownerName);
+  const { record } = placement;
+  const lead = placement.manager ? managerActor() : laneLead(session, ownerName, record?.lead);
   return {
     id: cockpitLaneId(lane.id),
     title: lane.name,
@@ -29,7 +37,7 @@ export function laneView(
     scheduleId: null,
     attachment: null,
     tries: null,
-    waitsFor: session !== null && lane.needsYou ? owner(ownerName) : null,
+    waitsFor: session !== null && (lane.needsYou || session.state === "waiting") ? (lead.kind === "person" ? lead : owner(ownerName)) : null,
     handover: null,
     reminder: null,
     after: null,
@@ -37,7 +45,7 @@ export function laneView(
     afterNextAt: null,
     next: null,
     nextAt: null,
-    closedAt: null,
+    closedAt: record?.closedAt == null ? null : stamp(record.closedAt),
     approveLabel: null,
     ask: null,
     delay: null,
@@ -52,13 +60,13 @@ export function laneView(
     crew: [],
     made: [],
     thumbs: [],
-    asked: "",
+    asked: record?.asked ?? "",
     doneNote: "",
     status: "",
     chain: false,
     fresh: false,
     standing: { headline: "", detail: "" },
-    askedMeta: { source: "", note: null },
-    openedAt: stamp(lane.changedAt),
+    askedMeta: { source: record?.source === "cockpit" ? "Cockpit" : "", note: null },
+    openedAt: stamp(record?.filedAt ?? lane.changedAt),
   };
 }

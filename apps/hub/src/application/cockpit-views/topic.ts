@@ -35,3 +35,14 @@ export function topicView(topic: Topic, lanes: TopicLane[], history: HistoryPage
     }),
   };
 }
+
+/** History is stored under the stable lane identity. A reader follows the id the cockpit lists now. */
+export function topicHistory(page: HistoryPage, laneId: (recordId: string) => string): HistoryPage {
+  return {
+    ...page,
+    days: page.days.map(day => ({
+      ...day,
+      entries: day.entries.map(row => row.kind === "event" && row.laneId !== null ? { ...row, laneId: laneId(row.laneId) } : row),
+    })),
+  };
+}
