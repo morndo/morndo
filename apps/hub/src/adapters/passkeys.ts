@@ -6,20 +6,20 @@ import {
 } from "@simplewebauthn/server";
 import type { PasskeyCredential } from "@morndo/domain";
 
-// One principal per hub: every passkey belongs to the same WebAuthn user handle.
+// Keep the existing owner handle. Each member has their own discoverable WebAuthn account.
 const PRINCIPAL_HANDLE = new TextEncoder().encode("morndo-principal");
 
 export type Passkeys = ReturnType<typeof passkeys>;
 
 export function passkeys(opts: { rpId: string; rpName: string; origin: string }) {
   return {
-    registrationOptions: (p: { deviceName: string; exclude: PasskeyCredential[] }) =>
+    registrationOptions: (p: { deviceName: string; exclude: PasskeyCredential[]; personId?: string }) =>
       generateRegistrationOptions({
         rpName: opts.rpName,
         rpID: opts.rpId,
-        userName: "principal",
-        userDisplayName: `Morndo principal (${p.deviceName})`,
-        userID: PRINCIPAL_HANDLE,
+        userName: p.personId ?? "principal",
+        userDisplayName: `Morndo ${p.personId ? "member" : "principal"} (${p.deviceName})`,
+        userID: p.personId ? new TextEncoder().encode(p.personId) : PRINCIPAL_HANDLE,
         attestationType: "none",
         excludeCredentials: p.exclude.map(c => ({ id: c.id, transports: c.transports as AuthenticatorTransport[] })),
         authenticatorSelection: { residentKey: "required", userVerification: "required" },

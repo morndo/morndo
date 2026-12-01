@@ -2,25 +2,28 @@
 // and refuses what the hub does not do. The cockpit tests check the answer against the contract.
 import { hostname } from "node:os";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { commentPageFromQuery, type ErrorCode, type LaneView, type ManagerView, type ModuleId, type SidebarView, type TopicView } from "@morndo/cockpit-api";
-import type { Authenticated } from "../application/access-service.ts";
+import { commentPageFromQuery, type ErrorCode, type LaneView, type ManagerView, type MembersView, type ModuleId, type SidebarView, type TopicView, type WorkspaceView } from "@morndo/cockpit-api";
+import type { PersonSession } from "../application/access-service.ts";
 import type { CockpitComments } from "../application/cockpit-comments.ts";
 import type { Answer } from "../application/cockpit-commands.ts";
 import {
-  COCKPIT_CONTRACT_VERSION, briefView, cockpitProblem, decisionsView, modelsView, officeNameOf, openAskCount, principalName, skillsView,
+  COCKPIT_CONTRACT_VERSION, briefView, cockpitProblem, decisionsView, modelsView, officeNameOf, openAskCount, skillsView,
   timeZoneOf, workspaceView,
 } from "../application/cockpit.ts";
+import { OWNER_ID } from "../application/cockpit-views/actors.ts";
 import { draftsView } from "../application/cockpit-views/lists.ts";
 import { log } from "./log.ts";
 import { redactFeed } from "./view-redact.ts";
 
 export type CockpitHttp = {
-  caller: () => Authenticated | null;
+  caller: () => PersonSession | null;
   originOk: boolean;
   officeName: string | null;
   timeZone: () => unknown;
   now: () => number;
   activeModule: () => ModuleId;
+  actor: (personId: string) => WorkspaceView["me"] | null;
+  members: () => MembersView;
   sidebar: () => SidebarView;
   topic: (id: string) => TopicView | null;
   manager: () => ManagerView;
@@ -28,7 +31,7 @@ export type CockpitHttp = {
   asks: () => readonly { status: string }[];
   headers: Record<string, string>;
   /** The command pipeline (application/cockpit-commands.ts): the body as read, the caller, the Idempotency-Key. */
-  command: (who: Authenticated, body: unknown, key: string | null) => Promise<Answer>;
+  command: (who: PersonSession, body: unknown, key: string | null) => Promise<Answer>;
   comments: CockpitComments;
 };
 
@@ -59,12 +62,15 @@ function serve(req: IncomingMessage, res: ServerResponse, path: string, http: Co
     refuse(res, http.headers, 401, "unauthorized", "Sign in again to open the cockpit.");
     return;
   }
+  const method = req.method ?? "GET";
+  if (who.person !== OWNER_ID && (path !== "/api/cockpit/workspace" || (method !== "GET" && method !== "HEAD"))) {
+    return refuse(res, http.headers, 403, "forbidden", "This cockpit route is available to the owner.");
+  }
   const url = new URL(req.url ?? "/", "http://hub");
   if (url.searchParams.has("as")) {
-    refuse(res, http.headers, 400, "badRequest", "The hub has one principal and does not act as someone else.");
+    refuse(res, http.headers, 400, "badRequest", "The hub does not act as someone else.");
     return;
   }
-  const method = req.method ?? "GET";
   // A cookie is an ambient credential. A browser write from another origin must not ride it. GET stays open:
   // the Mac app sends no Origin, and /api checks Origin on a state change.
   if (method !== "GET" && method !== "HEAD" && !http.originOk) {
@@ -76,8 +82,7 @@ function serve(req: IncomingMessage, res: ServerResponse, path: string, http: Co
     refuse(res, http.headers, 404, "notFound", "No such cockpit route.");
     return;
   }
-  const place = officeNameOf(http.officeName, hostname());
-  const person = principalName(http.officeName);
+  const place = officeNameOf(http.officeName, who.person === OWNER_ID ? hostname() : "Morndo");
   const zone = timeZoneOf(http.timeZone());
   if (parts[0] === "comments" && parts.length <= 2) {
     if (method !== "GET" && method !== "HEAD") return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for comments.");
@@ -91,19 +96,25 @@ function serve(req: IncomingMessage, res: ServerResponse, path: string, http: Co
     if (!page) return refuse(res, http.headers, 400, "badRequest", "Choose a page for the comments.");
     return send(res, http.headers, 200, http.comments.list(page));
   }
-  if (parts.length === 1) return one(req, res, http, method, parts[0] ?? "", place, person, zone, who);
+  if (parts.length === 1) return one(req, res, http, method, parts[0] ?? "", place, zone, who);
   if (parts.length === 2) return two(res, http, method, parts[0] ?? "", parts[1] ?? "");
   refuse(res, http.headers, 404, "notFound", "No such cockpit route.");
 }
 
 function one(
-  req: IncomingMessage, res: ServerResponse, http: CockpitHttp, method: string, head: string, place: string, person: string, zone: string,
-  who: Authenticated,
+  req: IncomingMessage, res: ServerResponse, http: CockpitHttp, method: string, head: string, place: string, zone: string,
+  who: PersonSession,
 ): void | Promise<void> {
   const read = method === "GET" || method === "HEAD";
   if (head === "workspace") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for the workspace.");
-    return send(res, http.headers, 200, workspaceView({ officeName: place, ownerName: person, timezone: zone, module: http.activeModule() }));
+    const me = http.actor(who.person);
+    if (!me) return refuse(res, http.headers, 401, "unauthorized", "Sign in again to open the cockpit.");
+    return send(res, http.headers, 200, workspaceView({ officeName: place, me, timezone: zone, module: who.person === OWNER_ID ? http.activeModule() : "dev" }));
+  }
+  if (head === "members") {
+    if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for members.");
+    return send(res, http.headers, 200, http.members());
   }
   if (head === "sidebar") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for the sidebar.");
@@ -181,7 +192,7 @@ function segmentsOf(path: string): string[] | null {
 
 // The body is read here, and everything after it is the pipeline's: validation, the hold, the passkey, idempotency, rights,
 // the effect (application/cockpit-commands.ts). A command is read before any of those, so a refusal is answered in full.
-async function runAction(req: IncomingMessage, res: ServerResponse, http: CockpitHttp, who: Authenticated): Promise<void> {
+async function runAction(req: IncomingMessage, res: ServerResponse, http: CockpitHttp, who: PersonSession): Promise<void> {
   try {
     const read = await readJson(req);
     if (!read.ok) {

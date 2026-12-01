@@ -42,6 +42,7 @@ import { RemoteService } from "./application/remote-service.ts";
 import { ManagerQueue } from "./application/manager-queue.ts";
 import { fleetDeliveries } from "./adapters/fleet-deliveries.ts";
 import { fileStore } from "./adapters/files.ts";
+import { PEOPLE_USAGE, parsePeopleArgs, runPeople } from "./console/people.ts";
 import { parseTopicsArgs, printTopicsUsage, runTopics } from "./console/topics.ts";
 import { WorkModel } from "./application/work-model.ts";
 import { principalName, timeZoneOf } from "./application/cockpit.ts";
@@ -93,6 +94,7 @@ const HELP = `morndo: your agents, on your phone.
   morndo serve            run the hub on 127.0.0.1:$MORNDO_PORT (default 8790)
   morndo pair             show a one-time QR (10 minutes) to pair a phone or laptop
   morndo devices          list paired devices
+  morndo people           invite, list or remove people
   morndo revoke <id>      revoke a device; its sessions end at once (morndo revoke --help)
   morndo audit [count]    the latest device and session events (morndo audit --help)
   morndo lanes …          every node's lanes through the fleet: list, peek, send, keys, start, stop, status,
@@ -156,10 +158,16 @@ if (auditArgs?.kind === "help") { process.stdout.write(`${AUDIT_USAGE}\n`); awai
 if (auditArgs?.kind === "refused") { process.stderr.write(`morndo audit: ${auditArgs.why} ${AUDIT_SYNOPSIS}\n`); await exitAfterOutput(2); }
 const topicsArgs = process.argv[2] === "topics" ? parseTopicsArgs(process.argv.slice(3)) : null;
 if (topicsArgs?.kind === "help" || topicsArgs?.kind === "invalid") await exitAfterOutput(printTopicsUsage(topicsArgs));
+const peopleArgs = process.argv[2] === "people" ? parsePeopleArgs(process.argv.slice(3)) : null;
+if (peopleArgs?.kind === "help") { process.stdout.write(`${PEOPLE_USAGE}\n`); await exitAfterOutput(0); }
+if (peopleArgs?.kind === "invalid") {
+  process.stderr.write(`morndo people: ${peopleArgs.detail}\n${PEOPLE_USAGE}\n`);
+  await exitAfterOutput(2);
+}
 // A word that is none of the hub's commands prints the usage and opens nothing: no database is made and no keyring is needed
 // for it. Asked for (`help`, `--help`, `-h`) the usage is on stdout and the exit 0; any other word is a usage error: the usage
 // on stderr and exit 2, as every console command refuses.
-if (!["serve", "pair", "devices", "revoke", "audit", "agent-token", "memory", "topics"].includes(process.argv[2] ?? "serve")) {
+if (!["serve", "pair", "devices", "revoke", "audit", "agent-token", "memory", "topics", "people"].includes(process.argv[2] ?? "serve")) {
   if (["help", "--help", "-h"].includes(process.argv[2] ?? "")) { process.stdout.write(`${HELP}\n`); await exitAfterOutput(0); }
   process.stderr.write(`morndo: unknown command "${process.argv[2]}".\n${HELP}\n`);
   await exitAfterOutput(2);
@@ -214,6 +222,18 @@ const when = (t: number | null) => (t === null ? "-" : new Date(t).toLocaleStrin
 const print = (text: string) => process.stdout.write(`${text}\n`);
 
 switch (cmd) {
+  case "people": {
+    if (!peopleArgs || peopleArgs.kind === "help" || peopleArgs.kind === "invalid") break;
+    let code: number;
+    try {
+      code = runPeople(peopleArgs, {
+        access, store, ownerName: principalName(config.officeName), origin: config.origin, fingerprint: identity.fingerprint,
+        topicExists: id => new WorkModel(store, Date.now, () => timeZoneOf(store.setting("time_zone"))).topic(id) !== null,
+      });
+    } finally { store.close(); }
+    await exitAfterOutput(code);
+    break;
+  }
   case "serve": {
     // A contact the push services refuse would fail every push with a 403 (Apple: BadJwtToken). Said once, here, and
     // only for `serve`: the console commands (devices, revoke, audit) must still work to put things right.

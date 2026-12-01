@@ -2,10 +2,10 @@
 import { createHash, createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
 import {
-  DEFAULT_POLICY, MAX_ACTIVE_ENDPOINTS, cancelLink, changePolicy, collectLink, counterRegressed, decideLink, endExpiredSessions, endSession, expireLink, isPolicy, endpointId, isActive,
+  DEFAULT_POLICY, MAX_ACTIVE_ENDPOINTS, OWNER_ID, POLICY_CHANGE_FRESHNESS_MS, personMaySignIn, cancelLink, changePolicy, collectLink, counterRegressed, decideLink, endExpiredSessions, endSession, expireLink, isPolicy, endpointId, isActive,
   issueFromEndpoint, issuePairingToken, matchTokenCode, mayCommand, openLinkRequest, pairEndpoint, pairingTokenId, reverifySession, revokeEndpoint, sessionId, sessionState, startSession,
   tokenProblem, touchSession, withdrawToken, type Issuer,
-  type AccessPolicy, type Endpoint, type LinkRequest, type PairingRefusal, type Session, type SessionRefusal, type TokenProblem,
+  type AccessPolicy, type Endpoint, type LinkRequest, type PairingRefusal, type Person, type Session, type SessionRefusal, type TokenProblem,
 } from "@morndo/domain";
 import type { Store } from "../adapters/store.ts";
 import type { Passkeys } from "../adapters/passkeys.ts";
@@ -18,6 +18,7 @@ const TOUCH_WRITE_EVERY_MS = 60_000;                   // persist lastSeenAt at 
 
 export const hashSecret = (secret: string) => createHash("sha256").update(secret).digest("hex");
 const newSecret = () => randomBytes(32).toString("base64url");
+const invitationCodeHash = (secret: string, code: string) => createHmac("sha256", secret).update(code).digest("hex");
 const newCode = () => String(randomInt(0, 1_000_000)).padStart(6, "0");       // AC10, AC11: six digits on both screens
 // The pairing secret a Link request's requester gets once an Endpoint approved it, derived from the requester's own
 // secret: the hub keeps only hashes of both, so nothing it stores redeems the token (ADR-0008 phase E).
@@ -32,7 +33,7 @@ const LINKED_SHOWN_MS = 7 * 24 * 3_600_000;           // a device that stays awa
 
 type CeremonyOptions = Awaited<ReturnType<Passkeys["authenticationOptions"]>>;
 type Flow =
-  | { kind: "pair"; challenge: string; tokenId: string; secretHash: string; deviceName: string; typedCode: string | null; expires: number }
+  | { kind: "pair"; challenge: string; secretHash: string; deviceName: string; typedCode: string | null; presentedCodeHash?: string; expires: number }
   | { kind: "login"; challenge: string; expires: number }
   | { kind: "stepup"; challenge: string; sessionId: string; expires: number }
   | { kind: "apppair"; challenge: string; codeChallenge: string; state: string; deviceName: string; installId: string; expires: number }
@@ -57,7 +58,11 @@ const sameText = (left: string, right: string) => {
   return a.length === b.length && timingSafeEqual(a, b);
 };
 
-export type Authenticated = { session: Session; endpoint: Endpoint };
+// Services that only operate on a device can also consume session and endpoint facts.
+export type Authenticated = { session: Session; endpoint: Endpoint; person?: string };
+export type PersonSession = Authenticated & { person: string };
+
+export type InvitationRequest = { name: string; email: string | null; role: string | null; topicId: string | null };
 
 export class AccessService {
   #store: Store;
@@ -153,6 +158,61 @@ export class AccessService {
     }
   }
 
+  #personState(personId: string | undefined) {
+    return personId === undefined ? undefined : this.#store.person(personId)?.state;
+  }
+
+  invitePerson(input: InvitationRequest): { personId: string; secret: string; code: string } | { refused: "passkey" | "active" } {
+    return this.#store.transaction(() => {
+      const now = this.#now();
+      const policy = this.policy();
+      const fresh = this.#store.recentOwnerSessions(Math.max(0, now - POLICY_CHANGE_FRESHNESS_MS), now)
+        .some(session => sessionState(session, now, policy) === "valid");
+      if (!fresh) return { refused: "passkey" as const };
+      const existing = this.#store.people().find(person => person.state !== "removed" && (input.email
+        ? person.email === input.email
+        : person.email === null && person.name.toLowerCase() === input.name.toLowerCase()));
+      if (existing?.state === "active") return { refused: "active" as const };
+      const person: Person = {
+        id: existing?.id ?? `p-${randomBytes(6).toString("hex")}`, name: input.name,
+        shortName: input.name.split(/\s+/, 1)[0] ?? input.name, email: input.email,
+        role: input.role ?? existing?.role ?? null, state: "invited",
+        invitedAt: existing?.invitedAt ?? now, joinedAt: null, removedAt: null, invitedBy: OWNER_ID,
+      };
+      const secret = newSecret();
+      const code = newCode();
+      const codeHash = invitationCodeHash(secret, code);
+      const { token, events } = issuePairingToken({
+        id: pairingTokenId(randomUUID()), secretHash: hashSecret(secret), issuedBy: { kind: "console" },
+        now, invitation: { personId: person.id, codeHash },
+      });
+      this.#store.savePerson(person);
+      this.#store.withdrawInvitations(person.id, now);
+      this.#store.saveToken(token);
+      this.#store.saveInvitation({ id: randomUUID(), personId: person.id, tokenId: token.id, codeHash, topicId: input.topicId, invitedAt: now });
+      this.#store.record([...events, { type: "PersonInvited", personId: person.id, at: now }]);
+      return { personId: person.id, secret, code };
+    }, "immediate");
+  }
+
+  removePerson(personId: string): boolean {
+    const revoked: string[] = [];
+    const done = this.#store.transaction(() => {
+      const person = this.#store.person(personId);
+      if (!person || person.state === "removed") return false;
+      const now = this.#now();
+      const devices = this.#store.personEndpoints(personId).filter(isActive);
+      for (const device of devices) this.#journal?.append({ kind: "endpoint", id: device.id, at: now });
+      for (const device of devices) if (this.#revokeStored(device.id, now)) revoked.push(device.id);
+      this.#store.withdrawInvitations(personId, now);
+      this.#store.savePerson({ ...person, state: "removed", removedAt: now });
+      this.#store.record([{ type: "PersonRemoved", personId, at: now }]);
+      return true;
+    }, "immediate");
+    for (const id of revoked) this.#onRevoked(id);
+    return done;
+  }
+
   // The console is the trust root (ADR-0004): only the principal's own machine issues the first token.
   issueConsoleToken() {
     const secret = newSecret();
@@ -202,14 +262,18 @@ export class AccessService {
 
   // The pairing screen's look at its token before the passkey: whether it is still good, and whether the device must
   // type the code the issuing device shows (amendment 11). Never the code itself.
-  tokenInfo(secret: string): { needsCode: boolean; expiresAt: number } | { refused: TokenProblem | "unknown_token" } {
+  tokenInfo(secret: string): { needsCode: boolean; expiresAt: number; personName?: string } | { refused: TokenProblem | "unknown_token" } {
     const token = this.#store.tokenBySecretHash(hashSecret(secret));
     if (!token) return { refused: "unknown_token" };
     const problem = tokenProblem(token, this.#now());
-    return problem ? { refused: problem } : { needsCode: token.code !== null, expiresAt: token.expiresAt };
+    if (problem) return { refused: problem };
+    if (token.personId === undefined) return { needsCode: token.code !== null, expiresAt: token.expiresAt };
+    const person = this.#store.person(token.personId);
+    if (!person || person.state !== "invited" || !token.codeHash) return { refused: "unknown_token" };
+    return { needsCode: true, expiresAt: token.expiresAt, personName: person.name };
   }
 
-  // AC11: a device not yet paired asks to be added. Its secret goes back to it once; the hub keeps hashes.
+  // AC11: a device asks to be added. Its secret goes back to it once and the hub keeps hashes.
   requestLink(login: string | null): { requestId: string; secret: string; code: string; expiresAt: number } | { refused: "too_many" } {
     const secret = newSecret(), now = this.#now();
     return this.#store.transaction(() => {
@@ -300,20 +364,46 @@ export class AccessService {
   // `typedCode`: the code from the issuing device, for a token that has one (amendment 11). Missing: asked for. Wrong:
   // the token ends at once, with no second try.
   async pairOptions(secret: string, deviceName: string, typedCode: string | null = null): Promise<{ flowId: string; options: unknown } | { refused: PairingRefusal | "unknown_token" | "code_needed" }> {
-    const token = this.#store.tokenBySecretHash(hashSecret(secret));
-    if (!token) return { refused: "unknown_token" };
-    const problem = tokenProblem(token, this.#now());
-    if (problem) return { refused: problem };
-    const check = matchTokenCode(token, typedCode, this.#now());
-    if (!check.matched && check.reason === "code_needed") return { refused: "code_needed" };
-    if (!check.matched && check.reason === "wrong_code") {
-      this.#store.transaction(() => { this.#store.saveToken(check.token); this.#store.record(check.events); });
-      return { refused: "wrong_code" };
-    }
-    if (this.#store.activeEndpointCount() >= MAX_ACTIVE_ENDPOINTS) return { refused: "too_many_endpoints" };
-    const exclude = this.#store.endpoints().filter(isActive).map(e => e.credential);
-    const options = await this.#passkeys.registrationOptions({ deviceName, exclude });
-    const flowId = this.#putFlow({ kind: "pair", challenge: options.challenge, tokenId: token.id, secretHash: token.secretHash, deviceName, typedCode, expires: this.#now() + FLOW_TTL_MS });
+    const secretHash = hashSecret(secret);
+    const checked = this.#store.transaction(() => {
+      const token = this.#store.tokenBySecretHash(secretHash);
+      if (!token) return { refused: "unknown_token" as const };
+      const now = this.#now();
+      const problem = tokenProblem(token, now);
+      if (problem) return { refused: problem };
+      let presentedCodeHash: string | undefined;
+      if (token.personId !== undefined) {
+        if (this.#personState(token.personId) !== "invited" || !token.codeHash) return { refused: "unknown_token" as const };
+        if (!typedCode) return { refused: "code_needed" as const };
+        presentedCodeHash = invitationCodeHash(secret, typedCode);
+        if (!sameText(token.codeHash, presentedCodeHash)) {
+          this.#store.saveToken({ ...token, expiresAt: token.issuedAt });
+          this.#store.record([{ type: "PairingTokenCodeMismatched", tokenId: token.id, at: now }]);
+          return { refused: "wrong_code" as const };
+        }
+      } else {
+        const check = matchTokenCode(token, typedCode, now);
+        if (!check.matched) {
+          if (check.reason === "wrong_code") {
+            this.#store.saveToken(check.token);
+            this.#store.record(check.events);
+          }
+          return { refused: check.reason };
+        }
+      }
+      if (this.#store.activeEndpointCount(token.personId) >= MAX_ACTIVE_ENDPOINTS) return { refused: "too_many_endpoints" as const };
+      return { token, presentedCodeHash };
+    }, "immediate");
+    if ("refused" in checked) return { refused: checked.refused };
+    const { token, presentedCodeHash } = checked;
+    const exclude = this.#store.personEndpoints(token.personId ?? null).filter(isActive).map(e => e.credential);
+    const options = await this.#passkeys.registrationOptions({
+      deviceName, exclude, ...(token.personId === undefined ? {} : { personId: token.personId }),
+    });
+    const flowId = this.#putFlow({
+      kind: "pair", challenge: options.challenge, secretHash, deviceName, typedCode: token.personId === undefined ? typedCode : null,
+      ...(presentedCodeHash === undefined ? {} : { presentedCodeHash }), expires: this.#now() + FLOW_TTL_MS,
+    });
     return { flowId, options };
   }
 
@@ -328,20 +418,28 @@ export class AccessService {
       const now = this.#now();
       const token = this.#store.tokenBySecretHash(flow.secretHash);   // re-read inside the transaction: AC1 races
       if (!token) return { refused: "bad_flow" as const };
+      const personState = this.#personState(token.personId);
+      if (token.personId !== undefined && personState !== "invited") return { refused: "bad_flow" as const };
       const paired = pairEndpoint({
-        token, activeEndpoints: this.#store.activeEndpointCount(), id: endpointId(randomUUID()), name: flow.deviceName,
+        token, activeEndpoints: this.#store.activeEndpointCount(token.personId), id: endpointId(randomUUID()), name: flow.deviceName,
         credential: verified.credential, userVerified: verified.userVerified, typedCode: flow.typedCode, now,
+        ...(flow.presentedCodeHash === undefined ? {} : { presentedCodeHash: flow.presentedCodeHash }),
       });
       if (!paired.ok) return { refused: paired.error };
       const cookieSecret = newSecret();
-      const started = startSession({ endpoint: paired.value.endpoint, id: sessionId(hashSecret(cookieSecret)), proof: { kind: "pairing", tokenId: token.id, issuedBy: token.issuedBy }, now });
+      const started = startSession({
+        endpoint: paired.value.endpoint, id: sessionId(hashSecret(cookieSecret)),
+        proof: { kind: "pairing", tokenId: token.id, issuedBy: token.issuedBy }, now, personState,
+      });
       if (!started.ok) return { refused: started.error };
       this.#store.saveToken(paired.value.token);
       this.#store.saveEndpoint(started.value.endpoint);
       this.#store.saveSession(started.value.session);
-      this.#store.record([...paired.value.events, ...started.value.events]);
+      if (token.personId === undefined) this.#store.record(paired.value.events);
+      else this.#store.record([{ type: "PersonPaired", personId: token.personId, at: now }]);
+      this.#store.record(started.value.events);
       return { cookieSecret, endpoint: started.value.endpoint, linked: token.issuedBy.kind === "endpoint", by: this.#nameOf(token.issuedBy), at: now };
-    });
+    }, "immediate");
     if ("linked" in done && done.linked) this.#told({ name: done.endpoint.name, at: done.at, by: done.by });   // AC13
     return "refused" in done ? done : { cookieSecret: done.cookieSecret, endpoint: done.endpoint };
   }
@@ -355,7 +453,7 @@ export class AccessService {
     const flow = this.#takeFlow(flowId, "login");
     if (!flow) return { refused: "bad_flow" };
     const endpoint = this.#store.endpointByCredential(response.id);
-    if (!endpoint) return { refused: "unknown_device" };
+    if (!endpoint || !personMaySignIn(endpoint.personId, this.#personState(endpoint.personId))) return { refused: "unknown_device" };
     let verified;
     try { verified = await this.#passkeys.verifyAuthentication(response, flow.challenge, endpoint.credential); }
     catch (e) { log.warn(`passkey sign-in refused: ${(e as Error).message}`); verified = null; }
@@ -363,13 +461,15 @@ export class AccessService {
     const cookieSecret = newSecret();
     return this.#store.transaction(() => {
       const current = this.#store.endpoint(endpoint.id) ?? endpoint;      // it may have been revoked meanwhile
-      const started = startSession({ endpoint: current, id: sessionId(hashSecret(cookieSecret)), proof: { kind: "assertion", userVerified: verified.userVerified, newCounter: verified.newCounter }, now: this.#now() });
+      const started = startSession({ endpoint: current, id: sessionId(hashSecret(cookieSecret)), proof: { kind: "assertion", userVerified: verified.userVerified, newCounter: verified.newCounter },
+        personState: this.#personState(current.personId), now: this.#now(),
+      });
       if (!started.ok) return { refused: started.error };
       this.#store.saveEndpoint(started.value.endpoint);
       this.#store.saveSession(started.value.session);
       this.#store.record(started.value.events);
       return { cookieSecret, endpoint: started.value.endpoint };
-    });
+    }, "immediate");
   }
 
   // AC7 step-up: the signed-in device proves presence again (Face ID / Touch ID) before it may send commands.
@@ -401,7 +501,7 @@ export class AccessService {
 
   // Every request: the cookie's secret → a valid Session of an active Endpoint, or nothing. Only use by the principal
   // counts toward the idle limit (AC5); the hub's own periodic checks pass `use = false` and never touch the Session.
-  authenticate(cookieSecret: string | undefined, use = true): Authenticated | null {
+  authenticate(cookieSecret: string | undefined, use = true): PersonSession | null {
     if (!cookieSecret) return null;
     const session = this.#store.session(hashSecret(cookieSecret));
     if (!session) return null;
@@ -409,14 +509,14 @@ export class AccessService {
     const policy = this.policy();
     if (sessionState(session, now, policy) !== "valid") return null;
     const endpoint = this.#store.endpoint(session.endpointId);
-    if (!endpoint || !isActive(endpoint)) return null;
+    if (!endpoint || !isActive(endpoint) || !personMaySignIn(endpoint.personId, this.#personState(endpoint.personId))) return null;
+    const person = endpoint.personId ?? OWNER_ID;
     if (use && now - session.lastSeenAt >= TOUCH_WRITE_EVERY_MS) {
       const touched = touchSession(session, now, policy);
-      this.#store.saveSession(touched);
-      this.#store.saveEndpoint({ ...endpoint, lastSeenAt: now });
-      return { session: touched, endpoint };
+      if (!this.#store.touchDevice(touched, now)) return null;
+      return { session: touched, endpoint, person };
     }
-    return { session, endpoint };
+    return { session, endpoint, person };
   }
 
   // Signing out also ends this device's push subscription: a signed-out browser shows no counts any more (review L3).
@@ -442,12 +542,16 @@ export class AccessService {
     return "ok";
   }
 
-  devices() { return this.#store.endpoints(); }
+  devices(person: string = OWNER_ID) {
+    return person === OWNER_ID ? this.#store.endpoints() : this.#store.personEndpoints(person);
+  }
 
   // From a device: another one only with a passkey check as fresh as a command needs (whole-branch review L8). Any
   // device can add one now, and a phished one, which has had no check of its own (AC12), mustn't cut the owner's devices
   // off. Its own, always: that is signing this device out for good. The console's `revoke` stays the recovery.
-  revokeFrom(a: Authenticated, id: string): boolean | { refused: "step_up" } {
+  revokeFrom(a: Authenticated, id: string): boolean | { refused: "step_up" | "forbidden" } {
+    const personId = a.endpoint.personId;
+    if (personId !== undefined && this.#store.endpoint(id)?.personId !== personId) return { refused: "forbidden" };
     if (id !== a.endpoint.id && !mayCommand(a.session, this.#now(), this.policy())) return { refused: "step_up" };
     return this.revoke(id);
   }
@@ -457,21 +561,18 @@ export class AccessService {
     // two leaves a revocation the next start applies; the other order could leave one only morndo.db knows, which a
     // database restored from an older copy would forget.
     // A phone's passkey approved every Mac signed in with it. Those Macs end in the same journaled step.
-    const root = this.#store.endpoint(id);
-    const ids = [id];
-    if (root && root.kind !== "app" && isActive(root)) {
-      for (const app of this.#store.appsApprovedBy(root.credential.id)) if (app.id !== id) ids.push(app.id);
-    }
-    const now = this.#now();
-    for (const target of ids) {
-      const row = this.#store.endpoint(target);
-      if (row !== null && isActive(row)) this.#journal?.append({ kind: "endpoint", id: target, at: now });
-    }
     const revoked: string[] = [];
     const done = this.#store.transaction(() => {
-      for (const target of ids) if (this.#revokeStored(target, now)) revoked.push(target);
+      const root = this.#store.endpoint(id);
+      if (!root || !isActive(root)) return false;
+      const apps = root.kind === "app" ? [] : this.#store.appsApprovedBy(root.credential.id)
+        .filter(app => app.id !== id && app.personId === root.personId);
+      const devices = [root, ...apps];
+      const now = this.#now();
+      for (const device of devices) this.#journal?.append({ kind: "endpoint", id: device.id, at: now });
+      for (const device of devices) if (this.#revokeStored(device.id, now)) revoked.push(device.id);
       return revoked.includes(id);
-    });
+    }, "immediate");
     if (done) for (const target of revoked) this.#onRevoked(target);   // AC4: live connections of each device close at once
     return done;
   }
@@ -494,8 +595,15 @@ export class AccessService {
   // install id is replaced by the exchange, so it does not take another seat.
   async appPairOptions(query: AppSignInQuery): Promise<{ flowId: string; options: CeremonyOptions & { userVerification: "required" } } | { refused: "too_many_endpoints" }> {
     const installId = query.installId ?? "";
-    const replacing = installId.length > 0 && this.#store.appsByInstall(installId).some(isActive);
-    if (!replacing && this.#store.activeEndpointCount() >= MAX_ACTIVE_ENDPOINTS) return { refused: "too_many_endpoints" };
+    const replacing = installId.length > 0 ? this.#store.appsByInstall(installId) : [];
+    const hasSeat = (personId?: string) =>
+      replacing.some(app => app.personId === personId) || this.#store.activeEndpointCount(personId) < MAX_ACTIVE_ENDPOINTS;
+    // The discoverable passkey identifies its person only at verify. Refuse before the prompt
+    // when nobody who could approve the sign-in has a seat, then check the approver at exchange.
+    if (!hasSeat() && !this.#store.people().some(person =>
+      person.state !== "removed" && this.#store.personEndpoints(person.id).some(device => device.kind !== "app" && isActive(device)) && hasSeat(person.id))) {
+      return { refused: "too_many_endpoints" };
+    }
     const options = await this.#passkeys.authenticationOptions();
     const flowId = this.#putFlow({
       kind: "apppair", challenge: options.challenge, codeChallenge: query.challenge, state: query.state,
@@ -512,7 +620,8 @@ export class AccessService {
     const id = p.response?.id;
     if (typeof id !== "string" || id.length === 0) return { refused: "unknown_device" };
     const endpoint = this.#store.endpointByCredential(id);
-    if (!endpoint || !isActive(endpoint) || endpoint.kind === "app") return { refused: "unknown_device" };
+    if (!endpoint || !isActive(endpoint) || endpoint.kind === "app"
+      || !personMaySignIn(endpoint.personId, this.#personState(endpoint.personId))) return { refused: "unknown_device" };
     let checked: { userVerified: boolean; newCounter: number } | null = null;
     try {
       checked = await this.#passkeys.verifyAuthentication(p.response, flow.challenge, endpoint.credential);
@@ -522,13 +631,19 @@ export class AccessService {
     if (!checked) return { refused: "not_verified" };
     if (!checked.userVerified) return { refused: "no_user_verification" };
     const next = checked.newCounter;
-    if (!this.#counterOk(endpoint.credential.id, next)) return { refused: "counter_regressed" };
+    const refused = this.#store.transaction(() => {
+      const current = this.#store.endpoint(endpoint.id);
+      if (!current || !isActive(current) || !personMaySignIn(current.personId, this.#personState(current.personId))) return "unknown_device";
+      if (!this.#counterOk(endpoint.credential.id, next)) return "counter_regressed";
+      this.#writeCounter(endpoint.credential.id, next);
+      return null;
+    }, "immediate");
+    if (refused) return { refused };
     const code = newSecret();
     const now = this.#now();
     for (const [key, grant] of this.#appGrants) {
       if (grant.spent || grant.expires < now) this.#appGrants.delete(key);
     }
-    this.#store.transaction(() => { this.#writeCounter(endpoint.credential.id, next); });
     this.#appGrants.set(hashSecret(code), {
       challenge: flow.codeChallenge, credentialId: endpoint.credential.id, newCounter: next,
       counterBefore: endpoint.credential.counter, expires: now + APP_CODE_TTL_MS, spent: false,
@@ -555,39 +670,51 @@ export class AccessService {
     if (!matches) return { ok: false };
     const offered = (p.installId ?? "").trim();
     if (offered.length > 0 && offered !== grant.installId) return { ok: false };
-    const source = this.#store.endpointByCredential(grant.credentialId);
-    if (!source || !isActive(source) || source.kind === "app") return { ok: false };
-    const installId = grant.installId;
-    const previous = installId.length > 0 ? this.#store.appsByInstall(installId).filter(isActive) : [];
-    if (this.#store.activeEndpointCount() - previous.length >= MAX_ACTIVE_ENDPOINTS) return { ok: false, reason: "too_many_endpoints" };
-    const token = newSecret();
-    const id = endpointId(randomUUID());
-    const name = grant.deviceName.trim().slice(0, 40) || "Device";
-    const drafted: Endpoint = {
-      id, name, kind: "app",
-      credential: { ...source.credential, counter: grant.counterBefore },
-      pairedAt: now, pairedWith: pairingTokenId(randomUUID()), lastSeenAt: now, revokedAt: null,
-    };
-    const started = startSession({
-      endpoint: drafted, id: sessionId(hashSecret(token)),
-      proof: { kind: "assertion", userVerified: true, newCounter: grant.newCounter }, now,
-    });
-    if (!started.ok) return { ok: false };
     const revoked: string[] = [];
-    for (const old of previous) this.#journal?.append({ kind: "endpoint", id: old.id, at: now });
-    this.#store.transaction(() => {
+    const done = this.#store.transaction(() => {
+      const source = this.#store.endpointByCredential(grant.credentialId);
+      if (!source || !isActive(source) || source.kind === "app") return { ok: false as const };
+      const installId = grant.installId;
+      const previous = installId.length > 0 ? this.#store.appsByInstall(installId).filter(app => app.personId === source.personId) : [];
+      if (this.#store.activeEndpointCount(source.personId) - previous.length >= MAX_ACTIVE_ENDPOINTS) {
+        return { ok: false as const, reason: "too_many_endpoints" as const };
+      }
+      const token = newSecret();
+      const id = endpointId(randomUUID());
+      const name = grant.deviceName.trim().slice(0, 40) || "Device";
+      const drafted: Endpoint = {
+        id, name, kind: "app",
+        ...(source.personId === undefined ? {} : { personId: source.personId }),
+        credential: { ...source.credential, counter: grant.counterBefore },
+        pairedAt: now, pairedWith: pairingTokenId(randomUUID()), lastSeenAt: now, revokedAt: null,
+      };
+      const started = startSession({
+        endpoint: drafted, id: sessionId(hashSecret(token)),
+        proof: { kind: "assertion", userVerified: true, newCounter: grant.newCounter }, now,
+        personState: this.#personState(source.personId),
+      });
+      if (!started.ok) return { ok: false as const };
+      for (const old of previous) this.#journal?.append({ kind: "endpoint", id: old.id, at: now });
       for (const old of previous) if (this.#revokeStored(old.id, now)) revoked.push(old.id);
-      this.#store.saveEndpoint(started.value.endpoint);
-      if (installId.length > 0) this.#store.setInstallId(started.value.endpoint.id, installId);
+      // A later assertion may already have advanced the counter on the phone.
+      this.#store.saveEndpoint({
+        ...started.value.endpoint,
+        credential: { ...drafted.credential, counter: Math.max(source.credential.counter, grant.newCounter) },
+      });
+      if (installId.length > 0) this.#store.setInstallId(id, installId);
       this.#store.saveSession(started.value.session);
-      this.#store.record([
-        ...started.value.events,
-        { type: "EndpointPaired", endpointId: id, name, tokenId: drafted.pairedWith, issuedBy: { kind: "endpoint", endpointId: source.id }, at: now },
-      ]);
-    });
+      this.#store.record(started.value.events);
+      if (source.personId === undefined) {
+        this.#store.record([{ type: "EndpointPaired", endpointId: id, name, tokenId: drafted.pairedWith, issuedBy: { kind: "endpoint", endpointId: source.id }, at: now }]);
+      } else {
+        this.#store.record([{ type: "PersonPaired", personId: source.personId, at: now }]);
+      }
+      return { ok: true as const, token, endpointId: id, linked: source.personId === undefined ? { name, at: now, by: source.name } : null };
+    }, "immediate");
+    if (!done.ok) return done;
     for (const target of revoked) this.#onRevoked(target);
-    this.#told({ name, at: now, by: source.name });   // AC13: a Mac that signs in is a device added
-    return { ok: true, token, endpointId: id, policy: this.policy() };
+    if (done.linked) this.#told(done.linked);
+    return { ok: true, token: done.token, endpointId: done.endpointId, policy: this.policy() };
   }
 
   // The signed-in app asks for a step-up. The challenge belongs to that session, and only its verify spends it.

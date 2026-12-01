@@ -40,7 +40,8 @@ describe("the cockpit commands migration", () => {
     const old = await import(pathToFileURL(join(dir, "migrations.ts")).href) as { MIGRATIONS: typeof MIGRATIONS; migrate: typeof migrate };
     const known = Math.max(...old.MIGRATIONS.map(item => item.version));
     const db = new Database(":memory:");
-    expect(migrate(db)).toEqual({ from: 0, to: SCHEMA_VERSION });
+    const through = COMMANDS!.version;
+    expect(migrate(db, MIGRATIONS.slice(0, through))).toEqual({ from: 0, to: through });
     db.prepare("INSERT INTO cockpit_commands (person, key, fingerprint, state, at, expires_at) VALUES ('owner', 'k1', 'f', 'done', 1, 2)").run();
     const before = JSON.stringify(db.prepare("SELECT type, name, sql FROM sqlite_master ORDER BY name").all());
     const floor = db.prepare("SELECT floor FROM _morndo_schema WHERE id = 1").get();
@@ -51,8 +52,8 @@ describe("the cockpit commands migration", () => {
     expect(MIGRATIONS.slice(0, old.MIGRATIONS.length).map(item => [item.version, item.name, item.compat, String(item.up)]))
       // oxlint-disable-next-line typescript/unbound-method -- source text only, never called
       .toEqual(old.MIGRATIONS.map(item => [item.version, item.name, item.compat, String(item.up)]));
-    expect(old.migrate(db)).toEqual({ from: SCHEMA_VERSION, to: SCHEMA_VERSION });
-    expect(db.pragma("user_version", { simple: true })).toBe(SCHEMA_VERSION);
+    expect(old.migrate(db)).toEqual({ from: through, to: through });
+    expect(db.pragma("user_version", { simple: true })).toBe(through);
     expect(JSON.stringify(db.prepare("SELECT type, name, sql FROM sqlite_master ORDER BY name").all())).toBe(before);   // it wrote nothing
     expect(db.prepare("SELECT floor FROM _morndo_schema WHERE id = 1").get()).toEqual(floor);
     expect(db.prepare("SELECT count(*) AS n FROM cockpit_commands").get()).toEqual({ n: 1 });                            // and kept the rows

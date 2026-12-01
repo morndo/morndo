@@ -63,7 +63,7 @@ export function pane(backend: MemoryBackend, id: string): MemoryPane {
   return found;
 }
 
-// The hub has no person record of its own. me is the office name, or You when none is set.
+// The owner is the implicit first person. Their name is the office name, or You when none is set.
 export function expectOwner(actor: Actor, name: string): void {
   expect(actor).toMatchObject({
     id: "owner", name, shortName: "You", kind: "person",
