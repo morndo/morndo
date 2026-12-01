@@ -173,12 +173,16 @@ export class CockpitCommands {
     return { row };
   }
 
-  #comment(caller: Caller, command: CommentCommand, body: Record<string, unknown>, key: string | null): Answer {
+  async #comment(caller: Caller, command: CommentCommand, body: Record<string, unknown>, key: string | null): Promise<Answer> {
     if (!this.#o.comments) return problem(400, "badRequest", "This hub does not take comments.");
     if (!this.#o.commentsReady()) return { ...problem(503, "unavailable", "The hub is updating."), headers: { "Retry-After": "1" } };
     // The same key and command again: the answer given then, with the frames it listed. The comment service keeps the
     // comment and its own key; what is kept here is this answer, so a repeat is the same answer (ADR-0048, decision 3).
     if (key !== null && key !== "") {
+      // The in-flight check every command makes: a key whose lane command is still running has no row yet, so this one
+      // waits for it and then answers as the stored row says (the same body its answer, another command idempotencyKeyReused).
+      const running = this.#running.get(`${caller.person}\u0000${key}`);
+      if (running) await running.answer.catch(() => undefined);
       const seen = this.#seen(caller, key, body);
       if ("answer" in seen) return seen.answer;
     }

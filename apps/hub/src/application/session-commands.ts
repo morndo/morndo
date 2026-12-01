@@ -114,19 +114,22 @@ export class SessionCommands {
 
   /**
    * A create in doubt past its day, whose arguments are gone: the node it went to is asked what became of the fleet key
-   * (op.status), and nothing is created. The node's outcome is the answer; a node that does not know it, or only knows it
-   * started, leaves the first attempt unconfirmed.
+   * (op.status), and nothing is created. The node's outcome is the answer; a node that only knows it started says the lane may
+   * exist; one that does not know it, is gone, or fails leaves the first attempt unconfirmed.
    */
   async settleTrimmed(node: string, key: string): Promise<CommandOutcome> {
-    if (!this.#lanes.isHost(node)) {
-      return refused(409, "conflict", `The first try went to ${node}, which is not connected now. Look at the lane list before you try again.`);
-    }
+    const unconfirmed = refused(409, "conflict", "The first attempt cannot be confirmed. Send it again with a new key.");
+    if (!this.#lanes.isHost(node)) return unconfirmed;
     const out = await this.#lanes.op(node, "op.status", { key });
-    if (!out.ok) return failed(out, "opened the lane");
+    if (!out.ok) return unconfirmed;
     const status = isRecord(out.result) ? out.result : {};
+    if (status.state === "started") {
+      const named = typeof status.laneId === "string" && parseSessionLaneId(status.laneId) ? cockpitLaneId(status.laneId) : null;
+      return refused(409, "conflict", `The first attempt may have made the lane${named === null ? "" : ` (${named})`}. Look in the lane list before you file it again.`);
+    }
     const outcome = status.state === "done" && isRecord(status.outcome) ? status.outcome : null;
     const laneId = outcome !== null && typeof outcome.laneId === "string" && parseSessionLaneId(outcome.laneId) ? outcome.laneId : null;
-    if (laneId === null) return refused(409, "conflict", "The first attempt cannot be confirmed. Send it again with a new key.");
+    if (laneId === null) return unconfirmed;
     return { ok: true, laneId: cockpitLaneId(laneId) };
   }
 

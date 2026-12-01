@@ -10,7 +10,7 @@ import type { Actor, CommentPageView } from "@morndo/cockpit-api";
 import { openKeyring } from "../src/adapters/record-keys.ts";
 import { Store } from "../src/adapters/store.ts";
 import type { Authenticated } from "../src/application/access-service.ts";
-import { owner } from "../src/application/cockpit.ts";
+import { cockpitLaneId, owner } from "../src/application/cockpit.ts";
 import { CockpitComments } from "../src/application/cockpit-comments.ts";
 import { CockpitFeed } from "../src/application/cockpit-feed.ts";
 import { COMMAND_BODIES } from "./helpers/commands.ts";
@@ -86,7 +86,7 @@ describe("a create in doubt after a day: the node says started, is gone, or fail
     const fleet = asked(() => ({ ok: true, result: { state: "started", laneId: `alpha.session.${SID}` } }));
     const { retry } = await later(fleet);
     expect(retry.status).toBe(409);
-    expect(text(retry.body)).toContain(`alpha.session.${SID}`);
+    expect(text(retry.body)).toContain(cockpitLaneId(`alpha.session.${SID}`));
     expect(text(retry.body)).not.toMatch(/new key/i);
   });
 

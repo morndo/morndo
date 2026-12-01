@@ -2,9 +2,9 @@
 // (the answer, sealed) or `placed` (a lane.file whose create is in doubt: the node it went to and what it asked, sealed, so
 // a retry after a restart asks that node again). The body is kept as a keyed digest, never as a plain hash: a copy of the
 // database cannot confirm a guessed ask. Nothing here knows what a command means.
-import { timingSafeEqual } from "node:crypto";
 import type { Store } from "../adapters/store.ts";
 import { SealError, type SealContext } from "../adapters/record-seal.ts";
+import { sameDigest } from "./digest.ts";
 import { stableCommand, type Placed } from "./session-commands.ts";
 
 export const KEEP_MS = 24 * 3_600_000;
@@ -27,12 +27,7 @@ type Sql = {
   result: string | null; status: number | null; at: number; expires_at: number;
 };
 
-/** Whether two digests are the same, in constant time: buffers of equal length go to `timingSafeEqual`, unequal lengths differ. */
-export function sameDigest(a: string, b: string): boolean {
-  const left = Buffer.from(a, "utf8");
-  const right = Buffer.from(b, "utf8");
-  return left.length === right.length && timingSafeEqual(left, right);
-}
+export { sameDigest };
 
 const ctx = (person: string, key: string, column: string): SealContext => ({ table: "cockpit_commands", row: `${person}\u0000${key}`, column });
 

@@ -40,10 +40,12 @@ command in half and answer an update with `internal`.
    say, and answers 409 "use a new key". One lookup serves every command, comment commands included: a key already used
    for another command or body is `idempotencyKeyReused` and nothing runs or is written, the same body replays the stored
    answer with its frames, and a key the keyring lacks is 409 "use a new key". No sealed text or arguments of a command are
-   kept past 24 hours. A `placed` row outlives its day until a retry settles it, but then keeps only its node (the fleet key
+   kept past 24 hours, with a margin of about an hour: they are cleared when a lookup finds them past the day or at the next
+   hourly sweep, and the cleared value stays in freed database pages, still sealed. A `placed` row outlives its day until a retry settles it, but then keeps only its node (the fleet key
    comes from the person's key): a retry after the day asks that node what became of the fleet key (`op.status`), and the
-   node's outcome is the answer; a node that does not know it gets the answer "the first attempt cannot be confirmed, send it
-   again with a new key", and nothing is sent. A row still in doubt after 7 days is dropped, with one log line. Digests are
+   node's outcome is the answer; a node that says only that it started gets the answer "the first attempt may have made the lane, look in the lane list
+   before you file it again" (naming the lane if the node does); a node that does not know it, is gone, or fails gets "the
+   first attempt cannot be confirmed, send it again with a new key". Nothing is sent but `op.status`. A row still in doubt after 7 days is dropped, with one log line. Digests are
    compared in constant time. The owner's fleet keys stay `cockpit:<key>`, so a retry
    across the upgrade still dedupes; another person's are `cockpit:<person>/<key>` (hashed when long). A failed command
    stores nothing. A create in doubt keeps the node it went to and what it asked across a restart, and a retry asks that

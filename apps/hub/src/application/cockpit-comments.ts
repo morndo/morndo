@@ -10,6 +10,7 @@ import { openHead, openMessage, sealHead, sealMessage } from "../adapters/commen
 import { log } from "../adapters/log.ts";
 import type { Authenticated } from "./access-service.ts";
 import { parseSessionLaneId } from "@morndo/protocol";
+import { sameDigest } from "./digest.ts";
 import { stableCommand } from "./session-commands.ts";
 
 /** The comment as stored. `managerLane` is the lane a Manager comment was sent to (never served): only a session lane
@@ -102,7 +103,7 @@ export class CockpitComments {
     const outcome = store.transaction(() => {
       const saved = store.db.prepare("SELECT * FROM cockpit_comment_commands WHERE key = ?").get(key) as SavedCommand | undefined;
       if (saved) {
-        if (saved.fingerprint !== fingerprint && saved.fingerprint !== earlier) return refused(422, "idempotencyKeyReused", "This Idempotency-Key was used for another comment command.");
+        if (!sameDigest(saved.fingerprint, fingerprint) && !sameDigest(saved.fingerprint, earlier)) return refused(422, "idempotencyKeyReused", "This Idempotency-Key was used for another comment command.");
         const row = this.#row(saved.comment_id);
         if (!row) throw new Error("A saved comment command has no comment");
         return { ok: true as const, changed: false, comment: this.#view(row, saved) };
