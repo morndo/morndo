@@ -157,7 +157,7 @@ try {
   // K7: an invitation link is shown once
   {
     const url = await standin();
-    const key = "k7-invite-0123456789";
+    const key = "invite-key-0001";
     const command = { type: "access.invite", topicId: "content", nameOrEmail: "Ada North" };
     const first = await act(url, command, key);
     const link = first.body?.invitation;
@@ -178,7 +178,7 @@ try {
   {
     const url = await standin();
     const command = { type: "access.invite", topicId: "content", nameOrEmail: "Ada North" };
-    const key = "k8-held-0123456789";
+    const key = "hold-key-0002";
     const before = JSON.stringify((await get(url, "/topics/content/access")).body);
     const set = await call(url, "/__hold", { method: "POST" });
     ok(set.status === 200, `K8 POST /__hold answers 200 (${set.status})`);

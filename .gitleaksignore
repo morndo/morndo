@@ -23,3 +23,7 @@ df6acc7822db00af8e9939d5829471c4e391d7b5:apps/hub/test/session-commands-retry.te
 281d11d9493649e3fae653edcdd4b21e4bd486c2:crates/sessions/tests/ship_round06.rs:generic-api-key:242
 # Idempotency keys (key-...) a test sends and reads back from the request header.
 8c9cf44796efe164b25d2f5e26c6ee3dc5dc1454:crates/morndo-core/tests/http.rs:generic-api-key:179
+# Idempotency keys in the update-hold tests and the v6 contract check: made-up test values, never secrets (later replaced by obviously synthetic ones).
+0a527a175c6d53ca735bcd524f519cb6b742e30a:apps/hub/test/cockpit-hold.test.ts:generic-api-key:131
+0a527a175c6d53ca735bcd524f519cb6b742e30a:scripts/cockpit-contract-v6-check.ts:generic-api-key:160
+0a527a175c6d53ca735bcd524f519cb6b742e30a:scripts/cockpit-contract-v6-check.ts:generic-api-key:181

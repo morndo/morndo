@@ -128,7 +128,7 @@ describe("a cockpit write is counted in flight while it runs", () => {
     const answered = new Promise<number>((resolve, reject) => {
       const req = request({
         host: url.hostname, port: url.port, method: "POST", path: "/api/cockpit/actions",
-        headers: { origin: ORIGIN, "content-type": "application/json", "content-length": Buffer.byteLength(body), "idempotency-key": "north-annex-slow-1", cookie: `__Host-morndo=${s.cookie}` },
+        headers: { origin: ORIGIN, "content-type": "application/json", "content-length": Buffer.byteLength(body), "idempotency-key": "hold-key-0001", cookie: `__Host-morndo=${s.cookie}` },
       }, res => { res.resume(); res.on("end", () => resolve(res.statusCode ?? 0)); });
       req.on("error", reject);
       req.write(body.slice(0, 20));
