@@ -263,17 +263,66 @@ struct CommentSpotModifier: ViewModifier {
     }
 }
 
-/// A section's heading row in a page that takes comments: what leads it (the name, its count, its note), and in the mode
-/// the room for "Comment on this section" at the row's end, or under the row when the row has no room for it (as the
-/// sketch's heading wraps).
-struct CommentHeadRow<Lead: View>: View {
+/// A section's heading row: what leads it (the name, its count), the quiet line beside it (its note), and in the mode the
+/// room for "Comment on this section" at the row's end. The page keeps its own width rules when a panel takes room beside
+/// it: the note stays beside the name while it has a readable column there (`readable` points), wrapping in it; else it goes
+/// under the name, in the row's whole width, as the sketch's heading wraps; the pill stays at the end of the name's row, or
+/// under the row when the row has no room for it.
+struct CommentHeadRow<Lead: View, Note: View>: View {
+    /// The least width of a note beside the name.
+    static var readable: CGFloat { 240 }
+
     let section: String?
     let comments: CommentModel?
     var spacing: CGFloat = 8
     @ViewBuilder var lead: Lead
+    @ViewBuilder var note: Note
+
+    init(section: String?, comments: CommentModel?, spacing: CGFloat = 8, @ViewBuilder lead: () -> Lead, @ViewBuilder note: () -> Note) {
+        self.section = section
+        self.comments = comments
+        self.spacing = spacing
+        self.lead = lead()
+        self.note = note()
+    }
+
+    private var pill: Bool {
+        if let comments, let section, comments.on, comments.spot(section) != nil { return true }
+        return false
+    }
 
     var body: some View {
-        if let comments, let section, comments.on, comments.spot(section) != nil {
+        if Note.self == EmptyView.self {
+            ledOnly
+        } else {
+            ViewThatFits(in: .horizontal) {
+                // All in one line, the note as long as it is.
+                HStack(alignment: .firstTextBaseline, spacing: spacing) {
+                    lead
+                    note
+                    pillAtEnd
+                }
+                // The note beside the name, wrapping in a readable column.
+                HStack(alignment: .firstTextBaseline, spacing: spacing) {
+                    lead
+                    note.frame(minWidth: Self.readable, idealWidth: Self.readable, maxWidth: .infinity, alignment: .leading)
+                    pillAtEnd
+                }
+                // The note under the name.
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline, spacing: spacing) {
+                        lead
+                        pillAtEnd
+                    }
+                    note.frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+    }
+
+    /// A heading with no note: the name and its count, the pill at the end of the row or under it.
+    @ViewBuilder private var ledOnly: some View {
+        if let comments, let section, pill {
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .firstTextBaseline, spacing: spacing) {
                     lead
@@ -291,6 +340,19 @@ struct CommentHeadRow<Lead: View>: View {
         } else {
             HStack(alignment: .firstTextBaseline, spacing: spacing) { lead }
         }
+    }
+
+    @ViewBuilder private var pillAtEnd: some View {
+        if let comments, let section, pill {
+            Spacer(minLength: 14)
+            CommentPillSlot(section: section, comments: comments)
+        }
+    }
+}
+
+extension CommentHeadRow where Note == EmptyView {
+    init(section: String?, comments: CommentModel?, spacing: CGFloat = 8, @ViewBuilder lead: () -> Lead) {
+        self.init(section: section, comments: comments, spacing: spacing, lead: lead, note: { EmptyView() })
     }
 }
 
@@ -419,7 +481,7 @@ private struct CommentLayer: View {
         let spots = comments.source?.spots ?? []
         let pills = spots.filter(\.isSection).compactMap { frames["pill.\($0.key)"] }
         let boxKey = comments.boxRing
-        let named = comments.on ? CommentBadge.named(pointed: comments.pointed, keyed: comments.keyed, last: comments.lastInput) : nil
+        let named = comments.on ? comments.badgeKey : nil
         CommentPlacer(visible: visible.isNull ? CGRect(origin: .zero, size: size) : visible) {
             if comments.on, !spots.isEmpty {
                 CommentCatcher(comments: comments, frames: frames)

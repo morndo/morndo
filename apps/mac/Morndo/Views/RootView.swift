@@ -162,8 +162,8 @@ struct PagePane: View {
     @State private var paneWidth: CGFloat = 0
     /// The feed has been reconnecting for long enough to say so (`Reconnecting.grace`).
     @State private var reconnectingSaid = false
-    /// The page's scroll view, to bring a comment's target into view.
-    @State private var pageScroll = PageScroll()
+    /// The page's scroll position, to bring a comment's target into view.
+    @State private var pagePosition = ScrollPosition()
     @Environment(\.motion) private var motion
 
     private func noticeAction(for notice: AppModel.Notice) -> (String, () -> Void) {
@@ -192,6 +192,8 @@ struct PagePane: View {
         .motionAnimation(.dockedChat, value: model.chatDocked && model.chatOpen, by: model.panelTrigger)
         .motionAnimation(.dockedChat, value: model.comments.panelOpen, by: model.panelTrigger)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { paneWidth = $0 }
+        // Another page opens at its top, not where the last one was scrolled to.
+        .onChange(of: model.page) { _, _ in pagePosition = ScrollPosition() }
     }
 
     private var page: some View {
@@ -261,19 +263,18 @@ struct PagePane: View {
     }
 
     /// Brings a comment target into view: a comment chosen in the panel eases there (180 ms, at once with Reduce Motion);
-    /// the keyboard's next target is in view at once when it is not already.
+    /// the keyboard's next target is in view at once when it is not already (`CommentScroll`).
     private func reveal(_ key: String?, by trigger: Motion.Trigger) {
-        guard let key, let scroll = pageScroll.view, let frame = model.comments.frames["spot.\(key)"] else {
+        guard let key, let frame = model.comments.frames["spot.\(key)"] else {
             if trigger == .click, key != nil { model.comments.revealed() }
             return
         }
         let shown = model.comments.visible
         if trigger == .keyboard {
-            guard !shown.isEmpty, frame.minY < shown.minY + 8 || frame.maxY > shown.maxY - 8 else { return }
-            let y = frame.minY < shown.minY + 8 ? frame.minY - 24 : frame.maxY + 24 - shown.height
-            Motion.scroll(scroll, toY: max(0, y), .sentScroll, motion)
+            guard let y = CommentScroll.offset(toShow: frame, in: shown) else { return }
+            Motion.perform(.sentScroll, motion) { pagePosition.scrollTo(y: y) }
         } else {
-            Motion.scroll(scroll, toY: max(0, frame.minY - 96), .chatScroll, motion)
+            Motion.perform(.chatScroll, motion) { pagePosition.scrollTo(y: max(0, frame.minY - 96)) }
             model.comments.revealed()
         }
     }
@@ -298,8 +299,9 @@ struct PagePane: View {
                 PageContent(model: model)
                     .frame(maxWidth: .infinity)
                     .commentLayer(model)
-                    .background(NoBounce(found: { pageScroll.view = $0 }))
+                    .background(NoBounce())
             }
+            .scrollPosition($pagePosition)
             .scrollIndicators(.automatic)
             .onScrollGeometryChange(for: CGRect.self) { $0.visibleRect } action: { _, rect in
                 if model.comments.source != nil, model.comments.visible != rect { model.comments.visible = rect }
@@ -323,12 +325,6 @@ struct PagePane: View {
         }
         .id(model.page)
     }
-}
-
-/// The page's scroll view, once the page is drawn.
-@MainActor
-final class PageScroll {
-    weak var view: NSScrollView?
 }
 
 private struct ToastView: View {

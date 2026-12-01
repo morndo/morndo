@@ -228,6 +228,36 @@ struct CommentBadgeTests {
     }
 }
 
+// MARK: - Keyboard scroll
+
+/// Where the page scrolls to when Tab lands on a target that is not in view.
+struct CommentScrollTests {
+    private let shown = CGRect(x: 0, y: 100, width: 600, height: 400)
+
+    @Test func aTargetInViewDoesNotScrollThePage() {
+        #expect(CommentScroll.offset(toShow: CGRect(x: 0, y: 200, width: 500, height: 100), in: shown) == nil)
+        #expect(CommentScroll.offset(toShow: CGRect(x: 0, y: 120, width: 500, height: 100), in: shown) == nil, "its badge has room above it")
+    }
+
+    @Test func aTargetBelowComesUpToTheFootOfWhatShows() {
+        let y = CommentScroll.offset(toShow: CGRect(x: 0, y: 520, width: 500, height: 150), in: shown)
+        #expect(y == 520 + 150 + CommentScroll.margin - 400)
+    }
+
+    @Test func aTargetAboveComesDownToTheTopOfWhatShows() {
+        #expect(CommentScroll.offset(toShow: CGRect(x: 0, y: 40, width: 500, height: 100), in: shown) == 40 - CommentScroll.margin)
+        #expect(CommentScroll.offset(toShow: CGRect(x: 0, y: 5, width: 500, height: 100), in: shown) == 0, "never above the page's top")
+    }
+
+    @Test func aTargetTallerThanWhatShowsIsShownFromItsTopWhereItsBadgeStands() {
+        #expect(CommentScroll.offset(toShow: CGRect(x: 0, y: 700, width: 500, height: 900), in: shown) == 700 - CommentScroll.margin)
+    }
+
+    @Test func beforeThePageHasReportedWhatShowsNothingScrolls() {
+        #expect(CommentScroll.offset(toShow: CGRect(x: 0, y: 700, width: 500, height: 90), in: .zero) == nil)
+    }
+}
+
 // MARK: - The mode and a thread
 
 @MainActor
@@ -662,12 +692,13 @@ struct CommentWordsViewTests {
         show(view, lights: [CommentLight(range: words, comment: nil)])
         #expect(view.selectedRange().length == 0, "the selection became the lit words; a grey selection must not sit over them (got \(view.selectedRange()))")
         #expect(sameColour(fill(view, at: words.location), RGBA.mix(base, accent, 0.30)), "lit in the workspace colour")
-        // Sent, then the box closed: the thread's words stay lit.
+        // Sent: the thread's words stay lit, and a thread opened over a stray selection takes it too.
         let id = Cockpit.CommentId(rawValue: "c1")
-        show(view, lights: [CommentLight(range: words, comment: id)], current: id)
         view.setSelectedRange(NSRange(location: words.location + 4, length: 5))
+        show(view, lights: [CommentLight(range: words, comment: id)], current: id)
+        #expect(view.selectedRange().length == 0, "a selection left inside the opened thread's words does not stay as a grey block")
+        // The box closed: the words stay lit in the workspace colour (the lighter share of a kept comment's).
         show(view, lights: [CommentLight(range: words, comment: id)], current: nil)
-        #expect(view.selectedRange().length == 0, "a selection left inside kept words does not stay as a grey block")
         #expect(sameColour(fill(view, at: words.location), RGBA.mix(base, accent, 0.18)), "kept words in the mode are lit in the workspace colour")
     }
 
