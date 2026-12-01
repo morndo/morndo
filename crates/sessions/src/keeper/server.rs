@@ -368,15 +368,24 @@ async fn connection(stream: UnixStream, shared: Arc<Shared>) {
                         pixel_width: 0,
                         pixel_height: 0,
                     };
-                    let done = master
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .resize(size);
-                    if done.is_ok() {
-                        let data =
-                            serde_json::to_vec(&ResizeRecord { cols, rows }).unwrap_or_default();
-                        shared.log(Record::new(Channel::Resize, vec![], data)).await;
-                    }
+                    let data = serde_json::to_vec(&ResizeRecord { cols, rows }).unwrap_or_default();
+                    let logging = shared.log_then(
+                        Record::new(Channel::Resize, vec![], data),
+                        || {
+                            child.stopping.load(Ordering::SeqCst)
+                                || shared.exited.load(Ordering::SeqCst)
+                        },
+                        || {
+                            if let Err(error) = master
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .resize(size)
+                            {
+                                crate::log!("keeper: could not resize the terminal: {error}");
+                            }
+                        },
+                    );
+                    log_input(&shared, logging, &mut frames, &mut deferred).await;
                 }
             }
             ToKeeper::Signal { signal } => {

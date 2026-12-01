@@ -263,6 +263,103 @@ fn forced_stop_cancels_a_keeper_write_while_the_log_refuses_it() {
     stop_with_held_write(true);
 }
 
+#[test]
+fn forced_stop_cancels_a_held_terminal_resize() {
+    stop_with_held_resize(true);
+}
+
+#[test]
+fn graceful_stop_cancels_a_held_terminal_resize() {
+    stop_with_held_resize(false);
+}
+
+fn stop_with_held_resize(force: bool) {
+    let root = scratch(if force { "resize-kill" } else { "resize-stop" });
+    let _cleanup = Cleanup(root.clone());
+    let cwd = work(&root);
+    let _daemon = start(&root);
+    let mut client = Client::connect(&root);
+    let child = r#"
+        trap 'printf hup > hup' HUP
+        trap 'printf term > term' TERM
+        while :; do stty size > size-next && mv size-next size; sleep 0.05; done
+    "#;
+    let made = client
+        .call(
+            "session.create",
+            json!({
+                "engine": "pty", "cwd": cwd,
+                "pty": {"command": ["/bin/sh", "-c", child, cwd], "cols": 80, "rows": 24}
+            }),
+        )
+        .unwrap();
+    let sid = made["session"]["sessionId"].as_str().unwrap();
+    client.wait_state(sid, "running", 10);
+    let size = || std::fs::read_to_string(cwd.join("size")).unwrap_or_default();
+    assert!(wait_until(Duration::from_secs(5), || size().trim() == "24 80"));
+    let run = root.join("d/sessions").join(sid).join("run-1");
+    let log = run.join("out.log");
+    let pid = client.info(sid)["pid"].as_u64().unwrap() as libc::pid_t;
+    fault(&log, "enospc");
+    client
+        .call(
+            "session.resize",
+            json!({"sessionId": sid, "cols": 120, "rows": 40}),
+        )
+        .unwrap();
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            std::fs::read_to_string(run.join("keeper.err"))
+                .unwrap_or_default()
+                .contains("cannot write the log")
+        }),
+        "the resize record is waiting for the keeper log"
+    );
+    let stopped = Instant::now();
+    client
+        .call("session.stop", json!({"sessionId": sid, "force": force}))
+        .unwrap();
+    if !force {
+        assert!(
+            wait_until(Duration::from_secs(3), || cwd.join("hup").exists()),
+            "graceful stop did not send SIGHUP with the resize held; terminal size was {}",
+            size().trim()
+        );
+        assert!(
+            wait_until(
+                Duration::from_secs(13).saturating_sub(stopped.elapsed()),
+                || cwd.join("term").exists()
+            ),
+            "graceful stop did not send SIGTERM with the resize held"
+        );
+        assert!(stopped.elapsed() >= Duration::from_secs(9));
+    }
+    let limit = Duration::from_secs(if force { 3 } else { 18 });
+    assert!(
+        wait_until(limit.saturating_sub(stopped.elapsed()), || {
+            // SAFETY: this PID came from the child this test started; signal zero only checks whether it exists.
+            unsafe { libc::kill(pid, 0) == -1 }
+        }),
+        "the child is still alive after session.stop (force={force}); terminal size was {}",
+        size().trim()
+    );
+    assert!(force || stopped.elapsed() >= Duration::from_secs(14));
+    assert_eq!(
+        size().trim(),
+        "24 80",
+        "the held resize never reached the PTY"
+    );
+    heal(&log);
+    client.wait_state(sid, "exited", 10);
+    assert_eq!(client.info(sid)["exit"]["signal"], "SIGKILL");
+    assert!(
+        !keeper_records(&log)
+            .1
+            .iter()
+            .any(|r| r.channel == Channel::Resize)
+    );
+}
+
 fn stop_with_held_write(force: bool) {
     let root = scratch(if force { "disk-kill" } else { "disk-stop" });
     let _cleanup = Cleanup(root.clone());
