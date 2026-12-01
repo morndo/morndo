@@ -117,8 +117,9 @@ final class CommentModeTests: XCTestCase {
         XCTAssertFalse(app.el("comment.section.funnel").exists, "the section buttons are the mode's")
     }
 
-    /// 2. An item outlines and names itself under the pointer; a click opens a box anchored under it that says who it goes
-    /// to before sending; sent, it is the thread where it sits, and the agent's answer comes into it.
+    /// 2. An item outlines and names itself under the pointer; a click opens a box anchored to it (under it, or above it
+    /// where what shows of the page has no room under it) that says who it goes to before sending; sent, it is the thread
+    /// where it sits, and the agent's answer comes into it.
     @MainActor func testAnItemTakesACommentInABoxAnchoredToIt() async throws {
         let gtm = try await Pool.fresh("gtm")
         let app = launch(gtm)
@@ -134,7 +135,11 @@ final class CommentModeTests: XCTestCase {
         waitExists(box)
         waitText(app.el("comment.box.title"), contains: "Deal \u{B7} Brightmoor Retail")
         waitText(app.el("comment.box.to"), contains: "Manager")
-        XCTAssertGreaterThan(box.frame.minY, deal.frame.minY, "the box opens under its item")
+        // At 1440 x 900 the deal sits low in what shows, so the box opens above it (`CommentBoxPlacement`).
+        let (item, opened) = (deal.frame, box.frame)
+        XCTAssertTrue(opened.minY >= item.maxY || opened.maxY <= item.minY, "the box opens under its item or above it, never over it (box \(opened), item \(item))")
+        XCTAssertLessThanOrEqual(min(abs(opened.minY - item.maxY), abs(item.minY - opened.maxY)), 12, "the box opens at its item (box \(opened), item \(item))")
+        XCTAssertEqual(opened.minX, item.minX, accuracy: 2, "the box opens at its item's left edge")
         let field = app.el("comment.box.field")
         field.typeText("Find out who owns partners there before the call.")
         field.typeKey(.return, modifierFlags: [])
