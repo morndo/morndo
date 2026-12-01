@@ -290,6 +290,30 @@ struct CommentS4Tests {
         #expect(model.comments.keyed != keyed)
     }
 
+    /// The mode's own Tab walks every comment target on the page and comes round, through the keys' default path. While
+    /// no control of the box, the bar or the panel holds SwiftUI's focus (`keyboardIn` nil, as it always is with keyboard
+    /// navigation off: buttons take no focus then), the keys are the mode's, so the walk is the same with keyboard
+    /// navigation on or off.
+    @Test func theModesTabWalksEveryTargetOnThePageAndComesRound() async {
+        let hub = MockHub.gtm()
+        hub.reply("/topics/partnerships", "topic-partnerships")
+        hub.reply(list, "comments-empty")
+        let model = appModel(hub)
+        await model.start()
+        model.navigate(to: .topic("partnerships"))
+        await model.loadCurrentPage()
+        model.comments.toggle(byKey: true)
+        #expect(model.comments.keyboardIn == nil)
+        let spots = model.comments.source?.spots.map(\.key) ?? []
+        #expect(spots.count > 8, "the page's targets: \(spots)")
+        var walked: [String] = []
+        for _ in 0..<spots.count {
+            #expect(CommentKeys.handle(key(48, "\t"), model), "Tab is the mode's")
+            walked.append(model.comments.keyed ?? "nil")
+        }
+        #expect(walked == Array(spots.dropFirst()) + spots.prefix(1), "Tab goes from target to target and comes round (got \(walked))")
+    }
+
     // MARK: 4. Chat behind the Comments panel
 
     @Test func theFirstPressOfChatWithTheChatOpenBehindThePanelShowsTheChat() async {

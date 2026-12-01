@@ -32,4 +32,29 @@ struct WindowFitTests {
         let screen = CGRect(x: 0, y: 0, width: 800, height: 500)
         #expect(WindowFrames.fitted(CGRect(x: 0, y: 0, width: 1440, height: 900), to: [screen], minimum: minimum) == screen)
     }
+
+    // A size asked for at launch (`--window-size`, the UI tests) on a Mac with a wide display and a portrait one beside
+    // it: AppKit opens the window on the active display, which may be the narrow one (round 05: 1440 x 900 asked, 1080 x
+    // 900 given, and the words over the chart wrapped).
+    private let wide = CGRect(x: 0, y: 0, width: 1920, height: 1050)
+    private let portrait = CGRect(x: -1080, y: -316, width: 1080, height: 1920)
+
+    @Test func aSizeAskedForMovesToAScreenThatHoldsItWhenItsOwnDoesNot() {
+        let onPortrait = CGRect(x: -1260, y: 180, width: 1440, height: 928)
+        let placed = WindowFrames.placed(onPortrait, on: [wide, portrait])
+        #expect(placed == CGRect(x: 240, y: 61, width: 1440, height: 928), "centred on the wide display: \(placed)")
+        #expect(WindowFrames.fitted(placed, to: [wide, portrait], minimum: minimum) == placed, "and kept whole there")
+    }
+
+    @Test func aSizeAskedForStaysOnItsOwnScreenWhenThatHoldsIt() {
+        let onWide = CGRect(x: 240, y: 61, width: 1440, height: 928)
+        #expect(WindowFrames.placed(onWide, on: [wide, portrait]) == onWide)
+        let smallOnPortrait = CGRect(x: -970, y: 350, width: 860, height: 588)
+        #expect(WindowFrames.placed(smallOnPortrait, on: [wide, portrait]) == smallOnPortrait, "the active display holds it")
+    }
+
+    @Test func aSizeNoScreenHoldsStaysForTheFitToReduce() {
+        let huge = CGRect(x: -100, y: -100, width: 2400, height: 1400)
+        #expect(WindowFrames.placed(huge, on: [wide, portrait]) == huge)
+    }
 }
