@@ -268,7 +268,10 @@ impl SessionRelay {
                     if started.elapsed() + UPDATING_WAIT <= UPDATING_BUDGET
                         && !self.stopped.load(Ordering::Acquire) =>
                 {
-                    tokio::time::sleep(UPDATING_WAIT).await;
+                    // Swift polls this future with no tokio runtime, so the timer runs on the core's own.
+                    let _ = runtime()
+                        .spawn(async { tokio::time::sleep(UPDATING_WAIT).await })
+                        .await;
                 }
                 other => return other,
             }

@@ -1,7 +1,8 @@
 // The hub's update hold covers the cockpit's writes (hub RL9, docs/domain.md: a write other than a revocation, a
 // narrowing or a sign-in is refused while hold.json names the hub, and every write in flight is counted). While held,
 // POST /api/cockpit/actions, /uploads, /auth/token and the link sign-in routes answer 503 with the ApiError code
-// `unavailable` and Retry-After: 1, and change nothing; the session relay's upgrade is refused; reads, the feed, a
+// `unavailable` and Retry-After: 1, and change nothing; the session relay's upgrade is taken (its reads and subscriptions go
+// on, its write frames answer -32053); reads, the feed, a
 // revocation, the Mac's step-up and its sign-out go on. A command running when the hold starts is counted in flight
 // until it ends. Synthetic data only.
 import { request } from "node:http";
@@ -92,17 +93,19 @@ describe("a held hub refuses the cockpit's writes", () => {
     }
   });
 
-  it("refuses the session relay's upgrade, as it refuses the terminal's", async () => {
+  it("takes the session relay's upgrade while held, and answers on it (the write frames' -32053 is in session-relay-hold.test.ts)", async () => {
     const s = await start();
-    expect(await refusedUpgrade(s.hub, s.cookie, "/api/cockpit/sessions"), "open while the hub is up (the relay then says no host)").toBe("open");
     await s.hold();
-    const refused = await refusedUpgrade(s.hub, s.cookie, "/api/cockpit/sessions");
-    expect(refused).not.toBe("open");
-    if (refused === "open") return;
-    expect(refused.status).toBe(503);
-    expect(refused.retryAfter).toBe("1");
-    expectApiError(503, refused.body);
-    expect(refused.body).toMatchObject({ code: "unavailable" });
+    const wsUrl = s.hub.base.replace(/^http/, "ws") + "/api/cockpit/sessions";
+    const socket = new WebSocket(wsUrl, { headers: { cookie: `__Host-morndo=${s.cookie}`, origin: ORIGIN } });
+    const frames: Record<string, unknown>[] = [];
+    socket.on("message", data => { frames.push(JSON.parse((Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data)).toString("utf8")) as Record<string, unknown>); });
+    await new Promise<void>((resolve, reject) => { socket.on("open", () => resolve()); socket.on("unexpected-response", (_req, res) => reject(new Error(`refused ${res.statusCode}`))); socket.on("error", reject); });
+    socket.send(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "1.0", client: { name: "Morndo", version: "0.0.0-test" } } }));
+    await expect.poll(() => frames.find(f => f.id === 1)).toBeTruthy();
+    // This hub has no session host, so the relay answers its own way; the point is that the socket opened and answered.
+    expect(frames.find(f => f.id === 1)).toMatchObject({ jsonrpc: "2.0" });
+    socket.close();
   });
 
   it("runs the same key once after the hold ends", async () => {

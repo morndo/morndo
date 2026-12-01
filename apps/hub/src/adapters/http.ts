@@ -1320,11 +1320,11 @@ export function startHttp(p: {
     const lanes = observation.snapshot().workers.filter(lane => lane.name === config.managerWindow);
     return lanes.length === 1 && lanes[0] && !observation.conflicted(lanes[0].id) ? lanes[0] : undefined;
   };
-  const heldReplies: { workerId: string | null; text: string; at: number; source: string }[] = [];
+  const heldReplies: { workerId: string | null; text: string; at: number; source: string; laneId: string }[] = [];
   function ingestCommentText(id: string, name: string, text: string, at: number, messageId: string) {
     if (!text.includes("[reply ") || observation.conflicted(id)) return;
     if (name === config.managerWindow && observation.snapshot().workers.some(lane => lane.name === name && lane.id !== id)) return;
-    const reply = { workerId: name === config.managerWindow ? null : id, text, at, source: JSON.stringify([id, messageId]) };
+    const reply = { workerId: name === config.managerWindow ? null : id, text, at, source: JSON.stringify([id, messageId]), laneId: id };
     if (heldNow()) {
       if (!draining) heldReplies.push(reply);
       return;
@@ -1333,7 +1333,7 @@ export function startHttp(p: {
     ingestReply(reply);
   }
   function ingestReply(reply: (typeof heldReplies)[number]) {
-    try { comments.ingest(reply.workerId, reply.text, reply.at, reply.source); }
+    try { comments.ingest(reply.workerId, reply.text, reply.at, reply.source, reply.laneId); }
     catch (error) { log.error("could not ingest a comment reply", error); }
   }
   function flushHeldCommentReplies() {
@@ -1367,20 +1367,33 @@ export function startHttp(p: {
     },
     deliver: async delivery => {
       if (heldNow()) return false;
-      const { id, worker, text, endpointId, sessionId, createdAt, directManagerId, bindManager } = delivery;
+      const { id, worker, text, endpointId, sessionId, createdAt, directManagerId, bindManager, expired } = delivery;
       const queue = p.queue;
-      const queued = queue?.row(id);
+      // The Manager's window queue. The outbox owns the retry: a put in doubt is put again here, with the same delivery
+      // id, until the fleet stores it or reports it done. The queue's own poll leaves a comment's row to this.
+      const attempt = queue?.idFor(id.startsWith("hub:") ? id.slice(4) : id) ?? id;     // the next id once an attempt was given up
+      const queued = queue?.row(attempt);
       if (!worker && !directManagerId && queue && (queue.on || queued)) {
         const to = { workerId: namedManager()?.id ?? `lane:${config.managerWindow}` };
-        if (queue.view(id)) return to;
-        if (!queue.on || queued?.commentTarget === "window-queue") return false;
-        const result = await queue.put({
-          deliveryId: id, kind: "command", escalationId: null, ask: null, choice: null,
-          endpointId, sessionId, requestId: id, queuedAt: createdAt,
-          commentTarget: "unbound",
-        }, text);
-        return result.ok && to;
+        const view = queue.view(attempt);
+        // Delivered (or the node cannot say: uncertain, which is never typed again). A row given up or cancelled is not
+        // delivered: `attempt` is then the next one, and has no row yet.
+        if (view?.state === "delivered" || view?.state === "uncertain") return to;
+        if (view) return "handed";                                          // queued, typed or held: the fleet owns it
+        if (!queue.on) { if (queued) return false; }                         // an earlier try is in doubt: wait for it
+        else {
+          if (expired) return false;
+          const result = await queue.put({
+            deliveryId: attempt, kind: "command", escalationId: null, ask: null, choice: null,
+            endpointId, sessionId, requestId: id, queuedAt: createdAt,
+            commentTarget: "unbound",
+          }, text);
+          if (!result.ok) return false;
+          return result.view.state === "delivered" || result.view.state === "uncertain" ? to : "handed";
+        }
       }
+      // Past the outbox's day nothing is sent now: the thread says it was not delivered.
+      if (expired) return false;
       const lane = worker ? cockpitLane(cockpitLaneId(worker.id))?.entry : namedManager();
       if (!lane || lane.offline || observation.conflicted(lane.id)) return false;
       if (worker && (lane.id !== worker.id || lane.name !== worker.name)) return false;
@@ -1502,8 +1515,8 @@ export function startHttp(p: {
     // a cookie needs this hub's Origin, and one with none is refused. A background upgrade keeps no session awake.
     if (url.pathname === "/api/cockpit/sessions") {
       if (!proxyOk(req)) return refuseCockpitUpgrade(socket, 403, "forbidden", "Open the cockpit through the hub's own address.");
-      // A held hub takes no new relay socket (as it takes no terminal): the client opens it again after Retry-After.
-      if (heldNow()) return refuseCockpitUpgrade(socket, 503, "unavailable", "The hub is updating. Open the session again in a second.", ["Retry-After: 1"]);
+      // A held hub takes the relay (H7: relay reads stay open): its reads and subscriptions go on, and a write frame
+      // answers -32053 (session-relay.ts). A write forwarded before the hold is counted in flight below.
       const bearer = presentedBearer(req);
       const use = req.headers["x-morndo-background"] !== "1";
       const secret = bearer !== undefined ? bearer : (cookieValue(req, COOKIE) ?? "");
@@ -1515,6 +1528,7 @@ export function startHttp(p: {
       return relayWss.handleUpgrade(req, socket, head, ws => {
         const relay = relayCockpitSessions(ws, {
           lanes: sessionLanes, pingMs: cockpitPingMs, version: productStamp().version, held: heldNow,
+          begin: method => flight.begin({ kind: "relay", id: method }),
           caller: {
             check: touch => access.authenticate(secret, touch),
             // R1c: the step-up rule POST /actions applies; terminal input also needs a passkey within the terminal's

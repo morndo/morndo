@@ -122,7 +122,7 @@ describe("the manager queue and a session claimant", () => {
     expect(windowTargets).toEqual([{ lane: "manager" }]);
   });
 
-  it("uses the Manager name for a queued comment and checks status after an ambiguous reply", async () => {
+  it("uses the Manager name for a queued comment, asks the window queue again with the same id after an ambiguous reply, and never enters another transport", async () => {
     let workerId = PANE;
     const { q, store: rows, restart, windowTargets } = world({
       lanes: () => [{ name: "manager", node: "pc", workerId, conflict: false }],
@@ -137,8 +137,9 @@ describe("the manager queue and a session claimant", () => {
     expect(await restarted.put(comment, "Check the sample.")).toMatchObject({ ok: false, problem: "uncertain" });
     workerId = PANE;
     await restarted.poll();
+    // The window queue answers what became of the same id (spec 4.1), so the retry is the same call again.
     expect(await restarted.put(comment, "Check the sample.")).toMatchObject({ ok: false, problem: "uncertain" });
-    expect(windowTargets).toEqual([{ lane: "manager" }]);
+    expect(windowTargets).toEqual([{ lane: "manager" }, { lane: "manager" }]);
   });
 
   it("puts a send again after the daemon refused it as not running, and the first try stays sending", async () => {

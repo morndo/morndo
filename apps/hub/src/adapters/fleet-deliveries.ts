@@ -53,7 +53,6 @@ export function fleetDeliveries(client: FleetClient, now: () => number = Date.no
     routed: (id) => (fresh(sessionSent, id) ? "session" : null),
     async deliver(d) {
       unstored.delete(d.id);
-      if (d.commentRoute?.target === "window-queue") return { ok: false, inDoubt: true };
       // A session lane is not a tmux window. The text goes to that session. A name the registry does not
       // have, or a lane whose worker id is a pane, stays on the delivery queue. A name more than one lane has, or that
       // the registry has in conflict, is refused lane_conflict, as the queue refuses it, and reaches no session

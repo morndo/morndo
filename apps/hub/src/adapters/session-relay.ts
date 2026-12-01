@@ -86,6 +86,9 @@ export type RelayOptions = {
   version: string;
   /** Whether the hub is held for an update (hub RL9): a write frame then answers -32053 and is not forwarded. */
   held?: () => boolean;
+  /** Counts a write in flight for the updater's drain (hub RL9, H7): called when a write is forwarded, and the function it
+   * returns when the host has answered it, failed it or timed out, whether or not the socket is still open. */
+  begin?: (method: string) => () => void;
 };
 
 type Sub = { node: string; id: unknown; hasId: boolean; live: boolean; attached: Attached | null };
@@ -210,8 +213,12 @@ export function relayCockpitSessions(ws: WebSocket, o: RelayOptions): { close(co
       : typeof idempotencyKey === "string" ? retryKey(sessionId, idempotencyKey)
       : relayKey(sessionId, connection, hasId ? id : undefined);
     inFlight += 1;
+    // A write forwarded before an update's hold began is counted until its answer, so the drain waits for it. The end
+    // is idempotent, and every settle path below runs it.
+    const counted = KEYED.has(method) || KEYSTROKES.has(method) ? o.begin?.(method) : undefined;
     void from.op(node, method, args, { ...(key === undefined ? {} : { key }), timeoutMs: OP_TIMEOUT_MS }).then((out: OpOutcome) => {
       inFlight -= 1;
+      counted?.();
       if (closed) return;
       // R3: the lane may have left while the op was out. Its answer is not delivered as data.
       if (!from.lane(sessionId)) { if (hasId) fail(id, FORBIDDEN, CANNOT); return; }
@@ -231,7 +238,7 @@ export function relayCockpitSessions(ws: WebSocket, o: RelayOptions): { close(co
       }
       if (out.code === "unavailable" || out.code === "node_offline" || out.code === "timeout") { fail(id, NO_HOST, "No session host is connected."); return; }
       fail(id, -32000, out.message);
-    }, () => { inFlight -= 1; if (hasId) fail(id, NO_HOST, "No session host is connected."); });
+    }, () => { inFlight -= 1; counted?.(); if (hasId) fail(id, NO_HOST, "No session host is connected."); });
   };
 
   const dispatch = (id: unknown, hasId: boolean, method: string, given: Record<string, unknown>) => {

@@ -165,7 +165,13 @@ fn goal_decision_says_whether_this_reader_may_decide() {
         let parsed = serde_json::from_value::<GoalDecision>(value).unwrap();
         assert_eq!(serde_json::to_value(parsed).unwrap()["canDecide"], expected);
     }
-    assert!(serde_json::from_value::<GoalDecision>(base).is_err());
+    // A 1.6.0 writer sent no canDecide: a 1.7.0 reader takes it as 1.6.0 behaved (Approve and Undo shown; the hub
+    // still refuses a decision this reader may not make), and still refuses a value that is not a boolean.
+    let older = serde_json::from_value::<GoalDecision>(base.clone()).unwrap();
+    assert_eq!(serde_json::to_value(older).unwrap()["canDecide"], true);
+    let mut wrong = base;
+    wrong["canDecide"] = Value::Null;
+    assert!(serde_json::from_value::<GoalDecision>(wrong).is_err());
 }
 
 #[test]

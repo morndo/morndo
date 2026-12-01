@@ -86,3 +86,30 @@ it("sends a comment on an item to the agent working on it, and to the Manager on
     await server.close();
   }
 });
+
+it("keeps an agent's answer that comes after the thread was resolved, as the hub does", async () => {
+  const server = await start("dev", 0);
+  try {
+    const base = `http://127.0.0.1:${server.port}/api/cockpit`;
+    const act = async (type: string, key: string, fields: object) => {
+      const response = await fetch(base + "/actions", {
+        method: "POST", headers: { "content-type": "application/json", "idempotency-key": key },
+        body: JSON.stringify({ type, ...fields }),
+      });
+      expect(response.status, type).toBe(200);
+      return await response.json() as { comment: { id: string } };
+    };
+    const created = await act("comment.create", "create-late", {
+      page: { kind: "topic", id: "web" }, target: { kind: "section", sectionId: "lanes", label: "Lanes" },
+      text: "Could you check the lanes?",
+    });
+    // The thread is resolved before the agent's answer is due; the answer is kept on it all the same.
+    await act("comment.resolve", "resolve-late", { commentId: created.comment.id });
+    await expect.poll(async () => {
+      const thread = await (await fetch(base + "/comments/" + created.comment.id)).json() as { state: string; messages: { author: { kind: string } }[] };
+      return { state: thread.state, authors: thread.messages.map(message => message.author.kind) };
+    }, { timeout: 4000 }).toEqual({ state: "resolved", authors: ["person", "agent"] });
+  } finally {
+    await server.close();
+  }
+});

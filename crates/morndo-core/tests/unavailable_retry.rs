@@ -294,3 +294,151 @@ async fn relay_call_sends_minus_32053_again() {
     assert_eq!(sent[0], sent[1], "the same params, the same key");
     assert_eq!(sent[0]["idempotencyKey"], "interrupt-0123456789");
 }
+
+/// Polls a future the way UniFFI's Swift side does: on a plain thread, with no tokio runtime anywhere on it.
+fn poll_without_runtime<T>(future: impl std::future::Future<Output = T>) -> T {
+    use std::sync::Arc;
+    use std::task::{Context, Poll, Wake, Waker};
+    struct Unpark(std::thread::Thread);
+    impl Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    assert!(
+        tokio::runtime::Handle::try_current().is_err(),
+        "this thread must have no tokio runtime"
+    );
+    let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
+    let mut context = Context::from_waker(&waker);
+    let mut future = std::pin::pin!(future);
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Poll::Ready(value) = future.as_mut().poll(&mut context) {
+            return value;
+        }
+        assert!(std::time::Instant::now() < deadline, "the call never ended");
+        std::thread::park_timeout(Duration::from_millis(100));
+    }
+}
+
+/// A relay that answers -32053 to the first write and succeeds the second, on its own runtime and thread.
+fn updating_relay_once() -> (String, std::thread::JoinHandle<Vec<Value>>) {
+    let (url_tx, url_rx) = std::sync::mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async move {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            url_tx
+                .send(format!("http://{}", listener.local_addr().unwrap()))
+                .unwrap();
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut socket = accept_async(tcp).await.unwrap();
+            let mut sent = Vec::new();
+            while let Some(Ok(message)) = socket.next().await {
+                let Message::Text(text) = message else {
+                    continue;
+                };
+                let request: Value = serde_json::from_str(text.as_str()).unwrap();
+                let reply = if request["method"] == "initialize" {
+                    json!({"jsonrpc":"2.0","id":request["id"],"result":{
+                        "protocolVersion":"1.0","idempotencyKeys":true,
+                        "server":{"name":"mock","version":"1"},"engines":[]}})
+                } else {
+                    sent.push(request["params"].clone());
+                    if sent.len() == 1 {
+                        json!({"jsonrpc":"2.0","id":request["id"],"error":{
+                            "code":-32053,"message":"The hub is updating.","data":{"code":"unavailable"}}})
+                    } else {
+                        json!({"jsonrpc":"2.0","id":request["id"],"result":{"ok":true}})
+                    }
+                };
+                socket
+                    .send(Message::Text(reply.to_string().into()))
+                    .await
+                    .unwrap();
+                if sent.len() == 2 {
+                    break;
+                }
+            }
+            sent
+        })
+    });
+    (url_rx.recv().unwrap(), thread)
+}
+
+fn quiet_relay(url: String) -> Arc<SessionRelay> {
+    SessionRelay::with_backoff(
+        url,
+        None,
+        Arc::new(Quiet),
+        Backoff {
+            initial: Duration::from_millis(50),
+            max: Duration::from_millis(100),
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn relay_call_waits_and_sends_again_when_polled_outside_any_runtime() {
+    let (url, hub) = updating_relay_once();
+    let relay = quiet_relay(url);
+    let reply = poll_without_runtime(relay.call(
+        "session.interrupt".into(),
+        br#"{"sessionId":"session-amber"}"#.to_vec(),
+        Some("interrupt-0123456789".into()),
+    ))
+    .expect("the second send is answered");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&reply).unwrap(),
+        json!({"ok":true})
+    );
+    let sent = hub.join().unwrap();
+    assert_eq!(sent.len(), 2, "one call, two sends");
+    assert_eq!(sent[0], sent[1], "the same params, the same key");
+    assert_eq!(sent[0]["idempotencyKey"], "interrupt-0123456789");
+}
+
+#[test]
+fn relay_call_new_send_waits_and_sends_again_when_polled_outside_any_runtime() {
+    let (url, hub) = updating_relay_once();
+    let relay = quiet_relay(url);
+    let reply = poll_without_runtime(relay.call_new_send(
+        br#"{"sessionId":"session-amber","text":"hello"}"#.to_vec(),
+        "send-0123456789abcdef".into(),
+    ))
+    .expect("the second send is answered");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&reply).unwrap(),
+        json!({"ok":true})
+    );
+    let sent = hub.join().unwrap();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0], sent[1], "the same params, the same key");
+    assert_eq!(sent[0]["idempotencyKey"], "send-0123456789abcdef");
+}
+
+/// The hub client's exported async functions work too: their requests run on the core's runtime.
+#[test]
+fn hub_client_get_and_act_answer_when_polled_outside_any_runtime() {
+    let server = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let hub = server.block_on(Hub::start(vec![
+        (503, Some("1"), UNAVAILABLE),
+        (200, None, r#"{"ok":true,"events":[]}"#),
+    ]));
+    let client = HubClient::new(hub.url.clone(), None).unwrap();
+    let body =
+        poll_without_runtime(client.act_keyed(b"{}".to_vec(), "key-0123456789abcdef".into()))
+            .expect("the second send is answered 200");
+    assert_eq!(body, br#"{"ok":true,"events":[]}"#);
+    let body = poll_without_runtime(client.get("/api/cockpit/feed".into())).expect("a read");
+    assert_eq!(body, br#"{"ok":true,"events":[]}"#);
+}
