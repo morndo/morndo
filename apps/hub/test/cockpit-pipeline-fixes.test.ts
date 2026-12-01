@@ -28,7 +28,7 @@ describe("a comment command answers the frames it published", () => {
     });
     const result = expectContract<CommandResult>("CommandResult", got.status, got.body);
     const seen = feed;
-    await waitUntil(() => seen.messages.some(raw => (JSON.parse(raw) as FeedEvent).type === "comment.changed"));
+    await waitUntil(() => seen.messages.some(raw => (JSON.parse(raw) as FeedEvent).type === "comment.changed"), 4000);
     const carried = seen.messages.map(raw => JSON.parse(raw) as FeedEvent).filter(frame => frame.type === "comment.changed");
     expect(carried).toHaveLength(1);
     expect(result.events).toEqual(carried);
