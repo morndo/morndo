@@ -50,9 +50,7 @@ final class InputRelay: LaneRelay, @unchecked Sendable {
     private var byPerson: [Bool] = []
     var inputs: [Bool] { lock.withLock { byPerson } }
 
-    func call(_ method: String, params: Data) async throws -> Data { try await call(method, params: params, byPerson: true) }
-
-    func call(_ method: String, params: Data, byPerson person: Bool) async throws -> Data {
+    func call(_ method: String, params: Data, key: String?, byPerson person: Bool) async throws -> Data {
         if method == "session.input" { lock.withLock { byPerson.append(person) } }
         return Data("{}".utf8)
     }

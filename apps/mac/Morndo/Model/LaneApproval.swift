@@ -94,32 +94,48 @@ enum SendOutcome: Equatable, Sendable {
 }
 
 struct LaneDraft {
-    var text = ""
+    struct RetryKey {
+        let sessionID: String
+        let value: String
+    }
+
+    var text = "" {
+        didSet {
+            if retryKey != nil, !text.utf8.elementsEqual(oldValue.utf8) { clearFailure() }
+        }
+    }
     private(set) var sending = false
     private(set) var failed = false
     private(set) var outcome = SendOutcome.refused
+    private(set) var retryKey: RetryKey?
 
     mutating func begin() -> String? {
         guard !sending, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         sending = true
-        failed = false
-        outcome = .refused
+        clearFailure()
         return text
     }
 
-    mutating func finish(_ sent: String?, succeeded: Bool, outcome: SendOutcome = .refused) {
+    mutating func finish(_ sent: String?, succeeded: Bool, outcome: SendOutcome = .refused, retryKey: RetryKey? = nil) {
         guard sending, let sent else { return }
-        if succeeded && text == sent { text = "" }
         sending = false
+        guard text.utf8.elementsEqual(sent.utf8) else { return }
+        if succeeded { text = "" }
         failed = !succeeded
         self.outcome = succeeded ? .refused : outcome
+        self.retryKey = self.outcome == .maybe ? retryKey : nil
     }
 
     mutating func dismiss() {
         guard !sending else { return }
         text = ""
+        clearFailure()
+    }
+
+    private mutating func clearFailure() {
         failed = false
         outcome = .refused
+        retryKey = nil
     }
 
     /// What the lane says about a send that did not complete, or nil when nothing failed.

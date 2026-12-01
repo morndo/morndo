@@ -184,7 +184,7 @@ final class TerminalStandIn: Hub, @unchecked Sendable {
         private let lock = NSLock()
         private var made: [(method: String, params: Data)] = []
 
-        func call(_ method: String, params: Data) async throws -> Data {
+        func call(_ method: String, params: Data, key: String?, byPerson: Bool) async throws -> Data {
             lock.withLock { made.append((method, params)) }
             return Data("{}".utf8)
         }

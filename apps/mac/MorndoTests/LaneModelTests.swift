@@ -1,8 +1,46 @@
 import Foundation
+import MorndoCore
 import Testing
 @testable import Morndo
 
 struct LaneModelTests {
+    @Test(arguments: [
+        SessionRelayError.Disconnected,
+        .Rpc(code: -32000, message: "The session host may have done this and did not say."),
+    ])
+    @MainActor func sendAgainReusesTheUncertainKey(_ uncertainty: SessionRelayError) async throws {
+        let relay = SendRecordingRelay(uncertainty: uncertainty)
+        let hub = MockHub(["/lanes/lane-orchard-call": "lane-session"])
+        hub.laneRelay = relay
+        let lane = LaneModel(hub: hub, id: "lane-orchard-call")
+        defer { lane.close() }
+        await lane.load()
+        let receive = try #require(hub.laneReceiver)
+        receive(.state(.connected))
+        let snapshot = try JSONDecoder().decode(SessionAPI.SessionSnapshot.self, from: Data("""
+        {"items":[],"pendingActions":[],"session":{"createdAt":"2026-01-01T00:00:00.000Z","cwd":"/example/orchard","engine":"claude","lastSeq":1,"pendingActions":0,"sessionId":"session-orchard","state":"idle","title":"Orchard notes"}}
+        """.utf8))
+        receive(.snapshot("session-orchard", snapshot))
+
+        lane.draft.text = "Save the orchard note"
+        await lane.send()
+        #expect(lane.draft.retryLabel == "Send again")
+        await lane.send() // This retry is refused before it runs, and the original send is still in doubt.
+        #expect(lane.draft.retryLabel == "Send again")
+        await lane.send()
+        #expect(lane.draft.text.isEmpty)
+        lane.draft.text = "Save the orchard note"
+        await lane.send()
+
+        let keys = await relay.keys
+        try #require(keys.count == 4)
+        let first = try #require(keys[0])
+        #expect(keys[1] == first)
+        #expect(keys[2] == first)
+        let fresh = try #require(keys[3])
+        #expect(fresh != first)
+    }
+
     @Test func replayAndCompletionKeepOneTranscriptEntry() throws {
         var transcript = LaneTranscript()
         let started = SessionAPI.Event.itemStarted(.init(itemId: "item-plum", kind: .assistant))
@@ -148,4 +186,22 @@ struct LaneModelTests {
 
 private final class SeenLane {
     var lane: LaneModel?
+}
+
+private actor SendRecordingRelay: LaneRelay {
+    let uncertainty: SessionRelayError
+    private(set) var keys: [String?] = []
+
+    init(uncertainty: SessionRelayError) { self.uncertainty = uncertainty }
+
+    func call(_ method: String, params: Data, key: String?, byPerson: Bool) async throws -> Data {
+        if method == "session.send" {
+            keys.append(key)
+            if keys.count == 1 { throw uncertainty }
+            if keys.count == 2 { throw SessionRelayError.Rpc(code: -32051, message: "No session host is connected.") }
+        }
+        return Data("{}".utf8)
+    }
+
+    nonisolated func close() {}
 }

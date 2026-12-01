@@ -88,6 +88,7 @@ struct Call {
     method: String,
     quoted_method: String,
     params: Box<RawValue>,
+    id: Option<wire::RequestId>,
     reply: oneshot::Sender<Reply>,
     _permit: OwnedSemaphorePermit,
 }
@@ -158,18 +159,22 @@ impl SessionRelay {
     }
 
     /// Send one JSON-RPC request. The result is UTF-8 JSON, including `null` for a null result.
+    /// A caller key is sent as the request ID so the hub can recognize the same write across connections.
     /// A disconnect fails unanswered calls. Only subscriptions are restored automatically.
-    pub async fn call(&self, method: String, params: Vec<u8>) -> Reply {
+    pub async fn call(&self, method: String, params: Vec<u8>, key: Option<String>) -> Reply {
         if self.stopped.load(Ordering::Acquire) {
             return Err(SessionRelayError::Disconnected);
         }
         let quoted_method = serde_json::to_string(&method).expect("JSON string");
-        // The envelope and even a 20-digit id fit in the additional 64 bytes.
+        // The envelope fits in 64 bytes with a numeric ID. Budget for escaping a caller's string ID and its flag.
+        let envelope = key.as_ref().map_or(64, |key| {
+            64usize.saturating_add(key.len().saturating_mul(6))
+        });
         let size = params
             .len()
             .max(2)
             .saturating_add(quoted_method.len())
-            .saturating_add(64);
+            .saturating_add(envelope);
         if size > wire::REQUEST_LIMIT {
             return Err(SessionRelayError::InvalidParams {
                 message: "the request exceeds the relay limit".into(),
@@ -195,6 +200,7 @@ impl SessionRelay {
                 method,
                 quoted_method,
                 params,
+                id: key.map(wire::RequestId::Key),
                 reply,
                 _permit: permit,
             })
@@ -233,7 +239,10 @@ enum Cursor {
 enum Subscription {
     Active(u64),
     Restore(Cursor),
-    Pending { id: u64, fallback: Option<Cursor> },
+    Pending {
+        id: wire::RequestId,
+        fallback: Option<Cursor>,
+    },
 }
 
 impl Subscription {
@@ -340,7 +349,7 @@ impl Driver {
         let mut clock = tokio::time::interval(Duration::from_secs(1));
         clock.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
-            if wire.has_room()
+            if wire.has_room(None)
                 && let Some((id, cursor)) =
                     self.subscriptions.iter().find_map(|(id, sub)| match sub {
                         Subscription::Restore(cursor) => Some((id.clone(), *cursor)),
@@ -351,7 +360,7 @@ impl Driver {
                 if let Cursor::Replay(from) = cursor {
                     params["fromSeq"] = json!(from);
                 }
-                self.subscribe(wire, id, cursor, &params.to_string(), None)
+                self.subscribe(wire, id, cursor, &params.to_string(), None, None)
                     .await?;
             }
             tokio::select! {
@@ -398,7 +407,7 @@ impl Driver {
         if call.reply.is_closed() {
             return Ok(());
         }
-        if !wire.has_room() {
+        if !wire.has_room(call.id.as_ref()) {
             let _ = call.reply.send(Err(SessionRelayError::Busy));
             return Ok(());
         }
@@ -426,6 +435,7 @@ impl Driver {
                                 .map_or(Cursor::Snapshot, |n| Cursor::Replay(n.max(1))),
                             call.params.get(),
                             Some(call.reply),
+                            call.id,
                         )
                         .await;
                 }
@@ -440,6 +450,7 @@ impl Driver {
             call.params.get(),
             Some(call.reply),
             None,
+            call.id,
         )
         .await?;
         Ok(())
@@ -452,6 +463,7 @@ impl Driver {
         next: Cursor,
         params: &str,
         reply: Option<oneshot::Sender<Reply>>,
+        id: Option<wire::RequestId>,
     ) -> Result<(), SessionRelayError> {
         let fallback = self
             .subscriptions
@@ -463,6 +475,7 @@ impl Driver {
                 params,
                 reply,
                 Some((session_id.clone(), next)),
+                id,
             )
             .await?;
         self.subscriptions
@@ -478,12 +491,12 @@ impl Driver {
         if let Some(method) = value.text("method") {
             self.notice(&method, value.raw("params"), frame.as_bytes())
                 .await;
-        } else if let Some(id) = value.number("id")
+        } else if let Some(id) = value.id()
             && let Some(pending) = wire.pending.remove(&id)
         {
             let mut result = wire.result(&value);
             if let Some((session, cursor)) = pending.subscription
-                && matches!(self.subscriptions.get(&session), Some(Subscription::Pending { id: current, .. }) if *current == id)
+                && matches!(self.subscriptions.get(&session), Some(Subscription::Pending { id: current, .. }) if current == &id)
             {
                 let recovery = self
                     .subscribed(session, cursor, &result, pending.reply.is_none())

@@ -17,6 +17,13 @@ pub(super) const REQUEST_LIMIT: usize = 16 * 1024 * 1024;
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
+#[derive(Clone, Eq, Hash, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(untagged)]
+pub(super) enum RequestId {
+    Number(u64),
+    Key(String),
+}
+
 pub(super) struct Pending {
     pub(super) reply: Option<oneshot::Sender<Reply>>,
     pub(super) subscription: Option<(String, Cursor)>,
@@ -26,7 +33,7 @@ pub(super) struct Pending {
 pub(super) struct Wire {
     socket: Socket,
     bearer: Weak<Bearer>,
-    pub(super) pending: HashMap<u64, Pending>,
+    pub(super) pending: HashMap<RequestId, Pending>,
     next_id: u64,
 }
 
@@ -44,8 +51,8 @@ impl Wire {
         fields.result(self.bearer.upgrade().as_deref())
     }
 
-    pub(super) fn has_room(&self) -> bool {
-        self.pending.len() < CALL_BOUND
+    pub(super) fn has_room(&self, id: Option<&RequestId>) -> bool {
+        self.pending.len() < CALL_BOUND && id.is_none_or(|id| !self.pending.contains_key(id))
     }
 
     pub(super) fn expired(&self) -> bool {
@@ -59,13 +66,17 @@ impl Wire {
         params: &str,
         reply: Option<oneshot::Sender<Reply>>,
         subscription: Option<(String, Cursor)>,
-    ) -> Result<u64, SessionRelayError> {
-        let id = self.next_id;
-        self.next_id += 1;
-        let frame = request_frame(id, quoted_method, params);
+        id: Option<RequestId>,
+    ) -> Result<RequestId, SessionRelayError> {
+        let id = id.unwrap_or_else(|| {
+            let id = self.next_id;
+            self.next_id += 1;
+            RequestId::Number(id)
+        });
+        let frame = request_frame(&id, quoted_method, params);
         self.send(Message::Text(frame.into())).await?;
         self.pending.insert(
-            id,
+            id.clone(),
             Pending {
                 reply,
                 subscription,
@@ -100,8 +111,15 @@ impl Wire {
     }
 }
 
-fn request_frame(id: u64, quoted_method: &str, params: &str) -> String {
-    format!(r#"{{"jsonrpc":"2.0","method":{quoted_method},"id":{id},"params":{params}}}"#)
+fn request_frame(id: &RequestId, quoted_method: &str, params: &str) -> String {
+    let idempotent = match id {
+        RequestId::Number(_) => "",
+        RequestId::Key(_) => r#","idempotent":true"#,
+    };
+    let id = serde_json::to_string(id).expect("JSON request id");
+    format!(
+        r#"{{"jsonrpc":"2.0","method":{quoted_method},"id":{id},"params":{params}{idempotent}}}"#
+    )
 }
 
 pub(super) async fn connect(hub: &Config, path: &str) -> Result<Wire, SessionRelayError> {
@@ -129,7 +147,11 @@ pub(super) async fn connect(hub: &Config, path: &str) -> Result<Wire, SessionRel
         let params = json!({
             "protocolVersion":"1.0", "client":{"name":"Morndo","version":env!("CARGO_PKG_VERSION")}
         });
-        let initialize = request_frame(0, r#""initialize""#, &params.to_string());
+        let initialize = request_frame(
+            &RequestId::Number(0),
+            r#""initialize""#,
+            &params.to_string(),
+        );
         wire.send(Message::Text(initialize.into())).await?;
         loop {
             match wire.receive().await? {
@@ -182,6 +204,10 @@ impl<'a> Fields<'a> {
 
     pub(super) fn number(&self, key: &str) -> Option<u64> {
         serde_json::from_str(self.raw(key)?).ok()
+    }
+
+    pub(super) fn id(&self) -> Option<RequestId> {
+        serde_json::from_str(self.raw("id")?).ok()
     }
 
     fn result(&self, bearer: Option<&Bearer>) -> Result<&'a str, SessionRelayError> {

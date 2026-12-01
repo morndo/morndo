@@ -527,13 +527,22 @@ final class LaneModel {
     }
 
     func send() async {
-        guard canType, let session = view?.session?.sessionId, let relay, let text = draft.begin() else { return }
-        if isOffline { draft.finish(text, succeeded: false); return }
+        guard canType, let session = view?.session?.sessionId, let relay else { return }
+        let retry = draft.retryKey.flatMap { $0.sessionID == session ? $0 : nil }
+        guard let text = draft.begin() else { return }
+        if isOffline {
+            draft.finish(text, succeeded: false, outcome: retry == nil ? .refused : .maybe, retryKey: retry)
+            return
+        }
+        let key = retry?.value ?? UUID().uuidString
         do {
-            _ = try await relay.call("session.send", SessionAPI.SendParams(sessionId: session, text: text))
+            _ = try await relay.call("session.send", SessionAPI.SendParams(sessionId: session, text: text), key: key)
             draft.finish(text, succeeded: true)
         } catch {
-            draft.finish(text, succeeded: false, outcome: Self.sendOutcome(for: error))
+            // A refusal of this retry leaves the original attempt in doubt.
+            let outcome = retry == nil ? Self.sendOutcome(for: error) : .maybe
+            let keptKey = outcome == .maybe ? LaneDraft.RetryKey(sessionID: session, value: key) : nil
+            draft.finish(text, succeeded: false, outcome: outcome, retryKey: keptKey)
             if case HubFailure.stepUp = error { failure = Self.words(error, "") }
         }
     }
