@@ -127,6 +127,7 @@ final class ChatModel {
         defer { sending = false }
         actionFailure = nil
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let wentOut = draft
         let key = self.key
         let decision = changing
         do {
@@ -143,7 +144,13 @@ final class ChatModel {
             }
             return
         }
-        drafts[key] = ""
+        // Only the words that went out leave the field: what was typed while it sent stays.
+        let now = drafts[key] ?? ""
+        if now == wentOut {
+            drafts[key] = ""
+        } else if now.hasPrefix(wentOut) {
+            drafts[key] = String(now.dropFirst(wentOut.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         if self.place == place, changing == decision, decision != nil { changing = nil }
         if self.place == place { await load() }
     }

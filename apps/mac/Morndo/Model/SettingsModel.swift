@@ -9,7 +9,15 @@ final class SettingsModel {
     private let hub: any Hub
     private(set) var view: Cockpit.SettingsView?
     private(set) var failure: String?
-    private(set) var actionFailure: String?
+    /// Where a refused change was made: the control it is said beside (A28).
+    enum Place: Hashable, Sendable {
+        case briefs
+        case interrupt
+        /// The decision right at this place in the list.
+        case right(Int)
+    }
+
+    private(set) var actionFailure: (place: Place, words: String)?
 
     init(hub: any Hub) { self.hub = hub }
 
@@ -26,34 +34,40 @@ final class SettingsModel {
     func setBriefs(_ count: Int64) async {
         guard view?.briefsPerDay != count else { return }
         view?.briefsPerDay = count
-        await run(.prefsSet(.init(briefsPerDay: count)))
+        await run(.prefsSet(.init(briefsPerDay: count)), at: .briefs)
     }
 
     /// Between briefs: interrupt only for what cannot wait.
     func setInterrupt(_ on: Bool) async {
         view?.interruptOnlyUrgent = on
-        await run(.prefsSet(.init(interruptOnlyUrgent: on)))
+        await run(.prefsSet(.init(interruptOnlyUrgent: on)), at: .interrupt)
     }
 
     /// Who decides a kind of decision: the person, or the agent (a risky one with a daily limit).
     func setRight(_ right: Cockpit.DecisionRight, who: Cockpit.KnownDecider, limit: Cockpit.DailyLimit?) async {
         guard let rule = SettingsWords.knownRule(right.rule), SettingsWords.decider(right.who) != who else { return }
+        let position = view?.decisionRights.firstIndex(of: right) ?? 0
         if var next = view, let index = next.decisionRights.firstIndex(of: right) {
             next.decisionRights[index].who = who == .you ? .you : .agent
             next.decisionRights[index].dailyLimit = who == .agent ? limit : nil
             view = next
         }
-        await run(.decisionRightSet(.init(dailyLimit: who == .agent ? limit : nil, rule: rule, who: who)))
+        await run(.decisionRightSet(.init(dailyLimit: who == .agent ? limit : nil, rule: rule, who: who)), at: .right(position))
     }
 
     func dismissFailure() { actionFailure = nil }
 
-    private func run(_ command: Cockpit.Command) async {
+    /// The words of a refused change, when it was made at `place`.
+    func failure(at place: Place) -> String? {
+        actionFailure?.place == place ? actionFailure?.words : nil
+    }
+
+    private func run(_ command: Cockpit.Command, at place: Place) async {
         actionFailure = nil
         do {
             try await hub.send(command)
         } catch {
-            actionFailure = (error as? HubFailure)?.words() ?? "The hub cannot be reached."
+            actionFailure = (place, (error as? HubFailure)?.words() ?? "The hub cannot be reached.")
         }
         await load()
     }
