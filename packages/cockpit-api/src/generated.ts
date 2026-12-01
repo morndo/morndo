@@ -5825,9 +5825,10 @@ export interface GoalDecision {
   /**
    * Whether this reader may decide it, as on the decision's own page: the owner always may, a reader with full topic
    * access may through a decision right assigned to them, and never a goal change. When false, show the decision as it
-   * stands and hide Approve and Undo.
+   * stands and hide Approve and Undo. Added in 1.7.0: a writer of 1.6.0 sends none, and a reader then takes it as
+   * true, as 1.6.0 behaved. The hub refuses a decision this reader may not make either way.
    */
-  canDecide: boolean;
+  canDecide?: boolean;
   /**
    * Identifier of the associated decision.
    */

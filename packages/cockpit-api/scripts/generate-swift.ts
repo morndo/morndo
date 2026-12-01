@@ -7,6 +7,8 @@
 //     (as null), as the hub's readers require; a property that is not required is a plain Optional, left out when nil;
 //     in a patch (a definition named ...Patch: "every field may be omitted") a property that is not required and
 //     allows null is a double Optional, `T??`: nil leaves the field alone, `.some(nil)` writes null to clear it;
+//   - a boolean property marked `cockpit-reader:default` that is not required and defaults to true (a field a later minor added) is a plain Bool,
+//     `@DefaultTrue var x: Bool`: it reads as true when an older writer sent none, and is always written;
 //   - every enum the schema marks `cockpit-reader:enum` decodes a value it does not know to `.unknown(String)`;
 //   - every union tagged by `type` or `kind` decodes by its tag; a reader union keeps `.unknown(String)` for a tag it
 //     does not know, with its envelope intact.
@@ -38,6 +40,7 @@ interface Shape {
 }
 
 const enumMarker = "cockpit-reader:enum";
+const defaultMarker = "cockpit-reader:default";
 const tagMarker = "cockpit-reader:tag:";
 
 const keywords = new Set(("associatedtype class deinit enum extension fileprivate func import init inout internal let operator private precedencegroup protocol public rethrows static struct subscript typealias var break case catch continue default defer do else fallthrough for guard if in repeat return throw switch where while Any as await false is nil self Self super throws true try").split(" "));
@@ -123,7 +126,8 @@ function members(shape: Shape, where: string, skip?: string, patch = false): str
     const { type, nullable } = typeOf(prop, `${where}.${key}`);
     out += doc(prop.description, "        ");
     const name = escape(key);
-    if (required.has(key)) out += nullable ? `        @Present var ${name}: ${type}?\n` : `        var ${name}: ${type}\n`;
+    if (!required.has(key) && !nullable && prop.default === true && prop.$comment === defaultMarker) out += `        @DefaultTrue var ${name}: ${type}\n`;
+    else if (required.has(key)) out += nullable ? `        @Present var ${name}: ${type}?\n` : `        var ${name}: ${type}\n`;
     else if (patch && nullable) out += `        var ${name}: ${type}?? = nil\n`;
     else out += `        var ${name}: ${type}? = nil\n`;
   }
@@ -296,6 +300,25 @@ extension Cockpit {
     struct Present<Value: Sendable>: Sendable {
         var wrappedValue: Value?
         init(wrappedValue: Value?) { self.wrappedValue = wrappedValue }
+    }
+}
+
+extension Cockpit {
+    /// A plain Bool the schema does not require and defaults to true: it reads as true when an older writer left it
+    /// out, and is always written.
+    @propertyWrapper
+    struct DefaultTrue: Codable, Hashable, Sendable {
+        var wrappedValue: Bool
+        init(wrappedValue: Bool) { self.wrappedValue = wrappedValue }
+        init(from decoder: any Decoder) throws { wrappedValue = try decoder.singleValueContainer().decode(Bool.self) }
+        func encode(to encoder: any Encoder) throws { var container = encoder.singleValueContainer(); try container.encode(wrappedValue) }
+    }
+}
+
+extension KeyedDecodingContainer {
+    func decode(_ type: Cockpit.DefaultTrue.Type, forKey key: Key) throws -> Cockpit.DefaultTrue {
+        // Absent reads as true. A key that is there must be a boolean, as in Rust: null is refused.
+        contains(key) ? Cockpit.DefaultTrue(wrappedValue: try decode(Bool.self, forKey: key)) : Cockpit.DefaultTrue(wrappedValue: true)
     }
 }
 

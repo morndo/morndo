@@ -6188,7 +6188,9 @@
             "description": "Approve label for this record."
           },
           "canDecide": {
-            "description": "Whether this reader may decide it, as on the decision's own page: the owner always may, a reader with full topic\naccess may through a decision right assigned to them, and never a goal change. When false, show the decision as it\nstands and hide Approve and Undo.",
+            "$comment": "cockpit-reader:default",
+            "default": true,
+            "description": "Whether this reader may decide it, as on the decision's own page: the owner always may, a reader with full topic\naccess may through a decision right assigned to them, and never a goal change. When false, show the decision as it\nstands and hide Approve and Undo. Added in 1.7.0: a writer of 1.6.0 sends none, and a reader then takes it as\ntrue, as 1.6.0 behaved. The hub refuses a decision this reader may not make either way.",
             "type": "boolean"
           },
           "decisionId": {
@@ -6251,8 +6253,7 @@
           "why",
           "decisionId",
           "laneId",
-          "approveLabel",
-          "canDecide"
+          "approveLabel"
         ],
         "type": "object"
       },

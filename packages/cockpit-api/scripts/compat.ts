@@ -52,6 +52,21 @@ function branchKey(shape: Shape): string {
   return `type:${typeKey(shape.type)}`;
 }
 
+// Response fields that earlier minors (1.1 to 1.6) added as required, before this check looked at older writers. A
+// 1.0 writer sends none of them. They are frozen as they are: a field added in a minor from now on may not join this
+// list, it must be optional (with a decoding default where a reader needs one).
+const addedRequiredBeforeTheCheck = new Set([
+  "BriefDecision.canDecide", "DecisionView.canDecide", "QueueItem.canDecide",
+  'Event/tag:"guardrail.breached".guardrailId', 'FeedEvent/tag:"guardrail.breached".guardrailId',
+  "MadeRecordView.checks", "ManagerView.schedules", "Receipt.groupLaneIds",
+  "SharedResource.laneIds", "SharedResource.order", "SharedResource.writers", "SharedResource.readers",
+]);
+
+/** A property that may be null: a `Present` field. Not held to this rule: Rust's `Present` reads an absent field as null. */
+function nullable(shape: Shape | undefined): boolean {
+  return Boolean(shape?.anyOf?.some(item => item.type === "null")) || (Array.isArray(shape?.type) && shape.type.includes("null"));
+}
+
 function reachable(defs: Contract["$defs"], root: string): Set<string> {
   const seen = new Set<string>();
   function visit(name: string) {
@@ -200,6 +215,12 @@ function compare(released: Contract, current: Contract, routes: OpenApi): string
       for (const field of next.required ?? []) if (!old.required?.includes(field)) fail(`${path}.${field}`, "new required input");
     } else {
       for (const field of old.required ?? []) if (!next.required?.includes(field)) fail(`${path}.${field}`, "response field became optional");
+      // The other direction: a reader of this version decodes what an older 1.x writer sent, which has no such field.
+      // A field added in a minor is optional (a decoding default may stand for it), never required.
+      for (const field of next.required ?? []) {
+        const shape = next.properties?.[field];
+        if (!old.required?.includes(field) && !nullable(shape) && !addedRequiredBeforeTheCheck.has(`${path}.${field}`)) fail(`${path}.${field}`, "new required response field (an older writer does not send it)");
+      }
     }
     for (const [field, shape] of Object.entries(old.properties ?? {})) {
       const replacement = next.properties?.[field];

@@ -96,13 +96,15 @@ for (const [path, method] of [["/actions", "post"], ["/uploads", "post"], ["/aut
 // ---- K11: GoalDecision says whether this reader may decide
 {
   const prop = defs.GoalDecision?.properties?.canDecide;
-  ok(prop?.type === "boolean" && (defs.GoalDecision?.required ?? []).includes("canDecide"), `K11 GoalDecision.canDecide is a required boolean (${short(prop)})`);
+  ok(prop?.type === "boolean" && prop?.default === true && !(defs.GoalDecision?.required ?? []).includes("canDecide"), `K11 GoalDecision.canDecide is a boolean a reader takes as true when a 1.6.0 writer sends none (${short(prop)})`);
 }
 
 // ---- K6: 1.7.0 is additive over 1.6.0
 {
   const found = spawnSync("git", ["log", "--format=%H", "-1", "-S", 'CONTRACT_VERSION: &str = "1.6.0"', "--", "crates/cockpit-api/src/wire.rs"], { encoding: "utf8" });
-  const base = found.stdout.trim();
+  // `-S` finds the commit that moved the version off 1.6.0: that commit already holds 1.7.0's schema, so 1.6.0 is its parent.
+  const bump = found.stdout.trim();
+  const base = /^[0-9a-f]{40}$/.test(bump) ? spawnSync("git", ["rev-parse", `${bump}^`], { encoding: "utf8" }).stdout.trim() : "";
   ok(/^[0-9a-f]{40}$/.test(base), `K6 the commit that made the contract 1.6.0 is in this history (${short(found.stderr || found.stdout)})`);
   if (base) {
     const compat = spawnSync(process.execPath, ["packages/cockpit-api/scripts/compat.ts", "--base-ref", base], { encoding: "utf8", timeout: 120000 });

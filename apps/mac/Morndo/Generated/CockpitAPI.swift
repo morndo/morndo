@@ -13,6 +13,25 @@ extension Cockpit {
     }
 }
 
+extension Cockpit {
+    /// A plain Bool the schema does not require and defaults to true: it reads as true when an older writer left it
+    /// out, and is always written.
+    @propertyWrapper
+    struct DefaultTrue: Codable, Hashable, Sendable {
+        var wrappedValue: Bool
+        init(wrappedValue: Bool) { self.wrappedValue = wrappedValue }
+        init(from decoder: any Decoder) throws { wrappedValue = try decoder.singleValueContainer().decode(Bool.self) }
+        func encode(to encoder: any Encoder) throws { var container = encoder.singleValueContainer(); try container.encode(wrappedValue) }
+    }
+}
+
+extension KeyedDecodingContainer {
+    func decode(_ type: Cockpit.DefaultTrue.Type, forKey key: Key) throws -> Cockpit.DefaultTrue {
+        // Absent reads as true. A key that is there must be a boolean, as in Rust: null is refused.
+        contains(key) ? Cockpit.DefaultTrue(wrappedValue: try decode(Bool.self, forKey: key)) : Cockpit.DefaultTrue(wrappedValue: true)
+    }
+}
+
 extension Cockpit.Present: Equatable where Value: Equatable {}
 extension Cockpit.Present: Hashable where Value: Hashable {}
 
@@ -2928,8 +2947,9 @@ extension Cockpit {
         @Present var approveLabel: String?
         /// Whether this reader may decide it, as on the decision's own page: the owner always may, a reader with full topic
         /// access may through a decision right assigned to them, and never a goal change. When false, show the decision as it
-        /// stands and hide Approve and Undo.
-        var canDecide: Bool
+        /// stands and hide Approve and Undo. Added in 1.7.0: a writer of 1.6.0 sends none, and a reader then takes it as
+        /// true, as 1.6.0 behaved. The hub refuses a decision this reader may not make either way.
+        @DefaultTrue var canDecide: Bool
         /// Identifier of the associated decision.
         @Present var decisionId: DecisionId?
         /// Explanation shown alongside the summary.
