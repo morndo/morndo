@@ -16,18 +16,34 @@
   let tried = false;
   let busy = $state(false);
   let problem = $state("");
+  // A 429 says when to try again; Sign in is off until then.
+  let waiting = $state(false);
+  let timer: ReturnType<typeof setTimeout> | undefined;
 
   const look = () => api.get<Offered>(`/api/pair/app/options?${new URLSearchParams({ flow }).toString()}`);
   const words = (error: unknown) => error instanceof ApiError && error.code === "bad_flow"
     ? "This sign-in has ended: it lasts five minutes and signs in once. Start it again from the Mac."
     : explain(error);
 
+  // The words for a failed ask, and the wait a 429 names. A failed ask never takes Sign in away.
+  function failed(error: unknown) {
+    problem = words(error);
+    if (error instanceof ApiError && error.code === "rate_limited" && error.retryAfterMs !== null) {
+      waiting = true;
+      clearTimeout(timer);
+      timer = setTimeout(() => { waiting = false; }, Math.max(1, error.retryAfterMs));
+    }
+  }
+
   onMount(() => {
-    look().then(answer => { offered = answer; }, error => { problem = words(error); });
+    look().then(answer => { offered = answer; }, failed);
+    return () => clearTimeout(timer);
   });
 
+  // The Mac registered the state, and the hub's answer carries it back; before that answer there is none to give, and
+  // the callback says only that it was cancelled.
   function cancel() {
-    location.assign(`morndo://auth?error=cancelled&state=${encodeURIComponent(offered?.state ?? "")}`);
+    location.assign(offered ? `morndo://auth?error=cancelled&state=${encodeURIComponent(offered.state)}` : "morndo://auth?error=cancelled");
   }
 
   async function signIn() {
@@ -41,7 +57,7 @@
       const done = await api.post<{ callback: string }>("/api/pair/app/verify", { flowId: current.flowId, response });
       location.assign(done.callback);
     } catch (error) {
-      problem = words(error);
+      failed(error);
     } finally {
       busy = false;
     }
@@ -52,10 +68,10 @@
   {#if offered}
     <h1>Sign in Morndo for Mac on {offered.deviceName}?</h1>
     <p class="muted">Morndo asks for the passkey on this device. A password is never enough.</p>
-    <button class="btn" onclick={signIn} disabled={busy}>{busy ? "Waiting for your passkey…" : "Sign in"}</button>
   {:else if !problem}
     <p class="muted">Asking the hub for this sign-in…</p>
   {/if}
+  <button class="btn" onclick={signIn} disabled={busy || waiting}>{busy ? "Waiting for your passkey…" : "Sign in"}</button>
   <button class="btn quiet" onclick={cancel} disabled={busy}>Cancel</button>
   {#if problem}<p class="error" role="alert">{problem}</p>{/if}
 </main>

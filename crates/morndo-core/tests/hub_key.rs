@@ -65,18 +65,26 @@ struct Proof {
     key: Arc<Identity>,
     statement_key: Arc<Identity>,
     nonce_wrong: bool,
+    /// What the identity route answers instead of a proof: a status and a body.
+    raw: Option<(u16, &'static str)>,
     bytes: Vec<u8>,
 }
 
 impl Proof {
     fn new(key: Arc<Identity>, origin: &str, version: u64, spki: Option<&str>) -> Self {
+        Self::until(key, origin, version, spki, "2099-12-01T00:00:00Z")
+    }
+
+    fn until(
+        key: Arc<Identity>,
+        origin: &str,
+        version: u64,
+        spki: Option<&str>,
+        until: &str,
+    ) -> Self {
         let keys = spki
             .into_iter()
-            .map(|hash| {
-                json!({
-                    "spkiSha256": hash, "until": "2099-12-01T00:00:00Z"
-                })
-            })
+            .map(|hash| json!({ "spkiSha256": hash, "until": until }))
             .collect::<Vec<_>>();
         let bytes =
             serde_json::to_vec(&json!({ "origin": origin, "version": version, "keys": keys }))
@@ -85,6 +93,7 @@ impl Proof {
             statement_key: key.clone(),
             key,
             nonce_wrong: false,
+            raw: None,
             bytes,
         }
     }
@@ -228,8 +237,16 @@ impl Rig {
         }
     }
 
-    fn client(&self, certs: &Certs, pin: HubPin, token: bool) -> Arc<HubClient> {
-        let client = HubClient::with_verifier(
+    fn unpinned(&self, certs: &Certs, token: bool) -> Arc<HubClient> {
+        let client = self.bare(certs);
+        if token {
+            client.set_device_token(TOKEN.into()).unwrap();
+        }
+        client
+    }
+
+    fn bare(&self, certs: &Certs) -> Arc<HubClient> {
+        HubClient::with_verifier(
             self.origin.clone(),
             None,
             Backoff {
@@ -238,7 +255,11 @@ impl Rig {
             },
             certs.verifier(),
         )
-        .unwrap();
+        .unwrap()
+    }
+
+    fn client(&self, certs: &Certs, pin: HubPin, token: bool) -> Arc<HubClient> {
+        let client = self.bare(certs);
         client.set_hub_pin(pin).unwrap();
         if token {
             client.set_device_token(TOKEN.into()).unwrap();
@@ -314,17 +335,27 @@ async fn serve(
         feed_drop.notified().await;
         return Ok(());
     }
+    let mut status = "200 OK";
     let body = if url.path() == IDENTITY {
         assert!(!has_bearer);
-        let nonce = url.query_pairs().find(|(k, _)| k == "nonce").unwrap().1;
-        let nonce = URL_SAFE_NO_PAD.decode(nonce.as_bytes()).unwrap();
-        assert!((16..=64).contains(&nonce.len()));
-        proof.lock().unwrap().answer(&nonce).to_string()
+        let raw = proof.lock().unwrap().raw;
+        if let Some((code, text)) = raw {
+            status = match code {
+                401 => "401 Unauthorized",
+                _ => "500 Internal Server Error",
+            };
+            text.to_string()
+        } else {
+            let nonce = url.query_pairs().find(|(k, _)| k == "nonce").unwrap().1;
+            let nonce = URL_SAFE_NO_PAD.decode(nonce.as_bytes()).unwrap();
+            assert!((16..=64).contains(&nonce.len()));
+            proof.lock().unwrap().answer(&nonce).to_string()
+        }
     } else {
         "{}".into()
     };
     socket.write_all(format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()
     ).as_bytes()).await?;
     socket.shutdown().await
 }
@@ -476,7 +507,13 @@ async fn the_token_waits_for_the_identity_check() {
             statement_key: other.clone(),
             ..good()
         },
-        Proof::new(key.clone(), "https://elsewhere.example.test", 1, None),
+        // Another origin with keys listed: the statement's origin scopes its keys (an empty one is not stopped).
+        Proof::new(
+            key.clone(),
+            "https://elsewhere.example.test",
+            1,
+            Some(&spki(&KeyPair::generate().unwrap())),
+        ),
         Proof::new(key.clone(), &rig.origin, 0, None),
     ] {
         rig.requests.lock().unwrap().clear();
@@ -559,4 +596,173 @@ async fn a_newer_statement_signed_by_the_pinned_key_admits_a_new_tls_key() {
         Err(HubError::IdentityMismatch { .. })
     ));
     rig.only_identity();
+}
+
+#[tokio::test]
+async fn a_refused_keys_server_failing_the_statement_fetch_is_an_identity_mismatch() {
+    let certs = Certs::new();
+    let a = KeyPair::generate().unwrap();
+    let b = KeyPair::generate().unwrap();
+    let identity = Identity::new();
+    let rig = Rig::start(identity.clone(), Some(certs.server(&b, false))).await;
+    let pin = Proof::new(identity.clone(), &rig.origin, 0, Some(&spki(&a))).pin();
+    for (status, body) in [
+        (401, r#"{"error":"unauthorized"}"#),
+        (500, "boom"),
+        (200, "<html>not a statement</html>"),
+    ] {
+        let mut broken = Proof::new(identity.clone(), &rig.origin, 0, Some(&spki(&a)));
+        broken.raw = Some((status, body));
+        *rig.proof.lock().unwrap() = broken;
+        rig.requests.lock().unwrap().clear();
+        let client = || rig.client(&certs, pin.clone(), true);
+        assert!(
+            matches!(
+                client().get("/api/cockpit/brief".into()).await,
+                Err(HubError::IdentityMismatch { .. })
+            ),
+            "read, fetch answered {status}"
+        );
+        assert!(
+            matches!(
+                client()
+                    .act_keyed(b"{}".to_vec(), "fixture-action-key".into())
+                    .await,
+                Err(HubError::IdentityMismatch { .. })
+            ),
+            "command, fetch answered {status}"
+        );
+        assert!(
+            matches!(
+                client()
+                    .exchange_app_token_for_install(
+                        "fixture-code".into(),
+                        "fixture-verifier".into(),
+                        "Fixture Mac".into(),
+                        "fixture-install".into()
+                    )
+                    .await,
+                Err(TokenExchangeError::IdentityMismatch { .. })
+            ),
+            "exchange, fetch answered {status}"
+        );
+        let feed = client();
+        feed.subscribe(Arc::new(common::Recorder::default()));
+        common::until("feed identity mismatch", || {
+            matches!(
+                feed.feed_auth_error(),
+                Some(HubAuthError::IdentityMismatch { .. })
+            )
+        })
+        .await;
+        feed.close();
+        let relay = client()
+            .open_session_relay(Arc::new(RelayListener))
+            .unwrap();
+        common::until("relay identity mismatch", || {
+            matches!(
+                relay.auth_error(),
+                Some(HubAuthError::IdentityMismatch { .. })
+            )
+        })
+        .await;
+        relay.close();
+        rig.only_identity();
+    }
+}
+
+#[tokio::test]
+async fn a_statement_for_another_origin_stops_only_when_it_lists_keys() {
+    let certs = Certs::new();
+    let key = KeyPair::generate().unwrap();
+    let identity = Identity::new();
+    let rig = Rig::start(identity.clone(), None).await;
+    let alias = "https://alias.example.test";
+    let empty = || Proof::new(identity.clone(), alias, 1, None);
+    *rig.proof.lock().unwrap() = empty();
+    // The identity proof is checked as before: the key proves itself, and the statement lists nothing to scope.
+    let client = rig.client(&certs, empty().pin(), true);
+    client.get("/read".into()).await.unwrap();
+    assert!(
+        rig.unpinned(&certs, true)
+            .check_hub_identity()
+            .await
+            .is_ok()
+    );
+
+    let listed = || Proof::new(identity.clone(), alias, 1, Some(&spki(&key)));
+    *rig.proof.lock().unwrap() = listed();
+    assert!(matches!(
+        rig.unpinned(&certs, true).check_hub_identity().await,
+        Err(HubError::IdentityMismatch { .. })
+    ));
+    assert!(matches!(
+        rig.bare(&certs).set_hub_pin(listed().pin()),
+        Err(HubError::IdentityMismatch { .. })
+    ));
+}
+
+#[tokio::test]
+async fn a_listed_key_past_its_until_counts_as_not_listed() {
+    let certs = Certs::new();
+    let a = KeyPair::generate().unwrap();
+    let identity = Identity::new();
+    let rig = Rig::start(identity.clone(), Some(certs.server(&a, false))).await;
+    let stale = || {
+        Proof::until(
+            identity.clone(),
+            &rig.origin,
+            0,
+            Some(&spki(&a)),
+            "2020-01-01T00:00:00Z",
+        )
+    };
+    *rig.proof.lock().unwrap() = stale();
+    // The only listed key is expired: it does not widen to "no key listed", so the handshake is refused.
+    assert!(matches!(
+        rig.client(&certs, stale().pin(), true)
+            .get("/read".into())
+            .await,
+        Err(HubError::IdentityMismatch { .. } | HubError::Network { .. })
+    ));
+    assert!(rig.rejected.load(Ordering::SeqCst) >= 1);
+    *rig.proof.lock().unwrap() = Proof::new(identity.clone(), &rig.origin, 0, Some(&spki(&a)));
+    let before = rig.rejected.load(Ordering::SeqCst);
+    let pin = Proof::new(identity, &rig.origin, 0, Some(&spki(&a))).pin();
+    rig.client(&certs, pin, true)
+        .get("/read".into())
+        .await
+        .unwrap();
+    assert_eq!(rig.rejected.load(Ordering::SeqCst), before);
+}
+
+#[tokio::test]
+async fn the_first_key_an_unpinned_client_proves_is_kept() {
+    let certs = Certs::new();
+    let a = KeyPair::generate().unwrap();
+    let identity = Identity::new();
+    let other = Identity::new();
+    let rig = Rig::start(identity.clone(), Some(certs.server(&a, false))).await;
+    let proof = Proof::new(identity.clone(), &rig.origin, 0, Some(&spki(&a)));
+    let expected = proof.pin();
+    *rig.proof.lock().unwrap() = proof;
+
+    // A token from before S8: the first read proves the key and keeps it.
+    let client = rig.unpinned(&certs, true);
+    assert!(client.hub_pin().is_none());
+    client.get("/read".into()).await.unwrap();
+    assert_eq!(client.hub_pin().unwrap(), expected);
+    // The kept key is the pin from then on: another key now is a mismatch.
+    *rig.proof.lock().unwrap() = Proof::new(other, &rig.origin, 0, Some(&spki(&a)));
+    client.set_hub_pin(expected.clone()).unwrap();
+    assert!(matches!(
+        client.get("/read".into()).await,
+        Err(HubError::IdentityMismatch { .. })
+    ));
+
+    // A fresh client's explicit check accepts the first key and answers it as the pin to keep.
+    *rig.proof.lock().unwrap() = Proof::new(identity, &rig.origin, 0, Some(&spki(&a)));
+    let fresh = rig.bare(&certs);
+    assert_eq!(fresh.check_hub_identity().await.unwrap(), expected);
+    assert_eq!(fresh.hub_pin().unwrap(), expected);
 }
