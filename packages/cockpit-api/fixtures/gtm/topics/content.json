@@ -41,7 +41,8 @@
       "why": "Details",
       "decisionId": null,
       "laneId": "webinar",
-      "approveLabel": null
+      "approveLabel": null,
+      "canDecide": true
     },
     "calm": null,
     "calmSub": null,

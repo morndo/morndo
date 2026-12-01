@@ -28,6 +28,10 @@ const SUBSCRIPTION_BOUND: usize = 256;
 const OFFLINE_AFTER: u32 = 3;
 const SILENCE: Duration = Duration::from_secs(60);
 const PING_INTERVAL: Duration = Duration::from_secs(25);
+// -32053: the hub is updating and forwarded nothing. The same call is sent again in a second, for a minute at most.
+const UPDATING: i32 = -32053;
+const UPDATING_WAIT: Duration = Duration::from_secs(1);
+const UPDATING_BUDGET: Duration = Duration::from_secs(60);
 const SUBSCRIBE: &str = "session.subscribe";
 const UNSUBSCRIBE: &str = "session.unsubscribe";
 
@@ -108,6 +112,7 @@ struct Call {
     _permit: OwnedSemaphorePermit,
 }
 
+#[derive(Clone)]
 struct CallKey {
     value: String,
     sent_unkeyed: Option<Arc<AtomicBool>>,
@@ -250,7 +255,27 @@ impl SessionRelay {
 }
 
 impl SessionRelay {
+    /// One call, sent again with the same params and key while the hub answers -32053 (it is updating and has not
+    /// forwarded it), a second apart and a minute at most.
     async fn request(&self, method: String, params: Vec<u8>, key: Option<CallKey>) -> Reply {
+        let started = Instant::now();
+        loop {
+            let reply = self
+                .request_once(method.clone(), params.clone(), key.clone())
+                .await;
+            match reply {
+                Err(SessionRelayError::Rpc { code: UPDATING, .. })
+                    if started.elapsed() + UPDATING_WAIT <= UPDATING_BUDGET
+                        && !self.stopped.load(Ordering::Acquire) =>
+                {
+                    tokio::time::sleep(UPDATING_WAIT).await;
+                }
+                other => return other,
+            }
+        }
+    }
+
+    async fn request_once(&self, method: String, params: Vec<u8>, key: Option<CallKey>) -> Reply {
         if self.stopped.load(Ordering::Acquire) {
             return Err(SessionRelayError::Disconnected);
         }

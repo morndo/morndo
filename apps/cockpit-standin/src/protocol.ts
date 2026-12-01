@@ -45,6 +45,8 @@ const problems = {
   rateLimited: [429, "Too many requests"],
   idempotencyKeyReused: [422, "Idempotency key reused"],
   internal: [500, "Internal error"],
+  // Only the test control `/__hold` makes the stand-in answer this one: a hub that is updating.
+  unavailable: [503, "Unavailable"],
 } as const satisfies Partial<Record<ErrorCode, readonly [number, string]>>;
 
 export class Problem extends Error {

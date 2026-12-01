@@ -10,6 +10,7 @@ mod error;
 mod feed;
 mod session_relay;
 mod socket;
+pub mod unavailable;
 
 pub use auth::{
     AccessPolicy, HubAuthError, TokenExchange, TokenExchangeError, generate_callback_state,

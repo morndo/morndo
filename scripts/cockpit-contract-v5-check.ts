@@ -21,7 +21,9 @@ const OPENAPI = "packages/cockpit-api/schema/cockpit.openapi.json";
 const STANDIN = "apps/cockpit-standin/src/main.ts";
 const FAKE = resolve("scripts/fixtures/fake-claude.mjs");
 const BASE = "/api/cockpit";
-const VERSION = "1.6.0";
+// 1.6.0 or a later 1.x minor: a later contract keeps every promise this one checks (amended for 1.7.0, hub-cockpit-s1)
+const VERSION_OK = (v: unknown) => typeof v === "string" && /^1\.([6-9]|[1-9]\d+)\.\d+$/.test(v);
+const VERSION = "1.6.0 or later";
 const IDS = ["P1", "L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8", "L9", "L10", "L11", "L12", "L13"];
 const OWNER = "mara-lind";
 
@@ -45,8 +47,8 @@ if (!existsSync(SCHEMA)) fatal("P1 no exported schema");
 const schema: any = JSON.parse(readFileSync(SCHEMA, "utf8"));
 const openapi: any = existsSync(OPENAPI) ? JSON.parse(readFileSync(OPENAPI, "utf8")) : {};
 const defs: Record<string, any> = schema.$defs ?? {};
-ok(schema["x-contract-version"] === VERSION, `P1 the schema's x-contract-version is ${VERSION} (got ${schema["x-contract-version"]})`);
-ok(openapi.info?.version === VERSION, `P1 the OpenAPI info.version is ${VERSION} (got ${openapi.info?.version})`);
+ok(VERSION_OK(schema["x-contract-version"]), `P1 the schema's x-contract-version is ${VERSION} (got ${schema["x-contract-version"]})`);
+ok(VERSION_OK(openapi.info?.version), `P1 the OpenAPI info.version is ${VERSION} (got ${openapi.info?.version})`);
 const refOf = (s: any): string | undefined => s?.$ref ?? (s?.allOf?.length === 1 ? s.allOf[0]?.$ref : undefined) ?? (s?.anyOf ?? []).map((b: any) => b?.$ref ?? (b?.allOf?.length === 1 ? b.allOf[0]?.$ref : undefined)).find(Boolean);
 const nullable = (s: any) => (s?.anyOf ?? s?.oneOf ?? []).some((b: any) => b?.type === "null") || (Array.isArray(s?.type) && s.type.includes("null"));
 {
@@ -213,7 +215,7 @@ async function main() {
   writeFileSync(shell, '#!/bin/sh\necho "login-shell:$1"\nexec /bin/sh "$@"\n'); chmodSync(shell, 0o755);
   const hub = await standin(["--sessiond-socket", sd.socket, "--session-cwd", cwd, "--allow-terminal-lanes"], { SHELL: shell });
   const w = await get(hub.url, "/workspace");
-  ok(w.body?.contractVersion === VERSION && (await fetch(hub.url + BASE + "/workspace")).headers.get("cockpit-contract") === VERSION, `P1 the stand-in names contract ${VERSION}`);
+  ok(VERSION_OK(w.body?.contractVersion) && VERSION_OK((await fetch(hub.url + BASE + "/workspace")).headers.get("cockpit-contract")), `P1 the stand-in names contract ${VERSION}`);
   const dated = (await fetch(hub.url + BASE + "/workspace")).headers.get("date");
   ok(dated && Number.isFinite(Date.parse(dated)), `L12 every response carries a Date header (${dated})`);
 

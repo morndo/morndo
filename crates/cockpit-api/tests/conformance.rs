@@ -1,8 +1,8 @@
 use std::{fs, path::PathBuf};
 
 use cockpit_api::{
-    BriefDecision, Command, DecisionView, Event, FeedEvent, GoalChange, ModuleId, QueueItem,
-    WorkspaceView,
+    BriefDecision, Command, CommandResult, DecisionView, ErrorCode, Event, FeedEvent, GoalChange,
+    GoalDecision, ModuleId, QueueItem, WorkspaceView,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -134,5 +134,58 @@ fn composer_inputs_reject_text_beyond_the_contract_limits() {
             json!({"name":"plan", "url":"http://files.example.test/plan"})
         )
         .is_err()
+    );
+}
+
+#[test]
+fn unavailable_round_trips() {
+    assert_eq!(
+        serde_json::to_value(ErrorCode::Unavailable).unwrap(),
+        json!("unavailable")
+    );
+    assert_eq!(
+        serde_json::from_value::<ErrorCode>(json!("unavailable")).unwrap(),
+        ErrorCode::Unavailable
+    );
+    assert_eq!(
+        serde_json::from_value::<ErrorCode>(json!("some_later_code")).unwrap(),
+        ErrorCode::Unknown
+    );
+}
+
+#[test]
+fn goal_decision_says_whether_this_reader_may_decide() {
+    let base = json!({
+        "title": "Approve the pilot", "detail": "Two weeks, one segment.", "done": null, "why": null,
+        "decisionId": "d1", "laneId": null, "approveLabel": "Approve"
+    });
+    for expected in [true, false] {
+        let mut value = base.clone();
+        value["canDecide"] = json!(expected);
+        let parsed = serde_json::from_value::<GoalDecision>(value).unwrap();
+        assert_eq!(serde_json::to_value(parsed).unwrap()["canDecide"], expected);
+    }
+    assert!(serde_json::from_value::<GoalDecision>(base).is_err());
+}
+
+#[test]
+fn an_invitation_link_is_optional_on_a_command_result() {
+    let plain = json!({"receipt": null, "ok": true, "events": [], "laneId": null, "message": null});
+    let parsed = serde_json::from_value::<CommandResult>(plain.clone()).unwrap();
+    assert!(
+        serde_json::to_value(parsed)
+            .unwrap()
+            .get("invitation")
+            .is_none()
+    );
+    let mut with = plain;
+    with["invitation"] = json!({
+        "invitationId": "i1", "url": "https://hub.example.test/pair#token", "code": "246810",
+        "expiresAt": "2026-12-02T10:00:00Z"
+    });
+    let parsed = serde_json::from_value::<CommandResult>(with).unwrap();
+    assert_eq!(
+        serde_json::to_value(parsed).unwrap()["invitation"]["code"],
+        "246810"
     );
 }

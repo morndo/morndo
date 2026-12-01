@@ -34,12 +34,18 @@ export type CockpitHttp = {
   commentWritesReady: () => boolean;
 };
 
-export function handleCockpit(req: IncomingMessage, res: ServerResponse, path: string, http: CockpitHttp): void {
-  try {
-    serve(req, res, path, http);
-  } catch (error) {
+/** Answers a cockpit request. A command runs after this returns its promise, which settles when the answer is written, so
+ * the hub's in-flight count (and the updater's drain behind it) covers the whole command. */
+export function handleCockpit(req: IncomingMessage, res: ServerResponse, path: string, http: CockpitHttp): void | Promise<void> {
+  const failed = (error: unknown) => {
     log.error("cockpit request failed", error);
     if (!res.headersSent) refuse(res, http.headers, 500, "internal", "The cockpit could not finish the request.");
+  };
+  try {
+    const running = serve(req, res, path, http);
+    if (running) return running.catch(failed);
+  } catch (error) {
+    failed(error);
   }
 }
 
@@ -49,7 +55,7 @@ export function writeCockpitError(
   refuse(res, { ...headers, ...extra }, status, code, detail);
 }
 
-function serve(req: IncomingMessage, res: ServerResponse, path: string, http: CockpitHttp): void {
+function serve(req: IncomingMessage, res: ServerResponse, path: string, http: CockpitHttp): void | Promise<void> {
   const who = http.caller();
   if (!who) {
     refuse(res, http.headers, 401, "unauthorized", "Sign in again to open the cockpit.");
@@ -95,7 +101,7 @@ function serve(req: IncomingMessage, res: ServerResponse, path: string, http: Co
 function one(
   req: IncomingMessage, res: ServerResponse, http: CockpitHttp, method: string, head: string, place: string, person: string, zone: string,
   who: Authenticated,
-): void {
+): void | Promise<void> {
   const read = method === "GET" || method === "HEAD";
   if (head === "workspace") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for the workspace.");
@@ -127,8 +133,7 @@ function one(
       req.resume();
       return refuse(res, http.headers, 403, "step_up_required", "This command needs a fresh passkey.");
     }
-    void runAction(req, res, http, who);
-    return;
+    return runAction(req, res, http, who);
   }
   refuse(res, http.headers, 404, "notFound", "No such cockpit route.");
 }
@@ -184,7 +189,7 @@ async function runAction(req: IncomingMessage, res: ServerResponse, http: Cockpi
     const type = isRecord(body) && typeof body.type === "string" ? body.type : "";
     const key = headerText(req, "idempotency-key");
     if (isCommentCommand(type)) {
-      if (!http.commentWritesReady()) return refuse(res, { ...http.headers, "Retry-After": "1" }, 503, "internal", "The hub is updating.");
+      if (!http.commentWritesReady()) return refuse(res, { ...http.headers, "Retry-After": "1" }, 503, "unavailable", "The hub is updating.");
       const command = validate<CommentCommand>("Command", body);
       if (!command.ok) {
         return refuse(res, http.headers, 400, "badRequest", "The comment command is invalid.");

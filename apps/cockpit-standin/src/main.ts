@@ -129,6 +129,11 @@ export async function start(
   const feed = new Feed();
   const sessions = new LaneSessions(host, (world, events) => feed.publish(world, events, now()));
   const checkRelayAccess = new Set<() => void>();
+  // The test control `/__hold`: the hub is updating. Every write the hub holds answers 503 `unavailable`, Retry-After 1,
+  // before anything runs; reads, the feed and the relay go on. DELETE ends it.
+  let held = false;
+  const heldWrite = (method: string, path: string) => method === "POST"
+    && (path === `${BASE}/actions` || path === `${BASE}/uploads` || path === `${BASE}/auth/token` || path === `${BASE}/auth/link` || path.startsWith(`${BASE}/auth/link/`));
   const hubDate = () => new Date(Date.parse(now())).toUTCString();
   const refuseUpgrade = (socket: Duplex, problem: Problem["body"]) => {
     if (!validate("ApiError", problem).ok) { socket.destroy(); return; }
@@ -168,6 +173,18 @@ export async function start(
     void (async () => {
       requireLocal(req);
       const url = parseUrl(req);
+      if (url.pathname === "/__hold" && (req.method === "POST" || req.method === "DELETE")) {
+        held = req.method === "POST";
+        req.resume();
+        res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+        res.end("{}");
+        return;
+      }
+      if (held && heldWrite(req.method ?? "", url.pathname)) {
+        req.resume();
+        res.setHeader("retry-after", "1");
+        throw new Problem("unavailable", "The hub is updating. Send the same request again in a second.");
+      }
       if (auth && await auth.serve(req, res, url)) return;
       const session = auth && (url.pathname === BASE || url.pathname.startsWith(`${BASE}/`)) ? auth.require(req) : undefined;
       const route = matchRoute(url.pathname);

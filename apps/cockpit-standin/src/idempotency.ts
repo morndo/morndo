@@ -34,7 +34,9 @@ export class Idempotency {
     if (saved && saved.expires > now) {
       if (saved.digest !== digest) throw new Problem("idempotencyKeyReused", "The key already belongs to another command.");
       authorizeReplay?.(saved.result);
-      return saved.result;
+      // An invitation link is shown once, in the answer to the command that made it.
+      const { invitation: _shown, ...replay } = saved.result;
+      return replay;
     }
     const result = execute();
     this.entries.delete(scope);

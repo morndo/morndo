@@ -272,6 +272,80 @@ extension Cockpit {
         var title: String
     }
 
+    /// A started link sign-in: what the Mac shows, and the secret it keeps to collect the answer.
+    struct AppLink: Codable, Hashable, Sendable {
+        /// Six digits the person sees on both screens, to know the link they approve is this Mac's.
+        var code: String
+        /// Time the link stops working.
+        var expiresAt: Timestamp
+        /// Identifier of this link sign-in.
+        var linkId: String
+        /// Kept by the Mac and sent to collect the answer. It is shown in this response and nowhere else.
+        var secret: String
+        /// The hub's page to open on a device that is signed in.
+        var url: String
+    }
+
+    /// The secret the Mac holds, to ask where its link sign-in stands.
+    struct AppLinkCollect: Codable, Hashable, Sendable {
+        /// The secret from the start of this link sign-in.
+        var secret: String
+    }
+
+    /// The Mac asks to be signed in by a link: it names itself and receives a link to open on a device that is signed in.
+    struct AppLinkRequest: Codable, Hashable, Sendable {
+        /// Name the person will see when they approve this Mac.
+        var deviceName: String
+        /// Install id of this Mac. The same id on a later sign-in replaces that Mac. Absent when the app has none.
+        var installId: String? = nil
+    }
+
+    /// The answer to a collect: the state, and the device token once, in the answer that says approved.
+    struct AppLinkState: Codable, Hashable, Sendable {
+        /// Where the link sign-in stands.
+        var state: AppLinkStatus
+        /// The device token, only with `approved` and only once; null in every other answer.
+        @Present var token: AppToken?
+    }
+
+    /// Where a link sign-in stands. A reader that does not know a state keeps the response.
+    enum AppLinkStatus: Codable, Hashable, Sendable {
+        case waiting
+        case approved
+        case collected
+        case denied
+        case expired
+        case cancelled
+        /// A value a newer hub sends that this reader does not know.
+        case unknown(String)
+
+        init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            switch value {
+            case "waiting": self = .waiting
+            case "approved": self = .approved
+            case "collected": self = .collected
+            case "denied": self = .denied
+            case "expired": self = .expired
+            case "cancelled": self = .cancelled
+            default: self = .unknown(value)
+            }
+        }
+
+        func encode(to encoder: any Encoder) throws {
+            var container = encoder.singleValueContainer()
+            switch self {
+            case .waiting: try container.encode("waiting")
+            case .approved: try container.encode("approved")
+            case .collected: try container.encode("collected")
+            case .denied: try container.encode("denied")
+            case .expired: try container.encode("expired")
+            case .cancelled: try container.encode("cancelled")
+            case .unknown(let value): try container.encode(value)
+            }
+        }
+    }
+
     /// The Mac's own sign-out: its device session has ended, now or before. Signing out again answers the same.
     struct AppSignOut: Codable, Hashable, Sendable {
         /// Always true: the session this token named is over.
@@ -1077,6 +1151,9 @@ extension Cockpit {
         var comment: CommentView? = nil
         /// Events for this record.
         var events: [FeedEvent]
+        /// The link that lets the invited person sign in, present only in the answer to the access.invite that made it. The
+        /// hub shows it once: a repeat of the command answers without it.
+        var invitation: InvitationLink? = nil
         /// Identifier of the associated lane.
         @Present var laneId: LaneId?
         /// Message for this record.
@@ -1771,7 +1848,7 @@ extension Cockpit {
         var items: [Draft]
     }
 
-    /// Stable application code for a failed request. 1.4.0 adds unauthorized (signed out, revoked, or the device token expired) and step_up_required (the command needs a fresh passkey). Both are reader-fallback values: a reader that does not know one keeps the response.
+    /// Stable application code for a failed request. 1.4.0 adds unauthorized (signed out, revoked, or the device token expired) and step_up_required (the command needs a fresh passkey). 1.7.0 adds unavailable (the hub cannot take this now, because it is updating). All three are reader-fallback values: a reader that does not know one keeps the response.
     enum ErrorCode: Codable, Hashable, Sendable {
         case badRequest
         case notFound
@@ -1787,6 +1864,7 @@ extension Cockpit {
         case rateLimited
         case unauthorized
         case stepUpRequired
+        case unavailable
         /// A value a newer hub sends that this reader does not know.
         case unknown(String)
 
@@ -1807,6 +1885,7 @@ extension Cockpit {
             case "rateLimited": self = .rateLimited
             case "unauthorized": self = .unauthorized
             case "step_up_required": self = .stepUpRequired
+            case "unavailable": self = .unavailable
             default: self = .unknown(value)
             }
         }
@@ -1828,6 +1907,7 @@ extension Cockpit {
             case .rateLimited: try container.encode("rateLimited")
             case .unauthorized: try container.encode("unauthorized")
             case .stepUpRequired: try container.encode("step_up_required")
+            case .unavailable: try container.encode("unavailable")
             case .unknown(let value): try container.encode(value)
             }
         }
@@ -2846,6 +2926,10 @@ extension Cockpit {
     struct GoalDecision: Codable, Hashable, Sendable {
         /// Approve label for this record.
         @Present var approveLabel: String?
+        /// Whether this reader may decide it, as on the decision's own page: the owner always may, a reader with full topic
+        /// access may through a decision right assigned to them, and never a goal change. When false, show the decision as it
+        /// stands and hide Approve and Undo.
+        var canDecide: Bool
         /// Identifier of the associated decision.
         @Present var decisionId: DecisionId?
         /// Explanation shown alongside the summary.
@@ -3238,6 +3322,18 @@ extension Cockpit {
         func encode(to encoder: any Encoder) throws { var container = encoder.singleValueContainer(); try container.encode(rawValue) }
         var description: String { rawValue }
         static func < (left: InvitationId, right: InvitationId) -> Bool { left.rawValue < right.rawValue }
+    }
+
+    /// The link and the code that let an invited person sign in, shown once to the person who invited them.
+    struct InvitationLink: Codable, Hashable, Sendable {
+        /// Six digits to read out when the link is passed on by voice.
+        var code: String
+        /// Time the link stops working.
+        var expiresAt: Timestamp
+        /// The invitation this link belongs to.
+        var invitationId: InvitationId
+        /// The hub's pair page, with the invitation's token in the fragment (which a browser never sends to the hub).
+        var url: String
     }
 
     /// Progress of an invitation.
