@@ -7,6 +7,7 @@ import { OWNER_ID } from "./cockpit-views/actors.ts";
 import { RecordStore, type RecordInput } from "./record-store.ts";
 
 type Actor = RecordInput["actor"];
+const MODULE_NAMES: Record<ModuleId, string> = { gtm: "Go to market", dev: "Development" };
 type TopicPatch = Partial<Pick<Topic, "name" | "icon" | "intro" | "open">>;
 type Refusal = { ok: false; status: 400 | 404; detail: string };
 type Result = { ok: true; id: string } | Refusal;
@@ -119,9 +120,13 @@ export class WorkModel {
     return this.#store.setting<string>(placementKey(lane)) ?? null;
   }
 
-  place(lane: Pick<RosterEntry, "id" | "name">, id: string): Result {
+  // Every roster lane is a Development lane until lane records carry a module (S6, which also gives the placement its
+  // history line), so a lane is placed only into a topic of that module.
+  place(lane: Pick<RosterEntry, "id" | "name">, id: string, laneModule: ModuleId = "dev"): Result {
     return this.#store.db.transaction((): Result => {
-      if (!this.#topics.has(id)) return missing();
+      const topic = this.#topics.get(id);
+      if (!topic) return missing();
+      if (topic.module !== laneModule) return { ok: false, status: 400, detail: `${lane.name} belongs to ${MODULE_NAMES[laneModule]}, and ${id} to ${MODULE_NAMES[topic.module]}.` };
       this.#store.saveSetting(placementKey(lane), id);
       return { ok: true, id };
     }).immediate();
