@@ -42,6 +42,9 @@ import { RemoteService } from "./application/remote-service.ts";
 import { ManagerQueue } from "./application/manager-queue.ts";
 import { fleetDeliveries } from "./adapters/fleet-deliveries.ts";
 import { fileStore } from "./adapters/files.ts";
+import { parseTopicsArgs, printTopicsUsage, runTopics } from "./console/topics.ts";
+import { WorkModel } from "./application/work-model.ts";
+import { principalName, timeZoneOf } from "./application/cockpit.ts";
 import { parseConsoleArgs } from "./console/args.ts";
 import { processIo, runLanes } from "./console/lanes.ts";
 import { noteMissingFfmpeg, uploadInbox } from "./adapters/uploads.ts";
@@ -101,6 +104,7 @@ const HELP = `morndo: your agents, on your phone.
   morndo agent-token revoke <id>
   morndo keyring add <old keyring file>
                           add the keys of an old record keyring to the hub's (never replaces it; morndo keyring --help)
+  morndo topics …         open, rename and list topics (morndo topics --help)
   morndo memory list [--scope S] [--pending] [--all]
                           what the lanes learned (Memory); also show <id>, approve <id>, invalidate <id> --reason R,
                           import --dir D --scope S [--label L] [--procedure FILE]..., sync (morndo memory --help)
@@ -150,10 +154,12 @@ if (process.argv[2] === "update" || process.argv[2] === "doctor" || process.argv
 const auditArgs = process.argv[2] === "audit" ? parseAuditArgs(process.argv.slice(3)) : null;
 if (auditArgs?.kind === "help") { process.stdout.write(`${AUDIT_USAGE}\n`); await exitAfterOutput(0); }
 if (auditArgs?.kind === "refused") { process.stderr.write(`morndo audit: ${auditArgs.why} ${AUDIT_SYNOPSIS}\n`); await exitAfterOutput(2); }
+const topicsArgs = process.argv[2] === "topics" ? parseTopicsArgs(process.argv.slice(3)) : null;
+if (topicsArgs?.kind === "help" || topicsArgs?.kind === "invalid") await exitAfterOutput(printTopicsUsage(topicsArgs));
 // A word that is none of the hub's commands prints the usage and opens nothing: no database is made and no keyring is needed
 // for it. Asked for (`help`, `--help`, `-h`) the usage is on stdout and the exit 0; any other word is a usage error: the usage
 // on stderr and exit 2, as every console command refuses.
-if (!["serve", "pair", "devices", "revoke", "audit", "agent-token", "memory"].includes(process.argv[2] ?? "serve")) {
+if (!["serve", "pair", "devices", "revoke", "audit", "agent-token", "memory", "topics"].includes(process.argv[2] ?? "serve")) {
   if (["help", "--help", "-h"].includes(process.argv[2] ?? "")) { process.stdout.write(`${HELP}\n`); await exitAfterOutput(0); }
   process.stderr.write(`morndo: unknown command "${process.argv[2]}".\n${HELP}\n`);
   await exitAfterOutput(2);
@@ -162,6 +168,13 @@ const EXIT_CONFIG = 78;                                  // EX_CONFIG (sysexits.
 const EXIT_DATABASE_FROM_FUTURE = EXIT_CONFIG;          // see openStore below
 const config = loadConfig();
 const store = openStore(config.dataDir);
+if (topicsArgs && topicsArgs.kind !== "help" && topicsArgs.kind !== "invalid") {
+  let code: number;
+  try {
+    code = runTopics(topicsArgs, new WorkModel(store, Date.now, () => timeZoneOf(store.setting("time_zone"))), principalName(config.officeName));
+  } finally { store.close(); }
+  await exitAfterOutput(code);
+}
 
 // A database written by a newer hub is never guessed at (migrations.ts): one sentence, no stack, and exit 78
 // (EX_CONFIG in sysexits.h), so a service manager can be told not to restart into the same refusal every few seconds

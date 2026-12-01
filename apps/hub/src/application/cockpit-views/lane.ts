@@ -1,7 +1,7 @@
 import type { LaneSession, LaneView } from "@morndo/cockpit-api";
 import type { RosterEntry } from "@morndo/domain";
 import type { SessionLaneListing } from "../ports.ts";
-import { leadOf, owner } from "./actors.ts";
+import { leadOf, managerActor, owner } from "./actors.ts";
 import { cockpitLaneId, laneState, stamp, stateWord } from "./common.ts";
 
 function laneSession(session: SessionLaneListing): LaneSession {
@@ -9,8 +9,11 @@ function laneSession(session: SessionLaneListing): LaneSession {
 }
 
 // A tmux lane has no session record, so session is null. A session lane that needs you waits for the principal.
-export function laneView(lane: RosterEntry, ownerName: string, session: SessionLaneListing | null = null): LaneView {
-  const lead = leadOf(session, ownerName);
+export function laneView(
+  lane: RosterEntry, ownerName: string, session: SessionLaneListing | null = null,
+  placement: { topicId: string | null; manager: boolean } = { topicId: null, manager: false },
+): LaneView {
+  const lead = placement.manager ? managerActor() : leadOf(session, ownerName);
   return {
     id: cockpitLaneId(lane.id),
     title: lane.name,
@@ -19,7 +22,7 @@ export function laneView(lane: RosterEntry, ownerName: string, session: SessionL
     lead,
     leadName: lead.shortName,
     session: session === null ? null : laneSession(session),
-    topicId: null,
+    topicId: placement.topicId,
     decisionId: null,
     model: null,
     groupId: null,

@@ -3967,6 +3967,11 @@ export interface CommentMessage {
   at: Timestamp;
   author: Actor1;
   id: CommentMessageId;
+  /**
+   * True for a notice authored by the hub, which uses the existing agent kind with id `hub`.
+   * Older writers omit this field. Added in 1.8.0.
+   */
+  system?: boolean | null;
   text: string;
 }
 /**

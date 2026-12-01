@@ -1,17 +1,16 @@
-// HTTP for /api/cockpit/. The views are built in application/cockpit.ts. This file matches the path
+// HTTP for /api/cockpit/. The views are built in application/cockpit-views/. This file matches the path
 // and refuses what the hub does not do. The cockpit tests check the answer against the contract.
 import { hostname } from "node:os";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { RosterEntry } from "@morndo/domain";
-import type { SessionLaneListing } from "../application/ports.ts";
-import { commentPageFromQuery, type ErrorCode } from "@morndo/cockpit-api";
+import { commentPageFromQuery, type ErrorCode, type LaneView, type ManagerView, type ModuleId, type SidebarView, type TopicView } from "@morndo/cockpit-api";
 import type { Authenticated } from "../application/access-service.ts";
 import type { CockpitComments } from "../application/cockpit-comments.ts";
 import type { Answer } from "../application/cockpit-commands.ts";
 import {
-  COCKPIT_CONTRACT_VERSION, briefView, cockpitLaneId, cockpitProblem, decisionsView, laneView, modelsView, officeNameOf, openAskCount, principalName, sidebarView, skillsView,
+  COCKPIT_CONTRACT_VERSION, briefView, cockpitProblem, decisionsView, modelsView, officeNameOf, openAskCount, principalName, skillsView,
   timeZoneOf, workspaceView,
 } from "../application/cockpit.ts";
+import { draftsView } from "../application/cockpit-views/lists.ts";
 import { log } from "./log.ts";
 import { redactFeed } from "./view-redact.ts";
 
@@ -21,11 +20,11 @@ export type CockpitHttp = {
   officeName: string | null;
   timeZone: () => unknown;
   now: () => number;
-  lanes: () => readonly RosterEntry[];
-  sessionOf: (id: string) => SessionLaneListing | null;
-  /** A session lane the roster does not show yet (one lane.file opened a moment ago), by its cockpit id. */
-  sessionLane?: (id: string) => { entry: RosterEntry; session: SessionLaneListing } | null;
-  managerWindow: string;
+  activeModule: () => ModuleId;
+  sidebar: () => SidebarView;
+  topic: (id: string) => TopicView | null;
+  manager: () => ManagerView;
+  lane: (id: string) => LaneView | null;
   asks: () => readonly { status: string }[];
   headers: Record<string, string>;
   /** The command pipeline (application/cockpit-commands.ts): the body as read, the caller, the Idempotency-Key. */
@@ -93,7 +92,7 @@ function serve(req: IncomingMessage, res: ServerResponse, path: string, http: Co
     return send(res, http.headers, 200, http.comments.list(page));
   }
   if (parts.length === 1) return one(req, res, http, method, parts[0] ?? "", place, person, zone, who);
-  if (parts.length === 2) return two(res, http, method, parts[0] ?? "", parts[1] ?? "", person);
+  if (parts.length === 2) return two(res, http, method, parts[0] ?? "", parts[1] ?? "");
   refuse(res, http.headers, 404, "notFound", "No such cockpit route.");
 }
 
@@ -104,11 +103,19 @@ function one(
   const read = method === "GET" || method === "HEAD";
   if (head === "workspace") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for the workspace.");
-    return send(res, http.headers, 200, workspaceView({ officeName: place, ownerName: person, timezone: zone }));
+    return send(res, http.headers, 200, workspaceView({ officeName: place, ownerName: person, timezone: zone, module: http.activeModule() }));
   }
   if (head === "sidebar") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for the sidebar.");
-    return send(res, http.headers, 200, sidebarView(http.lanes(), http.managerWindow, id => http.sessionOf(id)));
+    return send(res, http.headers, 200, http.sidebar());
+  }
+  if (head === "manager") {
+    if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for the Manager.");
+    return send(res, http.headers, 200, http.manager());
+  }
+  if (head === "drafts") {
+    if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for drafts.");
+    return send(res, http.headers, 200, draftsView());
   }
   if (head === "brief") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for the brief.");
@@ -133,16 +140,19 @@ function one(
   refuse(res, http.headers, 404, "notFound", "No such cockpit route.");
 }
 
-function two(res: ServerResponse, http: CockpitHttp, method: string, head: string, id: string, office: string): void {
+function two(res: ServerResponse, http: CockpitHttp, method: string, head: string, id: string): void {
   const read = method === "GET" || method === "HEAD";
   if (head === "lanes") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for a lane.");
-    const lane = http.lanes().find(entry => cockpitLaneId(entry.id) === id);
-    if (lane) return send(res, http.headers, 200, laneView(lane, office, http.sessionOf(lane.id)));
-    // A lane lane.file opened is served before the next poll puts it on the roster (round 07).
-    const filed = http.sessionLane?.(id) ?? null;
-    if (filed) return send(res, http.headers, 200, laneView(filed.entry, office, filed.session));
+    const lane = http.lane(id);
+    if (lane) return send(res, http.headers, 200, lane);
     return refuse(res, http.headers, 404, "notFound", "No lane with that id.");
+  }
+  if (head === "topics") {
+    if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for a topic.");
+    const topic = http.topic(id);
+    if (topic) return send(res, http.headers, 200, topic);
+    return refuse(res, http.headers, 404, "notFound", "No topic with that id.");
   }
   if (head === "decisions") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for a decision.");

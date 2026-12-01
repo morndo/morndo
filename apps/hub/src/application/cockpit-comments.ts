@@ -9,6 +9,7 @@ import type { Store } from "../adapters/store.ts";
 import { openHead, openMessage, sealHead, sealMessage } from "../adapters/comment-seal.ts";
 import { log } from "../adapters/log.ts";
 import type { Authenticated } from "./access-service.ts";
+import { owner } from "./cockpit-views/actors.ts";
 import { parseSessionLaneId } from "@morndo/protocol";
 import { sameDigest } from "./digest.ts";
 import { stableCommand } from "./session-commands.ts";
@@ -27,8 +28,8 @@ export type CommentDestination = { actor: Actor; worker: { id: string; name: str
 export type CommentDelivery = {
   id: string; worker: CommentDestination["worker"]; text: string; endpointId: string; sessionId: string; createdAt: number;
   directManagerId: string | null; bindManager: (id: string | null) => void;
-  /** The outbox's day has passed: read where the comment stands, never send it now. */
-  expired: boolean;
+  /** After this time the outbox only settles a send it already attempted. */
+  expiresAt: number;
 };
 /** What a delivery answers: delivered (true, or the lane that has it), handed to the fleet's queue which now owns it ("handed"),
  * or not delivered (false: the outbox tries again, until its day passes). */
@@ -53,6 +54,7 @@ const hash = (text: string): string => createHash("sha256").update(text).digest(
 const refused = (status: number, code: ErrorCode, detail: string): Refused => ({ ok: false, status, code, detail });
 // Match the maximum lifetime of a queued message. This is shorter than the fleet's retention of its delivery keys.
 const DELIVERY_WINDOW_MS = 24 * 60 * 60 * 1000;
+const HUB_AUTHOR: Actor = { ...owner("Hub"), id: "hub", shortName: "Hub", kind: "agent" };
 const CLOSE_WAIT_MS = 3000;                       // how long stopping waits for a delivery in flight
 // An agent's answer is no longer than a person's comment (the contract's 4000 characters). A longer one is cut, with a
 // marker that says how long it was: the person sees the start of the answer and knows it is not whole; refusing it would
@@ -142,7 +144,7 @@ export class CockpitComments {
   }
 
   /** Only call with agent-authored text and the verified source lane (null is the Manager role). */
-  ingest(workerId: string | null, text: string, at: number, sourceId?: string, laneId?: string): void {
+  ingest(workerId: string | null, text: string, at: number, sourceId?: string, laneId?: string, requireWindowDelivery = false): void {
     if (!text.includes("[reply ")) return;
     const store = this.#options.store;
     const changes = store.transaction(() => {
@@ -159,7 +161,10 @@ export class CockpitComments {
         const row = this.#row(id);
         if (!row || workerId !== row.worker_id) continue;
         // A session lane is the Manager for this comment only when the comment went to it (its id), whatever its title.
-        if (workerId === null && laneId !== undefined && parseSessionLaneId(laneId) && !this.#sentTo(row, laneId)) continue;
+        if (workerId === null && laneId !== undefined) {
+          if (requireWindowDelivery && !this.#sentTo(row, laneId, "window-queue", to)) continue;
+          if (parseSessionLaneId(laneId) && !this.#sentTo(row, laneId, laneId, to)) continue;
+        }
         if (to && !store.db.prepare("SELECT 1 FROM cockpit_comment_messages WHERE id = ? AND comment_id = ? AND json_extract(body, '$.author.kind') = 'person'").get(to, id)) continue;
         // An answer is kept on its thread at once, resolved or not (the thread view shows a resolved thread's messages).
         if (this.#seenReply(id, body, to, sourceId)) continue;
@@ -172,13 +177,15 @@ export class CockpitComments {
     for (const comment of changes.values()) this.#changed(comment);
   }
 
-  /** Whether this Manager comment went to the session lane `laneId`: the hub bound it there before sending, or the queue routed it. */
-  #sentTo(row: CommentRow, laneId: string): boolean {
+  /** Match the direct lane binding or the queue route kept for the original message. */
+  #sentTo(row: CommentRow, laneId: string, route: string, messageId: string | undefined): boolean {
     if (this.#comment(row).managerLane === laneId) return true;
     return this.#options.store.db.prepare(`
-      SELECT 1 FROM manager_deliveries d JOIN cockpit_comment_messages m ON m.comment_id = ?
-      WHERE d.comment_target = ? AND (d.delivery_id = 'hub:comment:' || m.id OR d.delivery_id LIKE 'hub:comment:' || m.id || '~%') LIMIT 1
-    `).get(row.id, laneId) !== undefined;
+      SELECT 1 FROM manager_deliveries d JOIN cockpit_comment_messages m ON m.comment_id = @comment
+      WHERE d.comment_target = @route AND (@message IS NULL OR m.id = @message)
+        AND (@route != 'window-queue' OR d.state IN ('typed', 'delivered', 'uncertain'))
+        AND (d.delivery_id = 'hub:comment:' || m.id OR d.delivery_id LIKE 'hub:comment:' || m.id || '~%') LIMIT 1
+    `).get({ comment: row.id, route, message: messageId ?? null }) !== undefined;
   }
 
   /** What a repeat of a command is compared by: HMAC-SHA256 of the command under the keyring's key, so a copy of the database
@@ -244,7 +251,6 @@ export class CockpitComments {
 
   async #drain(): Promise<void> {
     const db = this.#options.store.db;
-    const now = this.#options.now();
     const rows = db.prepare(`
       SELECT m.*, o.endpoint_id, o.session_id, o.created_at, o.direct_manager_id
       FROM cockpit_comment_outbox o JOIN cockpit_comment_messages m ON m.id = o.message_id
@@ -259,13 +265,14 @@ export class CockpitComments {
       const worker = row.worker_id && row.worker_name ? { id: row.worker_id, name: row.worker_name } : null;
       const { store } = this.#options;
       const text = deliveryText(this.#comment(row), message);
-      const expired = pending.created_at <= now - DELIVERY_WINDOW_MS;
+      const expiresAt = pending.created_at + DELIVERY_WINDOW_MS;
+      const expired = this.#options.now() >= expiresAt;
       let delivered: CommentDelivered = false;
       try {
         delivered = await this.#options.deliver({
           id: `hub:comment:${message.id}`, worker, text,
           endpointId: pending.endpoint_id, sessionId: pending.session_id, createdAt: pending.created_at,
-          directManagerId: pending.direct_manager_id, expired,
+          directManagerId: pending.direct_manager_id, expiresAt,
           bindManager: id => {
             db.prepare("UPDATE cockpit_comment_outbox SET direct_manager_id = ? WHERE message_id = ?").run(id, message.id);
             db.prepare(id === null ? "UPDATE cockpit_comments SET body = json_remove(body, '$.managerLane') WHERE id = ?" : "UPDATE cockpit_comments SET body = json_set(body, '$.managerLane', ?) WHERE id = ?")
@@ -274,17 +281,19 @@ export class CockpitComments {
         });
       } catch (error) {
         log.error("could not deliver a cockpit comment", error);
+        blocked.add(row.id);
+        continue;
       }
       // The fleet's queue holds it and keeps its order: the next message of the thread may go behind it. The outbox row
       // stays until the queue says it was delivered, so a row the fleet gives up is put again.
-      if (delivered === "handed" && !expired) continue;
-      if (!delivered || delivered === "handed") {
+      if (delivered === "handed") continue;
+      if (!delivered) {
         if (!expired) { blocked.add(row.id); continue; }
         // The outbox's day has passed: say it in the thread, once, and stop.
         const comment = this.#comment(row);
         store.transaction(() => {
           if (!db.prepare("DELETE FROM cockpit_comment_outbox WHERE message_id = ?").run(message.id).changes) return;
-          this.#append(row.id, comment.recipient, this.#options.now(), `This comment was not delivered to ${comment.recipient.name}: the hub could not reach them within a day and has stopped trying. Send it again if it still matters.`);
+          this.#append(row.id, HUB_AUTHOR, this.#options.now(), `This comment was not delivered to ${comment.recipient.name}: the hub could not reach them within a day and has stopped trying. Send it again if it still matters.`, true);
         });
         this.#changed(comment);
         continue;
@@ -331,8 +340,8 @@ export class CockpitComments {
     return row;
   }
 
-  #append(id: string, author: Actor, at: number, text: string): CommentMessage {
-    const message = { id: `cm-${randomUUID()}`, author, at: new Date(at).toISOString(), text };
+  #append(id: string, author: Actor, at: number, text: string, system?: true): CommentMessage {
+    const message: CommentMessage = { id: `cm-${randomUUID()}`, author, at: new Date(at).toISOString(), text, ...(system ? { system } : {}) };
     this.#options.store.db.prepare("INSERT INTO cockpit_comment_messages (id, comment_id, body, sealed) VALUES (?, ?, ?, 1)")
       .run(message.id, id, sealMessage(JSON.stringify(message), message.id, this.#options.store.seals));
     return message;

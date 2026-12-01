@@ -2683,6 +2683,13 @@
         "id": {
           "$ref": "#/$defs/CommentMessageId"
         },
+        "system": {
+          "description": "True for a notice authored by the hub, which uses the existing agent kind with id `hub`.\nOlder writers omit this field. Added in 1.8.0.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "text": {
           "type": "string"
         }
@@ -13533,5 +13540,5 @@
   },
   "$id": "urn:morndo:cockpit-api:1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "x-contract-version": "1.7.0"
+  "x-contract-version": "1.8.0"
 }

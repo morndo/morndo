@@ -46,3 +46,7 @@ export function leadOf(session: SessionLaneListing | null, ownerName: string) {
 export function leadForEngine(engine: "claude" | "pty" | null, ownerName: string) {
   return engine === "claude" ? claudeAgent() : owner(ownerName);
 }
+
+export function managerActor() {
+  return { ...owner("Manager"), id: "manager", name: "Manager", shortName: "Manager", kind: "agent" as const };
+}
