@@ -1,6 +1,6 @@
 // The cockpit's one command pipeline (H2, ADR-0048). Every command goes through the same steps, in this order, so no command
 // built later can skip one: validate the body against the contract, the update hold, the passkey window, a command the
-// hub does not carry out yet, idempotency (the answer kept for this person's key), rights, the effect, the frames it
+// hub does not carry out yet, rights, idempotency (the answer kept for this person's key), the effect, the frames it
 // published, the answer. The answer is stored with the key in the same step, so a repeat of the key gets it.
 // - A command that acts on work, people or an outside system needs a fresh passkey. A reader's own view state (their
 //   preferences, pins, recent pages, last-seen marks, "since" lines, module) needs a valid session only (H5).
@@ -36,6 +36,8 @@ const SESSION_COMMANDS = new Set(["lane.file", "lane.act", "lane.undoFile"]);
 const SWEEP_EVERY_MS = 60_000;
 
 const problem = (status: number, code: ErrorCode, detail: string, errors: FieldError[] = []): Answer => ({ status, body: { ...cockpitProblem(status, code, detail), errors } });
+// The longest Idempotency-Key the contract allows (the header's maxLength in cockpit.openapi.json).
+const KEY_MAX = 200;
 const reused = () => problem(409, "idempotencyKeyReused", "This Idempotency-Key was used for another command.");
 
 // What is allowed in a command, by type: the schema's own list, read once, to name a field the contract does not have.
@@ -119,6 +121,7 @@ export class CockpitCommands {
     if (this.#o.now() - this.#swept >= SWEEP_EVERY_MS) this.sweep();
     const checked = validateCommand(raw);
     if (!checked.ok) return problem(400, "badRequest", "The command is not valid.", checked.errors);
+    if (key !== null && key.length > KEY_MAX) return problem(400, "badRequest", `The Idempotency-Key is longer than ${KEY_MAX} characters.`);
     const body = checked.value as Record<string, unknown>;
     const type = checked.value.type;
     if (this.#o.held()) return { ...problem(503, "unavailable", "The hub is updating. Send the same request again in a second."), headers: { "Retry-After": "1" } };
@@ -127,7 +130,7 @@ export class CockpitCommands {
     if (!comment && !SESSION_COMMANDS.has(type)) return problem(400, "badRequest", `The hub does not carry out ${type} yet.`);
     const refusal = this.#rights(caller);
     if (refusal) return refusal;
-    if (comment) return this.#comment(caller, checked.value as CommentCommand, key);
+    if (comment) return this.#comment(caller, checked.value as CommentCommand, body, key);
     if (this.#o.sessions === null) return problem(400, "badRequest", "This hub has no session host to carry out lane commands.");
 
     const own = key === null || key === "" ? null : key;
@@ -136,7 +139,11 @@ export class CockpitCommands {
     const slot = `${caller.person}\u0000${own}`;
     const row = this.#commands.get(caller.person, own, this.#o.now());
     if (row) {
-      if (row.fingerprint !== print) return reused();
+      // The stored fingerprint is compared under the key it was made under: a hub that lost that key cannot say whether this
+      // is the same command, and says so rather than run it again (ADR-0048). With the key back, the comparison is exact.
+      const same = this.#commands.compare(row, body);
+      if (same === "unknown") return problem(409, "conflict", "This key's answer was sealed with a key this hub does not have. Use a new key.");
+      if (same === "other") return reused();
       if (row.unreadable) return problem(409, "conflict", "This key's answer was sealed with a key this hub does not have. Use a new key.");
       // The same command again: what it answered then, to a caller who may still have it (H3). A create in doubt is retried below.
       if (row.state === "done") return { status: row.status ?? 200, body: row.answer };
@@ -154,12 +161,22 @@ export class CockpitCommands {
     return caller.person === OWNER_ID ? null : problem(403, "forbidden", "This command is the owner's.");
   }
 
-  #comment(caller: Caller, command: CommentCommand, key: string | null): Answer {
+  #comment(caller: Caller, command: CommentCommand, body: Record<string, unknown>, key: string | null): Answer {
     if (!this.#o.comments) return problem(400, "badRequest", "This hub does not take comments.");
     if (!this.#o.commentsReady()) return { ...problem(503, "unavailable", "The hub is updating."), headers: { "Retry-After": "1" } };
-    const result = this.#o.comments.command(command, key, caller);
+    // The same key and command again: the answer given then, with the frames it listed. The comment service keeps the
+    // comment and its own key; what is kept here is this answer, so a repeat is the same answer (ADR-0048, decision 3).
+    const row = key === null || key === "" ? null : this.#commands.get(caller.person, key, this.#o.now());
+    if (row && !row.unreadable && row.state === "done" && this.#commands.compare(row, body) === "same") return { status: row.status ?? 200, body: row.answer };
+    // The comment service publishes its own frames, in this call (it does not wait): the answer lists the ones the caller may hear.
+    const heard: FeedEvent[] = [];
+    const stop = this.#o.feed.listen(caller.person, frame => { heard.push(frame); });
+    let result: ReturnType<CockpitComments["command"]>;
+    try { result = this.#o.comments.command(command, key, caller); } finally { stop(); }
     if (!result.ok) return problem(result.status, result.code, result.detail);
-    return { status: 200, body: { ok: true, comment: result.comment, events: [], receipt: null, laneId: null, message: null } };
+    const answer: Answer = { status: 200, body: { ok: true, comment: result.comment, events: heard, receipt: null, laneId: null, message: null } };
+    if (key !== null && key !== "") this.#commands.finish({ person: caller.person, key, body, status: 200, answer: answer.body, at: this.#o.now() });
+    return answer;
   }
 
   // The effect on the fleet's session host, counted in flight while it runs. Its answer is stored under the key once it is

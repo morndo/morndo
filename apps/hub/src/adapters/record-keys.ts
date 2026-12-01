@@ -65,10 +65,14 @@ export class Keyring {
     return id;
   }
 
+  /** The id of the key the HMAC key is derived from: the first one, which is never removed. */
+  rootId(): string {
+    return this.#keys.keys().next().value as string;
+  }
+
   /** The key the reply dedupe derives its HMAC key from: the first one, which is never removed. */
   root(): Buffer {
-    const first = this.#keys.keys().next().value;
-    return this.key(first as string);
+    return this.key(this.rootId());
   }
 
   #file(): KeyringFile {

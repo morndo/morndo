@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { FleetClient, FleetEvent } from "@morndo/fleet-client";
 import { cockpitLaneId } from "../src/application/cockpit.ts";
 import { SessionCommands } from "../src/application/session-commands.ts";
+import { carryOut } from "./helpers/session-execute.ts";
 import { SessionLanes } from "../src/application/session-lanes.ts";
 
 const SID = "22222222-2222-4222-8222-222222222222";
@@ -37,7 +38,7 @@ describe("lane.act release", () => {
     lanes.push(sessions);
     await sessions.start();
     const commands = new SessionCommands(sessions, () => 1);
-    const out = await commands.run({ type: "lane.act", act: "release", laneId: cockpitLaneId(LANE) }, "release-1");
+    const out = await carryOut(commands, { type: "lane.act", act: "release", laneId: cockpitLaneId(LANE) }, "release-1");
     expect(out).toMatchObject({ ok: false, status: 400 });
     expect(ops).toEqual([]);
   });

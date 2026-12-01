@@ -7,6 +7,7 @@ import { SealError, type SealContext } from "../adapters/record-seal.ts";
 import { stableCommand, type Placed } from "./session-commands.ts";
 
 export const KEEP_MS = 24 * 3_600_000;
+const FINGERPRINT = /^f1\.([A-Za-z0-9_-]+)\.([0-9a-f]{64})$/;
 
 export type CommandRow = {
   person: string; key: string; fingerprint: string; state: "placed" | "done";
@@ -28,17 +29,33 @@ export class CommandStore {
 
   constructor(store: Store) { this.#store = store; }
 
-  /** What a key's command is compared by: the same command, whatever the order of its fields. */
+  /** What a key's command is compared by: the same command, whatever the order of its fields. It names the key it was made
+   * under (`f1.<key id>.<hmac>`), because the keyring's first key can change (a lost keyring, then a mended one). */
   fingerprint(body: Record<string, unknown>): string {
-    return this.#store.seals.hmac(stableCommand(body), "cockpit-command");
+    const seals = this.#store.seals;
+    return `f1.${seals.hmacKeyId}.${seals.hmacUnder(seals.hmacKeyId, stableCommand(body), "cockpit-command")}`;
+  }
+
+  /** Whether `body` is the command a stored row answered, compared under the key its fingerprint names: "unknown" when this
+   * hub does not have that key, so it cannot say. */
+  compare(row: Pick<CommandRow, "fingerprint">, body: Record<string, unknown>): "same" | "other" | "unknown" {
+    const m = FINGERPRINT.exec(row.fingerprint);
+    if (!m) return "other";
+    try {
+      return this.#store.seals.hmacUnder(m[1] ?? "", stableCommand(body), "cockpit-command") === m[2] ? "same" : "other";
+    } catch (e) {
+      if (e instanceof SealError && e.reason === "no-key") return "unknown";
+      throw e;
+    }
   }
 
   /** The row for this person's key, or null: none, or past its day (which is then gone). */
   get(person: string, key: string, now: number): CommandRow | null {
     const row = this.#store.db.prepare("SELECT * FROM cockpit_commands WHERE person = ? AND key = ?").get(person, key) as Sql | undefined;
     if (!row) return null;
-    if (row.expires_at <= now) {
-      this.#store.db.prepare("DELETE FROM cockpit_commands WHERE person = ? AND key = ? AND expires_at <= ?").run(person, key, now);
+    // A create still in doubt outlives its day: the retry must ask the node the first try went to (R7a).
+    if (row.expires_at <= now && row.state !== "placed") {
+      this.#store.db.prepare("DELETE FROM cockpit_commands WHERE person = ? AND key = ? AND expires_at <= ? AND state <> 'placed'").run(person, key, now);
       return null;
     }
     let placed: Placed | null = null;
@@ -80,8 +97,8 @@ export class CommandStore {
       .run(person, key, this.fingerprint(o.body), this.#store.seals.seal(JSON.stringify(o.answer), ctx(person, key, "result")), o.status, o.at, o.at + KEEP_MS);
   }
 
-  /** Drops what is past its day. The count is what went. */
+  /** Drops what is past its day, except a create still in doubt: that stays until a retry settles it. The count is what went. */
   sweep(now: number): number {
-    return this.#store.db.prepare("DELETE FROM cockpit_commands WHERE expires_at <= ?").run(now).changes;
+    return this.#store.db.prepare("DELETE FROM cockpit_commands WHERE expires_at <= ? AND state <> 'placed'").run(now).changes;
   }
 }

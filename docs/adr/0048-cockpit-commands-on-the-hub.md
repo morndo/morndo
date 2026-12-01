@@ -21,9 +21,11 @@ command in half and answer an update with `internal`.
    owner, until members come, and it never acts as someone else: `?as=` stays refused.
 2. **One pipeline** (`application/cockpit-commands.ts`), in this order, so no command built later can skip a step: read the
    body (1 MB, as before); validate it against the contract's `Command` (a field the contract does not have is 400 with its
-   JSON Pointer in `errors`); the update hold; the passkey window; a command the hub does not carry out yet; the answer kept
-   for this person's key; rights; the effect; the frames it published; the answer. A command not built yet is 400 "The hub
-   does not carry out `<type>` yet." and changes nothing. The comment commands keep their own stored table and stay the
+   JSON Pointer in `errors`); the update hold; the passkey window; a command the hub does not carry out yet; rights; the
+   answer kept for this person's key; the effect; the frames it published; the answer. Rights come before the lookup, so
+   no one learns anything about a key that is not theirs (decision 10). A command not built yet is 400 "The hub does not
+   carry out `<type>` yet." and changes nothing. An Idempotency-Key longer than the contract's 200 characters is 400, before
+   anything is stored. The comment commands keep their own stored table and stay the
    owner's, and go through the same validation, hold and passkey steps.
 3. **Stored idempotency, per person and key.** Table `cockpit_commands`, keyed by person and key, holds a keyed digest of
    the body, a state (`done`, or `placed` for a `lane.file` whose create is in doubt, with its node), the answer (sealed, as
@@ -32,12 +34,16 @@ command in half and answer an update with `internal`.
    `idempotencyKeyReused`, before and after a restart; two requests with one key at once run the command once, and the
    second waits for the first's answer. A command with no key is run fresh, and a repeat is a new command. The digest is an
    HMAC under the key ADR-0047 derives from the keyring, never a plain hash, so a copy of the database cannot confirm a
-   guessed ask; the ask is nowhere in the database in the clear. The owner's fleet keys stay `cockpit:<key>`, so a retry
+   guessed ask; the ask is nowhere in the database in the clear. The digest names the keyring key it was made under, and a
+   repeat is compared under that key: with the key in the keyring (the same keyring, or a lost one mended by `morndo
+   keyring add`) the same body gets the stored answer and another body is `idempotencyKeyReused`; without it the hub cannot
+   say, and answers 409 "use a new key". A `placed` row outlives its day until a retry settles it, so the retry asks the
+   same node. The owner's fleet keys stay `cockpit:<key>`, so a retry
    across the upgrade still dedupes; another person's are `cockpit:<person>/<key>` (hashed when long). A failed command
    stores nothing. A create in doubt keeps the node it went to and what it asked across a restart, and a retry asks that
    node with the same fleet key and never another (R7a).
 4. **Receipts and events.** The answer's `events` are exactly the frames the command published that its caller may see, with
-   the sequence numbers the feed gave them. `lane.file` answers a receipt: the ask as text, filed under the Manager, the
+   the sequence numbers the feed gave them (a comment command's answer lists its `comment.changed`). `lane.file` answers a receipt: the ask as text, filed under the Manager, the
    lane's lead (Claude on a Claude Code lane, the owner on a terminal), `chain` false, the lane, no action id (nothing is
    undone by an id until agents' actions are records) and no message (until messaging). `lane.file` publishes `lane.filed`,
    `lane.act` stop and restart publish `lane.changed`, `lane.undoFile` publishes `lane.removed`.
@@ -73,7 +79,7 @@ command in half and answer an update with `internal`.
 - The migration is additive (one table). The previous release ignores it and opens the database; a command run after a
   rollback by that release is kept in memory there, as it was.
 - A hub that loses its keyring and starts with a new key cannot read the answers it kept, and says so (409, use a new key)
-  rather than run the command again. They are a day old at most.
+  rather than run the command again; once `morndo keyring add` brings the old key back and the hub restarts, the same key replays its answer again. They are a day old at most.
 - The record's lines for a command (what a lane's filing wrote in the history) join the same step when lanes belong to
   topics; no line is written for a lane that has no topic.
 - Not decided here: who may see which lane (rights, with members); decisions and their undo; messages and uploads.

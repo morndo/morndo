@@ -5,10 +5,7 @@
 //   `cockpit:<person>/<key>`. An op that is a step of a command
 //   gets its own key under that one, so two ops never share a key the node would read as one op asked twice.
 // - Under the cockpit's command pipeline (cockpit-commands.ts) the answer kept for a key, and a create in doubt, are
-//   stored per person and key, and `execute` is the effect. `run` is the same command with its keys kept in memory, for
-//   a caller that has no store: a command already carried out for a key answers what it answered then, two requests
-//   with one key at once wait for the one command, and a key used again for another command is refused, as the
-//   contract's idempotencyKeyReused.
+//   stored per person and key, and `execute` is the effect: this service keeps nothing of a key itself.
 // - A lane's title is the first line of its text, cleaned, and unique among the lanes the hub and the fleet know.
 // - A lane lane.file opened is a lane at once (round 07): the session lanes take it from session.create's answer, so
 //   its page, lane.act and the relay serve it before the node's next inventory lists it.
@@ -30,8 +27,6 @@ export type CommandOutcome = { ok: true; laneId: string | null } | { ok: false; 
 const FLEET_KEY = /^[a-z]{1,16}:[\x21-\x7e]{1,239}$/;
 const TITLE_CHARS = 80;
 const TITLE_TRIES = 20;
-const DONE_KEEP_MS = 24 * 3_600_000;
-const DONE_MAX = 2000;
 const STOP_WAIT_MS = 20_000;
 const CREATE_MS = 30_000;
 // How long a retry waits for the node's inventory to list the lane whose title the fleet holds: the fleet reserves a
@@ -93,56 +88,17 @@ function failed(out: Extract<OpOutcome, { ok: false }>, what: string): CommandOu
 // A create in doubt: where it went and what it asked.
 export type Placed = { at: number; print: string; node: string; args: Record<string, unknown>; title: string; engine: "claude" | "pty" };
 
-/** Where a create in doubt is kept for one key: in memory under `run`, in the command store under the pipeline. */
+/** Where a create in doubt is kept for one key: in the command store under the pipeline. */
 export type PlacedState = { get(): Placed | undefined; set(placed: Placed): void; clear(): void };
 
 export class SessionCommands {
   #lanes: SessionLanes;
   #now: () => number;
-  #done = new Map<string, { at: number; print: string; outcome: CommandOutcome }>();
-  #placed = new Map<string, Placed>();                // by key: a lane.file whose create is in doubt
-  #running = new Map<string, { print: string; outcome: Promise<CommandOutcome> }>();
   #filed = new Map<string, number>();                 // titles this hub filed lately, until the fleet lists them
 
   constructor(lanes: SessionLanes, now: () => number = Date.now) {
     this.#lanes = lanes;
     this.#now = now;
-  }
-
-  /** lane.file, lane.act or lane.undoFile; anything else is not this service's. */
-  async run(body: Record<string, unknown>, idempotencyKey: string | null): Promise<CommandOutcome> {
-    const key = cockpitKey(idempotencyKey);
-    const print = commandFingerprint(body);
-    const now = this.#now();
-    for (const [k, row] of this.#done) if (now - row.at > DONE_KEEP_MS) this.#done.delete(k);
-    for (const [k, row] of this.#placed) if (now - row.at > DONE_KEEP_MS) this.#placed.delete(k);
-    const kept = this.#done.get(key);
-    if (kept) return kept.print === print ? kept.outcome : refused(409, "idempotencyKeyReused", "This Idempotency-Key was used for another command.");
-    const placed = this.#placed.get(key);
-    if (placed && placed.print !== print) return refused(409, "idempotencyKeyReused", "This Idempotency-Key was used for another command.");
-    const running = this.#running.get(key);
-    if (running) return running.print === print ? running.outcome : refused(409, "idempotencyKeyReused", "This Idempotency-Key was used for another command.");
-    const outcome = this.execute(body, key, print, this.#memoryPlaced(key));
-    this.#running.set(key, { print, outcome });
-    try {
-      const done = await outcome;
-      if (done.ok) {
-        this.#done.set(key, { at: this.#now(), print, outcome: done });
-        while (this.#done.size > DONE_MAX) { const first = this.#done.keys().next().value; if (first === undefined) break; this.#done.delete(first); }
-      }
-      return done;
-    } finally {
-      this.#running.delete(key);
-    }
-  }
-
-  /** A create in doubt, held in memory for `key`. */
-  #memoryPlaced(key: string): PlacedState {
-    return {
-      get: () => this.#placed.get(key),
-      set: placed => this.#place(key, placed),
-      clear: () => { this.#placed.delete(key); },
-    };
   }
 
   /**
@@ -190,12 +146,6 @@ export class SessionCommands {
     }
     state.clear();
     return refused(409, "conflict", "Every title for this lane is taken. Name it differently.");
-  }
-
-  #place(key: string, placed: Placed): void {
-    this.#placed.delete(key);
-    this.#placed.set(key, placed);
-    while (this.#placed.size > DONE_MAX) { const first = this.#placed.keys().next().value; if (first === undefined) break; this.#placed.delete(first); }
   }
 
   // A retry of a create in doubt (round 08): to the node the first try went to, with its arguments and key, and to no
