@@ -263,6 +263,33 @@ struct CommentS4Tests {
         #expect(model.comments.keyed != keyed)
     }
 
+    /// The mode's keys read SwiftUI's focus as the focused view reports it (`CommentFocusReader` sets `keyboardIn`): a
+    /// SwiftUI control that keyboard navigation gave the keyboard is not the window's first responder, and the
+    /// accessibility focus does not name it (probe, round 04).
+    @Test func aControlOfTheBoxTheBarOrThePanelThatSwiftUIFocusedKeepsTabSpaceAndReturn() async {
+        let hub = MockHub.gtm()
+        hub.reply("/topics/partnerships", "topic-partnerships")
+        hub.reply(list, "comments-empty")
+        let model = appModel(hub)
+        await model.start()
+        model.navigate(to: .topic("partnerships"))
+        await model.loadCurrentPage()
+        model.comments.toggle(byKey: true, firstInView: "section.deals")
+        #expect(model.comments.on)
+        let keyed = model.comments.keyed
+        for surface in [CommentSurface.box, .bar, .panel] {
+            model.comments.keyboardIn = surface
+            #expect(!CommentKeys.handle(key(48, "\t"), model), "Tab is the \(surface)'s control's")
+            #expect(!CommentKeys.handle(key(49, " "), model), "Space is the \(surface)'s control's")
+            #expect(!CommentKeys.handle(key(36, "\r"), model), "Return is the \(surface)'s control's")
+        }
+        #expect(model.comments.keyed == keyed)
+        #expect(model.comments.box == nil)
+        model.comments.keyboardIn = nil
+        #expect(CommentKeys.handle(key(48, "\t"), model), "with the page's targets holding the keyboard, Tab is the mode's")
+        #expect(model.comments.keyed != keyed)
+    }
+
     // MARK: 4. Chat behind the Comments panel
 
     @Test func theFirstPressOfChatWithTheChatOpenBehindThePanelShowsTheChat() async {
