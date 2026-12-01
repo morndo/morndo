@@ -699,21 +699,30 @@ export class World {
           throw new Problem("conflict", "The selected words changed. Select them again.");
         }
       }
-      const lane = item?.laneId ? this.lanes.get(item.laneId) : undefined;
       const manager = blankActor("Manager");
       const topic = command.page.kind === "topic" ? this.topics.get(command.page.id) : undefined;
       const pageLane = command.page.kind === "lane" ? this.lanes.get(command.page.id) : undefined;
       const crew = topic?.crew ?? (pageLane ? [pageLane.lead, ...pageLane.crew] : []);
-      // A comment goes to the agent working on the item: the item's own agent, the agent leading its lane, or, when a
-      // person leads the lane, the agent the page shows working on it. The Manager gets it only when none does.
+      // A comment goes to the lane working on the item (the hub's rule), named by the agent working there: the agent
+      // leading the lane or, when a person leads it, the agent the page shows working on it. The Manager gets it only
+      // when no lane does. The recipient's id is the lane's, as the hub's is; "manager" or a lane's id are all it takes.
       const rows = page && "plan" in page ? (page.plan?.stages ?? []).flatMap(stage => stage.rows ?? []) : [];
-      const working = item?.laneId && lane?.lead.kind !== "agent"
-        ? crew.find(actor => actor.kind === "agent" && rows.some(row => row.laneId === item.laneId && row.kind === "agent" && row.who === actor.name))
-          ?? (pageLane && item.laneId === pageLane.id ? pageLane.crew.find(actor => actor.kind === "agent") : undefined)
-        : undefined;
-      const lead = item?.owner?.kind === "agent" ? item.owner : lane?.lead.kind === "agent" ? lane.lead : working ?? lane?.lead;
-      const recipient = command.recipientId == null ? (lead?.kind === "agent" ? lead : manager) :
-        [manager, ...crew, ...(lead ? [lead] : [])].find(actor => actor.id === command.recipientId && actor.kind === "agent");
+      const agentOf = (laneId: string): Actor | undefined => {
+        const own = this.lanes.get(laneId);
+        if (!own) return undefined;
+        if (own.lead.kind === "agent") return own.lead;
+        return crew.find(actor => actor.kind === "agent" && rows.some(row => row.laneId === laneId && row.kind === "agent" && row.who === actor.name))
+          ?? (pageLane && laneId === pageLane.id ? pageLane.crew.find(actor => actor.kind === "agent") : undefined);
+      };
+      const forLane = (laneId: string): Actor | undefined => {
+        const agent = agentOf(laneId);
+        return agent ? { ...agent, id: laneId } : undefined;
+      };
+      // As the hub does: the recipient's id is the lane's, never the agent's own, whoever the item names as its owner.
+      const itemLane = item?.laneId ?? (pageLane && target.kind !== "section" ? pageLane.id : undefined);
+      const lead = itemLane ? forLane(itemLane) : undefined;
+      const recipient = command.recipientId == null ? (lead ?? manager)
+        : command.recipientId === manager.id ? manager : forLane(command.recipientId);
       if (!recipient) throw missing("recipient");
       record = {
         thread: {
