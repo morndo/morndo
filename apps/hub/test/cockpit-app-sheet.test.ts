@@ -124,7 +124,7 @@ it("a registration says the device cap, is limited per caller, is held, and fixe
   for (let i = 0; i < 13 && last.status !== 429; i++) last = await register(challenge);
   expect(last.status).toBe(429);
   writeFileSync(join(hub.dir, "hold.json"), JSON.stringify({ since: new Date(now).toISOString(), services: ["hub"], reason: "drain", version: "0.1.0" }));
-  await expect.poll(async () => (await (await fetch(`${hub.base}/api/health`, { headers: { cookie: `__Host-morndo=${cookie}` } })).json()).held).toBe(true);
+  await expect.poll(async () => ((await (await fetch(`${hub.base}/api/health`, { headers: { cookie: `__Host-morndo=${cookie}` } })).json()) as { held?: unknown }).held).toBe(true);
   const held = await fetch(`${hub.base}/api/cockpit/auth/sheet`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ state: STATE, deviceName: DEVICE, codeChallenge: challenge, codeChallengeMethod: "S256" }) });
   expect(held.status).toBe(503);
   expect(held.headers.get("retry-after")).toBe("1");
