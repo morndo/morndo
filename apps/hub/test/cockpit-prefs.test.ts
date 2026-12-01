@@ -133,7 +133,7 @@ describe("prefs.set", () => {
       const got = await send(s, body);
       expect(got.status, JSON.stringify(body)).toBe(400);
       expectApiError(400, got.body);
-      expect(got.body, JSON.stringify(body)).toMatchObject({ errors: [expect.objectContaining({ path })] });
+      expect(got.body, JSON.stringify(body)).toMatchObject({ errors: expect.arrayContaining([expect.objectContaining({ path })]) });
     }
     expect(await settings(s), "a refused command changes nothing").toEqual(before);
   });

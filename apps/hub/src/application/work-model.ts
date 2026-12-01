@@ -66,11 +66,6 @@ export class WorkModel {
     this.#records = new RecordStore({ store, now, timeZone });
   }
 
-  activeModule(): ModuleId {
-    const module = this.#store.setting<unknown>(`cockpit:module:${OWNER_ID}`);
-    return isModule(module) ? module : "dev";
-  }
-
   list(module?: ModuleId): Topic[] { return this.#topics.list(module); }
 
   topic(id: string): Topic | null { return this.#topics.get(id); }

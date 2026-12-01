@@ -32,7 +32,9 @@ export const frames = (feed: OpenFeed): FeedEvent[] => feed.messages.map(raw => 
 /** The owner's feed, opened before the commands run (a cursor of 0 on a feed that published nothing). */
 export const watch = (who: Owner) => openFeed(who.hub, "/api/cockpit/feed?after=0", who.cookie);
 
-export async function heard(feed: OpenFeed, count: number): Promise<FeedEvent[]> {
-  await waitUntil(() => feed.messages.length >= count, 2_000);
-  return frames(feed);
+/** The frames of these types the feed has carried, once there are `count` of them (a topic opened before also tells the feed). */
+export async function heard(feed: OpenFeed, count: number, types?: readonly string[]): Promise<FeedEvent[]> {
+  const mine = () => frames(feed).filter(frame => types === undefined || types.includes(frame.type));
+  await waitUntil(() => mine().length >= count, 2_000);
+  return mine();
 }

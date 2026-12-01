@@ -49,8 +49,8 @@ describe("pins", () => {
 
   it("pin.add, remove and move change the caller's pins; pins.changed reaches only the caller", async () => {
     const s = who = await startOwner();
-    await openTopic(s, "Web app", "dev");
     const feed = await openFeed(s.hub, "/api/cockpit/feed?after=0", s.cookie);
+    await openTopic(s, "Web app", "dev");
     try {
       const added = await send(s, { type: "pin.add", pinId: "p-web-app" });
       const result = expectContract<CommandResult>("CommandResult", added.status, added.body);
@@ -68,8 +68,9 @@ describe("pins", () => {
         const got = await send(s, body);
         expect(expectContract<CommandResult>("CommandResult", got.status, got.body).events).toEqual([]);
       }
-      const sent = await heard(feed, 4);
+      const sent = await heard(feed, 4, ["pins.changed"]);
       expect(sent.map(frame => frame.type)).toEqual(["pins.changed", "pins.changed", "pins.changed", "pins.changed"]);
+      expect(sent.map(frame => "pinId" in frame && frame.pinId)).toEqual(["p-web-app", "p-web-app", "t-brief", "t-decide"]);
       expect(feed.invalid).toEqual([]);
     } finally { feed.ws.close(); }
   });

@@ -25,9 +25,9 @@ const view = async <T>(s: Owner, def: string, path: string) => { const got = awa
 describe("module.switch", () => {
   it("module.switch sets the caller's module", async () => {
     const s = who = await startOwner();
+    const feed = await openFeed(s.hub, "/api/cockpit/feed?after=0", s.cookie);
     await openTopic(s, "Web app", "dev");
     await openTopic(s, "Launch plan", "gtm");
-    const feed = await openFeed(s.hub, "/api/cockpit/feed?after=0", s.cookie);
     try {
       expect((await view<WorkspaceView>(s, "WorkspaceView", "/workspace")).module.id).toBe("dev");
       const got = await send(s, { type: "module.switch", moduleId: "gtm" });
@@ -41,7 +41,7 @@ describe("module.switch", () => {
       expect(sidebar.groups.map(group => group.id)).toEqual(["launch-plan"]);
       const settings = await view<SettingsView>(s, "SettingsView", "/settings");
       expect(settings.modules.map(({ id, here }) => ({ id, here }))).toEqual([{ id: "gtm", here: true }, { id: "dev", here: false }]);
-      expect(await heard(feed, 1)).toEqual(result.events);
+      expect(await heard(feed, 1, ["module.changed"])).toEqual(result.events);
       expect(feed.invalid).toEqual([]);
       expect((await send(s, { type: "module.switch", moduleId: "dev" })).status).toBe(200);
       expect((await view<SidebarView>(s, "SidebarView", "/sidebar")).groups.map(group => group.id)).toEqual(["web-app"]);
