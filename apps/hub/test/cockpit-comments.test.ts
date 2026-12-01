@@ -410,3 +410,44 @@ it("keeps an agent's answer that arrives while its thread is resolved, once, eve
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it("sends a comment on an item to the lane working on it, though the person leads that lane, and to the Manager when none does", async () => {
+  const pane = "%9";
+  const laneId = cockpitLaneId(pane);
+  const typed: string[] = [];
+  const observation = new ObservationService({
+    listWorkers: async () => [{ id: pane, name: "Sample reviewer", location: "sample", node: "sample-node", offline: false }],
+    captureMany: async () => new Map(),
+  }, 1000, () => Date.parse("2026-11-29T06:00:00Z"));
+  const hub = await startInProcessHub({
+    observation,
+    steering: store => new SteeringService(store, { send: async (_id, text) => {
+      typed.push(text);
+      return { problem: null, typedAt: Date.parse("2026-11-29T06:00:00Z") };
+    } }),
+  });
+  try {
+    await observation.poll();
+    const cookie = await signedCookie(hub);
+    const create = async (key: string, fields: object) => {
+      const result = await readCockpit(hub, "/api/cockpit/actions", cookie, {
+        method: "POST", headers: { origin: ORIGIN, "content-type": "application/json", "idempotency-key": key },
+        body: JSON.stringify({ type: "comment.create", text: "Where does this stand?", ...fields }),
+      });
+      return expectContract<CommandResult>("CommandResult", result.status, result.body).comment!;
+    };
+    // The lane has no Claude session, so the person leads it; the window working on it still gets the comment.
+    const onLane = await create("on-lane", {
+      page: { kind: "lane", id: laneId }, target: { kind: "item", item: { kind: "lane", id: laneId, label: "Sample reviewer" } },
+    });
+    expect(onLane.recipient).toMatchObject({ id: laneId, name: "Sample reviewer" });
+    await expect.poll(() => typed).toEqual([expect.stringContaining("Where does this stand?")]);
+    // No lane works on a section of the brief.
+    const onBrief = await create("on-brief", {
+      page: { kind: "brief" }, target: { kind: "section", sectionId: "outcomes", label: "Outcomes" },
+    });
+    expect(onBrief.recipient).toMatchObject({ id: "manager" });
+  } finally {
+    await hub.close();
+  }
+});

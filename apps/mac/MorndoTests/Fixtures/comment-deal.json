@@ -27,11 +27,11 @@
     "record": null
   },
   "recipient": {
-    "id": "manager",
-    "name": "Manager",
-    "shortName": "Manager",
+    "id": "call-prep",
+    "name": "Call prep",
+    "shortName": "Call prep",
     "kind": "agent",
-    "avatar": "M",
+    "avatar": "P",
     "role": null,
     "state": null,
     "word": null,
@@ -65,11 +65,11 @@
     {
       "id": "cm-5427b0ea-acbd-4150-bbe3-131003ee3841",
       "author": {
-        "id": "manager",
-        "name": "Manager",
-        "shortName": "Manager",
+        "id": "call-prep",
+        "name": "Call prep",
+        "shortName": "Call prep",
         "kind": "agent",
-        "avatar": "M",
+        "avatar": "P",
         "role": null,
         "state": null,
         "word": null,
@@ -103,11 +103,11 @@
     {
       "id": "cm-1ba250c0-ec4b-43c0-afec-5cf925d49fc8",
       "author": {
-        "id": "manager",
-        "name": "Manager",
-        "shortName": "Manager",
+        "id": "call-prep",
+        "name": "Call prep",
+        "shortName": "Call prep",
         "kind": "agent",
-        "avatar": "M",
+        "avatar": "P",
         "role": null,
         "state": null,
         "word": null,

@@ -60,11 +60,13 @@ struct CommentAnchorTests {
         #expect(spots.first { $0.key == "section.crew" }?.name == "Lanes")
     }
 
-    /// The item's owner answers unless the person picks another: the agent that leads the item's lane, else the Manager
-    /// (a person's lane goes to the Manager, which passes it on), as the hub decides.
+    /// The item's owner answers unless the person picks another: the agent that works on the item's lane (its lead, or,
+    /// where a person leads, the agent the page shows working on it), else the Manager.
     @Test func whoAnAnswerComesFromByDefault() {
         let gtm = CommentAnchors.spots(partnerships)
-        #expect(gtm.first { $0.key == "item.deal.Brightmoor Retail" }?.owner == nil, "partner-calls is the owner's own lane: the Manager")
+        #expect(gtm.first { $0.key == "item.deal.Brightmoor Retail" }?.owner?.name == "Call prep", "a person leads partner-calls; Call prep works on it")
+        #expect(gtm.first { $0.key == "item.deal.Brightmoor Retail" }?.owner?.id.rawValue == "call-prep")
+        #expect(gtm.first { $0.key == "item.deal.Halden Freight Network" }?.owner == nil, "no agent works on halden-offer: the Manager")
         #expect(gtm.first { $0.key == "item.chart.forecast" }?.owner == nil, "the chart is the Manager's")
         #expect(gtm.first { $0.key == "section.funnel" }?.owner == nil)
         let dev = CommentAnchors.spots(web)
@@ -381,7 +383,7 @@ struct CommentModelTests {
         await comments.load()
         comments.toggle()
         comments.open(spot("item.deal.Brightmoor Retail"))
-        #expect(comments.recipientName == "Manager", "the owner's lane is a person's: the Manager answers")
+        #expect(comments.recipientName == "Call prep", "the agent working on the deal's lane answers, though a person leads it")
         comments.draft = "Find out who owns partners there before the call."
         await comments.send()
         let sent = try #require(hub.sent.last)
@@ -394,7 +396,7 @@ struct CommentModelTests {
         guard case .thread(let id) = comments.box else { Issue.record("the box is the thread now"); return }
         #expect(comments.thread(id)?.messages.count == 1)
         #expect(comments.draft.isEmpty)
-        #expect(CommentThreadWords.state(comments.thread(id)!) == .waiting(for: "Manager"))
+        #expect(CommentThreadWords.state(comments.thread(id)!) == .waiting(for: "Call prep"))
         #expect(comments.openCount == 1)
         #expect(comments.messageCount(for: "item.deal.Brightmoor Retail") == 1)
     }
@@ -445,7 +447,7 @@ struct CommentModelTests {
         let comments = model(hub)
         await comments.load()
         let deal = try #require(comments.threads.first { CommentAnchors.key(of: $0.target) == "item.deal.Brightmoor Retail" })
-        #expect(CommentThreadWords.state(deal) == .answered(by: "Manager"))
+        #expect(CommentThreadWords.state(deal) == .answered(by: "Call prep"))
         comments.openThread(deal.id)
         comments.draft = "And when is their budget set?"
         await comments.reply()

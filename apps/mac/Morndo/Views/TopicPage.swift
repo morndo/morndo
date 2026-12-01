@@ -49,7 +49,7 @@ private struct GoalTopicPage: View {
             }
             .landmark("topic.chart", label: goal.trajectory.title)
             .commentSpot(CommentAnchors.sectionKey("chart"), model.comments)
-            RatioColumns(first: 1.3, second: 1, spacing: Tokens.Space.sp7) {
+            RatioColumns(first: 1.3, second: 1, spacing: Tokens.Space.sp7, stackBelow: 760) {
                 DealsSection(model: model, goal: goal)
                 NeedsYouBox(model: model, topic: topic, view: view, goal: goal)
             }
@@ -426,13 +426,18 @@ extension ProposedViewSize {
     var finiteWidth: CGFloat? { width.flatMap { $0.isFinite ? $0 : nil } }
 }
 
-/// Two columns in shares of the width (`.g2`: 1.3 to 1, 32 apart), their tops aligned.
+/// Two columns in shares of the width (`.g2`: 1.3 to 1, 32 apart), their tops aligned. Narrower than `stackBelow` they
+/// stack, each as wide as the page, so a name or a button never has to break inside a word.
 struct RatioColumns: Layout {
     var first: CGFloat
     var second: CGFloat
     var spacing: CGFloat
+    var stackBelow: CGFloat = 0
+
+    private func stacked(_ total: CGFloat) -> Bool { total < stackBelow }
 
     private func widths(_ total: CGFloat) -> (CGFloat, CGFloat) {
+        if stacked(total) { return (total, total) }
         let room = max(0, total - spacing)
         return (room * first / (first + second), room * second / (first + second))
     }
@@ -441,16 +446,21 @@ struct RatioColumns: Layout {
         guard subviews.count == 2 else { return .zero }
         let total = proposal.finiteWidth ?? 908
         let (a, b) = widths(total)
-        let height = max(subviews[0].sizeThatFits(ProposedViewSize(width: a, height: nil)).height,
-                         subviews[1].sizeThatFits(ProposedViewSize(width: b, height: nil)).height)
-        return CGSize(width: total, height: height)
+        let heights = [subviews[0].sizeThatFits(ProposedViewSize(width: a, height: nil)).height,
+                       subviews[1].sizeThatFits(ProposedViewSize(width: b, height: nil)).height]
+        return CGSize(width: total, height: stacked(total) ? heights[0] + spacing + heights[1] : heights.max() ?? 0)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         guard subviews.count == 2 else { return }
         let (a, b) = widths(bounds.width)
         subviews[0].place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(width: a, height: nil))
-        subviews[1].place(at: CGPoint(x: bounds.minX + a + spacing, y: bounds.minY), anchor: .topLeading, proposal: ProposedViewSize(width: b, height: nil))
+        if stacked(bounds.width) {
+            let top = subviews[0].sizeThatFits(ProposedViewSize(width: a, height: nil)).height + spacing
+            subviews[1].place(at: CGPoint(x: bounds.minX, y: bounds.minY + top), anchor: .topLeading, proposal: ProposedViewSize(width: b, height: nil))
+        } else {
+            subviews[1].place(at: CGPoint(x: bounds.minX + a + spacing, y: bounds.minY), anchor: .topLeading, proposal: ProposedViewSize(width: b, height: nil))
+        }
     }
 }
 
@@ -706,6 +716,37 @@ private struct NeedsYouBox: View {
         view.lanes.first { $0.id == view.focusLaneId }?.state
     }
 
+    /// The decision's buttons, each with its whole label: they stand in a row, or one under the other where the box is too
+    /// narrow for the row.
+    @ViewBuilder private func offers(_ decision: Cockpit.GoalDecision) -> some View {
+        switch TopicWords.offer(decision) {
+        case .undo(let id):
+            // Approved: Undo takes it back (the mock-up's `data-undo-id`).
+            Button { Task { await topic.undo(id) } } label: { Text("Undo").lineLimit(1).fixedSize() }
+                .buttonStyle(PillButtonStyle(kind: .quiet, small: true))
+                .disabled(topic.acting)
+                .accessibilityIdentifier("topic.decision.undo")
+        case .approve(let id, let label):
+            Button { Task { await topic.approve(id) } } label: {
+                HStack(spacing: 7) {
+                    IconView(name: "check", size: 13)
+                    Text(label).lineLimit(1).fixedSize()
+                }
+            }
+            .buttonStyle(PillButtonStyle(kind: .ink, small: true))
+            .disabled(topic.acting)
+            .accessibilityIdentifier("topic.decision.approve")
+        case .nothing:
+            EmptyView()
+        }
+        if let lane = decision.laneId {
+            Button { model.navigate(to: .lane(lane)) } label: { Text(decision.why ?? "Why").lineLimit(1).fixedSize() }
+                .buttonStyle(PillButtonStyle(kind: .quiet, small: true))
+                .accessibilityIdentifier("topic.decision.why")
+        }
+    
+    }
+
     @ViewBuilder private var decision: some View {
         if let decision = goal.decision {
             let settled = TopicWords.settled(decision)
@@ -728,32 +769,9 @@ private struct NeedsYouBox: View {
                     Text(decision.detail).font(Fonts.sans(Tokens.FontSize.fsSm)).foregroundStyle(Palette.muted)
                         .cssLine(size: Tokens.FontSize.fsSm, multiple: Tokens.FontSize.fsUi * Tokens.LineHeight.lhUi / Tokens.FontSize.fsSm)
                         .fixedSize(horizontal: false, vertical: true)
-                    HStack(spacing: Tokens.Space.sp2) {
-                        switch TopicWords.offer(decision) {
-                        case .undo(let id):
-                            // Approved: Undo takes it back (the mock-up's `data-undo-id`).
-                            Button("Undo") { Task { await topic.undo(id) } }
-                                .buttonStyle(PillButtonStyle(kind: .quiet, small: true))
-                                .disabled(topic.acting)
-                                .accessibilityIdentifier("topic.decision.undo")
-                        case .approve(let id, let label):
-                            Button { Task { await topic.approve(id) } } label: {
-                                HStack(spacing: 7) {
-                                    IconView(name: "check", size: 13)
-                                    Text(label)
-                                }
-                            }
-                            .buttonStyle(PillButtonStyle(kind: .ink, small: true))
-                            .disabled(topic.acting)
-                            .accessibilityIdentifier("topic.decision.approve")
-                        case .nothing:
-                            EmptyView()
-                        }
-                        if let lane = decision.laneId {
-                            Button(decision.why ?? "Why") { model.navigate(to: .lane(lane)) }
-                                .buttonStyle(PillButtonStyle(kind: .quiet, small: true))
-                                .accessibilityIdentifier("topic.decision.why")
-                        }
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: Tokens.Space.sp2) { offers(decision) }
+                        VStack(alignment: .leading, spacing: Tokens.Space.sp2) { offers(decision) }
                     }
                     .padding(.top, Tokens.Space.sp2)
                 }

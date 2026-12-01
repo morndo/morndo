@@ -134,7 +134,7 @@ final class CommentModeTests: XCTestCase {
         let box = app.el("comment.box")
         waitExists(box)
         waitText(app.el("comment.box.title"), contains: "Deal \u{B7} Brightmoor Retail")
-        waitText(app.el("comment.box.to"), contains: "Manager")
+        waitText(app.el("comment.box.to"), contains: "Call prep")
         // At 1440 x 900 the deal sits low in what shows, so the box opens above it (`CommentBoxPlacement`).
         let (item, opened) = (deal.frame, box.frame)
         XCTAssertTrue(opened.minY >= item.maxY || opened.maxY <= item.minY, "the box opens under its item or above it, never over it (box \(opened), item \(item))")
@@ -144,14 +144,14 @@ final class CommentModeTests: XCTestCase {
         field.typeText("Find out who owns partners there before the call.")
         field.typeKey(.return, modifierFlags: [])
         waitText(app.el("comment.box.message.0"), contains: "Find out who owns partners there before the call.")
-        waitText(app.el("comment.box.sent"), contains: "Sent to Manager")
+        waitText(app.el("comment.box.sent"), contains: "Sent to Call prep")
         // The stand-in's agent answers after a moment; the answer comes into the thread where it sits.
         waitText(app.el("comment.box.message.1"), contains: "I\u{2019}ll check this.", timeout: 10)
         let items = try await CommentsOnStandin(base: gtm).wait("partnerships") { $0.count == 1 }
         let target = items.first?["target"] as? [String: Any]
         XCTAssertEqual(target?["kind"] as? String, "item")
         XCTAssertEqual((target?["item"] as? [String: Any])?["id"] as? String, "Brightmoor Retail")
-        XCTAssertEqual((items.first?["recipient"] as? [String: Any])?["id"] as? String, "manager")
+        XCTAssertEqual((items.first?["recipient"] as? [String: Any])?["id"] as? String, "call-prep")
         // The item carries its count.
         waitText(app.el("comment.pin.item.deal.Brightmoor Retail"), contains: "2")
     }
