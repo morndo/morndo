@@ -20,6 +20,8 @@ import type { Store } from "../adapters/store.ts";
 import type { Authenticated } from "./access-service.ts";
 import { CommandStore, type CommandRow } from "./command-store.ts";
 import type { CockpitComments } from "./cockpit-comments.ts";
+import type { Staged } from "./cockpit-feed.ts";
+import { CockpitPrefs, PREFS_COMMANDS, type PrefsCommand } from "./cockpit-prefs.ts";
 import { cockpitKey, type CommandOutcome, type PlacedState, type SessionCommands } from "./session-commands.ts";
 import { cockpitProblem, leadForEngine, OWNER_ID } from "./cockpit.ts";
 import type { CockpitFeed, NewEvent } from "./cockpit-feed.ts";
@@ -31,7 +33,8 @@ export type Answer = { status: number; body: unknown; headers?: Record<string, s
 
 // A reader's own view state: a valid session is enough, no fresh passkey (H5).
 const VIEW_STATE = new Set(["prefs.set", "pin.add", "pin.remove", "pin.move", "recent.visit", "topic.seen", "since.edit", "module.switch"]);
-// The commands the hub carries out. Every other command of the contract is 400 "not yet", and nothing changes.
+// The commands the hub carries out: lane commands on the fleet, comments, and (PREFS_COMMANDS) a reader's own preferences,
+// pins, recent pages and module. Every other command of the contract is 400 "not yet", and nothing changes.
 const SESSION_COMMANDS = new Set(["lane.file", "lane.act", "lane.undoFile"]);
 const SWEEP_EVERY_MS = 60_000;
 
@@ -100,17 +103,22 @@ export type CockpitCommandsOptions = {
   commentsReady: () => boolean;
   /** One line for the hub's log (no command text in it). */
   log?: (line: string) => void;
+  /** The reader's own state service, when the hub has wired it to its roster (lane pages); otherwise one over the same store with no lanes. */
+  prefs?: CockpitPrefs;
 };
 
 export class CockpitCommands {
   readonly #o: CockpitCommandsOptions;
   readonly #commands: CommandStore;
+  /** A reader's preferences, pins, recent pages and module (S7). */
+  readonly prefs: CockpitPrefs;
   readonly #running = new Map<string, { print: string; answer: Promise<Answer> }>();
   #swept = 0;
 
   constructor(o: CockpitCommandsOptions) {
     this.#o = o;
     this.#commands = new CommandStore(o.store, person => o.log?.(`a create in doubt for ${person} was dropped after 7 days; its retry is a new command`));
+    this.prefs = o.prefs ?? new CockpitPrefs({ store: o.store, now: o.now });
   }
 
   /** Drops the answers past their day. The count is what went. */
@@ -129,24 +137,26 @@ export class CockpitCommands {
     if (this.#o.held()) return { ...problem(503, "unavailable", "The hub is updating. Send the same request again in a second."), headers: { "Retry-After": "1" } };
     if (!VIEW_STATE.has(type) && !this.#o.mayAct(caller)) return problem(403, "step_up_required", "This command needs a fresh passkey.");
     const comment = isCommentCommand(type);
-    if (!comment && !SESSION_COMMANDS.has(type)) return problem(400, "badRequest", `The hub does not carry out ${type} yet.`);
+    const own = PREFS_COMMANDS.has(type);
+    if (!comment && !own && !SESSION_COMMANDS.has(type)) return problem(400, "badRequest", `The hub does not carry out ${type} yet.`);
     const refusal = this.#rights(caller);
     if (refusal) return refusal;
     if (comment) return this.#comment(caller, checked.value as CommentCommand, body, key);
+    if (own) return this.#reader(caller, checked.value as PrefsCommand, body, key);
     if (this.#o.sessions === null) return problem(400, "badRequest", "This hub has no session host to carry out lane commands.");
 
-    const own = key === null || key === "" ? null : key;
+    const given = key === null || key === "" ? null : key;
     const print = this.#commands.fingerprint(body);
-    if (own === null) return this.#effect(caller, body, null, print);
-    const slot = `${caller.person}\u0000${own}`;
-    const seen = this.#seen(caller, own, body);
+    if (given === null) return this.#effect(caller, body, null, print);
+    const slot = `${caller.person}\u0000${given}`;
+    const seen = this.#seen(caller, given, body);
     if ("answer" in seen) return seen.answer;
     const row = seen.row;
     // A create in doubt past its day: the node is asked what became of the fleet key, and nothing is created.
     const trimmed = row !== null && row.trimmed ? row.node ?? "" : null;
     const running = this.#running.get(slot);
     if (running) return running.print === print ? running.answer : reused();
-    const answer = this.#effect(caller, body, own, print, trimmed);
+    const answer = this.#effect(caller, body, given, print, trimmed);
     this.#running.set(slot, { print, answer });
     try { return await answer; }
     finally { this.#running.delete(slot); }
@@ -171,6 +181,31 @@ export class CockpitCommands {
     // The same command again: what it answered then, to a caller who may still have it (H3). A create in doubt is retried by the caller.
     if (row.state === "done") return { answer: { status: row.status ?? 200, body: row.answer } };
     return { row };
+  }
+
+  // A reader's own state (H5: a valid session is enough). The effect and the key's answer are one transaction and the frames go
+  // out after it commits (a failure sends none). The frames are the reader's alone, whatever their type (a brief.changed from their own briefs per day is theirs too).
+  async #reader(caller: Caller, command: PrefsCommand, body: Record<string, unknown>, key: string | null): Promise<Answer> {
+    if (key !== null && key !== "") {
+      const running = this.#running.get(`${caller.person}\u0000${key}`);
+      if (running) await running.answer.catch(() => undefined);
+      const seen = this.#seen(caller, key, body);
+      if ("answer" in seen) return seen.answer;
+    }
+    // The frames are numbered inside the transaction and sent after it commits: a command that fails (the effect, the
+    // sealing of the answer, the commit) sends nothing and uses no sequence number. The answer lists the frames it sent.
+    const staged: { frames: Staged | null } = { frames: null };
+    const answer = this.#o.store.db.transaction((): Answer => {
+      const result = this.prefs.apply(caller.person, command);
+      if (!result.ok) return problem(result.status, result.code, result.detail);
+      const frames = this.#o.feed.stage(result.events, { actor: caller.person, audience: [caller.person], private: true });
+      const answer: Answer = { status: 200, body: { receipt: null, ok: true, events: [...frames.frames], laneId: null, message: null } satisfies CommandResult };
+      if (key !== null && key !== "") this.#commands.finish({ person: caller.person, key, body, status: 200, answer: answer.body, at: this.#o.now() });
+      staged.frames = frames;
+      return answer;
+    }).immediate();
+    if (staged.frames !== null) this.#o.feed.release(staged.frames);
+    return answer;
   }
 
   async #comment(caller: Caller, command: CommentCommand, body: Record<string, unknown>, key: string | null): Promise<Answer> {

@@ -22,6 +22,7 @@ import { workViews } from "../application/cockpit-views/work.ts";
 import { WorkModel, isModule } from "../application/work-model.ts";
 import { TopicWatch } from "../application/topic-watch.ts";
 import { CockpitCommands } from "../application/cockpit-commands.ts";
+import { CockpitPrefs } from "../application/cockpit-prefs.ts";
 import { CockpitComments } from "../application/cockpit-comments.ts";
 import { SessionCommands } from "../application/session-commands.ts";
 import { SessionLanes } from "../application/session-lanes.ts";
@@ -811,12 +812,13 @@ export function startHttp(p: {
         officeName: config.officeName,
         timeZone: () => p.store.setting<unknown>("time_zone"),
         now: clock,
-        activeModule: () => work.activeModule(),
+        person: who => cockpitPersonOf(who),
+        prefs: cockpitPrefs,
         sidebar: officeViews.sidebar,
         topic: officeViews.topic,
         manager: officeViews.manager,
         lane: cockpitLaneView,
-        command: (who, body, key) => cockpitCommands.run({ ...who, person: OWNER_ID }, body, key),
+        command: (who, body, key) => cockpitCommands.run({ ...who, person: cockpitPersonOf(who) }, body, key),
         comments,
         asks: () => escalations.board().items,
         headers: secureHeaders(),
@@ -1355,8 +1357,13 @@ export function startHttp(p: {
   const principal = owner(principalName(config.officeName));
   const manager = managerActor();
   const work = new WorkModel(p.store, clock, () => timeZoneOf(p.store.setting("time_zone")));
+  // A reader's own preferences, pins, recent pages and module: by the person each command and view is for (the owner, until members).
+  const cockpitPersonOf = (_who: Authenticated): string => OWNER_ID;
+  const cockpitPrefs = new CockpitPrefs({
+    store: p.store, now: clock, laneTitle: id => cockpitLaneView(id)?.title ?? null, decisionsOpen: () => decisionsView().open,
+  });
   const officeViews = workViews({
-    work, ownerName: principal.name, managerWindow: config.managerWindow,
+    work, prefs: cockpitPrefs, ownerName: principal.name, managerWindow: config.managerWindow,
     roster: () => observation.snapshot().workers, sessionOf: id => observation.sessionOf(id),
     conflicted: id => observation.conflicted(id),
     tasks: () => [...p.store.tasksInProgress(), ...p.store.tasksIn("review")],
@@ -1510,7 +1517,7 @@ export function startHttp(p: {
   });
   // The cockpit's one command pipeline (ADR-0048): the answers it keeps are swept every hour, and past their day on each command.
   const cockpitCommands = new CockpitCommands({
-    store: p.store, now: clock, sessions: sessionCommands, comments, feed: cockpitFeed,
+    store: p.store, now: clock, sessions: sessionCommands, comments, feed: cockpitFeed, prefs: cockpitPrefs,
     held: heldNow, begin: item => flight.begin(item), ownerName: () => principal.name,
     mayAct: caller => mayCommand(caller.session, clock(), access.policy()),
     log: line => log.info(line),

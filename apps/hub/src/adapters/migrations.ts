@@ -505,6 +505,38 @@ export const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX IF NOT EXISTS topics_module ON topics (module, created_at, id);
     `),
   },
+  {
+    // A reader's own view state (ADR-0050, H39): preferences per person ('' scope), a layout per device ('device:<id>') and the
+    // pins' first use per module ('module:<id>'); the pins in the order chosen, and the pages last opened, per person and module.
+    // A release that does not know the tables ignores them and shows the defaults.
+    version: 39,
+    name: "preferences: per person, device and module; pins; recent pages",
+    compat: "additive",
+    up: db => db.exec(`
+      CREATE TABLE IF NOT EXISTS cockpit_prefs (
+        person TEXT NOT NULL,
+        scope TEXT NOT NULL,
+        key TEXT NOT NULL,
+        value TEXT NOT NULL,
+        PRIMARY KEY (person, scope, key)
+      );
+      CREATE TABLE IF NOT EXISTS cockpit_pins (
+        person TEXT NOT NULL,
+        module TEXT NOT NULL CHECK (module IN ('gtm', 'dev')),
+        pin_id TEXT NOT NULL,
+        position INTEGER NOT NULL,
+        PRIMARY KEY (person, module, pin_id)
+      );
+      CREATE TABLE IF NOT EXISTS cockpit_recent (
+        person TEXT NOT NULL,
+        module TEXT NOT NULL CHECK (module IN ('gtm', 'dev')),
+        kind TEXT NOT NULL,
+        target_id TEXT NOT NULL,
+        at INTEGER NOT NULL,
+        PRIMARY KEY (person, module, kind, target_id)
+      );
+    `),
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

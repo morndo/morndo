@@ -38,12 +38,13 @@ function byTitle(lanes: readonly SidebarLane[]): Map<string, SidebarLane> {
 }
 
 describe("cockpit sidebar", () => {
-  it("lists one sidebar lane per roster lane, with no groups, pins or pinnable", async () => {
+  it("lists one sidebar lane per roster lane, with no groups, the page pins by default, and a pin limit of 12", async () => {
     const words = assertRoster(live().observation);
     const view = await sidebar();
     expect(view.groups).toEqual([]);
-    expect(view.pins).toEqual([]);
-    expect(view.pinnable).toEqual([]);
+    expect(view.pinLimit).toBe(12);
+    expect(view.pins.map(pin => pin.id)).toEqual(["t-brief", "t-decide", "t-pulls", "t-skills"]);
+    expect(view.pinnable.map(pin => pin.id)).toEqual(["t-brief", "t-decide", "t-pulls", "t-skills"]);
     expect(view.managerLanes.map(lane => lane.title).sort()).toEqual([...words.keys()].sort());
   });
 

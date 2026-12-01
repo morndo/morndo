@@ -28,6 +28,13 @@ describe("cockpit workspace", () => {
     expect(view.contractVersion).toBe(contractVersion);
   });
 
+  it("reads the reader's defaults from the stored preferences: ink at strength 0, floating, 280 and 400", async () => {
+    const view = await workspace("North Annex");
+    expect(view.workspace.theme).toEqual({ id: "ink", name: "Ink", strength: 0, glass: null, effectiveGlass: 25 });
+    expect(view.layout).toEqual({ sidebarWidth: 280, chatWidth: 400 });
+    expect(view.chatMode).toBe("floating");
+  });
+
   it("names the workspace and the owner by the office", async () => {
     const view = await workspace("North Annex");
     expect(view.workspace.name).toBe("North Annex");

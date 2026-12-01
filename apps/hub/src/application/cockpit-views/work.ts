@@ -1,4 +1,5 @@
 import type { RosterEntry, Task } from "@morndo/domain";
+import type { CockpitPrefs } from "../cockpit-prefs.ts";
 import type { WorkModel } from "../work-model.ts";
 import type { SessionLaneListing } from "../ports.ts";
 import { managerView, topicLane } from "./manager.ts";
@@ -8,6 +9,7 @@ import { modules } from "./workspace.ts";
 
 export function workViews(input: {
   work: WorkModel;
+  prefs: CockpitPrefs;
   roster: () => readonly RosterEntry[];
   sessionOf: (id: string) => SessionLaneListing | null;
   conflicted: (id: string) => boolean;
@@ -15,19 +17,22 @@ export function workViews(input: {
   managerWindow: string;
   ownerName: string;
 }) {
-  const { work, roster, sessionOf, conflicted, managerWindow, ownerName } = input;
+  const { work, prefs, roster, sessionOf, conflicted, managerWindow, ownerName } = input;
   const toLane = (lane: RosterEntry) => topicLane(lane, sessionOf(lane.id), ownerName);
   const placement = (lane: RosterEntry) => lane.name === managerWindow || conflicted(lane.id) ? null : work.placement(lane);
   return {
     placement,
-    sidebar: () => {
-      const module = work.activeModule();
+    // The reader's own sidebar: their module, and the pins they chose in it.
+    sidebar: (person: string) => {
+      const module = prefs.moduleOf(person);
       const lanes = roster();
       const placed = lanes.map(lane => ({ lane, topic: placement(lane) }));
       const groups = work.list(module).map(topic =>
         topicGroup(topic, placed.filter(row => row.topic === topic.id).map(row => toLane(row.lane))));
       const unplaced = module === "dev" ? placed.filter(row => row.topic === null).map(row => row.lane) : [];
-      return sidebarView(lanes, managerWindow, sessionOf, { kindWord: modules[module].kindWord, groups, unplaced });
+      return sidebarView(lanes, managerWindow, sessionOf, {
+        kindWord: modules[module].kindWord, groups, unplaced, pins: prefs.pins(person, module), pinnable: prefs.pinnable(person, module),
+      });
     },
     topic: (id: string) => {
       const topic = work.topic(id);
