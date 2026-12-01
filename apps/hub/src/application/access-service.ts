@@ -9,6 +9,7 @@ import {
 } from "@morndo/domain";
 import type { Store } from "../adapters/store.ts";
 import type { Passkeys } from "../adapters/passkeys.ts";
+import type { RemovalJournal } from "../adapters/removal-journal.ts";
 import type { RevocationJournal } from "@morndo/service-kit";
 import { log } from "../adapters/log.ts";
 import { APP_CODE_TTL_MS, appCallback, appStepUpCallback, type AppSignInQuery } from "./app-signin.ts";
@@ -69,16 +70,18 @@ export class AccessService {
   #passkeys: Passkeys;
   #now: () => number;
   #journal: RevocationJournal | null;
+  #removals: RemovalJournal | null;
   #flows = new Map<string, Flow>();
   #appGrants = new Map<string, AppGrant>();
   #onRevoked: (endpointId: string) => void = () => {};
   #onLinked = new Set<(e: Linked) => void>();
 
-  constructor(store: Store, pk: Passkeys, now: () => number = Date.now, journal?: RevocationJournal) {
+  constructor(store: Store, pk: Passkeys, now: () => number = Date.now, journal?: RevocationJournal, removals?: RemovalJournal) {
     this.#store = store;
     this.#passkeys = pk;
     this.#now = now;
     this.#journal = journal ?? null;
+    this.#removals = removals ?? null;
   }
 
   onRevoked(fn: (endpointId: string) => void) { this.#onRevoked = fn; }
@@ -201,6 +204,7 @@ export class AccessService {
       const person = this.#store.person(personId);
       if (!person || person.state === "removed") return false;
       const now = this.#now();
+      this.#removals?.append({ kind: "person", id: personId, at: now });   // journal first: a restored database forgets it
       const devices = this.#store.personEndpoints(personId).filter(isActive);
       for (const device of devices) this.#journal?.append({ kind: "endpoint", id: device.id, at: now });
       for (const device of devices) if (this.#revokeStored(device.id, now)) revoked.push(device.id);
@@ -436,7 +440,9 @@ export class AccessService {
       this.#store.saveEndpoint(started.value.endpoint);
       this.#store.saveSession(started.value.session);
       if (token.personId === undefined) this.#store.record(paired.value.events);
-      else this.#store.record([{ type: "PersonPaired", personId: token.personId, at: now }]);
+      else {
+        this.#store.record([{ type: "PersonPaired", personId: token.personId, endpointId: started.value.endpoint.id, name: started.value.endpoint.name, tokenId: token.id, at: now }]);
+      }
       this.#store.record(started.value.events);
       return { cookieSecret, endpoint: started.value.endpoint, linked: token.issuedBy.kind === "endpoint", by: this.#nameOf(token.issuedBy), at: now };
     }, "immediate");
@@ -542,8 +548,12 @@ export class AccessService {
     return "ok";
   }
 
+  // The owner's own devices first, then every member's: the owner sees the whole list and each member's device names its
+  // person (the views add it). A member sees only their own.
   devices(person: string = OWNER_ID) {
-    return person === OWNER_ID ? this.#store.endpoints() : this.#store.personEndpoints(person);
+    if (person !== OWNER_ID) return this.#store.personEndpoints(person);
+    const all = this.#store.endpoints();
+    return [...all.filter(e => e.personId === undefined), ...all.filter(e => e.personId !== undefined)];
   }
 
   // From a device: another one only with a passkey check as fresh as a command needs (whole-branch review L8). Any
@@ -660,7 +670,7 @@ export class AccessService {
   // the new device commit together.
   exchangeAppCode(p: { code: string; codeVerifier: string; deviceName: string; installId?: string }):
     | { ok: true; token: string; endpointId: string; policy: AccessPolicy }
-    | { ok: false; reason?: "too_many_endpoints" } {
+    | { ok: false; reason?: "too_many_endpoints"; member?: boolean } {
     const grant = this.#appGrants.get(hashSecret(p.code));
     if (!grant || grant.spent) return { ok: false };
     const now = this.#now();
@@ -677,7 +687,7 @@ export class AccessService {
       const installId = grant.installId;
       const previous = installId.length > 0 ? this.#store.appsByInstall(installId).filter(app => app.personId === source.personId) : [];
       if (this.#store.activeEndpointCount(source.personId) - previous.length >= MAX_ACTIVE_ENDPOINTS) {
-        return { ok: false as const, reason: "too_many_endpoints" as const };
+        return { ok: false as const, reason: "too_many_endpoints" as const, member: source.personId !== undefined };
       }
       const token = newSecret();
       const id = endpointId(randomUUID());
@@ -707,7 +717,7 @@ export class AccessService {
       if (source.personId === undefined) {
         this.#store.record([{ type: "EndpointPaired", endpointId: id, name, tokenId: drafted.pairedWith, issuedBy: { kind: "endpoint", endpointId: source.id }, at: now }]);
       } else {
-        this.#store.record([{ type: "PersonPaired", personId: source.personId, at: now }]);
+        this.#store.record([{ type: "PersonPaired", personId: source.personId, endpointId: id, name, tokenId: drafted.pairedWith, at: now }]);
       }
       return { ok: true as const, token, endpointId: id, linked: source.personId === undefined ? { name, at: now, by: source.name } : null };
     }, "immediate");

@@ -2,7 +2,7 @@
 // here is made the way a person is made: the console invites, the invitee pairs with the link and the code, and
 // nothing writes the database by hand.
 import { expect, it } from "vitest";
-import { cockpit, DEVICE, exchange, issuedCode, phoneEndpoint, read, stringField } from "./helpers/app-auth.ts";
+import { cockpit, DEVICE, exchange, issuedCode, phoneEndpoint, stringField } from "./helpers/app-auth.ts";
 import { browserHeaders, consoleCommand, invite, morndo, OFFICE, pair, PERSON } from "./helpers/people.ts";
 import { LIMITS } from "../src/adapters/http.ts";
 import { startInProcessHub, type InProcessHub } from "./inprocess-hub.ts";
@@ -107,15 +107,11 @@ it("the console prints, once under the link, that the link opens only from a log
   } finally { await hub.close(); }
 });
 
-it("a refused invitation says it was an invitation, so the pair page speaks to an invitee; a device link's refusal does not", async () => {
+it("the link the console prints says it is an invitation, so the pair page speaks to an invitee even when the hub refuses the link", async () => {
   const hub = await startInProcessHub({ officeName: OFFICE });
   try {
     await hub.cookie();
-    const first = invite(hub);
-    invite(hub);                                       // renewing replaces the first link
-    expect((await read(await hub.post("/api/pair/check", { token: first.token }))).json).toEqual({ error: "expired", invitation: true });
-    const own = hub.access.issueConsoleToken();
-    hub.store.db.prepare("UPDATE pairing_tokens SET expires_at = issued_at WHERE secret_hash = ?").run(own.token.secretHash);
-    expect((await read(await hub.post("/api/pair/check", { token: own.secret }))).json).toEqual({ error: "expired" });
+    const entry = invite(hub);
+    expect(new URLSearchParams(new URL(entry.url).hash.slice(1)).get("i")).toBe("1");
   } finally { await hub.close(); }
 });

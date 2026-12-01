@@ -4,15 +4,21 @@
 // database restored from an older copy forgets a revocation; the journal does not, and no revoked device or agent
 // token comes back. Answers how many entries actually revoked something: applying a second time changes nothing.
 import type { BadLine, RevocationJournal } from "@morndo/service-kit";
+import type { RemovalJournal } from "../adapters/removal-journal.ts";
 import type { AccessService } from "./access-service.ts";
 import type { AlertsService } from "./alerts-service.ts";
 import type { AgentAccess } from "./agent-access.ts";
 
 // A line the journal cannot read is skipped and handed back for the caller to report; the rest still applies, and
 // the hub starts: refusing would crash-loop it and leave every other revocation in the journal unapplied.
-export function applyRevocationJournal(journal: RevocationJournal, o: { access: AccessService; agents: AgentAccess }): { applied: number; bad: BadLine[] } {
+export function applyRevocationJournal(journal: RevocationJournal, o: { access: AccessService; agents: AgentAccess; removals?: RemovalJournal }): { applied: number; bad: BadLine[] } {
   const { entries, bad } = journal.read();
   let applied = 0;
+  // A removed person (removed-people.log, journaled before the removal): removed again, with their invitations withdrawn
+  // and their devices revoked, whatever a restored database says. Removing someone already removed changes nothing.
+  const removed = o.removals?.read();
+  for (const entry of removed?.entries ?? []) if (o.access.removePerson(entry.id)) applied += 1;
+  if (removed) bad.push(...removed.bad);
   for (const entry of entries) {
     // The revoke itself journals again when it finds the id still active (a restore brought it back): the re-apply
     // is then on record with its own time, and the next start finds nothing to do.

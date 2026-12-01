@@ -29,7 +29,7 @@ const PAGE = `<!doctype html><html><head><meta charset="utf-8"></head><body><scr
   const invitation = { workspaceName: "Copper Annex", personName: "Rin Alder" };
   const checks = {
     "pair-ok": () => answer(200, { needsCode: true, expiresAt: Date.now() + 1e6, invitation }),
-    "pair-expired-invitation": () => answer(400, { error: "expired", invitation: true }),
+    "pair-expired-invitation": () => answer(400, { error: "expired" }),
     "pair-expired-own": () => answer(400, { error: "expired" }),
     "pair-wrong-code": () => answer(200, { needsCode: true, expiresAt: Date.now() + 1e6, invitation }),
     "pair-wrong-code-own": () => answer(200, { needsCode: true, expiresAt: Date.now() + 1e6 }),
@@ -57,7 +57,9 @@ const PAGE = `<!doctype html><html><head><meta charset="utf-8"></head><body><scr
     if (url === "/api/logout") return answer(200, { ok: true });
     return answer(404, {});
   };
-  if (scenario.startsWith("pair")) location.hash = "t=" + "a".repeat(64) + "&f=" + fingerprint;
+  // The console's invitation link carries i=1; a link made for one's own device does not.
+  const invited = scenario.startsWith("pair-ok") || scenario.includes("invitation") || scenario === "pair-wrong-code";
+  if (scenario.startsWith("pair")) location.hash = "t=" + "a".repeat(64) + "&f=" + fingerprint + (invited ? "&i=1" : "");
   const target = scenario.startsWith("pair") ? "/src/routes/pair/+page.svelte"
     : scenario.endsWith("devices") ? "/src/routes/devices/+page.svelte" : "/src/routes/+page.svelte";
   const Page = (await import(/* @vite-ignore */ target)).default;

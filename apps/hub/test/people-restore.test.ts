@@ -69,7 +69,7 @@ it("a removed person stays removed when the database is restored from a copy tak
 
   access = open();
   expect(store!.person(invited.personId)?.state).toBe("removed");
-  expect(access.tokenInfo(invited.secret)).toEqual({ refused: expect.stringMatching(/expired|unknown_token/) });
+  expect(access.tokenInfo(invited.secret)).toMatchObject({ refused: expect.stringMatching(/expired|unknown_token/) });
   expect(await access.pairOptions(invited.secret, "Field phone", invited.code)).toEqual({ refused: expect.stringMatching(/expired|unknown_token/) });
-  expect(store!.pendingInvitations()).toEqual([]);
+  expect(store!.pendingInvitations(now)).toEqual([]);
 });

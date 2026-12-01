@@ -67,6 +67,7 @@ import { MergeLiveness } from "./application/merge-liveness.ts";
 import { NodeBuilds } from "./application/node-builds.ts";
 import { AgentAccess } from "./application/agent-access.ts";
 import { applyRevocationJournal, raiseUnreadable } from "./application/revocations.ts";
+import { RemovalJournal } from "./adapters/removal-journal.ts";
 import { UsageService } from "./application/usage-service.ts";
 import { poolProfiles } from "./adapters/pool-accounts.ts";
 import { JobsService } from "./application/jobs-service.ts";
@@ -208,13 +209,15 @@ writeIdentityPub(config.dataDir, identity.publicKeyRaw);
 // write, and every start applies the journal again, so a database restored from an older copy brings no revoked
 // device or agent token back.
 const journal = new RevocationJournal(join(config.dataDir, "revoked.log"));
-const access = new AccessService(store, passkeys(config), Date.now, journal);
+// A removed person is journaled the same way, in removed-people.log (a restored database must not invite them again).
+const removals = new RemovalJournal(join(config.dataDir, "removed-people.log"));
+const access = new AccessService(store, passkeys(config), Date.now, journal, removals);
 const agents = new AgentAccess(store, config.managerWindow, Date.now, journal);
-const reapplied = applyRevocationJournal(journal, { access, agents });
+const reapplied = applyRevocationJournal(journal, { access, agents, removals });
 if (reapplied.applied > 0) log.info(`re-applied ${reapplied.applied} revocations from revoked.log`);
 // A bad line is reported and skipped, never a refusal to start: logged here, and an urgent Alert once `serve` has its
 // Alerts (raiseUnreadable).
-for (const b of reapplied.bad) log.error(`revoked.log line ${b.line} skipped, not a revocation entry: ${b.why}`);
+for (const b of reapplied.bad) log.error(`revoked.log or removed-people.log line ${b.line} skipped, not an entry: ${b.why}`);
 if (journal.compact()) log.info("revoked.log compacted to one entry per revocation");
 const [cmd = "serve", ...args] = process.argv.slice(2);
 const when = (t: number | null) => (t === null ? "-" : new Date(t).toLocaleString());
@@ -657,7 +660,9 @@ switch (cmd) {
   }
   case "devices": {
     for (const e of access.devices()) {
-      print(`${e.id}  ${e.name.padEnd(20)}  paired ${when(e.pairedAt)}  last seen ${when(e.lastSeenAt)}  ${e.revokedAt ? `REVOKED ${when(e.revokedAt)}` : "active"}`);
+      // The owner's devices first; every other one names its person.
+      const whose = e.personId === undefined ? "" : `  of ${store.person(e.personId)?.name ?? e.personId}`;
+      print(`${e.id}  ${e.name.padEnd(20)}  paired ${when(e.pairedAt)}  last seen ${when(e.lastSeenAt)}  ${e.revokedAt ? `REVOKED ${when(e.revokedAt)}` : "active"}${whose}`);
     }
     store.close();
     break;

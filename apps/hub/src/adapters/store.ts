@@ -65,7 +65,10 @@ export type UsageWatchRow = { account: string; kind: UsageWatchKind; key: string
 
 type Row = Record<string, unknown>;
 export type StoredInvitation = { id: string; personId: string; tokenId: string; codeHash: string; topicId: string | null; invitedAt: number };
-type PersonChange = { type: "PersonInvited" | "PersonPaired" | "PersonRemoved"; personId: string; at: number };
+// A person's pairing records the device it paired as a device pairing records it: the endpoint, its name and the token.
+type PersonChange =
+  | { type: "PersonInvited" | "PersonRemoved"; personId: string; at: number }
+  | { type: "PersonPaired"; personId: string; endpointId: string; name: string; tokenId: string; at: number };
 
 
 // A sends row, its state first (as Store.send returned it before `workerId` and `key` were added, so a failed assertion on

@@ -6,6 +6,8 @@ export const PEOPLE_USAGE = `usage: morndo people invite <name> [--email <email>
        morndo people list
        morndo people remove <id>`;
 
+const DOOR_NOTE = "Until teammates' door (ADR-0051) is set up, this link opens only from a network login this hub already admits.";
+
 type Args =
   | { kind: "help" }
   | { kind: "invalid"; detail: string }
@@ -54,7 +56,14 @@ export function runPeople(args: Exclude<Args, { kind: "help" | "invalid" }>, p: 
     return 0;
   }
   if (args.kind === "remove") {
-    if (!p.access.removePerson(args.id)) return refused("No person to remove with that id.");
+    if (!p.access.removePerson(args.id)) {
+      // The start applies the removal journal first, so a removal an earlier run began is already done: that is success.
+      if (p.store.person(args.id)?.state === "removed") {
+        process.stdout.write(`Removed ${args.id}\n`);
+        return 0;
+      }
+      return refused("No person to remove with that id.");
+    }
     process.stdout.write(`Removed ${args.id}\n`);
     return 0;
   }
@@ -63,6 +72,7 @@ export function runPeople(args: Exclude<Args, { kind: "help" | "invalid" }>, p: 
   if ("refused" in result) return refused(result.refused === "passkey"
     ? "Verify the owner's passkey on a signed-in device, then try again within five minutes."
     : "This person is already active.");
-  process.stdout.write(`Person ${result.personId}\n${p.origin}/pair#t=${result.secret}&f=${p.fingerprint}\nCode ${result.code}\n`);
+  // ADR-0051: until teammates' door is set up, no teammate's network reaches the hub, so say so once, under the link.
+  process.stdout.write(`Person ${result.personId}\n${p.origin}/pair#t=${result.secret}&f=${p.fingerprint}&i=1\n${DOOR_NOTE}\nCode ${result.code}\n`);
   return 0;
 }

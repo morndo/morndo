@@ -13,7 +13,8 @@ and invited members. The owner can also see removed people in the console.
 
 An endpoint belongs to one person. Sessions inherit that person from the endpoint. Existing endpoints and pairing
 tokens have a null person id, which means the owner. Existing agent tokens keep the authority granted when issued.
-Each person can have six active devices. A Mac signed in through the sheet is that of the person whose passkey
+Each person can have six active devices: the cap counts per person, and the owner's device lists say whose each device
+is that is not the owner's, with the owner's own devices first. A Mac signed in through the sheet is that of the person whose passkey
 approved it. The owner's passkey account keeps its existing handle. Member passkey accounts use their opaque ids.
 The owner sets one access policy for the whole workspace.
 
@@ -28,13 +29,19 @@ intended scope for the access decision that follows.
 
 The invitee pairs on the web with their own passkey and starts as invited. Pairing sends `members.changed` to the owner.
 Acceptance is the invitee's decision and needs no approval from the owner. The owner can list people or remove a
-person with `morndo people`. Removal journals all device revocations before committing them, ends sessions and pending
-pairing tokens, and closes open sockets with code 4401.
+person with `morndo people`. Removal journals all device revocations, and the removal itself in `removed-people.log`,
+before committing them, ends sessions and pending pairing tokens, and closes open sockets with code 4401. Every start
+applies that journal: a person removed there is removed and their invitations withdrawn, whatever a restored database
+says, so a removal survives a restore like a revocation does. A pairing or Mac sign-in of a member is audited with the
+person and the device it paired. The console prints the link with a note that, until the door below is set up, it opens
+only from a network login this hub already admits.
 
 ## Access while teammate rights are being built
 
 The existing web app and its data belong to the owner. A member can see their identity and devices, revoke their own
-devices, verify their passkey and sign out. The web landing page directs them to Morndo for Mac. The cockpit serves
+devices, verify their passkey and sign out. The web landing page directs them to Morndo for Mac and lists their own
+devices with Revoke; it is the one page a member has, and the six-device refusal points them to it. An invitation
+that fails tells the invitee to ask the person who invited them, as they have no signed-in device and no console. The cockpit serves
 the member's own workspace identity, and its feed is addressed to the signed-in person. Other cockpit views, commands
 and the session relay require the owner until teammate rights ship.
 
@@ -46,4 +53,4 @@ ships, only the owner's own network login reaches a live hub.
 The people migration raises the schema floor. A release unaware of endpoint ownership could interpret a teammate's
 device as the owner's. The updater takes an online SQLite backup immediately before migrating the database. A rollback
 during probation restores that backup while writes are held. After probation, going back below the floor requires a
-confirmed restore. The revocation journal survives a restore and is applied at startup.
+confirmed restore. The revocation journal and the journal of removed people survive a restore and are applied at startup.

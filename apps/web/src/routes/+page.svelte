@@ -9,6 +9,7 @@
   import Phone from "$lib/phone/Phone.svelte";
   import Desktop from "$lib/desktop/Desktop.svelte";
   import LinkRequest from "$lib/LinkRequest.svelte";
+  import MemberDevices from "$lib/MemberDevices.svelte";
   import type { Policy } from "$lib/SecurityChoices.svelte";
   type Me = { person?: { id: string; name: string }; endpoint: { name: string }; office: string; session: { verifiedAt: number }; policy: Policy; desktop?: boolean; engines?: boolean; updates?: boolean };
 
@@ -148,6 +149,7 @@
       {/if}
       <button class="btn quiet" onclick={leaveWorkspace} disabled={busy}>Sign out</button>
       {#if error}<p class="error" role="alert">{error}</p>{/if}
+      <MemberDevices onSignedOut={() => (view = { kind: "locked", paired: true })} />
     {:else if view.kind === "failed"}
       <p class="error">{view.message}</p>
       <button class="btn quiet" onclick={load}>Try again</button>

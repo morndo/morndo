@@ -243,7 +243,9 @@ Relations: Access supplies EndpointId to the other contexts. A future Delivery t
 [ADR-0049](adr/0049-people-in-the-hub.md) defines the owner as the person with id `owner`. A device without a person id
 belongs to the owner. Other people have their own opaque ids, devices, sessions and passkeys. The owner sets one policy
 for everyone. Invited people pair as themselves before accepting. Removal ends their devices and tokens and keeps
-their identity in history.
+their identity in history; it is journaled beside the database before it is written and applied at every start, so a
+restored database cannot invite them again. The cap of six devices counts per person, and the owner's device lists name
+the person on every device that is not the owner's.
 
 ## Rights
 

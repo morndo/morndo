@@ -414,8 +414,10 @@ export function startHttp(p: {
     return json(res, r.problem === "step_up" ? 403 : r.problem === "no_pane" ? 404 : 409, { error: r.problem });
   };
 
+  // The owner's list says whose each device is when it is not the owner's: a teammate's "iPhone" must not look like theirs.
   const deviceView = (a: Authenticated | null) => (e: ReturnType<AccessService["devices"]>[number]) => ({
     id: e.id, name: e.name, kind: e.kind === "app" ? "app" : "phone",
+    ...(e.personId !== undefined && a?.person === OWNER_ID ? { person: { id: e.personId, name: p.store.person(e.personId)?.name ?? e.personId } } : {}),
     approvedBy: e.kind === "app" ? (p.store.endpointByCredential(e.credential.id)?.name ?? null) : null,
     pairedAt: e.pairedAt, lastSeenAt: e.lastSeenAt, revokedAt: e.revokedAt, current: a?.endpoint.id === e.id,
   });
@@ -441,7 +443,10 @@ export function startHttp(p: {
     const taken = buckets.agentRefusals.take(callerOf(req));
     if (!taken.ok) throw new HttpError(429, "rate_limited", { "Retry-After": String(taken.retryAfterSeconds) });
     if (traded.reason === "too_many_endpoints") {
-      writeCockpitError(res, secureHeaders(), 409, "limitReached", "Six devices are paired already. Revoke one first under Devices.");
+      // A member has one web page, and it lists their own devices (ADR-0049): that is where they revoke one.
+      writeCockpitError(res, secureHeaders(), 409, "limitReached", traded.member
+        ? "Six devices are paired already. Revoke one first on the Morndo web page you signed in on, under Devices."
+        : "Six devices are paired already. Revoke one first under Devices.");
       return;
     }
     writeCockpitError(res, secureHeaders(), 400, "badRequest", "The sign-in code was refused.");

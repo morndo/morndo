@@ -19,6 +19,8 @@
   let needsCode = $state(false);
   let typed = $state("");
   let invitation = $state<{ workspaceName: string; personName: string } | null>(null);
+  // The console's invitation link says it is one (`i=1`), so even a link the hub refuses is answered in an invitee's words.
+  let invited = $state(false);
   let loadAttempt = 0;
 
   function guessName() {
@@ -45,9 +47,10 @@
     const params = new URLSearchParams(location.hash.slice(1));
     token = params.get("t") ?? "";
     expected = params.get("f") ?? "";
+    invited = params.get("i") === "1";
     history.replaceState(null, "", "/pair");
     if (!token || !/^[0-9a-f]{64}$/i.test(expected)) {
-      problem = "This link is incomplete. Make a new one: Add a device on a signed-in device, or `morndo pair` on your computer.";
+      problem = "This link is incomplete. If someone invited you, ask them for a new link. To link your own device, make a new one: Add a device on a signed-in device, or `morndo pair` on your computer.";
       return;
     }
     try {
@@ -64,7 +67,7 @@
       hub = checked;
     } catch (e) {
       if (attempt !== loadAttempt) return;
-      problem = explain(e);
+      problem = explain(e, { invitation: invited });
       hub = null;
     }
   }
@@ -87,7 +90,7 @@
       await goto("/", { replaceState: true });
     } catch (e) {
       if (attempt !== loadAttempt) return;
-      problem = explain(e);
+      problem = explain(e, { invitation: invited || invitation !== null });
       if (e instanceof ApiError && (e.code === "wrong_code" || e.code === "expired" || e.code === "used")) hub = null;   // this link is over
     } finally {
       busy = false;
