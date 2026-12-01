@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { RevocationJournal } from "@morndo/service-kit";
+import { RemovalJournal } from "../src/adapters/removal-journal.ts";
 import { Store } from "../src/adapters/store.ts";
 import { AccessService } from "../src/application/access-service.ts";
 import { AgentAccess } from "../src/application/agent-access.ts";
@@ -133,8 +134,21 @@ describe("the hub's revocation journal (RL10)", () => {
     open();
     const applied = applyRevocationJournal(journal, { access, agents });
     expect(applied.applied).toBe(1);
-    expect(applied.bad).toEqual([{ line: 1, why: expect.any(String) }]);
+    expect(applied.bad).toEqual([{ file: "revoked.log", line: 1, why: expect.any(String) }]);
     expect(agents.authenticate(secret, "lane-a")).toMatchObject({ ok: false, refused: "revoked" });
+  });
+  it("a garbage line in removed-people.log is reported as that file's, in the result and in the Alert", () => {
+    const removals = new RemovalJournal(join(dir, "removed-people.log"));
+    writeFileSync(join(dir, "removed-people.log"), "garbage that is no entry\n");
+    writeFileSync(join(dir, "revoked.log"), "also garbage\n");
+    const applied = applyRevocationJournal(journal, { access, agents, removals });
+    expect(applied.bad).toEqual([
+      { file: "revoked.log", line: 1, why: expect.any(String) },
+      { file: "removed-people.log", line: 1, why: expect.any(String) },
+    ]);
+    const alerts = new AlertsService({ onNew: () => {} });
+    raiseUnreadable(alerts, applied.bad, now);
+    expect(alerts.view().items.map(a => (a.detail as { file: string }).file).sort()).toEqual(["removed-people.log", "revoked.log"]);
   });
   it("each bad line becomes the urgent journal_unreadable Alert, as the fleet raises it, and a push", () => {
     const pushes: boolean[] = [];

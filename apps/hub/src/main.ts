@@ -217,7 +217,7 @@ const reapplied = applyRevocationJournal(journal, { access, agents, removals });
 if (reapplied.applied > 0) log.info(`re-applied ${reapplied.applied} revocations from revoked.log`);
 // A bad line is reported and skipped, never a refusal to start: logged here, and an urgent Alert once `serve` has its
 // Alerts (raiseUnreadable).
-for (const b of reapplied.bad) log.error(`revoked.log or removed-people.log line ${b.line} skipped, not an entry: ${b.why}`);
+for (const b of reapplied.bad) log.error(`${b.file} line ${b.line} skipped, not an entry: ${b.why}`);
 if (journal.compact()) log.info("revoked.log compacted to one entry per revocation");
 const [cmd = "serve", ...args] = process.argv.slice(2);
 const when = (t: number | null) => (t === null ? "-" : new Date(t).toLocaleString());
