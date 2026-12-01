@@ -9,17 +9,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { endpointId } from "@morndo/domain";
+import { openKeyring } from "../src/adapters/record-keys.ts";
 import { Store } from "../src/adapters/store.ts";
 
 const MAIN = join(import.meta.dirname, "../src/main.ts");
 let home: string;
-beforeEach(() => { home = mkdtempSync(join(tmpdir(), "morndo-args-")); });
-afterEach(() => { rmSync(home, { recursive: true, force: true }); });
+let keys: string;                                       // the hub's keyring, made as its first start makes it, outside the data folder (ADR-0047)
+beforeEach(() => { home = mkdtempSync(join(tmpdir(), "morndo-args-")); keys = mkdtempSync(join(tmpdir(), "morndo-args-keys-")); openKeyring({ path: join(keys, "record-keys.json") }); });
+afterEach(() => { rmSync(home, { recursive: true, force: true }); rmSync(keys, { recursive: true, force: true }); });
 
 function morndo(args: string[]) {
   // A port nobody listens on, so a `serve` that wrongly starts cannot meet a real hub; the timeout ends it.
   const r = spawnSync(process.execPath, ["--no-warnings", MAIN, ...args], {
-    env: { PATH: process.env.PATH, HOME: home, MORNDO_HOME: home, MORNDO_PORT: "48799" }, encoding: "utf8", timeout: 10_000,
+    env: { PATH: process.env.PATH, HOME: home, MORNDO_HOME: home, MORNDO_PORT: "48799", MORNDO_RECORD_KEYS: join(keys, "record-keys.json") }, encoding: "utf8", timeout: 10_000,
   });
   return { code: r.status, out: r.stdout, err: r.stderr };
 }

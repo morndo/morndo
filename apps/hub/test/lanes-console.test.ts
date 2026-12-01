@@ -6,10 +6,11 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_POLICY } from "@morndo/domain";
 import { LIMITS, type LaneEvent } from "@morndo/protocol";
+import { openKeyring } from "../src/adapters/record-keys.ts";
 import { Store } from "../src/adapters/store.ts";
 import { BoardService } from "../src/application/board-service.ts";
 import { localNode, memoryBackend, refusal, until, type FakeFleet, type MemoryBackend } from "./helpers/fake-fleet.ts";
@@ -22,6 +23,7 @@ let fleet: FakeFleet;
 let backend: MemoryBackend;
 beforeEach(async () => {
   home = mkdtempSync(join(tmpdir(), "morndo-lanes-"));
+  openKeyring({ env: {}, home });                      // the hub's keyring, as its first start made it: a console only opens it (ADR-0047)
   backend = memoryBackend({
     "%0": { name: "manager", cwd: "/w/manager", screen: "one\ntwo\nthree\n❯ ", sessionId: "s-m", status: "busy", pid: 4242, topic: "Ship the release", lastPrompt: "check CI" },
     "%1": { name: "alpha", cwd: "/w/alpha", screen: "a1\na2\n❯ ", sessionId: "s-a", status: "idle", pid: 4343 },
@@ -427,6 +429,21 @@ describe("morndo lanes: keys, start, stop, status, events", () => {
     try {
       expect(new BoardService({ store: s, policy: () => DEFAULT_POLICY }).task("T-1")?.task).toMatchObject({ assignee: null, status: "backlog" });
     } finally { s.close(); }
+  });
+
+  it("start --task never makes a keyring: with none at the hub's path it refuses, naming the path, and starts nothing", async () => {
+    const hubHome = join(home, "hub");
+    const manager = { kind: "manager", name: "manager", token: "tok-m" } as const;
+    const seeded = new Store(hubHome);
+    new BoardService({ store: seeded, policy: () => DEFAULT_POLICY }).create({ title: "Build the login page" }, manager);
+    seeded.close();
+    const ring = join(home, "not-the-hubs", "record-keys.json");
+    const starts = fleet.calls.filter(c => c.op === "lane.start").length;
+    const r = await lanes(["start", "build", "--cwd", "/w/build", "--task", "T-1"], { env: { MORNDO_HOME: hubHome, MORNDO_RECORD_KEYS: ring } });
+    expect([r.code, r.err]).toEqual([4, expect.stringContaining(ring)]);
+    expect(existsSync(ring)).toBe(false);
+    expect(existsSync(dirname(ring))).toBe(false);
+    expect(fleet.calls.filter(c => c.op === "lane.start")).toHaveLength(starts);
   });
 
   it("start --task: the task is the new lane's first, assigned as the console on the hub's board; an unknown or done task starts nothing", async () => {

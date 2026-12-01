@@ -412,6 +412,53 @@ export const MIGRATIONS: readonly Migration[] = [
       if (!hasColumn(db, "manager_deliveries", "comment_target")) db.exec("ALTER TABLE manager_deliveries ADD COLUMN comment_target TEXT");
     },
   },
+  {
+    // The record (ADR-0047): one append-only line per change to a topic or a lane, and where each person last looked.
+    // Their text and samples are sealed values (record-seal.ts). The comment and delivery columns keep their names: sealed
+    // values are text, and a build that does not know the new tables ignores them. The guard that keeps the lines append-only
+    // is a trigger, which the additive lint does not allow in a migration: the Store makes it at every start (store.ts).
+    // `sealed` marks, per row, that its text is sealed (comments, their messages, pending deliveries): 0 by default, which an
+    // older build that inserts a row and does not know the column leaves in place, so every start seals what it finds at 0.
+    version: 36,
+    name: "the record: lines, seen marks, sealed comment text",
+    compat: "additive",
+    up: db => {
+      db.exec(`
+      CREATE TABLE IF NOT EXISTS record_entries (
+        seq INTEGER PRIMARY KEY,
+        id TEXT NOT NULL UNIQUE,
+        at INTEGER NOT NULL,
+        topic TEXT NOT NULL,
+        lane TEXT,
+        actor_kind TEXT NOT NULL CHECK (actor_kind IN ('person', 'agent')),
+        actor_id TEXT NOT NULL,
+        actor_name TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('topic.opened', 'topic.renamed', 'lane.filed', 'lane.moved', 'lane.stopped', 'lane.restarted',
+          'lane.removed', 'task.moved', 'access.granted', 'access.changed', 'access.ended', 'person.invited', 'person.joined')),
+        decision INTEGER NOT NULL DEFAULT 0,
+        sent_outside INTEGER NOT NULL DEFAULT 0,
+        undoable INTEGER NOT NULL DEFAULT 0,
+        undone INTEGER NOT NULL DEFAULT 0,
+        count INTEGER,
+        samples TEXT,
+        decision_id TEXT,
+        check_id TEXT,
+        text TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS record_entries_topic ON record_entries(topic, seq);
+      CREATE INDEX IF NOT EXISTS record_entries_lane ON record_entries(topic, lane, seq);
+      CREATE TABLE IF NOT EXISTS seen_marks (
+        person TEXT NOT NULL,
+        target TEXT NOT NULL,
+        at INTEGER NOT NULL,
+        PRIMARY KEY (person, target)
+      );
+    `);
+      for (const table of ["cockpit_comments", "cockpit_comment_messages", "manager_deliveries"]) {
+        if (!hasColumn(db, table, "sealed")) db.exec(`ALTER TABLE ${table} ADD COLUMN sealed INTEGER NOT NULL DEFAULT 0`);
+      }
+    },
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

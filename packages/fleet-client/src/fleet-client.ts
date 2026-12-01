@@ -126,7 +126,7 @@ const EVENTS = new Set<string>(["inventory", "health", "status", "conflict", "al
 // tests/rollout.test.ts checks this copy against the protocol's, so neither drifts from the other.
 export const ALERT_KINDS = new Set<string>(["instance_conflict", "source_changed", "clock_offset", "rate_limited", "lane_conflict", "dead_letter",
   "backlog_full", "unrouted_hook", "delivery_waiting", "subscriber_lagging", "job_failed", "job_unnoticed", "connection", "engine_fallback", "draft_stashed",
-  "rollout_halted", "update_rolled_back", "update_rollback_failed", "update_skew_blocked", "journal_unreadable"] satisfies AlertKind[]);
+  "rollout_halted", "update_rolled_back", "update_rollback_failed", "update_skew_blocked", "journal_unreadable", "record_keyring_missing"] satisfies AlertKind[]);
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 // A store sequence as the fleet passes it on, or null: absent, null, or not a count (never guessed at).

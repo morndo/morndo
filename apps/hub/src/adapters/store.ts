@@ -1,11 +1,14 @@
 // SQLite adapter for the Access context (ADR-0005). The domain never sees SQL; this maps rows to domain values.
 import Database from "better-sqlite3";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync, statSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { assertLocalDisk } from "@morndo/service-kit";
 import { log } from "./log.ts";
 import { migrate } from "./migrations.ts";
+import { Keyring } from "./record-keys.ts";
+import { SealError, Sealer } from "./record-seal.ts";
+import { sealHead, sealMessage } from "./comment-seal.ts";
 import { FINAL_DELIVERY_STATES, type DeliveryState } from "@morndo/protocol";
 import {
   endpointId, pairingTokenId, sessionId, REF_STATES, START_RECORD_HOLD_MS, RECORD_CONFLICT_MS,
@@ -112,10 +115,18 @@ type ManagerDeliverySql = {
 };
 const managerRetry = (v: string | null | undefined): ManagerRetry | null =>
   v === "unstored" || v === "maybe" || v === "session" ? v : null;
-const managerDeliveryRow = (r: ManagerDeliverySql): ManagerDeliveryRow => ({
+// A delivery's text as the queue sends it: opened, and null when it cannot be (a key this hub does not have, a value that was
+// changed): never the notice, which must not be sent to anyone.
+const deliveryContext = (id: string) => ({ table: "manager_deliveries", row: id, column: "body" });
+function deliveryText(r: { delivery_id: string; body?: string | null }, seals: Sealer): string | null {
+  if (r.body == null) return null;
+  try { return seals.open(r.body, deliveryContext(r.delivery_id)); }
+  catch (e) { if (e instanceof SealError) return null; throw e; }
+}
+const managerDeliveryRow = (r: ManagerDeliverySql, seals: Sealer): ManagerDeliveryRow => ({
   deliveryId: r.delivery_id, kind: r.kind, escalationId: r.escalation_id, ask: r.ask, choice: r.choice, endpointId: r.endpoint_id,
   sessionId: r.session_id, requestId: r.request_id, queuedAt: r.queued_at, state: r.state, updatedAt: r.updated_at,
-  body: r.body ?? null, retry: managerRetry(r.retry), ttlMs: r.ttl_ms ?? null,
+  body: deliveryText(r, seals), retry: managerRetry(r.retry), ttlMs: r.ttl_ms ?? null,
   ...(r.comment_target != null ? { commentTarget: r.comment_target } : {}),
 });
 const OPEN_STATES = "('sending', 'queued', 'typed', 'held')";
@@ -139,6 +150,27 @@ function fileIdentity(path: string): string {
 // The inode of a recorded identity ("<device>:<inode>"): the part compared.
 const inodeOf = (identity: string): string => identity.slice(identity.lastIndexOf(":") + 1);
 
+const SEALED_MARK = "record.sealed-earlier-rows";      // the one-time sealing of an earlier build's rows is done
+const VACUUM_DUE = "record.vacuum-due";                // text was blanked and the file is not yet rewritten, so free pages may hold it
+const KEY_IDS = "record.key-ids";                      // the ids of the keys the sealed values name
+const memory = new Map<string, Keyring>();
+function memoryKeys(dataDir: string): Keyring {
+  const at = resolve(dataDir);
+  let ring = memory.get(at);
+  if (!ring) { ring = Keyring.inMemory(); memory.set(at, ring); }
+  return ring;
+}
+
+/** The database was made by an unreleased build of the record (migration 36 without the `sealed` column). Said as one line. */
+export class UnreleasedRecordBuild extends Error {
+  readonly file: string;
+  constructor(file: string) {
+    super(`${file} was made by an unreleased build of the record (its chat tables lack the sealed mark): this hub will not guess at it. Start from a copy of the database made before that build ran.`);
+    this.name = "UnreleasedRecordBuild";
+    this.file = file;
+  }
+}
+
 export class Store {
   readonly db: Database.Database;
   // This database file's store (RL10, §11.5), as the row beside it holds it: renewed whenever the file's inode isn't
@@ -146,7 +178,17 @@ export class Store {
   // old one typed stay uncertain on the devices that saw it. Every API answer names it (Morndo-Store).
   readonly storeId: string;
 
-  constructor(dataDir: string) {
+  // Seals the record's text (ADR-0047). Without `keys` (tests, a tool that writes no text) the keys live in memory, shared by
+  // every Store of the same directory in this process; the hub's own start passes the keyring file.
+  readonly seals: Sealer;
+  // The keyring was missing while sealed text exists: this start made a new key, and the old text reads as sealed with a
+  // key this hub does not have until the old keyring is put back (H36).
+  readonly keyringLost: boolean;
+  /** Where the keyring is (null: the keys live in memory). */
+  readonly keyringPath: string | null;
+  readonly #keyIds = new Set<string>();                  // key ids this store knows are written to the settings row
+
+  constructor(dataDir: string, options: { keys?: Keyring } = {}) {
     assertLocalDisk(dataDir);                            // before anything is created: a missing dir is judged by its parent
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     const path = join(dataDir, "morndo.db");
@@ -158,13 +200,137 @@ export class Store {
     // never corrupt (https://www.sqlite.org/pragma.html#pragma_synchronous); fleet core §16.4.
     this.db.pragma("synchronous = NORMAL");
     this.db.pragma("foreign_keys = ON");
+    const keys = options.keys ?? memoryKeys(dataDir);
+    this.keyringPath = keys.path;
+    this.seals = new Sealer(keys, id => this.#noteKeyId(id));
     try {
+      const fresh = (this.db.prepare("SELECT count(*) AS n FROM sqlite_master").get() as { n: number }).n === 0;
       migrate(this.db);                                  // numbered migrations (migrations.ts); refuses a newer database
+      for (const t of ["cockpit_comments", "cockpit_comment_messages", "manager_deliveries"]) {
+        if (!(this.db.prepare(`SELECT count(*) AS n FROM pragma_table_info('${t}') WHERE name = 'sealed'`).get() as { n: number }).n) throw new UnreleasedRecordBuild(path);
+      }
+      // While sealed values name a key id the keyring lacks, every start says so (H36): the ids in use are one settings row.
+      this.learnKeyIds();
+      const missing = this.keyIdsInUse().filter(id => !keys.has(id));
+      this.keyringLost = keys.path !== null && missing.length > 0;
+      if (this.keyringLost) log.warn(`the keyring ${keys.path} is missing a key its sealed text needs: this start uses ${keys.created ? "a new key" : "the keys it has"}; the old text reads as sealed with a key this hub does not have until the old keys are added: run "morndo keyring add <the old keyring file>" on this machine, then restart the hub (the old file must not overwrite ${keys.path}: text sealed since is under the new key)`);
+      this.guardRecord();
+      this.sealEarlierRows(fresh);
       this.mendStateChangedAt();
       this.sealFinalManagerDeliveries();
       this.storeId = this.storeOfThisFile(path);
     }
     catch (e) { this.db.close(); throw e; }
+  }
+
+  // The ids of the keys the sealed values name, kept in one settings row so a start can read them cheaply. A seal under a key
+  // not yet there adds it. Not remembered while a transaction is open: it may be rolled back, and the next seal writes it again.
+  private keyIdsInUse(): string[] { return this.setting<string[]>(KEY_IDS) ?? []; }
+  #noteKeyId(id: string): void {
+    if (this.#keyIds.has(id)) return;
+    const ids = this.keyIdsInUse();
+    if (!ids.includes(id)) this.saveSetting(KEY_IDS, [...ids, id]);
+    if (!this.db.inTransaction) this.#keyIds.add(id);
+  }
+
+  // The record's lines are append-only: only `undone` ever changes, and nothing is deleted (C12, H38). A trigger is not
+  // allowed in an additive migration (migration-lint), so it is made here, at every start; an older build never touches
+  // the table, so the guard costs it nothing.
+  private guardRecord(): void {
+    this.db.exec(`
+CREATE TRIGGER IF NOT EXISTS record_entries_no_rewrite BEFORE UPDATE ON record_entries
+        WHEN NEW.seq IS NOT OLD.seq OR NEW.id IS NOT OLD.id OR NEW.at IS NOT OLD.at OR NEW.topic IS NOT OLD.topic OR NEW.lane IS NOT OLD.lane
+          OR NEW.actor_kind IS NOT OLD.actor_kind OR NEW.actor_id IS NOT OLD.actor_id OR NEW.actor_name IS NOT OLD.actor_name OR NEW.kind IS NOT OLD.kind
+          OR NEW.decision IS NOT OLD.decision OR NEW.sent_outside IS NOT OLD.sent_outside OR NEW.undoable IS NOT OLD.undoable OR NEW.count IS NOT OLD.count
+          OR NEW.samples IS NOT OLD.samples OR NEW.decision_id IS NOT OLD.decision_id OR NEW.check_id IS NOT OLD.check_id OR NEW.text IS NOT OLD.text
+        BEGIN SELECT RAISE(ABORT, 'record_entries is append-only: only undone changes'); END;
+CREATE TRIGGER IF NOT EXISTS record_entries_no_delete BEFORE DELETE ON record_entries
+        BEGIN SELECT RAISE(ABORT, 'record_entries is append-only: nothing is dropped'); END;
+-- A delivery's text rewritten by a build that does not know \`sealed\` (a retry after a rollback) leaves the flag as it was; this build
+-- flips it between 1 and 2 whenever it writes the text, so a text written without that flip is marked unsealed (0) and the
+-- next start seals it. Any value but 0 means sealed.
+CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF body ON manager_deliveries
+        WHEN NEW.body IS NOT NULL AND NEW.body IS NOT OLD.body AND NEW.sealed = OLD.sealed
+        BEGIN UPDATE manager_deliveries SET sealed = 0 WHERE delivery_id = NEW.delivery_id; END;
+    `);
+  }
+
+  // A database a build wrote before the ids were kept (never released) still names its keys in the record's lines, which are
+  // all sealed: read them once from there. Nothing is guessed from how a comment's or a delivery's text looks.
+  private learnKeyIds(): void {
+    if (this.setting<string[]>(KEY_IDS) !== null) return;
+    const ids = new Set<string>();
+    for (const r of this.db.prepare("SELECT DISTINCT text FROM record_entries").pluck().all() as string[]) {
+      const id = /^s1\.([A-Za-z0-9_-]+)\./.exec(r)?.[1];
+      if (id) ids.add(id);
+    }
+    if (ids.size > 0) this.saveSetting(KEY_IDS, [...ids]);
+  }
+
+  // Rows a build before this one wrote in the clear (comment text, a comment's quote, pending delivery text) are sealed, and the
+  // plaintext blanked, at every start. Whether a row is sealed is the row's own `sealed` flag (0 until sealed; a build that
+  // does not know the column inserts at 0, so a rollback's writes are found), never a guess from how its text looks: every
+  // value this build writes is sealed on the way in with the flag set. The earlier build's plain sha256 hashes (the reply dedupe,
+  // a saved comment command) are kept as HMACs of themselves (Sealer.earlier; a hash already kept has its own tag), and a
+  // delivered message's digest once. When the pass blanked text the file is rewritten (VACUUM), so text an earlier build had
+  // freed is not left in its free pages, and the log is truncated (H37): a start that stopped between the two finishes it. A
+  // database this build made, and one that never held the text (v0.4.0's), is not rewritten.
+  private sealEarlierRows(fresh: boolean): void {
+    const db = this.db;
+    const seals = this.seals;
+    if (fresh) { this.saveSetting(SEALED_MARK, true); return; }
+    const work: (() => void)[] = [];
+    let blanked = false;
+    const rows = <T>(sql: string) => db.prepare(sql).all() as T[];
+    const head = db.prepare("UPDATE cockpit_comments SET body = ?, sealed = 1 WHERE id = ?");
+    for (const r of rows<{ id: string; body: string }>("SELECT id, body FROM cockpit_comments WHERE sealed = 0")) {
+      const sealed = sealHead(r.body, r.id, seals);
+      if (sealed !== r.body) blanked = true;
+      work.push(() => head.run(sealed, r.id));
+    }
+    const message = db.prepare("UPDATE cockpit_comment_messages SET body = ?, sealed = 1 WHERE id = ?");
+    for (const r of rows<{ id: string; body: string }>("SELECT id, body FROM cockpit_comment_messages WHERE sealed = 0")) {
+      const sealed = sealMessage(r.body, r.id, seals);
+      if (sealed !== r.body) blanked = true;
+      work.push(() => message.run(sealed, r.id));
+    }
+    const delivery = db.prepare("UPDATE manager_deliveries SET body = ?, sealed = 1 WHERE delivery_id = ?");
+    for (const r of rows<{ delivery_id: string; body: string | null; body_len: number | null }>("SELECT delivery_id, body, body_len FROM manager_deliveries WHERE sealed = 0")) {
+      if (r.body !== null || r.body_len != null) blanked = true;   // text it held (still there, or cleared with its length kept): its pages may hold it; a row that never had text does not
+      work.push(() => delivery.run(r.body === null ? null : seals.seal(r.body, deliveryContext(r.delivery_id)), r.delivery_id));
+    }
+    const keep = (table: string, column: string, where: string) => {
+      const found = rows<{ id: number; value: string }>(`SELECT rowid AS id, ${column} AS value FROM ${table} WHERE ${column} IS NOT NULL AND ${where}`);
+      const update = db.prepare(`UPDATE ${table} SET ${column} = ? WHERE rowid = ?`);
+      for (const r of found) work.push(() => update.run(seals.earlier(r.value), r.id));
+    };
+    keep("cockpit_comment_replies", "fingerprint", "fingerprint NOT LIKE 'm1:%' AND fingerprint NOT LIKE 'l1:%'");
+    keep("cockpit_comment_commands", "fingerprint", "fingerprint NOT LIKE 'm1:%' AND fingerprint NOT LIKE 'l1:%'");
+    // A delivered message's digest says by its own form which it is: `m1:` is this build's, `l1:` a plain one already converted,
+    // and a bare 64-hex is a plain sha256 an earlier build (or main, after a rollback) wrote. Every start converts the bare ones.
+    const digest = db.prepare("UPDATE manager_deliveries SET body_digest = ? WHERE delivery_id = ?");
+    for (const r of rows<{ delivery_id: string; body_digest: string }>("SELECT delivery_id, body_digest FROM manager_deliveries WHERE body_digest IS NOT NULL AND body_digest NOT LIKE 'm1:%' AND body_digest NOT LIKE 'l1:%'")) {
+      work.push(() => digest.run(seals.earlier(r.body_digest), r.delivery_id));
+    }
+    const digestsDone = this.setting<boolean>(SEALED_MARK) === true;
+    if (work.length > 0 || !digestsDone) {
+      const secure = db.pragma("secure_delete", { simple: true }) as number;
+      db.pragma("secure_delete = ON");
+      try {
+        db.transaction(() => {
+          for (const f of work) f();
+          if (blanked) this.saveSetting(VACUUM_DUE, true);
+          if (!digestsDone) this.saveSetting(SEALED_MARK, true);
+        }).immediate();
+      } finally {
+        db.pragma(`secure_delete = ${secure}`);
+      }
+    }
+    if (this.setting<boolean>(VACUUM_DUE) === true) {
+      db.exec("VACUUM");                                 // rewrites every page: free pages hold no earlier text afterwards
+      db.pragma("wal_checkpoint(TRUNCATE)");
+      this.saveSetting(VACUUM_DUE, false);
+    }
   }
 
   // The store this file answers for: the row's, or, when the file's inode isn't the one recorded with it, a new one
@@ -269,13 +435,13 @@ export class Store {
   // changes nothing: the row of its first attempt stands.
   saveManagerDelivery(r: ManagerDeliveryRow) {
     // ON CONFLICT, not OR IGNORE: that would also swallow a CHECK on a kind or a state this table doesn't know.
-    this.db.prepare(`INSERT INTO manager_deliveries (delivery_id, kind, escalation_id, ask, choice, endpoint_id, session_id, request_id, queued_at, state, updated_at, body, retry, ttl_ms, comment_target)
-      VALUES (@deliveryId, @kind, @escalationId, @ask, @choice, @endpointId, @sessionId, @requestId, @queuedAt, @state, @updatedAt, @body, @retry, @ttlMs, @commentTarget)
-      ON CONFLICT(delivery_id) DO NOTHING`).run({ ...r, body: r.body ?? null, retry: r.retry ?? null, ttlMs: r.ttlMs ?? null, commentTarget: r.commentTarget ?? null });
+    this.db.prepare(`INSERT INTO manager_deliveries (delivery_id, kind, escalation_id, ask, choice, endpoint_id, session_id, request_id, queued_at, state, updated_at, body, retry, ttl_ms, comment_target, sealed)
+      VALUES (@deliveryId, @kind, @escalationId, @ask, @choice, @endpointId, @sessionId, @requestId, @queuedAt, @state, @updatedAt, @body, @retry, @ttlMs, @commentTarget, 1)
+      ON CONFLICT(delivery_id) DO NOTHING`).run({ ...r, body: r.body == null ? null : this.seals.seal(r.body, deliveryContext(r.deliveryId)), retry: r.retry ?? null, ttlMs: r.ttlMs ?? null, commentTarget: r.commentTarget ?? null });
   }
   // What a later process needs to send this id again, or to know the session already has it.
   setManagerDeliveryRetry(id: string, retry: ManagerRetry | null, body: string | null, ttlMs: number | null) {
-    this.db.prepare("UPDATE manager_deliveries SET body = ?, retry = ?, ttl_ms = ? WHERE delivery_id = ?").run(body, retry, ttlMs, id);
+    this.db.prepare("UPDATE manager_deliveries SET body = ?, retry = ?, ttl_ms = ?, sealed = CASE sealed WHEN 1 THEN 2 ELSE 1 END WHERE delivery_id = ?").run(body == null ? null : this.seals.seal(body, deliveryContext(id)), retry, ttlMs, id);
   }
   bindManagerComment(id: string, target: string): void {
     this.db.prepare("UPDATE manager_deliveries SET comment_target = ? WHERE delivery_id = ? AND comment_target = 'unbound'").run(target, id);
@@ -285,20 +451,20 @@ export class Store {
   }
   managerDelivery(id: string): ManagerDeliveryRow | null {
     const r = this.db.prepare("SELECT * FROM manager_deliveries WHERE delivery_id = ?").get(id) as ManagerDeliverySql | undefined;
-    return r ? managerDeliveryRow(r) : null;
+    return r ? managerDeliveryRow(r, this.seals) : null;
   }
   // The latest delivery a request made (an answer, or a message).
   managerDeliveryOfRequest(endpointId: string, requestId: string): ManagerDeliveryRow | null {
     const r = this.db.prepare("SELECT * FROM manager_deliveries WHERE endpoint_id = ? AND request_id = ? ORDER BY queued_at DESC, length(delivery_id) DESC, delivery_id DESC LIMIT 1")
       .get(endpointId, requestId) as ManagerDeliverySql | undefined;
-    return r ? managerDeliveryRow(r) : null;
+    return r ? managerDeliveryRow(r, this.seals) : null;
   }
   // The delivery of the answer whose Decision was taken at `queuedAt`.
   answerDelivery(escalationId: string, queuedAt: number): ManagerDeliveryRow | null {
     // The latest attempt: of ids that share a key, the longer suffix is the higher number ("~10" after "~9"; review #12).
     const r = this.db.prepare("SELECT * FROM manager_deliveries WHERE kind = 'answer' AND escalation_id = ? AND queued_at = ? ORDER BY length(delivery_id) DESC, delivery_id DESC LIMIT 1")
       .get(escalationId, queuedAt) as ManagerDeliverySql | undefined;
-    return r ? managerDeliveryRow(r) : null;
+    return r ? managerDeliveryRow(r, this.seals) : null;
   }
   // Every delivery under one key: the key itself, then "<key>~2", "<key>~3" … (manager-queue.ts idFor), oldest first.
   // SQLite's substr counts characters, so the prefix is counted in code points.
@@ -306,23 +472,23 @@ export class Store {
     const again = `${base}~`;
     return (this.db.prepare("SELECT * FROM manager_deliveries WHERE delivery_id = ? OR substr(delivery_id, 1, ?) = ? ORDER BY queued_at, delivery_id")
       // oxlint-disable-next-line typescript/no-misused-spread -- code points on purpose: SQLite's substr counts them (above)
-      .all(base, [...again].length, again) as ManagerDeliverySql[]).map(managerDeliveryRow);
+      .all(base, [...again].length, again) as ManagerDeliverySql[]).map(r => managerDeliveryRow(r, this.seals));
   }
   // Every delivery whose id starts with `prefix` (the answers to one ask: "hub:answer:<id>:<ask>:"), oldest first.
   managerDeliveriesWithPrefix(prefix: string): ManagerDeliveryRow[] {
     return (this.db.prepare("SELECT * FROM manager_deliveries WHERE substr(delivery_id, 1, ?) = ? ORDER BY queued_at, delivery_id")
       // oxlint-disable-next-line typescript/no-misused-spread -- code points on purpose: SQLite's substr counts them (above)
-      .all([...prefix].length, prefix) as ManagerDeliverySql[]).map(managerDeliveryRow);
+      .all([...prefix].length, prefix) as ManagerDeliverySql[]).map(r => managerDeliveryRow(r, this.seals));
   }
   // The deliveries not final yet: still to be followed.
   openManagerDeliveries(): ManagerDeliveryRow[] {
     return (this.db.prepare(`SELECT * FROM manager_deliveries WHERE state IN ${OPEN_STATES} ORDER BY queued_at, delivery_id`).all() as ManagerDeliverySql[])
-      .map(managerDeliveryRow);
+      .map(r => managerDeliveryRow(r, this.seals));
   }
   // One device's messages to the manager changed since `since`, oldest first.
   commandDeliveriesOf(endpointId: string, since: number): ManagerDeliveryRow[] {
     return (this.db.prepare("SELECT * FROM manager_deliveries WHERE kind = 'command' AND endpoint_id = ? AND updated_at >= ? ORDER BY queued_at, delivery_id")
-      .all(endpointId, since) as ManagerDeliverySql[]).map(managerDeliveryRow);
+      .all(endpointId, since) as ManagerDeliverySql[]).map(r => managerDeliveryRow(r, this.seals));
   }
   setManagerDeliveryState(id: string, state: ManagerDeliveryState, at: number) {
     // Any final state (delivered, uncertain, given up): the row keeps the text's length and hash, and the text itself goes.
@@ -330,7 +496,7 @@ export class Store {
       const row = this.managerDelivery(id);
       if (row?.body) {
         const length = row.body.length;
-        const digest = createHash("sha256").update(row.body).digest("hex");
+        const digest = `m1:${this.seals.hmac(row.body, "delivered")}`;
         this.db.prepare("UPDATE manager_deliveries SET state = ?, updated_at = ?, body = NULL, body_len = ?, body_digest = ? WHERE delivery_id = ?")
           .run(state, at, length, digest, id);
         return;
@@ -344,8 +510,11 @@ export class Store {
     const finals = [...FINAL_DELIVERY_STATES];
     const rows = this.db.prepare(`SELECT delivery_id, body FROM manager_deliveries WHERE body IS NOT NULL AND state IN (${finals.map(() => "?").join(",")})`)
       .all(...finals) as { delivery_id: string; body: string }[];
-    const seal = this.db.prepare("UPDATE manager_deliveries SET body = NULL, body_len = ?, body_digest = ? WHERE delivery_id = ?");
-    for (const r of rows) seal.run(r.body.length, createHash("sha256").update(r.body).digest("hex"), r.delivery_id);
+    const clear = this.db.prepare("UPDATE manager_deliveries SET body = NULL, body_len = ?, body_digest = ? WHERE delivery_id = ?");
+    for (const r of rows) {
+      const text = deliveryText(r, this.seals);                     // null: sealed with a key this hub does not have, so no length or hash to keep
+      clear.run(text?.length ?? null, text === null ? null : `m1:${this.seals.hmac(text, "delivered")}`, r.delivery_id);
+    }
   }
   dropManagerDelivery(id: string) { this.db.prepare("DELETE FROM manager_deliveries WHERE delivery_id = ?").run(id); }
   // Rows last changed before `before` (the node keeps a final delivery 7 days, spec §4.3; the hub keeps its row as long).

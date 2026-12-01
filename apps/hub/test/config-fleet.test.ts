@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { fleetSocketOk, loadConfig } from "../src/config.ts";
+import { testKeyring } from "./helpers/keyring.ts";
 
 let dir: string | null = null;
 afterEach(() => { if (dir) rmSync(dir, { recursive: true, force: true }); dir = null; });
@@ -29,7 +30,7 @@ describe("MORNDO_FLEET_SOCKET", () => {
     dir = mkdtempSync(join(tmpdir(), "morndo-fleet-socket-"));
     const main = join(import.meta.dirname, "../src/main.ts");
     // Port 0: were serve ever to get past the check, it would listen on a free port, never the hub's own.
-    const env: NodeJS.ProcessEnv = { ...process.env, MORNDO_HOME: dir, MORNDO_PORT: "0", MORNDO_TMUX_SOCKET: "morndo-test-none", MORNDO_FLEET_SOCKET: "fleet.sock" };
+    const env: NodeJS.ProcessEnv = { ...process.env, MORNDO_HOME: dir, MORNDO_RECORD_KEYS: testKeyring(), MORNDO_PORT: "0", MORNDO_TMUX_SOCKET: "morndo-test-none", MORNDO_FLEET_SOCKET: "fleet.sock" };
     delete env.MORNDO_PUSH_CONTACT;
     const serve = spawnSync(process.execPath, ["--no-warnings", main, "serve"], { env, encoding: "utf8", timeout: 20_000 });
     expect(serve.status, serve.stderr).toBe(78);                                       // EX_CONFIG: a setting to fix, not a restart
