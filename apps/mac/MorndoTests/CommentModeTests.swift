@@ -241,6 +241,19 @@ struct CommentModelTests {
         #expect(!comments.escape(), "nothing left to close")
     }
 
+    @Test func cOnAPageWithNothingToCommentOnDoesNothing() {
+        let comments = CommentModel(hub: MockHub())
+        comments.source = CommentSource(page: page, name: "Empty", spots: [], recipients: [CommentAnchors.manager])
+        comments.toggle(byKey: true, firstInView: nil)
+        #expect(!comments.on, "no mode on a page with no targets")
+        #expect(comments.keyed == nil)
+        let other = model(MockHub())
+        other.toggle(byKey: true, firstInView: "section.deals")
+        #expect(other.on, "everywhere else C works")
+        other.toggle(byKey: true, firstInView: nil)
+        #expect(!other.on, "and turns the mode off again")
+    }
+
     @Test func theKeyboardLandsOnTheFirstThingInViewAndTabGoesFromItemToItem() {
         let comments = model(MockHub())
         comments.toggle(byKey: true, firstInView: "section.deals")
