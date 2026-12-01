@@ -526,14 +526,41 @@ final class LaneModel {
         }
     }
 
-    func send() async {
-        guard canType, let session = view?.session?.sessionId, let relay, let text = draft.begin() else { return }
-        if isOffline { draft.finish(text, succeeded: false); return }
+    func send(again: Bool = false) async {
+        guard canType, let session = view?.session?.sessionId, let relay else { return }
+        if again && (!draft.failed || draft.failedWithEdits) { return }
+        let retry = again ? draft.retryKey.flatMap { $0.sessionID == session ? $0 : nil } : nil
+        if again && draft.outcome == .maybe && retry == nil {
+            draft.blockRetry()
+            return
+        }
+        guard let text = draft.begin() else { return }
+        if isOffline {
+            draft.finish(text, succeeded: false, outcome: retry == nil ? .refused : .maybe, retryKey: retry)
+            return
+        }
+        let key = retry?.value ?? UUID().uuidString
+        let params = SessionAPI.SendParams(sessionId: session, text: text)
         do {
-            _ = try await relay.call("session.send", SessionAPI.SendParams(sessionId: session, text: text))
+            if let retry {
+                _ = try await relay.call("session.send", params, key: retry.value)
+            } else {
+                _ = try await relay.sendNewMessage(params, key: key)
+            }
             draft.finish(text, succeeded: true)
         } catch {
-            draft.finish(text, succeeded: false, outcome: Self.sendOutcome(for: error))
+            // A refusal of this retry leaves the original attempt in doubt.
+            let outcome = retry == nil ? Self.sendOutcome(for: error) : .maybe
+            let keptKey: LaneDraft.RetryKey?
+            if case SessionRelayError.UnkeyedSendUncertain = error {
+                keptKey = nil
+            } else {
+                keptKey = outcome == .maybe ? LaneDraft.RetryKey(sessionID: session, value: key) : nil
+            }
+            let retryBlocked: Bool
+            if case SessionRelayError.KeyedCallsUnsupported = error { retryBlocked = true }
+            else { retryBlocked = false }
+            draft.finish(text, succeeded: false, outcome: outcome, retryKey: keptKey, retryBlocked: retryBlocked)
             if case HubFailure.stepUp = error { failure = Self.words(error, "") }
         }
     }
@@ -543,7 +570,7 @@ final class LaneModel {
     /// a bad request never reached it.
     nonisolated static func sendOutcome(for error: any Error) -> SendOutcome {
         switch error {
-        case SessionRelayError.Disconnected, SessionRelayError.InvalidResponse:
+        case SessionRelayError.Disconnected, SessionRelayError.InvalidResponse, SessionRelayError.UnkeyedSendUncertain:
             return .maybe
         case SessionRelayError.Rpc(let code, let message) where code == -32000 && message.contains("may have done this"):
             return .maybe

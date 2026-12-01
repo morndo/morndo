@@ -8,9 +8,8 @@
 // - Events go out as the protocol's envelope, {sessionId, seq, at, event}; a subscribe with fromSeq is a replay from
 //   what the hub holds, else a snapshot (R1b; session-follow.ts). Subscribing again on the same socket ends the
 //   earlier subscription.
-// - A write the fleet keys carries relay:<session>:<connection>:<request id> (R1a, round 05's ruling): a client's
-//   retry of one request on one connection is one op; another connection is another key, and a write left unanswered
-//   stays "maybe" for the person to retry.
+// - Automatic request IDs are scoped to this connection (R1a). A caller that supplies an idempotencyKey can recover
+//   the same write on another connection, so its fleet key is scoped to the session.
 // - Every op that acts passes the step-up rule POST /actions applies, terminal input under the terminal's 5-minute
 //   window (R1c); the caller's device session is checked on every message and at every ping, and one that expired,
 //   signed out or was revoked closes the socket 4401. A client that misses a ping is dropped.
@@ -60,6 +59,12 @@ export function requestPart(id: unknown): string {
 /** A relay write's fleet key (R1a, round 05's ruling): relay:<session id>:<connection id>:<request id>. */
 export function relayKey(sessionId: string, connection: string, id: unknown): string {
   return `relay:${sessionId}:${connection}:${requestPart(id)}`;
+}
+
+function retryKey(sessionId: string, key: string): string {
+  if (/^[\x21-\x7e]{1,64}$/.test(key)) return `relayretry:${sessionId}:${key}`;
+  // Keep the digests in their own namespace so a caller's literal key cannot alias one.
+  return `relayretryhash:${sessionId}:${requestPart(key)}`;
 }
 
 export type RelayCaller = {
@@ -190,9 +195,17 @@ export function relayCockpitSessions(ws: WebSocket, o: RelayOptions): { close(co
 
   const forward = (from: SessionLanes, id: unknown, hasId: boolean, method: string, sessionId: string, node: string, params: Record<string, unknown>) => {
     if (inFlight >= MAX_IN_FLIGHT) { if (hasId) fail(id, -32603, "Too many outstanding session calls."); return; }
+    const keyed = KEYED.has(method);
+    const { idempotencyKey, ...args } = params;
+    if (keyed && idempotencyKey !== undefined && typeof idempotencyKey !== "string") {
+      if (hasId) fail(id, -32602, "idempotencyKey must be a string.");
+      return;
+    }
+    const key = !keyed ? undefined
+      : typeof idempotencyKey === "string" ? retryKey(sessionId, idempotencyKey)
+      : relayKey(sessionId, connection, hasId ? id : undefined);
     inFlight += 1;
-    const key = KEYED.has(method) ? relayKey(sessionId, connection, hasId ? id : undefined) : undefined;
-    void from.op(node, method, params, { ...(key === undefined ? {} : { key }), timeoutMs: OP_TIMEOUT_MS }).then((out: OpOutcome) => {
+    void from.op(node, method, args, { ...(key === undefined ? {} : { key }), timeoutMs: OP_TIMEOUT_MS }).then((out: OpOutcome) => {
       inFlight -= 1;
       if (closed) return;
       // R3: the lane may have left while the op was out. Its answer is not delivered as data.
@@ -284,7 +297,7 @@ export function relayCockpitSessions(ws: WebSocket, o: RelayOptions): { close(co
         if (closed) return false;
         if (!up) { state = "refused"; error(NO_HOST, "No session host is connected."); return false; }
         state = "ready";
-        if (hasId) reply(id, { protocolVersion: "1.0", engines: ["claude", "pty"], server: { name: "Morndo", version: o.version } });
+        if (hasId) reply(id, { protocolVersion: "1.0", idempotencyKeys: true, engines: ["claude", "pty"], server: { name: "Morndo", version: o.version } });
         return true;
       }, () => { state = "refused"; error(NO_HOST, "No session host is connected."); return false; });
       return;

@@ -1,8 +1,112 @@
 import Foundation
+import MorndoCore
 import Testing
 @testable import Morndo
 
 struct LaneModelTests {
+    @Test(arguments: [
+        SessionRelayError.Disconnected,
+        .Rpc(code: -32000, message: "The session host may have done this and did not say."),
+    ])
+    @MainActor func sendAgainReusesTheUncertainKey(_ uncertainty: SessionRelayError) async throws {
+        let relay = SendRecordingRelay(uncertainty: uncertainty)
+        let lane = try await attachedLane(relay: relay)
+        defer { lane.close() }
+
+        lane.draft.text = "Save the orchard note"
+        await lane.send()
+        #expect(lane.draft.retryLabel == "Send again")
+        await lane.send(again: true) // This retry is refused before it runs, and the original send is still in doubt.
+        #expect(lane.draft.retryLabel == "Send again")
+        await lane.send(again: true)
+        #expect(lane.draft.text.isEmpty)
+        lane.draft.text = "Save the orchard note"
+        await lane.send()
+
+        let keys = await relay.keys
+        try #require(keys.count == 4)
+        let first = try #require(keys[0])
+        #expect(keys[1] == first)
+        #expect(keys[2] == first)
+        let fresh = try #require(keys[3])
+        #expect(fresh != first)
+    }
+
+    @Test @MainActor func aNewMessageToAnOlderHubSendsWithoutAWarning() async throws {
+        let relay = OlderSendRelay()
+        let signedIn = SignedInLaneRelay(base: relay, events: HubAuthEvents(signedOut: {}, stepUp: {}))
+        let lane = try await attachedLane(relay: signedIn)
+        defer { lane.close() }
+        lane.draft.text = "Save the orchard note"
+
+        await lane.send()
+        #expect(await relay.sentKeys == [nil])
+        #expect(lane.draft.text.isEmpty)
+        #expect(lane.draft.notice == nil)
+        #expect(lane.failure == nil)
+    }
+
+    @Test @MainActor func sendAgainToAnOlderHubKeepsTheWordsAndExplainsWhatToDo() async throws {
+        let relay = OlderSendRelay(startKeyed: true)
+        let lane = try await attachedLane(relay: relay)
+        defer { lane.close() }
+        lane.draft.text = "Save the orchard note"
+
+        await lane.send()
+        await lane.send(again: true)
+
+        let keys = await relay.sentKeys
+        try #require(keys.count == 1)
+        #expect(keys[0] != nil)
+        #expect(lane.draft.notice == "The hub cannot confirm whether the first try arrived. Look at the conversation. Update the hub to make Send again safe.")
+        #expect(lane.draft.text == "Save the orchard note")
+
+        await lane.send()
+        #expect(await relay.sentKeys == [keys[0], nil])
+        #expect(lane.draft.text.isEmpty)
+        #expect(lane.draft.notice == nil)
+    }
+
+    @Test @MainActor func upgradingTheHubDoesNotMakeAnUnkeyedFirstSendReplayable() async throws {
+        let relay = OlderSendRelay(loseUnkeyedReply: true)
+        let lane = try await attachedLane(relay: relay)
+        defer { lane.close() }
+        lane.draft.text = "Save the orchard note"
+
+        await lane.send()
+        await lane.send(again: true)
+        #expect(await relay.sentKeys == [nil])
+        #expect(lane.draft.text == "Save the orchard note")
+        #expect(lane.draft.notice?.contains("safe for future sends") == true)
+
+        await relay.upgrade()
+        await lane.send(again: true)
+
+        #expect(await relay.sentKeys == [nil])
+        #expect(lane.draft.text == "Save the orchard note")
+        #expect(lane.draft.notice?.contains("safe for future sends") == true)
+
+        await lane.send()
+        let keys = await relay.sentKeys
+        try #require(keys.count == 2)
+        #expect(keys[1] != nil)
+        #expect(lane.draft.notice == nil)
+    }
+
+    @MainActor private func attachedLane(relay: any LaneRelay) async throws -> LaneModel {
+        let hub = MockHub(["/lanes/lane-orchard-call": "lane-session"])
+        hub.laneRelay = relay
+        let lane = LaneModel(hub: hub, id: "lane-orchard-call")
+        await lane.load()
+        let receive = try #require(hub.laneReceiver)
+        receive(.state(.connected))
+        let snapshot = try JSONDecoder().decode(SessionAPI.SessionSnapshot.self, from: Data("""
+        {"items":[],"pendingActions":[],"session":{"createdAt":"2026-01-01T00:00:00.000Z","cwd":"/example/orchard","engine":"claude","lastSeq":1,"pendingActions":0,"sessionId":"session-orchard","state":"idle","title":"Orchard notes"}}
+        """.utf8))
+        receive(.snapshot("session-orchard", snapshot))
+        return lane
+    }
+
     @Test func replayAndCompletionKeepOneTranscriptEntry() throws {
         var transcript = LaneTranscript()
         let started = SessionAPI.Event.itemStarted(.init(itemId: "item-plum", kind: .assistant))
@@ -144,8 +248,80 @@ struct LaneModelTests {
         #expect(draft.text == "second")
         #expect(draft.failed == false)
     }
+
+    @Test func aSendThatFailsAfterEditingKeepsTheNewDraftAndReportsTheFailure() {
+        var draft = LaneDraft()
+        draft.text = "Save the orchard note"
+        let sent = draft.begin()
+        draft.text = "Reserve the small room"
+        draft.finish(sent, succeeded: false, outcome: .maybe,
+                     retryKey: .init(sessionID: "session-orchard", value: "orchard-send"))
+
+        #expect(draft.failedWithEdits)
+        #expect(draft.notice == "The previous message may have gone out. Check the conversation.")
+        #expect(draft.retryKey == nil)
+        draft.dismiss()
+        #expect(draft.text == "Reserve the small room")
+        #expect(draft.notice == nil)
+    }
 }
 
 private final class SeenLane {
     var lane: LaneModel?
+}
+
+private actor SendRecordingRelay: LaneRelay {
+    let uncertainty: SessionRelayError
+    private(set) var keys: [String?] = []
+
+    init(uncertainty: SessionRelayError) { self.uncertainty = uncertainty }
+
+    func call(_ method: String, params: Data, key: String?, byPerson: Bool) async throws -> Data {
+        if method == "session.send" {
+            keys.append(key)
+            if keys.count == 1 { throw uncertainty }
+            if keys.count == 2 { throw SessionRelayError.Rpc(code: -32051, message: "No session host is connected.") }
+        }
+        return Data("{}".utf8)
+    }
+
+    nonisolated func close() {}
+}
+
+private actor OlderSendRelay: LaneRelay {
+    private var supportsKeys: Bool
+    private var downgradeAfterSend: Bool
+    private var loseUnkeyedReply: Bool
+    private(set) var sentKeys: [String?] = []
+
+    init(startKeyed: Bool = false, loseUnkeyedReply: Bool = false) {
+        supportsKeys = startKeyed
+        downgradeAfterSend = startKeyed
+        self.loseUnkeyedReply = loseUnkeyedReply
+    }
+
+    func upgrade() { supportsKeys = true }
+
+    func sendNewMessage(_ params: SessionAPI.SendParams, key: String) async throws -> Data {
+        try await call("session.send", params, key: supportsKeys ? key : nil)
+    }
+
+    func call(_ method: String, params: Data, key: String?, byPerson: Bool) async throws -> Data {
+        if method == "session.send" {
+            if key != nil && !supportsKeys { throw SessionRelayError.KeyedCallsUnsupported }
+            sentKeys.append(key)
+            if downgradeAfterSend {
+                downgradeAfterSend = false
+                supportsKeys = false
+                throw SessionRelayError.Disconnected
+            }
+            if key == nil && loseUnkeyedReply {
+                loseUnkeyedReply = false
+                throw SessionRelayError.UnkeyedSendUncertain
+            }
+        }
+        return Data("{}".utf8)
+    }
+
+    nonisolated func close() {}
 }

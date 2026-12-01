@@ -499,7 +499,7 @@ final class StepUpRelay: LaneRelay, @unchecked Sendable {
     private var count = 0
     var calls: Int { lock.withLock { count } }
 
-    func call(_ method: String, params: Data) async throws -> Data {
+    func call(_ method: String, params: Data, key: String?, byPerson: Bool) async throws -> Data {
         let first = lock.withLock { count += 1; return count == 1 }
         if first { throw SessionRelayError.StepUpRequired }
         return Data("{}".utf8)

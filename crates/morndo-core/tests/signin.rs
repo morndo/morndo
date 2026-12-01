@@ -386,7 +386,11 @@ async fn relay_bearer_step_up_and_session_end_reach_the_caller() {
     .await;
 
     let call = |relay: Arc<morndo_core::SessionRelay>| {
-        tokio::spawn(async move { relay.call("session.send".into(), b"{}".to_vec()).await })
+        tokio::spawn(async move {
+            relay
+                .call("session.send".into(), b"{}".to_vec(), None)
+                .await
+        })
     };
     for (code, data, step_up) in [
         (-32052, "step_up_required", true),
@@ -420,7 +424,7 @@ async fn relay_bearer_step_up_and_session_end_reach_the_caller() {
     .await;
     assert_eq!(relay.auth_error(), Some(HubAuthError::SessionEnded));
     assert!(matches!(
-        relay.call("session.get".into(), Vec::new()).await,
+        relay.call("session.get".into(), Vec::new(), None).await,
         Err(SessionRelayError::SessionEnded)
     ));
     assert!(timeout(NO_RECONNECT, listener.accept()).await.is_err());
