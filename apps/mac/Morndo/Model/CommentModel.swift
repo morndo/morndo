@@ -108,6 +108,9 @@ final class CommentModel {
     /// The hub's now, for the words of times.
     var hubNow: Date { hub.hubNow ?? Date() }
 
+    /// Whether the page has anything to comment on.
+    var hasTargets: Bool { source.map { !$0.spots.isEmpty || !$0.words.isEmpty } ?? false }
+
     /// The first target in view: what C lands on (the sketch's rule: its bottom more than 40 points into what shows).
     func firstInView() -> String? {
         guard let spots = source?.spots else { return nil }
@@ -123,6 +126,8 @@ final class CommentModel {
 
     /// Comment in the toolbar, C or Done. From the key, the keyboard lands on the first target in view.
     func toggle(byKey: Bool = false, firstInView: String? = nil) {
+        // C on a page with nothing to comment on does nothing (it still turns a mode that is on off).
+        if byKey, !on, !hasTargets { return }
         on.toggle()
         if on {
             if byKey {

@@ -111,7 +111,8 @@ enum CommentKeys {
         guard !model.paletteOpen, !model.addressSheetOpen, !model.needsAddress, !model.needsSignIn,
               event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
               !typing(event.window ?? NSApp.keyWindow) else { return false }
-        if event.charactersIgnoringModifiers?.lowercased() == "c", !event.modifierFlags.contains(.shift), model.lane == nil {
+        if event.charactersIgnoringModifiers?.lowercased() == "c", !event.modifierFlags.contains(.shift), model.lane == nil,
+           model.comments.on || model.comments.hasTargets {
             model.toggleComments(byKey: true)
             return true
         }
