@@ -551,15 +551,23 @@ private struct CommentLayer: View {
 private struct CommentCatcher: View {
     let comments: CommentModel
     let frames: [String: CGRect]
+    /// The target this layer last said the pointer is on.
+    @State private var over: String?
 
     var body: some View {
         let holes = frames.filter { $0.key.hasPrefix("words.") }.map(\.value)
         Color.clear
             .contentShape(CatcherShape(holes: holes), eoFill: true)
             .onContinuousHover(coordinateSpace: .local) { phase in
+                // Leaving takes back only what this layer said: a section's pill may have said where the pointer is since.
                 switch phase {
-                case .active(let point): comments.point(at: spot(at: point))
-                case .ended: comments.point(at: nil)
+                case .active(let point):
+                    let key = spot(at: point)
+                    if let key { comments.point(at: key) } else if let over { comments.pointerLeft(over) }
+                    over = key
+                case .ended:
+                    if let over { comments.pointerLeft(over) }
+                    over = nil
                 }
             }
             .gesture(SpatialTapGesture().onEnded { value in
@@ -574,13 +582,8 @@ private struct CommentCatcher: View {
             .accessibilityHidden(true)
     }
 
-    /// The innermost target at a point.
     private func spot(at point: CGPoint) -> String? {
-        (comments.source?.spots ?? []).compactMap { spot -> (String, CGFloat)? in
-            guard let frame = frames["spot.\(spot.key)"], frame.contains(point) else { return nil }
-            return (spot.key, frame.width * frame.height)
-        }
-        .min { $0.1 < $1.1 }?.0
+        CommentBadge.target(at: point, spots: comments.source?.spots ?? [], frames: frames)
     }
 }
 
@@ -634,7 +637,9 @@ private struct CommentSectionPill: View {
                 .frame(height: CommentPillSlot.size.height)
                 .background(Capsule().fill(CommentInk.alpha(hovering || comments.keyed == spot.key ? 0.24 : 0.12)))
                 .contentShape(Capsule())
-                .onChange(of: hovering) { _, now in comments.point(at: now ? spot.key : nil) }
+                .onChange(of: hovering) { _, now in
+                    if now { comments.point(at: spot.key) } else { comments.pointerLeft(spot.key) }
+                }
             }
         }
         .buttonStyle(.plain)

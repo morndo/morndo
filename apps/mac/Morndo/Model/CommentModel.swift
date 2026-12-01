@@ -172,6 +172,12 @@ final class CommentModel {
         if key != nil, lastInput != .pointer { lastInput = .pointer }
     }
 
+    /// The pointer left a target: it is over none, unless another target has said since that the pointer is over it (the
+    /// page's hover and a section pill's arrive in either order; the one under the pointer stays named).
+    func pointerLeft(_ key: String) {
+        if pointed == key { pointed = nil }
+    }
+
     /// Tab and Shift-Tab in the mode: the next or the previous target, round the page.
     func moveKey(_ step: Int) {
         guard let spots = source?.spots, !spots.isEmpty else { return }
