@@ -37,7 +37,10 @@ it("the topics migration is additive, the last release opens the database, the f
     const known = Math.max(...old.MIGRATIONS.map(item => item.version));
     expect(known).toBeLessThan(version);
     // This branch keeps every migration the release had, as the release wrote it: an edited old one is caught here.
+    // The up functions are only turned into their source text to compare, never called, so their `this` does not matter.
+    // oxlint-disable-next-line typescript/unbound-method -- source text only, never called
     expect(MIGRATIONS.slice(0, old.MIGRATIONS.length).map(item => [item.version, item.name, item.compat, String(item.up)]))
+      // oxlint-disable-next-line typescript/unbound-method -- source text only, never called
       .toEqual(old.MIGRATIONS.map(item => [item.version, item.name, item.compat, String(item.up)]));
     expect(old.migrate(db)).toEqual({ from: upgraded.to, to: upgraded.to });
     expect(snapshot()).toEqual(before);
