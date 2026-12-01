@@ -42,14 +42,14 @@ struct CommentWordsText: View {
                         Color.clear
                             .frame(width: max(1, rect.width), height: max(1, rect.height))
                             .padding(.leading, rect.minX).padding(.top, rect.minY)
-                            .anchorPreference(key: CommentFrames.self, value: .bounds) { [key: $0] }
+                            .commentFrame(key)
                     }
                 }
             }
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         }
-        .anchorPreference(key: CommentFrames.self, value: .bounds) { ["words.\(itemKey).\(field)": $0] }
+        .commentFrame("words.\(itemKey).\(field)")
     }
 }
 
