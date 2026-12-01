@@ -18,7 +18,7 @@ import type { Command, CommandResult, ErrorCode, FeedEvent, FieldError, Receipt 
 import { commandErrors, isCommentCommand, type CommentCommand } from "@morndo/cockpit-api";
 import type { Store } from "../adapters/store.ts";
 import type { Authenticated } from "./access-service.ts";
-import { CommandStore } from "./command-store.ts";
+import { CommandStore, type CommandRow } from "./command-store.ts";
 import type { CockpitComments } from "./cockpit-comments.ts";
 import { cockpitKey, type CommandOutcome, type PlacedState, type SessionCommands } from "./session-commands.ts";
 import { cockpitProblem, leadForEngine, OWNER_ID } from "./cockpit.ts";
@@ -98,6 +98,8 @@ export type CockpitCommandsOptions = {
   ownerName: () => string;
   /** Before a comment command: false while the hub is held; otherwise it also sends the replies held meanwhile. */
   commentsReady: () => boolean;
+  /** One line for the hub's log (no command text in it). */
+  log?: (line: string) => void;
 };
 
 export class CockpitCommands {
@@ -108,7 +110,7 @@ export class CockpitCommands {
 
   constructor(o: CockpitCommandsOptions) {
     this.#o = o;
-    this.#commands = new CommandStore(o.store);
+    this.#commands = new CommandStore(o.store, person => o.log?.(`a create in doubt for ${person} was dropped after 7 days; its retry is a new command`));
   }
 
   /** Drops the answers past their day. The count is what went. */
@@ -137,20 +139,14 @@ export class CockpitCommands {
     const print = this.#commands.fingerprint(body);
     if (own === null) return this.#effect(caller, body, null, print);
     const slot = `${caller.person}\u0000${own}`;
-    const row = this.#commands.get(caller.person, own, this.#o.now());
-    if (row) {
-      // The stored fingerprint is compared under the key it was made under: a hub that lost that key cannot say whether this
-      // is the same command, and says so rather than run it again (ADR-0048). With the key back, the comparison is exact.
-      const same = this.#commands.compare(row, body);
-      if (same === "unknown") return problem(409, "conflict", "This key's answer was sealed with a key this hub does not have. Use a new key.");
-      if (same === "other") return reused();
-      if (row.unreadable) return problem(409, "conflict", "This key's answer was sealed with a key this hub does not have. Use a new key.");
-      // The same command again: what it answered then, to a caller who may still have it (H3). A create in doubt is retried below.
-      if (row.state === "done") return { status: row.status ?? 200, body: row.answer };
-    }
+    const seen = this.#seen(caller, own, body);
+    if ("answer" in seen) return seen.answer;
+    const row = seen.row;
+    // A create in doubt past its day: the node is asked what became of the fleet key, and nothing is created.
+    const trimmed = row !== null && row.trimmed ? row.node ?? "" : null;
     const running = this.#running.get(slot);
     if (running) return running.print === print ? running.answer : reused();
-    const answer = this.#effect(caller, body, own, print);
+    const answer = this.#effect(caller, body, own, print, trimmed);
     this.#running.set(slot, { print, answer });
     try { return await answer; }
     finally { this.#running.delete(slot); }
@@ -161,13 +157,31 @@ export class CockpitCommands {
     return caller.person === OWNER_ID ? null : problem(403, "forbidden", "This command is the owner's.");
   }
 
+  // The one lookup of a person's key, for every command: a row for another command or body is idempotencyKeyReused, a row sealed
+  // under a key the keyring lacks is "use a new key", the same command's answer is replayed (frames included), and a create in
+  // doubt (or no row) is for the caller to carry on.
+  #seen(caller: Caller, key: string, body: Record<string, unknown>): { answer: Answer } | { row: CommandRow | null } {
+    const row = this.#commands.get(caller.person, key, this.#o.now());
+    if (!row) return { row: null };
+    // The stored fingerprint is compared under the key it was made under: a hub that lost that key cannot say whether this
+    // is the same command, and says so rather than run it again (ADR-0048). With the key back, the comparison is exact.
+    const same = this.#commands.compare(row, body);
+    if (same === "unknown" || (same === "same" && row.unreadable)) return { answer: problem(409, "conflict", "This key's answer was sealed with a key this hub does not have. Use a new key.") };
+    if (same === "other") return { answer: reused() };
+    // The same command again: what it answered then, to a caller who may still have it (H3). A create in doubt is retried by the caller.
+    if (row.state === "done") return { answer: { status: row.status ?? 200, body: row.answer } };
+    return { row };
+  }
+
   #comment(caller: Caller, command: CommentCommand, body: Record<string, unknown>, key: string | null): Answer {
     if (!this.#o.comments) return problem(400, "badRequest", "This hub does not take comments.");
     if (!this.#o.commentsReady()) return { ...problem(503, "unavailable", "The hub is updating."), headers: { "Retry-After": "1" } };
     // The same key and command again: the answer given then, with the frames it listed. The comment service keeps the
     // comment and its own key; what is kept here is this answer, so a repeat is the same answer (ADR-0048, decision 3).
-    const row = key === null || key === "" ? null : this.#commands.get(caller.person, key, this.#o.now());
-    if (row && !row.unreadable && row.state === "done" && this.#commands.compare(row, body) === "same") return { status: row.status ?? 200, body: row.answer };
+    if (key !== null && key !== "") {
+      const seen = this.#seen(caller, key, body);
+      if ("answer" in seen) return seen.answer;
+    }
     // The comment service publishes its own frames, in this call (it does not wait): the answer lists the ones the caller may hear.
     const heard: FeedEvent[] = [];
     const stop = this.#o.feed.listen(caller.person, frame => { heard.push(frame); });
@@ -181,13 +195,15 @@ export class CockpitCommands {
 
   // The effect on the fleet's session host, counted in flight while it runs. Its answer is stored under the key once it is
   // carried out; one refused (or in doubt) is not, so the key can be tried again.
-  async #effect(caller: Caller, body: Record<string, unknown>, key: string | null, print: string): Promise<Answer> {
+  async #effect(caller: Caller, body: Record<string, unknown>, key: string | null, print: string, trimmed: string | null = null): Promise<Answer> {
     const sessions = this.#o.sessions;
     if (sessions === null) return problem(400, "badRequest", "This hub has no session host to carry out lane commands.");
     const type = String(body.type);
     const end = this.#o.begin({ kind: "cockpit", id: `${type} ${key === null ? "-" : createHash("sha256").update(`${caller.person}\u0000${key}`).digest("hex").slice(0, 12)}` });
     try {
-      const outcome = await sessions.execute(body, cockpitKey(key, caller.person), print, key === null ? this.#local() : this.#placed(caller.person, key, body));
+      const outcome = trimmed !== null && key !== null
+        ? await sessions.settleTrimmed(trimmed, cockpitKey(key, caller.person))
+        : await sessions.execute(body, cockpitKey(key, caller.person), print, key === null ? this.#local() : this.#placed(caller.person, key, body));
       if (!outcome.ok) return problem(outcome.status, outcome.code, outcome.detail);
       const answer: Answer = { status: 200, body: this.#result(caller, body, outcome) };
       if (key !== null) this.#commands.finish({ person: caller.person, key, body, status: 200, answer: stored(answer.body), at: this.#o.now() });

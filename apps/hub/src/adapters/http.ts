@@ -1407,6 +1407,7 @@ export function startHttp(p: {
     store: p.store, now: clock, sessions: sessionCommands, comments, feed: cockpitFeed,
     held: heldNow, begin: item => flight.begin(item), ownerName: () => principal.name,
     mayAct: caller => mayCommand(caller.session, clock(), access.policy()),
+    log: line => log.info(line),
     commentsReady: () => {
       if (heldNow()) return false;
       flushHeldCommentReplies();

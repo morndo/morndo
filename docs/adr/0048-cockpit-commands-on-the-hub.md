@@ -37,8 +37,14 @@ command in half and answer an update with `internal`.
    guessed ask; the ask is nowhere in the database in the clear. The digest names the keyring key it was made under, and a
    repeat is compared under that key: with the key in the keyring (the same keyring, or a lost one mended by `morndo
    keyring add`) the same body gets the stored answer and another body is `idempotencyKeyReused`; without it the hub cannot
-   say, and answers 409 "use a new key". A `placed` row outlives its day until a retry settles it, so the retry asks the
-   same node. The owner's fleet keys stay `cockpit:<key>`, so a retry
+   say, and answers 409 "use a new key". One lookup serves every command, comment commands included: a key already used
+   for another command or body is `idempotencyKeyReused` and nothing runs or is written, the same body replays the stored
+   answer with its frames, and a key the keyring lacks is 409 "use a new key". No sealed text or arguments of a command are
+   kept past 24 hours. A `placed` row outlives its day until a retry settles it, but then keeps only its node (the fleet key
+   comes from the person's key): a retry after the day asks that node what became of the fleet key (`op.status`), and the
+   node's outcome is the answer; a node that does not know it gets the answer "the first attempt cannot be confirmed, send it
+   again with a new key", and nothing is sent. A row still in doubt after 7 days is dropped, with one log line. Digests are
+   compared in constant time. The owner's fleet keys stay `cockpit:<key>`, so a retry
    across the upgrade still dedupes; another person's are `cockpit:<person>/<key>` (hashed when long). A failed command
    stores nothing. A create in doubt keeps the node it went to and what it asked across a restart, and a retry asks that
    node with the same fleet key and never another (R7a).

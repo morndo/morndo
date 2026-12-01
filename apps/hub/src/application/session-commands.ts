@@ -112,6 +112,24 @@ export class SessionCommands {
     return refused(400, "badRequest", "The hub does not carry out that command.");
   }
 
+  /**
+   * A create in doubt past its day, whose arguments are gone: the node it went to is asked what became of the fleet key
+   * (op.status), and nothing is created. The node's outcome is the answer; a node that does not know it, or only knows it
+   * started, leaves the first attempt unconfirmed.
+   */
+  async settleTrimmed(node: string, key: string): Promise<CommandOutcome> {
+    if (!this.#lanes.isHost(node)) {
+      return refused(409, "conflict", `The first try went to ${node}, which is not connected now. Look at the lane list before you try again.`);
+    }
+    const out = await this.#lanes.op(node, "op.status", { key });
+    if (!out.ok) return failed(out, "opened the lane");
+    const status = isRecord(out.result) ? out.result : {};
+    const outcome = status.state === "done" && isRecord(status.outcome) ? status.outcome : null;
+    const laneId = outcome !== null && typeof outcome.laneId === "string" && parseSessionLaneId(outcome.laneId) ? outcome.laneId : null;
+    if (laneId === null) return refused(409, "conflict", "The first attempt cannot be confirmed. Send it again with a new key.");
+    return { ok: true, laneId: cockpitLaneId(laneId) };
+  }
+
   async #file(body: Record<string, unknown>, key: string, print: string, state: PlacedState): Promise<CommandOutcome> {
     const placed = state.get();
     if (placed) return this.#again(placed, key, state);

@@ -81,9 +81,10 @@ describe("an Idempotency-Key has a bound", () => {
 });
 
 describe("a create in doubt outlives the day until it is settled", () => {
-  it("a lane.file retried after 24 hours and a sweep asks the same node with the same key", async () => {
+  it("a lane.file retried after 24 hours and a sweep asks the same node by the same fleet key, and sends no create", async () => {
     let hosts = ["alpha", "beta"];
-    const fleet = lanesWith({ hosts: () => hosts, answer: (_call, n) => (n === 1 ? MAYBE : made("alpha")) });
+    const done = { ok: true, result: { state: "done", outcome: { sessionId: SID, laneId: `alpha.session.${SID}` } } } as const;
+    const fleet = lanesWith({ hosts: () => hosts, answer: (call, n) => (call.op === "op.status" ? done : n === 1 ? MAYBE : made("alpha")) });
     const first = rig.boot(fleet.lanes);
     expect((await first.commands.run(OWNER, FILE, KEY)).status).toBe(409);
     expect(rows(first.store)).toEqual([{ person: "owner", key: KEY, state: "placed" }]);
@@ -97,8 +98,8 @@ describe("a create in doubt outlives the day until it is settled", () => {
     expect(retry.status).toBe(200);
     expect(expectContract<CommandResult>("CommandResult", retry.status, retry.body).laneId).toBe(cockpitLaneId(`alpha.session.${SID}`));
     expect(fleet.calls.map(call => call.node), "that node, and no other").toEqual(["alpha", "alpha"]);
-    expect(fleet.calls.map(call => call.key)).toEqual([`cockpit:${KEY}`, `cockpit:${KEY}`]);
-    expect(JSON.stringify(fleet.calls[1]?.args)).toBe(JSON.stringify(fleet.calls[0]?.args));
+    expect(fleet.calls.map(call => call.op)).toEqual(["session.create", "op.status"]);
+    expect(fleet.calls[1]?.args).toEqual({ key: `cockpit:${KEY}` });
     expect(rows(second.store), "settled: the row is an answer now, with a day of its own").toEqual([{ person: "owner", key: KEY, state: "done" }]);
   });
 
