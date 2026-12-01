@@ -17,13 +17,6 @@ pub(super) const REQUEST_LIMIT: usize = 16 * 1024 * 1024;
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
-#[derive(Clone, Eq, Hash, PartialEq, serde::Deserialize, serde::Serialize)]
-#[serde(untagged)]
-pub(super) enum RequestId {
-    Number(u64),
-    Key(String),
-}
-
 pub(super) struct Pending {
     pub(super) reply: Option<oneshot::Sender<Reply>>,
     pub(super) subscription: Option<(String, Cursor)>,
@@ -33,7 +26,8 @@ pub(super) struct Pending {
 pub(super) struct Wire {
     socket: Socket,
     bearer: Weak<Bearer>,
-    pub(super) pending: HashMap<RequestId, Pending>,
+    pub(super) pending: HashMap<u64, Pending>,
+    pub(super) keyed_calls: bool,
     next_id: u64,
 }
 
@@ -43,6 +37,7 @@ impl Wire {
             socket,
             bearer,
             pending: HashMap::new(),
+            keyed_calls: false,
             next_id: 1,
         }
     }
@@ -51,8 +46,8 @@ impl Wire {
         fields.result(self.bearer.upgrade().as_deref())
     }
 
-    pub(super) fn has_room(&self, id: Option<&RequestId>) -> bool {
-        self.pending.len() < CALL_BOUND && id.is_none_or(|id| !self.pending.contains_key(id))
+    pub(super) fn has_room(&self) -> bool {
+        self.pending.len() < CALL_BOUND
     }
 
     pub(super) fn expired(&self) -> bool {
@@ -66,17 +61,13 @@ impl Wire {
         params: &str,
         reply: Option<oneshot::Sender<Reply>>,
         subscription: Option<(String, Cursor)>,
-        id: Option<RequestId>,
-    ) -> Result<RequestId, SessionRelayError> {
-        let id = id.unwrap_or_else(|| {
-            let id = self.next_id;
-            self.next_id += 1;
-            RequestId::Number(id)
-        });
-        let frame = request_frame(&id, quoted_method, params);
+    ) -> Result<u64, SessionRelayError> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let frame = request_frame(id, quoted_method, params);
         self.send(Message::Text(frame.into())).await?;
         self.pending.insert(
-            id.clone(),
+            id,
             Pending {
                 reply,
                 subscription,
@@ -111,15 +102,8 @@ impl Wire {
     }
 }
 
-fn request_frame(id: &RequestId, quoted_method: &str, params: &str) -> String {
-    let idempotent = match id {
-        RequestId::Number(_) => "",
-        RequestId::Key(_) => r#","idempotent":true"#,
-    };
-    let id = serde_json::to_string(id).expect("JSON request id");
-    format!(
-        r#"{{"jsonrpc":"2.0","method":{quoted_method},"id":{id},"params":{params}{idempotent}}}"#
-    )
+fn request_frame(id: u64, quoted_method: &str, params: &str) -> String {
+    format!(r#"{{"jsonrpc":"2.0","method":{quoted_method},"id":{id},"params":{params}}}"#)
 }
 
 pub(super) async fn connect(hub: &Config, path: &str) -> Result<Wire, SessionRelayError> {
@@ -147,11 +131,7 @@ pub(super) async fn connect(hub: &Config, path: &str) -> Result<Wire, SessionRel
         let params = json!({
             "protocolVersion":"1.0", "client":{"name":"Morndo","version":env!("CARGO_PKG_VERSION")}
         });
-        let initialize = request_frame(
-            &RequestId::Number(0),
-            r#""initialize""#,
-            &params.to_string(),
-        );
+        let initialize = request_frame(0, r#""initialize""#, &params.to_string());
         wire.send(Message::Text(initialize.into())).await?;
         loop {
             match wire.receive().await? {
@@ -163,12 +143,23 @@ pub(super) async fn connect(hub: &Config, path: &str) -> Result<Wire, SessionRel
                         return Err(SessionRelayError::InvalidResponse);
                     }
                     let result = Fields::parse(wire.result(&value)?)?;
-                    if result
-                        .text("protocolVersion")
-                        .is_none_or(|version| version.split('.').next() != Some("1"))
-                    {
+                    let version = result.text("protocolVersion").unwrap_or_default();
+                    let mut version = version.split('.');
+                    if version.next() != Some("1") {
                         return Err(SessionRelayError::InvalidResponse);
                     }
+                    // The stand-in forwards the daemon's initialize response and request params directly.
+                    let daemon_keys = version
+                        .next()
+                        .and_then(|minor| minor.parse::<u64>().ok())
+                        .is_some_and(|minor| minor >= 5)
+                        && result
+                            .raw("server")
+                            .and_then(|server| Fields::parse(server).ok())
+                            .and_then(|server| server.text("name"))
+                            .as_deref()
+                            == Some("morndo-sessiond");
+                    wire.keyed_calls = result.raw("idempotencyKeys") == Some("true") || daemon_keys;
                     return Ok(wire);
                 }
                 Message::Ping(_) => wire.flush().await?,
@@ -204,10 +195,6 @@ impl<'a> Fields<'a> {
 
     pub(super) fn number(&self, key: &str) -> Option<u64> {
         serde_json::from_str(self.raw(key)?).ok()
-    }
-
-    pub(super) fn id(&self) -> Option<RequestId> {
-        serde_json::from_str(self.raw("id")?).ok()
     }
 
     fn result(&self, bearer: Option<&Bearer>) -> Result<&'a str, SessionRelayError> {

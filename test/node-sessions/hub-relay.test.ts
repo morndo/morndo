@@ -4,7 +4,7 @@
 // every frame (core-relay.ts). Keys, argument shapes, answer kinds and event envelopes are the real ones. Each test
 // names the behaviour and fails on that assertion while the hub does not do it. MORNDO_SESSIONS_BIN unset fails these
 // before any process starts. Synthetic data only.
-import { createECDH, randomUUID } from "node:crypto";
+import { createECDH, createHash, randomUUID } from "node:crypto";
 import { existsSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -421,25 +421,41 @@ describe("the hub's session relay on the real fleet", () => {
       const key = appKey();
       const params = { sessionId: lane.sessionId, text: "keep one copy" };
       // The client has no answer. Wait for the fleet to finish the write before opening the next socket.
-      firstRelay.raw({ jsonrpc: "2.0", method: "session.send", id: key, params, idempotent: true });
+      firstRelay.raw({ jsonrpc: "2.0", method: "session.send", id: 41, params: { ...params, idempotencyKey: key } });
       const first = await rig.until("the fleet completed the send", () =>
         rig.tap.opsOf("session.send").find(op => op.args.sessionId === lane.sessionId));
       firstRelay.stop();
       expect(first.answer).toMatchObject({ ok: true, result: { ok: true } });
 
       const secondRelay = await relayOn(hr, lane);
-      const second = await secondRelay.call("session.send", params, { key });
+      const second = await secondRelay.call("session.send", params, { id: 42, key });
       await afterTurn(rig, lane.sessionId, "echo: keep one copy");
       const keys = rig.tap.opsOf("session.send").filter(op => op.args.sessionId === lane.sessionId).map(op => op.key);
       const fleetKey = `relayretry:${lane.sessionId}:${key}`;
       expect({ keys, second, sent: (await rig.history(lane.sessionId)).filter(item => item.kind === "user" && item.text === params.text).length })
-        .toEqual({ keys: [fleetKey, fleetKey], second: { id: key, result: (first.answer as { result?: unknown }).result }, sent: 1 });
+        .toEqual({ keys: [fleetKey, fleetKey], second: { id: 42, result: (first.answer as { result?: unknown }).result }, sent: 1 });
 
       // Bypass the node's cached response and ask the real daemon with the same key.
       if (!rig.daemon) throw new Error("the real daemon is not running");
       const replay = await rig.daemon.call("session.send", { ...params, idempotencyKey: fleetKey });
       expect(replay).toEqual({});
       expect((await rig.history(lane.sessionId)).filter(item => item.kind === "user" && item.text === params.text)).toHaveLength(1);
+    });
+
+    it("keeps a printable key separate from a digest of another caller's key", async () => {
+      const lane = await rig.session("send-key-form", { prompt: "remember the note" });
+      await afterTurn(rig, lane.sessionId, NOTED);
+      const hr = await hub();
+      const relay = await relayOn(hr, lane);
+      const key = "a note with spaces";
+      const digest = `h${createHash("sha256").update(JSON.stringify(key)).digest("hex").slice(0, 32)}`;
+      const params = { sessionId: lane.sessionId, text: "two separate sends" };
+      expect(outcome(await relay.call("session.send", params, { key }))).toBe("ok");
+      expect(outcome(await relay.call("session.send", params, { key: digest }))).toBe("ok");
+      const keys = rig.tap.opsOf("session.send").map(op => op.key);
+      expect(keys).toEqual([`relayretryhash:${lane.sessionId}:${digest}`, `relayretry:${lane.sessionId}:${digest}`]);
+      await rig.until("both user messages are in the daemon", async () =>
+        (await rig.history(lane.sessionId)).filter(item => item.kind === "user" && item.text === params.text).length === 2);
     });
 
     // R1a with automatic request IDs: they start at 1 again on every connection (session_relay/wire.rs,

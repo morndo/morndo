@@ -58,7 +58,7 @@ impl Relay {
         );
         assert_eq!(request["params"]["client"]["name"], "Morndo");
         socket
-            .ok(&request, json!({"protocolVersion":"1.3.0","server":{"name":"mock","version":"1"},"engines":[]}))
+            .ok(&request, json!({"protocolVersion":"1.0","idempotencyKeys":true,"server":{"name":"mock","version":"1"},"engines":[]}))
             .await;
         socket
     }
@@ -275,10 +275,41 @@ async fn connected(relay: &Relay) -> (Client, Socket) {
 }
 
 #[tokio::test]
-async fn caller_key_is_the_request_id_before_and_after_reconnect() {
+async fn an_older_relay_keeps_unkeyed_calls_but_cannot_send_a_keyed_write() {
+    let relay = Relay::bind().await;
+    let client = Client::start(relay.url(), quick());
+    let mut socket = relay.accept().await;
+    let initialize = socket.request("initialize").await;
+    socket
+        .ok(&initialize, json!({"protocolVersion":"1.0"}))
+        .await;
+    let core = client.relay.clone();
+    let mut keyed = tokio::spawn(async move {
+        core.call(
+            "session.send".into(),
+            b"{}".to_vec(),
+            Some("old-hub-send".into()),
+        )
+        .await
+    });
+    tokio::select! {
+        frame = socket.0.next() => panic!("a keyed write went to an older hub: {frame:?}"),
+        result = &mut keyed => assert!(matches!(result.unwrap(), Err(SessionRelayError::KeyedCallsUnsupported))),
+        _ = tokio::time::sleep(LIMIT) => panic!("the older relay never refused the keyed call"),
+    }
+
+    let unkeyed = client.call("session.get", json!({"sessionId":SESSION}));
+    let request = socket.request("session.get").await;
+    assert_eq!(request["id"], 1);
+    socket.ok(&request, json!({})).await;
+    timeout(LIMIT, unkeyed).await.unwrap().unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn caller_key_survives_on_the_wire_before_and_after_reconnect() {
     let relay = Relay::bind().await;
     let (client, mut socket) = connected(&relay).await;
-    let key = "send-note-amber";
+    let key = "send note \"amber\"";
     let send = || {
         let relay = client.relay.clone();
         tokio::spawn(async move {
@@ -293,19 +324,27 @@ async fn caller_key_is_the_request_id_before_and_after_reconnect() {
     };
     let first = send();
     let request = socket.request("session.send").await;
-    assert_eq!(request["id"], key);
-    assert_eq!(request["idempotent"], true);
+    assert_eq!(request["params"]["idempotencyKey"], key);
+    assert_eq!(request["id"], 1);
     socket.close(CloseCode::Away).await;
     assert!(matches!(
         timeout(LIMIT, first).await.unwrap().unwrap(),
         Err(SessionRelayError::Disconnected)
     ));
 
-    let mut socket = relay.initialized().await;
+    // The cockpit stand-in returns the daemon's initialize response directly.
+    let mut socket = relay.accept().await;
+    let initialize = socket.request("initialize").await;
+    socket
+        .ok(
+            &initialize,
+            json!({"protocolVersion":"1.5.0","server":{"name":"morndo-sessiond"}}),
+        )
+        .await;
     let second = send();
     let request = socket.request("session.send").await;
-    assert_eq!(request["id"], key);
-    assert_eq!(request["idempotent"], true);
+    assert_eq!(request["params"]["idempotencyKey"], key);
+    assert_eq!(request["id"], 1);
     socket.ok(&request, json!({"accepted":true})).await;
     let reply = timeout(LIMIT, second).await.unwrap().unwrap().unwrap();
     assert_eq!(
