@@ -114,6 +114,25 @@ it("takes the same recipients as the hub: the Manager, or a lane's cockpit id, a
   }
 });
 
+it("answers with the lane's id, as the hub does, when the item has an owner who is an agent", async () => {
+  const server = await start("gtm", 0);
+  try {
+    const base = `http://127.0.0.1:${server.port}/api/cockpit`;
+    const page = { kind: "lane", id: "brand-list" };
+    // The lane's own lead is an agent, so a step's owner is that agent.
+    const response = await fetch(base + "/actions", {
+      method: "POST", headers: { "content-type": "application/json", "idempotency-key": "step-owner" },
+      body: JSON.stringify({ type: "comment.create", page, target: { kind: "item", item: { kind: "step", id: "step-1", label: "A step" } }, text: "Who checks this?" }),
+    });
+    expect(response.status).toBe(200);
+    const { comment } = await response.json() as { comment: { recipient: { id: string; name: string } } };
+    expect(comment.recipient.id, "the lane's id, never the agent's own").toBe("brand-list");
+    expect(comment.recipient.name).toBe("Brand scout");
+  } finally {
+    await server.close();
+  }
+});
+
 it("keeps an agent's answer that comes after the thread was resolved, as the hub does", async () => {
   const server = await start("dev", 0);
   try {

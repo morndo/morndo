@@ -644,6 +644,8 @@ enum CommentThreadWords {
     enum State: Equatable, Sendable {
         case waiting(for: String)
         case answered(by: String)
+        /// The last message is the hub's own notice (a comment not delivered): neither an answer nor a wait.
+        case notice
         case resolved
     }
 
@@ -705,6 +707,7 @@ enum CommentThreadWords {
         switch state(thread) {
         case .resolved: return "Resolved \u{B7} \(messages)"
         case .answered(let name): return "\(name) answered \u{B7} \(messages)"
+        case .notice: return "Notice \u{B7} \(messages)"
         case .waiting(let name): return "Sent to \(name)"
         }
     }

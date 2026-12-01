@@ -99,17 +99,26 @@ struct CommentS4Tests {
 
     // MARK: 2. The To menu and the To chip
 
-    @Test func theToMenuOffersTheManagerAndLanesAndNeverAnAgentsOwnId() throws {
+    @Test func theToMenuOffersTheManagerAndEachLaneAnAgentLeadsNamedByBoth() throws {
         let recipients = CommentAnchors.recipients(partnerships)
-        let laneIds = Set(partnerships.lanes.map(\.id.rawValue))
-        #expect(recipients.first?.id.rawValue == "manager")
-        for recipient in recipients.dropFirst() {
-            #expect(laneIds.contains(recipient.id.rawValue), "\(recipient.name) is offered as \(recipient.id.rawValue), not a lane the hub knows")
-        }
-        let callPrep = try #require(recipients.first { $0.name == "Call prep" })
-        #expect(callPrep.id.rawValue == "partner-calls", "the agent working on that lane, named by the lane")
-        #expect(recipients.contains { $0.name == "Sender" })
+        #expect(recipients.map(\.id.rawValue) == ["manager", "outreach-wave-2", "brand-list", "contact-data", "outreach-wave-1"],
+                "the Manager, then every lane an agent leads, in the page's order: \(recipients.map(\.id.rawValue))")
+        let senders = recipients.filter { $0.name.hasPrefix("Sender") }
+        #expect(senders.count == 2, "an agent who leads two lanes can be picked for either")
+        #expect(Set(senders.map(\.name)).count == 2, "told apart by their lanes: \(senders.map(\.name))")
+        #expect(senders.contains { $0.name.contains("wave 1") } && senders.contains { $0.name.contains("wave 2") })
         #expect(Set(recipients.map(\.id)).count == recipients.count)
+    }
+
+    /// The hub refuses an override on a terminal (pty) lane, whose lead is the person, and a conflicted lane, which the
+    /// topic does not list; a lane a person leads is never offered, even when the plan shows an agent working on it.
+    @Test func theToMenuLeavesOutALaneAPersonLeadsEvenWithAnAgentInItsPlan() throws {
+        let recipients = CommentAnchors.recipients(partnerships)
+        let ids = Set(recipients.map(\.id.rawValue))
+        for lane in ["partner-calls", "halden-offer", "partner-stack", "partner-strategy"] {
+            #expect(!ids.contains(lane), "\(lane) is led by a person: the hub may refuse it")
+        }
+        #expect(!recipients.contains { $0.name == "Call prep" })
     }
 
     @Test func choosingAnAgentSendsItsLaneAsTheRecipient() async throws {
@@ -139,6 +148,93 @@ struct CommentS4Tests {
         let spots = CommentAnchors.spots(view)
         #expect(spots.first { $0.key == "item.check.check-1" }?.owner?.name == "Reviewer", "the first action with a lane, not the first action")
         #expect(CommentAnchors.wordSpots(view).first?.owner?.name == "Reviewer")
+    }
+
+    /// A resolve in doubt, the opposite command, then the first again: the key of the first is not the second's.
+    @Test func aResolveInDoubtDoesNotKeepItsKeyAfterAReopenRan() async throws {
+        let hub = MockHub()
+        hub.reply(list, "comments-partnerships")
+        hub.failCommands(HubFailure.unreachable("down"))
+        let comments = model(hub)
+        await comments.load()
+        let deal = try #require(comments.threads.first { CommentAnchors.key(of: $0.target) == self.deal })
+        comments.openThread(deal.id)
+        await comments.resolve()
+        guard hub.sentKeys.count == 1 else { Issue.record("one send, got \(hub.sentKeys)"); return }
+        // The hub did it after all: the page shows the thread resolved.
+        hub.reply(list, fixture: "comments-partnerships") { object in
+            var items = object["items"] as! [[String: Any]]
+            items[1]["state"] = "resolved"
+            object["items"] = items
+        }
+        await comments.load()
+        comments.openThread(deal.id)
+        hub.replyToCommands("result-comment-reopen")
+        await comments.reopen()
+        #expect(comments.threads.first { $0.id == deal.id }?.state == .open)
+        hub.failCommands(HubFailure.unreachable("down"))
+        await comments.resolve()
+        guard hub.sentKeys.count == 3 else { Issue.record("three sends, got \(hub.sentKeys)"); return }
+        #expect(hub.sentKeys[2] != hub.sentKeys[0], "the person pressed Resolve again after a Reopen: a new command, not the first one's key: \(hub.sentKeys)")
+    }
+
+    @Test func aResolveInDoubtPressedAgainWithNothingBetweenKeepsItsKey() async throws {
+        let hub = MockHub()
+        hub.reply(list, "comments-partnerships")
+        hub.failCommands(HubFailure.unreachable("down"))
+        let comments = model(hub)
+        await comments.load()
+        let deal = try #require(comments.threads.first { CommentAnchors.key(of: $0.target) == self.deal })
+        comments.openThread(deal.id)
+        await comments.resolve()
+        await comments.resolve()
+        guard hub.sentKeys.count == 2 else { Issue.record("two sends, got \(hub.sentKeys)"); return }
+        #expect(hub.sentKeys[1] == hub.sentKeys[0], "the same failed command again is the same key")
+    }
+
+    // MARK: The hub's notice
+
+    private func thread(withLast message: [String: Any]) throws -> Cockpit.CommentView {
+        var object = Fixture.json("comments-partnerships")
+        var items = object["items"] as! [[String: Any]]
+        var messages = items[1]["messages"] as! [[String: Any]]
+        var next = messages.last!
+        next["id"] = "cm-\(messages.count)"
+        for (key, value) in message { next[key] = value }
+        messages.append(next)
+        items[1]["messages"] = messages
+        object["items"] = items
+        let data = try JSONSerialization.data(withJSONObject: (object["items"] as! [[String: Any]])[1])
+        return try JSONDecoder().decode(Cockpit.CommentView.self, from: data)
+    }
+
+    private var hubNotice: [String: Any] {
+        var author = (Fixture.json("comments-partnerships")["items"] as! [[String: Any]])[1]["recipient"] as! [String: Any]
+        author["id"] = "hub"
+        author["name"] = "Hub"
+        author["shortName"] = "Hub"
+        author["kind"] = "agent"
+        return ["author": author, "system": true, "text": "This comment was not delivered to Call prep: the hub could not reach them within a day and has stopped trying. Send it again if it still matters."]
+    }
+
+    @Test func aSystemMessageIsANoticeNotAnAnswer() throws {
+        let noticed = try thread(withLast: hubNotice)
+        #expect(noticed.messages.last?.system == true)
+        #expect(CommentThreadWords.state(noticed) == .notice, "not \"Answered by Hub\": \(CommentThreadWords.state(noticed))")
+        #expect(CommentThreadWords.line(noticed) == "Notice \u{B7} 5 messages", CommentThreadWords.line(noticed))
+        let answered = try thread(withLast: ["text": "Offer first."])
+        #expect(CommentThreadWords.state(answered) == .answered(by: "Call prep"), "an agent's own message is still an answer")
+    }
+
+    @Test func aNoticeIsNotUnread() async throws {
+        let hub = MockHub()
+        hub.reply(list, "comments-partnerships")
+        let comments = model(hub)
+        await comments.load()
+        let noticed = try thread(withLast: hubNotice)
+        #expect(comments.unread(noticed) == false, "a notice is not a new answer")
+        let answered = try thread(withLast: ["text": "Offer first."])
+        #expect(comments.unread(answered), "control: a new answer from an agent is")
     }
 
     // MARK: 3. Full Keyboard Access

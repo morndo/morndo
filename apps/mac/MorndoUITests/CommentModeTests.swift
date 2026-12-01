@@ -536,4 +536,25 @@ final class CommentModeTests: XCTestCase {
         waitExists(app.el("comment.box.to.manager"))
         XCTAssertEqual(app.el("comment.box.field").value as? String, "Who owns partners there?", "the draft stays")
     }
+
+    /// Full Keyboard Access, after a mouse click on a toolbar button: the click does not leave the button holding Tab,
+    /// Space and Return. With the mode on, Tab goes to the page's first target and Return opens its box.
+    @MainActor func testWithFullKeyboardAccessAMouseClickOnAToolbarButtonLeavesTheKeysToTheMode() async throws {
+        let gtm = try await Pool.fresh("gtm")
+        let app = XCUIApplication()
+        app.launchArguments = ["--hub-url", gtm.absoluteString, "--window-size", "1440x900", "--reset-state",
+                               "--defaults-suite", "com.morndo.Morndo.ui-tests", "-AppleKeyboardUIMode", "2"]
+        app.launchInForeground()
+        openPartnerships(app)
+        app.el("toolbar.comment").click()
+        waitExists(app.el("comment.bar"))
+        app.typeKey(.tab, modifierFlags: [])
+        waitExists(app.el("comment.badge"))
+        app.typeKey(.return, modifierFlags: [])
+        waitExists(app.el("comment.box"))
+        app.typeKey(.escape, modifierFlags: [])
+        waitGone(app.el("comment.box"))
+        app.typeKey(" ", modifierFlags: [])
+        waitExists(app.el("comment.box"))
+    }
 }

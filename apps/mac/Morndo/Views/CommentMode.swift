@@ -946,7 +946,7 @@ struct CommentBox: View {
                     .frame(maxWidth: .infinity)
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("comment.box.resolved")
-                case .answered:
+                case .answered, .notice:
                     EmptyView()
                 }
             }
@@ -1232,6 +1232,8 @@ struct CommentsPanel: View {
                             CommentAvatar(name: name, person: false, size: 18)
                         case .waiting:
                             Dot(color: CommentInk.mark)
+                        case .notice:
+                            Dot(color: Palette.warn)
                         case .resolved:
                             CommentAvatar(name: thread.recipient.name, person: thread.recipient.kind == .person, size: 18)
                         }
