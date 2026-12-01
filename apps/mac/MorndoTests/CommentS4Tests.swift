@@ -89,6 +89,10 @@ struct CommentS4Tests {
         await comments.send()
         guard hub.sentKeys.count == 2 else { Issue.record("two sends, got \(hub.sentKeys)"); return }
         #expect(hub.sentKeys[1] == hub.sentKeys[0])
+        // The comment it made now holds that spot, and opening the spot opens its thread. Once the thread has left the
+        // page (resolved elsewhere), the spot takes a new comment again.
+        hub.reply(list, "comments-empty")
+        await comments.load()
         comments.open(spot(deal))
         comments.draft = "Find out who owns partners there before the call."
         hub.failCommands(HubFailure.unreachable("down"))
@@ -127,7 +131,7 @@ struct CommentS4Tests {
         hub.replyToCommands("result-comment-section")
         let comments = model(hub)
         comments.open(spot("section.funnel"))
-        let sender = try #require(comments.recipients.first { $0.name == "Sender" })
+        let sender = try #require(comments.recipients.first { $0.name.hasPrefix("Sender") }, "the menu names an agent with its lane")
         comments.choose(sender)
         comments.draft = "Why is booking below plan?"
         await comments.send()
