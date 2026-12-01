@@ -224,7 +224,11 @@ impl morndo_core::FeedListener for Slow {
 #[tokio::test]
 async fn a_backlog_collapses_into_one_read_everything_again() {
     let mock = Mock::start().await;
-    mock.script((1..=500).map(|n| FeedStep::Send(frame(n))).collect());
+    // The first frame is handed over before the backlog arrives: on a busy machine the whole burst could otherwise
+    // collapse into a reset before anything was handed over, and there would be nothing to keep first.
+    let mut steps = vec![FeedStep::Send(frame(1)), FeedStep::Wait(250)];
+    steps.extend((2..=500).map(|n| FeedStep::Send(frame(n))));
+    mock.script(steps);
     let client = HubClient::with_backoff(mock.url.clone(), None, fast()).unwrap();
     let slow = Arc::new(Slow {
         inner: Recorder::default(),
