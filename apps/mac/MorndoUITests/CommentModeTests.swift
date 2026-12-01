@@ -88,7 +88,7 @@ final class CommentModeTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = [dev ? "--hub-url-dev" : "--hub-url", hub.absoluteString, "--window-size", size, "--reset-state",
                                "--defaults-suite", "com.morndo.Morndo.ui-tests"]
-        app.launch()
+        app.launchInForeground()
         return app
     }
 
