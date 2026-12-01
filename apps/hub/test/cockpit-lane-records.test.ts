@@ -1,6 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import type { LaneView, SidebarView, TopicView } from "@morndo/cockpit-api";
 import { startInProcessHub } from "./inprocess-hub.ts";
 import { expectApiError, expectContract, signedCookie, startRosterHub } from "./helpers/cockpit.ts";
@@ -10,6 +10,8 @@ import { fleetRig, observationFor } from "./helpers/hub-mode.ts";
 import { fakeSessionFleet } from "./helpers/session-fleet.ts";
 import { get, openTopic, send, type Owner } from "./helpers/prefs.ts";
 import { fileLane, history, rosterLane } from "./helpers/lane-records.ts";
+import { AlertsService } from "../src/application/alerts-service.ts";
+import { SealError } from "../src/adapters/record-seal.ts";
 
 const cleanup: (() => void | Promise<void>)[] = [];
 afterEach(async () => {
@@ -168,4 +170,110 @@ it("a placed lane's board task moving to review writes a history line, and Topic
   expect((await history(who, project)).events).toEqual(expect.arrayContaining([
     expect.objectContaining({ laneId: lane.id, text: expect.stringMatching(/review/i), actor: expect.objectContaining({ kind: "agent", name: "builder" }) }),
   ]));
+});
+
+async function sampleTask(who: Owner, title: string) {
+  const added = who.hub.board.create({ title, assignee: "builder" }, { kind: "manager", name: "manager", token: "sample-manager" });
+  if (!added.ok) throw new Error(added.problem);
+  return added.task.key;
+}
+const worker = { kind: "worker", name: "builder", token: "sample-worker" } as const;
+const lines = (who: Owner, kind: string) => who.hub.store.db.prepare("SELECT count(*) FROM record_entries WHERE topic = ? AND kind = ?").pluck().get(project, kind) as number;
+
+it("a board move out of doing and out of review writes its history line", async () => {
+  const who = await roster();
+  await openTopic(who, "Sample project", "dev");
+  expect((await place(who, "builder")).status).toBe(200);
+  const first = await sampleTask(who, "Check the queue");
+  for (const to of ["doing", "blocked"] as const) {
+    expect(who.hub.board.act(first, { action: "move", to, ...(to === "blocked" ? { reason: "Waiting on a sample answer." } : {}) }, worker).ok, to).toBe(true);
+  }
+  expect(lines(who, "task.moved")).toBe(2);
+  const second = await sampleTask(who, "Check the reports");
+  for (const to of ["doing", "review"] as const) expect(who.hub.board.act(second, { action: "move", to }, worker).ok).toBe(true);
+  const before = lines(who, "task.moved");
+  const done = who.hub.board.act(second, { action: "move", to: "todo" }, { kind: "manager", name: "manager", token: "sample-manager" });
+  expect(done.ok, "a move out of review").toBe(true);
+  expect(lines(who, "task.moved")).toBe(before + 1);
+});
+
+it("a history line that cannot be written leaves the board move done, writes no line and raises the record alert", async () => {
+  const alerts = new AlertsService();
+  const opened = await startRosterHub("North Annex", { alerts });
+  cleanup.push(() => opened.close());
+  const who = { hub: opened.hub, cookie: await signedCookie(opened.hub) };
+  await openTopic(who, "Sample project", "dev");
+  expect((await place(who, "builder")).status).toBe(200);
+  const key = await sampleTask(who, "Check the queue");
+  const seal = vi.spyOn(who.hub.store.seals, "seal").mockImplementation(() => { throw new SealError("no-key", "sample missing key"); });
+  try {
+    expect(who.hub.board.act(key, { action: "move", to: "doing" }, worker).ok).toBe(true);
+  } finally { seal.mockRestore(); }
+  expect(who.hub.store.task(key)?.status).toBe("doing");
+  expect(lines(who, "task.moved")).toBe(0);
+  expect(alerts.view().items.map(item => item.kind)).toEqual(["record_keyring_missing"]);
+});
+
+it("another failing history write also leaves the board move done and no line", async () => {
+  const who = await roster();
+  await openTopic(who, "Sample project", "dev");
+  expect((await place(who, "builder")).status).toBe(200);
+  who.hub.store.db.exec("CREATE TRIGGER sample_refuse BEFORE INSERT ON record_entries WHEN NEW.kind = 'task.moved' BEGIN SELECT RAISE(ABORT, 'sample refusal'); END");
+  const key = await sampleTask(who, "Check the queue");
+  expect(who.hub.board.act(key, { action: "move", to: "doing" }, worker).ok).toBe(true);
+  expect(who.hub.store.task(key)?.status).toBe("doing");
+  expect(lines(who, "task.moved")).toBe(0);
+});
+
+it("stopping a session lane that has no lane record sets its closing time", async () => {
+  const { who } = await sessions();
+  const { receipt } = await fileLane(who, {});
+  who.hub.store.db.prepare("DELETE FROM lane_records").run();
+  expect((await laneView(who, receipt.laneId)).closedAt ?? null).toBeNull();
+  const stopped = await send(who, { type: "lane.act", laneId: receipt.laneId, act: "stop" });
+  expect(stopped.status).toBe(200);
+  expect((await laneView(who, receipt.laneId)).closedAt).toEqual(expect.any(Number));
+});
+
+it("a leadId is checked with or without a topic", async () => {
+  const { who, fleet } = await sessions();
+  for (const body of [{ toManager: true }, {}] as const) {
+    const read = await send(who, { type: "lane.file", text: asked, leadId: "nobody", ...body });
+    expect.soft(read.status, JSON.stringify(body)).toBe(404);
+    if (read.status === 404) expectApiError(read.status, read.body);
+  }
+  expect(fleet.creates()).toEqual([]);
+});
+
+it("a keyed lane.file into a topic sent twice gives one record, one history line and the same answer", async () => {
+  const { who, fleet } = await sessions();
+  await openTopic(who, "Sample project", "dev");
+  const one = await send(who, { type: "lane.file", text: asked, topicId: project }, "sample-file-key");
+  const two = await send(who, { type: "lane.file", text: asked, topicId: project }, "sample-file-key");
+  expect.soft(one.status).toBe(200);
+  expect.soft(two).toEqual(one);
+  expect(fleet.creates()).toHaveLength(1);
+  expect(who.hub.store.db.prepare("SELECT count(*) FROM lane_records").pluck().get()).toBe(1);
+  expect(lines(who, "lane.filed")).toBe(1);
+});
+
+it("the history of a tmux lane reads under the lane's new id after its tmux server restarts", async () => {
+  const backend = memoryBackend({ "%1": { name: "sample-builder", cwd: "/sample", screen: "$ " } });
+  let node = localNode("sample-node", "0123abcd", backend);
+  const rig = await fleetRig([{ ...node, inventory: () => node.inventory(), handle: (...args) => node.handle(...args) }]);
+  cleanup.push(() => rig.close());
+  const observation = observationFor(rig.ports, { quietAfterMs: 60_000 });
+  const who = await boot(observation);
+  await observation.poll();
+  await openTopic(who, "Sample project", "dev");
+  const oldId = (await rosterLane(who, "sample-builder")).id;
+  expect((await place(who, "sample-builder")).status).toBe(200);
+  node = localNode("sample-node", "9876abcd", backend);
+  await rig.fleet.setStatus("sample-node", "offline");
+  await rig.fleet.setStatus("sample-node", "online");
+  await expect.poll(async () => { await observation.poll(); return (await rosterLane(who, "sample-builder")).id; }).not.toBe(oldId);
+  const newId = (await rosterLane(who, "sample-builder")).id;
+  const page = await history(who, project, `?laneId=${encodeURIComponent(newId)}`);
+  expect(page.events.map(line => line.laneId)).toEqual([newId]);
+  expect((await history(who, project)).events.map(line => line.laneId).filter(id => id !== null)).toEqual([newId]);
 });

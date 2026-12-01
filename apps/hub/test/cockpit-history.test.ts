@@ -77,3 +77,14 @@ it("history lines are not undoable in phase 1", async () => {
   expect(page.events).toHaveLength(2);
   expect(page.events.map(event => event.undoable)).toEqual([false, false]);
 });
+
+it("history filtered by a lane recorded under another topic is 404", async () => {
+  await openTopic(who, "Sample reports", "dev");
+  const keeper = await rosterLane(who, "keeper");
+  const secret = who.hub.agents.issue("sample-manager", "manager").secret;
+  expect((await who.hub.post("/api/agent/lanes/keeper/topic", { topicId: "sample-reports" }, { authorization: `Bearer ${secret}` })).status).toBe(200);
+  const read = await get(who, `/topics/${topic}/history?laneId=${encodeURIComponent(keeper.id)}`);
+  expect(read.status).toBe(404);
+  expectApiError(read.status, read.body);
+  expect((await get(who, `/topics/sample-reports/history?laneId=${encodeURIComponent(keeper.id)}`)).status).toBe(200);
+});

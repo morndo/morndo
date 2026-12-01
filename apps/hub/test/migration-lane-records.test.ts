@@ -5,6 +5,7 @@ import Database from "better-sqlite3";
 import { lintMigrations, type Migration } from "@morndo/service-kit";
 import { expect, it } from "vitest";
 import { MIGRATIONS, migrate } from "../src/adapters/migrations.ts";
+import { Store } from "../src/adapters/store.ts";
 import { expectAdditiveRollback, releaseRunner } from "./helpers/migration-rollback.ts";
 
 const NAME = "lanes as records: topic, lead, what was asked";
@@ -59,4 +60,38 @@ it("the rollback helper uses the release runner when a synthetic list has no bre
     })).toBeNull();
     expect(opens).toBe(1);
   } finally { db.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+const SESSION = "session:sample-node.session.00000000-0000-4000-8000-000000000001";
+function openedStore(dir: string) { return new Store(dir); }
+
+it("a placement an older build writes after the migration is folded into the lane records at the next start, and never replaces a record's own", () => {
+  const dir = mkdtempSync(join(tmpdir(), "morndo-lanes-fold-"));
+  try {
+    let store = openedStore(dir);
+    store.db.prepare(`INSERT INTO topics (id, module, kind, name, icon, intro, open, created_at, created_by, created_by_kind)
+      VALUES (?, 'dev', 'project', ?, 'file', '', 0, 100, 'owner', 'person')`).run("sample-project", "Sample project");
+    store.db.prepare(`INSERT INTO topics (id, module, kind, name, icon, intro, open, created_at, created_by, created_by_kind)
+      VALUES (?, 'dev', 'project', ?, 'file', '', 0, 100, 'owner', 'person')`).run("sample-reports", "Sample reports");
+    store.db.prepare("INSERT INTO lane_records (identity, topic, module) VALUES ('window:sample-kept', 'sample-reports', 'dev')").run();
+    store.db.prepare("INSERT INTO lane_records (identity, module) VALUES ('window:sample-bare', 'dev')").run();
+    const settings = store.db.prepare("INSERT INTO settings (key, value) VALUES (?, ?)");
+    settings.run("cockpit:placement:window:sample-builder", JSON.stringify("sample-project"));
+    settings.run(`cockpit:placement:${SESSION}`, JSON.stringify("sample-project"));
+    settings.run("cockpit:placement:window:sample-kept", JSON.stringify("sample-project"));
+    settings.run("cockpit:placement:window:sample-bare", JSON.stringify("sample-project"));
+    settings.run("cockpit:placement:window:sample-gone", JSON.stringify("no-such-topic"));
+    settings.run("sample", "1");
+    store.close();
+    store = openedStore(dir);
+    expect(store.db.prepare("SELECT identity, topic FROM lane_records ORDER BY identity").all()).toEqual([
+      { identity: "window:sample-bare", topic: "sample-project" },
+      { identity: "window:sample-builder", topic: "sample-project" },
+      { identity: "window:sample-kept", topic: "sample-reports" },
+      { identity: SESSION, topic: "sample-project" },
+    ]);
+    expect(store.db.prepare("SELECT key FROM settings WHERE key LIKE 'cockpit:placement:%' ORDER BY key").pluck().all()).toEqual([]);
+    expect(store.db.prepare("SELECT value FROM settings WHERE key = 'sample'").pluck().get()).toBe("1");
+    store.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
