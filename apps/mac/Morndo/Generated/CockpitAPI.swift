@@ -301,7 +301,8 @@ extension Cockpit {
         var linkId: String
         /// Kept by the Mac and sent to collect the answer. It is shown in this response and nowhere else.
         var secret: String
-        /// The hub's page to open on a device that is signed in.
+        /// The hub's page to open on a device that is signed in. The Mac appends `&k=<16 random bytes, base64url>` to its
+        /// fragment in the QR it shows: the approving device answers with an HMAC under that key (`AppLinkState.identity`).
         var url: String
     }
 
@@ -309,6 +310,14 @@ extension Cockpit {
     struct AppLinkCollect: Codable, Hashable, Sendable {
         /// The secret from the start of this link sign-in.
         var secret: String
+    }
+
+    /// What the approving device vouches for: the hub identity it pinned, and an HMAC of it under the QR's key.
+    struct AppLinkIdentity: Codable, Hashable, Sendable {
+        /// The fingerprint the approving device pinned, lowercase hex SHA-256 of the hub's identity key.
+        var fingerprint: String
+        /// HMAC-SHA256 of the fingerprint under the 16 bytes of the QR's `k=`, base64url.
+        var proof: String
     }
 
     /// The Mac asks to be signed in by a link: it names itself and receives a link to open on a device that is signed in.
@@ -321,6 +330,9 @@ extension Cockpit {
 
     /// The answer to a collect: the state, and the device token once, in the answer that says approved.
     struct AppLinkState: Codable, Hashable, Sendable {
+        /// The hub identity the approving device pinned, and its proof under the QR's `k=`, only with `approved`.
+        /// The Mac keeps the token only if the proof matches and the hub then proves that key. Absent from older hubs.
+        var identity: AppLinkIdentity? = nil
         /// Where the link sign-in stands.
         var state: AppLinkStatus
         /// The device token, only with `approved` and only once; null in every other answer.
@@ -363,6 +375,29 @@ extension Cockpit {
             case .unknown(let value): try container.encode(value)
             }
         }
+    }
+
+    /// The registered sign-in: the page the sheet opens.
+    struct AppSheet: Codable, Hashable, Sendable {
+        /// Time the registration stops working.
+        var expiresAt: Timestamp
+        /// `<hub>/pair/app?flow=<id>`, on the hub's origin. It carries nothing else.
+        var url: String
+    }
+
+    /// The Mac registers its sign-in before the sheet opens, without a token: the sheet's page then carries only the flow,
+    /// and the code the person's passkey approves is bound to this challenge, name and install id.
+    struct AppSheetRequest: Codable, Hashable, Sendable {
+        /// S256 PKCE challenge of the Mac's verifier, base64url.
+        var codeChallenge: String
+        /// Always `S256`.
+        var codeChallengeMethod: CodeChallengeMethod
+        /// Name the person will see on the sheet, and the device's name once signed in.
+        var deviceName: String
+        /// Install id of this Mac. The same id on a later sign-in replaces that Mac. Absent when the app has none.
+        var installId: String? = nil
+        /// The app's state, echoed in the callback.
+        var state: String
     }
 
     /// The Mac's own sign-out: its device session has ended, now or before. Signing out again answers the same.
@@ -707,6 +742,29 @@ extension Cockpit {
         var text: String
         /// Topic the check belongs to.
         var topicId: TopicId
+    }
+
+    /// How the challenge was made from the verifier (RFC 7636). Only S256.
+    enum CodeChallengeMethod: Codable, Hashable, Sendable {
+        case s256
+        /// A value a newer hub sends that this reader does not know.
+        case unknown(String)
+
+        init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            switch value {
+            case "S256": self = .s256
+            default: self = .unknown(value)
+            }
+        }
+
+        func encode(to encoder: any Encoder) throws {
+            var container = encoder.singleValueContainer()
+            switch self {
+            case .s256: try container.encode("S256")
+            case .unknown(let value): try container.encode(value)
+            }
+        }
     }
 
     struct CommandCommentCreate: Codable, Hashable, Sendable {
@@ -3299,6 +3357,21 @@ extension Cockpit {
         var shown: Int64
         /// Since for this record.
         var since: String
+    }
+
+    /// The hub proves its identity key for the caller's nonce (`GET /identity`), with the newest statement of the TLS keys
+    /// that key signs. Nothing re-serializes the statement before the check: its bytes come as they were signed.
+    struct HubIdentityProof: Codable, Hashable, Sendable {
+        /// SHA-256 of the raw key, in lowercase hex: the fingerprint the console and Settings show.
+        var fingerprint: String
+        /// Ed25519 signature, base64url, over the ASCII `morndo-hub-identity:` followed by the nonce's bytes.
+        var proof: String
+        /// The hub's Ed25519 identity key, its 32 raw bytes in base64url without padding.
+        var publicKey: String
+        /// The signed bytes of a `TlsKeyStatement` (UTF-8 JSON), base64url.
+        var statement: String
+        /// Ed25519 signature, base64url, over the ASCII `morndo-hub-tls-keys:` followed by the statement's bytes.
+        var statementSignature: String
     }
 
     /// Pull requests still in progress, grouped by what happens next.
@@ -6311,6 +6384,26 @@ extension Cockpit {
         var day: Int64
         /// Label for this record.
         var label: String
+    }
+
+    /// One TLS key the statement lists.
+    struct TlsKey: Codable, Hashable, Sendable {
+        /// SHA-256 of the certificate's DER SubjectPublicKeyInfo, base64url without padding.
+        var spkiSha256: String
+        /// Time the hub stops using this key.
+        var until: Timestamp
+    }
+
+    /// The TLS keys the hub's identity key vouches for on one origin. A client keeps the newest version it has checked;
+    /// a lower version, or the same version with other keys, is refused. No key listed: the platform's certificate check
+    /// decides alone.
+    struct TlsKeyStatement: Codable, Hashable, Sendable {
+        /// The TLS keys a connection to this origin may present.
+        var keys: [TlsKey]
+        /// The origin these keys serve (`https://host[:port]`), as the hub's own address names it.
+        var origin: String
+        /// Rises with each change to the keys.
+        var version: UInt64
     }
 
     /// Identifier of a topic or project.

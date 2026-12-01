@@ -450,7 +450,7 @@
             "type": "string"
           },
           "url": {
-            "description": "The hub's page to open on a device that is signed in.",
+            "description": "The hub's page to open on a device that is signed in. The Mac appends `&k=<16 random bytes, base64url>` to its\nfragment in the QR it shows: the approving device answers with an HMAC under that key (`AppLinkState.identity`).",
             "format": "uri",
             "type": "string"
           }
@@ -476,6 +476,25 @@
         },
         "required": [
           "secret"
+        ],
+        "type": "object"
+      },
+      "AppLinkIdentity": {
+        "description": "What the approving device vouches for: the hub identity it pinned, and an HMAC of it under the QR's key.",
+        "properties": {
+          "fingerprint": {
+            "description": "The fingerprint the approving device pinned, lowercase hex SHA-256 of the hub's identity key.",
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "proof": {
+            "description": "HMAC-SHA256 of the fingerprint under the 16 bytes of the QR's `k=`, base64url.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "fingerprint",
+          "proof"
         ],
         "type": "object"
       },
@@ -506,6 +525,17 @@
       "AppLinkState": {
         "description": "The answer to a collect: the state, and the device token once, in the answer that says approved.",
         "properties": {
+          "identity": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AppLinkIdentity"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The hub identity the approving device pinned, and its proof under the QR's `k=`, only with `approved`.\nThe Mac keeps the token only if the proof matches and the hub then proves that key. Absent from older hubs."
+          },
           "state": {
             "$ref": "#/components/schemas/AppLinkStatus",
             "description": "Where the link sign-in stands."
@@ -540,6 +570,68 @@
           "cancelled"
         ],
         "type": "string"
+      },
+      "AppSheet": {
+        "description": "The registered sign-in: the page the sheet opens.",
+        "properties": {
+          "expiresAt": {
+            "$ref": "#/components/schemas/Timestamp",
+            "description": "Time the registration stops working."
+          },
+          "url": {
+            "description": "`<hub>/pair/app?flow=<id>`, on the hub's origin. It carries nothing else.",
+            "format": "uri",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "expiresAt"
+        ],
+        "type": "object"
+      },
+      "AppSheetRequest": {
+        "description": "The Mac registers its sign-in before the sheet opens, without a token: the sheet's page then carries only the flow,\nand the code the person's passkey approves is bound to this challenge, name and install id.",
+        "properties": {
+          "codeChallenge": {
+            "description": "S256 PKCE challenge of the Mac's verifier, base64url.",
+            "pattern": "^[A-Za-z0-9_-]{43}$",
+            "type": "string"
+          },
+          "codeChallengeMethod": {
+            "$ref": "#/components/schemas/CodeChallengeMethod",
+            "description": "Always `S256`."
+          },
+          "deviceName": {
+            "description": "Name the person will see on the sheet, and the device's name once signed in.",
+            "maxLength": 80,
+            "minLength": 1,
+            "type": "string"
+          },
+          "installId": {
+            "description": "Install id of this Mac. The same id on a later sign-in replaces that Mac. Absent when the app has none.",
+            "maxLength": 80,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "description": "The app's state, echoed in the callback.",
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "codeChallenge",
+          "codeChallengeMethod",
+          "state",
+          "deviceName"
+        ],
+        "type": "object"
       },
       "AppSignOut": {
         "description": "The Mac's own sign-out: its device session has ended, now or before. Signing out again answers the same.",
@@ -1453,6 +1545,13 @@
           "followUpLaneId"
         ],
         "type": "object"
+      },
+      "CodeChallengeMethod": {
+        "description": "How the challenge was made from the verifier (RFC 7636). Only S256.",
+        "enum": [
+          "S256"
+        ],
+        "type": "string"
       },
       "Command": {
         "description": "A user request accepted by the cockpit.",
@@ -6801,6 +6900,44 @@
           "shown",
           "since",
           "days"
+        ],
+        "type": "object"
+      },
+      "HubIdentityProof": {
+        "description": "The hub proves its identity key for the caller's nonce (`GET /identity`), with the newest statement of the TLS keys\nthat key signs. Nothing re-serializes the statement before the check: its bytes come as they were signed.",
+        "properties": {
+          "fingerprint": {
+            "description": "SHA-256 of the raw key, in lowercase hex: the fingerprint the console and Settings show.",
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "proof": {
+            "description": "Ed25519 signature, base64url, over the ASCII `morndo-hub-identity:` followed by the nonce's bytes.",
+            "pattern": "^[A-Za-z0-9_-]{86}$",
+            "type": "string"
+          },
+          "publicKey": {
+            "description": "The hub's Ed25519 identity key, its 32 raw bytes in base64url without padding.",
+            "pattern": "^[A-Za-z0-9_-]{43}$",
+            "type": "string"
+          },
+          "statement": {
+            "description": "The signed bytes of a `TlsKeyStatement` (UTF-8 JSON), base64url.",
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "type": "string"
+          },
+          "statementSignature": {
+            "description": "Ed25519 signature, base64url, over the ASCII `morndo-hub-tls-keys:` followed by the statement's bytes.",
+            "pattern": "^[A-Za-z0-9_-]{86}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "publicKey",
+          "fingerprint",
+          "proof",
+          "statement",
+          "statementSignature"
         ],
         "type": "object"
       },
@@ -12614,6 +12751,54 @@
         "format": "date-time",
         "type": "string"
       },
+      "TlsKey": {
+        "description": "One TLS key the statement lists.",
+        "properties": {
+          "spkiSha256": {
+            "description": "SHA-256 of the certificate's DER SubjectPublicKeyInfo, base64url without padding.",
+            "pattern": "^[A-Za-z0-9_-]{43}$",
+            "type": "string"
+          },
+          "until": {
+            "$ref": "#/components/schemas/Timestamp",
+            "description": "Time the hub stops using this key."
+          }
+        },
+        "required": [
+          "spkiSha256",
+          "until"
+        ],
+        "type": "object"
+      },
+      "TlsKeyStatement": {
+        "description": "The TLS keys the hub's identity key vouches for on one origin. A client keeps the newest version it has checked;\na lower version, or the same version with other keys, is refused. No key listed: the platform's certificate check\ndecides alone.",
+        "properties": {
+          "keys": {
+            "description": "The TLS keys a connection to this origin may present.",
+            "items": {
+              "$ref": "#/components/schemas/TlsKey"
+            },
+            "type": "array"
+          },
+          "origin": {
+            "description": "The origin these keys serve (`https://host[:port]`), as the hub's own address names it.",
+            "format": "uri",
+            "type": "string"
+          },
+          "version": {
+            "description": "Rises with each change to the keys.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "origin",
+          "version",
+          "keys"
+        ],
+        "type": "object"
+      },
       "TopicId": {
         "description": "Identifier of a topic or project.",
         "pattern": "^[a-z0-9][a-z0-9-]{0,199}$",
@@ -13543,7 +13728,7 @@
   "info": {
     "description": "Every cockpit response carries an HTTP Date header giving the hub's clock (the demo clock in the stand-in). Use it to judge undoUntilAt, due times and relative times such as ‘ago’, rather than the client's clock.",
     "title": "Morndo cockpit API",
-    "version": "1.8.0"
+    "version": "1.9.0"
   },
   "openapi": "3.1.1",
   "paths": {
@@ -14192,6 +14377,215 @@
             }
           },
           "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/cockpit/auth/sheet": {
+      "post": {
+        "description": "The Mac registers its sign-in without a token and without an Origin (403 with one: a page's script cannot register a challenge). The answer's page carries only the flow; its options, and the code the person's passkey approves there, are bound to this challenge, name and install id. 409 `limitReached` when no seat is free; it lives five minutes, and its first code spends it.",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "as",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/PersonId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AppSheetRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppSheet"
+                }
+              }
+            },
+            "description": "Successful cockpit response",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -16668,6 +17062,137 @@
         },
         "x-websocket-message": {
           "$ref": "#/components/schemas/FeedFrame"
+        }
+      }
+    },
+    "/api/cockpit/identity": {
+      "get": {
+        "description": "The hub proves its identity key for the caller's nonce, with no cookie, bearer or Origin, and answers the newest statement of the TLS keys that key signs. The Mac runs it before anything carries its token, a registration or a code, and before each feed or relay reconnect. Served while the hub is updating.",
+        "parameters": [
+          {
+            "description": "16 to 64 random bytes, base64url without padding, fresh for each check.",
+            "in": "query",
+            "name": "nonce",
+            "required": true,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{22,86}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "as",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/PersonId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubIdentityProof"
+                }
+              }
+            },
+            "description": "Successful cockpit response",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          }
         }
       }
     },
