@@ -99,7 +99,7 @@ describe("a held hub refuses the cockpit's writes", () => {
     const wsUrl = s.hub.base.replace(/^http/, "ws") + "/api/cockpit/sessions";
     const socket = new WebSocket(wsUrl, { headers: { cookie: `__Host-morndo=${s.cookie}`, origin: ORIGIN } });
     const frames: Record<string, unknown>[] = [];
-    socket.on("message", data => { frames.push(JSON.parse((Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data)).toString("utf8")) as Record<string, unknown>); });
+    socket.on("message", data => { const bytes = Array.isArray(data) ? Buffer.concat(data) : data instanceof ArrayBuffer ? Buffer.from(data) : data; frames.push(JSON.parse(bytes.toString("utf8")) as Record<string, unknown>); });
     await new Promise<void>((resolve, reject) => { socket.on("open", () => resolve()); socket.on("unexpected-response", (_req, res) => reject(new Error(`refused ${res.statusCode}`))); socket.on("error", reject); });
     socket.send(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "1.0", client: { name: "Morndo", version: "0.0.0-test" } } }));
     await expect.poll(() => frames.find(f => f.id === 1)).toBeTruthy();
