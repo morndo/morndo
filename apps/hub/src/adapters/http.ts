@@ -1367,20 +1367,33 @@ export function startHttp(p: {
     },
     deliver: async delivery => {
       if (heldNow()) return false;
-      const { id, worker, text, endpointId, sessionId, createdAt, directManagerId, bindManager } = delivery;
+      const { id, worker, text, endpointId, sessionId, createdAt, directManagerId, bindManager, expired } = delivery;
       const queue = p.queue;
-      const queued = queue?.row(id);
+      // The Manager's window queue. The outbox owns the retry: a put in doubt is put again here, with the same delivery
+      // id, until the fleet stores it or reports it done. The queue's own poll leaves a comment's row to this.
+      const attempt = queue?.idFor(id.startsWith("hub:") ? id.slice(4) : id) ?? id;     // the next id once an attempt was given up
+      const queued = queue?.row(attempt);
       if (!worker && !directManagerId && queue && (queue.on || queued)) {
         const to = { workerId: namedManager()?.id ?? `lane:${config.managerWindow}` };
-        if (queue.view(id)) return to;
-        if (!queue.on || queued?.commentTarget === "window-queue") return false;
-        const result = await queue.put({
-          deliveryId: id, kind: "command", escalationId: null, ask: null, choice: null,
-          endpointId, sessionId, requestId: id, queuedAt: createdAt,
-          commentTarget: "unbound",
-        }, text);
-        return result.ok && to;
+        const view = queue.view(attempt);
+        // Delivered (or the node cannot say: uncertain, which is never typed again). A row given up or cancelled is not
+        // delivered: `attempt` is then the next one, and has no row yet.
+        if (view?.state === "delivered" || view?.state === "uncertain") return to;
+        if (view) return "handed";                                          // queued, typed or held: the fleet owns it
+        if (!queue.on) { if (queued) return false; }                         // an earlier try is in doubt: wait for it
+        else {
+          if (expired) return false;
+          const result = await queue.put({
+            deliveryId: attempt, kind: "command", escalationId: null, ask: null, choice: null,
+            endpointId, sessionId, requestId: id, queuedAt: createdAt,
+            commentTarget: "unbound",
+          }, text);
+          if (!result.ok) return false;
+          return result.view.state === "delivered" || result.view.state === "uncertain" ? to : "handed";
+        }
       }
+      // Past the outbox's day nothing is sent now: the thread says it was not delivered.
+      if (expired) return false;
       const lane = worker ? cockpitLane(cockpitLaneId(worker.id))?.entry : namedManager();
       if (!lane || lane.offline || observation.conflicted(lane.id)) return false;
       if (worker && (lane.id !== worker.id || lane.name !== worker.name)) return false;

@@ -22,7 +22,12 @@ export type CommentDestination = { actor: Actor; worker: { id: string; name: str
 export type CommentDelivery = {
   id: string; worker: CommentDestination["worker"]; text: string; endpointId: string; sessionId: string; createdAt: number;
   directManagerId: string | null; bindManager: (id: string | null) => void;
+  /** The outbox's day has passed: read where the comment stands, never send it now. */
+  expired: boolean;
 };
+/** What a delivery answers: delivered (true, or the lane that has it), handed to the fleet's queue which now owns it ("handed"),
+ * or not delivered (false: the outbox tries again, until its day passes). */
+export type CommentDelivered = boolean | { workerId: string } | "handed";
 export type CommentEvent = Extract<Event, { type: "comment.changed" }>;
 type Refused = { ok: false; status: number; code: ErrorCode; detail: string };
 type Options = {
@@ -32,7 +37,7 @@ type Options = {
   page: (page: CommentPage) => CommentPageView | undefined;
   anchorsReady?: () => boolean;
   recipient: (page: CommentPage, target: CommentTarget, override?: string | null) => CommentDestination | undefined;
-  deliver: (delivery: CommentDelivery) => Promise<boolean | { workerId: string }>;
+  deliver: (delivery: CommentDelivery) => Promise<CommentDelivered>;
   startDelivery?: () => (() => void) | null;
   publish: (event: CommentEvent) => void;
 };
@@ -186,7 +191,6 @@ export class CockpitComments {
   async #drain(): Promise<void> {
     const db = this.#options.store.db;
     const now = this.#options.now();
-    db.prepare("DELETE FROM cockpit_comment_outbox WHERE created_at <= ?").run(now - DELIVERY_WINDOW_MS);
     const rows = db.prepare(`
       SELECT m.*, o.endpoint_id, o.session_id, o.created_at, o.direct_manager_id
       FROM cockpit_comment_outbox o JOIN cockpit_comment_messages m ON m.id = o.message_id
@@ -201,19 +205,30 @@ export class CockpitComments {
       const worker = row.worker_id && row.worker_name ? { id: row.worker_id, name: row.worker_name } : null;
       const { store } = this.#options;
       const text = deliveryText(parseComment(row), message);
-      let delivered: Awaited<ReturnType<Options["deliver"]>> = false;
+      const expired = pending.created_at <= now - DELIVERY_WINDOW_MS;
+      let delivered: CommentDelivered = false;
       try {
         delivered = await this.#options.deliver({
           id: `hub:comment:${message.id}`, worker, text,
           endpointId: pending.endpoint_id, sessionId: pending.session_id, createdAt: pending.created_at,
-          directManagerId: pending.direct_manager_id,
+          directManagerId: pending.direct_manager_id, expired,
           bindManager: id => { db.prepare("UPDATE cockpit_comment_outbox SET direct_manager_id = ? WHERE message_id = ?").run(id, message.id); },
         });
       } catch (error) {
         log.error("could not deliver a cockpit comment", error);
       }
-      if (!delivered) {
-        blocked.add(row.id);
+      // The fleet's queue holds it and keeps its order: the next message of the thread may go behind it. The outbox row
+      // stays until the queue says it was delivered, so a row the fleet gives up is put again.
+      if (delivered === "handed" && !expired) continue;
+      if (!delivered || delivered === "handed") {
+        if (!expired) { blocked.add(row.id); continue; }
+        // The outbox's day has passed: say it in the thread, once, and stop.
+        const comment = parseComment(row);
+        store.transaction(() => {
+          if (!db.prepare("DELETE FROM cockpit_comment_outbox WHERE message_id = ?").run(message.id).changes) return;
+          this.#append(row.id, comment.recipient, this.#options.now(), `This comment was not delivered to ${comment.recipient.name}: the hub could not reach them within a day and has stopped trying. Send it again if it still matters.`);
+        });
+        this.#changed(comment);
         continue;
       }
       store.transaction(() => {
