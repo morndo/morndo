@@ -46,7 +46,10 @@ final class LaneModel {
     /// The hub wants a fresh passkey for something this lane did on its own (the terminal's size, an attach, earlier
     /// messages): the lane says so, and the check opens only when the person presses its button.
     private(set) var stepUpWaiting = false
-    private(set) var transcript = LaneTranscript()
+    private(set) var transcript = LaneTranscript() { didSet { dropArrived() } }
+    /// Messages the person sent that the conversation does not have yet (`noteSent`): they stand in the thread, marked as
+    /// waiting, and go once the conversation has them.
+    private(set) var sentNotes: [SentNote] = []
     private(set) var actions: [SessionAPI.PendingAction] = []
     private(set) var resolved: [Resolution] = []
     private(set) var wholeActions: [String: SessionAPI.PendingAction] = [:]
@@ -69,6 +72,16 @@ final class LaneModel {
     private var thinkingStarted: [String: SessionAPI.Timestamp] = [:]
     /// The models Claude Code offered when the session started, when this app saw it start.
     private(set) var models: [SessionAPI.ServerModel] = []
+    /// A message sent and not yet in the conversation. `baseline` is how many messages with these words the conversation
+    /// had (and sends of them still waited) when it was sent: it has arrived once the conversation has more than that.
+    struct SentNote: Identifiable, Equatable {
+        let id: String
+        let text: String
+        let note: String
+        let by: String?
+        let baseline: Int
+    }
+
     var queued: Bool { LaneQueue.showsNote(items: transcript.items, state: state) }
     private(set) var failure: String?
     private(set) var lifecyclePending = false
@@ -79,6 +92,22 @@ final class LaneModel {
     var draft = LaneDraft()
     /// The conversation's tool rows' words, kept across the builds that every streamed piece makes.
     let toolSummaries = ToolSummaryCache()
+    /// The models the menu offers: the ones the agent reported when it started, or, for a lane opened after that (the agent
+    /// says them once, and a session snapshot does not keep them), Claude Code's own names for its models.
+    var modelChoices: [SessionAPI.ServerModel] {
+        if !models.isEmpty { return models }
+        return session?.engine == .claude ? Self.standardModels : []
+    }
+
+    /// Claude Code's names for its models, which `session.setModel` takes.
+    static let standardModels: [SessionAPI.ServerModel] = ["default", "opus", "sonnet", "haiku"].map { SessionAPI.ServerModel(value: $0) }
+
+    /// The name of the model in use, when it is one of the choices: the button's label. Nil keeps the engine's name.
+    var modelName: String? {
+        guard let current = session?.claude?.model, let model = modelChoices.first(where: { $0.value == current }) else { return nil }
+        return model.displayName ?? model.value
+    }
+
     /// The conversation built last and what it was built from (`conversation(me:people:)`).
     @ObservationIgnored var conversationKept: (inputs: ConversationInputs, conversation: LaneConversation)?
 
@@ -540,6 +569,7 @@ final class LaneModel {
             return
         }
         let key = retry?.value ?? UUID().uuidString
+        let before = arrivedCount(of: text)
         let params = SessionAPI.SendParams(sessionId: session, text: text)
         do {
             if let retry {
@@ -548,6 +578,7 @@ final class LaneModel {
                 _ = try await relay.sendNewMessage(params, key: key)
             }
             draft.finish(text, succeeded: true)
+            noteSent(text, waiting: "Sending", by: nil, before: before)
         } catch {
             // A refusal of this retry leaves the original attempt in doubt.
             let outcome = retry == nil ? Self.sendOutcome(for: error) : .maybe
@@ -563,6 +594,36 @@ final class LaneModel {
             draft.finish(text, succeeded: false, outcome: outcome, retryKey: keptKey, retryBlocked: retryBlocked)
             if case HubFailure.stepUp = error { failure = Self.words(error, "") }
         }
+    }
+
+    /// The conversation's count of the person's messages with these words.
+    func arrivedCount(of text: String) -> Int {
+        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !words.isEmpty else { return 0 }
+        return transcript.items.filter { $0.kind == .user && $0.parent == nil && $0.text.contains(words) }.count
+    }
+
+    /// A message the person sent went out: it stands in the thread at once, marked with what it waits for, until the
+    /// conversation has it (the Manager's queue may hold it a while). Then it sits where the conversation puts it, once.
+    /// `before` is the conversation's count of these words from before the send began (`arrivedCount`), so a message that
+    /// arrived while the send was still going is not waited for.
+    func noteSent(_ text: String, waiting note: String, by: String?, before: Int? = nil) {
+        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !words.isEmpty else { return }
+        let ahead = sentNotes.filter { $0.text == words }.count
+        sentNotes.append(SentNote(id: "waiting-\(UUID().uuidString)", text: words, note: note, by: by, baseline: (before ?? arrivedCount(of: words)) + ahead))
+        conversationKept = nil
+    }
+
+    /// The sent messages the conversation does not have yet, oldest first.
+    var waitingNotes: [SentNote] {
+        sentNotes.filter { arrivedCount(of: $0.text) <= $0.baseline }
+    }
+
+    private func dropArrived() {
+        guard !sentNotes.isEmpty else { return }
+        let waiting = waitingNotes
+        if waiting.count != sentNotes.count { sentNotes = waiting }
     }
 
     /// Whether a send that failed may have reached the session. The relay dropped after the frame went out, or sent back

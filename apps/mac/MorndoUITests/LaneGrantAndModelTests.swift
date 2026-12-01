@@ -40,7 +40,7 @@ final class LaneGrantAndModelTests: XCTestCase {
         XCTAssertTrue(always.label.contains("these 2 rules"), "the button says what it grants (it reads “\(always.label)”)")
         always.click()
         waitGone(always)
-        waitConversation(app, contains: "Granted 2 rules: Write(notes/**), Read(notes/**)")
+        waitConversation(app, contains: "Granted 2 rules: Write notes/, Read notes/")
     }
 
     /// The model menu lists the models the agent reported; choosing one sends session.setModel and the button names it.

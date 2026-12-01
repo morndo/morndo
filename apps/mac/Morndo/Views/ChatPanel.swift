@@ -197,6 +197,7 @@ struct ChatPanel: View {
                 .foregroundStyle(Palette.text)
                 .lineLimit(1...6)
                 .focused($composing)
+                .caretAtEnd(focused: composing, text: chat.draft)
                 .onSubmit { Task { await chat.send() } }
                 .padding(.vertical, 8)
                 .accessibilityIdentifier("chat.composer")
@@ -346,11 +347,11 @@ struct LaneDock: View {
                 .frame(height: editorHeight)
             } engine: {
                 let engine = LaneOverview.engineName(lane.view?.session?.engine) ?? agent
-                EngineButton(name: engine, small: true, id: "lane.model") {
-                    if lane.models.isEmpty {
+                EngineButton(name: lane.modelName ?? engine, small: true, id: "lane.model") {
+                    if lane.modelChoices.isEmpty {
                         Text(lane.session?.claude?.model.map { "Model: \($0)" } ?? engine)
                     } else {
-                        ForEach(lane.models, id: \.value) { model in
+                        ForEach(lane.modelChoices, id: \.value) { model in
                             Button(model.displayName ?? model.value) { Task { await lane.setModel(model.value) } }
                         }
                     }
@@ -368,7 +369,15 @@ struct LaneDock: View {
     private var textBinding: Binding<String> { Binding(get: { text }, set: { text = $0 }) }
 
     private func send() {
-        if let manager { Task { await manager.send() } } else { Task { await lane.send() } }
+        if let manager {
+            // What is written goes through the hub's queue, which may hold it until the Manager is free: until the
+            // conversation has it the thread shows it as waiting, so the person never sees a message vanish.
+            let words = manager.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+            let before = lane.arrivedCount(of: words)
+            Task { if await manager.sendReporting() { lane.noteSent(words, waiting: "Waiting for the Manager", by: nil, before: before) } }
+        } else {
+            Task { await lane.send() }
+        }
     }
 
     private var actionStack: some View {

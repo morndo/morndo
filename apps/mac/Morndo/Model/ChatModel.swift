@@ -121,8 +121,11 @@ final class ChatModel {
 
     /// Sends the composer's words: to the decision as its change request (`decision.change`) after Change something,
     /// else to the thread (`message.send`). A change request sent, the composer asks again.
-    func send() async {
-        guard canSend, !sending, let place else { return }
+    func send() async { _ = await sendReporting() }
+
+    /// `send`, saying whether the words went out (the Manager's session thread then shows them as waiting).
+    func sendReporting() async -> Bool {
+        guard canSend, !sending, let place else { return false }
         sending = true
         defer { sending = false }
         actionFailure = nil
@@ -142,7 +145,7 @@ final class ChatModel {
                     ?? "The hub cannot be reached."
                 await load()
             }
-            return
+            return false
         }
         // Only the words that went out leave the field: what was typed while it sent stays.
         let now = drafts[key] ?? ""
@@ -153,5 +156,6 @@ final class ChatModel {
         }
         if self.place == place, changing == decision, decision != nil { changing = nil }
         if self.place == place { await load() }
+        return true
     }
 }

@@ -458,6 +458,8 @@ struct ConversationInputs: Equatable {
     let times: Int
     let older: Bool
     let started: SessionAPI.Timestamp?
+    /// The sent messages still waiting for the conversation.
+    let waiting: [String]
 }
 
 /// A class (look round 07): a view that holds one compares it by identity, not group by group, and a lane keeps the
@@ -482,6 +484,9 @@ final class LaneConversation: Sendable {
         case text(LaneTranscript.Entry)
         /// A person's message.
         case said(LaneTranscript.Entry)
+        /// A message the person sent that the conversation does not have yet, with what it waits for ("Waiting for the
+        /// Manager"). It stands in the thread at once; when the conversation has the message, this one is gone.
+        case waiting(LaneTranscript.Entry, String)
         case thinking(LaneTranscript.Entry)
         case tool(Tool)
         case notice(LaneTranscript.Entry)
@@ -489,7 +494,7 @@ final class LaneConversation: Sendable {
 
         var id: String {
             switch self {
-            case .text(let entry), .said(let entry), .thinking(let entry), .notice(let entry), .compaction(let entry): entry.id
+            case .text(let entry), .said(let entry), .thinking(let entry), .notice(let entry), .compaction(let entry), .waiting(let entry, _): entry.id
             case .tool(let tool): tool.entry.id
             }
         }
@@ -513,7 +518,7 @@ final class LaneConversation: Sendable {
     ///   - summaries: the tool rows' words already worked out (a lane keeps them across builds).
     init(_ entries: [LaneTranscript.Entry], folder: String?, agent: ConversationAuthor,
          person: (String?) -> ConversationAuthor, time: (LaneTranscript.Entry) -> String? = { _ in nil }, active: Bool = true,
-         summaries: ToolSummaryCache? = nil) {
+         summaries: ToolSummaryCache? = nil, waiting: [(entry: LaneTranscript.Entry, note: String)] = []) {
         let toolIDs = Set(entries.compactMap { entry -> String? in
             if case .tool(let call) = entry.kind { return call.toolUseId }
             return nil
@@ -570,6 +575,17 @@ final class LaneConversation: Sendable {
                 groups[groups.count - 1] = last
             } else {
                 groups.append(Group(id: entry.id, author: author, time: time(entry), blocks: [made]))
+            }
+        }
+        // What was sent and is not in the conversation yet stands at its end, as the person's own words.
+        for sent in waiting {
+            let author = person(sent.entry.by)
+            let made = Block.waiting(sent.entry, sent.note)
+            if var last = groups.last, last.author == author {
+                last.blocks.append(made)
+                groups[groups.count - 1] = last
+            } else {
+                groups.append(Group(id: sent.entry.id, author: author, time: nil, blocks: [made]))
             }
         }
         self.groups = groups
