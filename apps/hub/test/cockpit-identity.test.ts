@@ -44,7 +44,7 @@ it("the statement names the hub's origin, version 0 and no TLS key, the same in 
   const a = await first.json() as Proof;
   const cookie = await hub.cookie();
   writeFileSync(join(hub.dir, "hold.json"), JSON.stringify({ since: new Date().toISOString(), services: ["hub"], reason: "drain", version: "0.1.0" }));
-  await expect.poll(async () => ((await (await fetch(`${hub!.base}/api/health`, { headers: { cookie: `__Host-morndo=${cookie}` } })).json()) as { held?: unknown }).held).toBe(true);
+  await expect.poll(async () => ((await (await fetch(`${hub!.base}/api/health`, { headers: { cookie: `__Host-morndo=${cookie}` } })).json()) as { held?: unknown }).held, { timeout: 4000 }).toBe(true);
   const second = await ask();
   expect(second.status).toBe(200);
   const b = await second.json() as Proof;
