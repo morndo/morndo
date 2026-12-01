@@ -11,6 +11,7 @@ import {
   COCKPIT_CONTRACT_VERSION, briefView, cockpitProblem, decisionsView, modelsView, officeNameOf, openAskCount, skillsView,
   timeZoneOf, workspaceView,
 } from "../application/cockpit.ts";
+import type { workViews } from "../application/cockpit-views/work.ts";
 import { OWNER_ID } from "../application/cockpit-views/actors.ts";
 import { draftsView } from "../application/cockpit-views/lists.ts";
 import { settingsView } from "../application/cockpit-views/settings.ts";
@@ -30,7 +31,8 @@ export type CockpitHttp = {
   /** The reader's own preferences, pins, recent pages and module (application/cockpit-prefs.ts). */
   prefs: CockpitPrefs;
   sidebar: (person: string) => SidebarView;
-  topic: (id: string) => TopicView | null;
+  topic: (id: string, person: string) => TopicView | null;
+  history: ReturnType<typeof workViews>["history"];
   manager: () => ManagerView;
   lane: (id: string) => LaneView | null;
   asks: () => readonly { status: string }[];
@@ -102,7 +104,19 @@ function serve(req: IncomingMessage, res: ServerResponse, path: string, http: Co
     return send(res, http.headers, 200, http.comments.list(page));
   }
   if (parts.length === 1) return one(req, res, http, method, parts[0] ?? "", place, zone, who);
-  if (parts.length === 2) return two(res, http, method, parts[0] ?? "", parts[1] ?? "");
+  if (parts.length === 2) return two(res, http, method, parts[0] ?? "", parts[1] ?? "", http.person(who));
+  if (parts.length === 3 && parts[0] === "topics" && parts[2] === "history") {
+    if (method !== "GET" && method !== "HEAD") return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for history.");
+    const rawLimit = url.searchParams.get("limit");
+    const cursor = url.searchParams.get("cursor");
+    if (rawLimit !== null && !/^\d+$/.test(rawLimit)) return refuse(res, http.headers, 400, "badRequest", "limit must be a whole number from 1 to 100.");
+    if (cursor !== null && !/^[a-zA-Z0-9_-]{1,24}$/.test(cursor)) return refuse(res, http.headers, 400, "badRequest", "This cursor is not one this history gave.");
+    const result = http.history(parts[1]!, http.person(who), {
+      ...(rawLimit === null ? {} : { limit: Number(rawLimit) }), cursor, laneId: url.searchParams.get("laneId"),
+    });
+    if (!result.ok) return refuse(res, http.headers, result.status, result.code, result.detail);
+    return send(res, http.headers, 200, result.page);
+  }
   refuse(res, http.headers, 404, "notFound", "No such cockpit route.");
 }
 
@@ -168,7 +182,7 @@ function one(
   refuse(res, http.headers, 404, "notFound", "No such cockpit route.");
 }
 
-function two(res: ServerResponse, http: CockpitHttp, method: string, head: string, id: string): void {
+function two(res: ServerResponse, http: CockpitHttp, method: string, head: string, id: string, person: string): void {
   const read = method === "GET" || method === "HEAD";
   if (head === "lanes") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for a lane.");
@@ -178,7 +192,7 @@ function two(res: ServerResponse, http: CockpitHttp, method: string, head: strin
   }
   if (head === "topics") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for a topic.");
-    const topic = http.topic(id);
+    const topic = http.topic(id, person);
     if (topic) return send(res, http.headers, 200, topic);
     return refuse(res, http.headers, 404, "notFound", "No topic with that id.");
   }

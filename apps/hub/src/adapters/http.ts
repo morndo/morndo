@@ -19,8 +19,10 @@ import { COCKPIT_CONTRACT_VERSION, OWNER_ID, briefView, cockpitErrorCode, cockpi
 import { managerActor, memberActor } from "../application/cockpit-views/actors.ts";
 import { membersView } from "../application/cockpit-views/members.ts";
 import { draftsView } from "../application/cockpit-views/lists.ts";
+import { laneLead } from "../application/cockpit-views/lane.ts";
+import { watchLaneTasks } from "../application/lane-board-watch.ts";
 import { workViews } from "../application/cockpit-views/work.ts";
-import { WorkModel, isModule } from "../application/work-model.ts";
+import { WorkModel, isModule, placementEvents } from "../application/work-model.ts";
 import { TopicWatch } from "../application/topic-watch.ts";
 import { CockpitCommands } from "../application/cockpit-commands.ts";
 import { CockpitPrefs } from "../application/cockpit-prefs.ts";
@@ -298,7 +300,7 @@ export function startHttp(p: {
     return {
       entry: {
         id: workerId(row.id), name: row.name, location: row.location, node: row.node, offline: row.offline,
-        state: "quiet" as const, changedAt: clock(), title: null, lastMessageAt: null, needsYou: row.session.pending > 0, waitingOn: null,
+        state: "quiet" as const, changedAt: clock(), title: null, lastMessageAt: null, needsYou: row.session.pending > 0 || row.session.state === "waiting", waitingOn: null,
       },
       session: row.session,
     };
@@ -678,14 +680,9 @@ export function startHttp(p: {
       const lane = lanes[0];
       if (!lane) throw new HttpError(404, "No lane with that name.");
       if (lanes.length > 1 || observation.conflicted(lane.id)) throw new HttpError(409, "More than one lane has that name.");
-      const previous = work.placement(lane);
-      const result = work.place(lane, topicId);
+      const result = work.place(lane, topicId, manager, laneLead(observation.sessionOf(lane.id), principal.name));
       if (!result.ok) throw new HttpError(result.status, result.detail);
-      if (previous !== topicId) {
-        const events: Event[] = [{ type: "lane.changed", laneId: cockpitLaneId(lane.id) }, { type: "topic.changed", topicId }];
-        if (previous !== null) events.push({ type: "topic.changed", topicId: previous });
-        publishWork(events);
-      }
+      if (result.changed) cockpitFeed.publish(placementEvents(cockpitLaneId(lane.id), topicId, result), { actor: OWNER_ID, audience: [OWNER_ID] });
       return json(res, 200, { id: topicId });
     }
     const { service } = p.board;
@@ -836,6 +833,7 @@ export function startHttp(p: {
         prefs: cockpitPrefs,
         sidebar: officeViews.sidebar,
         topic: officeViews.topic,
+        history: officeViews.history,
         manager: officeViews.manager,
         lane: cockpitLaneView,
         command: (who, body, key) => cockpitCommands.run(who, body, key),
@@ -1424,6 +1422,7 @@ export function startHttp(p: {
   const officeViews = workViews({
     work, prefs: cockpitPrefs, ownerName: principal.name, managerWindow: config.managerWindow,
     roster: () => observation.snapshot().workers, sessionOf: id => observation.sessionOf(id),
+    laneOf: id => cockpitLane(id)?.entry ?? null,
     conflicted: id => observation.conflicted(id),
     tasks: () => [...p.store.tasksInProgress(), ...p.store.tasksIn("review")],
   });
@@ -1439,11 +1438,22 @@ export function startHttp(p: {
       if (ids.length) cockpitFeed.publish(ids.map(topicId => ({ type: "topic.changed" as const, topicId })), { actor: OWNER_ID, audience: [OWNER_ID] });
     } catch (error) { log.error("could not look for topics the console wrote", error); }
   }, 1000).unref();
+  const stopLaneTasks = p.board ? watchLaneTasks({
+    board: p.board.service, work, ownerName: principal.name,
+    namedLane: name => {
+      const lanes = observation.snapshot().workers.filter(lane => lane.name === name);
+      const lane = lanes.length === 1 ? lanes[0] : null;
+      return lane && officeViews.placeable(lane) ? lane : null;
+    },
+    publish: topicId => cockpitFeed.publish([{ type: "topic.changed", topicId }], { actor: OWNER_ID, audience: [OWNER_ID] }),
+  }) : null;
   function cockpitLaneView(id: string) {
     const lane = cockpitLane(id);
-    return lane ? laneView(lane.entry, principal.name, lane.session, {
-      topicId: officeViews.placement(lane.entry), manager: lane.entry.name === config.managerWindow,
-    }) : null;
+    if (!lane) return null;
+    const record = officeViews.placeable(lane.entry) ? work.lanes.view(lane.entry) : undefined;
+    return laneView(lane.entry, principal.name, lane.session, {
+      topicId: record?.topicId ?? null, manager: lane.entry.name === config.managerWindow, ...(record && { record }),
+    });
   }
   const managerDestination = { actor: manager, worker: null };
   const namedManager = () => {
@@ -1477,7 +1487,7 @@ export function startHttp(p: {
   function commentPage(page: CommentPage): CommentPageView | undefined {
     if (page.kind === "brief") return briefView(openAskCount(escalations.board().items), clock());
     if (page.kind === "decisions") return decisionsView();
-    if (page.kind === "topic") return officeViews.topic(page.id) ?? undefined;
+    if (page.kind === "topic") return officeViews.topic(page.id, OWNER_ID) ?? undefined;
     if (page.kind === "manager") return officeViews.manager();
     if (page.kind === "drafts") return draftsView();
     if (page.kind === "lane") return cockpitLaneView(page.id) ?? undefined;
@@ -1576,7 +1586,11 @@ export function startHttp(p: {
   });
   // The cockpit's one command pipeline (ADR-0048): the answers it keeps are swept every hour, and past their day on each command.
   const cockpitCommands = new CockpitCommands({
-    store: p.store, now: clock, sessions: sessionCommands, comments, feed: cockpitFeed, prefs: cockpitPrefs,
+    store: p.store, now: clock, sessions: sessionCommands, comments, feed: cockpitFeed, prefs: cockpitPrefs, work,
+    lane: id => {
+      const lane = cockpitLane(id);
+      return lane ? { identity: lane.entry, lead: laneLead(lane.session, principal.name), placeable: officeViews.placeable(lane.entry) } : null;
+    },
     held: heldNow, begin: item => flight.begin(item), ownerName: () => principal.name,
     mayAct: caller => mayCommand(caller.session, clock(), access.policy()),
     log: line => log.info(line),
@@ -2039,6 +2053,7 @@ export function startHttp(p: {
     close: () => new Promise<void>(resolve => {
       watch.stop();
       stopCockpitRoster();
+      stopLaneTasks?.();
       clearInterval(commentRetry);
       clearInterval(topicSweep);
       clearInterval(peopleSweep);

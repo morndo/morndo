@@ -144,7 +144,7 @@ it("the Manager places a lane by name through the agents' door", async () => {
   expect((await place(who, "builder", manager(who), "sample-launch")).status).toBe(400);
   const lane = await rosterLane(who, "builder");
   expect((await place(who, "builder")).status).toBe(200);
-  expect.soft(who.hub.store.db.prepare("SELECT kind FROM record_entries WHERE lane = ?").pluck().all(lane.id)).toEqual(["lane.moved"]);
+  expect.soft(who.hub.store.db.prepare("SELECT kind FROM record_entries WHERE topic = ? AND lane IS NOT NULL").pluck().all(project)).toEqual(["lane.moved"]);
   expect.soft((await laneView(who, lane.id)).topicId).toBe(project);
   expect((await history(who, project)).events).toEqual(expect.arrayContaining([
     expect.objectContaining({ laneId: lane.id, actor: expect.objectContaining({ kind: "agent", id: "manager" }) }),
@@ -164,7 +164,7 @@ it("a placed lane's board task moving to review writes a history line, and Topic
   expect(expectContract<TopicView>("TopicView", read.status, read.body).tasks).toEqual([
     expect.objectContaining({ laneId: lane.id, task: "Check the queue" }),
   ]);
-  expect.soft(who.hub.store.db.prepare("SELECT count(*) FROM record_entries WHERE lane = ? AND kind = 'task.moved'").pluck().get(lane.id)).toBeGreaterThan(0);
+  expect.soft(who.hub.store.db.prepare("SELECT count(*) FROM record_entries WHERE topic = ? AND kind = 'task.moved'").pluck().get(project)).toBeGreaterThan(0);
   expect((await history(who, project)).events).toEqual(expect.arrayContaining([
     expect.objectContaining({ laneId: lane.id, text: expect.stringMatching(/review/i), actor: expect.objectContaining({ kind: "agent", name: "builder" }) }),
   ]));

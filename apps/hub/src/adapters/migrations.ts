@@ -572,6 +572,39 @@ export const MIGRATIONS: readonly Migration[] = [
       `);
     },
   },
+  {
+    version: 41,
+    name: "lanes as records: topic, lead, what was asked",
+    compat: "additive",
+    up: db => db.exec(`
+      CREATE TABLE lane_records (
+        identity TEXT PRIMARY KEY NOT NULL,
+        history_id TEXT UNIQUE,
+        cockpit_id TEXT,
+        topic TEXT REFERENCES topics(id),
+        module TEXT NOT NULL CHECK (module IN ('gtm', 'dev')),
+        lead_kind TEXT CHECK (lead_kind IN ('person', 'agent')),
+        lead_id TEXT,
+        asked TEXT,
+        source TEXT,
+        filed_by TEXT,
+        filed_at INTEGER,
+        closed_at INTEGER
+      );
+
+      CREATE INDEX lane_records_cockpit ON lane_records(cockpit_id, topic);
+
+      -- Old placements contain only a topic and the same stable lane identity. Filing and its actor are unknown.
+      INSERT INTO lane_records (identity, topic, module)
+      SELECT substr(s.key, length('cockpit:placement:') + 1), t.id, t.module
+      FROM settings s
+      JOIN topics t ON t.id = CASE WHEN json_valid(s.value) THEN json_extract(s.value, '$') END
+      WHERE s.key GLOB 'cockpit:placement:session:?*' OR s.key GLOB 'cockpit:placement:window:?*';
+
+      DELETE FROM settings
+      WHERE key GLOB 'cockpit:placement:session:?*' OR key GLOB 'cockpit:placement:window:?*';
+    `),
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

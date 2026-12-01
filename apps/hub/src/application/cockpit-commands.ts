@@ -14,7 +14,7 @@ import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { Command, CommandResult, ErrorCode, FeedEvent, FieldError, Receipt } from "@morndo/cockpit-api";
+import type { Command, CommandResult, ErrorCode, FeedEvent, FieldError, ModuleId, Receipt } from "@morndo/cockpit-api";
 import { commandErrors, isCommentCommand, type CommentCommand } from "@morndo/cockpit-api";
 import type { Store } from "../adapters/store.ts";
 import type { Authenticated } from "./access-service.ts";
@@ -22,14 +22,18 @@ import { CommandStore, type CommandRow } from "./command-store.ts";
 import type { CockpitComments } from "./cockpit-comments.ts";
 import type { Staged } from "./cockpit-feed.ts";
 import { CockpitPrefs, PREFS_COMMANDS, type PrefsCommand } from "./cockpit-prefs.ts";
-import { cockpitKey, type CommandOutcome, type PlacedState, type SessionCommands } from "./session-commands.ts";
-import { cockpitProblem, leadForEngine, OWNER_ID } from "./cockpit.ts";
+import { cockpitKey, laneTitle, type Placed, type PlacedState, type SessionCommands } from "./session-commands.ts";
+import { cockpitLaneId, cockpitProblem, leadForEngine, owner, OWNER_ID, timeZoneOf } from "./cockpit.ts";
 import type { CockpitFeed, NewEvent } from "./cockpit-feed.ts";
+import type { LaneIdentity } from "./lane-records.ts";
+import { WorkModel, placementEvents } from "./work-model.ts";
 
 /** Who asks: the device's session, its endpoint, and the person it speaks for (the owner, until members come). */
 export type Caller = Authenticated & { person: string };
 /** What the route writes: a status and a body (a CommandResult, or an ApiError), and any header the answer carries. */
 export type Answer = { status: number; body: unknown; headers?: Record<string, string> };
+type LocalEffect = { ok: true; events: NewEvent[]; laneId?: string } | { ok: false; status: number; code: ErrorCode; detail: string };
+type Filing = { module: ModuleId; topic: string | null; lead: Receipt["lead"]; asked: string };
 
 // A reader's own view state: a valid session is enough, no fresh passkey (H5).
 const VIEW_STATE = new Set(["prefs.set", "pin.add", "pin.remove", "pin.move", "recent.visit", "topic.seen", "since.edit", "module.switch"]);
@@ -105,11 +109,15 @@ export type CockpitCommandsOptions = {
   log?: (line: string) => void;
   /** The reader's own state service, when the hub has wired it to its roster (lane pages); otherwise one over the same store with no lanes. */
   prefs?: CockpitPrefs;
+  work?: WorkModel;
+  /** A roster lane by its cockpit id, with its normal lead and whether placement is available. */
+  lane?: (id: string) => { identity: LaneIdentity; lead: Receipt["lead"]; placeable: boolean } | null;
 };
 
 export class CockpitCommands {
   readonly #o: CockpitCommandsOptions;
   readonly #commands: CommandStore;
+  readonly #work: WorkModel;
   /** A reader's preferences, pins, recent pages and module (S7). */
   readonly prefs: CockpitPrefs;
   readonly #running = new Map<string, { print: string; answer: Promise<Answer> }>();
@@ -117,6 +125,7 @@ export class CockpitCommands {
 
   constructor(o: CockpitCommandsOptions) {
     this.#o = o;
+    this.#work = o.work ?? new WorkModel(o.store, o.now, () => timeZoneOf(o.store.setting("time_zone")));
     this.#commands = new CommandStore(o.store, person => o.log?.(`a create in doubt for ${person} was dropped after 7 days; its retry is a new command`));
     this.prefs = o.prefs ?? new CockpitPrefs({ store: o.store, now: o.now });
   }
@@ -138,25 +147,30 @@ export class CockpitCommands {
     if (!VIEW_STATE.has(type) && !this.#o.mayAct(caller)) return problem(403, "step_up_required", "This command needs a fresh passkey.");
     const comment = isCommentCommand(type);
     const own = PREFS_COMMANDS.has(type);
-    if (!comment && !own && !SESSION_COMMANDS.has(type)) return problem(400, "badRequest", `The hub does not carry out ${type} yet.`);
+    if (!comment && !own && type !== "lane.move" && type !== "topic.seen" && !SESSION_COMMANDS.has(type)) return problem(400, "badRequest", `The hub does not carry out ${type} yet.`);
     const refusal = this.#rights(caller);
     if (refusal) return refusal;
     if (comment) return this.#comment(caller, checked.value as CommentCommand, body, key);
-    if (own) return this.#reader(caller, checked.value as PrefsCommand, body, key);
-    if (this.#o.sessions === null) return problem(400, "badRequest", "This hub has no session host to carry out lane commands.");
-
+    if (own) return this.#localEffect(caller, body, key, true, () => this.prefs.apply(caller.person, checked.value as PrefsCommand));
+    if (checked.value.type === "topic.seen") {
+      const { topicId } = checked.value;
+      return this.#localEffect(caller, body, key, true, () => this.#work.seen(topicId, caller.person)
+        ? { ok: true, events: [{ type: "topic.changed", topicId }, { type: "thread.changed", threadId: `topic:${topicId}` }] }
+        : { ok: false, status: 404, code: "notFound", detail: "No topic with that id." });
+    }
+    if (checked.value.type === "lane.move") {
+      const { laneId, topicId } = checked.value;
+      return this.#localEffect(caller, body, key, false, () => this.#move(laneId, topicId));
+    }
     const given = key === null || key === "" ? null : key;
     const print = this.#commands.fingerprint(body);
     if (given === null) return this.#effect(caller, body, null, print);
     const slot = `${caller.person}\u0000${given}`;
     const seen = this.#seen(caller, given, body);
     if ("answer" in seen) return seen.answer;
-    const row = seen.row;
-    // A create in doubt past its day: the node is asked what became of the fleet key, and nothing is created.
-    const trimmed = row !== null && row.trimmed ? row.node ?? "" : null;
     const running = this.#running.get(slot);
     if (running) return running.print === print ? running.answer : reused();
-    const answer = this.#effect(caller, body, given, print, trimmed);
+    const answer = this.#effect(caller, body, given, print, seen.row);
     this.#running.set(slot, { print, answer });
     try { return await answer; }
     finally { this.#running.delete(slot); }
@@ -183,9 +197,11 @@ export class CockpitCommands {
     return { row };
   }
 
-  // A reader's own state (H5: a valid session is enough). The effect and the key's answer are one transaction and the frames go
-  // out after it commits (a failure sends none). The frames are the reader's alone, whatever their type (a brief.changed from their own briefs per day is theirs too).
-  async #reader(caller: Caller, command: PrefsCommand, body: Record<string, unknown>, key: string | null): Promise<Answer> {
+  // Local writes and the key's answer share a transaction. The frames go out after commit, with the caller-only
+  // audience for view state, including topic.seen (H5).
+  async #localEffect(
+    caller: Caller, body: Record<string, unknown>, key: string | null, onlyCaller: boolean, effect: () => LocalEffect,
+  ): Promise<Answer> {
     if (key !== null && key !== "") {
       const running = this.#running.get(`${caller.person}\u0000${key}`);
       if (running) await running.answer.catch(() => undefined);
@@ -196,16 +212,25 @@ export class CockpitCommands {
     // sealing of the answer, the commit) sends nothing and uses no sequence number. The answer lists the frames it sent.
     const staged: { frames: Staged | null } = { frames: null };
     const answer = this.#o.store.db.transaction((): Answer => {
-      const result = this.prefs.apply(caller.person, command);
+      const result = effect();
       if (!result.ok) return problem(result.status, result.code, result.detail);
-      const frames = this.#o.feed.stage(result.events, { actor: caller.person, audience: [caller.person], private: true });
-      const answer: Answer = { status: 200, body: { receipt: null, ok: true, events: [...frames.frames], laneId: null, message: null } satisfies CommandResult };
+      const frames = this.#o.feed.stage(result.events, { actor: caller.person, audience: [caller.person], private: onlyCaller });
+      const answer: Answer = { status: 200, body: { receipt: null, ok: true, events: [...frames.frames], laneId: result.laneId ?? null, message: null } satisfies CommandResult };
       if (key !== null && key !== "") this.#commands.finish({ person: caller.person, key, body, status: 200, answer: answer.body, at: this.#o.now() });
       staged.frames = frames;
       return answer;
     }).immediate();
     if (staged.frames !== null) this.#o.feed.release(staged.frames);
     return answer;
+  }
+
+  #move(laneId: string, topicId: string): LocalEffect {
+    const lane = this.#o.lane?.(laneId);
+    if (!lane) return { ok: false, status: 404, code: "notFound", detail: "No lane with that id." };
+    if (!lane.placeable) return { ok: false, status: 400, code: "badRequest", detail: "This lane cannot be placed." };
+    const placed = this.#work.place(lane.identity, topicId, owner(this.#o.ownerName()), lane.lead);
+    if (!placed.ok) return { ...placed, code: placed.status === 404 ? "notFound" : "badRequest" };
+    return { ok: true, laneId, events: placementEvents(laneId, topicId, placed) };
   }
 
   async #comment(caller: Caller, command: CommentCommand, body: Record<string, unknown>, key: string | null): Promise<Answer> {
@@ -234,22 +259,62 @@ export class CockpitCommands {
 
   // The effect on the fleet's session host, counted in flight while it runs. Its answer is stored under the key once it is
   // carried out; one refused (or in doubt) is not, so the key can be tried again.
-  async #effect(caller: Caller, body: Record<string, unknown>, key: string | null, print: string, trimmed: string | null = null): Promise<Answer> {
+  async #effect(caller: Caller, body: Record<string, unknown>, key: string | null, print: string, prior: CommandRow | null = null): Promise<Answer> {
+    const type = String(body.type);
+    const module = prior?.placed?.module ?? this.prefs.moduleOf(caller.person);
+    let filing: Filing | null = null;
+    if (type === "lane.file") {
+      const topic = body.toManager !== true && typeof body.topicId === "string" ? body.topicId : null;
+      let filingModule = module;
+      if (topic !== null) {
+        const checked = this.#work.filingTopic(topic, module, prior?.state === "placed");
+        if (!checked.ok) return problem(checked.status, checked.status === 404 ? "notFound" : "badRequest", checked.detail);
+        filingModule = checked.topic.module;
+      }
+      const person = owner(this.#o.ownerName());
+      if (topic !== null && typeof body.leadId === "string" && body.leadId !== OWNER_ID) {
+        return this.#o.store.person(body.leadId)
+          ? problem(403, "forbidden", "The lead needs full access to the topic.")
+          : problem(404, "notFound", "No person with that id.");
+      }
+      const lead = topic !== null && body.leadId === OWNER_ID ? person : leadForEngine(body.engine === "pty" ? "pty" : "claude", person.name);
+      filing = { topic, module: filingModule, lead, asked: String(body.text) };
+    }
     const sessions = this.#o.sessions;
     if (sessions === null) return problem(400, "badRequest", "This hub has no session host to carry out lane commands.");
-    const type = String(body.type);
     const end = this.#o.begin({ kind: "cockpit", id: `${type} ${key === null ? "-" : createHash("sha256").update(`${caller.person}\u0000${key}`).digest("hex").slice(0, 12)}` });
+    let clearPlaced = false;
+    const state = key === null ? this.#local() : {
+      get: () => prior?.placed ?? undefined,
+      set: (placed: Placed) => this.#commands.place({
+        person: caller.person, key, body, placed: { ...placed, module: filing?.module ?? module }, at: this.#o.now(),
+      }),
+      // Keep the create across a process stop or a failed local commit. A successful answer replaces it atomically.
+      clear: () => { clearPlaced = true; },
+    };
+    const lane: { identity: LaneIdentity | null } = { identity: null };
     try {
-      const outcome = trimmed !== null && key !== null
-        ? await sessions.settleTrimmed(trimmed, cockpitKey(key, caller.person))
-        : await sessions.execute(body, cockpitKey(key, caller.person), print, key === null ? this.#local() : this.#placed(caller.person, key, body));
-      if (!outcome.ok) return problem(outcome.status, outcome.code, outcome.detail);
-      const answer: Answer = { status: 200, body: this.#result(caller, body, outcome) };
-      if (key !== null) this.#commands.finish({ person: caller.person, key, body, status: 200, answer: stored(answer.body), at: this.#o.now() });
-      return answer;
-    } finally {
-      end();
-    }
+      const fleetKey = cockpitKey(key, caller.person);
+      // Past a day the node keeps the answer, and the hub asks for it without sending a fresh create.
+      const outcome = prior?.trimmed
+        ? await sessions.settleTrimmed(prior.node ?? "", fleetKey, id => {
+          lane.identity = this.#o.lane?.(cockpitLaneId(id))?.identity ?? { id, name: laneTitle(String(body.text)) };
+        })
+        : await sessions.execute(body, fleetKey, print, state, made => { lane.identity = made; });
+      if (!outcome.ok) {
+        if (key !== null && clearPlaced) this.#commands.clearPlaced(caller.person, key);
+        return problem(outcome.status, outcome.code, outcome.detail);
+      }
+      const result = this.#o.store.db.transaction(() => {
+        const { events, receipt } = this.#laneResult(body, outcome.laneId, lane.identity, filing);
+        const staged = this.#o.feed.stage(events, { actor: caller.person, audience: [OWNER_ID] });
+        const bodyResult = { receipt, ok: true, events: [...staged.frames], laneId: outcome.laneId, message: null } satisfies CommandResult;
+        if (key !== null) this.#commands.finish({ person: caller.person, key, body, status: 200, answer: bodyResult, at: this.#o.now() });
+        return { staged, body: bodyResult };
+      }).immediate();
+      this.#o.feed.release(result.staged);
+      return { status: 200, body: result.body };
+    } finally { end(); }
   }
 
   /** A create in doubt, for a command with no key: kept for this one call, since a retry with no key is a new command. */
@@ -258,43 +323,26 @@ export class CockpitCommands {
     return { get: () => kept, set: placed => { kept = placed; }, clear: () => { kept = undefined; } };
   }
 
-  /** A create in doubt, kept in the store under the person's key: it outlives a restart. */
-  #placed(person: string, key: string, body: Record<string, unknown>): PlacedState {
-    return {
-      get: () => this.#commands.get(person, key, this.#o.now())?.placed ?? undefined,
-      set: placed => this.#commands.place({ person, key, body, placed, at: this.#o.now() }),
-      clear: () => this.#commands.clearPlaced(person, key),
-    };
-  }
-
-  // The CommandResult for a lane command that was carried out: the frames it published (the ones its caller may see) and,
-  // for lane.file, the receipt (H4).
-  #result(caller: Caller, body: Record<string, unknown>, outcome: Extract<CommandOutcome, { ok: true }>): CommandResult {
-    const laneId = outcome.laneId;
+  #laneResult(body: Record<string, unknown>, laneId: string | null, lane: LaneIdentity | null, filing: Filing | null) {
     const events: NewEvent[] = [];
     let receipt: Receipt | null = null;
-    if (body.type === "lane.file" && laneId !== null) {
-      events.push({ type: "lane.filed", laneId, topicId: null, chain: false, scheduleId: null, groupId: null });
-      const engine = body.engine === "pty" ? "pty" : "claude";
+    if (laneId === null) return { events, receipt };
+    const actor = owner(this.#o.ownerName());
+    if (filing) {
+      const topicId = lane === null ? null : this.#work.file(lane, { ...filing, actor });
+      events.push({ type: "lane.filed", laneId, topicId, chain: false, scheduleId: null, groupId: null });
+      if (topicId !== null) events.push({ type: "topic.changed", topicId });
       receipt = {
-        actionId: null, text: String(body.text), filedUnder: { kind: "manager", id: null }, lead: leadForEngine(engine, this.#o.ownerName()),
-        chain: false, laneId, groupLaneIds: [],
+        actionId: null, text: filing.asked, filedUnder: topicId === null ? { kind: "manager", id: null } : { kind: "topic", id: topicId },
+        lead: filing.lead, chain: false, laneId, groupLaneIds: [],
       };
-    } else if (body.type === "lane.act" && laneId !== null) {
-      events.push({ type: "lane.changed", laneId });
-    } else if (body.type === "lane.undoFile" && laneId !== null) {
-      events.push({ type: "lane.removed", laneId });
+    } else {
+      const removed = body.type === "lane.undoFile";
+      const act = removed ? "remove" : body.act === "restart" ? "restart" : "stop";
+      events.push({ type: removed ? "lane.removed" : "lane.changed", laneId });
+      const topicId = lane === null ? null : this.#work.laneAct(lane, act, actor);
+      if (topicId !== null) events.push({ type: "topic.changed", topicId });
     }
-    // Until rights come (S9) a lane is the owner's alone. The answer carries the frames its caller may see.
-    const audience = [OWNER_ID];
-    const frames: FeedEvent[] = this.#o.feed.publish(events, { actor: caller.person, audience });
-    return { receipt, ok: true, events: audience.includes(caller.person) ? frames : [], laneId, message: null };
+    return { events, receipt };
   }
-}
-
-// What is kept for a key: the answer without a link that lets a person sign in, which is shown once (H3).
-function stored(body: unknown): unknown {
-  if (typeof body !== "object" || body === null || !("invitation" in body)) return body;
-  const { invitation: _gone, ...rest } = body as Record<string, unknown>;
-  return rest;
 }

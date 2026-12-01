@@ -3,7 +3,7 @@ import type { CommandResult, TopicView } from "@morndo/cockpit-api";
 import { expectApiError, expectContract, openFeed, signedCookie, startRosterHub, type RosterHub } from "./helpers/cockpit.ts";
 import { history, rosterLane } from "./helpers/lane-records.ts";
 import { makeFixtureMember } from "./helpers/people.ts";
-import { frames, get, heard, openTopic, send, type Owner } from "./helpers/prefs.ts";
+import { get, heard, openTopic, send, type Owner } from "./helpers/prefs.ts";
 
 let opened: RosterHub;
 let who: Owner;
@@ -47,7 +47,7 @@ it("topic.seen marks the topic for the caller only", async () => {
     const types = ["topic.changed", "thread.changed"];
     expect(answer.events.map(event => event.type)).toEqual(types);
     expect(await heard(ownerFeed, 2, types)).toEqual(answer.events);
-    expect(frames(memberFeed)).toEqual([]);
+    expect(memberFeed.messages.map(raw => JSON.parse(raw) as { type: string }).filter(frame => frame.type !== "feed.reset")).toEqual([]);
     expect(ownerFeed.invalid).toEqual([]);
     expect(memberFeed.invalid).toEqual([]);
     const page = await history(who, topic);

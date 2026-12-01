@@ -1,15 +1,14 @@
-import type { ModuleId } from "@morndo/cockpit-api";
-import { parseSessionLaneId } from "@morndo/protocol";
-import type { RosterEntry } from "@morndo/domain";
+import type { Event, ModuleId } from "@morndo/cockpit-api";
 import type { Store } from "../adapters/store.ts";
 import { WorkTables, type Topic } from "../adapters/work-tables.ts";
-import { OWNER_ID } from "./cockpit-views/actors.ts";
-import { RecordStore, type RecordInput } from "./record-store.ts";
+import { LaneRecords, type LaneIdentity, type LaneLead } from "./lane-records.ts";
+import { RecordStore, type HistoryQuery, type HistoryResult, type RecordInput } from "./record-store.ts";
 
 type Actor = RecordInput["actor"];
 const MODULE_NAMES: Record<ModuleId, string> = { gtm: "Go to market", dev: "Development" };
 type TopicPatch = Partial<Pick<Topic, "name" | "icon" | "intro" | "open">>;
 type Refusal = { ok: false; status: 400 | 404; detail: string };
+type Placement = { ok: true; previous: string | null; changed: boolean } | Refusal;
 type Result = { ok: true; id: string } | Refusal;
 
 // The names available in docs/design/cockpit/icons. The SVG sprite is a container for the icons.
@@ -23,6 +22,13 @@ const ICONS = new Set([
 
 export function isModule(value: unknown): value is ModuleId {
   return value === "gtm" || value === "dev";
+}
+
+export function placementEvents(laneId: string, topicId: string, placement: Extract<Placement, { ok: true }>): Event[] {
+  if (!placement.changed) return [];
+  const events: Event[] = [{ type: "lane.changed", laneId }, { type: "topic.changed", topicId }];
+  if (placement.previous !== null) events.push({ type: "topic.changed", topicId: placement.previous });
+  return events;
 }
 
 const bad = (detail: string): Refusal => ({ ok: false, status: 400, detail });
@@ -48,13 +54,9 @@ function topicPatch(input: Record<string, unknown>, creating: boolean): TopicPat
   };
 }
 
-// A session keeps its worker id. A tmux window keeps its fleet-wide name through a server restart.
-function placementKey(lane: Pick<RosterEntry, "id" | "name">): string {
-  return parseSessionLaneId(lane.id) ? `cockpit:placement:session:${lane.id}` : `cockpit:placement:window:${lane.name}`;
-}
-
 export class WorkModel {
   readonly #topics: WorkTables;
+  readonly lanes: LaneRecords;
   readonly #records: RecordStore;
   readonly #store: Store;
   readonly #now: () => number;
@@ -63,6 +65,7 @@ export class WorkModel {
     this.#store = store;
     this.#now = now;
     this.#topics = new WorkTables(store);
+    this.lanes = new LaneRecords(store);
     this.#records = new RecordStore({ store, now, timeZone });
   }
 
@@ -70,9 +73,15 @@ export class WorkModel {
 
   topic(id: string): Topic | null { return this.#topics.get(id); }
 
-  history(id: string) {
-    const result = this.#records.history({ topic: id, viewer: { id: OWNER_ID, access: "owner" } });
-    return result.ok ? result.page : null;
+  history(query: HistoryQuery): HistoryResult | { ok: false; status: 404; code: "notFound"; detail: string } {
+    if (!this.#topics.has(query.topic)) return { ...missing(), status: 404, code: "notFound" };
+    return this.#records.history(query);
+  }
+
+  seen(topic: string, person: string): boolean {
+    if (!this.#topics.has(topic)) return false;
+    this.#records.markSeen({ topic, person, at: this.#now() });
+    return true;
   }
 
   open(input: Record<string, unknown>, actor: Actor): Result {
@@ -110,20 +119,59 @@ export class WorkModel {
     }).immediate();
   }
 
-  // Placement is kept here until the lane-record migration takes over. The settings key carries only the topic id.
-  placement(lane: Pick<RosterEntry, "id" | "name">): string | null {
-    return this.#store.setting<string>(placementKey(lane)) ?? null;
+  filingTopic(id: string, module: ModuleId, retry = false): { ok: true; topic: Topic } | Refusal {
+    const topic = this.#topics.get(id);
+    if (!topic) return missing();
+    if (!retry && topic.module !== module) return bad(`Choose a topic in ${MODULE_NAMES[module]}.`);
+    return { ok: true, topic };
   }
 
-  // Every roster lane is a Development lane until lane records carry a module (S6, which also gives the placement its
-  // history line), so a lane is placed only into a topic of that module.
-  place(lane: Pick<RosterEntry, "id" | "name">, id: string, laneModule: ModuleId = "dev"): Result {
-    return this.#store.db.transaction((): Result => {
+  file(lane: LaneIdentity, input: { topic: string | null; module: ModuleId; lead: LaneLead; asked: string; actor: Actor }): string | null {
+    const previous = this.lanes.get(lane);
+    if (previous?.filed_at != null) return previous.topic;
+    const topic = input.topic ?? previous?.topic ?? null;
+    const at = this.#now();
+    this.lanes.file(lane, { ...input, topic, module: input.topic !== null ? input.module : previous?.module ?? input.module, at, filedBy: input.actor.id });
+    if (topic !== null) {
+      this.#records.append({ topic, lane: this.lanes.noteHistory(lane), at, actor: input.actor,
+        kind: "lane.filed", text: `Filed ${lane.name}.` });
+    }
+    return topic;
+  }
+
+  place(lane: LaneIdentity, id: string, actor: Actor, lead: LaneLead): Placement {
+    return this.#store.db.transaction((): Placement => {
       const topic = this.#topics.get(id);
       if (!topic) return missing();
-      if (topic.module !== laneModule) return { ok: false, status: 400, detail: `${lane.name} belongs to ${MODULE_NAMES[laneModule]}, and ${id} to ${MODULE_NAMES[topic.module]}.` };
-      this.#store.saveSetting(placementKey(lane), id);
-      return { ok: true, id };
+      const record = this.lanes.get(lane);
+      const module = record?.module ?? "dev";
+      if (topic.module !== module) return bad(`${lane.name} belongs to ${MODULE_NAMES[module]}, and ${id} to ${MODULE_NAMES[topic.module]}.`);
+      const previous = record?.topic ?? null;
+      if (previous === id) return { ok: true, previous, changed: false };
+      const at = this.#now();
+      this.lanes.place(lane, id, module, lead);
+      const line = { lane: this.lanes.noteHistory(lane), at, actor, kind: "lane.moved" as const, text: `Moved ${lane.name} to ${topic.name}.` };
+      if (previous !== null) this.#records.append({ ...line, topic: previous });
+      this.#records.append({ ...line, topic: id });
+      return { ok: true, previous, changed: true };
     }).immediate();
+  }
+
+  laneAct(lane: LaneIdentity, act: "stop" | "restart" | "remove", actor: Actor): string | null {
+    const topic = this.lanes.get(lane)?.topic ?? null;
+    const at = this.#now();
+    this.lanes.setClosed(lane, act === "restart" ? null : at);
+    if (topic !== null) {
+      const [kind, verb] = act === "stop" ? ["lane.stopped", "Stopped"] as const
+        : act === "restart" ? ["lane.restarted", "Restarted"] as const : ["lane.removed", "Removed"] as const;
+      this.#records.append({ topic, lane: this.lanes.noteHistory(lane), at, actor, kind, text: `${verb} ${lane.name}.` });
+    }
+    return topic;
+  }
+
+  taskMoved(lane: LaneIdentity, input: Pick<RecordInput, "at" | "actor" | "text">): string | null {
+    const topic = this.lanes.get(lane)?.topic ?? null;
+    if (topic !== null) this.#records.append({ ...input, topic, lane: this.lanes.noteHistory(lane), kind: "task.moved" });
+    return topic;
   }
 }
