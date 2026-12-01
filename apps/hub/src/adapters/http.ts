@@ -20,6 +20,7 @@ import { managerActor } from "../application/cockpit-views/actors.ts";
 import { draftsView } from "../application/cockpit-views/lists.ts";
 import { workViews } from "../application/cockpit-views/work.ts";
 import { WorkModel, isModule } from "../application/work-model.ts";
+import { TopicWatch } from "../application/topic-watch.ts";
 import { CockpitCommands } from "../application/cockpit-commands.ts";
 import { CockpitComments } from "../application/cockpit-comments.ts";
 import { SessionCommands } from "../application/session-commands.ts";
@@ -1360,7 +1361,18 @@ export function startHttp(p: {
     conflicted: id => observation.conflicted(id),
     tasks: () => [...p.store.tasksInProgress(), ...p.store.tasksIn("review")],
   });
-  const publishWork = (events: Event[]) => cockpitFeed.publish(events, { actor: OWNER_ID, audience: [OWNER_ID] });
+  // A topic the console wrote from its own process reaches the feed too (it publishes nothing itself).
+  const topicWatch = new TopicWatch(p.store, work);
+  const publishWork = (events: Event[]) => {
+    topicWatch.refresh();
+    cockpitFeed.publish(events, { actor: OWNER_ID, audience: [OWNER_ID] });
+  };
+  const topicSweep = setInterval(() => {
+    try {
+      const ids = topicWatch.changed();
+      if (ids.length) cockpitFeed.publish(ids.map(topicId => ({ type: "topic.changed" as const, topicId })), { actor: OWNER_ID, audience: [OWNER_ID] });
+    } catch (error) { log.error("could not look for topics the console wrote", error); }
+  }, 1000).unref();
   function cockpitLaneView(id: string) {
     const lane = cockpitLane(id);
     return lane ? laneView(lane.entry, principal.name, lane.session, {
@@ -1955,6 +1967,7 @@ export function startHttp(p: {
       watch.stop();
       stopCockpitRoster();
       clearInterval(commentRetry);
+      clearInterval(topicSweep);
       clearInterval(commandSweep);
       clearInterval(sweep); clearInterval(remoteSweep);
       for (const c of conns) c.ws.terminate();
