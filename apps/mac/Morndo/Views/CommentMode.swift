@@ -202,6 +202,7 @@ struct CommentBar: View {
 // MARK: - What the page reports
 
 /// Where the page's targets, its section pills' and counts' room, its words and their lit words stand, for the layer.
+/// Each is reported with `commentFrame`, which keeps what the views inside it reported.
 struct CommentFrames: PreferenceKey {
     static var defaultValue: [String: Anchor<CGRect>] { [:] }
 
@@ -211,6 +212,13 @@ struct CommentFrames: PreferenceKey {
 }
 
 extension View {
+    /// Reports this view's frame to the comment layer under a name, keeping the frames the views inside it reported: a
+    /// section's frame around its items', its heading's and its pill's, the words' frame around their lit words'. (An
+    /// `anchorPreference` would replace them: the layer then had no pill, no item's count and no item to ring.)
+    func commentFrame(_ name: String) -> some View {
+        transformAnchorPreference(key: CommentFrames.self, value: .bounds) { frames, anchor in frames[name] = anchor }
+    }
+
     /// A target of the mode: its frame for the layer, and in the mode its name and its action for VoiceOver.
     func commentSpot(_ key: String, _ comments: CommentModel) -> some View {
         modifier(CommentSpotModifier(key: key, comments: comments))
@@ -218,7 +226,7 @@ extension View {
 
     /// The frame of a section's heading row, under which the section's box opens.
     func commentHead(_ key: String) -> some View {
-        anchorPreference(key: CommentFrames.self, value: .bounds) { ["head.\(key)": $0] }
+        commentFrame("head.\(key)")
     }
 
     /// The layer of the mode over a page's content.
@@ -237,7 +245,7 @@ struct CommentSpotModifier: ViewModifier {
     @AccessibilityFocusState private var focused: Bool
 
     func body(content: Content) -> some View {
-        let reported = content.anchorPreference(key: CommentFrames.self, value: .bounds) { ["spot.\(key)": $0] }
+        let reported = content.commentFrame("spot.\(key)")
         if comments.on, let spot = comments.spot(key) {
             let open = comments.openThread(on: key) != nil
             reported
@@ -302,7 +310,7 @@ struct CommentPillSlot: View {
         if comments.on, comments.spot(section) != nil {
             Color.clear
                 .frame(width: Self.size.width, height: Self.size.height)
-                .anchorPreference(key: CommentFrames.self, value: .bounds) { ["pill.\(section)": $0] }
+                .commentFrame("pill.\(section)")
                 .alignmentGuide(.firstTextBaseline) { $0.height / 2 + 6 }
                 .accessibilityHidden(true)
         }
@@ -320,7 +328,7 @@ struct CommentCountSlot: View {
             Color.clear
                 .frame(width: CommentPin.width(count), height: 20)
                 .padding(.leading, 2)
-                .anchorPreference(key: CommentFrames.self, value: .bounds) { ["count.\(section)": $0] }
+                .commentFrame("count.\(section)")
                 .alignmentGuide(.firstTextBaseline) { $0.height / 2 + 5 }
                 .accessibilityHidden(true)
         }
