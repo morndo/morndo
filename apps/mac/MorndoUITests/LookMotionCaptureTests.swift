@@ -16,11 +16,10 @@ final class LookMotionCaptureTests: XCTestCase {
 
     @MainActor private func launch(_ gtm: URL, open place: String? = nil) -> XCUIApplication {
         let app = XCUIApplication()
-        var args = ["--hub-url", gtm.absoluteString, "--window-size", "1360x860", "--reset-state", "--defaults-suite", "com.morndo.Morndo.look"]
+        var args = ["--hub-url", gtm.absoluteString, "--window-size", "1360x860", "--reset-state", "--defaults-suite", "com.morndo.Morndo.look", "--motion-slow", slow]
         if let place { args += ["--open", place] }
         app.launchArguments = args
         app.launchEnvironment["MORNDO_REDUCE_MOTION"] = mode == "off" ? "0" : mode == "pulse" ? "pulse" : "1"
-        app.launchEnvironment["MORNDO_MOTION_SLOW"] = slow
         app.launch()
         app.activate()
         return app

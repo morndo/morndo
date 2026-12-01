@@ -31,6 +31,18 @@ struct LaunchOptionsTests {
         #expect(options.viewer == nil)
     }
 
+    #if DEBUG
+    @Test func theMotionSlowFactorIsADebugLaunchOptionKeptBetween1And40() {
+        #expect(LaunchOptions.parse(["--motion-slow", "40"]).motionSlow == 40)
+        #expect(LaunchOptions.parse(["--motion-slow", "2.5"]).motionSlow == 2.5)
+        #expect(LaunchOptions.parse([]).motionSlow == nil)
+        #expect(LaunchOptions.parse(["--motion-slow", "0.5"]).motionSlow == nil, "a factor under 1 would speed the app up")
+        #expect(LaunchOptions.parse(["--motion-slow", "400"]).motionSlow == nil)
+        #expect(LaunchOptions.parse(["--motion-slow", "slow"]).motionSlow == nil)
+        #expect(LaunchOptions.parse(["--motion-slow"]).motionSlow == nil)
+    }
+    #endif
+
     @Test func theSidebarStaysBetween224And380() {
         #expect(SidebarWidth.clamp(100) == 224)
         #expect(SidebarWidth.clamp(300) == 300)
