@@ -207,10 +207,11 @@ impl Config {
             // Another request took the newer statement meanwhile.
             return Ok(current);
         }
-        let (body, nonce) = self
-            .ask_identity(&self.unpinned_http)
-            .await
-            .inspect_err(|_| self.verified.store(false, Ordering::Release))?;
+        // Whatever that server answers, the key it showed is not the pinned hub's: an error status, an unreadable answer or
+        // a statement that does not admit the key all stop as a mismatch, never as the answer to the original request.
+        let Ok((body, nonce)) = self.ask_identity(&self.unpinned_http).await else {
+            return Err(self.stopped(current.fingerprint.clone(), presented));
+        };
         match pin::check_answer(&body, &nonce, Some(&current), &self.base.origin()) {
             Ok(next) if next.version > current.version && next.lists(&presented) => {
                 self.pin.keep(next.clone());

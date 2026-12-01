@@ -720,7 +720,11 @@ to H53). Rulings within ADR-0004, ADR-0044 and this ADR; no owner question.
    rotates; a new one is AC6's hard stop, recovered by the console, a phone, then the Mac's link sign-in. TLS keys rotate
    by statement: its version rises with each change of keys, the Mac takes newer ones at each identity check, and on a
    key it does not list it fetches the newest statement without the token and tries once more if the pinned key signed a
-   higher version that lists it.
+   higher version that lists it. Any failure of that fetch (an error status, an unreadable answer, a statement that does
+   not admit the key) is the same stop: the server behind a refused key never decides what the original request gets
+   back, so its 401 cannot sign the Mac out. The statement's origin scopes its TLS keys: the core compares it with the
+   address it uses only when the statement lists keys, so a hub reached at another address is checked by its identity
+   proof alone. A listed key past its `until` counts as not listed; a statement whose keys are all past refuses every key.
 4. **The PKCE challenge goes in a registration's body, not in the page's address (H53).** The Mac posts
    `{codeChallenge, codeChallengeMethod: "S256", state, deviceName, installId?}` to `POST /api/cockpit/auth/sheet`,
    without a token, on the connection that passed decision 1, and opens the `<hub>/pair/app?flow=<id>` it answers; the

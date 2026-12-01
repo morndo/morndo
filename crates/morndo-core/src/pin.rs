@@ -120,7 +120,9 @@ impl Pinned {
             return None;
         }
         let parsed: Statement = serde_json::from_slice(&statement).ok()?;
-        if url::Url::parse(&parsed.origin).ok()?.origin() != *origin {
+        // The statement's origin scopes its TLS keys: a hub reached at another address (an alias, a second door) lists
+        // none for it, and its identity proof is all the pin has to check there.
+        if !parsed.keys.is_empty() && url::Url::parse(&parsed.origin).ok()?.origin() != *origin {
             return None;
         }
         let mut keys: Vec<(String, String)> = parsed
@@ -148,9 +150,12 @@ impl Pinned {
         }
     }
 
-    /// Whether the statement lists this TLS key (SPKI SHA-256, base64url).
+    /// Whether the statement lists this TLS key (SPKI SHA-256, base64url) and the key is not past its `until`.
     pub(crate) fn lists(&self, spki: &str) -> bool {
-        self.keys.iter().any(|(listed, _)| listed == spki)
+        let now = now_seconds();
+        self.keys
+            .iter()
+            .any(|(listed, until)| listed == spki && until_after(until, now))
     }
 }
 
@@ -233,11 +238,18 @@ impl PinState {
         }
     }
 
-    /// The listed TLS keys, when the statement lists any.
+    /// The TLS keys still good, when the statement lists any: a statement whose keys are all past their `until` gives
+    /// an empty list, which refuses every key, and never "no keys", which would let every key through.
     fn listed(&self) -> Option<Vec<String>> {
         let pinned = self.pinned.read().expect("pin lock");
         let keys = &pinned.as_ref()?.keys;
-        (!keys.is_empty()).then(|| keys.iter().map(|(spki, _)| spki.clone()).collect())
+        let now = now_seconds();
+        (!keys.is_empty()).then(|| {
+            keys.iter()
+                .filter(|(_, until)| until_after(until, now))
+                .map(|(spki, _)| spki.clone())
+                .collect()
+        })
     }
 
     fn refuse(&self, spki: String) {
@@ -385,6 +397,85 @@ fn ed25519(public_key: &[u8], message: &[u8], signature: &[u8]) -> bool {
         })
 }
 
+fn now_seconds() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
+        })
+}
+
+/// Whether the RFC 3339 time `until` is after `now` (seconds since the epoch). A time that cannot be read is past.
+fn until_after(until: &str, now: i64) -> bool {
+    epoch_seconds(until).is_some_and(|at| at > now)
+}
+
+/// Seconds since the epoch of an RFC 3339 time, "2099-12-01T00:00:00Z" (a fraction of a second and a numeric offset are
+/// accepted; nothing else is).
+fn epoch_seconds(text: &str) -> Option<i64> {
+    let bytes = text.as_bytes();
+    let number = |from: usize, to: usize| -> Option<i64> {
+        let digits = text.get(from..to)?;
+        digits
+            .bytes()
+            .all(|byte| byte.is_ascii_digit())
+            .then(|| digits.parse().ok())?
+    };
+    if bytes.len() < 20
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || !matches!(bytes[10], b'T' | b't')
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+    {
+        return None;
+    }
+    let (year, month, day) = (number(0, 4)?, number(5, 7)?, number(8, 10)?);
+    let (hour, minute, second) = (number(11, 13)?, number(14, 16)?, number(17, 19)?);
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 60
+    {
+        return None;
+    }
+    let mut at = 19;
+    if bytes[at] == b'.' {
+        at += 1;
+        let start = at;
+        while bytes.get(at).is_some_and(u8::is_ascii_digit) {
+            at += 1;
+        }
+        if at == start {
+            return None;
+        }
+    }
+    let offset = match text.get(at..)? {
+        "Z" | "z" => 0,
+        rest if rest.len() == 6
+            && matches!(rest.as_bytes()[0], b'+' | b'-')
+            && rest.as_bytes()[3] == b':' =>
+        {
+            let minutes = number(at + 1, at + 3)? * 60 + number(at + 4, at + 6)?;
+            if rest.starts_with('-') {
+                -minutes
+            } else {
+                minutes
+            }
+        }
+        _ => return None,
+    };
+    // Days from 1970-01-01 (Howard Hinnant's civil-date algorithm).
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let year_of_era = year.rem_euclid(400);
+    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let days = era * 146_097 + day_of_era - 719_468;
+    Some(days * 86_400 + hour * 3_600 + minute * 60 + second - offset * 60)
+}
+
 fn decode(text: &str) -> Option<Vec<u8>> {
     URL_SAFE_NO_PAD.decode(text).ok()
 }
@@ -414,6 +505,30 @@ mod tests {
         other[0] ^= 1;
         assert!(!ed25519(&other, b"", &signature));
         assert!(!ed25519(&key[..31], b"", &signature));
+    }
+
+    #[test]
+    fn rfc_3339_times_read_as_seconds_since_the_epoch() {
+        assert_eq!(epoch_seconds("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(epoch_seconds("2000-03-01T00:00:00Z"), Some(951_868_800));
+        assert_eq!(
+            epoch_seconds("2026-12-02T01:02:03.456Z"),
+            Some(1_796_173_323)
+        );
+        assert_eq!(
+            epoch_seconds("2026-12-02T02:02:03+01:00"),
+            Some(1_796_173_323)
+        );
+        for bad in [
+            "",
+            "2026-12-02",
+            "2026-13-02T00:00:00Z",
+            "2026-12-02T00:00:00",
+            "soon",
+        ] {
+            assert_eq!(epoch_seconds(bad), None, "{bad}");
+        }
+        assert!(!until_after("garbage", 0));
     }
 
     fn decode_hex(text: &str) -> Vec<u8> {
