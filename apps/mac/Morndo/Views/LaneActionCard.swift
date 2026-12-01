@@ -16,19 +16,9 @@ struct LaneActionCard: View {
 
     private var request: SessionAPI.PendingAction? { lane.fullRequest(action) }
     private var busy: Bool { lane.answering.contains(action.actionId) || lane.isOffline }
-    private var target: String? { request.flatMap { LaneApproval.target(in: $0.input) }.map { LanePaths.relative($0, to: lane.folder) } }
+    private var target: String? { request.flatMap { LaneApproval.target(in: $0.input) } }
     private var subagent: String? { lane.transcript.agentLabel(for: action) }
     private var who: String { subagent.map { "The subagent \u{201C}\(LaneApproval.label($0))\u{201D}" } ?? agent }
-
-    private var fields: [String: SessionAPI.JSONValue] {
-        if let request, case .object(let object) = request.input { return object }
-        return [:]
-    }
-
-    private func text(_ key: String) -> String? {
-        if case .string(let value) = fields[key] { return value }
-        return nil
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -111,45 +101,36 @@ struct LaneActionCard: View {
         }
     }
 
+    /// The input as it will run: the command, the diff with its whole path, and every other field (N4). Nothing is
+    /// scrubbed; the bar's sentence is the shorter form beside it.
     @ViewBuilder private var permissionPreview: some View {
-        let folder = lane.folder
-        switch action.toolName {
-        case "Edit":
-            DiffBox(path: text("file_path").map { LanePaths.relative($0, to: folder) },
-                    lines: LineDiff.lines(old: LanePaths.scrub(text("old_string") ?? "", folder: folder),
-                                          new: LanePaths.scrub(text("new_string") ?? "", folder: folder)),
-                    height: 220)
-        case "MultiEdit":
-            DiffBox(path: text("file_path").map { LanePaths.relative($0, to: folder) }, lines: multiEdit, height: 220)
-        case "Write":
-            DiffBox(path: text("file_path").map { LanePaths.relative($0, to: folder) },
-                    lines: LineDiff.lines(old: "", new: LanePaths.scrub(String((text("content") ?? "").prefix(200_000)), folder: folder)),
-                    height: 220)
-        case "Bash":
-            CommandPreview(command: LanePaths.scrub(text("command") ?? "", folder: folder), purpose: purpose)
-        case "Read", "Glob", "Grep", "LS", "WebFetch", "WebSearch":
-            EmptyView()
-        default:
-            InputPreview(fields: fields, folder: folder)
+        let preview = ApprovalPreview.make(toolName: action.toolName, input: request?.input ?? .object([:]))
+        if let command = preview.command { CommandPreview(command: command, purpose: purpose) }
+        if !preview.edits.isEmpty {
+            DiffBox(path: preview.path, lines: diff(preview.edits), height: 220, wholePath: true)
+            if preview.contentHidden > 0 {
+                Text(verbatim: ApprovalPreview.notShown(preview.contentHidden))
+                    .font(Fonts.sans(Tokens.FontSize.fsXs)).foregroundStyle(Palette.muted)
+                    .padding(.horizontal, 14)
+                    .accessibilityIdentifier("lane.action.cut")
+            }
         }
+        InputPreview(fields: preview.fields)
+    }
+
+    private func diff(_ edits: [ApprovalPreview.Edit]) -> [DiffLine] {
+        var lines: [DiffLine] = []
+        for edit in edits {
+            if !lines.isEmpty { lines.append(DiffLine(kind: .same, text: "\u{22EF}")) }
+            lines += LineDiff.lines(old: edit.old, new: edit.new)
+        }
+        return lines
     }
 
     /// What the call is for, when that says more than its target.
     private var purpose: String? {
         guard let description = request?.description, description != target else { return nil }
         return LaneApproval.label(description)
-    }
-
-    private var multiEdit: [DiffLine] {
-        guard case .array(let edits)? = fields["edits"] else { return [] }
-        var lines: [DiffLine] = []
-        for case .object(let edit) in edits {
-            let old = { if case .string(let s) = edit["old_string"] { return s }; return "" }()
-            let new = { if case .string(let s) = edit["new_string"] { return s }; return "" }()
-            if !lines.isEmpty { lines.append(DiffLine(kind: .same, text: "\u{22EF}")) }
-            lines += LineDiff.lines(old: LanePaths.scrub(old, folder: lane.folder), new: LanePaths.scrub(new, folder: lane.folder))
-        }
-        return lines
     }
 
     /// What Always allow would store, and why Claude Code asks, in quiet words under the bar.
@@ -254,7 +235,7 @@ struct LaneActionCard: View {
     private var planCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let plan = request?.plan {
-                let source = LanePaths.scrub(ApprovalText.plain(plan.components(separatedBy: "\n").map(LaneApproval.label).joined(separator: "\n")), folder: lane.folder)
+                let source = ApprovalText.plain(plan.components(separatedBy: "\n").map(LaneApproval.label).joined(separator: "\n"))
                 Bounded(height: 240) {
                     LaneMarkdown(source: source, size: Tokens.FontSize.fsMd)
                         .padding(.horizontal, 18).padding(.vertical, 14)
@@ -400,24 +381,37 @@ private struct CommandPreview: View {
     }
 }
 
-/// Another tool's input as readable lines, "name: value", never JSON.
+/// Another tool's input as readable lines, "name: value", never JSON. A value past the limit says how much is left out and
+/// offers the whole.
 private struct InputPreview: View {
-    let fields: [String: SessionAPI.JSONValue]
-    let folder: String?
+    let fields: [ApprovalPreview.Field]
+    @State private var whole: Set<Int> = []
 
     var body: some View {
         if !fields.isEmpty {
             Bounded(height: 200) {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(fields.keys.sorted(), id: \.self) { key in
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(fields) { field in
                         HStack(alignment: .firstTextBaseline, spacing: 10) {
-                            Text(verbatim: LaneApproval.label(key.replacingOccurrences(of: "_", with: " ")))
+                            Text(verbatim: field.name)
                                 .font(Fonts.sans(Tokens.FontSize.fsXs, weight: 500)).foregroundStyle(Palette.muted)
-                                .frame(width: 110, alignment: .leading)
-                            Text(verbatim: value(fields[key]))
-                                .font(Fonts.mono(Tokens.FontSize.fsXs)).foregroundStyle(Palette.text2)
                                 .fixedSize(horizontal: false, vertical: true)
-                                .textSelection(.enabled)
+                                .frame(width: 150, alignment: .leading)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(verbatim: field.shown(whole: whole.contains(field.id)))
+                                    .font(Fonts.mono(Tokens.FontSize.fsXs)).foregroundStyle(Palette.text2)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .textSelection(.enabled)
+                                if let note = field.note, !whole.contains(field.id) {
+                                    HStack(spacing: 8) {
+                                        Text(verbatim: note).accessibilityIdentifier("lane.action.field.\(field.id).cut")
+                                        Button("Show all") { whole.insert(field.id) }
+                                            .buttonStyle(PillButtonStyle(kind: .quiet, small: true))
+                                            .accessibilityIdentifier("lane.action.field.\(field.id).showAll")
+                                    }
+                                    .font(Fonts.sans(Tokens.FontSize.fsXs)).foregroundStyle(Palette.muted)
+                                }
+                            }
                         }
                     }
                 }
@@ -426,19 +420,6 @@ private struct InputPreview: View {
             }
             .background(RoundedRectangle(cornerRadius: Tokens.Radius.rLg).fill(Palette.surface))
             .clipShape(RoundedRectangle(cornerRadius: Tokens.Radius.rLg))
-        }
-    }
-
-    private func value(_ value: SessionAPI.JSONValue?) -> String {
-        switch value {
-        case .string(let text)?: return LaneApproval.label(LanePaths.scrub(String(text.prefix(4_000)), folder: folder))
-        case .bool(let flag)?: return flag ? "yes" : "no"
-        case .integer(let number)?: return String(number)
-        case .unsigned(let number)?: return String(number)
-        case .number(let number)?: return String(number)
-        case .array(let items)?: return items.map { self.value($0) }.joined(separator: ", ")
-        case .object(let object)?: return object.keys.sorted().map { "\($0): \(self.value(object[$0]))" }.joined(separator: "; ")
-        case .null?, nil: return "none"
         }
     }
 }

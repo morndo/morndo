@@ -95,17 +95,25 @@ struct SignedInLaneRelay: LaneRelay {
         "session.send", "session.input", "session.interrupt", "session.answer", "session.setModel", "session.setPermissionMode",
     ]
 
-    func call(_ method: String, params: Data) async throws -> Data {
-        try await call(method, params: params, byPerson: true)
+    /// `byPerson` is false for what the terminal sent by itself on `session.input` (its answers and focus reports).
+    func call(_ method: String, params: Data, key: String?, byPerson: Bool) async throws -> Data {
+        try await withStepUp(method, byPerson: byPerson) {
+            try await base.call(method, params: params, key: key, byPerson: byPerson)
+        }
     }
 
-    /// `byPerson` is false for what the terminal sent by itself on `session.input` (its answers and focus reports).
-    func call(_ method: String, params: Data, byPerson: Bool) async throws -> Data {
+    func sendNewMessage(_ params: SessionAPI.SendParams, key: String) async throws -> Data {
+        try await withStepUp("session.send", byPerson: true) {
+            try await base.sendNewMessage(params, key: key)
+        }
+    }
+
+    private func withStepUp(_ method: String, byPerson: Bool, _ work: () async throws -> Data) async throws -> Data {
         do {
-            return try await watched { try await base.call(method, params: params) }
+            return try await watched(work)
         } catch SessionRelayError.StepUpRequired where byPerson && Self.personMade.contains(method) {
             try await events.stepUp()
-            return try await watched { try await base.call(method, params: params) }
+            return try await watched(work)
         }
     }
 

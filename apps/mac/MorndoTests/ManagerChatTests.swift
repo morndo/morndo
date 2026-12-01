@@ -9,7 +9,7 @@ private final class RecordingRelay: LaneRelay, @unchecked Sendable {
     private var methods: [String] = []
     var calls: [String] { lock.withLock { methods } }
 
-    func call(_ method: String, params: Data) async throws -> Data {
+    func call(_ method: String, params: Data, key: String?, byPerson: Bool) async throws -> Data {
         lock.withLock { methods.append(method) }
         return Data("{}".utf8)
     }

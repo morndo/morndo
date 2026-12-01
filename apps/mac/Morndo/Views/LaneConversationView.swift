@@ -434,6 +434,8 @@ struct DiffBox: View {
     let path: String?
     let lines: [DiffLine]
     var height: CGFloat = 340
+    /// The path wraps instead of being shortened in the middle (an approval shows it whole).
+    var wholePath = false
 
     private static let shown = 400
 
@@ -443,14 +445,15 @@ struct DiffBox: View {
                 HStack(spacing: 8) {
                     IconView(name: "file", size: 13).foregroundStyle(Palette.muted)
                     Text(verbatim: LaneApproval.label(path)).font(Fonts.mono(Tokens.FontSize.fsXs)).foregroundStyle(Palette.text2)
-                        .lineLimit(1).truncationMode(.middle)
+                        .lineLimit(wholePath ? nil : 1).truncationMode(.middle)
+                        .fixedSize(horizontal: false, vertical: wholePath)
                     Spacer(minLength: 8)
                     let counts = LineDiff.counts(lines)
                     if counts.added > 0 { Text("+\(counts.added)").foregroundStyle(Palette.ok) }
                     if counts.removed > 0 { Text("\u{2212}\(counts.removed)").foregroundStyle(Palette.bad) }
                 }
                 .font(Fonts.mono(Tokens.FontSize.fsXs))
-                .padding(.horizontal, 12).frame(height: 32)
+                .padding(.horizontal, 12).padding(.vertical, wholePath ? 7 : 0).frame(minHeight: 32, maxHeight: wholePath ? nil : 32)
                 Rectangle().fill(Palette.line).frame(height: 1)
             }
             Bounded(height: height) {

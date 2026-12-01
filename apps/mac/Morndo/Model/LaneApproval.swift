@@ -87,28 +87,87 @@ struct LaneQuestionDraft {
     }
 }
 
+/// How a send that did not come back ended: the hub refused it or never took it, or it may have reached the session.
+enum SendOutcome: Equatable, Sendable {
+    case refused
+    case maybe
+}
+
 struct LaneDraft {
-    var text = ""
+    struct RetryKey {
+        let sessionID: String
+        let value: String
+    }
+
+    var text = "" {
+        didSet {
+            if outcome == .maybe, !failedWithEdits, !text.utf8.elementsEqual(oldValue.utf8) { clearFailure() }
+        }
+    }
     private(set) var sending = false
     private(set) var failed = false
+    private(set) var failedWithEdits = false
+    private(set) var outcome = SendOutcome.refused
+    private(set) var retryKey: RetryKey?
+    private var retryBlocked = false
 
     mutating func begin() -> String? {
         guard !sending, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         sending = true
-        failed = false
+        clearFailure()
         return text
     }
 
-    mutating func finish(_ sent: String?, succeeded: Bool) {
+    mutating func finish(_ sent: String?, succeeded: Bool, outcome: SendOutcome = .refused,
+                         retryKey: RetryKey? = nil, retryBlocked: Bool = false) {
         guard sending, let sent else { return }
-        if succeeded && text == sent { text = "" }
         sending = false
+        let kept = text.utf8.elementsEqual(sent.utf8)
+        if succeeded && kept { text = "" }
         failed = !succeeded
+        failedWithEdits = !succeeded && !kept
+        self.outcome = succeeded ? .refused : outcome
+        self.retryKey = kept && self.outcome == .maybe ? retryKey : nil
+        self.retryBlocked = kept && self.outcome == .maybe && retryBlocked
+    }
+
+    mutating func blockRetry() {
+        retryKey = nil
+        retryBlocked = true
     }
 
     mutating func dismiss() {
         guard !sending else { return }
-        text = ""
-        failed = false
+        if !failedWithEdits { text = "" }
+        clearFailure()
     }
+
+    private mutating func clearFailure() {
+        failed = false
+        failedWithEdits = false
+        outcome = .refused
+        retryKey = nil
+        retryBlocked = false
+    }
+
+    /// What the lane says about a send that did not complete, or nil when nothing failed.
+    var notice: String? {
+        guard failed else { return nil }
+        if failedWithEdits {
+            return outcome == .maybe
+                ? "The previous message may have gone out. Check the conversation."
+                : "The previous message did not go out."
+        }
+        if retryBlocked {
+            return retryKey == nil
+                ? "The hub cannot confirm whether the first try arrived. Look at the conversation. Updating the hub makes Send again safe for future sends."
+                : "The hub cannot confirm whether the first try arrived. Look at the conversation. Update the hub to make Send again safe."
+        }
+        return outcome == .maybe
+            ? "The message may have gone out. Look at the conversation before you send it again. It is kept in the composer."
+            : "The message did not go out. It is kept in the composer."
+    }
+
+    /// The button that sends the kept words once more: a send that may have gone out is named for what pressing it does.
+    var retryLabel: String { outcome == .maybe ? "Send again" : "Retry" }
 }
