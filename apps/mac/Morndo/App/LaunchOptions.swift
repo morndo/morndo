@@ -29,6 +29,9 @@ struct LaunchOptions: Equatable {
     var deviceName: String? = nil
     /// Debug builds only, for the capture: Reduce Transparency on for this run (`--reduce-transparency`), never the system setting.
     var reduceTransparency = false
+    /// Debug builds only, for the UI tests and the capture: every animation runs this many times slower (`--motion-slow <n>`,
+    /// 1 to 40), so a sample taken a moment into a move lands mid-way on a slow machine. Release builds ignore it.
+    var motionSlow: Double? = nil
     #endif
 
     /// A value that is missing or does not make sense is ignored, not fatal.
@@ -53,6 +56,7 @@ struct LaunchOptions: Equatable {
         if arguments.contains("--auth-sheet-hook") { options.authSheetHook = value("--auth-sheet-hook") ?? "callback" }
         options.deviceName = value("--device-name")
         options.reduceTransparency = arguments.contains("--reduce-transparency")
+        if let text = value("--motion-slow"), let factor = Double(text), factor >= 1, factor <= 40 { options.motionSlow = factor }
         #endif
         return options
     }
