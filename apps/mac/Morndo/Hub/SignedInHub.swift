@@ -12,6 +12,9 @@ struct HubAuthEvents: Sendable {
     let signedOut: @MainActor @Sendable () -> Void
     /// The hub wants a fresh passkey: the step-up through the sheet. Throws when it did not happen (`HubFailure.stepUp`).
     let stepUp: @MainActor @Sendable () async throws -> Void
+    /// The hub did not prove the identity key this Mac pinned (S8a, H52): the pinned fingerprint and what it showed. The
+    /// window stops, keeps the token and sends nothing more.
+    var identityChanged: @MainActor @Sendable (_ pinned: String, _ presented: String) -> Void = { _, _ in }
 }
 
 final class SignedInHub: Hub, @unchecked Sendable {
@@ -43,6 +46,7 @@ final class SignedInHub: Hub, @unchecked Sendable {
         let events = events
         return base.subscribe { signal in
             if case .signedOut = signal { Task { @MainActor in events.signedOut() } }
+            if case .identityChanged(let pinned, let presented) = signal { Task { @MainActor in events.identityChanged(pinned, presented) } }
             onSignal(signal)
         }
     }
@@ -51,6 +55,7 @@ final class SignedInHub: Hub, @unchecked Sendable {
         let events = events
         return base.openLaneRelay { signal in
             if case .signedOut = signal { events.signedOut() }
+            if case .identityChanged(let pinned, let presented) = signal { events.identityChanged(pinned, presented) }
             receive(signal)
         }.map { SignedInLaneRelay(base: $0, events: events) }
     }
@@ -65,6 +70,14 @@ final class SignedInHub: Hub, @unchecked Sendable {
         try await base.exchangeSignIn(code: code, verifier: verifier, device: device, install: install)
     }
 
+    func proveIdentity(pin: HubPin?) async throws -> HubPin { try await base.proveIdentity(pin: pin) }
+
+    var hubPin: HubPin? { base.hubPin }
+
+    func startSheet(challenge: String, state: String, device: String, install: String) async throws -> URL {
+        try await base.startSheet(challenge: challenge, state: state, device: device, install: install)
+    }
+
     func startStepUp(state: String) async throws -> URL { try await watched { try await self.base.startStepUp(state: state) } }
 
     /// The person's own sign-out: an `unauthorized` answer means the session had ended already, not that the hub ended it.
@@ -77,6 +90,9 @@ final class SignedInHub: Hub, @unchecked Sendable {
             return try await work()
         } catch let failure as HubFailure where failure.isSignedOut {
             await events.signedOut()
+            throw failure
+        } catch let failure as HubFailure {
+            if case .identityMismatch(let pinned, let presented) = failure { await events.identityChanged(pinned, presented) }
             throw failure
         }
     }
@@ -125,6 +141,7 @@ struct SignedInLaneRelay: LaneRelay {
         } catch let error as SessionRelayError {
             if case .Unauthorized = error { await events.signedOut() }
             if case .SessionEnded = error { await events.signedOut() }
+            if case .IdentityMismatch(let pinned, let presented) = error { await events.identityChanged(pinned, presented) }
             throw error
         }
     }

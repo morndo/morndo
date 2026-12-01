@@ -179,7 +179,7 @@ private func settle(_ condition: () -> Bool, within: Duration = .seconds(2)) asy
         #expect(exchange.code == "fixture-code")
         // The hub proved its key before it was asked to register, and nothing went out with a token.
         #expect(app.script.steps == ["identity", "sheet", "exchange"])
-        #expect(app.script.made.allSatisfy { $0.token == nil }, "the registration and the exchange run on a hub without a token")
+        #expect(app.script.made.dropLast().allSatisfy { $0.token == nil }, "the registration and the exchange run on a hub without a token: only the hub made after the sign-in has one")
     }
 
     @Test func aUrlOffTheHubsOriginOpensNothing() async {

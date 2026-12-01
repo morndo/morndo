@@ -53,6 +53,16 @@ struct SettingsPage: View {
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Signed in to \(model.hubName) on this Mac")
             .accessibilityIdentifier("settings.signedin")
+            // The hub's identity key this Mac keeps, as the console shows it: to compare with `morndo pair`'s line.
+            if let pin = model.pinDisplay {
+                SettingRow(title: "This hub's identity key",
+                           line: pin) {
+                    EmptyView()
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(pin)
+                .accessibilityIdentifier("settings.pin")
+            }
         }
         .landmark("settings.thisMac", label: "This Mac")
     }

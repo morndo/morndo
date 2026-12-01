@@ -220,7 +220,8 @@ final class AppModel {
             let origin = HubOrigin(address)
             let token = origin.flatMap { auth.token($0) }
             hubHasToken = token != nil
-            let base = makeHub(HubEndpoint(url: address, viewer: options.viewer, token: token))
+            // The pin kept for the hub goes with its token: the core checks the hub's key before anything carries it.
+            let base = makeHub(HubEndpoint(url: address, viewer: options.viewer, token: token, pin: token == nil ? nil : origin.flatMap { auth.pin($0) }))
             next = origin.map { SignedInHub(base: base, events: events(origin: $0, base: base, session: session, hadToken: token != nil)) } ?? base
         } else {
             hubHasToken = false
@@ -287,6 +288,9 @@ final class AppModel {
         await refresh(.all)
         // A hub that refused this Mac shows the signed-out state, and nothing follows its feed.
         guard self.session == session, !needsSignIn else { return }
+        // A token from before the pin existed pins the key the core proved on this first read; a newer statement of the
+        // pinned key is kept too.
+        if let origin = currentOrigin { await auth.keepPin(from: hub, origin: origin) }
         listen()
     }
 
@@ -336,7 +340,7 @@ final class AppModel {
     /// The window shows the signed-out state: the hub refused this Mac, or the sheet is open.
     var needsSignIn: Bool {
         switch signInState {
-        case .signedOut, .signingIn: true
+        case .signedOut, .signingIn, .identityMismatch: true
         case .unknown, .signedIn: false
         }
     }
@@ -355,15 +359,41 @@ final class AppModel {
         await openPending()
     }
 
+    /// Try again, from either stop page: the Keychain read again, or the hub asked to prove its key again. The token goes
+    /// out only if the core is satisfied with the key.
+    func tryAgain() async {
+        if keychainUnreadable { await tryReadAgain(); return }
+        guard let origin = currentOrigin, identityStop != nil else { return }
+        auth.liftIdentityStop(origin)
+        await startSession(module)
+        await openPending()
+    }
+
     /// Signed in with a token this Mac keeps (Settings offers Sign out).
     var signedIn: Bool { signInState == .signedIn }
 
     /// The hub as the window names it: its host, and the port when its address has one.
     var hubName: String { currentOrigin?.name ?? "" }
 
+    /// The stop for another identity key, when the hub is stopped for one: both fingerprints in the console's form (S8a).
+    var identityStop: (pinned: String, presented: String)? {
+        guard case .identityMismatch(let pinned, let presented) = signInState else { return nil }
+        return (HubFingerprint.display(pinned), HubFingerprint.display(presented))
+    }
+
+    /// What the stop offers. Until S8b (the link sign-in) there is no way to vouch for another key: Try again only.
+    enum StopOffer: Equatable, Sendable { case tryAgain }
+    var identityStopOffers: [StopOffer] { identityStop == nil ? [] : [.tryAgain] }
+
+    /// The pinned hub key as Settings shows it: the console's form, sixty-four hex digits in groups of four.
+    var pinDisplay: String? { currentOrigin.flatMap { auth.pin($0) }.map { HubFingerprint.display($0.fingerprint) } }
+
     /// The signed-out state's line, when something happened to say.
     var signInWords: String? {
         if let origin = currentOrigin, !origin.isSecure, needsSignIn { return HubAddressWarning.insecure }
+        if identityStop != nil {
+            return "\(hubName) did not show the identity key this Mac keeps for it. Nothing was sent to it, and this Mac stays signed in."
+        }
         if case .signedOut(let line?) = signInState { return line.words(hub: hubName) }
         return nil
     }
@@ -371,6 +401,8 @@ final class AppModel {
     /// Sign in: the sheet, then the exchange on a hub without a token; signed in, the window starts again with the token.
     func signIn() async {
         guard let address = url(for: module), let origin = HubOrigin(address) else { return }
+        // A hub that did not prove its key gets no sheet from here: only Try again.
+        guard identityStop == nil else { return }
         let exchanging = makeHub(HubEndpoint(url: address, viewer: options.viewer))
         defer { exchanging.close() }
         guard await auth.signIn(hub: exchanging, address: address, origin: origin) else { return }
@@ -437,11 +469,17 @@ final class AppModel {
                 guard let self else { throw HubFailure.stepUp(.failed) }
                 do {
                     try await self.auth.stepUp(hub: base, origin: origin)
+                } catch HubFailure.identityMismatch(let pinned, let presented) {
+                    self.hubIdentityChanged(origin, session: session, pinned: pinned, presented: presented)
+                    throw HubFailure.stepUp(.failed)
                 } catch let failure as HubFailure where failure.isSignedOut {
                     // The hub ended the session while the step-up was asked for: signed out, as from any request.
                     self.hubSignedOut(origin, session: session, hadToken: hadToken)
                     throw failure
                 }
+            },
+            identityChanged: { [weak self] pinned, presented in
+                self?.hubIdentityChanged(origin, session: session, pinned: pinned, presented: presented)
             }
         )
     }
@@ -463,6 +501,17 @@ final class AppModel {
         }
         auth.ended(origin)
         hub.clearToken()
+        stopHub()
+    }
+
+    /// The hub did not prove the identity key this Mac pinned (a read, a command, the feed or the relay): the window stops,
+    /// the feed and the relay end as on 4401, the token stays stored and nothing more is sent to it. Not a sign-out: the
+    /// token is kept, and only Try again (and, from S8b, a vouched key) goes on.
+    private func hubIdentityChanged(_ origin: HubOrigin, session: UUID, pinned: String, presented: String) {
+        guard self.session == session else { return }
+        if case .identityMismatch = auth.state(origin) { return }
+        if auth.state(origin) == .signingIn { return }
+        auth.stopForIdentity(origin, pinned: pinned, presented: presented)
         stopHub()
     }
 
@@ -552,6 +601,8 @@ final class AppModel {
             await refresh(.all)
         case .signedOut:
             if let origin = currentOrigin { hubSignedOut(origin, session: session, hadToken: hubHasToken) }
+        case .identityChanged(let pinned, let presented):
+            if let origin = currentOrigin { hubIdentityChanged(origin, session: session, pinned: pinned, presented: presented) }
         case .state(let state):
             let regained = state == .connected && connection != .connected
             feedUpgradeStatus = hub.feedUpgradeStatus

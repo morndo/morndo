@@ -2,6 +2,7 @@
 // per hub origin.
 
 import Foundation
+import MorndoCore
 import Security
 
 /// A hub address's origin (scheme, host and port): what a sign-in belongs to. Two module addresses on one origin share
@@ -91,49 +92,62 @@ struct KeychainTokenStore: TokenStore {
         self.service = service
     }
 
+    func load(_ origin: HubOrigin) async throws -> DeviceToken? {
+        guard let data = try await KeychainItems.load(service: service, account: origin.value) else { return nil }
+        guard let secret = String(data: data, encoding: .utf8), !secret.isEmpty else { throw KeychainFailure(status: errSecDecode) }
+        return DeviceToken(secret)
+    }
+
+    func save(_ token: DeviceToken, for origin: HubOrigin) async throws {
+        try await KeychainItems.save(Data(token.secret.utf8), service: service, account: origin.value, label: "Morndo sign-in")
+    }
+
+    func delete(_ origin: HubOrigin) async throws {
+        try await KeychainItems.delete(service: service, account: origin.value)
+    }
+}
+
+/// The Keychain's generic passwords as the token and the pin both keep them (see `KeychainTokenStore`). The data is the
+/// caller's; this knows no format.
+enum KeychainItems {
     // SecItem calls block their thread (Apple: call them from an async function or a background queue), so each runs off
     // the main actor.
-    func load(_ origin: HubOrigin) async throws -> DeviceToken? {
-        let (service, account) = (service, origin.value)
-        return try await Task.detached {
+    static func load(service: String, account: String) async throws -> Data? {
+        try await Task.detached {
             var found: CFTypeRef?
-            var query = Self.item(service, account)
+            var query = item(service, account)
             query[kSecReturnData as String] = true
             query[kSecMatchLimit as String] = kSecMatchLimitOne
             // A build that may not use the data protection keychain finds nothing there (Security answers "not found",
             // not "missing entitlement", to a search): it then reads the login keychain.
-            var status = SecItemCopyMatching(Self.protected(query) as CFDictionary, &found)
+            var status = SecItemCopyMatching(protected(query) as CFDictionary, &found)
             if status == errSecItemNotFound || status == errSecMissingEntitlement {
                 found = nil
                 status = SecItemCopyMatching(query as CFDictionary, &found)
             }
             if status == errSecItemNotFound { return nil }
             guard status == errSecSuccess else { throw KeychainFailure(status: status) }
-            guard let data = found as? Data, let secret = String(data: data, encoding: .utf8), !secret.isEmpty else {
-                throw KeychainFailure(status: errSecDecode)
-            }
-            return DeviceToken(secret)
+            guard let data = found as? Data else { throw KeychainFailure(status: errSecDecode) }
+            return data
         }.value
     }
 
-    func save(_ token: DeviceToken, for origin: HubOrigin) async throws {
-        let (service, account) = (service, origin.value)
+    static func save(_ data: Data, service: String, account: String, label: String) async throws {
         try await Task.detached {
-            // One item per origin: a new sign-in replaces the old one, wherever it was kept.
-            try Self.remove(service, account)
-            var item = Self.item(service, account)
-            item[kSecValueData as String] = Data(token.secret.utf8)
+            // One item per origin: a new one replaces the old, wherever it was kept.
+            try remove(service, account)
+            var item = item(service, account)
+            item[kSecValueData as String] = data
             item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-            item[kSecAttrLabel as String] = "Morndo sign-in"
-            var added = SecItemAdd(Self.protected(item) as CFDictionary, nil)
+            item[kSecAttrLabel as String] = label
+            var added = SecItemAdd(protected(item) as CFDictionary, nil)
             if added == errSecMissingEntitlement { added = SecItemAdd(item as CFDictionary, nil) }
             guard added == errSecSuccess else { throw KeychainFailure(status: added) }
         }.value
     }
 
-    func delete(_ origin: HubOrigin) async throws {
-        let (service, account) = (service, origin.value)
-        try await Task.detached { try Self.remove(service, account) }.value
+    static func delete(service: String, account: String) async throws {
+        try await Task.detached { try remove(service, account) }.value
     }
 
     /// The item of one origin: a generic password, the service and the account, never synchronizable.
@@ -161,6 +175,88 @@ struct KeychainTokenStore: TokenStore {
                 throw KeychainFailure(status: status)
             }
         }
+    }
+}
+
+/// Where the pins are kept: the Keychain in the app, memory in the tests. A pin is the hub's identity key and the newest
+/// statement of the TLS keys it signed (S8a, H50, H51): not a secret, but a Mac must not lose or swap it unseen, so it
+/// takes the token's rules.
+protocol PinStore: Sendable {
+    /// The pin kept for an origin; nil when there is none, and an error when the item is there and cannot be read.
+    func load(_ origin: HubOrigin) async throws -> HubPin?
+    func save(_ pin: HubPin, for origin: HubOrigin) async throws
+    func delete(_ origin: HubOrigin) async throws
+}
+
+/// The pin items: one per hub origin, in a service of their own beside the token's. A pin outlives sign-out, revocation
+/// and a lost token: only its own delete removes it, and the app never calls that for any of those.
+struct KeychainPinStore: PinStore {
+    /// The app's own pin service. The tests name their own.
+    static let appService = "com.morndo.Morndo.pin"
+
+    let service: String
+
+    init(service: String = KeychainPinStore.appService) {
+        self.service = service
+    }
+
+    func load(_ origin: HubOrigin) async throws -> HubPin? {
+        guard let data = try await KeychainItems.load(service: service, account: origin.value) else { return nil }
+        guard let pin = StoredPin.decode(data) else { throw KeychainFailure(status: errSecDecode) }
+        return pin
+    }
+
+    func save(_ pin: HubPin, for origin: HubOrigin) async throws {
+        try await KeychainItems.save(StoredPin.encode(pin), service: service, account: origin.value, label: "Morndo hub identity")
+    }
+
+    func delete(_ origin: HubOrigin) async throws {
+        try await KeychainItems.delete(service: service, account: origin.value)
+    }
+}
+
+/// A pin as the Keychain holds it: the four strings the core gave, as JSON.
+enum StoredPin {
+    private struct Fields: Codable {
+        let publicKey: String
+        let fingerprint: String
+        let statement: String
+        let statementSignature: String
+    }
+
+    static func encode(_ pin: HubPin) -> Data {
+        let fields = Fields(publicKey: pin.publicKey, fingerprint: pin.fingerprint, statement: pin.statement, statementSignature: pin.statementSignature)
+        return (try? JSONEncoder().encode(fields)) ?? Data()
+    }
+
+    static func decode(_ data: Data) -> HubPin? {
+        guard let fields = try? JSONDecoder().decode(Fields.self, from: data), !fields.fingerprint.isEmpty else { return nil }
+        return HubPin(publicKey: fields.publicKey, fingerprint: fields.fingerprint, statement: fields.statement, statementSignature: fields.statementSignature)
+    }
+}
+
+/// Pins in memory, for the tests and for an app model made without the Keychain.
+final class MemoryPinStore: PinStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var pins: [HubOrigin: HubPin] = [:]
+
+    func load(_ origin: HubOrigin) async throws -> HubPin? { peek(origin) }
+    func save(_ pin: HubPin, for origin: HubOrigin) async throws { lock.withLock { pins[origin] = pin } }
+    func delete(_ origin: HubOrigin) async throws { _ = lock.withLock { pins.removeValue(forKey: origin) } }
+
+    /// What is kept for an origin now.
+    func peek(_ origin: HubOrigin) -> HubPin? { lock.withLock { pins[origin] } }
+}
+
+/// How a hub's key is shown: the console's form (`formatFingerprint`), sixty-four hex digits in groups of four.
+enum HubFingerprint {
+    /// `fingerprint` as the core names it. A TLS key the pinned statement does not list comes back as its SPKI hash in
+    /// base64url: that is shown as it is. An empty answer is "none shown".
+    static func display(_ fingerprint: String) -> String {
+        if fingerprint.isEmpty { return "none shown" }
+        guard fingerprint.count == 64, fingerprint.allSatisfy(\.isHexDigit) else { return fingerprint }
+        let hex = Array(fingerprint.lowercased())
+        return stride(from: 0, to: hex.count, by: 4).map { String(hex[$0..<min($0 + 4, hex.count)]) }.joined(separator: " ")
     }
 }
 

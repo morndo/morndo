@@ -9,6 +9,8 @@ enum LaneSignal: Sendable {
     case unreadable
     /// The hub ended this Mac's session: the relay was refused `unauthorized`, or closed 4401. It does not reconnect.
     case signedOut
+    /// The relay stopped because the hub did not prove the identity key this Mac pinned (S8a, H52). It does not reconnect.
+    case identityChanged(pinned: String, presented: String)
 }
 
 protocol LaneRelay: Sendable {
@@ -122,7 +124,11 @@ struct CoreLaneRelay: LaneRelay {
             case .offline:
                 deliver(.state(.offline))
                 // Offline for good when the hub ended the session: the core does not reconnect after 401 or 4401.
-                if relay?.authError() != nil { deliver(.signedOut) }
+                switch relay?.authError() {
+                case .IdentityMismatch(let pinned, let presented)?: deliver(.identityChanged(pinned: pinned, presented: presented))
+                case nil: break
+                default: deliver(.signedOut)
+                }
             }
         }
     }

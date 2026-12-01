@@ -24,21 +24,32 @@ struct SignInPage: View {
                 .accessibilityLabel(words)
                 .accessibilityIdentifier("signin.line")
             }
+            if let stop = model.identityStop {
+                VStack(alignment: .leading, spacing: 12) {
+                    fingerprint("This Mac keeps this key for the hub", stop.pinned, id: "signin.identity.pinned")
+                    fingerprint("The hub showed this one", stop.presented, id: "signin.identity.presented")
+                }
+                .padding(.horizontal, 19).padding(.vertical, 17)
+                .background(BoxGround())
+            }
             HStack(spacing: 28) {
                 RowText(title: model.hubName, line: "\(model.module.name) hub", lineSize: Tokens.FontSize.fsSm)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(model.hubName)
                     .accessibilityIdentifier("signin.hub")
-                if model.keychainUnreadable {
-                    Button("Try again") { Task { await model.tryReadAgain() } }
+                if model.keychainUnreadable || model.identityStop != nil {
+                    Button("Try again") { Task { await model.tryAgain() } }
                         .buttonStyle(PillButtonStyle(kind: .quiet))
                         .accessibilityIdentifier("signin.tryagain")
                 }
-                Button(model.signingIn ? "Signing in\u{2026}" : "Sign in") { Task { await model.signIn() } }
-                    .buttonStyle(PillButtonStyle(kind: .ink))
-                    .disabled(model.signingIn)
-                    .accessibilityIdentifier("signin.button")
+                // A hub that did not show its key gets no sheet: only Try again, until a vouched key can replace the pin.
+                if model.identityStop == nil {
+                    Button(model.signingIn ? "Signing in\u{2026}" : "Sign in") { Task { await model.signIn() } }
+                        .buttonStyle(PillButtonStyle(kind: .ink))
+                        .disabled(model.signingIn)
+                        .accessibilityIdentifier("signin.button")
+                }
             }
             .padding(.horizontal, 19).padding(.vertical, 17)
             .background(BoxGround())
@@ -58,5 +69,18 @@ struct SignInPage: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Palette.bg)
         .landmark("signin.page", label: "Sign in")
+    }
+
+    /// A key as the console shows it: the caption, then the sixty-four digits in groups of four.
+    private func fingerprint(_ caption: String, _ shown: String, id: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(caption).font(Fonts.sans(Tokens.FontSize.fsSm)).foregroundStyle(Palette.text2)
+            Text(shown).font(Fonts.mono(Tokens.FontSize.fsSm)).foregroundStyle(Palette.text)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(shown)
+        .accessibilityIdentifier(id)
     }
 }

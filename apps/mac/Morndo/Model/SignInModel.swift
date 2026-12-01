@@ -59,10 +59,16 @@ final class SignInModel {
         /// The sheet is open, or its code is being exchanged.
         case signingIn
         case signedOut(SignInLine?)
+        /// The hub did not prove the identity key this Mac pinned (S8a, H52): the window stops, the token stays stored and
+        /// unsent, and no sheet opens for this origin until the stop is lifted. Both fingerprints, as the core names them.
+        case identityMismatch(pinned: String, presented: String)
     }
 
     private(set) var states: [HubOrigin: State] = [:]
     @ObservationIgnored private var tokens: [HubOrigin: DeviceToken] = [:]
+    /// The identity pin each origin's hub is checked against (kept in the pin store beside the token, H51).
+    private(set) var pins: [HubOrigin: HubPin] = [:]
+    @ObservationIgnored private let pinStore: any PinStore
     @ObservationIgnored private let store: any TokenStore
     @ObservationIgnored private let sheet: any AuthSheet
     @ObservationIgnored private let deviceName: () -> String
@@ -79,8 +85,9 @@ final class SignInModel {
 
     /// `device` and `install` are read when a sign-in starts: the app's are this Mac's name and this install's id.
     init(store: any TokenStore, sheet: any AuthSheet, device: @autoclosure @escaping () -> String, install: @autoclosure @escaping () -> String,
-         notes: any SettingsStore = MemoryStore(), pending: any TokenStore = MemoryTokenStore()) {
+         notes: any SettingsStore = MemoryStore(), pending: any TokenStore = MemoryTokenStore(), pins: any PinStore = MemoryPinStore()) {
         self.store = store
+        self.pinStore = pins
         self.pending = pending
         self.sheet = sheet
         self.notes = notes
@@ -91,7 +98,14 @@ final class SignInModel {
     func state(_ origin: HubOrigin) -> State { states[origin] ?? .unknown }
 
     /// The token kept for a hub, only for one that may be sent it (https, or this Mac): nothing goes to plain http beyond.
-    func token(_ origin: HubOrigin) -> DeviceToken? { origin.isSecure ? tokens[origin] : nil }
+    /// Not while the hub is stopped for another identity key: the token stays stored and is not handed to anything.
+    func token(_ origin: HubOrigin) -> DeviceToken? {
+        if case .identityMismatch = state(origin) { return nil }
+        return origin.isSecure ? tokens[origin] : nil
+    }
+
+    /// The identity pin kept for a hub, which goes with its token to the core.
+    func pin(_ origin: HubOrigin) -> HubPin? { pins[origin] }
 
     /// Reads each origin's item from the store (at launch, and when the addresses change). An origin with a token is
     /// signed in. A delete the Keychain refused earlier is tried again first, and an item that cannot be read for any
@@ -120,7 +134,11 @@ final class SignInModel {
                     if state(origin) == .signedOut(.keychainUnreadable) { states[origin] = nil }
                     continue
                 }
+                // The pin that guards the token is read first: one that cannot be read is not "no pin", and the token is
+                // not used without it.
+                let pin = try await pinStore.load(origin)
                 tokens[origin] = token
+                pins[origin] = pin
                 states[origin] = .signedIn
             } catch {
                 states[origin] = .signedOut(.keychainUnreadable)
@@ -145,21 +163,66 @@ final class SignInModel {
         await load([origin])
     }
 
-    /// The sheet, the state check and the exchange through `hub` (a hub without a token): true once this Mac is signed
-    /// in to `origin` and its token is kept.
+    /// The hub proves its key, the sheet is registered with it, the sheet, the state check and the exchange through `hub`
+    /// (a hub without a token): true once this Mac is signed in to `origin` and its token (and, the first time, its pin)
+    /// is kept. A hub that shows another key than the pin stops it all before anything is sent.
     func signIn(hub: any Hub, address: URL, origin: HubOrigin) async -> Bool {
         guard state(origin) != .signingIn else { return false }
+        // No sheet for an origin whose hub did not prove its key, until the stop is lifted.
+        if case .identityMismatch = state(origin) { return false }
         // The code, the token and every request would cross the network in clear: no sheet, no exchange.
         guard origin.isSecure else { return false }
         states[origin] = .signingIn
         let device = deviceName(), install = installID()
-        guard let request = SignInRequest.make(hub: address, device: device, install: install) else {
+        // The pin this Mac kept for the hub: one that cannot be read is not "no pin" (a first use would replace it).
+        let stored: HubPin?
+        do {
+            stored = try await pinStore.load(origin)
+        } catch {
+            states[origin] = .signedOut(.keychainUnreadable)
+            return false
+        }
+        // Every sign-in runs the identity check first (H50): against the pin, or, with none, the key it proves is kept
+        // only with this sign-in's token.
+        let proven: HubPin
+        do {
+            proven = try await hub.proveIdentity(pin: stored)
+        } catch SignInFailure.identityMismatch(let pinned, let presented) {
+            states[origin] = .identityMismatch(pinned: pinned, presented: presented)
+            return false
+        } catch {
             states[origin] = .signedOut(.unreachable)
+            return false
+        }
+        // The registration (H53): the challenge, state, name and install id go to the hub, which answers the page.
+        let request = SignInRequest.make(device: device, install: install)
+        let page: URL
+        do {
+            page = try await hub.startSheet(challenge: request.challenge, state: request.state, device: request.device, install: request.install)
+        } catch SignInFailure.identityMismatch(let pinned, let presented) {
+            states[origin] = .identityMismatch(pinned: pinned, presented: presented)
+            return false
+        } catch SignInFailure.refused {
+            states[origin] = .signedOut(.refused)
+            return false
+        } catch SignInFailure.offOrigin {
+            states[origin] = .signedOut(.noSheet)
+            return false
+        } catch SignInFailure.unreadable {
+            states[origin] = .signedOut(.unreadable)
+            return false
+        } catch {
+            states[origin] = .signedOut(.unreachable)
+            return false
+        }
+        // The sheet opens only the hub's own page, and exactly the one it registered.
+        guard HubOrigin(page) == origin else {
+            states[origin] = .signedOut(.noSheet)
             return false
         }
         let callback: URL
         do {
-            callback = try await sheet.present(request.url, callbackScheme: AppScheme.name)
+            callback = try await sheet.present(page, callbackScheme: AppScheme.name)
         } catch AuthSheetFailure.cancelled {
             states[origin] = .signedOut(.cancelled)
             return false
@@ -174,6 +237,9 @@ final class SignInModel {
         let token: DeviceToken
         do {
             token = try await hub.exchangeSignIn(code: code, verifier: request.verifier, device: request.device, install: install)
+        } catch SignInFailure.identityMismatch(let pinned, let presented) {
+            states[origin] = .identityMismatch(pinned: pinned, presented: presented)
+            return false
         } catch SignInFailure.refused {
             states[origin] = .signedOut(.refused)
             return false
@@ -185,12 +251,31 @@ final class SignInModel {
             return false
         }
         await forgetting?.value
+        // The pin is kept with the token, never alone: the first use keeps the key the hub proved; a pin kept already is
+        // never replaced, and takes only a newer statement of the same key.
+        let current = hub.hubPin ?? proven
+        let keeping: HubPin?
+        if let stored {
+            keeping = current.fingerprint == stored.fingerprint && current != stored ? current : nil
+        } else {
+            keeping = current
+        }
+        if let keeping {
+            do {
+                try await pinStore.save(keeping, for: origin)
+            } catch {
+                states[origin] = .signedOut(.notKept)
+                return false
+            }
+        }
         do {
             try await store.save(token, for: origin)
         } catch {
+            if stored == nil { try? await pinStore.delete(origin) }
             states[origin] = .signedOut(.notKept)
             return false
         }
+        pins[origin] = keeping ?? stored
         // The new sign-in replaces this Mac on the hub by its install id: an old sign-out is not sent any more.
         unheard[origin] = nil
         try? await pending.delete(origin)
@@ -198,6 +283,32 @@ final class SignInModel {
         tokens[origin] = token
         states[origin] = .signedIn
         return true
+    }
+
+    /// A running window found that the hub does not prove the pinned key (a read, a command, the feed or the relay): it
+    /// stops, and the token stays stored and unsent. The pin is not replaced: only a vouched key does that (S8b).
+    func stopForIdentity(_ origin: HubOrigin, pinned: String, presented: String) {
+        states[origin] = .identityMismatch(pinned: pinned, presented: presented)
+    }
+
+    /// Try again after a stop: the window asks the hub again, and the core checks its key again. Signed in, as before the
+    /// stop, when a token is kept.
+    func liftIdentityStop(_ origin: HubOrigin) {
+        guard case .identityMismatch = state(origin) else { return }
+        states[origin] = tokens[origin] != nil ? .signedIn : nil
+    }
+
+    /// A token from before S8 has no pin yet, and a pin may have a newer statement of the same key: the pin this hub
+    /// object stands on is kept. Only while signed in with a token, and never another key's.
+    func keepPin(from hub: any Hub, origin: HubOrigin) async {
+        guard tokens[origin] != nil, state(origin) == .signedIn, let current = hub.hubPin else { return }
+        if let kept = pins[origin], current.fingerprint != kept.fingerprint || current == kept { return }
+        do {
+            try await pinStore.save(current, for: origin)
+            pins[origin] = current
+        } catch {
+            // Nothing was lost: the next start tries again.
+        }
     }
 
     /// The hub ended this Mac's session: the token goes from memory and the Keychain, and the window says so. Nothing
@@ -230,6 +341,10 @@ final class SignInModel {
             throw failure
         } catch HubFailure.stepUp(let why) {
             throw HubFailure.stepUp(why)
+        } catch let failure as HubFailure {
+            // A hub that does not prove its key: the window stops (the caller), and nothing was done.
+            if case .identityMismatch = failure { throw failure }
+            throw HubFailure.stepUp(.unreachable)
         } catch {
             throw HubFailure.stepUp(.unreachable)
         }
@@ -296,13 +411,6 @@ final class SignInModel {
                 if case .signedOut = state(origin) { states[origin] = .signedOut(.keychainStuck) }
             }
         }
-    }
-}
-
-extension SignInRequest {
-    /// The name the page carries, as the exchange repeats it.
-    var device: String {
-        URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "device" }?.value ?? ""
     }
 }
 

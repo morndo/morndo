@@ -46,16 +46,19 @@ to that defaults suite and never to the app's own domain; the UI tests pass `com
 inside a screen's current visible area.
 
 Debug builds take three more, for the sign-in UI tests only (none of them is in a Release build): `--keychain-service
-<name>` (the Keychain service the tokens are kept under, so a run never touches the app's own items),
+<name>` (the Keychain service the tokens are kept under, and `<name>.pin` the pins, so a run never touches the app's own items),
 `--auth-sheet-hook` (the sign-in sheet's stand-in: the app asks for the hub page itself and takes its redirect to
 `morndo://` as the callback; `--auth-sheet-hook cancel` is the person closing the sheet) and `--device-name <name>`.
 
 ## Signing in
 
 A hub that answers `unauthorized` shows the signed-out state: its address and Sign in. Sign in opens Apple's web
-authentication sheet (`ASWebAuthenticationSession` with `.customScheme("morndo")`, a private browser session) at the
-hub's `/pair/app` page with a fresh state, an S256 PKCE challenge, this Mac's name and this install's random id. A
-callback whose state is not the one sent is refused; the code is exchanged through the core for the device token. The
+authentication sheet (`ASWebAuthenticationSession` with `.customScheme("morndo")`, a private browser session). Before it
+opens, the hub proves its identity key (`GET /api/cockpit/identity`, through the core), and the app registers the sign-in
+with `POST /api/cockpit/auth/sheet`, no token: a fresh state, an S256 PKCE challenge, this Mac's name and this install's
+random id go in that body, and the sheet opens only the page the hub answers (`/pair/app?flow=<id>`, on the hub's own
+origin; the core and the window both refuse another). A callback whose state is not the one registered is refused; the
+code is exchanged through the core, with the registered challenge's verifier, for the device token. The
 token lives in the Keychain only: one generic password per hub origin (service `com.morndo.Morndo`, the account the
 origin), `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`, never synchronizable, asked of the data protection keychain
 first. A build without a provisioning profile for keychain access groups (ad-hoc signed, as this project builds today)
@@ -67,6 +70,15 @@ own. A command refused `step_up_required` opens the same sheet at the page `POST
 is sent once more with its own idempotency key; cancelling leaves it undone with a line. Settings' Workspace pane has
 "Signed in to <hub> on this Mac" with Sign out, which tells the hub (`POST /api/cockpit/auth/sign-out`) and deletes the
 item either way.
+
+The hub's identity key is kept as a pin (S8a, ADR-0051): the first sheet sign-in to an origin keeps the key the hub proved,
+with its token and never alone; a token from before the pin pins at its next start. It is one generic password per
+origin in its own service (`com.morndo.Morndo.pin`), on the token's rules, and it outlives sign-out, revocation and a
+lost token. Later sign-ins hand it to the core, which proves the hub against it before the first request that carries
+the token and before each feed or relay connection, and never replace it; a newer statement of the same key is taken.
+Settings shows it, in the console's form, under Sign out. A hub that shows another key stops the window: the page names
+both fingerprints, the token stays stored and unsent, the feed and relay end as on 4401, and Sign in opens no sheet for
+that origin. Until the link sign-in (S8b) the stop offers only Try again.
 
 The UI tests sign in against the stand-in's auth mode (`apps/mac/scripts/standin-auth.mjs`), never a live hub.
 

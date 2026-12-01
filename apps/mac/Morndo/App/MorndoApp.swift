@@ -40,7 +40,8 @@ struct MorndoApp: App {
         // The tokens live in the Keychain only; the sheet is Apple's web authentication session.
         let signIn = SignInModel(store: KeychainTokenStore(service: Self.keychainService(options)), sheet: Self.sheet(options),
                                  device: Self.deviceName(options), install: InstallID.current(store), notes: store,
-                                 pending: KeychainTokenStore(service: Self.keychainService(options) + ".pending-sign-out"))
+                                 pending: KeychainTokenStore(service: Self.keychainService(options) + ".pending-sign-out"),
+                                 pins: KeychainPinStore(service: Self.pinService(options)))
         let model = AppModel(options: options, store: store, makeHub: CoreHub.make, signIn: signIn)
         let attention = LaneAttention()
         attention.prepare(model)
@@ -113,6 +114,14 @@ extension MorndoApp {
         if let name = options.keychainService { return name }
         #endif
         return KeychainTokenStore.appService
+    }
+
+    /// The pin items' service: the app's own, `com.morndo.Morndo.pin`; a UI test's is its Keychain service plus ".pin".
+    static func pinService(_ options: LaunchOptions) -> String {
+        #if DEBUG
+        if let name = options.keychainService { return name + ".pin" }
+        #endif
+        return KeychainPinStore.appService
     }
 
     /// Apple's sheet; a debug build's UI test has the hook instead (`--auth-sheet-hook`).
