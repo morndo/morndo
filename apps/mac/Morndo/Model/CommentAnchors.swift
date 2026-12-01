@@ -244,10 +244,12 @@ enum CommentBadge {
     /// The room kept between the badge and the edge of what shows, or a pill.
     static let gap: CGFloat = 4
 
-    /// The target the badge names: the pointer's or the keyboard's, whichever moved last; one, or none.
+    /// The target the badge names, and the ring is on: the pointer's or the keyboard's, whichever moved last; one, or none.
+    /// Where the pointer moved last it names only what it is over: the target a click left the keyboard on is not the
+    /// pointer's.
     static func named(pointed: String?, keyed: String?, last: CommentInput) -> String? {
         switch last {
-        case .pointer: pointed ?? keyed
+        case .pointer: pointed
         case .keyboard: keyed ?? pointed
         }
     }
@@ -316,5 +318,23 @@ enum CommentBoxPlacement {
             y = over
         }
         return CGRect(x: x, y: y, width: size.width, height: size.height)
+    }
+}
+
+/// Where the page scrolls to when the keyboard lands on a target that is not in view.
+enum CommentScroll {
+    /// The room kept between the target and the edge of what shows.
+    static let margin: CGFloat = 24
+
+    /// The scroll offset that brings a target into view, or nil when it already is (with its badge's room at its top). A
+    /// target below what shows comes up to the foot of it; one above it comes down to its top; one taller than what shows
+    /// is shown from its top, where its badge stands.
+    static func offset(toShow frame: CGRect, in shown: CGRect) -> CGFloat? {
+        guard !shown.isEmpty else { return nil }
+        let above = frame.minY < shown.minY + margin / 2
+        let below = frame.maxY > shown.maxY - margin / 2
+        guard above || below else { return nil }
+        if above || frame.height + 2 * margin > shown.height { return max(0, frame.minY - margin) }
+        return max(0, frame.maxY + margin - shown.height)
     }
 }

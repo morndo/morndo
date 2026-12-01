@@ -63,6 +63,7 @@ struct PageSectionHead: View {
             Text(title).style(Styles.label).padding(.horizontal, 2).fixedSize()
                 .cssLine(size: Tokens.FontSize.fsXl, multiple: Tokens.LineHeight.lhTight, serif: true)
             if let comments, let section { CommentCountSlot(section: section, comments: comments) }
+        } note: {
             if let note, !note.isEmpty {
                 if let comments, let noteWords {
                     CommentWordsText(text: note, item: noteWords.item, field: noteWords.field, comments: comments,

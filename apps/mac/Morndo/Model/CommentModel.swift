@@ -208,15 +208,18 @@ final class CommentModel {
 
     // MARK: Rings
 
-    /// The target the box is about, ringed while the box is open.
-    var boxRing: String? { boxSpot?.key }
+    /// The target the box is about, ringed while the box is open. Words are lit in their text, not ringed as their item.
+    var boxRing: String? { boxWords == nil ? boxSpot?.key : nil }
 
-    /// The targets ringed besides the box's: the pointer's and the keyboard's.
+    /// The target ringed besides the box's: the one the pointer or the keyboard is on, whichever moved last. A target
+    /// with a comment keeps its mark (its count or its margin marker), not a ring.
     var ringedKeys: [String] {
-        var keys: [String] = []
-        for key in [pointed, keyed].compactMap({ $0 }) where key != boxRing && !keys.contains(key) { keys.append(key) }
-        return keys
+        guard let key = CommentBadge.named(pointed: pointed, keyed: keyed, last: lastInput), key != boxRing else { return [] }
+        return [key]
     }
+
+    /// The target the one badge names: what the pointer or keyboard is on, else the box's own target.
+    var badgeKey: String? { CommentBadge.named(pointed: pointed, keyed: keyed, last: lastInput) ?? boxRing }
 
     // MARK: The box
 

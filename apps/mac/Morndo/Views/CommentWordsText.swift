@@ -177,18 +177,33 @@ final class WordsTextView: NSTextView {
         textStorage?.setAttributedString(attributed)
         textContainerInset = NSSize(width: 0, height: inset)
         self.lights = lights
-        if shown?.text == text, NSMaxRange(selection) <= length { setSelectedRange(selection) }
+        if shown?.text == text, NSMaxRange(selection) <= length {
+            // Words the person selected that are now lit (the Comment bubble pressed, or their thread opened) are the
+            // lit words: in the mode no selection sits over them, as a grey block over the workspace colour.
+            let lit = mode && selection.length > 0 && lights.contains { light in
+                (light.comment == nil || light.comment == current) && NSLocationInRange(selection.location, light.range)
+                    && NSMaxRange(selection) <= NSMaxRange(light.range)
+            }
+            setSelectedRange(lit ? NSRange(location: NSMaxRange(selection), length: 0) : selection)
+        }
         shown = (text, key)
         setAccessibilityValue(text)
         needsLayout = true
         DispatchQueue.main.async { [weak self] in self?.reportRects() }
     }
 
-    /// The height of the text at a width (or its one line's width when none is offered).
+    /// The height of the text at a width (or its one line's width when none is offered). Measured in a text stack of its
+    /// own: SwiftUI measures a view at several widths, down to none, before it places it at one, and measuring in the
+    /// container that draws left the text laid out at the last width asked for until the next layout.
     func fit(width: CGFloat?) -> CGSize {
-        guard let container = textContainer, let layout = layoutManager else { return .zero }
+        guard let storage = textStorage else { return .zero }
         let target = width ?? CGFloat.greatestFiniteMagnitude
-        if container.containerSize.width != target { container.containerSize = NSSize(width: target, height: .greatestFiniteMagnitude) }
+        let measured = NSTextStorage(attributedString: storage)
+        let layout = NSLayoutManager()
+        measured.addLayoutManager(layout)
+        let container = NSTextContainer(containerSize: NSSize(width: target, height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        layout.addTextContainer(container)
         layout.ensureLayout(for: container)
         let used = layout.usedRect(for: container)
         return CGSize(width: width ?? ceil(used.width), height: ceil(used.height) + textContainerInset.height * 2)
