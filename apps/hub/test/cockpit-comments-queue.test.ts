@@ -65,9 +65,9 @@ it("puts a comment again with the same delivery id after the fleet's answer was 
 it("never counts a queue row that was given up as delivered: it is put again under the next attempt's id", async () => {
   const submitted: string[] = [];
   let push: (d: Delivery) => void = () => {};
-  let queue: ManagerQueue | null = null;
+  const held: { queue: ManagerQueue | null } = { queue: null };
   const hub = await startInProcessHub({
-    queue: store => queue = new ManagerQueue({
+    queue: store => held.queue = new ManagerQueue({
       store, lane: "manager", on: true, pollMs: 60_000,
       deliveries: {
         async deliver({ id }) { submitted.push(id); return { ok: true, delivery: delivery(id, "queued") }; },
@@ -80,7 +80,7 @@ it("never counts a queue row that was given up as delivered: it is put again und
     }),
   });
   try {
-    await queue!.start();                                       // main.ts starts it: its events reach the rows
+    await held.queue!.start();                                       // main.ts starts it: its events reach the rows
     const id = await comment(hub, "given-up");
     await expect.poll(() => submitted.length, { timeout: 4000 }).toBe(1);
     const first = submitted[0]!;
@@ -92,7 +92,7 @@ it("never counts a queue row that was given up as delivered: it is put again und
     await expect.poll(() => outbox(hub).length, { timeout: 4000 }).toBe(0);
     expect(messages(hub, id).map(message => message.text), "nothing was lost, so the thread says nothing more").toHaveLength(1);
   } finally {
-    queue?.stop();
+    held.queue?.stop();
     await hub.close();
   }
 });

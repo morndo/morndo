@@ -8,9 +8,12 @@ import {
 import type { Store } from "../adapters/store.ts";
 import { log } from "../adapters/log.ts";
 import type { Authenticated } from "./access-service.ts";
+import { parseSessionLaneId } from "@morndo/protocol";
 import { commandFingerprint } from "./session-commands.ts";
 
-type StoredComment = Omit<CommentView, "state" | "wordsChanged" | "messages">;
+/** The comment as stored. `managerLane` is the lane a Manager comment was sent to (never served): only a session lane
+ * with that id may answer it as the Manager. */
+type StoredComment = Omit<CommentView, "state" | "wordsChanged" | "messages"> & { managerLane?: string };
 type CommentRow = {
   id: string; body: string; worker_id: string | null; worker_name: string | null; source_hash: string | null; resolved: number; words_changed: number;
 };
@@ -50,6 +53,17 @@ const parseComment = (row: CommentRow): StoredComment => JSON.parse(row.body) as
 const parseMessage = (row: StoredMessage): CommentMessage => JSON.parse(row.body) as CommentMessage;
 // Match the maximum lifetime of a queued message. This is shorter than the fleet's retention of its delivery keys.
 const DELIVERY_WINDOW_MS = 24 * 60 * 60 * 1000;
+// An agent's answer is no longer than a person's comment (the contract's 4000 characters). A longer one is cut, with a
+// marker that says how long it was: the person sees the start of the answer and knows it is not whole; refusing it would
+// drop an answer the agent has already given and will not repeat.
+const MESSAGE_LIMIT = 4000;
+function capAnswer(body: string): string {
+  if (body.length <= MESSAGE_LIMIT) return body;
+  const marker = ` [cut: the answer was ${body.length} characters]`;
+  let end = MESSAGE_LIMIT - marker.length;
+  if (/[\ud800-\udbff]/.test(body[end - 1] ?? "")) end -= 1;                       // never split a surrogate pair
+  return body.slice(0, end) + marker;
+}
 
 function deliveryText(comment: StoredComment, message: CommentMessage): string {
   const label = JSON.stringify(commentTargetLabel(comment.target));
@@ -123,7 +137,7 @@ export class CockpitComments {
   }
 
   /** Only call with agent-authored text and the verified source lane (null is the Manager role). */
-  ingest(workerId: string | null, text: string, at: number, sourceId?: string): void {
+  ingest(workerId: string | null, text: string, at: number, sourceId?: string, laneId?: string): void {
     if (!text.includes("[reply ")) return;
     const store = this.#options.store;
     const changes = store.transaction(() => {
@@ -134,10 +148,13 @@ export class CockpitComments {
         const [, id = "", answer = ""] = match;
         const marker = replyTo.exec(answer);
         const to = marker?.[1];
-        const body = answer.slice(marker?.[0].length ?? 0).trim();
-        if (!body) continue;
+        const full = answer.slice(marker?.[0].length ?? 0).trim();
+        if (!full) continue;
+        const body = capAnswer(full);
         const row = this.#row(id);
         if (!row || workerId !== row.worker_id) continue;
+        // A session lane is the Manager for this comment only when the comment went to it (its id), whatever its title.
+        if (workerId === null && laneId !== undefined && parseSessionLaneId(laneId) && !this.#sentTo(row, laneId)) continue;
         if (to && !store.db.prepare("SELECT 1 FROM cockpit_comment_messages WHERE id = ? AND comment_id = ? AND json_extract(body, '$.author.kind') = 'person'").get(to, id)) continue;
         // An answer is kept on its thread at once, resolved or not (the thread view shows a resolved thread's messages).
         if (this.#seenReply(id, body, to, sourceId)) continue;
@@ -148,6 +165,15 @@ export class CockpitComments {
       return changed;
     });
     for (const comment of changes.values()) this.#changed(comment);
+  }
+
+  /** Whether this Manager comment went to the session lane `laneId`: the hub bound it there before sending, or the queue routed it. */
+  #sentTo(row: CommentRow, laneId: string): boolean {
+    if (parseComment(row).managerLane === laneId) return true;
+    return this.#options.store.db.prepare(`
+      SELECT 1 FROM manager_deliveries d JOIN cockpit_comment_messages m ON m.comment_id = ?
+      WHERE d.comment_target = ? AND (d.delivery_id = 'hub:comment:' || m.id OR d.delivery_id LIKE 'hub:comment:' || m.id || '~%') LIMIT 1
+    `).get(row.id, laneId) !== undefined;
   }
 
   #seenReply(id: string, body: string, to: string | undefined, sourceId: string | undefined): boolean {
@@ -212,7 +238,11 @@ export class CockpitComments {
           id: `hub:comment:${message.id}`, worker, text,
           endpointId: pending.endpoint_id, sessionId: pending.session_id, createdAt: pending.created_at,
           directManagerId: pending.direct_manager_id, expired,
-          bindManager: id => { db.prepare("UPDATE cockpit_comment_outbox SET direct_manager_id = ? WHERE message_id = ?").run(id, message.id); },
+          bindManager: id => {
+            db.prepare("UPDATE cockpit_comment_outbox SET direct_manager_id = ? WHERE message_id = ?").run(id, message.id);
+            db.prepare(id === null ? "UPDATE cockpit_comments SET body = json_remove(body, '$.managerLane') WHERE id = ?" : "UPDATE cockpit_comments SET body = json_set(body, '$.managerLane', ?) WHERE id = ?")
+              .run(...(id === null ? [row.id] : [id, row.id]));
+          },
         });
       } catch (error) {
         log.error("could not deliver a cockpit comment", error);
@@ -281,7 +311,7 @@ export class CockpitComments {
   }
 
   #view(row: CommentRow, saved?: SavedCommand): CommentView {
-    const record = parseComment(row);
+    const { managerLane: _unserved, ...record } = parseComment(row);
     const messages = this.#options.store.db.prepare(`
       SELECT * FROM cockpit_comment_messages WHERE comment_id = ? AND position <= ? ORDER BY position
     `).all(row.id, saved?.position ?? Number.MAX_SAFE_INTEGER) as StoredMessage[];

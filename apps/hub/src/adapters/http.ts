@@ -1320,11 +1320,11 @@ export function startHttp(p: {
     const lanes = observation.snapshot().workers.filter(lane => lane.name === config.managerWindow);
     return lanes.length === 1 && lanes[0] && !observation.conflicted(lanes[0].id) ? lanes[0] : undefined;
   };
-  const heldReplies: { workerId: string | null; text: string; at: number; source: string }[] = [];
+  const heldReplies: { workerId: string | null; text: string; at: number; source: string; laneId: string }[] = [];
   function ingestCommentText(id: string, name: string, text: string, at: number, messageId: string) {
     if (!text.includes("[reply ") || observation.conflicted(id)) return;
     if (name === config.managerWindow && observation.snapshot().workers.some(lane => lane.name === name && lane.id !== id)) return;
-    const reply = { workerId: name === config.managerWindow ? null : id, text, at, source: JSON.stringify([id, messageId]) };
+    const reply = { workerId: name === config.managerWindow ? null : id, text, at, source: JSON.stringify([id, messageId]), laneId: id };
     if (heldNow()) {
       if (!draining) heldReplies.push(reply);
       return;
@@ -1333,7 +1333,7 @@ export function startHttp(p: {
     ingestReply(reply);
   }
   function ingestReply(reply: (typeof heldReplies)[number]) {
-    try { comments.ingest(reply.workerId, reply.text, reply.at, reply.source); }
+    try { comments.ingest(reply.workerId, reply.text, reply.at, reply.source, reply.laneId); }
     catch (error) { log.error("could not ingest a comment reply", error); }
   }
   function flushHeldCommentReplies() {
