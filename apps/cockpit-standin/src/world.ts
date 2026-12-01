@@ -701,10 +701,17 @@ export class World {
       }
       const lane = item?.laneId ? this.lanes.get(item.laneId) : undefined;
       const manager = blankActor("Manager");
-      const lead = item?.owner?.kind === "agent" ? item.owner : lane?.lead;
       const topic = command.page.kind === "topic" ? this.topics.get(command.page.id) : undefined;
       const pageLane = command.page.kind === "lane" ? this.lanes.get(command.page.id) : undefined;
       const crew = topic?.crew ?? (pageLane ? [pageLane.lead, ...pageLane.crew] : []);
+      // A comment goes to the agent working on the item: the item's own agent, the agent leading its lane, or, when a
+      // person leads the lane, the agent the page shows working on it. The Manager gets it only when none does.
+      const rows = page && "plan" in page ? (page.plan?.stages ?? []).flatMap(stage => stage.rows ?? []) : [];
+      const working = item?.laneId && lane?.lead.kind !== "agent"
+        ? crew.find(actor => actor.kind === "agent" && rows.some(row => row.laneId === item.laneId && row.kind === "agent" && row.who === actor.name))
+          ?? (pageLane && item.laneId === pageLane.id ? pageLane.crew.find(actor => actor.kind === "agent") : undefined)
+        : undefined;
+      const lead = item?.owner?.kind === "agent" ? item.owner : lane?.lead.kind === "agent" ? lane.lead : working ?? lane?.lead;
       const recipient = command.recipientId == null ? (lead?.kind === "agent" ? lead : manager) :
         [manager, ...crew, ...(lead ? [lead] : [])].find(actor => actor.id === command.recipientId && actor.kind === "agent");
       if (!recipient) throw missing("recipient");

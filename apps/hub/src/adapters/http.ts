@@ -1351,6 +1351,7 @@ export function startHttp(p: {
     store: p.store, now: clock, author: principal,
     anchorsReady: () => observation.completeLook,
     page: page => redactFeed(commentPage(page)) as CommentPageView | undefined,
+    // The lane an item sits on gets its comment, whoever leads the lane; the Manager only when no lane works on it.
     recipient: (page, target, override) => {
       if (override === "manager") return managerDestination;
       const item = target.kind === "section" ? undefined : commentItemSource(commentPage(page), target.item);

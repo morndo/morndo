@@ -62,3 +62,27 @@ it("answers comments and follow-ups in order and lists open comments first", asy
     await server.close();
   }
 });
+
+it("sends a comment on an item to the agent working on it, and to the Manager only when none does", async () => {
+  const server = await start("gtm", 0);
+  try {
+    const base = `http://127.0.0.1:${server.port}/api/cockpit`;
+    const page = { kind: "topic", id: "partnerships" };
+    const recipientOf = async (key: string, item: { kind: string; id: string; label: string }) => {
+      const response = await fetch(base + "/actions", {
+        method: "POST", headers: { "content-type": "application/json", "idempotency-key": key },
+        body: JSON.stringify({ type: "comment.create", page, target: { kind: "item", item }, text: "Who owns this?" }),
+      });
+      expect(response.status, key).toBe(200);
+      return (await response.json() as { comment: { recipient: { name: string } } }).comment.recipient.name;
+    };
+    // The lane is led by a person; Call prep is the agent the page shows working on it.
+    expect(await recipientOf("deal-brightmoor", { kind: "deal", id: "Brightmoor Retail", label: "Brightmoor Retail" })).toBe("Call prep");
+    // An agent leads this lane.
+    expect(await recipientOf("lane-brand-list", { kind: "lane", id: "brand-list", label: "200 brands that fit" })).toBe("Brand scout");
+    // A person leads this lane and no agent works on it.
+    expect(await recipientOf("lane-partner-stack", { kind: "lane", id: "partner-stack", label: "Tools for partner outreach" })).toBe("Manager");
+  } finally {
+    await server.close();
+  }
+});

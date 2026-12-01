@@ -184,11 +184,17 @@ enum CommentAnchors {
         return [CommentSpot(kind: .item(storyItem(stuck)), type: "Blocker", owner: owner(lane: lane, in: view))]
     }
 
-    /// The agent that leads a lane of the page, when an agent does: its answers come from it. A person's lane, or a lane
-    /// the page does not list, goes to the Manager (nil), which passes it on, as the hub decides.
+    /// The agent that works on a lane of the page: its lead when an agent leads it, else the agent the page's plan shows
+    /// working on it, as the stand-in and the hub decide. Nil (the Manager): no agent works on it, or the page does not
+    /// list the lane.
     static func owner(lane id: Cockpit.LaneId?, in view: Cockpit.TopicView) -> Cockpit.Actor? {
         guard let id, let lane = view.lanes.first(where: { $0.id == id }) else { return nil }
-        return view.crew.first { $0.kind == .agent && ($0.name == lane.leadName || $0.shortName == lane.leadName) }
+        func agent(named name: String) -> Cockpit.Actor? {
+            view.crew.first { $0.kind == .agent && ($0.name == name || $0.shortName == name) }
+        }
+        if let lead = agent(named: lane.leadName) { return lead }
+        let rows = (view.plan?.stages ?? []).flatMap(\.rows)
+        return rows.lazy.filter { $0.kind == .agent && $0.laneId == id }.compactMap { agent(named: $0.who) }.first
     }
 
     /// Who a comment on the page may go to: the Manager, then the page's agents.

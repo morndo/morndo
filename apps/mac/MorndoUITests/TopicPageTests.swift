@@ -49,6 +49,31 @@ final class TopicPageTests: XCTestCase {
         waitExists(app.el("topic.decision.approve"))
     }
 
+    /// At the smallest window (860 x 560) the page's two columns stack: the deals keep room for whole words in their names
+    /// and next steps (no "Bright/moor"), and Needs you's buttons keep their whole label ("Send the offer", not "Send th...").
+    @MainActor func testTheTopicPageStacksItsColumnsAtTheSmallestWindowAndCutsNoWord() async throws {
+        let gtm = try await Pool.fresh("gtm")
+        let app = XCUIApplication()
+        app.launchArguments = ["--hub-url", gtm.absoluteString, "--window-size", "860x560", "--reset-state", "--defaults-suite", "com.morndo.Morndo.ui-tests"]
+        app.launchInForeground()
+        let row = app.el("sidebar.group.partnerships")
+        waitExists(row, timeout: 20)
+        row.rightClick()
+        let open = app.menuItems["Open Partnerships"]
+        XCTAssertTrue(open.waitForExistence(timeout: 4))
+        open.click()
+        waitText(app.el("topic.verdict"), contains: "Behind plan")
+        waitExists(app.el("topic.deal.2"))
+        let deals = app.el("topic.deals").frame, needs = app.el("topic.needs").frame
+        XCTAssertGreaterThanOrEqual(needs.minY, deals.maxY - 1, "the columns stack: Needs you under the deals (deals \(deals), needs \(needs))")
+        XCTAssertGreaterThanOrEqual(deals.width, 480, "the deals have the room whole words need (deals \(deals))")
+        XCTAssertGreaterThanOrEqual(needs.width, 480, "and so does Needs you (needs \(needs))")
+        let button = app.el("topic.decision.approve")
+        waitExists(button)
+        let label = (button.label as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold)]).width
+        XCTAssertGreaterThanOrEqual(button.frame.width, label + 13 + 7 + 22 - 8, "the button keeps its whole label “\(button.label)” (frame \(button.frame))")
+    }
+
     /// A project's page: what stops it, the failing test, the lanes' agents and the tasks this week.
     @MainActor func testAProjectsPageShowsWhatStopsItAndItsTasks() async throws {
         let dev = try await Pool.fresh("dev")

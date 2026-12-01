@@ -44,11 +44,11 @@
       "record": null
     },
     "recipient": {
-      "id": "manager",
-      "name": "Manager",
-      "shortName": "Manager",
+      "id": "call-prep",
+      "name": "Call prep",
+      "shortName": "Call prep",
       "kind": "agent",
-      "avatar": "M",
+      "avatar": "P",
       "role": null,
       "state": null,
       "word": null,
