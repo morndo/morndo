@@ -353,6 +353,48 @@ async fn a_new_send_goes_unkeyed_to_an_older_relay() {
 }
 
 #[tokio::test]
+async fn an_older_relay_reports_unsupported_even_when_all_call_slots_are_busy() {
+    let relay = Relay::bind().await;
+    let client = Client::start(relay.url(), quick());
+    let mut socket = relay.accept().await;
+    let initialize = socket.request("initialize").await;
+    socket
+        .ok(&initialize, json!({"protocolVersion":"1.0"}))
+        .await;
+
+    let mut pending = Vec::new();
+    loop {
+        assert!(
+            pending.len() < 128,
+            "the relay never reached its in-flight limit"
+        );
+        let mut read = client.call("session.get", json!({"sessionId":SESSION}));
+        tokio::select! {
+            result = &mut read => {
+                assert!(matches!(result.unwrap(), Err(SessionRelayError::Busy)));
+                break;
+            }
+            request = socket.request("session.get") => pending.push((read, request)),
+        }
+    }
+
+    let retry = client.relay.call(
+        "session.send".into(),
+        br#"{"sessionId":"session-amber","text":"a sample note"}"#.to_vec(),
+        Some("old-hub-send".into()),
+    );
+    assert!(matches!(
+        timeout(LIMIT, retry).await.unwrap(),
+        Err(SessionRelayError::KeyedCallsUnsupported)
+    ));
+
+    for (read, request) in pending {
+        socket.ok(&request, json!({})).await;
+        timeout(LIMIT, read).await.unwrap().unwrap().unwrap();
+    }
+}
+
+#[tokio::test]
 async fn caller_key_survives_on_the_wire_before_and_after_reconnect() {
     let relay = Relay::bind().await;
     let (client, mut socket) = connected(&relay).await;
