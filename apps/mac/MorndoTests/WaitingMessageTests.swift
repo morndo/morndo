@@ -7,12 +7,12 @@ import MorndoCore
 import Testing
 @testable import Morndo
 
-private actor AcceptingRelay: LaneRelay {
+private actor WaitSendAcceptingRelay: LaneRelay {
     func call(_ method: String, params: Data, key: String?, byPerson: Bool) async throws -> Data { Data("{}".utf8) }
     nonisolated func close() {}
 }
 
-private actor RefusingRelay: LaneRelay {
+private actor WaitSendRefusingRelay: LaneRelay {
     func call(_ method: String, params: Data, key: String?, byPerson: Bool) async throws -> Data {
         if method == "session.send" { throw SessionRelayError.Rpc(code: -32602, message: "No.") }
         return Data("{}".utf8)
@@ -57,7 +57,7 @@ struct WaitingMessageTests {
     }
 
     @Test func aMessageSentToTheManagerShowsAsWaitingAtOnce() async throws {
-        let lane = try await attachedLane(relay: AcceptingRelay())
+        let lane = try await attachedLane(relay: WaitSendAcceptingRelay())
         defer { lane.close() }
         lane.noteSent("Park the webinar lane", waiting: "Waiting for the Manager", by: nil)
         let shown = words(lane)
@@ -68,7 +68,7 @@ struct WaitingMessageTests {
     }
 
     @Test func onceTheConversationHasItItShowsOnceNotTwice() async throws {
-        let lane = try await attachedLane(relay: AcceptingRelay())
+        let lane = try await attachedLane(relay: WaitSendAcceptingRelay())
         defer { lane.close() }
         lane.noteSent("Park the webinar lane", waiting: "Waiting for the Manager", by: nil)
         lane.apply(try userItem("u1", "Park the webinar lane"), sessionId: "session-orchard")
@@ -82,7 +82,7 @@ struct WaitingMessageTests {
     }
 
     @Test func theSameWordsSentTwiceWaitTwiceAndArriveOneByOne() async throws {
-        let lane = try await attachedLane(relay: AcceptingRelay())
+        let lane = try await attachedLane(relay: WaitSendAcceptingRelay())
         defer { lane.close() }
         lane.noteSent("Go on", waiting: "Waiting for the Manager", by: nil)
         lane.noteSent("Go on", waiting: "Waiting for the Manager", by: nil)
@@ -96,7 +96,7 @@ struct WaitingMessageTests {
     }
 
     @Test func wordsTheConversationHadAlreadyDoNotAnswerForANewMessage() async throws {
-        let lane = try await attachedLane(relay: AcceptingRelay())
+        let lane = try await attachedLane(relay: WaitSendAcceptingRelay())
         defer { lane.close() }
         lane.apply(try userItem("u0", "Go on"), sessionId: "session-orchard")
         lane.noteSent("Go on", waiting: "Waiting for the Manager", by: nil)
@@ -104,7 +104,7 @@ struct WaitingMessageTests {
     }
 
     @Test func aMessageSentFromTheComposerShowsAtOnceAndOnceWhenTheSessionHasIt() async throws {
-        let lane = try await attachedLane(relay: AcceptingRelay())
+        let lane = try await attachedLane(relay: WaitSendAcceptingRelay())
         defer { lane.close() }
         lane.draft.text = "Save the orchard note"
         await lane.send()
@@ -116,7 +116,7 @@ struct WaitingMessageTests {
     }
 
     @Test func aSendThatFailedShowsNothingAndStaysInTheComposer() async throws {
-        let lane = try await attachedLane(relay: RefusingRelay())
+        let lane = try await attachedLane(relay: WaitSendRefusingRelay())
         defer { lane.close() }
         lane.draft.text = "Save the orchard note"
         await lane.send()
