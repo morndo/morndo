@@ -4,6 +4,7 @@ import QRCode from "qrcode";
 import { CONVERSATION_CAP, MORNDO_REPO, formatFingerprint, isDecisionAnswered, watchedKeys, type AccessPolicy } from "@morndo/domain";
 import { DEFAULT_PUSH_CONTACT, engineSessionsOk, fleetSocketOk, isPushContact, loadConfig, morndoRepoOk, standInNotice } from "./config.ts";
 import { Store, type SignInAudit } from "./adapters/store.ts";
+import { openKeyring } from "./adapters/record-keys.ts";
 import { GithubChecks } from "./adapters/github-checks.ts";
 import { readTokenFile } from "./adapters/token-file.ts";
 import { DatabaseFromFuture } from "./adapters/migrations.ts";
@@ -151,7 +152,7 @@ const store = openStore(config.dataDir);
 // (EX_CONFIG in sysexits.h), so a service manager can be told not to restart into the same refusal every few seconds
 // (systemd: RestartPreventExitStatus=78; phase A review L5).
 function openStore(dir: string): Store {
-  try { return new Store(dir); }
+  try { return new Store(dir, { keys: openKeyring() }); }
   catch (e) {
     if (e instanceof NotLocalDisk) { log.error(e.message); process.exit(EXIT_CONFIG); }
     if (!(e instanceof DatabaseFromFuture)) throw e;
@@ -224,8 +225,10 @@ switch (cmd) {
     // The fleet's alerts in the app; an urgent new one is a push (counts only), told once the notifications exist below.
     let alertPush: (urgent: boolean) => void = () => {};
     // A hub without a fleet has Alerts only when its own journal had a line it could not read (the start's, above).
-    const alerts = config.fleetSocket || reapplied.bad.length > 0 ? new AlertsService({ onNew: (_a, urgent) => alertPush(urgent) }) : null;
+    const alerts = config.fleetSocket || reapplied.bad.length > 0 || store.keyringLost ? new AlertsService({ onNew: (_a, urgent) => alertPush(urgent) }) : null;
     if (alerts !== null) raiseUnreadable(alerts, reapplied.bad, Date.now());
+    // The keyring was missing while sealed text exists (H36): one alert, until the old keyring is put back.
+    if (alerts !== null && store.keyringLost) alerts.raise("record_keyring_missing", {}, Date.now());
     const fleet = config.fleetSocket ? await running(openFleet(config.fleetSocket, files, jobs, alerts, shutdown)) : null;
     const ports: HubPorts = fleet?.ports ?? legacyPorts(config, { files });
     // Engine lanes on this machine, only when MORNDO_ENGINE_SESSIONS names their registry. Off otherwise: nothing is read.

@@ -34,6 +34,7 @@ import { FINAL_DELIVERY_STATES, KEY_NAMES, LIMITS, parseWorkerId, type Delivery,
 import { NotLocalDisk } from "@morndo/service-kit";
 import { DatabaseFromFuture } from "../adapters/migrations.ts";
 import { Store } from "../adapters/store.ts";
+import { openKeyring } from "../adapters/record-keys.ts";
 import { BoardService } from "../application/board-service.ts";
 import { dataDirOf } from "../config.ts";
 import { offersStructuredLanes } from "../application/session-offer.ts";
@@ -408,7 +409,7 @@ function assignTask(env: NodeJS.ProcessEnv, key: TaskKey, lane: string): { key: 
   const dir = dataDirOf(env);
   if (!existsSync(join(dir, "morndo.db"))) throw new NotDone(`refused: no task ${key}: there is no hub database in ${dir} (MORNDO_HOME)`);
   let store: Store;
-  try { store = new Store(dir); }
+  try { store = new Store(dir, { keys: openKeyring() }); }
   catch (e) {
     if (e instanceof DatabaseFromFuture) throw new NotDone(`refused: ${dir}/morndo.db was written by a newer Morndo (schema version ${e.found}); run that hub's console`);
     if (e instanceof NotLocalDisk) throw new NotDone(`refused: ${e.message}`);
