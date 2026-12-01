@@ -8,6 +8,7 @@ import { lintMigrations } from "@morndo/service-kit";
 import { expect, it } from "vitest";
 import { MIGRATIONS, migrate } from "../src/adapters/migrations.ts";
 
+// v0.4.0
 const RELEASE = "6b00f3945b9cba38fb193dc66028253154d0faa0";
 const FEAT_TIP = MIGRATIONS.find(item => item.name === "cockpit commands: stored answers per person and key")!.version;
 
@@ -17,8 +18,6 @@ it("the topics migration is additive, the last release opens the database, the f
   const version = migration!.version;
   expect(lintMigrations(MIGRATIONS)).toEqual([]);
   const fromRelease = (file: string) => execFileSync("git", ["show", `${RELEASE}:${file}`], { encoding: "utf8" });
-  const list = fromRelease("apps/hub/src/adapters/migrations.ts");
-  const known = Math.max(...[...list.matchAll(/^\s+version: (\d+),/gm)].map(match => Number(match[1])));
   const dir = mkdtempSync(join(tmpdir(), "morndo-topics-migration-"));
   const db = new Database(join(dir, "sample.db"));
   try {
@@ -29,11 +28,18 @@ it("the topics migration is additive, the last release opens the database, the f
     expect(db.prepare("SELECT count(*) AS n FROM topics").get()).toEqual({ n: 0 });
     const snapshot = () => db.prepare("SELECT name, sql FROM sqlite_master ORDER BY name").all();
     const before = snapshot();
+    // v0.4.0's own runner and its own migration list, read from the tag (its import of the runner points at the copy).
     const runner = join(dir, "migrate.ts");
+    const oldList = join(dir, "migrations.ts");
     writeFileSync(runner, fromRelease("packages/service-kit/src/migrate.ts"));
-    const old = await import(pathToFileURL(runner).href) as { migrate: typeof migrate };
+    writeFileSync(oldList, fromRelease("apps/hub/src/adapters/migrations.ts").replace('"@morndo/service-kit"', '"./migrate.ts"'));
+    const old = await import(pathToFileURL(oldList).href) as { MIGRATIONS: typeof MIGRATIONS; migrate: typeof migrate };
+    const known = Math.max(...old.MIGRATIONS.map(item => item.version));
     expect(known).toBeLessThan(version);
-    expect(old.migrate(db, MIGRATIONS.slice(0, known))).toEqual({ from: upgraded.to, to: upgraded.to });
+    // This branch keeps every migration the release had, as the release wrote it: an edited old one is caught here.
+    expect(MIGRATIONS.slice(0, old.MIGRATIONS.length).map(item => [item.version, item.name, item.compat, String(item.up)]))
+      .toEqual(old.MIGRATIONS.map(item => [item.version, item.name, item.compat, String(item.up)]));
+    expect(old.migrate(db)).toEqual({ from: upgraded.to, to: upgraded.to });
     expect(snapshot()).toEqual(before);
     expect(db.prepare("SELECT value FROM settings WHERE key = 'sample'").get()).toEqual({ value: "1" });
   } finally { db.close(); rmSync(dir, { recursive: true, force: true }); }
