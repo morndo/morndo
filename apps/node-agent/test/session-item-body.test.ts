@@ -72,6 +72,9 @@ describe("session.item as the node sends it", () => {
     const conns: Socket[] = [];
     const server = createServer(socket => {
       conns.push(socket);
+      // The agent may hang up while an answer is on its way (the test ends); that write's EPIPE is the peer gone, not a
+      // fault of the agent, and must not reach the run as an uncaught error.
+      socket.on("error", () => {});
       let buf = "";
       socket.on("data", chunk => {
         buf += chunk.toString("utf8");
@@ -85,7 +88,7 @@ describe("session.item as the node sends it", () => {
             if (msg.method === "initialize") result = { protocolVersion: "1.3.0", server: { name: "probe", version: "9.9.9-test" } };
             else if (msg.method === "session.list") result = { sessions: [] };
             else if (msg.method === "session.item") result = { item: items.get(msg.params?.itemId ?? "") };
-            socket.write(`${JSON.stringify({ jsonrpc: "2.0", id: msg.id, result })}\n`);
+            if (socket.writable) socket.write(`${JSON.stringify({ jsonrpc: "2.0", id: msg.id, result })}\n`);
           }
           nl = buf.indexOf("\n");
         }
