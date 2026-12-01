@@ -12,6 +12,7 @@
 //                              own domain: a UI run on a person's Mac never touches their settings (A23)
 //   --open <place>             open a place at launch, as a morndo:// link would: decision/<id>, lane/<id>, brief, decide
 
+import AppKit
 import Foundation
 import XCTest
 
@@ -104,8 +105,54 @@ func launchApp(gtm: URL, dev: URL? = nil, viewer: String? = nil, open place: Str
     if let viewer { args += ["--viewer", viewer] }
     if let place { args += ["--open", place] }
     app.launchArguments = args
-    app.launch()
+    app.launchInForeground()
     return app
+}
+
+extension XCUIApplication {
+    /// Launches the app (or opens a link with it, as a click on a morndo:// link does) and waits until a test can use it: the
+    /// app is the foreground app, so the first click is not refused with "not foreground and does not allow background
+    /// interaction", and its window exists and answers XCUITest. An instance the last test left running is quit first, so the
+    /// new one is not racing it for the front (the log of a failed run showed each such launch terminating the last test's app
+    /// and the new app's first click coming 1.5 seconds later). If the app is not in front after ten seconds it is activated
+    /// once more; if it never gets there, or never shows a window, the test fails with a sentence saying what it waited for.
+    @MainActor func launchInForeground(opening link: URL? = nil, file: StaticString = #filePath, line: UInt = #line) {
+        if state != .notRunning {
+            terminate()
+            _ = wait(for: .notRunning, timeout: 10)
+        }
+        if let link { open(link) } else { launch() }
+        if !wait(for: .runningForeground, timeout: 10) {
+            activate()
+            if !wait(for: .runningForeground, timeout: 10) {
+                XCTFail("The app was launched and activated again, and twenty seconds later it is still \(stateName), not in the foreground, so no test can click it.", file: file, line: line)
+                return
+            }
+        }
+        if !windows.firstMatch.waitForExistence(timeout: 20) {
+            XCTFail("The app is in the foreground, but its window did not appear and answer XCUITest within twenty seconds (the app is \(stateName)).", file: file, line: line)
+        }
+    }
+
+    private var stateName: String {
+        switch state {
+        case .notRunning: "not running"
+        case .runningBackground: "running in the background"
+        case .runningForeground: "running in the foreground"
+        default: "in an unknown state"
+        }
+    }
+}
+
+/// Quits the app a test left running, so the next test's launch does not start by terminating it (call from `tearDown`).
+@MainActor func quitTheApp() { XCUIApplication().terminate() }
+
+/// A test that measures an animation has nothing to measure where the system reduces motion (the app then opens a panel at
+/// once, as it should). Decided from the system's own option when the test runs; never passes silently.
+@MainActor func skipWhenTheSystemReducesMotion() throws {
+    if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+        throw XCTSkip("This machine has Reduce Motion on, so the app opens and closes its panels at once and there is no animation to measure.")
+    }
 }
 
 extension XCUIApplication {

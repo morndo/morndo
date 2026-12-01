@@ -5,6 +5,7 @@ import XCTest
 
 final class SettingsPageTests: XCTestCase {
     override func setUp() { continueAfterFailure = false }
+    override func tearDown() async throws { await MainActor.run { quitTheApp() } }
 
     /// Settings: How often sends the briefs a day; handing a risky decision to the agent asks for a daily limit first,
     /// and Allow sends it with that limit.

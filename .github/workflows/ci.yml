@@ -427,7 +427,7 @@ jobs:
 
       - name: Display options of this runner
         run: |
-          swift -e 'import AppKit; print("reduceTransparency=\(NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency) increaseContrast=\(NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast)")'
+          swift -e 'import AppKit; print("reduceTransparency=\(NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency) increaseContrast=\(NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast) reduceMotion=\(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)")'
           swift -e 'import AppKit; print("screens=\(NSScreen.screens.count)"); for (i, s) in NSScreen.screens.enumerated() { print("screen \(i)\(s == NSScreen.main ? " (main)" : ""): frame=\(s.frame) visibleFrame=\(s.visibleFrame) scale=\(s.backingScaleFactor)") }'
           system_profiler SPDisplaysDataType | grep -iE 'display|resolution|ui looks|main|mirror|framebuffer' || true
 
@@ -486,4 +486,16 @@ jobs:
           MORNDO_SESSIONS_BIN: ${{ runner.temp }}/session-runtime/release
         run: |
           sudo automationmodetool enable-automationmode-without-authentication
-          apps/mac/scripts/ui-test.sh "$RUNNER_TEMP/dd" -test-timeouts-enabled YES -maximum-test-execution-time-allowance 300
+          apps/mac/scripts/ui-test.sh "$RUNNER_TEMP/dd" -test-timeouts-enabled YES -maximum-test-execution-time-allowance 300 -resultBundlePath "$RUNNER_TEMP/ui-tests.xcresult"
+
+      # The evidence of a failed UI run: the result bundle (every test's steps, screenshots and the app's crash logs).
+      # actions/upload-artifact v7.0.1 README: `retention-days` is the days the artifact is kept, `if-no-files-found` is
+      # warn, error or ignore.
+      - name: Keep the UI test result bundle
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: mac-ui-test-results
+          path: ${{ runner.temp }}/ui-tests.xcresult
+          if-no-files-found: warn
+          retention-days: 7

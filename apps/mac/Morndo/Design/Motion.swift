@@ -216,10 +216,11 @@ enum Motion {
 
     // MARK: Building
 
-    /// A debug build can stretch every duration for a capture (`MORNDO_MOTION_SLOW=8` runs the motion eight times slower).
-    /// A release build has no such thing.
+    /// A debug build can stretch every duration for a capture or a test (`--motion-slow 8`, or `MORNDO_MOTION_SLOW=8`, runs
+    /// the motion eight times slower). A release build has no such thing.
     static let slow: Double = {
         #if DEBUG
+        if let factor = LaunchOptions.parse(CommandLine.arguments).motionSlow { return factor }
         if let text = ProcessInfo.processInfo.environment["MORNDO_MOTION_SLOW"], let factor = Double(text), factor >= 1, factor <= 40 {
             return factor
         }
