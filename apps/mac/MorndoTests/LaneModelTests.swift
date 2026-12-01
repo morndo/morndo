@@ -10,17 +10,8 @@ struct LaneModelTests {
     ])
     @MainActor func sendAgainReusesTheUncertainKey(_ uncertainty: SessionRelayError) async throws {
         let relay = SendRecordingRelay(uncertainty: uncertainty)
-        let hub = MockHub(["/lanes/lane-orchard-call": "lane-session"])
-        hub.laneRelay = relay
-        let lane = LaneModel(hub: hub, id: "lane-orchard-call")
+        let lane = try await attachedLane(relay: relay)
         defer { lane.close() }
-        await lane.load()
-        let receive = try #require(hub.laneReceiver)
-        receive(.state(.connected))
-        let snapshot = try JSONDecoder().decode(SessionAPI.SessionSnapshot.self, from: Data("""
-        {"items":[],"pendingActions":[],"session":{"createdAt":"2026-01-01T00:00:00.000Z","cwd":"/example/orchard","engine":"claude","lastSeq":1,"pendingActions":0,"sessionId":"session-orchard","state":"idle","title":"Orchard notes"}}
-        """.utf8))
-        receive(.snapshot("session-orchard", snapshot))
 
         lane.draft.text = "Save the orchard note"
         await lane.send()
@@ -39,6 +30,34 @@ struct LaneModelTests {
         #expect(keys[2] == first)
         let fresh = try #require(keys[3])
         #expect(fresh != first)
+    }
+
+    @Test @MainActor func aSuccessfulSendClearsTheOutdatedHubWarning() async throws {
+        let relay = SendRecordingRelay(uncertainty: .KeyedCallsUnsupported)
+        let lane = try await attachedLane(relay: relay)
+        defer { lane.close() }
+        lane.draft.text = "Save the orchard note"
+
+        await lane.send()
+        #expect(lane.failure?.contains("Update the hub") == true)
+        await lane.send()
+        await lane.send()
+        #expect(lane.draft.text.isEmpty)
+        #expect(lane.failure == nil)
+    }
+
+    @MainActor private func attachedLane(relay: any LaneRelay) async throws -> LaneModel {
+        let hub = MockHub(["/lanes/lane-orchard-call": "lane-session"])
+        hub.laneRelay = relay
+        let lane = LaneModel(hub: hub, id: "lane-orchard-call")
+        await lane.load()
+        let receive = try #require(hub.laneReceiver)
+        receive(.state(.connected))
+        let snapshot = try JSONDecoder().decode(SessionAPI.SessionSnapshot.self, from: Data("""
+        {"items":[],"pendingActions":[],"session":{"createdAt":"2026-01-01T00:00:00.000Z","cwd":"/example/orchard","engine":"claude","lastSeq":1,"pendingActions":0,"sessionId":"session-orchard","state":"idle","title":"Orchard notes"}}
+        """.utf8))
+        receive(.snapshot("session-orchard", snapshot))
+        return lane
     }
 
     @Test func replayAndCompletionKeepOneTranscriptEntry() throws {

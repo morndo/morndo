@@ -535,15 +535,17 @@ final class LaneModel {
             return
         }
         let key = retry?.value ?? UUID().uuidString
+        let updateHub = "Update the hub to send messages safely from this Mac."
         do {
             _ = try await relay.call("session.send", SessionAPI.SendParams(sessionId: session, text: text), key: key)
             draft.finish(text, succeeded: true)
+            if failure == updateHub { failure = nil }
         } catch {
             // A refusal of this retry leaves the original attempt in doubt.
             let outcome = retry == nil ? Self.sendOutcome(for: error) : .maybe
             let keptKey = outcome == .maybe ? LaneDraft.RetryKey(sessionID: session, value: key) : nil
             draft.finish(text, succeeded: false, outcome: outcome, retryKey: keptKey)
-            if case SessionRelayError.KeyedCallsUnsupported = error { failure = "Update the hub to send messages safely from this Mac." }
+            if case SessionRelayError.KeyedCallsUnsupported = error { failure = updateHub }
             if case HubFailure.stepUp = error { failure = Self.words(error, "") }
         }
     }
