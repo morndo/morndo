@@ -134,7 +134,8 @@ export class CockpitComments {
         const row = this.#row(id);
         if (!row || workerId !== row.worker_id) continue;
         if (to && !store.db.prepare("SELECT 1 FROM cockpit_comment_messages WHERE id = ? AND comment_id = ? AND json_extract(body, '$.author.kind') = 'person'").get(to, id)) continue;
-        if (this.#seenReply(id, body, to, sourceId) || row.resolved) continue;
+        // An answer is kept on its thread at once, resolved or not (the thread view shows a resolved thread's messages).
+        if (this.#seenReply(id, body, to, sourceId)) continue;
         const comment = parseComment(row);
         this.#append(id, comment.recipient, at, body);
         changed.set(id, comment);

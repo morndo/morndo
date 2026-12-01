@@ -249,7 +249,7 @@ it("sends a lane comment to its session and takes each complete agent answer fro
   expect(closed).toHaveBeenCalledTimes(2);
 });
 
-it("delivers to the Manager's queue once and ignores repeated, foreign, and resolved agent replies", async () => {
+it("delivers to the Manager's queue once and ignores repeated and foreign agent replies, and keeps one that comes while the thread is resolved", async () => {
   const submitted: { id: string; text: string }[] = [];
   const hub = await startInProcessHub({
     queue: store => new ManagerQueue({
@@ -305,8 +305,9 @@ it("delivers to the Manager's queue once and ignores repeated, foreign, and reso
     expect((await reply(manager, `[reply ${id}] Too late.`)).status).toBe(200);
     const thread = await readCockpit(hub, `/api/cockpit/comments/${id}`, cookie);
     expect(thread.body).toMatchObject({ messages: [
-      { text: "Check the sample." }, { text: "Checked.", author: { id: "manager" } }, { text: followup.text },
+      { text: "Check the sample." }, { text: "Checked.", author: { id: "manager" } }, { text: followup.text }, { text: "Too late." },
     ] });
+    expect((thread.body as { messages: unknown[] }).messages).toHaveLength(4);
   } finally {
     await hub.close();
   }
@@ -369,6 +370,43 @@ it("reuses the delivery key and preserves the command receipt and reply deduplic
     }
   } finally {
     await initial.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("keeps an agent's answer that arrives while its thread is resolved, once, even when it is replayed after the thread reopens", () => {
+  const dir = mkdtempSync(join(tmpdir(), "morndo-comment-resolved-"));
+  const now = Date.parse("2026-11-29T06:00:00Z");
+  const person = owner("Sample owner");
+  const agent: Actor = { ...person, id: "manager", kind: "agent", name: "Manager" };
+  const endpoint = endpointId("sample-endpoint");
+  const caller: Authenticated = {
+    session: { id: sessionId("sample-session"), endpointId: endpoint, startedAt: now, lastSeenAt: now, verifiedAt: now, endedAt: null, endReason: null },
+    endpoint: {
+      id: endpoint, name: "Sample device", credential: { id: "sample-credential", publicKey: new Uint8Array([0]), counter: 0, transports: [] },
+      pairedAt: now, pairedWith: "sample-pair" as never, lastSeenAt: now, revokedAt: null,
+    },
+  };
+  const store = new Store(dir);
+  const service = new CockpitComments({
+    store, now: () => now, author: person, page: () => undefined, recipient: () => ({ actor: agent, worker: null }),
+    deliver: async () => false, startDelivery: () => null, publish: () => {},
+  });
+  try {
+    const created = service.command({
+      type: "comment.create", page: { kind: "brief" },
+      target: { kind: "section", label: "Outcomes", sectionId: "outcomes" }, text: "Check the sample.",
+    }, "sample-create", caller);
+    if (!created.ok) throw new Error(created.detail);
+    const id = created.comment.id;
+    expect(service.command({ type: "comment.resolve", commentId: id }, "sample-resolve", caller).ok).toBe(true);
+    const answer = `[reply ${id}] I checked it.`;
+    service.ingest(null, answer, now, "turn-1");
+    expect(service.command({ type: "comment.reopen", commentId: id }, "sample-reopen", caller).ok).toBe(true);
+    service.ingest(null, answer, now, "turn-1");
+    expect(service.read(id)?.messages.map(message => message.text)).toEqual(["Check the sample.", "I checked it."]);
+  } finally {
+    store.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });
