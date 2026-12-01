@@ -2,8 +2,10 @@
 // again after their text changed; the one target badge and where it may stand; a thread from the box to Resolve and
 // Undo. The comments are the stand-in's own (made-up demo records), captured from it.
 
+import AppKit
 import CoreGraphics
 import Foundation
+import SwiftUI
 import Testing
 @testable import Morndo
 
@@ -417,5 +419,94 @@ struct CommentModelTests {
         #expect(comments.draft == "Find out who owns partners there before the call.")
         #expect(comments.failure != nil)
         #expect(comments.box == .draft(spot("item.deal.Brightmoor Retail"), words: nil))
+    }
+}
+
+// MARK: - What the page reports to the layer
+
+/// What a page reports reaches the comment layer however deep it sits: a section's frame keeps the frames of its items,
+/// of its heading, of its pill's room and of its words, and the words' frame keeps the frames of their lit words. (A frame
+/// reported with `anchorPreference` replaces what the views inside it reported. On GitHub's runner, 2026-12-01, each
+/// section's frame hid everything in it: the layer drew no pill, no item's count and no item's badge, and a double-click
+/// on words opened the section's box instead of offering the Comment bubble.)
+@MainActor
+struct CommentFramesTests {
+    private let partnerships = Fixture.decode(Cockpit.TopicView.self, "topic-partnerships")
+    private let list = "/comments?kind=topic&id=partnerships"
+
+    /// The page's comments, in the mode.
+    private func comments(_ hub: MockHub = MockHub()) -> CommentModel {
+        let comments = CommentModel(hub: hub)
+        comments.source = CommentSource(page: .topic(.init(id: "partnerships")), name: "Partnerships",
+                                        spots: CommentAnchors.spots(partnerships), recipients: CommentAnchors.recipients(partnerships))
+        comments.toggle()
+        return comments
+    }
+
+    /// The chart's section as the topic page builds it: its heading with the line of words, then the chart.
+    private func chartSection(_ comments: CommentModel) -> some View {
+        let goal = partnerships.goal!
+        return VStack(alignment: .leading, spacing: 8) {
+            PageSectionHead(title: goal.trajectory.title, note: goal.insight, noteSize: Tokens.FontSize.fsMd, noteColor: Palette.text2,
+                            comments: comments, section: CommentAnchors.sectionKey("chart"),
+                            noteWords: (CommentAnchors.chartItem(goal), CommentAnchors.chartWords))
+            Color.clear.frame(height: 200)
+                .commentSpot(CommentAnchors.itemKey(.chart, CommentAnchors.chartItem(goal).id), comments)
+        }
+        .frame(width: 908)
+        .commentSpot(CommentAnchors.sectionKey("chart"), comments)
+    }
+
+    @Test func aSectionKeepsTheFramesOfItsItemsItsHeadingItsPillAndItsWords() {
+        let comments = comments()
+        let probe = FramesProbe(chartSection(comments))
+        #expect(probe.keys.isSuperset(of: ["spot.section.chart", "spot.item.chart.forecast", "head.section.chart", "pill.section.chart",
+                                           "words.item.chart.forecast.insight"]),
+                "the layer got \(probe.keys.sorted())")
+    }
+
+    @Test func theWordsKeepTheFramesOfTheirLitWords() async throws {
+        let hub = MockHub()
+        hub.reply(list, "comments-partnerships")
+        let comments = comments(hub)
+        await comments.load()
+        let words = try #require(comments.threads.first { if case .words = $0.target { true } else { false } })
+        let probe = FramesProbe(chartSection(comments))
+        // The text view says where the lit words stand after its layout, on the main queue.
+        for _ in 0..<40 where !probe.keys.contains("light.\(words.id.rawValue)") {
+            try await Task.sleep(for: .milliseconds(25))
+            probe.layOut()
+        }
+        #expect(probe.keys.isSuperset(of: ["words.item.chart.forecast.insight", "light.\(words.id.rawValue)"]), "the layer got \(probe.keys.sorted())")
+    }
+}
+
+/// A view laid out in a hosting view without a window, read as the comment layer reads what the page reports.
+@MainActor
+private final class FramesProbe {
+    private final class Seen: @unchecked Sendable { var keys: Set<String> = [] }
+
+    private let seen = Seen()
+    private let host: NSView
+
+    init(_ view: some View) {
+        let seen = self.seen
+        let host = NSHostingView(rootView: view.overlayPreferenceValue(CommentFrames.self) { anchors in
+            GeometryReader { proxy in
+                let _ = { seen.keys = Set(anchors.mapValues { proxy[$0] }.keys) }()
+                Color.clear
+            }
+        })
+        host.frame = NSRect(x: 0, y: 0, width: 1000, height: 700)
+        self.host = host
+        layOut()
+    }
+
+    /// The names of the frames the layer got at the last layout.
+    var keys: Set<String> { seen.keys }
+
+    func layOut() {
+        host.needsLayout = true
+        host.layoutSubtreeIfNeeded()
     }
 }
