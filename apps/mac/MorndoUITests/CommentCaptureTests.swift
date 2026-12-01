@@ -4,6 +4,7 @@
 // test result (the sandboxed runner may not write outside its container; the attachments are exported after the run).
 // The window is the sketch's (1360 x 860) and, for the owner's two bugs, the smallest (860 x 560). Made-up data only.
 
+import AppKit
 import XCTest
 
 final class CommentCaptureTests: XCTestCase {
@@ -22,6 +23,18 @@ final class CommentCaptureTests: XCTestCase {
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
+    }
+
+    /// How wide a text stands in the page's face (the bundled Schibsted Grotesk, as the app draws the chart's words), so a
+    /// drag can start at a word; the system face when the font file cannot be read.
+    private static func width(of text: String, size: CGFloat) -> CGFloat {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "Morndo/Resources/Fonts/SchibstedGrotesk.ttf")
+        var font = NSFont.systemFont(ofSize: size)
+        if let descriptors = CTFontManagerCreateFontDescriptorsFromURL(file as CFURL) as? [CTFontDescriptor], let first = descriptors.first {
+            font = CTFontCreateWithFontDescriptor(first, size, nil) as NSFont
+        }
+        return ceil((text as NSString).size(withAttributes: [.font: font]).width)
     }
 
     @MainActor private func launch(_ hub: URL, dev: Bool = false, size: String = "1360x860") -> XCUIApplication {
@@ -95,7 +108,9 @@ final class CommentCaptureTests: XCTestCase {
         let words = app.el("comment.words.insight")
         if words.waitForExistence(timeout: 5) {
             app.reveal(words)
-            let from = words.coordinate(withNormalizedOffset: CGVector(dx: 0.335, dy: 0.5))
+            // From the start of "Two" (the space before it: the quote loses spaces at its edges), so the quote is whole words.
+            let from = words.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: Self.width(of: "Only Halden is likely. ", size: 14) - 1, dy: words.frame.height / 2))
             from.press(forDuration: 0.1, thenDragTo: words.coordinate(withNormalizedOffset: CGVector(dx: 0.985, dy: 0.5)))
             _ = app.el("comment.bubble").waitForExistence(timeout: 4)
             try await take(app, "gtm-desk-06-words-select")
@@ -104,6 +119,7 @@ final class CommentCaptureTests: XCTestCase {
                 _ = field.waitForExistence(timeout: 5)
                 field.typeText("Which two? Put names on it.")
                 try await take(app, "gtm-desk-07-words-box")
+                XCTAssertTrue(app.el("comment.box.quote").label.hasPrefix("Two more deals"), "the quote starts at a word (got \(app.el("comment.box.quote").label))")
                 field.typeKey(.return, modifierFlags: [])
                 waitFor(app.el("comment.box.message.1"), "check")
                 try await take(app, "gtm-desk-08-words-thread")

@@ -151,7 +151,8 @@ struct CommentBadgeTests {
     @Test func onlyOneTargetIsNamedAtATime() {
         #expect(CommentBadge.named(pointed: "item.deal.a", keyed: "item.deal.b", last: .pointer) == "item.deal.a")
         #expect(CommentBadge.named(pointed: "item.deal.a", keyed: "item.deal.b", last: .keyboard) == "item.deal.b")
-        #expect(CommentBadge.named(pointed: nil, keyed: "item.deal.b", last: .pointer) == "item.deal.b", "the pointer is over nothing")
+        #expect(CommentBadge.named(pointed: nil, keyed: "item.deal.b", last: .pointer) == nil, "the pointer is over nothing: no target is named, the one a click left the keyboard on is not the pointer's")
+        #expect(CommentBadge.named(pointed: nil, keyed: "item.deal.b", last: .keyboard) == "item.deal.b", "the keyboard's target while the keyboard moved last")
         #expect(CommentBadge.named(pointed: "item.deal.a", keyed: nil, last: .keyboard) == "item.deal.a")
         #expect(CommentBadge.named(pointed: nil, keyed: nil, last: .pointer) == nil)
     }
@@ -287,6 +288,41 @@ struct CommentModelTests {
         #expect(CommentBadge.named(pointed: comments.pointed, keyed: comments.keyed, last: comments.lastInput) == "section.funnel")
         comments.openKeyed()
         #expect(comments.box == .draft(spot("item.chart.forecast"), words: nil))
+    }
+
+    /// The owner's rule for rings: only the pointed or the focused target is ringed; a target with a comment keeps its
+    /// mark (its count or its margin marker), not a ring. The box's own target is ringed while the box is open, but words
+    /// are lit in their text, not ringed as their item.
+    @Test func onlyTheTargetUnderThePointerOrTheKeyboardIsRinged() {
+        let comments = model(MockHub())
+        comments.toggle()
+        comments.open(spot("item.deal.Brightmoor Retail"))
+        #expect(comments.boxRing == "item.deal.Brightmoor Retail", "its box is open: its ring stays")
+        #expect(comments.ringedKeys.isEmpty)
+        comments.closeBox()
+        #expect(comments.ringedKeys.isEmpty, "the box is closed and the pointer is elsewhere: no ring, though a click left the keyboard on the deal (got \(comments.ringedKeys))")
+        comments.point(at: "item.deal.Halden Freight Network")
+        #expect(comments.ringedKeys == ["item.deal.Halden Freight Network"])
+        comments.pointerLeft("item.deal.Halden Freight Network")
+        #expect(comments.ringedKeys.isEmpty)
+        comments.moveKey(1)
+        #expect(comments.ringedKeys == [comments.keyed!], "the keyboard's target is ringed while the keyboard moved last")
+        comments.point(at: "section.funnel")
+        #expect(comments.ringedKeys == ["section.funnel"], "one ring, the pointer's, once it moved last (got \(comments.ringedKeys))")
+    }
+
+    @Test func wordsInAnItemAreNotRingedAsTheItem() throws {
+        let comments = model(MockHub())
+        comments.toggle()
+        let goal = try #require(partnerships.goal)
+        let text = goal.insight
+        let range = (text as NSString).range(of: "Two more deals need an offer by early January")
+        comments.select(item: CommentAnchors.chartItem(goal), field: CommentAnchors.chartWords, text: text, range: range)
+        comments.commentOnSelection()
+        #expect(comments.boxWords != nil)
+        #expect(comments.boxRing == nil, "the words are lit, the chart is not ringed (got \(String(describing: comments.boxRing)))")
+        comments.open(spot("section.chart"))
+        #expect(comments.boxRing == "section.chart", "a section's box rings the section")
     }
 
     @Test func theTargetUnderThePointerStaysNamedWhateverOrderTheHoversArriveIn() {
@@ -478,7 +514,7 @@ struct CommentFramesTests {
     }
 
     /// The chart's section as the topic page builds it: its heading with the line of words, then the chart.
-    private func chartSection(_ comments: CommentModel) -> some View {
+    private func chartSection(_ comments: CommentModel, width: CGFloat = 908) -> some View {
         let goal = partnerships.goal!
         return VStack(alignment: .leading, spacing: 8) {
             PageSectionHead(title: goal.trajectory.title, note: goal.insight, noteSize: Tokens.FontSize.fsMd, noteColor: Palette.text2,
@@ -487,7 +523,7 @@ struct CommentFramesTests {
             Color.clear.frame(height: 200)
                 .commentSpot(CommentAnchors.itemKey(.chart, CommentAnchors.chartItem(goal).id), comments)
         }
-        .frame(width: 908)
+        .frame(width: width)
         .commentSpot(CommentAnchors.sectionKey("chart"), comments)
     }
 
@@ -497,6 +533,22 @@ struct CommentFramesTests {
         #expect(probe.keys.isSuperset(of: ["spot.section.chart", "spot.item.chart.forecast", "head.section.chart", "pill.section.chart",
                                            "words.item.chart.forecast.insight"]),
                 "the layer got \(probe.keys.sorted())")
+    }
+
+    /// With the Comments panel (or the chat) docked the page keeps its own width rules: the words over the chart wrap in
+    /// their column, never narrower than readable, and nothing is drawn over the chart under them. (Round 09: at 656
+    /// points the line collapsed into a one-word-wide column over the chart.)
+    @Test(arguments: [656.0, 420.0, 300.0]) func theWordsOverTheChartKeepAReadableColumnAndStayAboveTheChart(width: Double) throws {
+        let comments = comments()
+        let probe = FramesProbe(chartSection(comments, width: width), width: 1000)
+        probe.layOut()
+        let words = try #require(probe.rects["words.item.chart.forecast.insight"])
+        let chart = try #require(probe.rects["spot.item.chart.forecast"])
+        #expect(words.width >= 240, "the words are a readable column (got \(words))")
+        #expect(words.maxY <= chart.minY + 0.5, "the words end above the chart (words \(words), chart \(chart))")
+        let head = try #require(probe.rects["head.section.chart"])
+        #expect(head.maxY <= chart.minY + 0.5, "the heading ends above the chart (head \(head), chart \(chart))")
+        #expect(words.height <= 130, "a few lines, not one word per line (got \(words))")
     }
 
     @Test func theWordsKeepTheFramesOfTheirLitWords() async throws {
@@ -518,20 +570,20 @@ struct CommentFramesTests {
 /// A view laid out in a hosting view without a window, read as the comment layer reads what the page reports.
 @MainActor
 private final class FramesProbe {
-    private final class Seen: @unchecked Sendable { var keys: Set<String> = [] }
+    private final class Seen: @unchecked Sendable { var keys: Set<String> = []; var rects: [String: CGRect] = [:] }
 
     private let seen = Seen()
     private let host: NSView
 
-    init(_ view: some View) {
+    init(_ view: some View, width: CGFloat = 1000) {
         let seen = self.seen
         let host = NSHostingView(rootView: view.overlayPreferenceValue(CommentFrames.self) { anchors in
             GeometryReader { proxy in
-                let _ = { seen.keys = Set(anchors.mapValues { proxy[$0] }.keys) }()
+                let _ = { let frames = anchors.mapValues { proxy[$0] }; seen.keys = Set(frames.keys); seen.rects = frames }()
                 Color.clear
             }
         })
-        host.frame = NSRect(x: 0, y: 0, width: 1000, height: 700)
+        host.frame = NSRect(x: 0, y: 0, width: width, height: 700)
         self.host = host
         layOut()
     }
@@ -539,8 +591,91 @@ private final class FramesProbe {
     /// The names of the frames the layer got at the last layout.
     var keys: Set<String> { seen.keys }
 
+    /// And where they stand.
+    var rects: [String: CGRect] { seen.rects }
+
     func layOut() {
         host.needsLayout = true
         host.layoutSubtreeIfNeeded()
+    }
+}
+
+
+// MARK: - The words' text view
+
+/// The text view under a page's words: measuring it must not reflow what it draws, and the words a comment keeps are lit
+/// in the workspace colour, not shown as a grey selection.
+@MainActor
+struct CommentWordsViewTests {
+    private let text = "Only Halden is likely. Two more deals need an offer by early January."
+    private var words: NSRange { (text as NSString).range(of: "Two more deals need an offer by early January") }
+    private var accent: RGBA { ThemeState.shared.colors.sun }
+    private var base: RGBA { ThemeState.shared.colors.bg }
+
+    private func view(width: CGFloat = 700) -> WordsTextView {
+        let view = WordsTextView.make()
+        view.frame = NSRect(x: 0, y: 0, width: width, height: 24)
+        view.textContainer?.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
+        return view
+    }
+
+    private func show(_ view: WordsTextView, lights: [CommentLight], current: Cockpit.CommentId? = nil, mode: Bool = true) {
+        view.show(text: text, font: NSFont.systemFont(ofSize: 14), color: .white, lineSpacing: 0, inset: 0, lights: lights, current: current,
+                  mode: mode, accent: accent, base: base)
+    }
+
+    private func lines(_ view: WordsTextView) -> Int {
+        guard let layout = view.layoutManager, let container = view.textContainer else { return 0 }
+        layout.ensureLayout(for: container)
+        var count = 0
+        layout.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: layout.numberOfGlyphs)) { _, _, _, _, _ in count += 1 }
+        return count
+    }
+
+    private func fill(_ view: WordsTextView, at location: Int) -> NSColor? {
+        view.textStorage?.attribute(.backgroundColor, at: location, effectiveRange: nil) as? NSColor
+    }
+
+    private func sameColour(_ a: NSColor?, _ b: RGBA) -> Bool {
+        guard let a = a?.usingColorSpace(.sRGB), let b = NSColor(Color(b)).usingColorSpace(.sRGB) else { return false }
+        return abs(a.redComponent - b.redComponent) < 0.02 && abs(a.greenComponent - b.greenComponent) < 0.02 && abs(a.blueComponent - b.blueComponent) < 0.02
+    }
+
+    /// SwiftUI measures a view at several widths (down to none) before it places it at one; those measurements went
+    /// through the live text container, which stayed one word wide until the next layout. (Round 09, the panel docked.)
+    @Test func measuringTheTextAtOtherWidthsLeavesWhatIsDrawnAsItWas() {
+        let view = view()
+        show(view, lights: [])
+        #expect(lines(view) == 1)
+        _ = view.fit(width: 46)
+        _ = view.fit(width: 0)
+        #expect(lines(view) == 1, "the text is drawn at the view's width, not at the width it was last measured at")
+        #expect(view.textContainer?.containerSize.width == 700)
+        #expect(view.fit(width: 46).height > view.fit(width: nil).height, "and measuring at a narrow width still says it needs more lines")
+    }
+
+    @Test func wordsKeptWithACommentAreLitInTheWorkspaceColourWhateverWasSelected() {
+        let view = view()
+        show(view, lights: [])
+        view.setSelectedRange(words)
+        // The Comment bubble pressed: the words are lit for the box being written.
+        show(view, lights: [CommentLight(range: words, comment: nil)])
+        #expect(view.selectedRange().length == 0, "the selection became the lit words; a grey selection must not sit over them (got \(view.selectedRange()))")
+        #expect(sameColour(fill(view, at: words.location), RGBA.mix(base, accent, 0.30)), "lit in the workspace colour")
+        // Sent, then the box closed: the thread's words stay lit.
+        let id = Cockpit.CommentId(rawValue: "c1")
+        show(view, lights: [CommentLight(range: words, comment: id)], current: id)
+        view.setSelectedRange(NSRange(location: words.location + 4, length: 5))
+        show(view, lights: [CommentLight(range: words, comment: id)], current: nil)
+        #expect(view.selectedRange().length == 0, "a selection left inside kept words does not stay as a grey block")
+        #expect(sameColour(fill(view, at: words.location), RGBA.mix(base, accent, 0.18)), "kept words in the mode are lit in the workspace colour")
+    }
+
+    @Test func outsideTheModeASelectionStaysForCopying() {
+        let view = view()
+        show(view, lights: [], mode: false)
+        view.setSelectedRange(words)
+        show(view, lights: [CommentLight(range: words, comment: Cockpit.CommentId(rawValue: "c1"))], mode: false)
+        #expect(view.selectedRange() == words)
     }
 }

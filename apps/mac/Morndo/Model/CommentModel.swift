@@ -206,6 +206,18 @@ final class CommentModel {
         return (source.spots + source.words).first { $0.key == key }
     }
 
+    // MARK: Rings
+
+    /// The target the box is about, ringed while the box is open.
+    var boxRing: String? { boxSpot?.key }
+
+    /// The targets ringed besides the box's: the pointer's and the keyboard's.
+    var ringedKeys: [String] {
+        var keys: [String] = []
+        for key in [pointed, keyed].compactMap({ $0 }) where key != boxRing && !keys.contains(key) { keys.append(key) }
+        return keys
+    }
+
     // MARK: The box
 
     /// A click on a target, or Return on it: its open thread, else a new comment on it.
