@@ -119,9 +119,6 @@ impl CallKey {
         params: Box<RawValue>,
         supports_keys: bool,
     ) -> Result<Box<RawValue>, SessionRelayError> {
-        if !supports_keys && self.sent_unkeyed.is_none() {
-            return Err(SessionRelayError::KeyedCallsUnsupported);
-        }
         let mut fields: BTreeMap<String, Box<RawValue>> =
             serde_json::from_str(params.get()).map_err(invalid_params)?;
         if supports_keys {
@@ -129,7 +126,10 @@ impl CallKey {
                 "idempotencyKey".into(),
                 serde_json::value::to_raw_value(&self.value).expect("JSON string"),
             );
-        } else if let Some(sent_unkeyed) = self.sent_unkeyed {
+        } else {
+            let sent_unkeyed = self
+                .sent_unkeyed
+                .expect("legacy send allowed by the driver");
             sent_unkeyed.store(true, Ordering::Release);
             if fields.remove("idempotencyKey").is_none() {
                 return Ok(params);
@@ -483,6 +483,17 @@ impl Driver {
 
     async fn send_call(&mut self, wire: &mut Wire, call: Call) -> Result<(), SessionRelayError> {
         if call.reply.is_closed() {
+            return Ok(());
+        }
+        if !wire.keyed_calls
+            && call
+                .key
+                .as_ref()
+                .is_some_and(|key| key.sent_unkeyed.is_none())
+        {
+            let _ = call
+                .reply
+                .send(Err(SessionRelayError::KeyedCallsUnsupported));
             return Ok(());
         }
         if !wire.has_room() {
