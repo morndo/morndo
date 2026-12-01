@@ -429,6 +429,21 @@ describe("morndo lanes: keys, start, stop, status, events", () => {
     } finally { s.close(); }
   });
 
+  it("start --task never makes a keyring: with none at the hub's path it refuses, naming the path, and starts nothing", async () => {
+    const hubHome = join(home, "hub");
+    const manager = { kind: "manager", name: "manager", token: "tok-m" } as const;
+    const seeded = new Store(hubHome);
+    new BoardService({ store: seeded, policy: () => DEFAULT_POLICY }).create({ title: "Build the login page" }, manager);
+    seeded.close();
+    const ring = join(home, "not-the-hubs", "record-keys.json");
+    const starts = fleet.calls.filter(c => c.op === "lane.start").length;
+    const r = await lanes(["start", "build", "--cwd", "/w/build", "--task", "T-1"], { env: { MORNDO_HOME: hubHome, MORNDO_RECORD_KEYS: ring } });
+    expect([r.code, r.err]).toEqual([4, expect.stringContaining(ring)]);
+    expect(existsSync(ring)).toBe(false);
+    expect(existsSync(join(home, ".config"))).toBe(false);
+    expect(fleet.calls.filter(c => c.op === "lane.start")).toHaveLength(starts);
+  });
+
   it("start --task: the task is the new lane's first, assigned as the console on the hub's board; an unknown or done task starts nothing", async () => {
     // The hub's database (MORNDO_HOME), as the hub left it: a task for nobody, one that is done.
     const hubHome = join(home, "hub");
