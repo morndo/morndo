@@ -20,6 +20,7 @@ import type { Store } from "../adapters/store.ts";
 import type { Authenticated } from "./access-service.ts";
 import { CommandStore, type CommandRow } from "./command-store.ts";
 import type { CockpitComments } from "./cockpit-comments.ts";
+import type { Staged } from "./cockpit-feed.ts";
 import { CockpitPrefs, PREFS_COMMANDS, type PrefsCommand } from "./cockpit-prefs.ts";
 import { cockpitKey, type CommandOutcome, type PlacedState, type SessionCommands } from "./session-commands.ts";
 import { cockpitProblem, leadForEngine, OWNER_ID } from "./cockpit.ts";
@@ -182,8 +183,8 @@ export class CockpitCommands {
     return { row };
   }
 
-  // A reader's own state (H5: a valid session is enough). The effect, its frames and the key's answer are one transaction; the
-  // frames are the reader's alone, whatever their type (a brief.changed from their own briefs per day is theirs too).
+  // A reader's own state (H5: a valid session is enough). The effect and the key's answer are one transaction and the frames go
+  // out after it commits (a failure sends none). The frames are the reader's alone, whatever their type (a brief.changed from their own briefs per day is theirs too).
   async #reader(caller: Caller, command: PrefsCommand, body: Record<string, unknown>, key: string | null): Promise<Answer> {
     if (key !== null && key !== "") {
       const running = this.#running.get(`${caller.person}\u0000${key}`);
@@ -191,14 +192,20 @@ export class CockpitCommands {
       const seen = this.#seen(caller, key, body);
       if ("answer" in seen) return seen.answer;
     }
-    return this.#o.store.db.transaction((): Answer => {
+    // The frames are numbered inside the transaction and sent after it commits: a command that fails (the effect, the
+    // sealing of the answer, the commit) sends nothing and uses no sequence number. The answer lists the frames it sent.
+    const staged: { frames: Staged | null } = { frames: null };
+    const answer = this.#o.store.db.transaction((): Answer => {
       const result = this.prefs.apply(caller.person, command);
       if (!result.ok) return problem(result.status, result.code, result.detail);
-      const events = this.#o.feed.publish(result.events, { actor: caller.person, audience: [caller.person], private: true });
-      const answer: Answer = { status: 200, body: { receipt: null, ok: true, events, laneId: null, message: null } satisfies CommandResult };
+      const frames = this.#o.feed.stage(result.events, { actor: caller.person, audience: [caller.person], private: true });
+      const answer: Answer = { status: 200, body: { receipt: null, ok: true, events: [...frames.frames], laneId: null, message: null } satisfies CommandResult };
       if (key !== null && key !== "") this.#commands.finish({ person: caller.person, key, body, status: 200, answer: answer.body, at: this.#o.now() });
+      staged.frames = frames;
       return answer;
     }).immediate();
+    if (staged.frames !== null) this.#o.feed.release(staged.frames);
+    return answer;
   }
 
   async #comment(caller: Caller, command: CommentCommand, body: Record<string, unknown>, key: string | null): Promise<Answer> {

@@ -35,6 +35,21 @@ export class PrefsTables {
     for (const key of drop) remove.run(person, scope, key);
   }
 
+  /**
+   * A device's layout, written as the newest of the person's devices. A person keeps at most `limit` device layouts: a
+   * layout for one more replaces the one written longest ago. Rows are rewritten rather than updated, so the highest rowid
+   * of a scope is when it was last written.
+   */
+  writeDevice(person: string, device: string, layout: Record<string, unknown>, limit: number): void {
+    const db = this.#store.db;
+    const scope = `device:${device}`;
+    db.prepare("DELETE FROM cockpit_prefs WHERE person = ? AND scope = ?").run(person, scope);
+    this.write(person, scope, layout);
+    const scopes = db.prepare("SELECT scope FROM cockpit_prefs WHERE person = ? AND scope LIKE 'device:%' GROUP BY scope ORDER BY MAX(rowid) DESC")
+      .all(person) as { scope: string }[];
+    for (const old of scopes.slice(limit)) db.prepare("DELETE FROM cockpit_prefs WHERE person = ? AND scope = ?").run(person, old.scope);
+  }
+
   /** The pins in the order chosen, or null while the person has never changed this module's pins (they start with the page pins). */
   pins(person: string, module: ModuleId): string[] | null {
     if (this.read(person, `module:${module}`).pins !== true) return null;

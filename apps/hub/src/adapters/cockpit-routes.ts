@@ -4,7 +4,7 @@ import { hostname } from "node:os";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { commentPageFromQuery, type ErrorCode, type LaneView, type ManagerView, type SidebarView, type TopicView } from "@morndo/cockpit-api";
 import type { Authenticated } from "../application/access-service.ts";
-import type { CockpitPrefs } from "../application/cockpit-prefs.ts";
+import { validDeviceId, type CockpitPrefs } from "../application/cockpit-prefs.ts";
 import type { CockpitComments } from "../application/cockpit-comments.ts";
 import type { Answer } from "../application/cockpit-commands.ts";
 import {
@@ -111,7 +111,7 @@ function one(
     // The layout of one device: `?deviceId=`, 1 to 200 characters. Without it, the reader's own default.
     const query = new URL(req.url ?? "/", "http://hub").searchParams;
     const device = query.get("deviceId");
-    if (device !== null && (device.length < 1 || device.length > 200)) return refuse(res, http.headers, 400, "badRequest", "The deviceId has 1 to 200 characters.");
+    if (device !== null && !validDeviceId(device)) return refuse(res, http.headers, 400, "badRequest", "The deviceId has 1 to 200 characters.");
     const reader = http.person(who);
     const prefs = http.prefs.preferences(reader, device);
     const module = http.prefs.moduleOf(reader);

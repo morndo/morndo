@@ -30,6 +30,12 @@ afterEach(async () => {
 const OWNER = { person: "owner", session: { id: "s1" }, endpoint: { id: "e1" } } as unknown as Caller;
 const workspace = async (s: Owner, query = "") => { const got = await get(s, `/workspace${query}`); return expectContract<WorkspaceView>("WorkspaceView", got.status, got.body); };
 
+const replayed = (feed: CockpitFeed): number[] => {
+  const frames = feed.resume(0, feed.epoch, "owner");
+  if (frames === "reset") throw new Error("the feed asked for a reset");
+  return frames.map(frame => frame.seq);
+};
+
 function commandsOn() {
   const dir = mkdtempSync(join(tmpdir(), "morndo-prefs-review-"));
   dirs.push(dir);
@@ -52,12 +58,12 @@ describe("a frame goes out after its change is committed (item 1)", () => {
     const before = commands.prefs.moduleOf("owner");
     await expect(commands.run(OWNER, { type: "module.switch", moduleId: "gtm" }, "key-1")).rejects.toThrow("could not be stored");
     expect(heard).toEqual([]);
-    expect(feed.resume(0, feed.epoch, "owner")).toEqual([]);
+    expect(replayed(feed)).toEqual([]);
     expect(commands.prefs.moduleOf("owner")).toBe(before);
-    await expect(commands.run(OWNER, { type: "prefs.set", theme: { id: "ember" }, briefsPerDay: 5 }, "key-2")).rejects.toThrow();
-    expect(commands.prefs.preferences("owner")).toMatchObject({ briefsPerDay: 3, theme: { id: "ink" } });
+    await expect(commands.run(OWNER, { type: "prefs.set", chatMode: "sidebar", briefsPerDay: 1 }, "key-2")).rejects.toThrow();
+    expect(commands.prefs.preferences("owner")).toMatchObject({ briefsPerDay: 3, chatMode: "floating" });
     expect(heard).toEqual([]);
-    expect(feed.resume(0, feed.epoch, "owner")).toEqual([]);
+    expect(replayed(feed)).toEqual([]);
   });
 
   it("the frames reach a listener only once the transaction is committed, numbered as the answer lists them", async () => {
@@ -69,11 +75,11 @@ describe("a frame goes out after its change is committed (item 1)", () => {
     expect(seen).toEqual([{ type: "prefs.changed", open: false }, { type: "brief.changed", open: false }]);
     const answer = got.body as CommandResult;
     expect(answer.events.map(event => event.seq)).toEqual([1, 2]);
-    expect(feed.resume(0, feed.epoch, "owner").map(frame => frame.seq)).toEqual([1, 2]);
+    expect(replayed(feed)).toEqual([1, 2]);
     // The same key again is the stored answer, and no new frame.
     const again = await commands.run(OWNER, { type: "prefs.set", chatMode: "sidebar", briefsPerDay: 2 }, "key-3");
     expect(again.body).toEqual(got.body);
-    expect(feed.resume(0, feed.epoch, "owner")).toHaveLength(2);
+    expect(replayed(feed)).toHaveLength(2);
   });
 
   it("a refused command and a failed one use no sequence numbers, so the next frame is number 1", async () => {
@@ -83,7 +89,7 @@ describe("a frame goes out after its change is committed (item 1)", () => {
     spy.mockRestore();
     const got = await commands.run(OWNER, { type: "module.switch", moduleId: "gtm" }, "key-5");
     expect((got.body as CommandResult).events.map(event => event.seq)).toEqual([1]);
-    expect(feed.resume(0, feed.epoch, "owner").map(frame => frame.seq)).toEqual([1]);
+    expect(replayed(feed)).toEqual([1]);
   });
 });
 

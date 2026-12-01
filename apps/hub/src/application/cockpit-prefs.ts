@@ -21,6 +21,16 @@ const DEFAULT_MODULE: ModuleId = "dev";
 const THEMES: readonly ThemeId[] = ["ink", "ember", "sand", "moss", "tide", "sky", "iris", "rose"];
 const WIDTHS = { sidebarWidth: [224, 380, 280], chatWidth: [320, 640, 400] } as const;
 const PIN_ID_MAX = 200;
+/** A person keeps this many device layouts (the device cap of AC2 in docs/domain.md); one more replaces the one written longest ago. */
+export const DEVICE_LAYOUTS_KEPT = 6;
+const DEVICE_ID_MAX = 200;
+
+/** A deviceId is 1 to 200 characters, counted as the contract's maxLength counts them (code points, not UTF-16 units). Commands and reads use this one check. */
+export function validDeviceId(id: string): boolean {
+  let length = 0;
+  for (const _ of id) { if (++length > DEVICE_ID_MAX) return false; }
+  return length >= 1;
+}
 
 const refuse = (status: 400 | 404 | 409, code: ErrorCode, detail: string): PrefsResult => ({ ok: false, status, code, detail });
 const done = (...events: NewEvent[]): PrefsResult => ({ ok: true, events });
@@ -181,13 +191,14 @@ export class CockpitPrefs {
     if (command.briefsPerDay != null) own.briefsPerDay = command.briefsPerDay;
     if (command.interruptOnlyUrgent != null) own.interruptOnlyUrgent = command.interruptOnlyUrgent;
     const device = command.deviceId ?? null;
+    if (device !== null && !validDeviceId(device)) return refuse(400, "badRequest", "The deviceId has 1 to 200 characters.");
     if (command.layout) {
       // A device's layout is its own copy of both widths, taken from what it showed and changed by this command; no device is the person's default.
       const layout = { ...this.preferences(person, device).layout };
       if (command.layout.sidebarWidth != null) layout.sidebarWidth = command.layout.sidebarWidth;
       if (command.layout.chatWidth != null) layout.chatWidth = command.layout.chatWidth;
       if (device === null) Object.assign(own, layout);
-      else this.#tables.write(person, `device:${device}`, layout);
+      else this.#tables.writeDevice(person, device, layout, DEVICE_LAYOUTS_KEPT);
     }
     this.#tables.write(person, "", own, drop);
     return done({ type: "prefs.changed" }, ...(command.briefsPerDay != null ? [{ type: "brief.changed" } as const] : []));
