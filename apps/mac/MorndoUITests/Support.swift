@@ -12,6 +12,7 @@
 //                              own domain: a UI run on a person's Mac never touches their settings (A23)
 //   --open <place>             open a place at launch, as a morndo:// link would: decision/<id>, lane/<id>, brief, decide
 
+import AppKit
 import Foundation
 import XCTest
 
@@ -106,6 +107,14 @@ func launchApp(gtm: URL, dev: URL? = nil, viewer: String? = nil, open place: Str
     app.launchArguments = args
     app.launch()
     return app
+}
+
+/// A test that measures an animation has nothing to measure where the system reduces motion (the app then opens a panel at
+/// once, as it should). Decided from the system's own option when the test runs; never passes silently.
+@MainActor func skipWhenTheSystemReducesMotion() throws {
+    if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+        throw XCTSkip("This machine has Reduce Motion on, so the app opens and closes its panels at once and there is no animation to measure.")
+    }
 }
 
 extension XCUIApplication {
