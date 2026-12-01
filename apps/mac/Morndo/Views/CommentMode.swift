@@ -890,6 +890,18 @@ struct CommentBox: View {
         let now = model.comments.hubNow
         return ScrollView {
             VStack(alignment: .leading, spacing: 13) {
+                if let changed = CommentThreadWords.changedWords(thread) {
+                    // The comment keeps the words it was made on, as they were; it says they are not the page's now.
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(changed.says).font(Fonts.sans(Tokens.FontSize.fsXs, weight: 600)).foregroundStyle(Palette.warn)
+                        Text("\u{201C}\(changed.quote)\u{201D}")
+                            .font(Fonts.serif(Tokens.FontSize.fsSm, italic: true)).foregroundStyle(Palette.text2)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("\(changed.says) \(changed.quote)")
+                    .accessibilityIdentifier("comment.box.changed")
+                }
                 ForEach(Array(thread.messages.enumerated()), id: \.element.id) { index, message in
                     VStack(alignment: .leading, spacing: 3) {
                         CommentMessageRow(message: message, me: model.workspace?.me.id, now: now)
@@ -1189,6 +1201,9 @@ struct CommentsPanel: View {
                             .lineLimit(2)
                             .padding(.leading, 10)
                             .overlay(alignment: .leading) { Rectangle().fill(CommentInk.mark).frame(width: 2) }
+                        if thread.wordsChanged {
+                            Text("These words have changed.").font(Fonts.sans(Tokens.FontSize.fs2xs)).foregroundStyle(Palette.warn)
+                        }
                     }
                     Text(first).font(Fonts.sans(Tokens.FontSize.fsMd)).foregroundStyle(resolved ? Palette.text2 : Palette.text)
                         .lineBox(size: Tokens.FontSize.fsMd, multiple: 1.45)
@@ -1257,5 +1272,30 @@ struct CommentUndoNote: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Comment resolved")
         .accessibilityIdentifier("comment.undo")
+    }
+}
+
+/// What a comment command that failed says when no box is open to say it (after Resolve closed it): one line on the page.
+struct CommentFailureNote: View {
+    let words: String
+    let dismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Dot(color: Palette.warn)
+            Text(words).font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.text)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("comment.note.words")
+            Button { dismiss() } label: { IconView(name: "x", size: 12) }
+                .buttonStyle(IconButtonStyle())
+                .accessibilityLabel("Dismiss")
+                .accessibilityIdentifier("comment.note.dismiss")
+        }
+        .padding(.leading, 14).padding(.trailing, 6).padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: Tokens.Radius.rXl).fill(Palette.raised))
+        .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.rXl).stroke(Palette.rim, lineWidth: 1).allowsHitTesting(false))
+        .shadow(color: .black.opacity(0.5), radius: 20, y: 10)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("comment.note")
     }
 }

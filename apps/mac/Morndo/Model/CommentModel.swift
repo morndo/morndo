@@ -50,6 +50,8 @@ final class CommentModel {
     var source: CommentSource? {
         didSet {
             guard oldValue?.page != source?.page else { return }
+            // Half-written words stay with their page, as closing the box keeps them.
+            stash(page: oldValue?.page)
             threads = []
             visible = .zero
             frames = [:]
@@ -61,6 +63,11 @@ final class CommentModel {
             reveal = nil
             undo = nil
             failure = nil
+            note = nil
+            draft = ""
+            recipient = nil
+            // The panel belongs to the page it was opened on.
+            panelOpen = false
         }
     }
 
@@ -73,13 +80,20 @@ final class CommentModel {
     private(set) var pointed: String?
     private(set) var keyed: String?
     private(set) var lastInput: CommentInput = .pointer
-    private(set) var box: Box?
+    private(set) var box: Box? {
+        // A thread the person had open has been read as far as it is: its answers were in front of them.
+        didSet {
+            if case .thread(let id)? = oldValue, let thread = thread(id) { seen[id] = thread.messages.count }
+        }
+    }
     /// What the box's field holds.
     var draft = ""
     /// Someone chosen in the To menu; nil: the target's owner (or the thread's recipient).
     private(set) var recipient: Cockpit.Actor?
     private(set) var sending = false
     private(set) var failure: String?
+    /// What failed when no box is open to say it (after Resolve closed it): a note on the page.
+    private(set) var note: String?
     private(set) var selection: CommentSelection?
     /// The comment just resolved, while its note offers Undo.
     private(set) var undo: Cockpit.CommentId?
@@ -100,6 +114,11 @@ final class CommentModel {
     private var loading = false
     private var loadAgain = false
     private var undoTask: Task<Void, Never>?
+    /// Commands that wait for the one in flight to end (the note's Undo).
+    private var turnWaiters: [CheckedContinuation<Void, Never>] = []
+    /// The key of the last command that may have reached the hub, with the command it was for: pressing the same again
+    /// sends the same key (the hub files it once), other words or another target a new one.
+    private var keptKey: (command: Data, key: String)?
 
     init(hub: any Hub) {
         self.hub = hub
@@ -234,7 +253,7 @@ final class CommentModel {
         recipient = nil
         failure = nil
         box = .draft(spot, words: nil)
-        draft = drafts[spot.key] ?? ""
+        draft = drafts[draftKey(spot.key, page: source?.page)] ?? ""
         keyed = spot.key
         if byKey { lastInput = .keyboard }
         fieldRequest += 1
@@ -247,7 +266,7 @@ final class CommentModel {
         recipient = nil
         failure = nil
         box = .thread(id)
-        draft = drafts["thread.\(id.rawValue)"] ?? ""
+        draft = drafts[draftKey("thread.\(id.rawValue)", page: source?.page)] ?? ""
         if let thread = thread(id) {
             seen[id] = thread.messages.count
             if !isWords(thread) { keyed = CommentAnchors.key(of: thread.target) }
@@ -276,19 +295,28 @@ final class CommentModel {
         if keepFocus, keyed != nil { targetRequest += 1 }
     }
 
-    private func stash() {
-        guard let key = boxKey else { return }
+    private func stash(page: Cockpit.CommentPage? = nil) {
+        guard let key = boxKey(page: page ?? source?.page) else { return }
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         drafts[key] = text.isEmpty ? nil : draft
     }
 
-    private var boxKey: String? {
+    /// What the box's words are kept under: the page and the target (or thread), so another page's box does not find them.
+    private func boxKey(page: Cockpit.CommentPage?) -> String? {
+        let local: String
         switch box {
-        case .draft(let spot, let words?): "\(spot.key).words.\(words.field).\(words.start)"
-        case .draft(let spot, nil): spot.key
-        case .thread(let id): "thread.\(id.rawValue)"
-        case nil: nil
+        case .draft(let spot, let words?): local = "\(spot.key).words.\(words.field).\(words.start)"
+        case .draft(let spot, nil): local = spot.key
+        case .thread(let id): local = "thread.\(id.rawValue)"
+        case nil: return nil
         }
+        return draftKey(local, page: page)
+    }
+
+    private var boxKey: String? { boxKey(page: source?.page) }
+
+    private func draftKey(_ local: String, page: Cockpit.CommentPage?) -> String {
+        "\(page.map(CommentAnchors.query) ?? "")|\(local)"
     }
 
     /// The To menu's choice.
@@ -340,6 +368,7 @@ final class CommentModel {
     var canSend: Bool { !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !sending }
 
     func dismissFailure() { failure = nil }
+    func dismissNote() { note = nil }
 
     // MARK: Words
 
@@ -374,7 +403,8 @@ final class CommentModel {
     /// of the box being written.
     func lit(field: String, item key: String, text: String) -> [CommentLight] {
         var lights: [CommentLight] = []
-        for thread in threads where thread.state == .open {
+        for thread in threads where thread.state == .open && !thread.wordsChanged {
+            // A comment whose words changed lights nothing: other words that look the same are not the ones it was made on.
             guard case .words(let target) = thread.target, target.words.field == field,
                   CommentAnchors.itemKey(target.item.kind, target.item.id) == key,
                   let range = CommentAnchors.locate(target.words, in: text) else { continue }
@@ -418,23 +448,31 @@ final class CommentModel {
 
     /// Reads the page's comments; a read asked for while one runs is made once more when it ends.
     func load() async {
-        guard let page = source?.page else { return }
+        guard source != nil else { return }
         if loading { loadAgain = true; return }
         loading = true
         defer { loading = false }
         repeat {
             loadAgain = false
+            guard let page = source?.page else { return }
             do {
                 let view = try await hub.read(Cockpit.CommentsView.self, CommentAnchors.query(page))
-                guard source?.page == page else { return }
+                // The person moved to another page while this one was read: that page is read now, this answer is not its.
+                guard source?.page == page else { loadAgain = true; continue }
                 for thread in view.items where seen[thread.id] == nil { seen[thread.id] = thread.messages.count }
                 threads = view.items
+                markOpenThreadSeen()
                 loadFailure = nil
             } catch {
-                guard source?.page == page else { return }
+                guard source?.page == page else { loadAgain = true; continue }
                 loadFailure = (error as? HubFailure)?.words(record: "page") ?? "The hub cannot be reached."
             }
         } while loadAgain
+    }
+
+    /// An answer that comes while its thread is in the box is read there.
+    private func markOpenThreadSeen() {
+        if case .thread(let id)? = box, let thread = thread(id) { seen[id] = thread.messages.count }
     }
 
     /// The feed says a comment changed: the page in front reads its comments again; another page's change is not its.
@@ -456,8 +494,10 @@ final class CommentModel {
             target = spot.target
         }
         let key = boxKey
-        await run(.commentCreate(.init(page: page, recipientId: recipient?.id, target: target, text: text))) { comment in
+        await run(.commentCreate(.init(page: page, recipientId: recipient?.id, target: target, text: text)), origin: box) { comment, here in
             if let key { self.drafts[key] = nil }
+            // An answer changes the box it was for; a box opened since keeps its words, its target and the keyboard.
+            guard here else { return }
             self.draft = ""
             self.recipient = nil
             self.box = .thread(comment.id)
@@ -467,10 +507,11 @@ final class CommentModel {
 
     /// Sends the box's reply into its thread.
     func reply() async {
-        guard canSend, canReply, case .thread(let id) = box else { return }
+        guard canSend, canReply, case .thread(let id) = box, let page = source?.page else { return }
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        await run(.commentReply(.init(commentId: id, text: text))) { comment in
-            self.drafts["thread.\(id.rawValue)"] = nil
+        await run(.commentReply(.init(commentId: id, text: text)), origin: box) { comment, here in
+            self.drafts[self.draftKey("thread.\(id.rawValue)", page: page)] = nil
+            guard here else { return }
             self.draft = ""
             self.seen[comment.id] = comment.messages.count
         }
@@ -484,26 +525,29 @@ final class CommentModel {
     /// Resolve: the thread closes and a note offers Undo for a while.
     func resolve() async {
         guard case .thread(let id) = box, boxThread?.state == .open else { return }
-        await run(.commentResolve(.init(commentId: id))) { _ in
-            self.box = nil
-            self.draft = ""
+        await run(.commentResolve(.init(commentId: id)), origin: box) { _, here in
+            if here {
+                self.box = nil
+                self.draft = ""
+                if self.keyed != nil { self.targetRequest += 1 }
+            }
             self.offerUndo(id)
-            if self.keyed != nil { self.targetRequest += 1 }
         }
     }
 
     /// A resolved thread in the box: open again.
     func reopen() async {
         guard case .thread(let id) = box, boxThread?.state == .resolved else { return }
-        await run(.commentReopen(.init(commentId: id))) { _ in self.fieldRequest += 1 }
+        await run(.commentReopen(.init(commentId: id)), origin: box) { _, here in if here { self.fieldRequest += 1 } }
     }
 
-    /// The note's Undo: the comment just resolved is open again.
+    /// The note's Undo: the comment just resolved is open again. Pressed while another command is in flight, it is done
+    /// after that one.
     func undoResolve() async {
         guard let id = undo else { return }
         undoTask?.cancel()
         undo = nil
-        await run(.commentReopen(.init(commentId: id))) { _ in }
+        await run(.commentReopen(.init(commentId: id)), origin: nil, queued: true) { _, _ in }
     }
 
     func dismissUndo() {
@@ -521,22 +565,58 @@ final class CommentModel {
         }
     }
 
-    private func run(_ command: Cockpit.Command, done: @escaping (Cockpit.CommentView) -> Void) async {
-        guard !sending else { return }
+    /// Runs one command at a time. `origin` is the box the press was made in (nil: none); `done` hears whether that box is
+    /// still the one open on the same page, so an answer never acts on a box opened since.
+    private func run(_ command: Cockpit.Command, origin: Box?, queued: Bool = false,
+                     done: @escaping (Cockpit.CommentView, _ here: Bool) -> Void) async {
+        if queued {
+            while sending { await withCheckedContinuation { turnWaiters.append($0) } }
+        } else {
+            guard !sending else { return }
+        }
+        let page = source?.page
         sending = true
         failure = nil
-        defer { sending = false }
+        note = nil
+        defer {
+            sending = false
+            let waiting = turnWaiters
+            turnWaiters = []
+            for waiter in waiting { waiter.resume() }
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let encoded = try? encoder.encode(command)
+        let key = encoded.flatMap { data in keptKey.flatMap { $0.command == data ? $0.key : nil } } ?? hub.actionKeys.fresh()
+        keptKey = nil
+        func here() -> Bool { origin != nil && box == origin && source?.page == page }
         do {
-            let result = try await hub.send(command)
+            let result = try await hub.send(command, key: key)
             if let comment = result?.comment {
                 merge(comment)
-                done(comment)
+                done(comment, here())
             } else {
                 // A newer hub's answer this app cannot read: the command was done; the page's comments say how.
                 await load()
             }
         } catch {
-            failure = (error as? HubFailure)?.words(record: "comment") ?? "The hub cannot be reached."
+            // In doubt (the hub may have it): the same press again is the same key.
+            if let encoded, Self.inDoubt(error) { keptKey = (encoded, key) }
+            let words = (error as? HubFailure)?.words(record: "comment") ?? "The hub cannot be reached."
+            // Said where the person is looking: in the box the press was made in, else a note on the page.
+            if here() { failure = words } else if source?.page == page { note = words }
+            // The page shows what the hub has.
+            await load()
+        }
+    }
+
+    /// Whether a failure leaves it open that the hub did the command: only a plain refusal is certain.
+    private static func inDoubt(_ error: Error) -> Bool {
+        guard let failure = error as? HubFailure else { return true }
+        switch failure {
+        case .unreachable, .undecodable: return true
+        case .http(let status, _): return status >= 500
+        case .stepUp: return false
         }
     }
 
@@ -546,11 +626,18 @@ final class CommentModel {
         var next = threads.filter { $0.id != comment.id }
         next.append(comment)
         threads = next.sorted(by: CommentThreadWords.listOrder)
+        markOpenThreadSeen()
     }
 }
 
 /// The words a thread is shown with.
 enum CommentThreadWords {
+    /// What a comment on words that changed says, and the words it was made on.
+    static func changedWords(_ thread: Cockpit.CommentView) -> (says: String, quote: String)? {
+        guard thread.wordsChanged, case .words(let target) = thread.target else { return nil }
+        return ("The words this comment was made on have changed.", target.words.quote)
+    }
+
     enum State: Equatable, Sendable {
         case waiting(for: String)
         case answered(by: String)

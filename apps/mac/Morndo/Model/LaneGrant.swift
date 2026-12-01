@@ -21,7 +21,10 @@ enum LaneGrant {
             guard case .object(let fields)? = value else { return nil }
             switch text(fields["type"]) {
             case "setMode": return text(fields["mode"]).map { mode in LaneApproval.label(mode.replacingOccurrences(of: "acceptEdits", with: "accept edits")) }
-            case "addRules": return rules(fields["rules"]).first.map(LaneApproval.label)
+            case "addRules":
+                // Several rules are said as how many: the button never names one of them for all (the sentence beside it lists them).
+                let listed = rules(fields["rules"])
+                return listed.count > 1 ? "these \(listed.count) rules" : listed.first.map(LaneApproval.label)
             default: return nil
             }
         }

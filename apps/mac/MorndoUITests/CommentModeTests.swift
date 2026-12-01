@@ -285,6 +285,30 @@ final class CommentModeTests: XCTestCase {
         XCTAssertFalse(deal.isEmpty)
     }
 
+    /// 5b. The panel belongs to the page it was opened on, and never takes the chat's place: Chat shows the chat, and
+    /// another page has no Comments panel.
+    @MainActor func testThePanelClosesWithItsPageAndChatShowsTheChat() async throws {
+        let gtm = try await Pool.fresh("gtm")
+        let standin = CommentsOnStandin(base: gtm)
+        try await standin.create(brightmoor, text: "Find out who owns partners there before the call.")
+        let app = launch(gtm)
+        openPartnerships(app)
+        let count = app.el("toolbar.comment.count")
+        waitText(count, contains: "1")
+        count.click()
+        waitExists(app.el("comment.panel"))
+        app.el("toolbar.chat").click()
+        waitExists(app.el("chat.panel"))
+        waitGone(app.el("comment.panel"))
+        count.click()
+        waitExists(app.el("comment.panel"))
+        app.el("toolbar.back").click()
+        waitGone(app.el("comment.panel"))
+        app.el("toolbar.forward").click()
+        waitExists(app.el("topic.verdict"))
+        XCTAssertFalse(app.el("comment.panel").exists, "back on the page, the panel stays closed")
+    }
+
     /// 7. The keyboard: C lands on the first thing in view, Tab goes from item to item with its name, Return opens the box
     /// with the keyboard in it, Escape closes it and the keyboard is back on the item, Escape again leaves.
     @MainActor func testTheKeyboardReachesEveryItemAndComesBackFromTheBox() async throws {

@@ -1062,6 +1062,8 @@ final class AppModel {
         if conversationLane?.attached == true { PerfProbe.begin(.chatOpen) }
         #endif
         paletteOpen = false
+        // Chat shows the chat: the Comments panel does not take its place.
+        comments.closePanel()
         chat.open(page)
         chat.stopChange(focus: false)
         chatOpen = true
@@ -1088,6 +1090,7 @@ final class AppModel {
     func answerInChat() {
         guard let lane = conversationLane else { return }
         paletteOpen = false
+        comments.closePanel()
         if !chatOpen {
             notePanelMove()
             chat.open(page)
