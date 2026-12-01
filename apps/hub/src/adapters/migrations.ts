@@ -484,6 +484,27 @@ export const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX IF NOT EXISTS cockpit_commands_expiry ON cockpit_commands(expires_at);
     `),
   },
+  {
+    version: 38,
+    name: "topics and their module",
+    compat: "additive",
+    up: db => db.exec(`
+      CREATE TABLE IF NOT EXISTS topics (
+        id TEXT PRIMARY KEY NOT NULL,
+        module TEXT NOT NULL CHECK (module IN ('gtm', 'dev')),
+        kind TEXT NOT NULL CHECK ((module = 'gtm' AND kind = 'topic') OR (module = 'dev' AND kind = 'project')),
+        name TEXT NOT NULL,
+        icon TEXT NOT NULL,
+        intro TEXT NOT NULL,
+        open INTEGER NOT NULL CHECK (open IN (0, 1)),
+        created_at INTEGER NOT NULL,
+        created_by TEXT NOT NULL,
+        created_by_kind TEXT NOT NULL CHECK (created_by_kind IN ('person', 'agent')),
+        renamed_at INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS topics_module ON topics (module, created_at, id);
+    `),
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;
