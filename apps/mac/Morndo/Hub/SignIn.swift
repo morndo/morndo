@@ -65,6 +65,8 @@ enum SignInFailure: Error, Equatable, Sendable {
     case unreachable
     /// An answer this app cannot read.
     case unreadable
+    /// The hub did not prove the identity key this Mac pinned: nothing was sent (S8a, H52).
+    case identityMismatch(pinned: String, presented: String)
 }
 
 /// How the sheet ended without a callback.

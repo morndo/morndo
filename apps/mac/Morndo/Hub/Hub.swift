@@ -41,6 +41,9 @@ enum HubFailure: Error, Equatable, Sendable {
     case undecodable(String)
     /// A command needed a fresh passkey, and the step-up did not happen: the command was not done.
     case stepUp(StepUpFailure)
+    /// The hub did not prove the identity key this Mac pinned (S8a, H52): nothing carrying the token was sent. Both
+    /// fingerprints are as the core names them: the pinned one, and what the hub showed (empty when it named none).
+    case identityMismatch(pinned: String, presented: String)
 
     var isNotFound: Bool {
         if case .http(status: 404, problem: _) = self { return true }
@@ -64,6 +67,8 @@ enum HubFailure: Error, Equatable, Sendable {
         switch self {
         case .unreachable:
             return "The hub cannot be reached."
+        case .identityMismatch:
+            return "The hub did not show the identity key this Mac keeps for it. Nothing was sent."
         case .undecodable:
             return "The hub sent something this app cannot read yet. Update Morndo."
         case .stepUp(let why):

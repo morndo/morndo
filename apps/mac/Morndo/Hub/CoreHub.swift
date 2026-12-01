@@ -61,6 +61,7 @@ final class CoreHub: Hub, @unchecked Sendable {
             case .Refused: throw SignInFailure.refused
             case .Unavailable: throw SignInFailure.unreachable
             case .InvalidResponse: throw SignInFailure.unreadable
+            case .IdentityMismatch(let pinned, let presented): throw SignInFailure.identityMismatch(pinned: pinned, presented: presented)
             }
         }
     }
@@ -121,6 +122,8 @@ final class CoreHub: Hub, @unchecked Sendable {
             return .unreachable(message)
         case .InvalidUrl(let message):
             return .unreachable(message)
+        case .IdentityMismatch(let pinned, let presented):
+            return .identityMismatch(pinned: pinned, presented: presented)
         }
     }
 }
