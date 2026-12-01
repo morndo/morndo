@@ -167,7 +167,7 @@ struct CommentBar: View {
     let model: AppModel
 
     static func tip(_ comments: CommentModel) -> String {
-        comments.source?.spots.isEmpty == false ? "Select text or click anything to comment \u{B7} Esc to leave" : "Nothing to comment on on this page"
+        comments.source?.spots.isEmpty == false ? "Select text or click anything to comment \u{B7} Esc to leave" : "Nothing to comment on this page"
     }
 
     var body: some View {
@@ -407,6 +407,8 @@ enum CommentPlace: Equatable, Sendable {
     case frame(CGRect)
     /// On an item's top right corner: its count.
     case corner(CGRect)
+    /// Inside a row, at its end, vertically centred: a deal's count (the row keeps the room).
+    case inRow(CGRect)
     /// On a ring, clear of the pills, inside what shows: the one badge.
     case badge(CGRect, [CGRect])
     /// At a point: a section's pill or count, in the room its heading keeps.
@@ -444,6 +446,8 @@ private struct CommentPlacer: Layout {
                 let size = subview.sizeThatFits(.unspecified)
                 let x = min(item.maxX - size.width * 0.62, visible.maxX - size.width - 2)
                 frame = CGRect(x: x, y: item.minY - size.height * 0.45, width: size.width, height: size.height)
+            case .inRow(let row):
+                frame = CommentPin.place(inRow: row, size: subview.sizeThatFits(.unspecified))
             case .badge(let ring, let pills):
                 frame = CommentBadge.place(ring: ring, size: subview.sizeThatFits(.unspecified), visible: visible, avoiding: pills)
             case .origin(let point):
@@ -574,7 +578,7 @@ private struct CommentLayer: View {
                 } else if let frame = frames["spot.\(spot.key)"] {
                     CommentPin(count: count, mode: comments.on, unread: comments.unread(thread), label: label) { comments.openThread(thread.id) }
                         .accessibilityIdentifier("comment.pin.\(spot.key)")
-                        .layoutValue(key: CommentPlaceKey.self, value: .corner(frame))
+                        .layoutValue(key: CommentPlaceKey.self, value: spot.type == "Deal" ? .inRow(frame) : .corner(frame))
                 }
             }
         }
@@ -716,6 +720,18 @@ struct CommentPin: View {
     let open: () -> Void
 
     static func width(_ count: Int) -> CGFloat { CGFloat(30 + 7 * String(count).count) }
+
+    /// How far in from a row's end its count stands.
+    static let rowInset: CGFloat = 8
+
+    /// The count of a row (a deal's): inside the row at its end, vertically centred on it, never on the divider between
+    /// two rows. The row keeps the room for it (`rowRoom`).
+    static func place(inRow row: CGRect, size: CGSize) -> CGRect {
+        CGRect(x: row.maxX - rowInset - size.width, y: row.midY - size.height / 2, width: size.width, height: size.height)
+    }
+
+    /// What a row gives up at its end while it carries a count: the count, its inset and a gap before it.
+    static func rowRoom(_ count: Int) -> CGFloat { width(count) + rowInset + 8 }
 
     var body: some View {
         Button(action: open) {
@@ -956,6 +972,7 @@ struct CommentBox: View {
                 .foregroundStyle(Palette.text)
                 .lineLimit(2...6)
                 .focused($field)
+                .caretAtEnd(focused: field, text: comments.draft)
                 .onSubmit { Task { await comments.submit() } }
                 .padding(.horizontal, 2).padding(.top, 6).padding(.bottom, 4)
                 .frame(minHeight: 44, alignment: .topLeading)

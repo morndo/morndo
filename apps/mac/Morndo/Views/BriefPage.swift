@@ -246,6 +246,7 @@ struct BriefComposer: View {
                     .foregroundStyle(Palette.text)
                     .lineLimit(1...4)
                     .focused($focused)
+                    .caretAtEnd(focused: focused, text: model.directionDraft)
                     .onSubmit { Task { await model.fileDirection() } }
                     .padding(.vertical, 9)
                     .accessibilityIdentifier("\(prefix).composer")

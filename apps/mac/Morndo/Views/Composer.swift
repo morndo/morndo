@@ -241,7 +241,7 @@ struct LaneEditor: NSViewRepresentable {
         context.coordinator.owner = self
         guard let editor = view.documentView as? Editor else { return }
         if editor.string != text {
-            editor.string = text
+            Self.show(text, in: editor)
             context.coordinator.measure(editor)
         }
         editor.placeholder = placeholder
@@ -255,6 +255,12 @@ struct LaneEditor: NSViewRepresentable {
             context.coordinator.appliedNonce = focusNonce
             FirstResponder.claim(editor)
         }
+    }
+
+    /// Words put into the editor from outside (a draft kept, a send that failed): the caret is at their end, nothing selected.
+    static func show(_ text: String, in editor: NSTextView) {
+        editor.string = text
+        editor.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(owner: self) }
