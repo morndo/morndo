@@ -1,7 +1,8 @@
 // Hearing sessiond up again subscribes from the last delivered seq plus one on this turn, not on a timer.
 import { setTimeout as delay } from "node:timers/promises";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
+import { createLogger } from "../src/adapters/log.ts";
 import { health } from "./helpers/fake-agent.ts";
 import { startTestFleet } from "./helpers/fleet.ts";
 
@@ -23,6 +24,43 @@ function openSessions(socketPath: string): Promise<{ received: Record<string, un
 }
 
 describe("a session subscription after the daemon restarts", () => {
+  it("keeps a subscription held through a repeated restart end and late frames", async () => {
+    const warnings: string[] = [];
+    const fleet = await startTestFleet({ log: createLogger({ level: "warn", sink: line => warnings.push(line) }) });
+    const agent = await fleet.online("pc", { caps: ["sessions"] });
+    const sock = await openSessions(fleet.config.socketPath);
+    try {
+      sock.send({ t: "sub", node: "pc", sessionId: SID });
+      const frames = () => agent.inbox.map(m => m as Record<string, unknown>);
+      const subId = await vi.waitFor(() => {
+        const sub = frames().find(m => m.t === "session.sub");
+        expect(sub?.subId).toEqual(expect.any(String));
+        return sub?.subId;
+      });
+      const event = (id: unknown, seq: number) => agent.send({ v: 1, t: "ev.session", subId: id, seq, event: { type: "state", state: "running" } });
+      const ending = { v: 1, t: "ev.session.end", subId, reason: "daemon_restart" };
+      event(subId, 1);
+      agent.send(ending);
+      agent.send(ending);
+      event(subId, 2);
+      agent.send({ v: 1, t: "ev.session.snapshot", subId, snapshot: { session: { lastSeq: 3 } } });
+      agent.send({ v: 1, t: "ev.health", health: health({ sessiond: { state: "up", version: "9.9.9-test" } }) });
+      const resumed = await vi.waitFor(() => {
+        expect(sock.received.map(m => m.seq ?? `${String(m.t)} ${String(m.reason)}`)).toEqual([1]);
+        const frame = frames().find(m => m.t === "session.sub" && m.subId !== subId);
+        expect(frame).toMatchObject({ t: "session.sub", sessionId: SID, fromSeq: 2 });
+        return frame;
+      });
+      expect(frames().some(m => m.t === "session.unsub")).toBe(false);
+      expect(warnings.filter(line => line.includes("ignored") && line.includes("daemon_restart"))).toHaveLength(3);
+      event(resumed?.subId, 2);
+      await vi.waitFor(() => expect(sock.received.map(m => m.seq)).toEqual([1, 2]));
+      expect(agent.open).toBe(true);
+    } finally {
+      sock.close();
+    }
+  });
+
   it("subscribes from the last delivered seq plus one as soon as health says the daemon is up", async () => {
     const fleet = await startTestFleet();
     const agent = await fleet.online("pc", { caps: ["sessions"] });

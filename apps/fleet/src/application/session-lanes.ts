@@ -135,7 +135,10 @@ export class SessionLanes {
     const subId = typeof msg.subId === "string" ? msg.subId : "";
     const sub = this.#bySub.get(subId);
     if (!sub || sub.node !== node) return "ok";
-    if (sub.held) return this.#reject(sub, "a frame after daemon_restart");
+    if (sub.held) {
+      this.#warn(`session subscription ${sub.subId} for ${sub.node}/${sub.sessionId} ignored ${msg.t} while held after daemon_restart`);
+      return "ok";
+    }
     if (msg.t === "ev.session.end") {
       if (msg.reason === "daemon_restart") {
         // The lane is still there. Hold the clients and subscribe again once the daemon is up.
