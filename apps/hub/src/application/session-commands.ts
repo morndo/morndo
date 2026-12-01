@@ -1,10 +1,14 @@
 // The cockpit commands the hub carries out on session lanes (hub relay R7, R7a): lane.file is session.create on a node
 // that offers session lanes, lane.act stop and restart are session.stop and session.restart, and lane.undoFile stops
 // the session and then removes it. Every other command stays refused by the router.
-// - Each op the fleet keys carries `cockpit:<the client's Idempotency-Key>` (R1a). An op that is a step of a command
+// - Each op the fleet keys carries `cockpit:<the client's Idempotency-Key>` (R1a); a person other than the owner has
+//   `cockpit:<person>/<key>`. An op that is a step of a command
 //   gets its own key under that one, so two ops never share a key the node would read as one op asked twice.
-// - A command already carried out for a key answers what it answered then; two requests with one key at once wait for
-//   the one command. A key used again for another command is refused, as the contract's idempotencyKeyReused.
+// - Under the cockpit's command pipeline (cockpit-commands.ts) the answer kept for a key, and a create in doubt, are
+//   stored per person and key, and `execute` is the effect. `run` is the same command with its keys kept in memory, for
+//   a caller that has no store: a command already carried out for a key answers what it answered then, two requests
+//   with one key at once wait for the one command, and a key used again for another command is refused, as the
+//   contract's idempotencyKeyReused.
 // - A lane's title is the first line of its text, cleaned, and unique among the lanes the hub and the fleet know.
 // - A lane lane.file opened is a lane at once (round 07): the session lanes take it from session.create's answer, so
 //   its page, lane.act and the relay serve it before the node's next inventory lists it.
@@ -17,7 +21,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { ErrorCode } from "@morndo/cockpit-api";
 import { parseSessionLaneId } from "@morndo/protocol";
-import { cockpitLaneId } from "./cockpit.ts";
+import { cockpitLaneId, OWNER_ID } from "./cockpit.ts";
 import type { OpOutcome, SessionLanes } from "./session-lanes.ts";
 
 export type CommandOutcome = { ok: true; laneId: string | null } | { ok: false; status: number; code: ErrorCode; detail: string };
@@ -39,11 +43,16 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "obj
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const refused = (status: number, code: ErrorCode, detail: string): CommandOutcome => ({ ok: false, status, code, detail });
 
-/** A key of the fleet's form for the client's Idempotency-Key. None given: a fresh one, so a retry is a new command. */
-export function cockpitKey(raw: string | null): string {
+/**
+ * A key of the fleet's form for the client's Idempotency-Key. None given: a fresh one, so a retry is a new command. The
+ * owner's keys stay `cockpit:<key>`, so a retry across the upgrade that stored them still dedupes; another person's are
+ * `cockpit:<person>/<key>`, hashed when it is too long or not printable.
+ */
+export function cockpitKey(raw: string | null, person: string = OWNER_ID): string {
   if (raw === null || raw === "") return `cockpit:${randomUUID()}`;
-  const plain = `cockpit:${raw}`;
-  return FLEET_KEY.test(plain) ? plain : `cockpit:h${createHash("sha256").update(raw).digest("hex").slice(0, 40)}`;
+  const own = person === OWNER_ID ? raw : `${person}/${raw}`;
+  const plain = `cockpit:${own}`;
+  return FLEET_KEY.test(plain) ? plain : `cockpit:h${createHash("sha256").update(own).digest("hex").slice(0, 40)}`;
 }
 
 /** A lane's title from its text: the first line with words on it, control characters gone, cut to 80 characters. */
@@ -82,7 +91,10 @@ function failed(out: Extract<OpOutcome, { ok: false }>, what: string): CommandOu
 }
 
 // A create in doubt: where it went and what it asked.
-type Placed = { at: number; print: string; node: string; args: Record<string, unknown>; title: string; engine: "claude" | "pty" };
+export type Placed = { at: number; print: string; node: string; args: Record<string, unknown>; title: string; engine: "claude" | "pty" };
+
+/** Where a create in doubt is kept for one key: in memory under `run`, in the command store under the pipeline. */
+export type PlacedState = { get(): Placed | undefined; set(placed: Placed): void; clear(): void };
 
 export class SessionCommands {
   #lanes: SessionLanes;
@@ -110,7 +122,7 @@ export class SessionCommands {
     if (placed && placed.print !== print) return refused(409, "idempotencyKeyReused", "This Idempotency-Key was used for another command.");
     const running = this.#running.get(key);
     if (running) return running.print === print ? running.outcome : refused(409, "idempotencyKeyReused", "This Idempotency-Key was used for another command.");
-    const outcome = this.#dispatch(body, key, print);
+    const outcome = this.execute(body, key, print, this.#memoryPlaced(key));
     this.#running.set(key, { print, outcome });
     try {
       const done = await outcome;
@@ -124,16 +136,29 @@ export class SessionCommands {
     }
   }
 
-  async #dispatch(body: Record<string, unknown>, key: string, print: string): Promise<CommandOutcome> {
-    if (body.type === "lane.file") return this.#file(body, key, print);
+  /** A create in doubt, held in memory for `key`. */
+  #memoryPlaced(key: string): PlacedState {
+    return {
+      get: () => this.#placed.get(key),
+      set: placed => this.#place(key, placed),
+      clear: () => { this.#placed.delete(key); },
+    };
+  }
+
+  /**
+   * The effect of lane.file, lane.act or lane.undoFile under the fleet key `key` (a command already shown to be new, or
+   * the retry of one whose create is in doubt in `placed`). It remembers nothing else: the caller keeps the answer.
+   */
+  async execute(body: Record<string, unknown>, key: string, print: string, placed: PlacedState): Promise<CommandOutcome> {
+    if (body.type === "lane.file") return this.#file(body, key, print, placed);
     if (body.type === "lane.act") return this.#act(body, key);
     if (body.type === "lane.undoFile") return this.#undo(body, key);
     return refused(400, "badRequest", "The hub does not carry out that command.");
   }
 
-  async #file(body: Record<string, unknown>, key: string, print: string): Promise<CommandOutcome> {
-    const placed = this.#placed.get(key);
-    if (placed) return this.#again(placed, key);
+  async #file(body: Record<string, unknown>, key: string, print: string, state: PlacedState): Promise<CommandOutcome> {
+    const placed = state.get();
+    if (placed) return this.#again(placed, key, state);
     // No engine, or the palette's Auto, is Claude Code (N7).
     const engine = body.engine === undefined || body.engine === null || body.engine === "claude" || body.engine === "auto" ? "claude"
       : body.engine === "pty" ? "pty" : null;
@@ -153,17 +178,17 @@ export class SessionCommands {
       if (taken.has(title)) continue;
       tries += 1;
       const args = { title, engine, ...(engine === "claude" ? { prompt: text } : {}) };
-      this.#place(key, { at: this.#now(), print, node, args, title, engine });
+      state.set({ at: this.#now(), print, node, args, title, engine });
       const out = await this.#lanes.op(node, "session.create", args, { key, timeoutMs: CREATE_MS });
       if (!out.ok && out.code === "name_taken") { taken.add(title); continue; }
       if (!out.ok) {
-        if (out.executed === "no") this.#placed.delete(key);
+        if (out.executed === "no") state.clear();
         return failed(out, "opened the lane");
       }
-      this.#placed.delete(key);
+      state.clear();
       return this.#opened(node, out.result, title, engine);
     }
-    this.#placed.delete(key);
+    state.clear();
     return refused(409, "conflict", "Every title for this lane is taken. Name it differently.");
   }
 
@@ -176,13 +201,13 @@ export class SessionCommands {
   // A retry of a create in doubt (round 08): to the node the first try went to, with its arguments and key, and to no
   // other node. That node's done key settles the first try (apps/node-agent's session.create): the lane it made, or a
   // create now if it made none. Its answer stays in doubt for another retry until one settles it.
-  async #again(placed: Placed, key: string): Promise<CommandOutcome> {
+  async #again(placed: Placed, key: string, state: PlacedState): Promise<CommandOutcome> {
     if (!this.#lanes.isHost(placed.node)) {
       return refused(409, "conflict", `The first try went to ${placed.node}, which is not connected now. Look at the lane list before you try again.`);
     }
     const out = await this.#lanes.op(placed.node, "session.create", placed.args, { key, timeoutMs: CREATE_MS });
     if (out.ok) {
-      this.#placed.delete(key);
+      state.clear();
       return this.#opened(placed.node, out.result, placed.title, placed.engine);
     }
     if (out.code === "name_taken") {
@@ -194,7 +219,7 @@ export class SessionCommands {
         laneId = await this.#lanes.laneNamed(placed.node, placed.title);
       }
       if (laneId !== null) {
-        this.#placed.delete(key);
+        state.clear();
         this.#filed.set(placed.title, this.#now());
         return { ok: true, laneId: cockpitLaneId(laneId) };
       }

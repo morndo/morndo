@@ -65,19 +65,19 @@ describe("cockpit feed mapping", () => {
 
   it("resets an unknown cursor and numbers each published lane once", () => {
     const feed = new CockpitFeed(() => Date.parse("2026-01-15T12:00:00.000Z"));
-    expect(feed.resume(999999)).toBe("reset");
-    expect(feed.resume(0)).toEqual([]);
-    const first = feed.publish(["PC.Box_1"]);
+    expect(feed.resume(999999, undefined, "owner")).toBe("reset");
+    expect(feed.resume(0, undefined, "owner")).toEqual([]);
+    const first = feed.lanes(["PC.Box_1"], ["owner"]);
     expect(first).toHaveLength(1);
     expect(first[0]?.seq).toBe(1);
     expect(validate("FeedEvent", first[0]).ok).toBe(true);
-    const again = feed.publish(["PC.Box_1", "PC.Box_1"]);
+    const again = feed.lanes(["PC.Box_1", "PC.Box_1"], ["owner"]);
     expect(again).toHaveLength(1);
     expect(again[0]?.seq).toBe(2);
     expect((again[0]?.seq ?? 0) > (first[0]?.seq ?? 0)).toBe(true);
-    expect(feed.resume(1, feed.epoch)).toEqual(again);
-    expect(feed.resume(2, feed.epoch)).toEqual([]);
-    expect(feed.resume(1)).toBe("reset");
+    expect(feed.resume(1, feed.epoch, "owner")).toEqual(again);
+    expect(feed.resume(2, feed.epoch, "owner")).toEqual([]);
+    expect(feed.resume(1, undefined, "owner")).toBe("reset");
   });
 });
 

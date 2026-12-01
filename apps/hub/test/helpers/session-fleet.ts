@@ -39,7 +39,7 @@ export function fakeSessionFleet(o: { node?: string; sessions?: { sessionId: str
       const key = call.key ?? `none-${++n}`;
       let kept = made.get(key);
       if (!kept) {
-        kept = { sessionId: `00000000-0000-4000-8000-${String(++n).padStart(12, "0")}`, title: String(call.args.title ?? "lane") };
+        kept = { sessionId: `00000000-0000-4000-8000-${String(++n).padStart(12, "0")}`, title: typeof call.args.title === "string" ? call.args.title : "lane" };
         made.set(key, kept);
       }
       return { ok: true, result: { sessionId: kept.sessionId, laneId: `${node}.session.${kept.sessionId}` } };
