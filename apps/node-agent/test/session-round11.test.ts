@@ -155,7 +155,7 @@ describe("lane events across a resubscribe", () => {
       kick: () => {}, emit: () => {}, pulse: () => {}, now: () => 1,
     });
     const sub = { v: 1 as const, t: "session.sub" as const, subId: "sub-1", sessionId: SID, credit: 8, fromSeq: 1 };
-    void daemon.onFleet(sub);
+    const subscribed = daemon.onFleet(sub);
     await until(() => pending !== undefined);
     const get = pending;
     if (!get) return;
@@ -164,10 +164,10 @@ describe("lane events across a resubscribe", () => {
       notify(get.socket, "session.event", { sessionId: SID, seq, event: { type: "note", text: "x" } });
     }
     reply(get.socket, get.id, { session: summary(SID, { lastSeq: 2003 }) });
-    await delay(30);
+    await subscribed;
     notify(get.socket, "session.event", { sessionId: SID, seq: 1, event: { type: "action.requested" } });
     notify(get.socket, "session.event", { sessionId: SID, seq: 2004, event: { type: "action.resolved" } });
-    await delay(30);
+    await until(() => hooks.some(h => h.path === "/lane" && (h.body as { event?: string }).event === "answered"));
     const needs = hooks.filter(h => h.path === "/lane" && (h.body as { event?: string }).event === "needs_input");
     const answered = hooks.filter(h => h.path === "/lane" && (h.body as { event?: string }).event === "answered");
     expect(needs).toHaveLength(1);

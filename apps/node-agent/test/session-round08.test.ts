@@ -377,6 +377,7 @@ describe("a subscription with no credit left", () => {
       notify(sock, "session.event", { sessionId: SID, seq, event: { type: "note", text: pad } });
       await delay(10);
     }
+    await until(() => emitted.some(m => m.t === "ev.session.end"));
     expect(emitted).toContainEqual(expect.objectContaining({ t: "ev.session.end", subId: "sub-1", reason: "resync" }));
     expect(seq).toBeLessThan(2000);
     expect(emitted.filter(m => m.t === "ev.session")).toEqual([]);
