@@ -47,6 +47,16 @@ final class ManagerChatTests: XCTestCase {
         composer.click()
         composer.typeText(said)
         app.el("lane.send").click()
+        // The words are in the thread at once, marked as waiting: the person never sees a message vanish into a queue.
+        var shown = false
+        for _ in 0..<40 {
+            shown = app.all(prefix: "lane.item.").contains { $0.label.contains(said) }
+            if shown { break }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        XCTAssertTrue(shown, "the sent words “\(said)” are visible in the Manager's thread")
+        waitText(app.el("lane.waiting"), contains: "Waiting for the Manager")
+        XCTAssertEqual(app.all(prefix: "lane.item.").filter { $0.label.contains(said) }.count, 1, "shown once")
         var count = 0
         for _ in 0..<40 {
             count = try await Self.spoken(hub, said)
