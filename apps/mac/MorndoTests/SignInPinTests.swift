@@ -200,6 +200,23 @@ private func settle(_ condition: () -> Bool, within: Duration = .seconds(2)) asy
         }
     }
 
+    @Test func cancelOnThePageIsACancelWhetherOrNotTheHubHadAnsweredYet() async {
+        // Cancel before the hub answered carries no state; after, the registered one. Another state is not ours.
+        let cases: [(String, ScriptedSheet.Reply, SignInLine)] = [
+            ("no state", .pageCancelNoState, .cancelled),
+            ("our state", .pageCancelOurState, .cancelled),
+            ("another state", .pageCancelOtherState, .notThisRequest),
+        ]
+        for (name, reply, line) in cases {
+            let app = await rig()
+            await app.model.start()
+            app.sheet.reply = reply
+            await app.model.signIn()
+            #expect(app.model.signInWords == line.words(hub: "hub.example.test"), "\(name)")
+            #expect(app.script.exchanges.isEmpty && app.tokens.peek(SignInFixtures.origin) == nil && app.pins.peek(SignInFixtures.origin) == nil, "\(name): nothing exchanged or kept")
+        }
+    }
+
     @Test func aRegistrationTheHubRefusesOpensNoSheet() async {
         let app = await rig()
         await app.model.start()

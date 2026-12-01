@@ -159,7 +159,7 @@ final class SignInHub: Hub, @unchecked Sendable {
 /// The system sheet as a test plays it: it records each page and answers what the test says.
 @MainActor
 final class ScriptedSheet: AuthSheet {
-    enum Reply { case callback, cancel, fail, otherState, otherHost }
+    enum Reply { case callback, cancel, fail, otherState, otherHost, pageCancelNoState, pageCancelOurState, pageCancelOtherState }
     var reply: Reply = .callback
     private(set) var presented: [URL] = []
 
@@ -174,6 +174,9 @@ final class ScriptedSheet: AuthSheet {
         case .cancel: throw AuthSheetFailure.cancelled
         case .fail: throw AuthSheetFailure.failed
         case .otherState: return URL(string: stepUp ? "morndo://step-up?state=fixture-other" : "morndo://auth?code=fixture-code&state=fixture-other")!
+        case .pageCancelNoState: return URL(string: "morndo://auth?error=cancelled")!
+        case .pageCancelOurState: return URL(string: "morndo://auth?error=cancelled&state=\(state)")!
+        case .pageCancelOtherState: return URL(string: "morndo://auth?error=cancelled&state=fixture-other")!
         case .otherHost: return URL(string: "morndo://decision/d1?code=fixture-code&state=\(state)")!
         case .callback:
             return URL(string: stepUp ? "morndo://step-up?state=\(state)" : "morndo://auth?code=fixture-code&state=\(state)")!
