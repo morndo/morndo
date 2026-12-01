@@ -32,20 +32,26 @@ describe("the cockpit commands migration", () => {
   });
 
   it("the last release opens a database this branch migrated", async () => {
-    const runnerText = execFileSync("git", ["show", `${RELEASE}:packages/service-kit/src/migrate.ts`], { encoding: "utf8" });
-    const listText = execFileSync("git", ["show", `${RELEASE}:apps/hub/src/adapters/migrations.ts`], { encoding: "utf8" });
-    const known = Math.max(...[...listText.matchAll(/^\s+version: (\d+),/gm)].map(m => Number(m[1])));
+    const fromRelease = (file: string) => execFileSync("git", ["show", `${RELEASE}:${file}`], { encoding: "utf8" });
     dir = mkdtempSync(join(tmpdir(), "morndo-release-runner-"));
-    writeFileSync(join(dir, "migrate.ts"), runnerText);
+    // v0.4.0's own runner and its own migration list, read from the tag (its import of the runner points at the copy).
+    writeFileSync(join(dir, "migrate.ts"), fromRelease("packages/service-kit/src/migrate.ts"));
+    writeFileSync(join(dir, "migrations.ts"), fromRelease("apps/hub/src/adapters/migrations.ts").replace('"@morndo/service-kit"', '"./migrate.ts"'));
+    const old = await import(pathToFileURL(join(dir, "migrations.ts")).href) as { MIGRATIONS: typeof MIGRATIONS; migrate: typeof migrate };
+    const known = Math.max(...old.MIGRATIONS.map(item => item.version));
     const db = new Database(":memory:");
     expect(migrate(db)).toEqual({ from: 0, to: SCHEMA_VERSION });
     db.prepare("INSERT INTO cockpit_commands (person, key, fingerprint, state, at, expires_at) VALUES ('owner', 'k1', 'f', 'done', 1, 2)").run();
     const before = JSON.stringify(db.prepare("SELECT type, name, sql FROM sqlite_master ORDER BY name").all());
     const floor = db.prepare("SELECT floor FROM _morndo_schema WHERE id = 1").get();
-    const loaded = await import(pathToFileURL(join(dir, "migrate.ts")).href) as { migrate: (db: Database.Database, list: unknown[], refuse: (a: number, b: number) => Error) => { from: number; to: number } };
-    const list = MIGRATIONS.slice(0, known);
     expect(known).toBeLessThan(MIGRATIONS.indexOf(COMMANDS!) + 1);
-    expect(loaded.migrate(db, list, (a, b) => new Error(`refused ${a} ${b}`))).toEqual({ from: SCHEMA_VERSION, to: SCHEMA_VERSION });
+    // This branch keeps every migration the release had, as the release wrote it: an edited old one is caught here.
+    // The up functions are only turned into their source text to compare, never called, so their `this` does not matter.
+    // oxlint-disable-next-line typescript/unbound-method -- source text only, never called
+    expect(MIGRATIONS.slice(0, old.MIGRATIONS.length).map(item => [item.version, item.name, item.compat, String(item.up)]))
+      // oxlint-disable-next-line typescript/unbound-method -- source text only, never called
+      .toEqual(old.MIGRATIONS.map(item => [item.version, item.name, item.compat, String(item.up)]));
+    expect(old.migrate(db)).toEqual({ from: SCHEMA_VERSION, to: SCHEMA_VERSION });
     expect(db.pragma("user_version", { simple: true })).toBe(SCHEMA_VERSION);
     expect(JSON.stringify(db.prepare("SELECT type, name, sql FROM sqlite_master ORDER BY name").all())).toBe(before);   // it wrote nothing
     expect(db.prepare("SELECT floor FROM _morndo_schema WHERE id = 1").get()).toEqual(floor);

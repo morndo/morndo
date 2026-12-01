@@ -1098,3 +1098,13 @@ The wider idea of ADR-0002, that Authority, Escalation and Verification become p
 | Peer credentials and the pane table (`SO_PEERCRED` or `LOCAL_PEERPID`, process ancestry, tmux `#{pane_pid}`, `git rev-parse --git-common-dir`) | a socket connection to a Caller: a lane or none, a workspace or none. The domain never sees a pid, a pane id or a path |
 | Fleet hook path `/secrets/requested` | a node's request, as the node saw it, to SecretRequested at the hub |
 | Token shape catalog (`packages/protocol/catalog/secret-shapes.json`) | a vendor's documented token prefix to a shape id the redactor uses. The domain never names a vendor |
+
+## Work model ([ADR-0050](adr/0050-the-work-model-and-preferences.md))
+
+| Term | Meaning |
+| --- | --- |
+| Workspace | The hub's office, with id `office` and its configured name. |
+| Module | Development or Go to market. Each topic and lane belongs to one module. The owner starts in Development. |
+| Topic | A named collection of work with a stable id, icon, sealed introduction and record. Development calls it a project. The Manager or owner opens it. |
+| Lane record | A lane's placement and lead, with the filing and lifecycle details. Its key is the session's worker id or the fleet-wide name of its tmux window. An unplaced lane sits under the Manager. |
+| Preference | A reader's active module, theme, chat mode, brief cadence or interrupt rule. Layout can vary by device. Pins and recent pages can vary by module. |

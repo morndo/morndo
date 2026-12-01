@@ -15,13 +15,18 @@ import { catchUp } from "../application/catchup.ts";
 import { chats, digest } from "../application/chats.ts";
 import { CockpitFeed, COCKPIT_PING_MS, COCKPIT_SOCKETS_PER_DEVICE, offerCockpitFrame, sidebarWorkerIds } from "../application/cockpit-feed.ts";
 import { appSignInQuery } from "../application/app-signin.ts";
-import { COCKPIT_CONTRACT_VERSION, OWNER_ID, briefView, cockpitErrorCode, cockpitLaneId, cockpitProblem, decisionsView, laneView, openAskCount, owner, principalName } from "../application/cockpit.ts";
+import { COCKPIT_CONTRACT_VERSION, OWNER_ID, briefView, cockpitErrorCode, cockpitLaneId, cockpitProblem, decisionsView, laneView, openAskCount, owner, principalName, timeZoneOf } from "../application/cockpit.ts";
+import { managerActor } from "../application/cockpit-views/actors.ts";
+import { draftsView } from "../application/cockpit-views/lists.ts";
+import { workViews } from "../application/cockpit-views/work.ts";
+import { WorkModel, isModule } from "../application/work-model.ts";
+import { TopicWatch } from "../application/topic-watch.ts";
 import { CockpitCommands } from "../application/cockpit-commands.ts";
 import { CockpitComments } from "../application/cockpit-comments.ts";
 import { SessionCommands } from "../application/session-commands.ts";
 import { SessionLanes } from "../application/session-lanes.ts";
 import { FleetClient } from "@morndo/fleet-client";
-import { commentItemSource, type CommentPage, type CommentPageView, type ErrorCode } from "@morndo/cockpit-api";
+import { commentItemSource, type CommentPage, type CommentPageView, type ErrorCode, type Event } from "@morndo/cockpit-api";
 import { handleCockpit, writeCockpitError } from "./cockpit-routes.ts";
 import { relayCockpitSessions } from "./session-relay.ts";
 import type { PresenceService } from "../application/presence-service.ts";
@@ -571,7 +576,7 @@ export function startHttp(p: {
 
   // Who an agent call is from (agent-access.ts), or null once the refusal is answered. Each call spends the token's
   // bucket; a refusal the caller's.
-  function agentCaller(req: IncomingMessage, res: ServerResponse, agents: AgentAccess) {
+  function agentCaller(req: IncomingMessage, res: ServerResponse, agents: AgentAccess, managerOnly = false) {
     const auth = req.headers.authorization;
     const bearer = typeof auth === "string" && /^Bearer\s+/i.test(auth) ? auth.replace(/^Bearer\s+/i, "").trim() : null;
     const laneHeader = req.headers["x-morndo-lane"];
@@ -583,10 +588,16 @@ export function startHttp(p: {
       // misconfiguration, charged to the token, so the answer stays "which lane?" rather than "too many calls".
       if (who.token) limited(buckets.agentCalls.take(who.token.id));
       else limited(buckets.agentRefusals.take(callerOf(req)));
-      json(res, who.refused === "lane_needed" || who.refused === "bad_name" ? 400 : 401, { error: who.refused });
+      const badLane = who.refused === "lane_needed" || who.refused === "bad_name";
+      if (managerOnly && badLane) json(res, 403, { error: "manager only" });
+      else json(res, badLane ? 400 : 401, { error: who.refused });
       return null;
     }
     limited(buckets.agentCalls.take(who.token.id));
+    if (managerOnly && who.token.role !== "manager") {
+      json(res, 403, { error: "manager only" });
+      return null;
+    }
     return who;
   }
 
@@ -618,8 +629,46 @@ export function startHttp(p: {
       return who ? agentMemory(req, res, path, method, p.memory.service, who.actor) : undefined;
     }
     if (!p.board) return json(res, 404, { error: "board_off" });
-    const who = agentCaller(req, res, p.board.agents);
+    const topicPath = /^\/api\/agent\/topics(?:\/([a-z0-9][a-z0-9-]{0,199}))?$/.exec(path);
+    const placementPath = /^\/api\/agent\/lanes\/([^/]+)\/topic$/.exec(path);
+    const who = agentCaller(req, res, p.board.agents, Boolean(topicPath || placementPath));
     if (!who) return;
+    if (topicPath) {
+      const id = topicPath[1];
+      if (method === "GET" && id === undefined) {
+        const module = new URL(req.url ?? "/", "http://hub").searchParams.get("module");
+        if (module !== null && !isModule(module)) throw new HttpError(400, "Choose module dev or gtm.");
+        return json(res, 200, { topics: work.list(module ?? undefined) });
+      }
+      if (method !== "POST") throw new HttpError(405, "Use POST to change a topic.");
+      const body = await readJson(req);
+      const result = id === undefined ? work.open(body, manager) : work.rename(id, body, manager);
+      if (!result.ok) throw new HttpError(result.status, result.detail);
+      publishWork([{ type: "topic.changed", topicId: result.id }]);
+      return json(res, id === undefined ? 201 : 200, { id: result.id });
+    }
+    if (placementPath) {
+      if (method !== "POST") throw new HttpError(405, "Use POST to place a lane.");
+      let name: string;
+      try { name = decodeURIComponent(placementPath[1]!); }
+      catch { throw new HttpError(400, "Invalid lane name."); }
+      const { topicId } = await readJson(req);
+      if (typeof topicId !== "string" || !/^[a-z0-9][a-z0-9-]{0,199}$/.test(topicId)) throw new HttpError(400, "Choose a topic id.");
+      if (name === config.managerWindow) throw new HttpError(400, "The Manager belongs to the workspace.");
+      const lanes = observation.snapshot().workers.filter(lane => lane.name === name);
+      const lane = lanes[0];
+      if (!lane) throw new HttpError(404, "No lane with that name.");
+      if (lanes.length > 1 || observation.conflicted(lane.id)) throw new HttpError(409, "More than one lane has that name.");
+      const previous = work.placement(lane);
+      const result = work.place(lane, topicId);
+      if (!result.ok) throw new HttpError(result.status, result.detail);
+      if (previous !== topicId) {
+        const events: Event[] = [{ type: "lane.changed", laneId: cockpitLaneId(lane.id) }, { type: "topic.changed", topicId }];
+        if (previous !== null) events.push({ type: "topic.changed", topicId: previous });
+        publishWork(events);
+      }
+      return json(res, 200, { id: topicId });
+    }
     const { service } = p.board;
     if (path === "/api/agent/whoami" && method === "GET") return json(res, 200, { actor: who.actor, token: { id: who.token.id, name: who.token.name, role: who.token.role, scopes: who.token.scopes } });
     if (path === "/api/agent/comments" && method === "POST") {
@@ -762,12 +811,13 @@ export function startHttp(p: {
         officeName: config.officeName,
         timeZone: () => p.store.setting<unknown>("time_zone"),
         now: clock,
-        lanes: () => observation.snapshot().workers,
-        sessionOf: id => observation.sessionOf(id),
-        sessionLane: filedLane,
+        activeModule: () => work.activeModule(),
+        sidebar: officeViews.sidebar,
+        topic: officeViews.topic,
+        manager: officeViews.manager,
+        lane: cockpitLaneView,
         command: (who, body, key) => cockpitCommands.run({ ...who, person: OWNER_ID }, body, key),
         comments,
-        managerWindow: config.managerWindow,
         asks: () => escalations.board().items,
         headers: secureHeaders(),
       });
@@ -1303,17 +1353,47 @@ export function startHttp(p: {
   type CockpitConn = { ws: WebSocket; endpointId: string; alive: boolean; stop: () => void };
   const cockpitConns = new Set<CockpitConn>();
   const principal = owner(principalName(config.officeName));
-  const manager = { ...principal, id: "manager", kind: "agent" as const, name: "Manager", shortName: "Manager" };
+  const manager = managerActor();
+  const work = new WorkModel(p.store, clock, () => timeZoneOf(p.store.setting("time_zone")));
+  const officeViews = workViews({
+    work, ownerName: principal.name, managerWindow: config.managerWindow,
+    roster: () => observation.snapshot().workers, sessionOf: id => observation.sessionOf(id),
+    conflicted: id => observation.conflicted(id),
+    tasks: () => [...p.store.tasksInProgress(), ...p.store.tasksIn("review")],
+  });
+  // A topic the console wrote from its own process reaches the feed too (it publishes nothing itself).
+  const topicWatch = new TopicWatch(p.store, work);
+  const publishWork = (events: Event[]) => {
+    topicWatch.refresh();
+    cockpitFeed.publish(events, { actor: OWNER_ID, audience: [OWNER_ID] });
+  };
+  const topicSweep = setInterval(() => {
+    try {
+      const ids = topicWatch.changed();
+      if (ids.length) cockpitFeed.publish(ids.map(topicId => ({ type: "topic.changed" as const, topicId })), { actor: OWNER_ID, audience: [OWNER_ID] });
+    } catch (error) { log.error("could not look for topics the console wrote", error); }
+  }, 1000).unref();
+  function cockpitLaneView(id: string) {
+    const lane = cockpitLane(id);
+    return lane ? laneView(lane.entry, principal.name, lane.session, {
+      topicId: officeViews.placement(lane.entry), manager: lane.entry.name === config.managerWindow,
+    }) : null;
+  }
   const managerDestination = { actor: manager, worker: null };
   const namedManager = () => {
     const lanes = observation.snapshot().workers.filter(lane => lane.name === config.managerWindow);
     return lanes.length === 1 && lanes[0] && !observation.conflicted(lanes[0].id) ? lanes[0] : undefined;
   };
-  const heldReplies: { workerId: string | null; text: string; at: number; source: string; laneId: string }[] = [];
+  const heldReplies: { workerId: string | null; text: string; at: number; source: string; laneId: string; priorWindow: boolean }[] = [];
   function ingestCommentText(id: string, name: string, text: string, at: number, messageId: string) {
-    if (!text.includes("[reply ") || observation.conflicted(id)) return;
-    if (name === config.managerWindow && observation.snapshot().workers.some(lane => lane.name === name && lane.id !== id)) return;
-    const reply = { workerId: name === config.managerWindow ? null : id, text, at, source: JSON.stringify([id, messageId]), laneId: id };
+    if (!text.includes("[reply ")) return;
+    const isManager = name === config.managerWindow;
+    const peers = isManager ? observation.snapshot().workers.filter(lane => lane.name === name && lane.id !== id) : [];
+    // During the handoff the old window and the new session can both appear under the Manager name.
+    // Read the one window, requiring its thread to have a prior window delivery.
+    const priorWindow = isManager && !parseSessionLaneId(id) && peers.length > 0 && peers.every(lane => parseSessionLaneId(lane.id));
+    if (!priorWindow && (observation.conflicted(id) || peers.length > 0)) return;
+    const reply = { workerId: isManager ? null : id, text, at, source: JSON.stringify([id, messageId]), laneId: id, priorWindow };
     if (heldNow()) {
       if (!draining) heldReplies.push(reply);
       return;
@@ -1322,7 +1402,7 @@ export function startHttp(p: {
     ingestReply(reply);
   }
   function ingestReply(reply: (typeof heldReplies)[number]) {
-    try { comments.ingest(reply.workerId, reply.text, reply.at, reply.source, reply.laneId); }
+    try { comments.ingest(reply.workerId, reply.text, reply.at, reply.source, reply.laneId, reply.priorWindow); }
     catch (error) { log.error("could not ingest a comment reply", error); }
   }
   function flushHeldCommentReplies() {
@@ -1331,10 +1411,10 @@ export function startHttp(p: {
   function commentPage(page: CommentPage): CommentPageView | undefined {
     if (page.kind === "brief") return briefView(openAskCount(escalations.board().items), clock());
     if (page.kind === "decisions") return decisionsView();
-    if (page.kind === "lane") {
-      const lane = cockpitLane(page.id);
-      if (lane) return laneView(lane.entry, principal.name, lane.session);
-    }
+    if (page.kind === "topic") return officeViews.topic(page.id) ?? undefined;
+    if (page.kind === "manager") return officeViews.manager();
+    if (page.kind === "drafts") return draftsView();
+    if (page.kind === "lane") return cockpitLaneView(page.id) ?? undefined;
   }
   const comments = new CockpitComments({
     store: p.store, now: clock, author: principal,
@@ -1356,7 +1436,9 @@ export function startHttp(p: {
     },
     deliver: async delivery => {
       if (heldNow()) return false;
-      const { id, worker, text, endpointId, sessionId, createdAt, directManagerId, bindManager, expired } = delivery;
+      const { id, worker, text, endpointId, sessionId, createdAt, directManagerId, bindManager, expiresAt } = delivery;
+      const ttlMs = Math.floor(expiresAt - clock());
+      const expired = ttlMs < 1;
       const queue = p.queue;
       // The Manager's window queue. The outbox owns the retry: a put in doubt is put again here, with the same delivery
       // id, until the fleet stores it or reports it done. The queue's own poll leaves a comment's row to this.
@@ -1367,8 +1449,32 @@ export function startHttp(p: {
         const view = queue.view(attempt);
         // Delivered (or the node cannot say: uncertain, which is never typed again). A row given up or cancelled is not
         // delivered: `attempt` is then the next one, and has no row yet.
-        if (view?.state === "delivered" || view?.state === "uncertain") return to;
-        if (view) return "handed";                                          // queued, typed or held: the fleet owns it
+        if (view?.state === "delivered" || view?.state === "uncertain" || queued?.retry === "session") return to;
+        if (expired && queued) {
+          if (!view && queued.commentTarget === "unbound") {
+            queue.forget(attempt);                                         // no transport was selected
+            return false;
+          }
+          // A send to the Manager's session cannot be withdrawn, and its answer was lost: past its day the thread says
+          // it may have arrived, and the row is closed (the node cannot say).
+          if (parseSessionLaneId(queued.commentTarget ?? "")) {
+            queue.settleUnconfirmed(attempt);
+            return "unconfirmed";
+          }
+          // Older queue entries can have a longer TTL. A missing fleet mirror, a busy node or a lost answer
+          // does not establish that the node has given up. Keep following the exact attempt until it settles.
+          const cancelled = await queue.cancel(attempt, true);
+          // The fleet's "unknown" means it never stored the entry: not delivered, the row closed, no further cancel.
+          if (!cancelled.ok && cancelled.problem === "unknown") {
+            queue.forget(attempt);
+            return false;
+          }
+          const settled = queue.view(attempt);
+          if (settled?.state === "given_up") return false;
+          if (settled?.state === "delivered" || settled?.state === "uncertain") return to;
+          return "handed";
+        }
+        if (view) return "handed";
         if (!queue.on) { if (queued) return false; }                         // an earlier try is in doubt: wait for it
         else {
           if (expired) return false;
@@ -1376,7 +1482,7 @@ export function startHttp(p: {
             deliveryId: attempt, kind: "command", escalationId: null, ask: null, choice: null,
             endpointId, sessionId, requestId: id, queuedAt: createdAt,
             commentTarget: "unbound",
-          }, text);
+          }, text, ttlMs);
           if (!result.ok) return false;
           return result.view.state === "delivered" || result.view.state === "uncertain" ? to : "handed";
         }
@@ -1861,6 +1967,7 @@ export function startHttp(p: {
       watch.stop();
       stopCockpitRoster();
       clearInterval(commentRetry);
+      clearInterval(topicSweep);
       clearInterval(commandSweep);
       clearInterval(sweep); clearInterval(remoteSweep);
       for (const c of conns) c.ws.terminate();

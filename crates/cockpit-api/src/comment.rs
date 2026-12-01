@@ -108,6 +108,10 @@ pub struct CommentMessage {
     pub author: Actor,
     pub at: Timestamp,
     pub text: String,
+    /// True for a notice authored by the hub, which uses the existing agent kind with id `hub`.
+    /// Older writers omit this field. Added in 1.8.0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system: Option<bool>,
 }
 
 /// A comment with its complete thread. The first message is the original comment.

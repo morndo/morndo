@@ -1261,6 +1261,9 @@ extension Cockpit {
         var id: CommentMessageId
         var at: Timestamp
         var author: Actor
+        /// True for a notice authored by the hub, which uses the existing agent kind with id `hub`.
+        /// Older writers omit this field. Added in 1.8.0.
+        var system: Bool? = nil
         var text: String
     }
 
