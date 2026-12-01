@@ -101,7 +101,7 @@ struct LaneDraft {
 
     var text = "" {
         didSet {
-            if retryKey != nil, !text.utf8.elementsEqual(oldValue.utf8) { clearFailure() }
+            if outcome == .maybe, !failedWithEdits, !text.utf8.elementsEqual(oldValue.utf8) { clearFailure() }
         }
     }
     private(set) var sending = false
@@ -109,6 +109,7 @@ struct LaneDraft {
     private(set) var failedWithEdits = false
     private(set) var outcome = SendOutcome.refused
     private(set) var retryKey: RetryKey?
+    private var retryBlocked = false
 
     mutating func begin() -> String? {
         guard !sending, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
@@ -117,7 +118,8 @@ struct LaneDraft {
         return text
     }
 
-    mutating func finish(_ sent: String?, succeeded: Bool, outcome: SendOutcome = .refused, retryKey: RetryKey? = nil) {
+    mutating func finish(_ sent: String?, succeeded: Bool, outcome: SendOutcome = .refused,
+                         retryKey: RetryKey? = nil, retryBlocked: Bool = false) {
         guard sending, let sent else { return }
         sending = false
         let kept = text.utf8.elementsEqual(sent.utf8)
@@ -126,6 +128,12 @@ struct LaneDraft {
         failedWithEdits = !succeeded && !kept
         self.outcome = succeeded ? .refused : outcome
         self.retryKey = kept && self.outcome == .maybe ? retryKey : nil
+        self.retryBlocked = kept && self.outcome == .maybe && retryBlocked
+    }
+
+    mutating func blockRetry() {
+        retryKey = nil
+        retryBlocked = true
     }
 
     mutating func dismiss() {
@@ -139,6 +147,7 @@ struct LaneDraft {
         failedWithEdits = false
         outcome = .refused
         retryKey = nil
+        retryBlocked = false
     }
 
     /// What the lane says about a send that did not complete, or nil when nothing failed.
@@ -148,6 +157,11 @@ struct LaneDraft {
             return outcome == .maybe
                 ? "The previous message may have gone out. Check the conversation."
                 : "The previous message did not go out."
+        }
+        if retryBlocked {
+            return retryKey == nil
+                ? "The hub cannot confirm whether the first try arrived. Look at the conversation. Updating the hub makes Send again safe for future sends."
+                : "The hub cannot confirm whether the first try arrived. Look at the conversation. Update the hub to make Send again safe."
         }
         return outcome == .maybe
             ? "The message may have gone out. Look at the conversation before you send it again. It is kept in the composer."

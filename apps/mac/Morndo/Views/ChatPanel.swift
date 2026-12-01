@@ -389,7 +389,7 @@ struct LaneDock: View {
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 8)
                 if !lane.draft.failedWithEdits {
-                    Button(lane.draft.retryLabel) { Task { await lane.send() } }
+                    Button(lane.draft.retryLabel) { Task { await lane.send(again: true) } }
                         .buttonStyle(PillButtonStyle(kind: .quiet, small: true))
                         .disabled(!lane.canType || lane.isOffline)
                         .accessibilityIdentifier("lane.retry")
