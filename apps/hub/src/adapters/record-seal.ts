@@ -21,7 +21,7 @@ const aad = (ctx: SealContext, keyId: string) => Buffer.from([ctx.table, ctx.row
 
 export class Sealer {
   readonly #ring: Keyring;
-  #hmac: Buffer | null = null;
+  readonly #hmacs = new Map<string, Buffer>();
   readonly #onUse: ((keyId: string) => void) | undefined;
   /** `onUse` hears the id of the key each seal is made under, so the store can keep the set of ids its values name. */
   constructor(ring: Keyring, onUse?: (keyId: string) => void) { this.#ring = ring; this.#onUse = onUse; }
@@ -70,7 +70,21 @@ export class Sealer {
   /** HMAC-SHA256 hex under a key derived by HKDF from the keyring's first key (info "morndo-record-hmac"). A `purpose`
    * keeps the hashes of different things apart; none is the reply dedupe's. */
   hmac(text: string, purpose?: string): string {
-    this.#hmac ??= Buffer.from(hkdfSync("sha256", this.#ring.root(), Buffer.alloc(0), "morndo-record-hmac", 32));
-    return createHmac("sha256", this.#hmac).update(purpose === undefined ? text : `${purpose}\0${text}`).digest("hex");
+    return this.hmacUnder(this.hmacKeyId, text, purpose);
+  }
+
+  /** The id of the key `hmac` derives from now: the keyring's first key. A digest that must be checked later keeps this id. */
+  get hmacKeyId(): string { return this.#ring.rootId(); }
+
+  /** The same HMAC under the key `keyId` names, or a SealError "no-key" when the keyring has no such key. */
+  hmacUnder(keyId: string, text: string, purpose?: string): string {
+    let derived = this.#hmacs.get(keyId);
+    if (!derived) {
+      let root: Buffer;
+      try { root = this.#ring.key(keyId); } catch (e) { if (e instanceof KeyNotFound) throw new SealError("no-key", SEALED_NOTICE); throw e; }
+      derived = Buffer.from(hkdfSync("sha256", root, Buffer.alloc(0), "morndo-record-hmac", 32));
+      this.#hmacs.set(keyId, derived);
+    }
+    return createHmac("sha256", derived).update(purpose === undefined ? text : `${purpose}\0${text}`).digest("hex");
   }
 }

@@ -108,9 +108,12 @@ export function cockpitProblem(status: number, code: ErrorCode, detail: string):
   };
 }
 
+/** The person id of the hub's owner, the one person until members come. */
+export const OWNER_ID = "owner";
+
 export function owner(name: string) {
   return {
-    id: "owner",
+    id: OWNER_ID,
     name,
     shortName: "You",
     kind: "person" as const,
@@ -144,7 +147,12 @@ function claudeAgent() {
 }
 
 function leadOf(session: SessionLaneListing | null, ownerName: string) {
-  return session?.engine === "claude" ? claudeAgent() : owner(ownerName);
+  return leadForEngine(session?.engine ?? null, ownerName);
+}
+
+/** Who leads a lane that runs on this engine: Claude on a Claude Code lane, the owner on a terminal or a window. */
+export function leadForEngine(engine: "claude" | "pty" | null, ownerName: string) {
+  return engine === "claude" ? claudeAgent() : owner(ownerName);
 }
 
 // Ink is the contract's default theme. Glass is unset, so the ink default is 25.

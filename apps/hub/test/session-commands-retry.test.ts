@@ -3,9 +3,16 @@
 // never makes a lane on another node. The session lanes are a stub, scripted per call, because the paths here (a first
 // node gone, the fleet refusing the retry's title as taken, a key used again for another command) need no fleet to
 // show, and the rig cannot time them all; hub-relay-r08.test.ts runs the main path on the real fleet. Synthetic data.
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { cockpitLaneId } from "../src/application/cockpit.ts";
 import { SessionCommands } from "../src/application/session-commands.ts";
+import { CockpitCommands, type Caller } from "../src/application/cockpit-commands.ts";
+import { CockpitFeed } from "../src/application/cockpit-feed.ts";
+import { Store } from "../src/adapters/store.ts";
+import { carryOut, memoryPlaced } from "./helpers/session-execute.ts";
 import type { OpOutcome, SessionLanes } from "../src/application/session-lanes.ts";
 
 type Call = { node: string; op: string; args: Record<string, unknown>; key: string | undefined };
@@ -40,9 +47,10 @@ describe("lane.file retried after a create in doubt", () => {
     let hosts = ["alpha", "beta"];
     const { lanes, calls } = lanesWith({ hosts: () => hosts, answer: (_call, n) => (n === 1 ? MAYBE : made("alpha")) });
     const commands = new SessionCommands(lanes);
-    const first = await commands.run(FILE, KEY);
+    const placed = memoryPlaced();
+    const first = await carryOut(commands, FILE, KEY, placed);
     hosts = ["beta", "alpha"];                                   // beta is lane.file's pick now
-    const again = await commands.run(FILE, KEY);
+    const again = await carryOut(commands, FILE, KEY, placed);
     expect({
       first: first.ok ? "ok" : first.status, again,
       nodes: calls.map(c => c.node), sameArgs: JSON.stringify(calls[1]?.args) === JSON.stringify(calls[0]?.args), keys: calls.map(c => c.key),
@@ -56,9 +64,10 @@ describe("lane.file retried after a create in doubt", () => {
     let hosts = ["alpha", "beta"];
     const { lanes, calls } = lanesWith({ hosts: () => hosts, answer: () => MAYBE });
     const commands = new SessionCommands(lanes);
-    await commands.run(FILE, KEY);
+    const placed = memoryPlaced();
+    await carryOut(commands, FILE, KEY, placed);
     hosts = ["beta"];                                            // alpha left the fleet, or its daemon went down
-    const again = await commands.run(FILE, KEY);
+    const again = await carryOut(commands, FILE, KEY, placed);
     expect({ again, nodes: calls.map(c => c.node) }).toEqual({
       again: { ok: false, status: 409, code: "conflict", detail: "The first try went to alpha, which is not connected now. Look at the lane list before you try again." },
       nodes: ["alpha"],
@@ -72,16 +81,29 @@ describe("lane.file retried after a create in doubt", () => {
       named: (node, title) => (node === "alpha" && title === "Check the queue." ? `alpha.session.${SID}` : null),
     });
     const commands = new SessionCommands(lanes);
-    await commands.run(FILE, KEY);
-    const again = await commands.run(FILE, KEY);
+    const placed = memoryPlaced();
+    await carryOut(commands, FILE, KEY, placed);
+    const again = await carryOut(commands, FILE, KEY, placed);
     expect({ again, nodes: calls.map(c => c.node) }).toEqual({ again: { ok: true, laneId: cockpitLaneId(`alpha.session.${SID}`) }, nodes: ["alpha", "alpha"] });
   });
 
+  // The key is compared by the pipeline, which keeps what `run` kept in memory (the answer and the create in doubt) in the store.
   it("refuses the key used again for another command while its create is in doubt", async () => {
-    const { lanes, calls } = lanesWith({ hosts: () => ["alpha"], answer: () => MAYBE });
-    const commands = new SessionCommands(lanes);
-    await commands.run(FILE, KEY);
-    const other = await commands.run({ ...FILE, text: "Check the other queue." }, KEY);
-    expect({ other: other.ok ? "ok" : other.code, creates: calls.length }).toEqual({ other: "idempotencyKeyReused", creates: 1 });
+    const dir = mkdtempSync(join(tmpdir(), "morndo-retry-"));
+    const store = new Store(dir);
+    try {
+      const { lanes, calls } = lanesWith({ hosts: () => ["alpha"], answer: () => MAYBE });
+      const caller = { person: "owner", session: { id: "s1" }, endpoint: { id: "e1" } } as unknown as Caller;
+      const pipeline = new CockpitCommands({
+        store, now: Date.now, sessions: new SessionCommands(lanes), comments: null, feed: new CockpitFeed(Date.now),
+        held: () => false, begin: () => () => {}, mayAct: () => true, ownerName: () => "North Annex", commentsReady: () => true,
+      });
+      await pipeline.run(caller, FILE, KEY);
+      const other = await pipeline.run(caller, { ...FILE, text: "Check the other queue." }, KEY);
+      expect({ other: other.status, code: (other.body as { code?: string }).code, creates: calls.length }).toEqual({ other: 409, code: "idempotencyKeyReused", creates: 1 });
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

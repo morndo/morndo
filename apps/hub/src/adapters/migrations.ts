@@ -459,6 +459,31 @@ export const MIGRATIONS: readonly Migration[] = [
       }
     },
   },
+  {
+    // The answer a cockpit command gave for a key (ADR-0048, H3), kept per person for a day: the same key and body answer
+    // the stored result, another body is refused. `placed` is a lane.file whose create is in doubt: the node it went to and
+    // what it asked, so a retry after a restart asks that node again. The answer and `placed` are sealed values (record-seal.ts);
+    // `fingerprint` is a keyed digest of the body, never a plain hash of the ask. A release that does not know the table ignores it.
+    version: 37,
+    name: "cockpit commands: stored answers per person and key",
+    compat: "additive",
+    up: db => db.exec(`
+      CREATE TABLE IF NOT EXISTS cockpit_commands (
+        person TEXT NOT NULL,
+        key TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('placed', 'done')),
+        node TEXT,
+        placed TEXT,
+        result TEXT,
+        status INTEGER,
+        at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        PRIMARY KEY (person, key)
+      );
+      CREATE INDEX IF NOT EXISTS cockpit_commands_expiry ON cockpit_commands(expires_at);
+    `),
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

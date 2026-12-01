@@ -2,12 +2,12 @@
 // and refuses what the hub does not do. The cockpit tests check the answer against the contract.
 import { hostname } from "node:os";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { mayCommand, type AccessPolicy, type RosterEntry } from "@morndo/domain";
+import type { RosterEntry } from "@morndo/domain";
 import type { SessionLaneListing } from "../application/ports.ts";
-import type { CommandOutcome } from "../application/session-commands.ts";
-import { commentPageFromQuery, isCommentCommand, validate, type CommentCommand, type ErrorCode } from "@morndo/cockpit-api";
+import { commentPageFromQuery, type ErrorCode } from "@morndo/cockpit-api";
 import type { Authenticated } from "../application/access-service.ts";
 import type { CockpitComments } from "../application/cockpit-comments.ts";
+import type { Answer } from "../application/cockpit-commands.ts";
 import {
   COCKPIT_CONTRACT_VERSION, briefView, cockpitLaneId, cockpitProblem, decisionsView, laneView, modelsView, officeNameOf, openAskCount, principalName, sidebarView, skillsView,
   timeZoneOf, workspaceView,
@@ -18,7 +18,6 @@ import { redactFeed } from "./view-redact.ts";
 export type CockpitHttp = {
   caller: () => Authenticated | null;
   originOk: boolean;
-  policy: () => AccessPolicy;
   officeName: string | null;
   timeZone: () => unknown;
   now: () => number;
@@ -29,9 +28,9 @@ export type CockpitHttp = {
   managerWindow: string;
   asks: () => readonly { status: string }[];
   headers: Record<string, string>;
-  command: (body: Record<string, unknown>, key: string | null) => Promise<CommandOutcome>;
+  /** The command pipeline (application/cockpit-commands.ts): the body as read, the caller, the Idempotency-Key. */
+  command: (who: Authenticated, body: unknown, key: string | null) => Promise<Answer>;
   comments: CockpitComments;
-  commentWritesReady: () => boolean;
 };
 
 /** Answers a cockpit request. A command runs after this returns its promise, which settles when the answer is written, so
@@ -129,10 +128,6 @@ function one(
   }
   if (head === "actions") {
     if (method !== "POST") return refuse(res, http.headers, 405, "methodNotAllowed", "Use POST for a command.");
-    if (!mayCommand(who.session, http.now(), http.policy())) {
-      req.resume();
-      return refuse(res, http.headers, 403, "step_up_required", "This command needs a fresh passkey.");
-    }
     return runAction(req, res, http, who);
   }
   refuse(res, http.headers, 404, "notFound", "No such cockpit route.");
@@ -174,8 +169,8 @@ function segmentsOf(path: string): string[] | null {
   return decoded;
 }
 
-const SESSION_COMMANDS = new Set(["lane.file", "lane.act", "lane.undoFile"]);
-
+// The body is read here, and everything after it is the pipeline's: validation, the hold, the passkey, idempotency, rights,
+// the effect (application/cockpit-commands.ts). A command is read before any of those, so a refusal is answered in full.
 async function runAction(req: IncomingMessage, res: ServerResponse, http: CockpitHttp, who: Authenticated): Promise<void> {
   try {
     const read = await readJson(req);
@@ -185,35 +180,12 @@ async function runAction(req: IncomingMessage, res: ServerResponse, http: Cockpi
       refuse(res, read.status === 413 ? { ...http.headers, Connection: "close" } : http.headers, read.status, read.code, read.detail);
       return;
     }
-    const body = read.value;
-    const type = isRecord(body) && typeof body.type === "string" ? body.type : "";
-    const key = headerText(req, "idempotency-key");
-    if (isCommentCommand(type)) {
-      if (!http.commentWritesReady()) return refuse(res, { ...http.headers, "Retry-After": "1" }, 503, "unavailable", "The hub is updating.");
-      const command = validate<CommentCommand>("Command", body);
-      if (!command.ok) {
-        return refuse(res, http.headers, 400, "badRequest", "The comment command is invalid.");
-      }
-      const result = http.comments.command(command.value, key, who);
-      if (!result.ok) return refuse(res, http.headers, result.status, result.code, result.detail);
-      return send(res, http.headers, 200, { ok: true, comment: result.comment, events: [], receipt: null, laneId: null, message: null });
-    }
-    if (!SESSION_COMMANDS.has(type)) {
-      refuse(res, http.headers, 400, "badRequest", "The hub does not carry out cockpit commands yet.");
-      return;
-    }
-    const done = await http.command(body as Record<string, unknown>, key);
-    // The contract's CommandResult (R7a). lane.file names the lane it opened; the hub keeps no receipt or events here.
-    if (done.ok) send(res, http.headers, 200, { receipt: null, ok: true, events: [], laneId: done.laneId, message: null });
-    else refuse(res, http.headers, done.status, done.code, done.detail);
+    const answer = await http.command(who, read.value, headerText(req, "idempotency-key"));
+    write(res, { ...http.headers, ...answer.headers }, answer.status, answer.body);
   } catch (error) {
     log.error("cockpit command failed", error);
     if (!res.headersSent) refuse(res, http.headers, 500, "internal", "The cockpit could not finish the request.");
   }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function headerText(req: IncomingMessage, name: string): string | null {

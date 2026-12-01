@@ -173,13 +173,13 @@ describe("a cockpit feed cursor", () => {
     const older = new CockpitFeed(() => AT);
     const restarted = new CockpitFeed(() => AT);
     const ids = ["lane-a", "lane-b", "lane-c", "lane-d", "lane-e", "lane-f", "lane-g"];
-    older.publish(ids);
-    restarted.publish(ids);
-    expect(restarted.resume(5)).toBe("reset");
-    expect(restarted.resume(7)).toBe("reset");
-    expect(restarted.resume(5, "other-process")).toBe("reset");
-    expect(restarted.resume(5, restarted.epoch)).toHaveLength(2);
-    expect(restarted.resume(7, restarted.epoch)).toEqual([]);
+    older.lanes(ids, ["owner"]);
+    restarted.lanes(ids, ["owner"]);
+    expect(restarted.resume(5, undefined, "owner")).toBe("reset");
+    expect(restarted.resume(7, undefined, "owner")).toBe("reset");
+    expect(restarted.resume(5, "other-process", "owner")).toBe("reset");
+    expect(restarted.resume(5, restarted.epoch, "owner")).toHaveLength(2);
+    expect(restarted.resume(7, restarted.epoch, "owner")).toEqual([]);
     expect(older.epoch).not.toBe(restarted.epoch);
   });
 

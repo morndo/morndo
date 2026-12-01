@@ -15,7 +15,8 @@ import { catchUp } from "../application/catchup.ts";
 import { chats, digest } from "../application/chats.ts";
 import { CockpitFeed, COCKPIT_PING_MS, COCKPIT_SOCKETS_PER_DEVICE, offerCockpitFrame, sidebarWorkerIds } from "../application/cockpit-feed.ts";
 import { appSignInQuery } from "../application/app-signin.ts";
-import { COCKPIT_CONTRACT_VERSION, briefView, cockpitErrorCode, cockpitLaneId, cockpitProblem, decisionsView, laneView, openAskCount, owner, principalName } from "../application/cockpit.ts";
+import { COCKPIT_CONTRACT_VERSION, OWNER_ID, briefView, cockpitErrorCode, cockpitLaneId, cockpitProblem, decisionsView, laneView, openAskCount, owner, principalName } from "../application/cockpit.ts";
+import { CockpitCommands } from "../application/cockpit-commands.ts";
 import { CockpitComments } from "../application/cockpit-comments.ts";
 import { SessionCommands } from "../application/session-commands.ts";
 import { SessionLanes } from "../application/session-lanes.ts";
@@ -758,20 +759,14 @@ export function startHttp(p: {
       return handleCockpit(req, res, path, {
         caller: () => cockpitCaller(req),
         originOk: presentedBearer(req) !== undefined || originOk(req),
-        policy: () => access.policy(),
         officeName: config.officeName,
         timeZone: () => p.store.setting<unknown>("time_zone"),
         now: clock,
         lanes: () => observation.snapshot().workers,
         sessionOf: id => observation.sessionOf(id),
         sessionLane: filedLane,
-        command: (body, key) => sessionCommands?.run(body, key) ?? Promise.resolve({ ok: false as const, status: 400, code: "badRequest" as const, detail: "The hub does not carry out cockpit commands yet." }),
+        command: (who, body, key) => cockpitCommands.run({ ...who, person: OWNER_ID }, body, key),
         comments,
-        commentWritesReady: () => {
-          if (heldNow()) return false;
-          flushHeldCommentReplies();
-          return true;
-        },
         managerWindow: config.managerWindow,
         asks: () => escalations.board().items,
         headers: secureHeaders(),
@@ -1307,12 +1302,6 @@ export function startHttp(p: {
   const cockpitPingMs = p.cockpitPingMs ?? COCKPIT_PING_MS;
   type CockpitConn = { ws: WebSocket; endpointId: string; alive: boolean; stop: () => void };
   const cockpitConns = new Set<CockpitConn>();
-  const offerCockpitEvent = (event: unknown) => {
-    const text = JSON.stringify(redactFeed(event));
-    for (const conn of cockpitConns) {
-      try { offerCockpitFrame(conn.ws, text); } catch { /* the socket is going away */ }
-    }
-  };
   const principal = owner(principalName(config.officeName));
   const manager = { ...principal, id: "manager", kind: "agent" as const, name: "Manager", shortName: "Manager" };
   const managerDestination = { actor: manager, worker: null };
@@ -1410,9 +1399,25 @@ export function startHttp(p: {
       if (firstDirectManager && !result.ok && !p.store.send(id)) bindManager(null);
       return result.ok || result.problem === "duplicate";
     },
-    publish: event => offerCockpitEvent(cockpitFeed.comment(event)),
+    publish: event => { cockpitFeed.publish([event], { actor: OWNER_ID, audience: [OWNER_ID] }); },
     startDelivery: () => heldNow() ? null : flight.begin({ kind: "comments", id: "comment delivery" }),
   });
+  // The cockpit's one command pipeline (ADR-0048): the answers it keeps are swept every hour, and past their day on each command.
+  const cockpitCommands = new CockpitCommands({
+    store: p.store, now: clock, sessions: sessionCommands, comments, feed: cockpitFeed,
+    held: heldNow, begin: item => flight.begin(item), ownerName: () => principal.name,
+    mayAct: caller => mayCommand(caller.session, clock(), access.policy()),
+    log: line => log.info(line),
+    commentsReady: () => {
+      if (heldNow()) return false;
+      flushHeldCommentReplies();
+      return true;
+    },
+  });
+  const commandSweep = setInterval(() => {
+    try { cockpitCommands.sweep(); }
+    catch (error) { log.error("could not sweep the stored cockpit commands", error); }
+  }, 3_600_000).unref();
   const commentRetry = setInterval(() => {
     if (heldNow()) return;
     flushHeldCommentReplies();
@@ -1445,7 +1450,7 @@ export function startHttp(p: {
       try {
         const ids = sidebarWorkerIds(events);
         if (ids.length === 0) return;
-        for (const event of cockpitFeed.publish(ids)) offerCockpitEvent(event);
+        cockpitFeed.lanes(ids, [OWNER_ID]);
       } catch (error) {
         log.error("cockpit feed failed", error);
       }
@@ -1499,13 +1504,16 @@ export function startHttp(p: {
         every.unref();
         conn.stop = () => clearInterval(every);
         cockpitConns.add(conn);
-        const drop = () => { conn.stop(); cockpitConns.delete(conn); };
+        // Until members come (S5, S9) every device is the owner's.
+        const person = OWNER_ID;
+        const hear = cockpitFeed.listen(person, frame => offerCockpitFrame(ws, JSON.stringify(redactFeed(frame))));
+        const drop = () => { conn.stop(); hear(); cockpitConns.delete(conn); };
         ws.on("pong", () => { conn.alive = true; });
         ws.on("close", drop);
         ws.on("error", () => ws.terminate());
         ws.ping();
         try {
-          const resumed = cockpitFeed.resume(after, epoch);
+          const resumed = cockpitFeed.resume(after, epoch, person);
           if (resumed === "reset") offerCockpitFrame(ws, JSON.stringify({ type: "feed.reset" }));
           else for (const event of resumed) offerCockpitFrame(ws, JSON.stringify(redactFeed(event)));
         } catch { /* the socket is going away */ }
@@ -1853,6 +1861,7 @@ export function startHttp(p: {
       watch.stop();
       stopCockpitRoster();
       clearInterval(commentRetry);
+      clearInterval(commandSweep);
       clearInterval(sweep); clearInterval(remoteSweep);
       for (const c of conns) c.ws.terminate();
       for (const c of cockpitConns) { c.stop(); c.ws.terminate(); }

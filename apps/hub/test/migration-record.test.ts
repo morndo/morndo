@@ -21,7 +21,7 @@ describe("the record's migration", () => {
   it("the record's migration is additive and lints clean", () => {
     expect(RECORD?.name).toBe("the record: lines, seen marks, sealed comment text");
     expect(RECORD?.compat).toBe("additive");
-    expect(RECORD?.version).toBe(SCHEMA_VERSION);
+    expect(RECORD?.version).toBeLessThanOrEqual(SCHEMA_VERSION);                  // later slices add their own after it
     expect(lintMigrations(MIGRATIONS)).toEqual([]);
     const db = new Database(":memory:");
     migrate(db);
