@@ -4,7 +4,8 @@ import QRCode from "qrcode";
 import { CONVERSATION_CAP, MORNDO_REPO, formatFingerprint, isDecisionAnswered, watchedKeys, type AccessPolicy } from "@morndo/domain";
 import { DEFAULT_PUSH_CONTACT, engineSessionsOk, fleetSocketOk, isPushContact, loadConfig, morndoRepoOk, standInNotice } from "./config.ts";
 import { Store, type SignInAudit } from "./adapters/store.ts";
-import { openKeyring } from "./adapters/record-keys.ts";
+import { KeyringMissing, openKeyring } from "./adapters/record-keys.ts";
+import { raiseKeyringMissing } from "./application/record-keyring-alert.ts";
 import { GithubChecks } from "./adapters/github-checks.ts";
 import { readTokenFile } from "./adapters/token-file.ts";
 import { DatabaseFromFuture } from "./adapters/migrations.ts";
@@ -143,6 +144,11 @@ if (process.argv[2] === "update" || process.argv[2] === "doctor" || process.argv
 const auditArgs = process.argv[2] === "audit" ? parseAuditArgs(process.argv.slice(3)) : null;
 if (auditArgs?.kind === "help") { process.stdout.write(`${AUDIT_USAGE}\n`); await exitAfterOutput(0); }
 if (auditArgs?.kind === "refused") { process.stderr.write(`morndo audit: ${auditArgs.why} ${AUDIT_SYNOPSIS}\n`); await exitAfterOutput(2); }
+// A word that is none of the hub's commands prints the usage and opens nothing: no database is made and no keyring is needed for it.
+if (!["serve", "pair", "devices", "revoke", "audit", "agent-token", "memory"].includes(process.argv[2] ?? "serve")) {
+  process.stdout.write(`${HELP}\n`);
+  await exitAfterOutput(0);
+}
 const EXIT_CONFIG = 78;                                  // EX_CONFIG (sysexits.h): a setting or the data needs fixing, not a restart
 const EXIT_DATABASE_FROM_FUTURE = EXIT_CONFIG;          // see openStore below
 const config = loadConfig();
@@ -151,9 +157,12 @@ const store = openStore(config.dataDir);
 // A database written by a newer hub is never guessed at (migrations.ts): one sentence, no stack, and exit 78
 // (EX_CONFIG in sysexits.h), so a service manager can be told not to restart into the same refusal every few seconds
 // (systemd: RestartPreventExitStatus=78; phase A review L5).
+// Only `serve` (the hub) makes the keyring, at its first start; every other command opens the one at the hub's path and is
+// refused, with that path named, when it is not there (so it never seals under a key the hub does not have).
 function openStore(dir: string): Store {
-  try { return new Store(dir, { keys: openKeyring() }); }
+  try { return new Store(dir, { keys: openKeyring({ create: (process.argv[2] ?? "serve") === "serve" }) }); }
   catch (e) {
+    if (e instanceof KeyringMissing) { log.error(e.message); process.exit(EXIT_CONFIG); }
     if (e instanceof NotLocalDisk) { log.error(e.message); process.exit(EXIT_CONFIG); }
     if (!(e instanceof DatabaseFromFuture)) throw e;
     log.error(`${dir}/morndo.db was written by a newer Morndo (schema version ${e.found}); this hub knows migrations only up to ${e.known}. Run the newer hub, or restore a backup.`);
@@ -228,7 +237,7 @@ switch (cmd) {
     const alerts = config.fleetSocket || reapplied.bad.length > 0 || store.keyringLost ? new AlertsService({ onNew: (_a, urgent) => alertPush(urgent) }) : null;
     if (alerts !== null) raiseUnreadable(alerts, reapplied.bad, Date.now());
     // The keyring was missing while sealed text exists (H36): one alert, until the old keyring is put back.
-    if (alerts !== null && store.keyringLost) alerts.raise("record_keyring_missing", {}, Date.now());
+    if (alerts !== null) raiseKeyringMissing(alerts, store, Date.now());
     const fleet = config.fleetSocket ? await running(openFleet(config.fleetSocket, files, jobs, alerts, shutdown)) : null;
     const ports: HubPorts = fleet?.ports ?? legacyPorts(config, { files });
     // Engine lanes on this machine, only when MORNDO_ENGINE_SESSIONS names their registry. Off otherwise: nothing is read.

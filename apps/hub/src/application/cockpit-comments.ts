@@ -10,7 +10,7 @@ import { openHead, openMessage, sealHead, sealMessage } from "../adapters/commen
 import { log } from "../adapters/log.ts";
 import type { Authenticated } from "./access-service.ts";
 import { parseSessionLaneId } from "@morndo/protocol";
-import { commandFingerprint } from "./session-commands.ts";
+import { stableCommand } from "./session-commands.ts";
 
 /** The comment as stored. `managerLane` is the lane a Manager comment was sent to (never served): only a session lane
  * with that id may answer it as the Manager. */
@@ -98,11 +98,11 @@ export class CockpitComments {
   command(command: CommentCommand, key: string | null, caller: Authenticated): { ok: true; comment: CommentView } | Refused {
     if (!key || key.length > 200) return refused(400, "badRequest", "A comment command needs an Idempotency-Key of up to 200 characters.");
     const store = this.#options.store;
-    const fingerprint = commandFingerprint(command);
+    const { fingerprint, earlier } = this.#fingerprints(command);
     const outcome = store.transaction(() => {
       const saved = store.db.prepare("SELECT * FROM cockpit_comment_commands WHERE key = ?").get(key) as SavedCommand | undefined;
       if (saved) {
-        if (saved.fingerprint !== fingerprint) return refused(422, "idempotencyKeyReused", "This Idempotency-Key was used for another comment command.");
+        if (saved.fingerprint !== fingerprint && saved.fingerprint !== earlier) return refused(422, "idempotencyKeyReused", "This Idempotency-Key was used for another comment command.");
         const row = this.#row(saved.comment_id);
         if (!row) throw new Error("A saved comment command has no comment");
         return { ok: true as const, changed: false, comment: this.#view(row, saved) };
@@ -180,10 +180,26 @@ export class CockpitComments {
     `).get(row.id, laneId) !== undefined;
   }
 
+  /** What a repeat of a command is compared by: HMAC-SHA256 of the command under the keyring's key, so a copy of the database
+   * cannot confirm a guessed text (H37). `earlier` is how the one-time pass keeps an earlier build's plain sha256 (it is
+   * of that hash, not of the text), so a command it saved still replays. */
+  #fingerprints(command: CommentCommand): { fingerprint: string; earlier: string } {
+    const { seals } = this.#options.store;
+    const stable = stableCommand(command as unknown as Record<string, unknown>);
+    return { fingerprint: `m1:${seals.hmac(stable, "comment-command")}`, earlier: seals.earlier(createHash("sha256").update(stable).digest("hex")) };
+  }
+
   #seenReply(id: string, body: string, to: string | undefined, sourceId: string | undefined): boolean {
-    const insert = this.#options.store.db.prepare("INSERT OR IGNORE INTO cockpit_comment_replies VALUES (?, ?)");
-    // HMAC-SHA256 under a key from the keyring, so a copy of the database cannot confirm a guessed reply (H37).
-    const seen = (...claim: (string | null)[]) => insert.run(id, `m1:${this.#options.store.seals.hmac(JSON.stringify(claim))}`).changes === 0;
+    const { db, seals } = this.#options.store;
+    const insert = db.prepare("INSERT OR IGNORE INTO cockpit_comment_replies VALUES (?, ?)");
+    const known = db.prepare("SELECT 1 FROM cockpit_comment_replies WHERE comment_id = ? AND fingerprint = ?");
+    // HMAC-SHA256 under a key from the keyring, so a copy of the database cannot confirm a guessed reply (H37). A reply an
+    // earlier build took is kept as the HMAC of its plain sha256 (Sealer.earlier), which is how it stays recognised in whatever form it came in.
+    const seen = (...claim: (string | null)[]) => {
+      const text = JSON.stringify(claim);
+      const before = known.get(id, seals.earlier(createHash("sha256").update(text).digest("hex"))) !== undefined;
+      return insert.run(id, `m1:${seals.hmac(text)}`).changes === 0 || before;
+    };
     if (to || !sourceId) return seen(to ?? null, body);
     if (seen("source", sourceId, body)) return true;
     const anotherSource = seen("sourced", body);
@@ -276,7 +292,7 @@ export class CockpitComments {
         const deleted = db.prepare("DELETE FROM cockpit_comment_outbox WHERE message_id = ?").run(message.id).changes;
         if (deleted && typeof delivered === "object") store.record([{
           type: "CommandSent", endpointId: endpointId(pending.endpoint_id), sessionId: sessionId(pending.session_id),
-          workerId: delivered.workerId, length: text.length, digest: hash(text).slice(0, 16), at: this.#options.now(),
+          workerId: delivered.workerId, length: text.length, digest: store.seals.hmac(text, "sent").slice(0, 16), at: this.#options.now(),
         }]);
       });
     }

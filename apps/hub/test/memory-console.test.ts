@@ -16,6 +16,7 @@ import { MemoryService } from "../src/application/memory-service.ts";
 import type { Authenticated } from "../src/application/access-service.ts";
 import type { MemoryFleet } from "../src/application/memory-sync.ts";
 import { MEMORY_EXIT, memoryFile, readCodeLine, runMemory } from "../src/console/memory.ts";
+import { testKeyring } from "./helpers/keyring.ts";
 
 const MAIN = join(import.meta.dirname, "../src/main.ts");
 const MTIME = Date.UTC(2026, 8, 1, 9, 30);
@@ -280,7 +281,7 @@ describe("through main.ts", () => {
     md("ports.md", "---\nname: Ports\n---\n8080.\n");
     const main = (args: string[]) => new Promise<Ran>((resolve, reject) => {
       const child = spawn(process.execPath, ["--no-warnings", MAIN, "memory", ...args], {
-        env: { PATH: process.env.PATH, HOME: root, MORNDO_HOME: data, MORNDO_FLEET_SOCKET: join(root, "no-fleet.sock") }, stdio: ["ignore", "pipe", "pipe"],
+        env: { PATH: process.env.PATH, HOME: root, MORNDO_HOME: data, MORNDO_RECORD_KEYS: testKeyring(), MORNDO_FLEET_SOCKET: join(root, "no-fleet.sock") }, stdio: ["ignore", "pipe", "pipe"],
       });
       let out = "", err = "";
       child.stdout.on("data", (d: Buffer) => { out += d.toString(); });

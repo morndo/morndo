@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { localNode, memoryBackend, startFakeFleet, until, type FakeFleet } from "./helpers/fake-fleet.ts";
+import { testKeyring } from "./helpers/keyring.ts";
 
 const MAIN = join(import.meta.dirname, "../src/main.ts");
 const staged = (scratch: string) => readdirSync(scratch).filter(n => n.startsWith("morndo-fleet-files-"));
@@ -35,7 +36,7 @@ afterEach(async () => {
 });
 
 function start(port = 0) {
-  const e: NodeJS.ProcessEnv = { ...process.env, MORNDO_HOME: dir, MORNDO_PORT: String(port), MORNDO_FLEET_SOCKET: fleet.socketPath, MORNDO_POLL_MS: "200", TMPDIR: scratch };
+  const e: NodeJS.ProcessEnv = { ...process.env, MORNDO_HOME: dir, MORNDO_RECORD_KEYS: testKeyring(), MORNDO_PORT: String(port), MORNDO_FLEET_SOCKET: fleet.socketPath, MORNDO_POLL_MS: "200", TMPDIR: scratch };
   delete e.MORNDO_PUSH_CONTACT;
   delete e.MORNDO_MANAGER_QUEUE;
   const c = spawn(process.execPath, ["--no-warnings", MAIN, "serve"], { env: e, stdio: ["ignore", "pipe", "pipe"] });

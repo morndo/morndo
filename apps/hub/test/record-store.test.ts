@@ -78,11 +78,11 @@ describe("the history read", () => {
     records.append(line({ text: "yesterday there", at: Date.parse("2026-11-30T08:00:00Z") }));      // 22:00 on 30 November there
     records.append(line({ text: "today there", at: Date.parse("2026-11-30T12:00:00Z") }));          // 02:00 on 1 December there
     const p = page();
-    expect(p.days.map(d => d.label)).toEqual(["Today", "Yesterday", "Fri 27 Nov"]);
+    expect(p.days.map(d => d.label)).toEqual(["Today", "Yesterday", "Friday, 27 November"]);
     expect(texts(p)).toEqual(["today there", "yesterday there", "older"]);
     expect(p.shown).toBe(3);
     zone = "UTC";                                                           // the same lines, two days in UTC
-    expect(page().days.map(d => d.label)).toEqual(["Today", "Fri 27 Nov"]);
+    expect(page().days.map(d => d.label)).toEqual(["Today", "Friday, 27 November"]);
     expect(read({ viewer: { id: "reader", access: "view" } })).toMatchObject({ ok: false, status: 403 });
   });
 

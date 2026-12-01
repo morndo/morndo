@@ -5,7 +5,7 @@
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Keyring, KeyringMissing, openKeyring } from "../src/adapters/record-keys.ts";
 import { Sealer } from "../src/adapters/record-seal.ts";
@@ -153,13 +153,14 @@ describe("item 7: two first starts make one key", () => {
 
 describe("item 8: a test run never opens the real keyring", () => {
   it("refuses the default path under the process's own home when it runs under a test runner", () => {
-    process.env.HOME = home;                                                    // this process's home, here a temporary one
     const lines: string[] = [];
-    expect(() => openKeyring({ env: { VITEST: "true" }, warn: l => lines.push(l) })).toThrow(/test/i);
+    const account = { realHome: home };                                         // here a temporary folder stands for the account's home
+    expect(() => openKeyring({ ...account, env: { VITEST: "true" }, home, warn: l => lines.push(l) })).toThrow(/test/i);
     expect(existsSync(join(home, ".config"))).toBe(false);                      // nothing created
+    expect(openKeyring({ ...account, env: { VITEST: "true" }, home: join(home, "own-home") }).created).toBe(true);   // a test's own HOME has a path of its own
     const named = join(home, "mine", "ring.json");
-    expect(openKeyring({ env: { VITEST: "true", MORNDO_RECORD_KEYS: named } }).path).toBe(named);
-    expect(openKeyring({ env: {}, home }).path).toBe(join(home, ".config", "morndo", "record-keys.json"));   // outside a test runner, as before
+    expect(openKeyring({ ...account, env: { VITEST: "true", MORNDO_RECORD_KEYS: named } }).path).toBe(named);
+    expect(openKeyring({ ...account, env: {}, home }).path).toBe(join(home, ".config", "morndo", "record-keys.json"));   // outside a test runner, as before
   });
 
   it("gives every hub the e2e and demo harness starts a keyring of its own", () => {
@@ -188,7 +189,7 @@ describe("item 9: only the hub makes the keyring", () => {
   it("a console command (`devices`) finds no keyring and refuses with the path, leaving the data folder's keyring-less state alone", () => {
     const seeded = new Store(dir);                                              // a hub's database
     seeded.close();
-    const ring = join(home, "elsewhere", "ring.json");
+    const ring = join(dir, "..", `${basename(dir)}-elsewhere`, "ring.json");           // not under the child's HOME: its log would write "~" for that
     const ran = spawnSync(process.execPath, ["--no-warnings", MAIN, "devices"], {
       env: { PATH: process.env.PATH, HOME: home, MORNDO_HOME: dir, MORNDO_RECORD_KEYS: ring }, encoding: "utf8", timeout: 60_000,
     });

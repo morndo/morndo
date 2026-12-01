@@ -60,13 +60,16 @@ export function numberedTitle(title: string, n: number): string {
 }
 
 // The same command, whatever the order of its fields: what a repeat of a key is compared by.
-export function commandFingerprint(body: Record<string, unknown>): string {
+export function stableCommand(body: Record<string, unknown>): string {
   const stable = (v: unknown): string => {
     if (Array.isArray(v)) return `[${v.map(stable).join(",")}]`;
     if (isRecord(v)) return `{${Object.keys(v).sort().map(k => `${JSON.stringify(k)}:${stable(v[k])}`).join(",")}}`;
     return JSON.stringify(v) ?? "null";
   };
-  return createHash("sha256").update(stable(body)).digest("hex");
+  return stable(body);
+}
+export function commandFingerprint(body: Record<string, unknown>): string {
+  return createHash("sha256").update(stableCommand(body)).digest("hex");
 }
 
 // A refusal the fleet or the session gave, in the cockpit's words.

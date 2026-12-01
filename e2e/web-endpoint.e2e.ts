@@ -39,7 +39,9 @@ const freePort = () => new Promise<number>(resolve => {
 
 const port = await freePort();
 const env = {
-  ...process.env, MORNDO_HOME: HOME, MORNDO_PORT: String(port), MORNDO_ORIGIN: `http://localhost:${port}`,
+  // The hub's record keyring in a folder of its own, never the real ~/.config/morndo (ADR-0047).
+  ...process.env, MORNDO_RECORD_KEYS: join(mkdtempSync(join(tmpdir(), "morndo-e2e-keys-")), "record-keys.json"),
+  MORNDO_HOME: HOME, MORNDO_PORT: String(port), MORNDO_ORIGIN: `http://localhost:${port}`,
   MORNDO_TMUX_SOCKET: SOCKET, MORNDO_POLL_MS: "300", MORNDO_QUIET_AFTER_MS: "2000",
 };
 const hubMain = join(ROOT, "apps/hub/src/main.ts");

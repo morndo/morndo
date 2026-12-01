@@ -69,7 +69,8 @@ export class RecordStore {
 
   history(q: HistoryQuery): HistoryResult {
     const bad = (detail: string): HistoryResult => ({ ok: false, status: 400, code: "badRequest", detail });
-    if (q.viewer.access === "view") return { ok: false, status: 403, code: "forbidden", detail: "The topic’s history is outside this reader’s access." };
+    // Owners and full readers (H33). `view` readers get none, and nor do stage-only readers until access by stage is decided (C23).
+    if (q.viewer.access !== "owner" && q.viewer.access !== "all") return { ok: false, status: 403, code: "forbidden", detail: "The topic’s history is outside this reader’s access." };
     const limit = q.limit ?? DEFAULT_LIMIT;
     if (!Number.isInteger(limit) || limit < 1 || limit > 100) return bad("limit must be a whole number from 1 to 100.");
     let before: number | null = null;
@@ -95,7 +96,7 @@ export class RecordStore {
     const above = first ? db.prepare(`SELECT at FROM record_entries WHERE ${where} AND seq > @seq ORDER BY seq ASC LIMIT 1`).get({ ...args, seq: first.seq }) as { at: number } | undefined : undefined;
     const zone = this.#zone();
     const today = dayKey(this.#now(), zone);
-    const yesterday = dayKey(this.#now() - 86_400_000, zone);
+    const yesterday = previousDay(today);                                          // a calendar date, never 24 hours before now
     const days: HistoryPage["days"] = [];
     let previous: number | null | undefined;                                      // the at of the line above, within or before this page
     shown.forEach((r, i) => {
@@ -112,7 +113,7 @@ export class RecordStore {
       ok: true,
       page: {
         seen: { at: seenAt === null ? null : new Date(seenAt).toISOString() }, shown: shown.length, newSince,
-        since: oldest ? dateLabel(oldest.at, zone, null) : "", days,
+        since: oldest ? `That is everything since the topic began on ${shortDate(oldest.at, zone, today.slice(0, 4))}.` : "", days,
         nextCursor: more && last ? Buffer.from(`c${last.seq}`).toString("base64url") : null,
       },
     };
@@ -142,14 +143,27 @@ function zoneOf(zone: string): string {
   try { new Intl.DateTimeFormat("en-GB", { timeZone: zone }); return zone; } catch { return "UTC"; }
 }
 function parts(ms: number, zone: string) {
-  const f = new Intl.DateTimeFormat("en-GB", { timeZone: zoneOf(zone), year: "numeric", month: "short", day: "numeric", weekday: "short" });
+  const f = new Intl.DateTimeFormat("en-GB", { timeZone: zoneOf(zone), year: "numeric", month: "long", day: "numeric", weekday: "long" });
   const p = Object.fromEntries(f.formatToParts(new Date(ms)).map(x => [x.type, x.value]));
-  return { year: p.year ?? "", month: p.month ?? "", day: p.day ?? "", weekday: p.weekday ?? "" };
+  const n = new Intl.DateTimeFormat("en-GB", { timeZone: zoneOf(zone), year: "numeric", month: "2-digit", day: "2-digit" });
+  const q = Object.fromEntries(n.formatToParts(new Date(ms)).map(x => [x.type, x.value]));
+  return { year: p.year ?? "", month: p.month ?? "", day: p.day ?? "", weekday: p.weekday ?? "", key: `${q.year}-${q.month}-${q.day}` };
 }
-const dayKey = (ms: number, zone: string) => { const p = parts(ms, zone); return `${p.year}-${p.month}-${p.day}`; };
-function dateLabel(ms: number, zone: string, thisYear: string | null): string {
+/** The calendar date in the zone, "2026-03-30". */
+const dayKey = (ms: number, zone: string) => parts(ms, zone).key;
+/** The calendar date before `key`: date arithmetic, so a 23- or 25-hour day does not move it. */
+function previousDay(key: string): string {
+  const [y = 0, m = 1, d = 1] = key.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d - 1)).toISOString().slice(0, 10);
+}
+/** "13 November", with the year when it is not this one: the cockpit's own form. */
+function shortDate(ms: number, zone: string, thisYear: string): string {
   const p = parts(ms, zone);
-  return `${p.weekday} ${p.day} ${p.month}${thisYear !== null && p.year !== thisYear ? ` ${p.year}` : ""}`;
+  return `${p.day} ${p.month}${p.year !== thisYear ? ` ${p.year}` : ""}`;
+}
+/** "Friday, 13 November": the cockpit's day label, with the year when it is not this one. */
+function dateLabel(ms: number, zone: string, thisYear: string): string {
+  return `${parts(ms, zone).weekday}, ${shortDate(ms, zone, thisYear)}`;
 }
 function dayLabel(ms: number, zone: string, today: string, yesterday: string): string {
   const key = dayKey(ms, zone);

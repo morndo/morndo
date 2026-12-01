@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { isPushContact, loadConfig } from "../src/config.ts";
 import { UNUSABLE_KEY, encryptPayload, isP256Point, isPushService, loadOrCreateVapid, pushSender, verifyVapidJwt } from "../src/adapters/webpush.ts";
+import { testKeyring } from "./helpers/keyring.ts";
 
 // The hub command is waited for until it exits by itself: how long a cold start of the whole hub takes depends on the load
 // of the box (about 1 s idle, 10 to 30 s with the load average above 70), so no time is a pass criterion. The guard only ends
@@ -134,7 +135,7 @@ describe("RFC 8292 VAPID", () => {
   });
   it("the hub won't serve with such a contact: one sentence, exit 78, and the console commands still work (review L6)", async () => {
     const main = join(import.meta.dirname, "../src/main.ts");
-    const env = { ...process.env, MORNDO_HOME: dir, MORNDO_TMUX_SOCKET: "morndo-test-none", MORNDO_PUSH_CONTACT: "mailto:me@box.local" };
+    const env = { ...process.env, MORNDO_HOME: dir, MORNDO_RECORD_KEYS: testKeyring(), MORNDO_TMUX_SOCKET: "morndo-test-none", MORNDO_PUSH_CONTACT: "mailto:me@box.local" };
     expect(loadConfig(env).pushContact).toBe("mailto:me@box.local");                    // reading the settings never throws for it
     const serve = await runToExit(main, "serve", env);
     expect(serve.status, `serve printed: ${serve.stdout}${serve.stderr}`).toBe(78);                                                     // EX_CONFIG, as for a database from a newer hub

@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Store } from "../src/adapters/store.ts";
 import { localNode, memoryBackend, startFakeFleet, until, type FakeFleet } from "./helpers/fake-fleet.ts";
+import { testKeyring } from "./helpers/keyring.ts";
 
 const MAIN = join(import.meta.dirname, "../src/main.ts");
 let dir: string;
@@ -37,7 +38,7 @@ async function fleetWith(window: string) {
 }
 // `morndo serve` until it says it listens.
 async function serve(env: Record<string, string>) {
-  const e: NodeJS.ProcessEnv = { ...process.env, MORNDO_HOME: dir, MORNDO_PORT: "0", MORNDO_FLEET_SOCKET: fleet.socketPath, MORNDO_POLL_MS: "200", ...env };
+  const e: NodeJS.ProcessEnv = { ...process.env, MORNDO_HOME: dir, MORNDO_RECORD_KEYS: testKeyring(), MORNDO_PORT: "0", MORNDO_FLEET_SOCKET: fleet.socketPath, MORNDO_POLL_MS: "200", ...env };
   delete e.MORNDO_PUSH_CONTACT;
   if (env.MORNDO_MANAGER_QUEUE === undefined) delete e.MORNDO_MANAGER_QUEUE;
   child = spawn(process.execPath, ["--no-warnings", MAIN, "serve"], { env: e, stdio: ["ignore", "pipe", "pipe"] });
@@ -110,7 +111,7 @@ describe("morndo serve with a fleet slow to answer the queue's reads", () => {
     const port = await new Promise<number>(resolve => {
       const s = createServer().listen(0, "127.0.0.1", () => { const a = s.address(); s.close(() => resolve(typeof a === "object" && a ? a.port : 0)); });
     });
-    const e: NodeJS.ProcessEnv = { ...process.env, MORNDO_HOME: dir, MORNDO_PORT: String(port), MORNDO_FLEET_SOCKET: fleet.socketPath, MORNDO_POLL_MS: "200" };
+    const e: NodeJS.ProcessEnv = { ...process.env, MORNDO_HOME: dir, MORNDO_RECORD_KEYS: testKeyring(), MORNDO_PORT: String(port), MORNDO_FLEET_SOCKET: fleet.socketPath, MORNDO_POLL_MS: "200" };
     delete e.MORNDO_PUSH_CONTACT;
     delete e.MORNDO_MANAGER_QUEUE;
     child = spawn(process.execPath, ["--no-warnings", MAIN, "serve"], { env: e, stdio: ["ignore", "pipe", "pipe"] });

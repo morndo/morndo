@@ -8,6 +8,7 @@ import { processAlive } from "@morndo/node-ops";
 import { engineLanesFor, engineRegistry } from "../src/adapters/engine-registry.ts";
 import { log } from "../src/adapters/log.ts";
 import { engineSessionsOk, loadConfig } from "../src/config.ts";
+import { testKeyring } from "./helpers/keyring.ts";
 
 const LIVE = { ticks: 1, bootId: "boot" };
 const row = (over: Record<string, unknown> = {}) => JSON.stringify({
@@ -250,7 +251,7 @@ describe("MORNDO_ENGINE_SESSIONS", () => {
   it("serve refuses a relative path in one sentence with exit 78, and the console commands still work", () => {
     const dir = mkdtempSync(join(tmpdir(), "morndo-engine-sessions-"));
     const main = join(import.meta.dirname, "../src/main.ts");
-    const env: NodeJS.ProcessEnv = { ...process.env, MORNDO_HOME: dir, MORNDO_PORT: "0", MORNDO_TMUX_SOCKET: "morndo-test-none", MORNDO_ENGINE_SESSIONS: "engine" };
+    const env: NodeJS.ProcessEnv = { ...process.env, MORNDO_HOME: dir, MORNDO_RECORD_KEYS: testKeyring(), MORNDO_PORT: "0", MORNDO_TMUX_SOCKET: "morndo-test-none", MORNDO_ENGINE_SESSIONS: "engine" };
     delete env.MORNDO_PUSH_CONTACT;
     delete env.MORNDO_FLEET_SOCKET;
     try {

@@ -22,10 +22,13 @@ const aad = (ctx: SealContext, keyId: string) => Buffer.from([ctx.table, ctx.row
 export class Sealer {
   readonly #ring: Keyring;
   #hmac: Buffer | null = null;
-  constructor(ring: Keyring) { this.#ring = ring; }
+  readonly #onUse: ((keyId: string) => void) | undefined;
+  /** `onUse` hears the id of the key each seal is made under, so the store can keep the set of ids its values name. */
+  constructor(ring: Keyring, onUse?: (keyId: string) => void) { this.#ring = ring; this.#onUse = onUse; }
 
   seal(plain: string, ctx: SealContext): string {
     const id = this.#ring.current;
+    this.#onUse?.(id);
     const nonce = randomBytes(12);
     const cipher = createCipheriv("aes-256-gcm", this.#ring.key(id), nonce, { authTagLength: TAG });
     cipher.setAAD(aad(ctx, id));
@@ -54,16 +57,25 @@ export class Sealer {
     }
   }
 
-  /** What a reader shows: the text, the notice when the key is missing, the value as it is when it is not sealed (a row
-   * an earlier build wrote), and an error when it was changed. */
+  /** What a reader shows: the text, or the notice for any value that cannot be opened (a key this hub does not have, a value
+   * that was changed or moved): a list or a page never throws for one value. Nothing is decided from how the text looks. */
   reveal(value: string, ctx: SealContext): string {
-    if (!isSealed(value)) return value;
-    try { return this.open(value, ctx); } catch (e) { if (e instanceof SealError && e.reason === "no-key") return SEALED_NOTICE; throw e; }
+    try { return this.open(value, ctx); } catch (e) { if (e instanceof SealError) return SEALED_NOTICE; throw e; }
   }
 
-  /** HMAC-SHA256 hex under a key derived by HKDF from the keyring's first key (info "morndo-record-hmac"). */
-  hmac(text: string): string {
+  /** Whether `value` opens in this place: authenticated, never guessed from its form. */
+  opens(value: string, ctx: SealContext): boolean {
+    try { this.open(value, ctx); return true; } catch (e) { if (e instanceof SealError) return false; throw e; }
+  }
+
+  /** How an earlier build's plain sha256 (hex) is kept: as the HMAC of that hash, tagged `l1:`. A value recognised by its hash
+   * stays recognised (the same claim hashed the old way finds it), and a copy cannot confirm a guess from it. */
+  earlier(plainHex: string): string { return `l1:${this.hmac(plainHex, "earlier")}`; }
+
+  /** HMAC-SHA256 hex under a key derived by HKDF from the keyring's first key (info "morndo-record-hmac"). A `purpose`
+   * keeps the hashes of different things apart; none is the reply dedupe's. */
+  hmac(text: string, purpose?: string): string {
     this.#hmac ??= Buffer.from(hkdfSync("sha256", this.#ring.root(), Buffer.alloc(0), "morndo-record-hmac", 32));
-    return createHmac("sha256", this.#hmac).update(text).digest("hex");
+    return createHmac("sha256", this.#hmac).update(purpose === undefined ? text : `${purpose}\0${text}`).digest("hex");
   }
 }

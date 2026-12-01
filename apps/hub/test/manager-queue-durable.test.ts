@@ -107,7 +107,8 @@ describe("the manager queue keeps a re-send", () => {
     expect(row.state).toBe("delivered");
     expect(row.body).toBeNull();
     expect(row.body_len).toBe(text.length);
-    expect(row.body_digest).toBe(createHash("sha256").update(text).digest("hex"));
+    expect(row.body_digest).toBe(world.store.seals.hmac(text, "delivered"));         // keyed: a copy cannot confirm a guessed text
+    expect(row.body_digest).not.toBe(createHash("sha256").update(text).digest("hex"));
     expect(JSON.stringify(row)).not.toContain(text);
     world.close();
   });
