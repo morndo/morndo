@@ -29,7 +29,7 @@ export type CoreRelay = {
   repeats(sessionId: string): number[];
   notices(method: string): Record<string, unknown>[];
   initialize(ms?: number): Promise<Reply | null>;
-  call(method: string, params: Record<string, unknown>, o?: { id?: number; ms?: number }): Promise<Reply | null>;
+  call(method: string, params: Record<string, unknown>, o?: { id?: number; key?: string; ms?: number }): Promise<Reply | null>;
   subscribe(sessionId: string, fromSeq?: number, ms?: number): Promise<Reply | null>;
   raw(frame: unknown): void;
   waitFor<T>(f: () => T | null | undefined | false, ms?: number): Promise<T | null>;
@@ -236,7 +236,8 @@ export function openCoreRelay(base: string, o: { path?: string; headers?: Record
       },
       call(method, params, c = {}) {
         const id = c.id ?? nextId++;
-        return ask(id, method, params, c.ms ?? 8000, null);
+        const args = c.key === undefined ? params : { ...params, idempotencyKey: c.key };
+        return ask(id, method, args, c.ms ?? 8000, null);
       },
       subscribe(sessionId, fromSeq, ms = 8000) {
         const id = nextId++;

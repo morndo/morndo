@@ -12,10 +12,10 @@ enum LaneSignal: Sendable {
 }
 
 protocol LaneRelay: Sendable {
-    func call(_ method: String, params: Data) async throws -> Data
     /// A call with whether the person made it: one the terminal made by itself (its answer to a query, a focus report)
-    /// never opens the passkey sheet.
-    func call(_ method: String, params: Data, byPerson: Bool) async throws -> Data
+    /// never opens the passkey sheet. A key identifies the same operation across relay connections.
+    func call(_ method: String, params: Data, key: String?, byPerson: Bool) async throws -> Data
+    func sendNewMessage(_ params: SessionAPI.SendParams, key: String) async throws -> Data
     /// The passkey check through the system sheet, which a lane that waits for one asks for when the person presses its
     /// button. Throws `HubFailure.stepUp` when it did not happen.
     func confirmStepUp() async throws
@@ -25,16 +25,16 @@ protocol LaneRelay: Sendable {
 extension LaneRelay {
     func confirmStepUp() async throws { throw HubFailure.stepUp(.failed) }
 
-    func call(_ method: String, params: Data, byPerson: Bool) async throws -> Data { try await call(method, params: params) }
-}
-
-extension LaneRelay {
-    func call(_ method: String, _ params: some Encodable & Sendable) async throws -> Data {
-        try await call(method, params: JSONEncoder().encode(params))
+    func sendNewMessage(_ params: SessionAPI.SendParams, key: String) async throws -> Data {
+        try await call("session.send", params, key: key)
     }
 
-    func call(_ method: String, _ params: some Encodable & Sendable, byPerson: Bool) async throws -> Data {
-        try await call(method, params: JSONEncoder().encode(params), byPerson: byPerson)
+    func call(_ method: String, params: Data, byPerson: Bool = true) async throws -> Data {
+        try await call(method, params: params, key: nil, byPerson: byPerson)
+    }
+
+    func call(_ method: String, _ params: some Encodable & Sendable, key: String? = nil, byPerson: Bool = true) async throws -> Data {
+        try await call(method, params: JSONEncoder().encode(params), key: key, byPerson: byPerson)
     }
 }
 
@@ -48,8 +48,12 @@ struct CoreLaneRelay: LaneRelay {
         bridge.relay = relay
     }
 
-    func call(_ method: String, params: Data) async throws -> Data {
-        try await relay.call(method: method, params: params)
+    func call(_ method: String, params: Data, key: String?, byPerson: Bool) async throws -> Data {
+        try await relay.call(method: method, params: params, key: key)
+    }
+
+    func sendNewMessage(_ params: SessionAPI.SendParams, key: String) async throws -> Data {
+        try await relay.callNewSend(params: JSONEncoder().encode(params), key: key)
     }
 
     func close() { relay.close() }

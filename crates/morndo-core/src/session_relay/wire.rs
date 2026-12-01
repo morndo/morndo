@@ -27,6 +27,7 @@ pub(super) struct Wire {
     socket: Socket,
     bearer: Weak<Bearer>,
     pub(super) pending: HashMap<u64, Pending>,
+    pub(super) keyed_calls: bool,
     next_id: u64,
 }
 
@@ -36,6 +37,7 @@ impl Wire {
             socket,
             bearer,
             pending: HashMap::new(),
+            keyed_calls: false,
             next_id: 1,
         }
     }
@@ -141,12 +143,23 @@ pub(super) async fn connect(hub: &Config, path: &str) -> Result<Wire, SessionRel
                         return Err(SessionRelayError::InvalidResponse);
                     }
                     let result = Fields::parse(wire.result(&value)?)?;
-                    if result
-                        .text("protocolVersion")
-                        .is_none_or(|version| version.split('.').next() != Some("1"))
-                    {
+                    let version = result.text("protocolVersion").unwrap_or_default();
+                    let mut version = version.split('.');
+                    if version.next() != Some("1") {
                         return Err(SessionRelayError::InvalidResponse);
                     }
+                    // The stand-in forwards the daemon's initialize response and request params directly.
+                    let daemon_keys = version
+                        .next()
+                        .and_then(|minor| minor.parse::<u64>().ok())
+                        .is_some_and(|minor| minor >= 5)
+                        && result
+                            .raw("server")
+                            .and_then(|server| Fields::parse(server).ok())
+                            .and_then(|server| server.text("name"))
+                            .as_deref()
+                            == Some("morndo-sessiond");
+                    wire.keyed_calls = result.raw("idempotencyKeys") == Some("true") || daemon_keys;
                     return Ok(wire);
                 }
                 Message::Ping(_) => wire.flush().await?,
