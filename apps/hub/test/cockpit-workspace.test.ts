@@ -20,7 +20,7 @@ describe("cockpit workspace", () => {
   it("serves module dev, the ink theme and the contract defaults", async () => {
     const view = await workspace("North Annex");
     expect(view.module.id).toBe("dev");
-    expect(view.modules.map(module => module.id)).toEqual(["dev"]);
+    expect(view.modules.map(({ id, here }) => ({ id, here }))).toEqual([{ id: "gtm", here: false }, { id: "dev", here: true }]);
     // Ink with no glass is the contract's effective glass of 25. Strength and the layout widths only have to sit in
     // the schema's range: the fixture's numbers are a demo.
     expect(view.workspace.theme).toMatchObject({ id: "ink", name: "Ink", glass: null, effectiveGlass: 25 });

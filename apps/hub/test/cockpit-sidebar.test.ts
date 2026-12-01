@@ -47,6 +47,19 @@ describe("cockpit sidebar", () => {
     expect(view.managerLanes.map(lane => lane.title).sort()).toEqual([...words.keys()].sort());
   });
 
+  it("groups a placed lane under its project", async () => {
+    const hub = extra = await startInProcessHub({ observation: live().observation });
+    const ownerCookie = await signedCookie(hub);
+    const token = hub.agents.issue("sample-manager", "manager").secret;
+    const headers = { authorization: `Bearer ${token}` };
+    expect((await hub.post("/api/agent/topics", { name: "Sample project", module: "dev" }, headers)).status).toBe(201);
+    expect((await hub.post("/api/agent/lanes/builder/topic", { topicId: "sample-project" }, headers)).status).toBe(200);
+    const got = await readCockpit(hub, "/api/cockpit/sidebar", ownerCookie);
+    const view = expectContract<SidebarView>("SidebarView", got.status, got.body);
+    expect(view.groups).toMatchObject([{ id: "sample-project", lanes: [{ title: "builder" }], stateWord: "Working" }]);
+    expect(view.managerLanes.map(lane => lane.title)).not.toContain("builder");
+  });
+
   it("gives each lane a cockpit id inside the id pattern", async () => {
     const workers = live().observation.snapshot().workers;
     expect(workers.every(worker => worker.id.includes("."))).toBe(true);
