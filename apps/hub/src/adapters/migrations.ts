@@ -417,10 +417,13 @@ export const MIGRATIONS: readonly Migration[] = [
     // Their text and samples are sealed values (record-seal.ts). The comment and delivery columns keep their names: sealed
     // values are text, and a build that does not know the new tables ignores them. The guard that keeps the lines append-only
     // is a trigger, which the additive lint does not allow in a migration: the Store makes it at every start (store.ts).
+    // `sealed` marks, per row, that its text is sealed (comments, their messages, pending deliveries): 0 by default, which an
+    // older build that inserts a row and does not know the column leaves in place, so every start seals what it finds at 0.
     version: 36,
     name: "the record: lines, seen marks, sealed comment text",
     compat: "additive",
-    up: db => db.exec(`
+    up: db => {
+      db.exec(`
       CREATE TABLE IF NOT EXISTS record_entries (
         seq INTEGER PRIMARY KEY,
         id TEXT NOT NULL UNIQUE,
@@ -450,7 +453,11 @@ export const MIGRATIONS: readonly Migration[] = [
         at INTEGER NOT NULL,
         PRIMARY KEY (person, target)
       );
-    `),
+    `);
+      for (const table of ["cockpit_comments", "cockpit_comment_messages", "manager_deliveries"]) {
+        if (!hasColumn(db, table, "sealed")) db.exec(`ALTER TABLE ${table} ADD COLUMN sealed INTEGER NOT NULL DEFAULT 0`);
+      }
+    },
   },
 ];
 

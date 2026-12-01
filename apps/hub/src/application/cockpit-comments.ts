@@ -324,15 +324,15 @@ export class CockpitComments {
       source_hash: source === undefined ? null : hash(source),
     };
     this.#options.store.db.prepare(`
-      INSERT INTO cockpit_comments (id, page_key, body, worker_id, worker_name, source_hash)
-      VALUES (@id, @page_key, @body, @worker_id, @worker_name, @source_hash)
+      INSERT INTO cockpit_comments (id, page_key, body, worker_id, worker_name, source_hash, sealed)
+      VALUES (@id, @page_key, @body, @worker_id, @worker_name, @source_hash, 1)
     `).run({ ...row, page_key: commentPageKey(page) });
     return row;
   }
 
   #append(id: string, author: Actor, at: number, text: string): CommentMessage {
     const message = { id: `cm-${randomUUID()}`, author, at: new Date(at).toISOString(), text };
-    this.#options.store.db.prepare("INSERT INTO cockpit_comment_messages (id, comment_id, body) VALUES (?, ?, ?)")
+    this.#options.store.db.prepare("INSERT INTO cockpit_comment_messages (id, comment_id, body, sealed) VALUES (?, ?, ?, 1)")
       .run(message.id, id, sealMessage(JSON.stringify(message), message.id, this.#options.store.seals));
     return message;
   }

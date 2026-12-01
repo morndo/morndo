@@ -3,12 +3,12 @@
 // directory, so the updater's backups and any copy of the data carry no readable text. `{ current, keys: { id: base64 } }`:
 // a rotation adds a key and old keys stay to open old values. A key is never put into a log line or an error.
 import { randomBytes } from "node:crypto";
-import { chmodSync, closeSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, fchmodSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { log } from "./log.ts";
 
-type KeyringFile = { current: string; keys: Record<string, string> };
+export type KeyringFile = { current: string; keys: Record<string, string> };
 const newId = () => `k${randomBytes(6).toString("hex")}`;       // no "." in it: a sealed value is split on dots
 
 export class KeyNotFound extends Error {
@@ -61,7 +61,7 @@ export class Keyring {
     const id = newId();
     this.#keys.set(id, randomBytes(32));
     this.#current = id;
-    if (this.path) writeAtomically(this.path, this.#file());
+    if (this.path) writeKeyringAtomically(this.path, this.#file(), fileMode(this.path));
     return id;
   }
 
@@ -86,16 +86,36 @@ function accountHome(): string {
   try { return userInfo().homedir; } catch { return homedir(); }
 }
 
-function writeAtomically(path: string, file: KeyringFile): void {
+/** Writes the keyring whole to a file of its own and renames it into place, with `mode` (the file's own when it is replaced). */
+export function writeKeyringAtomically(path: string, file: KeyringFile, mode: number = 0o600): void {
   const tmp = `${path}.${process.pid}.tmp`;
-  const fd = openSync(tmp, "w", 0o600);
+  const fd = openSync(tmp, "w", mode);
   try {
+    fchmodSync(fd, mode);
     writeSync(fd, `${JSON.stringify(file)}\n`);
     fsyncSync(fd);
   } finally {
     closeSync(fd);
   }
-  renameSync(tmp, path);
+  try { renameSync(tmp, path); } catch (e) { try { unlinkSync(tmp); } catch { /* gone */ } throw e; }
+}
+
+/** The mode a keyring file has now (0600 when it is not there). */
+export function fileMode(path: string): number {
+  try { return statSync(path).mode & 0o777; } catch { return 0o600; }
+}
+
+/** Reads and checks a keyring file: an error that names the path and nothing else when it is not one. */
+export function readKeyringFile(path: string): KeyringFile {
+  try {
+    const file = JSON.parse(readFileSync(path, "utf8")) as KeyringFile;
+    const ok = typeof file.current === "string" && file.keys && typeof file.keys === "object" && file.current in file.keys
+      && Object.values(file.keys).every(k => typeof k === "string" && Buffer.from(k, "base64").length === 32);
+    if (!ok) throw new Error("not a keyring");
+    return file;
+  } catch {
+    throw new Error(`the keyring ${path} cannot be read`);
+  }
 }
 
 /** Makes the file only if there is none, with its content whole from the first moment a reader can see it: written to a
@@ -120,11 +140,30 @@ function createExclusively(path: string, file: KeyringFile): boolean {
   }
 }
 
-/** A folder others can read is narrowed to 0700, with one warning that names it (a folder we do not own is left alone). */
+/** A test run never opens the real keyring. A run is told by the process's own environment as well as by the one passed in: an
+ * in-process call with an environment of its own is still a test. */
+export function refuseRealKeyringInTests(path: string, env: NodeJS.ProcessEnv, realHome?: string): void {
+  if ((env.VITEST || process.env.VITEST) && path === join(realHome ?? accountHome(), ".config", "morndo", "record-keys.json")) {
+    throw new Error("a test must not open the real keyring: set MORNDO_RECORD_KEYS to a file in the test's own temporary folder");
+  }
+}
+
+/** The folder the hub keeps its own files in, `.config/morndo`: the only existing folder the hub narrows. Any other folder
+ * (`MORNDO_RECORD_KEYS` may name a file in $HOME) is not the hub's to change. */
+const hubsOwn = (folder: string): boolean => basename(folder) === "morndo" && basename(dirname(folder)) === ".config";
+
+/** A folder others can read is narrowed to 0700, with one warning that names it, when it is the hub's own `.config/morndo` (a
+ * folder this call makes is made 0700 at once). Any other folder, and any folder we do not own, keeps its mode: the folder
+ * is warned about and left. */
 function narrowFolder(folder: string, warn: (line: string) => void): void {
   let stat;
   try { stat = statSync(folder); } catch { return; }
-  if ((stat.mode & 0o077) === 0 || (typeof process.getuid === "function" && stat.uid !== process.getuid())) return;
+  if ((stat.mode & 0o077) === 0) return;
+  if (!hubsOwn(folder)) {
+    warn(`the keyring's folder ${folder} can be read by others, and the hub did not make it, so its mode is left as it is; keep the keyring in a folder of its own, or narrow it yourself`);
+    return;
+  }
+  if (typeof process.getuid === "function" && stat.uid !== process.getuid()) return;
   try {
     chmodSync(folder, 0o700);
     warn(`the keyring's folder ${folder} could be read by others; its mode is now 0700`);
@@ -144,9 +183,7 @@ export function openKeyring(o: { path?: string; env?: NodeJS.ProcessEnv; home?: 
   const env = o.env ?? process.env;
   const path = o.path ?? keyringPath(env, o.home);
   const warn = o.warn ?? ((line: string) => log.warn(line));
-  if (env.VITEST && path === join(o.realHome ?? accountHome(), ".config", "morndo", "record-keys.json")) {
-    throw new Error("a test must not open the real keyring: set MORNDO_RECORD_KEYS to a file in the test's own temporary folder");
-  }
+  refuseRealKeyringInTests(path, env, o.realHome);
   const folder = dirname(path);
   if (!existsSync(path)) {
     if (o.create === false) throw new KeyringMissing(path);
@@ -166,14 +203,6 @@ export function openKeyring(o: { path?: string; env?: NodeJS.ProcessEnv; home?: 
     chmodSync(path, 0o600);
     warn(`the keyring ${path} could be read by others; its mode is now 0600`);
   }
-  let file: KeyringFile;
-  try {
-    file = JSON.parse(readFileSync(path, "utf8")) as KeyringFile;
-    const ok = typeof file.current === "string" && file.keys && typeof file.keys === "object" && file.current in file.keys
-      && Object.values(file.keys).every(k => typeof k === "string" && Buffer.from(k, "base64").length === 32);
-    if (!ok) throw new Error("not a keyring");
-  } catch {
-    throw new Error(`the keyring ${path} cannot be read`);
-  }
+  const file = readKeyringFile(path);
   return Keyring.from(path, false, file);
 }

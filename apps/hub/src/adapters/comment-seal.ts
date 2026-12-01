@@ -38,15 +38,3 @@ export function openMessage(body: string, id: string, seals: Sealer): string {
   if (typeof message.text === "string") message.text = seals.reveal(message.text, MESSAGE(id));
   return JSON.stringify(message);
 }
-
-/** For the one-time pass over rows an earlier build wrote: the same, except that a value that already opens in its place
- * (a row an unreleased build sealed) is left as it is. Authenticated, never guessed from the text's form. */
-export function sealEarlierHead(body: string, id: string, seals: Sealer): string {
-  const head = JSON.parse(body) as Head;
-  const words = head.target?.kind === "words" ? head.target.words : undefined;
-  return words && typeof words.quote === "string" && seals.opens(words.quote, HEAD(id)) ? body : sealHead(body, id, seals);
-}
-export function sealEarlierMessage(body: string, id: string, seals: Sealer): string {
-  const message = JSON.parse(body) as Message;
-  return typeof message.text === "string" && seals.opens(message.text, MESSAGE(id)) ? body : sealMessage(body, id, seals);
-}

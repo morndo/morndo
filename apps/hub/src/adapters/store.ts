@@ -8,7 +8,7 @@ import { log } from "./log.ts";
 import { migrate } from "./migrations.ts";
 import { Keyring } from "./record-keys.ts";
 import { SealError, Sealer } from "./record-seal.ts";
-import { sealEarlierHead, sealEarlierMessage } from "./comment-seal.ts";
+import { sealHead, sealMessage } from "./comment-seal.ts";
 import { FINAL_DELIVERY_STATES, type DeliveryState } from "@morndo/protocol";
 import {
   endpointId, pairingTokenId, sessionId, REF_STATES, START_RECORD_HOLD_MS, RECORD_CONFLICT_MS,
@@ -151,7 +151,7 @@ function fileIdentity(path: string): string {
 const inodeOf = (identity: string): string => identity.slice(identity.lastIndexOf(":") + 1);
 
 const SEALED_MARK = "record.sealed-earlier-rows";      // the one-time sealing of an earlier build's rows is done
-const VACUUMED_MARK = "record.vacuumed";               // and the file rewritten, so free pages hold none of their text
+const VACUUM_DUE = "record.vacuum-due";                // text was blanked and the file is not yet rewritten, so free pages may hold it
 const KEY_IDS = "record.key-ids";                      // the ids of the keys the sealed values name
 const memory = new Map<string, Keyring>();
 function memoryKeys(dataDir: string): Keyring {
@@ -200,7 +200,7 @@ export class Store {
       this.learnKeyIds();
       const missing = this.keyIdsInUse().filter(id => !keys.has(id));
       this.keyringLost = keys.path !== null && missing.length > 0;
-      if (this.keyringLost) log.warn(`the keyring ${keys.path} is missing a key its sealed text needs: this start uses ${keys.created ? "a new key" : "the keys it has"}; the old text reads as sealed with a key this hub does not have until the old keyring is put back at ${keys.path}`);
+      if (this.keyringLost) log.warn(`the keyring ${keys.path} is missing a key its sealed text needs: this start uses ${keys.created ? "a new key" : "the keys it has"}; the old text reads as sealed with a key this hub does not have until the old keys are added: run "morndo keyring add <the old keyring file>" on this machine, then restart the hub (the old file must not overwrite ${keys.path}: text sealed since is under the new key)`);
       this.guardRecord();
       this.sealEarlierRows(fresh);
       this.mendStateChangedAt();
@@ -233,6 +233,12 @@ CREATE TRIGGER IF NOT EXISTS record_entries_no_rewrite BEFORE UPDATE ON record_e
         BEGIN SELECT RAISE(ABORT, 'record_entries is append-only: only undone changes'); END;
 CREATE TRIGGER IF NOT EXISTS record_entries_no_delete BEFORE DELETE ON record_entries
         BEGIN SELECT RAISE(ABORT, 'record_entries is append-only: nothing is dropped'); END;
+-- A delivery's text rewritten by a build that does not know \`sealed\` (a retry after a rollback) leaves the flag as it was; this build
+-- flips it between 1 and 2 whenever it writes the text, so a text written without that flip is marked unsealed (0) and the
+-- next start seals it. Any value but 0 means sealed.
+CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF body ON manager_deliveries
+        WHEN NEW.body IS NOT NULL AND NEW.body IS NOT OLD.body AND NEW.sealed = OLD.sealed
+        BEGIN UPDATE manager_deliveries SET sealed = 0 WHERE delivery_id = NEW.delivery_id; END;
     `);
   }
 
@@ -248,56 +254,69 @@ CREATE TRIGGER IF NOT EXISTS record_entries_no_delete BEFORE DELETE ON record_en
     if (ids.size > 0) this.saveSetting(KEY_IDS, [...ids]);
   }
 
-  // Rows an earlier build wrote in the clear (comment text, a comment's quote, pending delivery text) are sealed, once, and
-  // the plaintext blanked. Nothing here decides "already sealed" from what a text looks like: the pass is guarded by its own
-  // marker, and every new value is sealed when it is written. A value that already opens in its place (one an unreleased build
-  // sealed) is left as it is. The earlier build's plain sha256 hashes (the reply dedupe, a saved comment command, a delivered
-  // message's digest) are kept as HMACs of themselves (Sealer.earlier). After that the file is rewritten once (VACUUM), so
-  // text an earlier build had freed is not left in its free pages, and the log is truncated (H37). A database this build made
-  // never held plaintext: it only gets the markers.
+  // Rows a build before this one wrote in the clear (comment text, a comment's quote, pending delivery text) are sealed, and the
+  // plaintext blanked, at every start. Whether a row is sealed is the row's own `sealed` flag (0 until sealed; a build that
+  // does not know the column inserts at 0, so a rollback's writes are found), never a guess from how its text looks: every
+  // value this build writes is sealed on the way in with the flag set. The earlier build's plain sha256 hashes (the reply dedupe,
+  // a saved comment command) are kept as HMACs of themselves (Sealer.earlier; a hash already kept has its own tag), and a
+  // delivered message's digest once. When the pass blanked text the file is rewritten (VACUUM), so text an earlier build had
+  // freed is not left in its free pages, and the log is truncated (H37): a start that stopped between the two finishes it. A
+  // database this build made, and one that never held the text (v0.4.0's), is not rewritten.
   private sealEarlierRows(fresh: boolean): void {
     const db = this.db;
     const seals = this.seals;
-    if (fresh) { this.saveSetting(SEALED_MARK, true); this.saveSetting(VACUUMED_MARK, true); return; }
-    if (this.setting<boolean>(SEALED_MARK) !== true) {
-      const work: (() => void)[] = [];
-      const head = db.prepare("UPDATE cockpit_comments SET body = ? WHERE id = ?");
-      for (const r of db.prepare("SELECT id, body FROM cockpit_comments").all() as { id: string; body: string }[]) {
-        const sealed = sealEarlierHead(r.body, r.id, seals);
-        if (sealed !== r.body) work.push(() => head.run(sealed, r.id));
-      }
-      const message = db.prepare("UPDATE cockpit_comment_messages SET body = ? WHERE id = ?");
-      for (const r of db.prepare("SELECT id, body FROM cockpit_comment_messages").all() as { id: string; body: string }[]) {
-        const sealed = sealEarlierMessage(r.body, r.id, seals);
-        if (sealed !== r.body) work.push(() => message.run(sealed, r.id));
-      }
-      const delivery = db.prepare("UPDATE manager_deliveries SET body = ? WHERE delivery_id = ?");
-      for (const r of db.prepare("SELECT delivery_id, body FROM manager_deliveries WHERE body IS NOT NULL").all() as { delivery_id: string; body: string }[]) {
-        if (!seals.opens(r.body, deliveryContext(r.delivery_id))) work.push(() => delivery.run(seals.seal(r.body, deliveryContext(r.delivery_id)), r.delivery_id));
-      }
-      const keep = (table: string, column: string, where: string) => {
-        const rows = db.prepare(`SELECT rowid AS id, ${column} AS value FROM ${table} WHERE ${column} IS NOT NULL AND ${where}`).all() as { id: number; value: string }[];
-        const update = db.prepare(`UPDATE ${table} SET ${column} = ? WHERE rowid = ?`);
-        for (const r of rows) work.push(() => update.run(seals.earlier(r.value), r.id));
-      };
-      keep("cockpit_comment_replies", "fingerprint", "fingerprint NOT LIKE 'm1:%' AND fingerprint NOT LIKE 'l1:%'");
-      keep("cockpit_comment_commands", "fingerprint", "fingerprint NOT LIKE 'm1:%' AND fingerprint NOT LIKE 'l1:%'");
+    if (fresh) { this.saveSetting(SEALED_MARK, true); return; }
+    const work: (() => void)[] = [];
+    let blanked = false;
+    const rows = <T>(sql: string) => db.prepare(sql).all() as T[];
+    const head = db.prepare("UPDATE cockpit_comments SET body = ?, sealed = 1 WHERE id = ?");
+    for (const r of rows<{ id: string; body: string }>("SELECT id, body FROM cockpit_comments WHERE sealed = 0")) {
+      const sealed = sealHead(r.body, r.id, seals);
+      if (sealed !== r.body) blanked = true;
+      work.push(() => head.run(sealed, r.id));
+    }
+    const message = db.prepare("UPDATE cockpit_comment_messages SET body = ?, sealed = 1 WHERE id = ?");
+    for (const r of rows<{ id: string; body: string }>("SELECT id, body FROM cockpit_comment_messages WHERE sealed = 0")) {
+      const sealed = sealMessage(r.body, r.id, seals);
+      if (sealed !== r.body) blanked = true;
+      work.push(() => message.run(sealed, r.id));
+    }
+    const delivery = db.prepare("UPDATE manager_deliveries SET body = ?, sealed = 1 WHERE delivery_id = ?");
+    for (const r of rows<{ delivery_id: string; body: string | null }>("SELECT delivery_id, body FROM manager_deliveries WHERE sealed = 0")) {
+      blanked = true;                                    // even a row whose text an earlier build already cleared: its pages may still hold it
+      work.push(() => delivery.run(r.body === null ? null : seals.seal(r.body, deliveryContext(r.delivery_id)), r.delivery_id));
+    }
+    const keep = (table: string, column: string, where: string) => {
+      const found = rows<{ id: number; value: string }>(`SELECT rowid AS id, ${column} AS value FROM ${table} WHERE ${column} IS NOT NULL AND ${where}`);
+      const update = db.prepare(`UPDATE ${table} SET ${column} = ? WHERE rowid = ?`);
+      for (const r of found) work.push(() => update.run(seals.earlier(r.value), r.id));
+    };
+    keep("cockpit_comment_replies", "fingerprint", "fingerprint NOT LIKE 'm1:%' AND fingerprint NOT LIKE 'l1:%'");
+    keep("cockpit_comment_commands", "fingerprint", "fingerprint NOT LIKE 'm1:%' AND fingerprint NOT LIKE 'l1:%'");
+    const digestsDone = this.setting<boolean>(SEALED_MARK) === true;
+    if (!digestsDone) {
       const digest = db.prepare("UPDATE manager_deliveries SET body_digest = ? WHERE delivery_id = ?");
-      for (const r of db.prepare("SELECT delivery_id, body_digest FROM manager_deliveries WHERE body_digest IS NOT NULL").all() as { delivery_id: string; body_digest: string }[]) {
+      for (const r of rows<{ delivery_id: string; body_digest: string }>("SELECT delivery_id, body_digest FROM manager_deliveries WHERE body_digest IS NOT NULL")) {
         work.push(() => digest.run(seals.hmac(r.body_digest, "earlier"), r.delivery_id));
       }
+    }
+    if (work.length > 0 || !digestsDone) {
       const secure = db.pragma("secure_delete", { simple: true }) as number;
       db.pragma("secure_delete = ON");
       try {
-        db.transaction(() => { for (const f of work) f(); this.saveSetting(SEALED_MARK, true); }).immediate();
+        db.transaction(() => {
+          for (const f of work) f();
+          if (blanked) this.saveSetting(VACUUM_DUE, true);
+          if (!digestsDone) this.saveSetting(SEALED_MARK, true);
+        }).immediate();
       } finally {
         db.pragma(`secure_delete = ${secure}`);
       }
     }
-    if (this.setting<boolean>(VACUUMED_MARK) !== true) {
+    if (this.setting<boolean>(VACUUM_DUE) === true) {
       db.exec("VACUUM");                                 // rewrites every page: free pages hold no earlier text afterwards
       db.pragma("wal_checkpoint(TRUNCATE)");
-      this.saveSetting(VACUUMED_MARK, true);
+      this.saveSetting(VACUUM_DUE, false);
     }
   }
 
@@ -403,13 +422,13 @@ CREATE TRIGGER IF NOT EXISTS record_entries_no_delete BEFORE DELETE ON record_en
   // changes nothing: the row of its first attempt stands.
   saveManagerDelivery(r: ManagerDeliveryRow) {
     // ON CONFLICT, not OR IGNORE: that would also swallow a CHECK on a kind or a state this table doesn't know.
-    this.db.prepare(`INSERT INTO manager_deliveries (delivery_id, kind, escalation_id, ask, choice, endpoint_id, session_id, request_id, queued_at, state, updated_at, body, retry, ttl_ms, comment_target)
-      VALUES (@deliveryId, @kind, @escalationId, @ask, @choice, @endpointId, @sessionId, @requestId, @queuedAt, @state, @updatedAt, @body, @retry, @ttlMs, @commentTarget)
+    this.db.prepare(`INSERT INTO manager_deliveries (delivery_id, kind, escalation_id, ask, choice, endpoint_id, session_id, request_id, queued_at, state, updated_at, body, retry, ttl_ms, comment_target, sealed)
+      VALUES (@deliveryId, @kind, @escalationId, @ask, @choice, @endpointId, @sessionId, @requestId, @queuedAt, @state, @updatedAt, @body, @retry, @ttlMs, @commentTarget, 1)
       ON CONFLICT(delivery_id) DO NOTHING`).run({ ...r, body: r.body == null ? null : this.seals.seal(r.body, deliveryContext(r.deliveryId)), retry: r.retry ?? null, ttlMs: r.ttlMs ?? null, commentTarget: r.commentTarget ?? null });
   }
   // What a later process needs to send this id again, or to know the session already has it.
   setManagerDeliveryRetry(id: string, retry: ManagerRetry | null, body: string | null, ttlMs: number | null) {
-    this.db.prepare("UPDATE manager_deliveries SET body = ?, retry = ?, ttl_ms = ? WHERE delivery_id = ?").run(body == null ? null : this.seals.seal(body, deliveryContext(id)), retry, ttlMs, id);
+    this.db.prepare("UPDATE manager_deliveries SET body = ?, retry = ?, ttl_ms = ?, sealed = CASE sealed WHEN 1 THEN 2 ELSE 1 END WHERE delivery_id = ?").run(body == null ? null : this.seals.seal(body, deliveryContext(id)), retry, ttlMs, id);
   }
   bindManagerComment(id: string, target: string): void {
     this.db.prepare("UPDATE manager_deliveries SET comment_target = ? WHERE delivery_id = ? AND comment_target = 'unbound'").run(target, id);

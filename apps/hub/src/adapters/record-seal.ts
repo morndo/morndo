@@ -63,11 +63,6 @@ export class Sealer {
     try { return this.open(value, ctx); } catch (e) { if (e instanceof SealError) return SEALED_NOTICE; throw e; }
   }
 
-  /** Whether `value` opens in this place: authenticated, never guessed from its form. */
-  opens(value: string, ctx: SealContext): boolean {
-    try { this.open(value, ctx); return true; } catch (e) { if (e instanceof SealError) return false; throw e; }
-  }
-
   /** How an earlier build's plain sha256 (hex) is kept: as the HMAC of that hash, tagged `l1:`. A value recognised by its hash
    * stays recognised (the same claim hashed the old way finds it), and a copy cannot confirm a guess from it. */
   earlier(plainHex: string): string { return `l1:${this.hmac(plainHex, "earlier")}`; }

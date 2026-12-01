@@ -6,6 +6,8 @@ import { DEFAULT_PUSH_CONTACT, engineSessionsOk, fleetSocketOk, isPushContact, l
 import { Store, type SignInAudit } from "./adapters/store.ts";
 import { KeyringMissing, openKeyring } from "./adapters/record-keys.ts";
 import { raiseKeyringMissing } from "./application/record-keyring-alert.ts";
+import { lateAlertPush } from "./application/alert-push.ts";
+import { runKeyring } from "./console/keyring.ts";
 import { GithubChecks } from "./adapters/github-checks.ts";
 import { readTokenFile } from "./adapters/token-file.ts";
 import { DatabaseFromFuture } from "./adapters/migrations.ts";
@@ -97,6 +99,8 @@ const HELP = `morndo: your agents, on your phone.
                           a token for the manager's lane, or one the worker lanes share (shown once)
   morndo agent-token list
   morndo agent-token revoke <id>
+  morndo keyring add <old keyring file>
+                          add the keys of an old record keyring to the hub's (never replaces it; morndo keyring --help)
   morndo memory list [--scope S] [--pending] [--all]
                           what the lanes learned (Memory); also show <id>, approve <id>, invalidate <id> --reason R,
                           import --dir D --scope S [--label L] [--procedure FILE]..., sync (morndo memory --help)
@@ -128,6 +132,8 @@ const crash = exitOnCrash(log);
 // `morndo lanes` (fleet-clients §9.2) runs before the hub's settings and database are read: it needs neither, and runs
 // on a machine with no hub. Every line it writes is out before the exit (console/lanes.ts processIo).
 if (process.argv[2] === "lanes") await exitAfterOutput(await runLanes(process.argv.slice(3), processIo()));
+// `morndo keyring add <old file>` mends a lost record keyring (ADR-0047): it reads two files and needs no hub, settings or database.
+if (process.argv[2] === "keyring") await exitAfterOutput(runKeyring(process.argv.slice(3), { out: t => process.stdout.write(t), err: t => process.stderr.write(t) }));
 // `morndo job …` (ADR-0017) runs the node-agent's job program here too, before the hub's settings and database are read: it needs neither.
 if (process.argv[2] === "job") await exitAfterOutput(await runJobProgram(process.argv.slice(3)));
 // `serve`, `pair`, `devices`, `revoke` and `agent-token` answer `--help` here too, before settings and the database
@@ -144,10 +150,13 @@ if (process.argv[2] === "update" || process.argv[2] === "doctor" || process.argv
 const auditArgs = process.argv[2] === "audit" ? parseAuditArgs(process.argv.slice(3)) : null;
 if (auditArgs?.kind === "help") { process.stdout.write(`${AUDIT_USAGE}\n`); await exitAfterOutput(0); }
 if (auditArgs?.kind === "refused") { process.stderr.write(`morndo audit: ${auditArgs.why} ${AUDIT_SYNOPSIS}\n`); await exitAfterOutput(2); }
-// A word that is none of the hub's commands prints the usage and opens nothing: no database is made and no keyring is needed for it.
+// A word that is none of the hub's commands prints the usage and opens nothing: no database is made and no keyring is needed
+// for it. Asked for (`help`, `--help`, `-h`) the usage is on stdout and the exit 0; any other word is a usage error: the usage
+// on stderr and exit 2, as every console command refuses.
 if (!["serve", "pair", "devices", "revoke", "audit", "agent-token", "memory"].includes(process.argv[2] ?? "serve")) {
-  process.stdout.write(`${HELP}\n`);
-  await exitAfterOutput(0);
+  if (["help", "--help", "-h"].includes(process.argv[2] ?? "")) { process.stdout.write(`${HELP}\n`); await exitAfterOutput(0); }
+  process.stderr.write(`morndo: unknown command "${process.argv[2]}".\n${HELP}\n`);
+  await exitAfterOutput(2);
 }
 const EXIT_CONFIG = 78;                                  // EX_CONFIG (sysexits.h): a setting or the data needs fixing, not a restart
 const EXIT_DATABASE_FROM_FUTURE = EXIT_CONFIG;          // see openStore below
@@ -232,9 +241,10 @@ switch (cmd) {
     const jobs = new JobsService();
     shutdown.onStop(() => jobs.close());
     // The fleet's alerts in the app; an urgent new one is a push (counts only), told once the notifications exist below.
-    let alertPush: (urgent: boolean) => void = () => {};
+    // An alert raised during the start (below) is held until then.
+    const alertPush = lateAlertPush();
     // A hub without a fleet has Alerts only when its own journal had a line it could not read (the start's, above).
-    const alerts = config.fleetSocket || reapplied.bad.length > 0 || store.keyringLost ? new AlertsService({ onNew: (_a, urgent) => alertPush(urgent) }) : null;
+    const alerts = config.fleetSocket || reapplied.bad.length > 0 || store.keyringLost ? new AlertsService({ onNew: (_a, urgent) => alertPush.push(urgent) }) : null;
     if (alerts !== null) raiseUnreadable(alerts, reapplied.bad, Date.now());
     // The keyring was missing while sealed text exists (H36): one alert, until the old keyring is put back.
     if (alerts !== null) raiseKeyringMissing(alerts, store, Date.now());
@@ -339,7 +349,7 @@ switch (cmd) {
       alerts: () => alerts?.urgentSince(reading.state().reads[SEEN_MARK] ?? 0) ?? 0,
     });
     shutdown.onStop(() => notifications.stop());
-    alertPush = urgent => notifications.alert(urgent);
+    alertPush.wire(urgent => notifications.alert(urgent));
     // ADR-0013: the Engines page, through the engine layer's CLI when MORNDO_ENGINES names it.
     const engines = config.enginesBin ? new EnginesService({ cli: enginesCli(config.enginesBin), store, policy: () => access.policy() }) : null;
     // The connections program, named like the engines CLI. A private home only, and never the engines program.

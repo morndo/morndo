@@ -3,7 +3,7 @@
 // The route and the topic.seen command come in a later slice; this is the service they will call.
 import type { Actor, ErrorCode, HistoryEntry, HistoryPage } from "@morndo/cockpit-api";
 import type { Store } from "../adapters/store.ts";
-import { SealError, type SealContext } from "../adapters/record-seal.ts";
+import { SEALED_NOTICE, SealError, type SealContext } from "../adapters/record-seal.ts";
 
 export type RecordKind = "topic.opened" | "topic.renamed" | "lane.filed" | "lane.moved" | "lane.stopped" | "lane.restarted"
   | "lane.removed" | "task.moved" | "access.granted" | "access.changed" | "access.ended" | "person.invited" | "person.joined";
@@ -108,12 +108,14 @@ export class RecordStore {
       day.entries.push(this.#entry(r, q.viewer, seals));
     });
     const oldest = db.prepare(`SELECT at FROM record_entries WHERE ${where} ORDER BY seq ASC LIMIT 1`).get(args) as { at: number } | undefined;
+    // `oldest` is read with the page's own filter: under a lane it is the lane's first line, not the topic's.
+    const sinceWords = lane !== null ? "everything on this lane since" : "everything since the topic began on";
     const last = shown.at(-1);
     return {
       ok: true,
       page: {
         seen: { at: seenAt === null ? null : new Date(seenAt).toISOString() }, shown: shown.length, newSince,
-        since: oldest ? `That is everything since the topic began on ${shortDate(oldest.at, zone, today.slice(0, 4))}.` : "", days,
+        since: oldest ? `That is ${sinceWords} ${shortDate(oldest.at, zone, today.slice(0, 4))}.` : "", days,
         nextCursor: more && last ? Buffer.from(`c${last.seq}`).toString("base64url") : null,
       },
     };
@@ -124,7 +126,7 @@ export class RecordStore {
     let samples: string[] = [];
     if (r.samples !== null) {
       try { samples = JSON.parse(seals.open(r.samples, ctx(r.id, "samples"))) as string[]; }
-      catch (e) { if (!(e instanceof SealError && e.reason === "no-key")) throw e; }          // sealed with a key this hub does not have
+      catch (e) { if (!(e instanceof SealError)) throw e; samples = [SEALED_NOTICE]; }        // a key this hub does not have, or a value changed or moved: the notice, never a failed page
     }
     const actor: Actor = {
       avatar: null, engine: null, id: r.actor_id, kind: r.actor_kind, name: r.actor_name,

@@ -56,7 +56,7 @@ export function alertWords(a: AlertWire): AlertWords {
       urgent: urgentAlert(a) };
     case "record_keyring_missing": return {
       title: "The hub's record keyring is missing",
-      detail: `The hub started with a new key because ${str(d.path, "its keyring file")} is gone. Text people wrote in comments and in the record reads "Sealed with a key this hub does not have" until the old file is put back there; then restart the hub.`,
+      detail: `The hub started with a new key because ${str(d.file, "its keyring file")} is gone. Text people wrote in comments and in the record reads "Sealed with a key this hub does not have" until the old keys are added: on the hub's machine run "morndo keyring add" with the old keyring file, then restart the hub. The old file must not overwrite the new one: text written since is sealed under the new key.`,
       urgent: urgentAlert(a) };
     case "lane_conflict": return {
       title: `Two windows are named ${str(d.name, "the same")}`,
