@@ -25,6 +25,29 @@ function killGroup(pid: number | undefined, signal: NodeJS.Signals) {
   catch { try { process.kill(pid, signal); } catch { /* already gone */ } }
 }
 
+function alive(pid: number): boolean {
+  try { process.kill(pid, 0); return true; } catch { return false; }
+}
+
+// A keeper calls setsid and outlives its daemon by design (ADR-0046), so ending the daemon alone leaves each session's
+// CLI and keeper writing into the suite's folders while the suite removes them. This stops every session, forced, and
+// waits (10 s at most) until each one's process has ended and every keeper has removed its socket from the run folder;
+// a process still there after that is killed.
+async function stopSessions(socketPath: string, runDir: string): Promise<void> {
+  let sessions: { sessionId?: unknown; pid?: unknown }[] = [];
+  try {
+    const listed = await rpc(socketPath, "session.list", {}) as { sessions?: unknown } | null;
+    if (Array.isArray(listed?.sessions)) sessions = listed.sessions as { sessionId?: unknown; pid?: unknown }[];
+  } catch { return; }
+  const ids = sessions.map(s => s.sessionId).filter((id): id is string => typeof id === "string");
+  await Promise.all(ids.map(sessionId => rpc(socketPath, "session.stop", { sessionId, force: true }).catch(() => undefined)));
+  const pids = sessions.map(s => s.pid).filter((pid): pid is number => typeof pid === "number" && pid > 1);
+  const keepers = () => { try { return readdirSync(runDir).filter(name => /^k-.+\.sock$/.test(name)).length; } catch { return 0; } };
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline && (pids.some(alive) || keepers() > 0)) await delay(50);
+  for (const pid of pids) if (alive(pid)) { try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ } }
+}
+
 function shellQuote(s: string): string {
   return `'${s.replaceAll("'", `'\\''`)}'`;
 }
@@ -268,6 +291,7 @@ export async function startRealSessiond(o: {
       const old = running.proc;
       running.proc = null;
       if (old && old.exitCode === null && !old.killed) {
+        await stopSessions(socketPath, socketDir);
         const gone = new Promise<void>(r => { old.once("exit", () => r()); setTimeout(r, 5000); });
         killGroup(old.pid, "SIGTERM");
         await gone;
