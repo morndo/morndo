@@ -89,7 +89,9 @@ fn a_batch_the_disk_refuses_is_held_answered_only_once_written_and_never_left_to
         .unwrap();
     client.wait_state(&sid, "idle", 20);
     let events = root.join("d/sessions").join(&sid).join("events.jsonl");
-    fault(&events, "short");
+    // only the record of the second send meets the fault, so no write the session still has from the first turn can
+    // reach it first: the session learns its record cannot be written from this send's own record
+    fault_when(&events, "short", "SCENARIO permission");
     // the permission request this send leads to must not be lost while the disk refuses the record
     let (tx, rx) = mpsc::channel();
     {
@@ -144,6 +146,68 @@ fn a_batch_the_disk_refuses_is_held_answered_only_once_written_and_never_left_to
         info["pendingActions"], 1,
         "the recovered session still has its request: {info}"
     );
+    let _ = client.call("session.stop", json!({"sessionId": sid, "force": true}));
+}
+
+#[test]
+fn a_send_that_arrives_once_the_record_cannot_be_written_is_refused_with_the_reason() {
+    let root = scratch("full-disk-refused");
+    let _cleanup = Cleanup(root.clone());
+    let cwd = work(&root);
+    let _daemon = start(&root);
+    let mut client = Client::connect(&root);
+    let sid = client.create_claude(&cwd, json!({}));
+    client
+        .call(
+            "session.send",
+            json!({"sessionId": sid, "text": "SCENARIO hello"}),
+        )
+        .unwrap();
+    client.wait_state(&sid, "idle", 20);
+    let events = root.join("d/sessions").join(&sid).join("events.jsonl");
+    fault_when(&events, "short", "SCENARIO permission");
+    // this send's record meets the fault: it is held, and the session knows why
+    let (tx, rx) = mpsc::channel();
+    {
+        let root = root.clone();
+        let sid = sid.clone();
+        std::thread::spawn(move || {
+            let mut sender = Client::connect(&root);
+            let _ = tx.send(sender.call(
+                "session.send",
+                json!({"sessionId": sid, "text": "SCENARIO permission"}),
+            ));
+        });
+    }
+    assert!(
+        wait_until(Duration::from_secs(10), || client.info(&sid)["recordError"]
+            .is_string()),
+        "the session says it cannot write its record"
+    );
+    let before = std::fs::read(&events).unwrap();
+    // a new send now is refused with the reason, and nothing is done
+    let refused = client
+        .call(
+            "session.send",
+            json!({"sessionId": sid, "text": "SCENARIO another"}),
+        )
+        .expect_err("a send that arrives while the record cannot be written is refused");
+    let refused = refused.to_string();
+    assert!(
+        refused.contains("cannot write its record") && refused.contains("nothing was done"),
+        "the refusal says why and that nothing was done: {refused}"
+    );
+    assert_eq!(
+        std::fs::read(&events).unwrap(),
+        before,
+        "the refused send left nothing in the record"
+    );
+    heal(&events);
+    let held = rx
+        .recv_timeout(Duration::from_secs(15))
+        .expect("the held send is answered once the disk takes the record");
+    assert!(held.is_ok(), "{held:?}");
+    whole_lines(&events).expect("no torn line was left");
     let _ = client.call("session.stop", json!({"sessionId": sid, "force": true}));
 }
 

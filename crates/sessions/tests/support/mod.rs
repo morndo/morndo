@@ -325,6 +325,14 @@ pub fn fault(path: &Path, kind: &str) {
     std::fs::write(path.with_file_name(name), kind).unwrap();
 }
 
+/// Like `fault`, but only an append whose bytes contain `text` fails: a record the test knows, whatever else the writer
+/// still has to write when the fault is armed.
+pub fn fault_when(path: &Path, kind: &str, text: &str) {
+    let mut name = path.file_name().unwrap().to_os_string();
+    name.push(".fault");
+    std::fs::write(path.with_file_name(name), format!("{kind} {text}")).unwrap();
+}
+
 /// Lets the log at `path` take writes again.
 pub fn heal(path: &Path) {
     let mut name = path.file_name().unwrap().to_os_string();
