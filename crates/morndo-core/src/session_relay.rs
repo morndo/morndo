@@ -47,6 +47,8 @@ pub enum SessionRelayError {
     InvalidResponse,
     #[error("The hub does not support safe retries for this call")]
     KeyedCallsUnsupported,
+    #[error("A send without an idempotency key may have reached the session")]
+    UnkeyedSendUncertain,
     #[error("Confirm with a fresh passkey")]
     StepUpRequired,
     #[error("The device session ended")]
@@ -56,6 +58,17 @@ pub enum SessionRelayError {
 }
 
 impl SessionRelayError {
+    fn send_may_have_run(&self) -> bool {
+        match self {
+            Self::Disconnected | Self::InvalidResponse => true,
+            Self::Rpc {
+                code: -32000,
+                message,
+            } => message.contains("may have done this"),
+            _ => false,
+        }
+    }
+
     fn from_auth(error: HubAuthError) -> Self {
         match error {
             HubAuthError::StepUpRequired => Self::StepUpRequired,
@@ -90,9 +103,46 @@ struct Call {
     method: String,
     quoted_method: String,
     params: Box<RawValue>,
-    keyed: bool,
+    key: Option<CallKey>,
     reply: oneshot::Sender<Reply>,
     _permit: OwnedSemaphorePermit,
+}
+
+struct CallKey {
+    value: String,
+    sent_unkeyed: Option<Arc<AtomicBool>>,
+}
+
+impl CallKey {
+    fn for_wire(
+        self,
+        params: Box<RawValue>,
+        supports_keys: bool,
+    ) -> Result<Box<RawValue>, SessionRelayError> {
+        if !supports_keys && self.sent_unkeyed.is_none() {
+            return Err(SessionRelayError::KeyedCallsUnsupported);
+        }
+        let mut fields: BTreeMap<String, Box<RawValue>> =
+            serde_json::from_str(params.get()).map_err(invalid_params)?;
+        if supports_keys {
+            fields.insert(
+                "idempotencyKey".into(),
+                serde_json::value::to_raw_value(&self.value).expect("JSON string"),
+            );
+        } else if let Some(sent_unkeyed) = self.sent_unkeyed {
+            sent_unkeyed.store(true, Ordering::Release);
+            if fields.remove("idempotencyKey").is_none() {
+                return Ok(params);
+            }
+        }
+        serde_json::value::to_raw_value(&fields).map_err(invalid_params)
+    }
+}
+
+fn invalid_params(error: serde_json::Error) -> SessionRelayError {
+    SessionRelayError::InvalidParams {
+        message: error.to_string(),
+    }
 }
 
 /// One viewer's connection to the hub's session relay. Dropping it stops reconnects and subscriptions.
@@ -164,14 +214,51 @@ impl SessionRelay {
     /// A caller key goes in `params.idempotencyKey` and requires relay support for keyed calls.
     /// A disconnect fails unanswered calls. Only subscriptions are restored automatically.
     pub async fn call(&self, method: String, params: Vec<u8>, key: Option<String>) -> Reply {
+        let key = key.map(|value| CallKey {
+            value,
+            sent_unkeyed: None,
+        });
+        self.request(method, params, key).await
+    }
+
+    /// Send a new message. Use its key on a capable connection, or send unkeyed to an older relay.
+    /// An uncertain unkeyed send has no key that can be replayed safely.
+    pub async fn call_new_send(&self, params: Vec<u8>, key: String) -> Reply {
+        let sent_unkeyed = Arc::new(AtomicBool::new(false));
+        let key = CallKey {
+            value: key,
+            sent_unkeyed: Some(sent_unkeyed.clone()),
+        };
+        match self.request("session.send".into(), params, Some(key)).await {
+            Err(error) if sent_unkeyed.load(Ordering::Acquire) && error.send_may_have_run() => {
+                Err(SessionRelayError::UnkeyedSendUncertain)
+            }
+            reply => reply,
+        }
+    }
+
+    /// The terminal authentication failure, available when the listener reports Offline.
+    pub fn auth_error(&self) -> Option<HubAuthError> {
+        *self.auth_error.lock().expect("relay auth lock")
+    }
+
+    /// Stop the connection and discard deliveries still waiting for the listener.
+    pub fn close(&self) {
+        self.stopped.store(true, Ordering::Release);
+        self.task.abort();
+    }
+}
+
+impl SessionRelay {
+    async fn request(&self, method: String, params: Vec<u8>, key: Option<CallKey>) -> Reply {
         if self.stopped.load(Ordering::Acquire) {
             return Err(SessionRelayError::Disconnected);
         }
         let quoted_method = serde_json::to_string(&method).expect("JSON string");
         // The envelope and a 20-digit id fit in 64 bytes. Budget for an escaped idempotency key and its member name.
-        let key_bytes = key
-            .as_ref()
-            .map_or(0, |key| 32usize.saturating_add(key.len().saturating_mul(6)));
+        let key_bytes = key.as_ref().map_or(0, |key| {
+            32usize.saturating_add(key.value.len().saturating_mul(6))
+        });
         let size = params
             .len()
             .max(2)
@@ -193,28 +280,19 @@ impl SessionRelay {
         } else {
             params.as_slice()
         };
-        let invalid = |error: serde_json::Error| SessionRelayError::InvalidParams {
-            message: error.to_string(),
-        };
-        let keyed = key.is_some();
-        let params = if let Some(key) = key {
-            let mut fields: BTreeMap<String, Box<RawValue>> =
-                serde_json::from_slice(params).map_err(invalid)?;
-            fields.insert(
-                "idempotencyKey".into(),
-                serde_json::value::to_raw_value(&key).expect("JSON string"),
-            );
-            serde_json::value::to_raw_value(&fields).map_err(invalid)?
-        } else {
-            serde_json::from_slice(params).map_err(invalid)?
-        };
+        let params: Box<RawValue> = serde_json::from_slice(params).map_err(invalid_params)?;
+        if key.is_some() && !params.get().starts_with('{') {
+            return Err(SessionRelayError::InvalidParams {
+                message: "keyed calls need an object".into(),
+            });
+        }
         let (reply, rx) = oneshot::channel();
         self.calls
             .try_send(Call {
                 method,
                 quoted_method,
                 params,
-                keyed,
+                key,
                 reply,
                 _permit: permit,
             })
@@ -223,17 +301,6 @@ impl SessionRelay {
                 mpsc::error::TrySendError::Closed(_) => self.disconnection_error(),
             })?;
         rx.await.unwrap_or_else(|_| Err(self.disconnection_error()))
-    }
-
-    /// The terminal authentication failure, available when the listener reports Offline.
-    pub fn auth_error(&self) -> Option<HubAuthError> {
-        *self.auth_error.lock().expect("relay auth lock")
-    }
-
-    /// Stop the connection and discard deliveries still waiting for the listener.
-    pub fn close(&self) {
-        self.stopped.store(true, Ordering::Release);
-        self.task.abort();
     }
 }
 
@@ -418,19 +485,24 @@ impl Driver {
         if call.reply.is_closed() {
             return Ok(());
         }
-        if call.keyed && !wire.keyed_calls {
-            let _ = call
-                .reply
-                .send(Err(SessionRelayError::KeyedCallsUnsupported));
-            return Ok(());
-        }
         if !wire.has_room() {
             let _ = call.reply.send(Err(SessionRelayError::Busy));
             return Ok(());
         }
+        let params = if let Some(key) = call.key {
+            match key.for_wire(call.params, wire.keyed_calls) {
+                Ok(params) => params,
+                Err(error) => {
+                    let _ = call.reply.send(Err(error));
+                    return Ok(());
+                }
+            }
+        } else {
+            call.params
+        };
         if matches!(call.method.as_str(), SUBSCRIBE | UNSUBSCRIBE)
-            && let Ok(params) = Fields::parse(call.params.get())
-            && let Some(id) = params.text("sessionId").filter(|id| !id.is_empty())
+            && let Ok(fields) = Fields::parse(params.get())
+            && let Some(id) = fields.text("sessionId").filter(|id| !id.is_empty())
         {
             match call.method.as_str() {
                 SUBSCRIBE => {
@@ -447,10 +519,10 @@ impl Driver {
                         .subscribe(
                             wire,
                             id,
-                            params
+                            fields
                                 .number("fromSeq")
                                 .map_or(Cursor::Snapshot, |n| Cursor::Replay(n.max(1))),
-                            call.params.get(),
+                            params.get(),
                             Some(call.reply),
                         )
                         .await;
@@ -461,13 +533,8 @@ impl Driver {
                 _ => {}
             }
         }
-        wire.request(
-            &call.quoted_method,
-            call.params.get(),
-            Some(call.reply),
-            None,
-        )
-        .await?;
+        wire.request(&call.quoted_method, params.get(), Some(call.reply), None)
+            .await?;
         Ok(())
     }
 
