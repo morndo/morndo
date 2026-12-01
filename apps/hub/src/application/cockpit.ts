@@ -7,7 +7,7 @@ import type { RosterEntry } from "@morndo/domain";
 import type { SessionLaneListing } from "./ports.ts";
 
 // The schema's x-contract-version. The cockpit tests compare an answer with the package. This process does not read the schema file.
-export const COCKPIT_CONTRACT_VERSION = "1.6.0";
+export const COCKPIT_CONTRACT_VERSION = "1.7.0";
 
 const ID_MAX = 200;
 const HASH_HEX = 8;
@@ -82,6 +82,7 @@ const TITLES: Record<ErrorCode, string> = {
   rateLimited: "Too many requests",
   unauthorized: "Unauthorized",
   step_up_required: "Step up required",
+  unavailable: "Unavailable",
 };
 
 export function cockpitErrorCode(status: number): ErrorCode {
@@ -92,6 +93,7 @@ export function cockpitErrorCode(status: number): ErrorCode {
   if (status === 429) return "rateLimited";
   if (status === 401) return "unauthorized";
   if (status === 403) return "forbidden";
+  if (status === 503) return "unavailable";
   return "internal";
 }
 

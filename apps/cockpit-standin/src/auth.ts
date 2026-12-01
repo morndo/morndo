@@ -5,16 +5,20 @@
 //   POST /api/cockpit/auth/step-up {state} (bearer)                                -> AppStepUp {url: <origin>/step-up/app?...}
 //   GET  /step-up/app?flow&state                                                    -> 302 morndo://step-up?state, the session stepped up
 //   POST /api/cockpit/auth/sign-out (bearer)                                        -> AppSignOut {ok: true}, its sockets closed 4401
+//   POST /api/cockpit/auth/link {deviceName[, installId]}                           -> AppLink {linkId, secret, code, url, expiresAt}
+//   POST /api/cockpit/auth/link/{id}/collect {secret}                               -> AppLinkState: waiting, then approved with an
+//                                                                                      AppToken once, then collected
 // Every other /api/cockpit/* request, and both sockets, need the bearer of a live session (401 unauthorized). The test
 // controls, on this loopback stand-in only:
 //   POST /__auth/revoke         every live session ends: 401 from then on, its sockets closed 4401
 //   POST /__auth/step-up-next   the next command answers 403 step_up_required until the step-up page is visited
+//   POST /__auth/link-approve   the newest link sign-in is approved, as the person's other device would
 //   GET  /__auth/log            what happened, for a test to check (never a token)
 // The pages are not the hub's: there is no passkey. The pair page hands the known test code straight back, as the hub's
 // page does after the person's passkey; the sheet (or the app's debug hook) catches the morndo:// redirect.
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { validate, type AppStepUpRequest, type AppTokenRequest } from "@morndo/cockpit-api";
+import { validate, type AppLinkCollect, type AppLinkRequest, type AppStepUpRequest, type AppTokenRequest } from "@morndo/cockpit-api";
 import type { WebSocket } from "ws";
 import { BASE, Problem } from "./protocol.ts";
 
@@ -37,7 +41,11 @@ function single(value: string | string[] | undefined): string | undefined {
   return Array.isArray(value) ? value[0] : value;
 }
 
+type Link = { id: string; secret: string; state: "waiting" | "approved" | "collected"; deviceName: string; installId: string | null };
+
 export class StandinAuth {
+  private readonly links = new Map<string, Link>();
+  private newestLink: string | null = null;
   /** The challenge the latest pair page bound the test code to, until an exchange spends it. */
   private pending: { challenge: string; spent: boolean } | null = null;
   private readonly sessions = new Map<string, Session>();
@@ -72,9 +80,17 @@ export class StandinAuth {
         for (const session of this.sessions.values()) session.stepUpNeeded = true;
         this.json(res, 200, {});
         return true;
+      case `POST ${BASE}/auth/link`: await this.startLink(req, res); return true;
+      case "POST /__auth/link-approve": this.approveLink(res); return true;
       case "GET /__auth/log": this.json(res, 200, this.log); return true;
-      default: return false;
+      default: break;
     }
+    const collect = method === "POST" ? /^\/api\/cockpit\/auth\/link\/([^/]+)\/collect$/.exec(url.pathname) : null;
+    if (collect) {
+      await this.collectLink(req, res, decodeURIComponent(collect[1] ?? ""));
+      return true;
+    }
+    return false;
   }
 
   /** The bearer's live session; a missing, unknown or ended one is the hub's 401. */
@@ -134,10 +150,47 @@ export class StandinAuth {
     pending.spent = true;
     const verifier = createHash("sha256").update(body.value.codeVerifier).digest("base64url");
     if (verifier !== pending.challenge) throw new Problem("badRequest", "The sign-in code was refused.");
+    this.respond(res, 200, "AppToken", this.newToken());
+  }
+
+  /** A device session, as the exchange and an approved link both end in. */
+  private newToken() {
     const token = randomBytes(32).toString("base64url");
     const session: Session = { token, endpointId: `app-${randomUUID()}`, ended: false, stepUpNeeded: false, sockets: new Set() };
     this.sessions.set(token, session);
-    this.respond(res, 200, "AppToken", { token, endpointId: session.endpointId, policy: { stay: "7d", stepUp: "1h" } });
+    return { token, endpointId: session.endpointId, policy: { stay: "7d", stepUp: "1h" } };
+  }
+
+  private async startLink(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const body = validate<AppLinkRequest>("AppLinkRequest", await this.readJson(req));
+    if (!body.ok) throw new Problem("badRequest", "The link sign-in needs the device's name.");
+    const link: Link = { id: `link-${randomUUID()}`, secret: randomBytes(24).toString("base64url"), state: "waiting", deviceName: body.value.deviceName, installId: body.value.installId ?? null };
+    this.links.set(link.id, link);
+    this.newestLink = link.id;
+    this.respond(res, 200, "AppLink", {
+      linkId: link.id, secret: link.secret, code: "135790", url: `${this.origin()}/pair/link#${link.id}`,
+      expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+    });
+  }
+
+  private async collectLink(req: IncomingMessage, res: ServerResponse, id: string): Promise<void> {
+    const body = validate<AppLinkCollect>("AppLinkCollect", await this.readJson(req));
+    if (!body.ok) throw new Problem("badRequest", "Send the secret from the start of the link sign-in.");
+    const link = this.links.get(id);
+    if (!link || link.secret !== body.value.secret) throw new Problem("notFound", "No link sign-in with that id and secret.");
+    if (link.state === "approved") {
+      link.state = "collected";
+      this.respond(res, 200, "AppLinkState", { state: "approved", token: this.newToken() });
+      return;
+    }
+    this.respond(res, 200, "AppLinkState", { state: link.state, token: null });
+  }
+
+  private approveLink(res: ServerResponse): void {
+    const link = this.newestLink ? this.links.get(this.newestLink) : undefined;
+    if (!link || link.state !== "waiting") throw new Problem("notFound", "No link sign-in is waiting.");
+    link.state = "approved";
+    this.json(res, 200, {});
   }
 
   private async startStepUp(req: IncomingMessage, res: ServerResponse): Promise<void> {

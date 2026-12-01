@@ -56,6 +56,13 @@ export type ActionTone = "ink" | "quiet";
  */
 export type ActorKind = "person" | "agent";
 /**
+ * Where a link sign-in stands. A reader that does not know a state keeps the response.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "AppLinkStatus".
+ */
+export type AppLinkStatus = "waiting" | "approved" | "collected" | "denied" | "expired" | "cancelled";
+/**
  * Identifier of a lane.
  *
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
@@ -1028,7 +1035,7 @@ export type StepKind = "ok" | "now" | "todo";
  */
 export type DraftId = string;
 /**
- * Stable application code for a failed request. 1.4.0 adds unauthorized (signed out, revoked, or the device token expired) and step_up_required (the command needs a fresh passkey). Both are reader-fallback values: a reader that does not know one keeps the response.
+ * Stable application code for a failed request. 1.4.0 adds unauthorized (signed out, revoked, or the device token expired) and step_up_required (the command needs a fresh passkey). 1.7.0 adds unavailable (the hub cannot take this now, because it is updating). All three are reader-fallback values: a reader that does not know one keeps the response.
  *
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
  * via the `definition` "ErrorCode".
@@ -1047,7 +1054,8 @@ export type ErrorCode =
   | "idempotencyKeyReused"
   | "rateLimited"
   | "unauthorized"
-  | "step_up_required";
+  | "step_up_required"
+  | "unavailable";
 /**
  * A change notification delivered to cockpit readers.
  *
@@ -2424,7 +2432,8 @@ export interface ApiError {
     | "idempotencyKeyReused"
     | "rateLimited"
     | "unauthorized"
-    | "step_up_required";
+    | "step_up_required"
+    | "unavailable";
   /**
    * Explanation specific to this request.
    */
@@ -2463,6 +2472,108 @@ export interface FieldError {
   path: string;
 }
 /**
+ * A started link sign-in: what the Mac shows, and the secret it keeps to collect the answer.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "AppLink".
+ */
+export interface AppLink {
+  /**
+   * Six digits the person sees on both screens, to know the link they approve is this Mac's.
+   */
+  code: string;
+  /**
+   * A point in time with an RFC 3339 UTC offset.
+   */
+  expiresAt: string;
+  /**
+   * Identifier of this link sign-in.
+   */
+  linkId: string;
+  /**
+   * Kept by the Mac and sent to collect the answer. It is shown in this response and nowhere else.
+   */
+  secret: string;
+  /**
+   * The hub's page to open on a device that is signed in.
+   */
+  url: string;
+}
+/**
+ * The secret the Mac holds, to ask where its link sign-in stands.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "AppLinkCollect".
+ */
+export interface AppLinkCollect {
+  /**
+   * The secret from the start of this link sign-in.
+   */
+  secret: string;
+}
+/**
+ * The Mac asks to be signed in by a link: it names itself and receives a link to open on a device that is signed in.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "AppLinkRequest".
+ */
+export interface AppLinkRequest {
+  /**
+   * Name the person will see when they approve this Mac.
+   */
+  deviceName: string;
+  /**
+   * Install id of this Mac. The same id on a later sign-in replaces that Mac. Absent when the app has none.
+   */
+  installId?: string | null;
+}
+/**
+ * The answer to a collect: the state, and the device token once, in the answer that says approved.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "AppLinkState".
+ */
+export interface AppLinkState {
+  /**
+   * Where the link sign-in stands.
+   */
+  state: "waiting" | "approved" | "collected" | "denied" | "expired" | "cancelled";
+  /**
+   * The device token, only with `approved` and only once; null in every other answer.
+   */
+  token: AppToken | null;
+}
+/**
+ * The device token, the app endpoint it belongs to, and the hub's access policy.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "AppToken".
+ */
+export interface AppToken {
+  /**
+   * The app endpoint this token signs in.
+   */
+  endpointId: string;
+  policy: SessionPolicy;
+  /**
+   * Device token. It is shown in this response and nowhere else.
+   */
+  token: string;
+}
+/**
+ * The hub's access policy.
+ */
+export interface SessionPolicy {
+  /**
+   * How long a sign-in lasts.
+   */
+  stay: string;
+  /**
+   * How fresh a passkey check must be before a command.
+   */
+  stepUp: string;
+}
+/**
  * The Mac's own sign-out: its device session has ended, now or before. Signing out again answers the same.
  *
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
@@ -2497,36 +2608,6 @@ export interface AppStepUpRequest {
    * State the app sent with the step-up.
    */
   state: string;
-}
-/**
- * The device token, the app endpoint it belongs to, and the hub's access policy.
- *
- * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
- * via the `definition` "AppToken".
- */
-export interface AppToken {
-  /**
-   * The app endpoint this token signs in.
-   */
-  endpointId: string;
-  policy: SessionPolicy;
-  /**
-   * Device token. It is shown in this response and nowhere else.
-   */
-  token: string;
-}
-/**
- * The hub's access policy.
- */
-export interface SessionPolicy {
-  /**
-   * How long a sign-in lasts.
-   */
-  stay: string;
-  /**
-   * How fresh a passkey check must be before a command.
-   */
-  stepUp: string;
 }
 /**
  * The one-time code from the sign-in sheet, its PKCE verifier, and the Mac's name.
@@ -3835,6 +3916,11 @@ export interface CommandResult {
    */
   events: FeedEvent[];
   /**
+   * The link that lets the invited person sign in, present only in the answer to the access.invite that made it. The
+   * hub shows it once: a repeat of the command answers without it.
+   */
+  invitation?: InvitationLink | null;
+  /**
    * Identifier of the associated lane.
    */
   laneId: LaneId | null;
@@ -4106,6 +4192,30 @@ export interface ThreadCard {
    * Title displayed above the record.
    */
   title: string;
+}
+/**
+ * The link and the code that let an invited person sign in, shown once to the person who invited them.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "InvitationLink".
+ */
+export interface InvitationLink {
+  /**
+   * Six digits to read out when the link is passed on by voice.
+   */
+  code: string;
+  /**
+   * A point in time with an RFC 3339 UTC offset.
+   */
+  expiresAt: string;
+  /**
+   * The invitation this link belongs to.
+   */
+  invitationId: string;
+  /**
+   * The hub's pair page, with the invitation's token in the fragment (which a browser never sends to the hub).
+   */
+  url: string;
 }
 /**
  * Message for the cockpit.
@@ -5712,6 +5822,12 @@ export interface GoalDecision {
    * Approve label for this record.
    */
   approveLabel: string | null;
+  /**
+   * Whether this reader may decide it, as on the decision's own page: the owner always may, a reader with full topic
+   * access may through a decision right assigned to them, and never a goal change. When false, show the decision as it
+   * stands and hide Approve and Undo.
+   */
+  canDecide: boolean;
   /**
    * Identifier of the associated decision.
    */

@@ -174,7 +174,8 @@ enum TopicWords {
     }
 
     /// What Needs you's decision offers: Approve, in the hub's words, while the reader may take it; Undo once it is
-    /// taken; nothing when the hub gives the reader no label for an open decision (it is someone else's to take).
+    /// taken, and only to a reader the hub says may decide (`canDecide`); nothing when the hub gives the reader no label
+    /// for an open decision (it is someone else's to take).
     enum DecisionOffer: Equatable {
         case approve(Cockpit.DecisionId, String)
         case undo(Cockpit.DecisionId)
@@ -183,7 +184,7 @@ enum TopicWords {
 
     static func offer(_ decision: Cockpit.GoalDecision) -> DecisionOffer {
         guard let id = decision.decisionId else { return .nothing }
-        if settled(decision) { return .undo(id) }
+        if settled(decision) { return decision.canDecide ? .undo(id) : .nothing }
         if let label = decision.approveLabel, !label.isEmpty { return .approve(id, label) }
         return .nothing
     }

@@ -39,6 +39,10 @@ type Pending = {
 const READS: ReadonlySet<Method> = new Set(["session.history", "session.item", "session.action"]);
 const CALL_TIMEOUT_MS = 30_000;
 const RETRY_MS = [250, 500, 1000, 2000, 5000] as const;
+// -32053: the hub is updating and forwarded nothing. The same call is sent again in a second, for a minute at most.
+const UPDATING = -32053;
+const UPDATING_WAIT_MS = 1_000;
+const UPDATING_BUDGET_MS = 60_000;
 
 export class RelayError extends Error {
   readonly code: number | null;
@@ -101,7 +105,20 @@ export class SessionRelay {
     this.#end();
   }
 
-  call<M extends Method>(method: M, params: Methods[M][0]): Promise<Methods[M][1]> {
+  async call<M extends Method>(method: M, params: Methods[M][0]): Promise<Methods[M][1]> {
+    const started = Date.now();
+    for (;;) {
+      try {
+        return await this.#callOnce(method, params);
+      } catch (error) {
+        const updating = error instanceof RelayError && error.code === UPDATING;
+        if (!updating || this.#ended || Date.now() - started + UPDATING_WAIT_MS > UPDATING_BUDGET_MS) throw error;
+        await new Promise(resolve => setTimeout(resolve, UPDATING_WAIT_MS));
+      }
+    }
+  }
+
+  #callOnce<M extends Method>(method: M, params: Methods[M][0]): Promise<Methods[M][1]> {
     const link = this.#link;
     if (!link?.ready || link.subscribing) return Promise.reject(new RelayError("The session is reconnecting."));
     const write = !READS.has(method);

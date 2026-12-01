@@ -10,6 +10,8 @@ Contract 1.5.0 adds an optional `manager` to the sidebar: the Manager's lane id 
 
 Contract 1.6.0 adds [page comments](comments.md): comments on an item, on words in an item's text or on a section of a page, their threads with the agent's answers, and `comment.changed` feed events.
 
+Contract 1.7.0 is additive over 1.6.0. The error code `unavailable` (503 with `Retry-After`) is what a hub answers a write while it updates: the same request is sent again with the same key after the wait, at most five seconds each and a minute in all; on the session relay the same is JSON-RPC -32053 (and -32052 for a step-up). `CommandResult.invitation` carries the link and code of a new invitation, once. The link sign-in routes (`POST /auth/link`, `POST /auth/link/{id}/collect`) start a Mac's sign-in from a device that is signed in. `GoalDecision.canDecide` says whether this reader may decide what Needs you shows; the Mac offers Undo only then. The stand-in's test controls: `POST` and `DELETE /__hold`, and in auth mode `POST /__auth/link-approve`.
+
 Open the mockups in any browser. Each is one self-contained file:
 
 | File | What it shows |

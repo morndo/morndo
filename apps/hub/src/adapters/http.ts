@@ -318,12 +318,12 @@ export function startHttp(p: {
   const refusesWhenHeld = (method: string, path: string) => {
     if (method === "GET" || method === "HEAD" || method === "OPTIONS") return false;
     if (path.endsWith("/revoke") || path.endsWith("/narrow")) return false;
-    // Exchanging a sign-in code creates a device. A hold refuses it, as it refuses a pairing.
-    if (path === "/api/cockpit/auth/token") return true;
-    // The Mac's step-up is the same ceremony as the web's, which a hold already lets through.
+    // Every cockpit write is held: a command acts on nodes now, and an upload and a sign-in (the token exchange, the
+    // link routes) create a file or a device. They answer 503 `unavailable` as an ApiError (the catch below), and are
+    // counted in flight while they run. A step-up and a sign-out are not held: a sign-out is a revocation, and the
+    // Mac's step-up is the same ceremony as the web's, which a hold already lets through.
+    if (path === "/api/cockpit/actions" || path === "/api/cockpit/uploads" || path === "/api/cockpit/auth/token" || path.startsWith("/api/cockpit/auth/link")) return true;
     if (path.startsWith("/api/pair/app/step-up/")) return false;
-    // Cockpit answers are ApiError. This slice's commands do nothing, so the hold must not answer them
-    // with the web's `{error}` body. A later slice that carries a command out refuses it while held.
     if (path === "/api/cockpit" || path.startsWith("/api/cockpit/")) return false;
     if (path === "/api/login/options" || path === "/api/login/verify" || path === "/api/logout") return false;
     if (path.startsWith("/api/stepup/") || path.startsWith("/api/identity")) return false;
@@ -1418,10 +1418,10 @@ export function startHttp(p: {
   };
   // A refused cockpit upgrade answers as every cockpit route does (map R10, L12; R1b): the hub's Date, the contract
   // version and an ApiError of its status.
-  const refuseCockpitUpgrade = (socket: Duplex, status: number, code: ErrorCode, detail: string) => {
+  const refuseCockpitUpgrade = (socket: Duplex, status: number, code: ErrorCode, detail: string, headers: string[] = []) => {
     const body = JSON.stringify(cockpitProblem(status, code, detail));
     socket.end([
-      `HTTP/1.1 ${status} ${STATUS_CODES[status] ?? "Error"}`, `Date: ${new Date(clock()).toUTCString()}`, `cockpit-contract: ${COCKPIT_CONTRACT_VERSION}`,
+      `HTTP/1.1 ${status} ${STATUS_CODES[status] ?? "Error"}`, `Date: ${new Date(clock()).toUTCString()}`, `cockpit-contract: ${COCKPIT_CONTRACT_VERSION}`, ...headers,
       "Content-Type: application/problem+json; charset=utf-8", "Cache-Control: no-store", `Content-Length: ${Buffer.byteLength(body)}`, "Connection: close",
       "", body,
     ].join("\r\n"));
@@ -1501,6 +1501,8 @@ export function startHttp(p: {
     // a cookie needs this hub's Origin, and one with none is refused. A background upgrade keeps no session awake.
     if (url.pathname === "/api/cockpit/sessions") {
       if (!proxyOk(req)) return refuseCockpitUpgrade(socket, 403, "forbidden", "Open the cockpit through the hub's own address.");
+      // A held hub takes no new relay socket (as it takes no terminal): the client opens it again after Retry-After.
+      if (heldNow()) return refuseCockpitUpgrade(socket, 503, "unavailable", "The hub is updating. Open the session again in a second.", ["Retry-After: 1"]);
       const bearer = presentedBearer(req);
       const use = req.headers["x-morndo-background"] !== "1";
       const secret = bearer !== undefined ? bearer : (cookieValue(req, COOKIE) ?? "");
@@ -1511,7 +1513,7 @@ export function startHttp(p: {
       if (cockpitSockets(who.endpoint.id) >= COCKPIT_SOCKETS_PER_DEVICE) return refuseCockpitUpgrade(socket, 429, "rateLimited", "This device has too many cockpit sockets open.");
       return relayWss.handleUpgrade(req, socket, head, ws => {
         const relay = relayCockpitSessions(ws, {
-          lanes: sessionLanes, pingMs: cockpitPingMs, version: productStamp().version,
+          lanes: sessionLanes, pingMs: cockpitPingMs, version: productStamp().version, held: heldNow,
           caller: {
             check: touch => access.authenticate(secret, touch),
             // R1c: the step-up rule POST /actions applies; terminal input also needs a passkey within the terminal's

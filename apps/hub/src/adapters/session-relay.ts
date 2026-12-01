@@ -13,6 +13,8 @@
 // - Every op that acts passes the step-up rule POST /actions applies, terminal input under the terminal's 5-minute
 //   window (R1c); the caller's device session is checked on every message and at every ping, and one that expired,
 //   signed out or was revoked closes the socket 4401. A client that misses a ping is dropped.
+// - While the hub is held for an update, a write frame (send, answer, interrupt, input, resize, model, permission mode)
+//   answers -32053 with data.code "unavailable" and is not forwarded; reads, subscriptions and events go on (RL9).
 // - Every frame passes the relay's redaction (view-redact.ts).
 import { createHash, randomBytes } from "node:crypto";
 import type { RawData, WebSocket } from "ws";
@@ -30,6 +32,7 @@ const OP_TIMEOUT_MS = 20_000;          // under the Mac core's 30 s call timeout
 const FORBIDDEN = -32050;
 const NO_HOST = -32051;
 const STEP_UP = -32052;
+const UPDATING = -32053;
 const RESTART = "The session host restarted. Reconnect to resume.";
 const CANNOT = "This person cannot use that session.";
 
@@ -81,6 +84,8 @@ export type RelayOptions = {
   pingMs: number;
   /** The hub's version, on initialize. */
   version: string;
+  /** Whether the hub is held for an update (hub RL9): a write frame then answers -32053 and is not forwarded. */
+  held?: () => boolean;
 };
 
 type Sub = { node: string; id: unknown; hasId: boolean; live: boolean; attached: Attached | null };
@@ -247,6 +252,11 @@ export function relayCockpitSessions(ws: WebSocket, o: RelayOptions): { close(co
     if (KEYED.has(method) || KEYSTROKES.has(method)) {
       const who = o.caller.check(false);
       if (!who) { shut(4401, "session ended"); return; }
+      // RL9: an updating hub takes no write. Nothing was forwarded, so the client sends the same call again.
+      if (o.held?.()) {
+        if (hasId) fail(id, UPDATING, "The hub is updating. Send it again in a second.", { code: "unavailable" });
+        return;
+      }
       if (!o.caller.mayAct(who, method === "session.input")) {
         if (hasId) fail(id, STEP_UP, "This needs a fresh passkey. Confirm it in Morndo and try again.", { code: "step_up_required" });
         return;

@@ -244,7 +244,7 @@ try {
   }
 } catch (error) {
   failed++;
-  console.log(`FAIL stand-in: ${error instanceof Error ? error.message : error}`);
+  console.log(`FAIL stand-in: ${error instanceof Error ? error.message : String(error)}`);
 } finally {
   for (const child of children) child.kill("SIGTERM");
 }

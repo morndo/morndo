@@ -172,7 +172,12 @@ fn goal_decision_says_whether_this_reader_may_decide() {
 fn an_invitation_link_is_optional_on_a_command_result() {
     let plain = json!({"receipt": null, "ok": true, "events": [], "laneId": null, "message": null});
     let parsed = serde_json::from_value::<CommandResult>(plain.clone()).unwrap();
-    assert!(serde_json::to_value(parsed).unwrap().get("invitation").is_none());
+    assert!(
+        serde_json::to_value(parsed)
+            .unwrap()
+            .get("invitation")
+            .is_none()
+    );
     let mut with = plain;
     with["invitation"] = json!({
         "invitationId": "i1", "url": "https://hub.example.test/pair#token", "code": "246810",

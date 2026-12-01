@@ -43,7 +43,8 @@
       "why": null,
       "decisionId": "d2",
       "laneId": "sequence-b",
-      "approveLabel": "Start sequence B"
+      "approveLabel": "Start sequence B",
+      "canDecide": true
     },
     "calm": null,
     "calmSub": null,

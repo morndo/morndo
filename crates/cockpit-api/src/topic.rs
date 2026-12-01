@@ -342,6 +342,10 @@ pub struct GoalDecision {
     pub lane_id: Present<LaneId>,
     /// Approve label for this record.
     pub approve_label: Present<String>,
+    /// Whether this reader may decide it, as on the decision's own page: the owner always may, a reader with full topic
+    /// access may through a decision right assigned to them, and never a goal change. When false, show the decision as it
+    /// stands and hide Approve and Undo.
+    pub can_decide: bool,
 }
 
 /// Goal for the cockpit.

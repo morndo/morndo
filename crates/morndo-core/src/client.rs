@@ -11,6 +11,7 @@ use crate::auth::{Bearer, HubAuthError, TokenExchange, TokenExchangeError};
 use crate::backoff::Backoff;
 use crate::error::HubError;
 use crate::feed::{FeedListener, Outbox, run_feed};
+use crate::unavailable::{self, Attempt};
 use crate::{SessionRelay, SessionRelayListener, runtime};
 
 /// The hub's cockpit API root. Paths handed to `get` start with it.
@@ -215,14 +216,42 @@ impl HubClient {
         offset: Arc<AtomicI64>,
         bearer: Option<Arc<Bearer>>,
     ) -> Result<Vec<u8>, HubError> {
-        let response = authorize(request, bearer.as_deref())
-            .send()
-            .await
-            .map_err(network)?;
+        HubClient::send_timed(request, offset, bearer).await.result
+    }
+
+    /// As `send`, with the Retry-After of the answer.
+    async fn send_timed(
+        request: reqwest::RequestBuilder,
+        offset: Arc<AtomicI64>,
+        bearer: Option<Arc<Bearer>>,
+    ) -> Attempt<Vec<u8>> {
+        let sent = authorize(request, bearer.as_deref()).send().await;
+        let response = match sent {
+            Ok(response) => response,
+            Err(error) => {
+                return Attempt {
+                    result: Err(network(error)),
+                    retry_after: None,
+                };
+            }
+        };
         update_clock(&response, &offset);
         let status = response.status();
-        let body = response.bytes().await.map_err(network)?.to_vec();
-        if status.is_success() {
+        let retry_after = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(unavailable::retry_after);
+        let body = match response.bytes().await {
+            Ok(body) => body.to_vec(),
+            Err(error) => {
+                return Attempt {
+                    result: Err(network(error)),
+                    retry_after: None,
+                };
+            }
+        };
+        let result = if status.is_success() {
             Ok(body)
         } else {
             let problem = match bearer {
@@ -233,6 +262,10 @@ impl HubClient {
                 status: status.as_u16(),
                 problem,
             })
+        };
+        Attempt {
+            result,
+            retry_after,
         }
     }
 }
@@ -331,15 +364,26 @@ impl HubClient {
                         .header("idempotency-key", &idempotency_key)
                         .body(command_json.clone())
                 };
-                let answer = HubClient::send(request(), offset.clone(), bearer.clone()).await;
-                if matches!(answer, Err(HubError::Network { .. })) {
-                    // An unanswered POST may already have run. The retry carries the same key.
-                    tokio::time::sleep(Duration::from_millis(200)).await;
-                    if config.bearer() == bearer {
-                        return HubClient::send(request(), offset, bearer).await;
+                // A hub that is updating answers 503 `unavailable`: nothing ran, and the same request, with the same
+                // key, is sent again after its Retry-After (unavailable.rs).
+                unavailable::resend_while_unavailable(|| async {
+                    let answer =
+                        HubClient::send_timed(request(), offset.clone(), bearer.clone()).await;
+                    if matches!(answer.result, Err(HubError::Network { .. })) {
+                        // An unanswered POST may already have run. The retry carries the same key.
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                        if config.bearer() == bearer {
+                            return HubClient::send_timed(
+                                request(),
+                                offset.clone(),
+                                bearer.clone(),
+                            )
+                            .await;
+                        }
                     }
-                }
-                answer
+                    answer
+                })
+                .await
             })
             .await
             .map_err(joined)?

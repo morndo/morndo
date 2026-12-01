@@ -285,7 +285,10 @@ async fn relay_call_sends_minus_32053_again() {
     .await
     .expect("the call ends")
     .expect("the second send is answered");
-    assert_eq!(serde_json::from_slice::<Value>(&reply).unwrap(), json!({"ok":true}));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&reply).unwrap(),
+        json!({"ok":true})
+    );
     let sent = hub.await.unwrap();
     assert_eq!(sent.len(), 2, "one call, two sends");
     assert_eq!(sent[0], sent[1], "the same params, the same key");

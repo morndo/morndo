@@ -1,5 +1,5 @@
 import { readerCopy } from "./viewer-copy.ts";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   commentItemSource, commentPageFromQuery, commentPageKey, commentWordsText, compareComments,
   loadFixtures, validCommentSelection, type CommentCommand, type CommentPageView,
@@ -9,7 +9,7 @@ import type {
   DecisionQueueView, DecisionView, DraftsView, Event, Forecast, GoalChange, GuardrailChange, HistoryEntry, HistoryPage, LabelKind, LaneAct,
   LaneSession, LaneView, MadeRecordView, ManagerView, MeasuredValue, MembersView, Message, MessageAudience, ModelId, ModelsView, OvernightAction, PullsView, Receipt,
   RecentView, Report, SearchView, SessionEngine, SessionState, SettingsView, SidebarView, SkillsView, SpotCheck, Target, Theme, ThemePatch, ThreadView,
-  TopicView, UsageView, WorkspaceView,
+  InvitationLink, TopicView, UsageView, WorkspaceView,
 } from "@morndo/cockpit-api";
 import { artwork } from "./artwork.ts";
 import { measuredNumber, readGoalRequest, type GoalAsk, type TopicFact } from "./goal-ask.ts";
@@ -1387,6 +1387,8 @@ export class World {
     if (view.goal) {
       const goal = view.goal;
       const decision = goal.decision?.decisionId && this.decisions.get(goal.decision.decisionId);
+      // As the decision's own page says it: the owner always may, a teammate through a decision right.
+      if (goal.decision) goal.decision.canDecide = decision ? this.hasDecisionRight(decision, viewer) : viewer.id === this.owner.id;
       if (goal.decision && decision && (decision.state !== "open" || !this.hasDecisionRight(decision, viewer))) {
         goal.decision.approveLabel = null;
       }
@@ -2429,7 +2431,15 @@ export class World {
     if (person.membershipState === "invited") {
       access.invitations.push({ id: invitationId, personId: person.id, nameOrEmail: name, state: "pending", invitedAt: this.now, acceptedAt: null, topicId: id, invitedBy: this.owner });
     }
-    return done([{ type: "access.changed", topicId: id, personId: person.id }, { type: "topic.changed", topicId: id }, { type: "members.changed", personId: person.id }]);
+    // The link the owner passes on: this stand-in's own origin, the token in the fragment, and a code to read out. It is
+    // shown in this answer only (the idempotency replay leaves it out).
+    const invitation = {
+      invitationId: invitationId as InvitationLink["invitationId"],
+      url: `${this.origin()}/pair#${randomBytes(18).toString("base64url")}`,
+      code: "246810",
+      expiresAt: new Date(Date.parse(this.now) + 7 * 24 * 3_600_000).toISOString(),
+    };
+    return { ...done([{ type: "access.changed", topicId: id, personId: person.id }, { type: "topic.changed", topicId: id }, { type: "members.changed", personId: person.id }]), invitation };
   }
 
   private acceptInvitation(id: string, viewer: Actor): Effect {
