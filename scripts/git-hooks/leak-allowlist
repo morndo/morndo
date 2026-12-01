@@ -40,3 +40,6 @@ scripts/bench-relay.ts	/home/user/
 crates/sessions/src/daemon/login.rs	/home/person/
 apps/mac/MorndoTests/ApprovalWholeTests.swift	/home/bob/
 apps/mac/MorndoTests/ApprovalWholeTests.swift	/Users/bob/
+apps/hub/test/record-round3.test.ts	/home/sample-user/
+packages/protocol/test/record-alert.test.ts	/home/sample/
+apps/web/test/alerts-record.test.ts	/home/sample/
