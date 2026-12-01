@@ -221,7 +221,7 @@ struct CommentS4Tests {
         let noticed = try thread(withLast: hubNotice)
         #expect(noticed.messages.last?.system == true)
         #expect(CommentThreadWords.state(noticed) == .notice, "not \"Answered by Hub\": \(CommentThreadWords.state(noticed))")
-        #expect(CommentThreadWords.line(noticed) == "Notice \u{B7} 5 messages", CommentThreadWords.line(noticed))
+        #expect(CommentThreadWords.line(noticed) == "Notice \u{B7} 5 messages", "\(CommentThreadWords.line(noticed))")
         let answered = try thread(withLast: ["text": "Offer first."])
         #expect(CommentThreadWords.state(answered) == .answered(by: "Call prep"), "an agent's own message is still an answer")
     }
