@@ -87,6 +87,30 @@ enum CommentPointer {
     static var style: PointerStyle { .image(image, hotSpot: UnitPoint(x: 2.5 / 24, y: 21.5 / 24)) }
 }
 
+// MARK: - The keyboard
+
+extension FocusedValues {
+    /// The comment mode's surface that holds the focused view: the box, the bar and the panel each publish their own
+    /// (`focusedValue`).
+    @Entry var commentSurface: CommentSurface?
+}
+
+/// Tells the comment model which of the mode's surfaces holds SwiftUI's keyboard focus, as the focused view reports it
+/// (`FocusedValue`: "values from the focused view or one of its ancestors"). With keyboard navigation on, Tab takes the
+/// keyboard to the box's, the bar's and the panel's buttons, and the mode's keys (`CommentKeys`) then leave Tab, Space
+/// and Return to them.
+struct CommentFocusReader: View {
+    let comments: CommentModel
+    @FocusedValue(\.commentSurface) private var surface
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .accessibilityHidden(true)
+            .onChange(of: surface, initial: true) { _, now in comments.keyboardIn = now }
+    }
+}
+
 // MARK: - The toolbar
 
 /// Comment beside Chat, with its key, and the page's count of open comments, which opens the panel (`.cmgrp`).
@@ -196,6 +220,7 @@ struct CommentBar: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Comment mode \u{B7} \(tip)")
         .accessibilityIdentifier("comment.bar")
+        .focusedValue(\.commentSurface, .bar)
     }
 }
 
@@ -809,7 +834,10 @@ struct CommentBox: View {
         let spot = comments.boxSpot
         let thread = comments.boxThread
         VStack(alignment: .leading, spacing: 0) {
+            // The parts with the box's controls say the keyboard is in the box; the messages, whose words can be selected,
+            // do not.
             header(spot: spot, thread: thread)
+                .focusedValue(\.commentSurface, .box)
             if let thread {
                 messages(thread)
             }
@@ -817,9 +845,11 @@ struct CommentBox: View {
                 FailureLine(words: words, id: "comment.box.failure") { comments.dismissFailure() }
                     .clipShape(RoundedRectangle(cornerRadius: Tokens.Radius.rMd))
                     .padding(.horizontal, 8).padding(.bottom, 8)
+                    .focusedValue(\.commentSurface, .box)
             }
             if thread == nil || comments.canReply {
                 compose(thread: thread)
+                    .focusedValue(\.commentSurface, .box)
             }
         }
         .background(RoundedRectangle(cornerRadius: Tokens.Radius.rXl).fill(Palette.raised))
@@ -833,6 +863,10 @@ struct CommentBox: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel((thread == nil ? "Comment on " : "Comments on ") + (spot.map(\.what) ?? "the page"))
         .accessibilityIdentifier("comment.box")
+        // Tab goes through the box's own controls before it leaves the box, as between a window's controls. Without the
+        // section, Tab follows the window's layout order, row by row: the box floats over the page, and a sidebar row
+        // beside its To chip came first, so Tab from the field went to the sidebar.
+        .focusSection()
         .onAppear { takeKeyboard() }
         .onChange(of: comments.fieldRequest) { _, _ in takeKeyboard() }
     }
@@ -1177,6 +1211,7 @@ struct CommentsPanel: View {
         .background(Palette.raised)
         .overlay(alignment: .leading) { Rectangle().fill(Palette.line).frame(width: 1).allowsHitTesting(false) }
         .landmark("comment.panel", label: "Comments")
+        .focusedValue(\.commentSurface, .panel)
     }
 
     private func heading(_ words: String) -> some View {

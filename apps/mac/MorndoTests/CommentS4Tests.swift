@@ -89,6 +89,10 @@ struct CommentS4Tests {
         await comments.send()
         guard hub.sentKeys.count == 2 else { Issue.record("two sends, got \(hub.sentKeys)"); return }
         #expect(hub.sentKeys[1] == hub.sentKeys[0])
+        // The comment it made now holds that spot, and opening the spot opens its thread. Once the thread has left the
+        // page (resolved elsewhere), the spot takes a new comment again.
+        hub.reply(list, "comments-empty")
+        await comments.load()
         comments.open(spot(deal))
         comments.draft = "Find out who owns partners there before the call."
         hub.failCommands(HubFailure.unreachable("down"))
@@ -127,7 +131,7 @@ struct CommentS4Tests {
         hub.replyToCommands("result-comment-section")
         let comments = model(hub)
         comments.open(spot("section.funnel"))
-        let sender = try #require(comments.recipients.first { $0.name == "Sender" })
+        let sender = try #require(comments.recipients.first { $0.name.hasPrefix("Sender") }, "the menu names an agent with its lane")
         comments.choose(sender)
         comments.draft = "Why is booking below plan?"
         await comments.send()
@@ -256,6 +260,33 @@ struct CommentS4Tests {
         #expect(model.comments.keyed == keyed)
         #expect(model.comments.box == nil)
         #expect(CommentKeys.handle(key(48, "\t"), model, controlHasKeyboard: { false }), "with the page's targets holding the keyboard, Tab is the mode's")
+        #expect(model.comments.keyed != keyed)
+    }
+
+    /// The mode's keys read SwiftUI's focus as the focused view reports it (`CommentFocusReader` sets `keyboardIn`): a
+    /// SwiftUI control that keyboard navigation gave the keyboard is not the window's first responder, and the
+    /// accessibility focus does not name it (probe, round 04).
+    @Test func aControlOfTheBoxTheBarOrThePanelThatSwiftUIFocusedKeepsTabSpaceAndReturn() async {
+        let hub = MockHub.gtm()
+        hub.reply("/topics/partnerships", "topic-partnerships")
+        hub.reply(list, "comments-empty")
+        let model = appModel(hub)
+        await model.start()
+        model.navigate(to: .topic("partnerships"))
+        await model.loadCurrentPage()
+        model.comments.toggle(byKey: true, firstInView: "section.deals")
+        #expect(model.comments.on)
+        let keyed = model.comments.keyed
+        for surface in [CommentSurface.box, .bar, .panel] {
+            model.comments.keyboardIn = surface
+            #expect(!CommentKeys.handle(key(48, "\t"), model), "Tab is the \(surface)'s control's")
+            #expect(!CommentKeys.handle(key(49, " "), model), "Space is the \(surface)'s control's")
+            #expect(!CommentKeys.handle(key(36, "\r"), model), "Return is the \(surface)'s control's")
+        }
+        #expect(model.comments.keyed == keyed)
+        #expect(model.comments.box == nil)
+        model.comments.keyboardIn = nil
+        #expect(CommentKeys.handle(key(48, "\t"), model), "with the page's targets holding the keyboard, Tab is the mode's")
         #expect(model.comments.keyed != keyed)
     }
 

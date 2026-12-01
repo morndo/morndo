@@ -75,7 +75,7 @@ struct CommentAnchorTests {
         #expect(dev.first { $0.key == "item.task.shipment-filters" }?.owner?.id.rawValue == "reviewer")
         #expect(CommentAnchors.recipients(partnerships).map(\.name).first == "Manager", "the Manager first in the To menu")
         #expect(CommentAnchors.recipients(partnerships).allSatisfy { $0.kind == .agent }, "only agents answer")
-        #expect(CommentAnchors.recipients(partnerships).map(\.name).contains("Sender"))
+        #expect(CommentAnchors.recipients(partnerships).map(\.name).contains { $0.hasPrefix("Sender \u{B7} ") }, "an agent named with its lane")
     }
 
     @Test func aCommentFindsItsSpotAgain() throws {
@@ -407,12 +407,13 @@ struct CommentModelTests {
         hub.replyToCommands("result-comment-section")
         let comments = model(hub)
         comments.open(spot("section.funnel"))
-        let sender = try #require(comments.recipients.first { $0.name == "Sender" })
+        let sender = try #require(comments.recipients.first { $0.name.hasPrefix("Sender") })
         comments.choose(sender)
-        #expect(comments.recipientName == "Sender")
+        #expect(comments.recipientName == sender.name, "the chip names the agent and the lane")
         comments.draft = "Why is booking below plan?"
         await comments.send()
-        #expect(hub.sent.last?["recipientId"] as? String == "sender")
+        #expect(hub.sent.last?["recipientId"] as? String == sender.id.rawValue, "the hub takes the lane's id")
+        #expect(sender.id.rawValue != "sender", "never the agent's own id")
         #expect(comments.recipient == nil, "the next comment starts from its own owner again")
     }
 

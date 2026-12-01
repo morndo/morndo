@@ -3,6 +3,7 @@
 // outside the mode, the keyboard, and the badge rule at the smallest window. Made-up data only (the stand-in's demo
 // records).
 
+import AppKit
 import XCTest
 
 /// The stand-in's comment reads, as another client sees them.
@@ -269,7 +270,7 @@ final class CommentModeTests: XCTestCase {
         let gtm = try await Pool.fresh("gtm")
         let standin = CommentsOnStandin(base: gtm)
         let deal = try await standin.create(brightmoor, text: "Find out who owns partners there before the call.")
-        let section = try await standin.create(["kind": "section", "sectionId": "funnel", "label": "Funnel"], text: "Why is booking below plan?", to: "sender")
+        let section = try await standin.create(["kind": "section", "sectionId": "funnel", "label": "Funnel"], text: "Why is booking below plan?", to: "outreach-wave-2")
         try await Standin(base: gtm).act(["type": "comment.resolve", "commentId": section])
         let app = launch(gtm)
         openPartnerships(app)
@@ -510,14 +511,24 @@ final class CommentModeTests: XCTestCase {
         XCTAssertEqual(app.el("toolbar.chat").value as? String, "open", "the first press showed the chat; it did not close it")
     }
 
-    /// Full Keyboard Access, on for this app only (its own launch argument; the system's setting is not touched): when
+    /// Skips the test where keyboard navigation (System Settings, Keyboard, "Keyboard navigation") is off for this user.
+    /// The setting is the global default `AppleKeyboardUIMode` (bit 2 = all controls); a launch argument of the same name
+    /// does not turn it on for the app under test, so these tests run only where it is really on, and CI turns it on.
+    @MainActor func requireKeyboardNavigation() throws {
+        let mode = UserDefaults.standard.integer(forKey: "AppleKeyboardUIMode")
+        try XCTSkipUnless(NSApplication.shared.isFullKeyboardAccessEnabled || (mode & 2) != 0,
+                          "keyboard navigation is off on this Mac; CI turns it on for the runner")
+    }
+
+    /// Full Keyboard Access (it must be on for the user, see `requireKeyboardNavigation`): when
     /// a control of the box has the keyboard, Tab and Space are the control's. Tab from the comment's field goes to the
     /// To chip, and Space opens its menu, where the mode would have taken Space for the target the keyboard is on.
     @MainActor func testWithFullKeyboardAccessAControlOfTheBoxKeepsTabAndSpace() async throws {
+        try requireKeyboardNavigation()
         let gtm = try await Pool.fresh("gtm")
         let app = XCUIApplication()
         app.launchArguments = ["--hub-url", gtm.absoluteString, "--window-size", "1440x900", "--reset-state",
-                               "--defaults-suite", "com.morndo.Morndo.ui-tests", "-AppleKeyboardUIMode", "2"]
+                               "--defaults-suite", "com.morndo.Morndo.ui-tests"]
         app.launchInForeground()
         openPartnerships(app)
         app.typeKey("c", modifierFlags: [])
@@ -530,8 +541,9 @@ final class CommentModeTests: XCTestCase {
         app.typeKey(.tab, modifierFlags: [])
         let chip = app.el("comment.box.to")
         XCTAssertTrue(chip.waitForExistence(timeout: 4))
-        XCTAssertTrue((chip.value(forKey: "hasKeyboardFocus") as? Bool) == true,
-                      "Full Keyboard Access took Tab to the To chip")
+        // `hasKeyboardFocus` is not read here: on macOS 26 it kept naming the sidebar's first lane through every Tab (probe
+        // 2026-12-01), so it cannot tell where the keyboard is. Space opening the chip's menu below is the proof that the
+        // chip had it and the mode did not take Space.
         app.typeKey(" ", modifierFlags: [])
         waitExists(app.el("comment.box.to.manager"))
         XCTAssertEqual(app.el("comment.box.field").value as? String, "Who owns partners there?", "the draft stays")
@@ -540,10 +552,11 @@ final class CommentModeTests: XCTestCase {
     /// Full Keyboard Access, after a mouse click on a toolbar button: the click does not leave the button holding Tab,
     /// Space and Return. With the mode on, Tab goes to the page's first target and Return opens its box.
     @MainActor func testWithFullKeyboardAccessAMouseClickOnAToolbarButtonLeavesTheKeysToTheMode() async throws {
+        try requireKeyboardNavigation()
         let gtm = try await Pool.fresh("gtm")
         let app = XCUIApplication()
         app.launchArguments = ["--hub-url", gtm.absoluteString, "--window-size", "1440x900", "--reset-state",
-                               "--defaults-suite", "com.morndo.Morndo.ui-tests", "-AppleKeyboardUIMode", "2"]
+                               "--defaults-suite", "com.morndo.Morndo.ui-tests"]
         app.launchInForeground()
         openPartnerships(app)
         app.el("toolbar.comment").click()

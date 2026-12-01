@@ -35,6 +35,12 @@ struct CommentLight: Equatable, Sendable {
     var comment: Cockpit.CommentId?
 }
 
+/// The comment mode's own surfaces, whose controls can hold the keyboard (with keyboard navigation on): the box, the
+/// mode's bar and the Comments panel.
+enum CommentSurface: Hashable, Sendable {
+    case box, bar, panel
+}
+
 @MainActor @Observable
 final class CommentModel {
     enum Box: Equatable, Sendable {
@@ -111,6 +117,10 @@ final class CommentModel {
     /// Where the page's targets stand, as the layer last saw them (for the first target in view and bringing one into
     /// view); not something a view draws from.
     @ObservationIgnored var frames: [String: CGRect] = [:]
+    /// The surface of the mode (the box, the bar, the panel) that holds SwiftUI's keyboard focus, as the focused view
+    /// reports it (`CommentFocusReader`); nil when the keyboard is anywhere else. Tab, Space and Return are then that
+    /// surface's control's, not the mode's (`CommentKeys`). Not something a view draws from.
+    @ObservationIgnored var keyboardIn: CommentSurface?
     private var loading = false
     private var loadAgain = false
     private var undoTask: Task<Void, Never>?
