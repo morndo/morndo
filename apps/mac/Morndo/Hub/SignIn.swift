@@ -30,6 +30,16 @@ struct SignInRequest: Sendable {
     /// The S256 challenge of this request's verifier, which the registration carries.
     var challenge: String { pkceS256Challenge(verifier: verifier) }
 
+    /// Whether a callback is the hub's page saying the person cancelled (`morndo://auth?error=cancelled`). Before the hub
+    /// answered, the page has no state to carry; after, it carries the registered one. Another state is not ours.
+    func isCancel(_ callback: URL) -> Bool {
+        guard callback.scheme == AppScheme.name, callback.host() == "auth" else { return false }
+        let items = URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        guard items.first(where: { $0.name == "error" })?.value == "cancelled", !items.contains(where: { $0.name == "code" }) else { return false }
+        let state = items.first { $0.name == "state" }?.value
+        return state == nil || state == self.state
+    }
+
     /// The one-time code of a callback that is this request's own (`morndo://auth?code=…&state=<ours>`); nil for any
     /// other: another state, another place, no code.
     func code(from callback: URL) -> String? {

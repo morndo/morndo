@@ -230,6 +230,10 @@ final class SignInModel {
             states[origin] = .signedOut(.noSheet)
             return false
         }
+        if request.isCancel(callback) {
+            states[origin] = .signedOut(.cancelled)
+            return false
+        }
         guard let code = request.code(from: callback) else {
             states[origin] = .signedOut(.notThisRequest)
             return false
