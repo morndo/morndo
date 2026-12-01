@@ -202,15 +202,18 @@ enum CommentAnchors {
         return rows.lazy.filter { $0.kind == .agent && $0.laneId == id }.compactMap { agent(named: $0.who) }.first
     }
 
-    /// Who a comment on the page may go to, as the hub takes it: the Manager, then the lanes of the page, each named by
-    /// the agent working on it (an agent once, at the first lane it works on). The hub's recipient is `manager` or a
-    /// lane's cockpit id, so an entry's id is its lane's, never the agent's own.
+    /// Who a comment on the page may go to, as the hub takes it: the Manager, then each lane an agent leads, named by the
+    /// agent and its lane (an agent who leads two lanes can be picked for either). The hub refuses a recipient on a
+    /// terminal (pty) lane, whose lead is the person, and on a conflicted lane, which a page does not list; a lane a
+    /// person leads is not offered, whatever agent its plan shows. The hub's recipient is `manager` or a lane's cockpit
+    /// id, so an entry's id is its lane's, never the agent's own.
     static func recipients(_ view: Cockpit.TopicView) -> [Cockpit.Actor] {
-        var named = Set<String>()
         var list = [manager]
         for lane in view.lanes {
-            guard var agent = owner(lane: lane.id, in: view), agent.id != manager.id, named.insert(agent.name).inserted else { continue }
+            guard var agent = view.crew.first(where: { $0.kind == .agent && ($0.name == lane.leadName || $0.shortName == lane.leadName) }),
+                  agent.id != manager.id else { continue }
             agent.id = Cockpit.PersonId(lane.id.rawValue)
+            agent.name = "\(agent.name) \u{B7} \(lane.title)"
             list.append(agent)
         }
         return list

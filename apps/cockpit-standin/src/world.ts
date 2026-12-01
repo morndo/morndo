@@ -718,7 +718,9 @@ export class World {
         const agent = agentOf(laneId);
         return agent ? { ...agent, id: laneId } : undefined;
       };
-      const lead = item?.owner?.kind === "agent" ? item.owner : item?.laneId ? forLane(item.laneId) : undefined;
+      // As the hub does: the recipient's id is the lane's, never the agent's own, whoever the item names as its owner.
+      const itemLane = item?.laneId ?? (pageLane && target.kind !== "section" ? pageLane.id : undefined);
+      const lead = itemLane ? forLane(itemLane) : undefined;
       const recipient = command.recipientId == null ? (lead ?? manager)
         : command.recipientId === manager.id ? manager : forLane(command.recipientId);
       if (!recipient) throw missing("recipient");

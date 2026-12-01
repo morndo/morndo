@@ -438,7 +438,7 @@ final class CommentModel {
 
     /// Whether a thread has an answer the person has not seen.
     func unread(_ thread: Cockpit.CommentView) -> Bool {
-        guard let last = thread.messages.last, last.author.kind == .agent else { return false }
+        guard let last = thread.messages.last, last.author.kind == .agent, last.system != true else { return false }
         if case .thread(let id) = box, id == thread.id { return false }
         return thread.messages.count > (seen[thread.id] ?? thread.messages.count)
     }
@@ -587,6 +587,12 @@ final class CommentModel {
             turnWaiters = []
             for waiter in waiting { waiter.resume() }
         }
+        // A key is for resending the same failed command: any other command on a thread (a resolve, a reopen or a reply)
+        // clears the resolve's and the reopen's of that thread, so Resolve, Reopen, Resolve is a new Resolve.
+        if let dot = slot.firstIndex(of: "."), ["resolve", "reopen", "reply"].contains(String(slot[..<dot])) {
+            let thread = slot[slot.index(after: dot)...]
+            for other in ["resolve.\(thread)", "reopen.\(thread)"] where other != slot { keptKeys[other] = nil }
+        }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         let encoded = try? encoder.encode(command)
@@ -651,7 +657,10 @@ enum CommentThreadWords {
 
     static func state(_ thread: Cockpit.CommentView) -> State {
         if thread.state == .resolved { return .resolved }
-        if let last = thread.messages.last, last.author.kind == .agent { return .answered(by: last.author.name) }
+        if let last = thread.messages.last, last.author.kind == .agent {
+            // The hub's own notice (a comment not delivered) is not an answer.
+            return last.system == true ? .notice : .answered(by: last.author.name)
+        }
         return .waiting(for: thread.recipient.name)
     }
 
