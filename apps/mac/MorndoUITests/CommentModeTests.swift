@@ -378,6 +378,59 @@ final class CommentModeTests: XCTestCase {
         }
     }
 
+    /// 8. Keyboard focus in the mode brings its target into view: Tab goes round the page at the smallest window and each
+    /// target it lands on is on the page, with its badge by it, not clamped at the window's edge. (Round 09: Tab 3 to 8
+    /// and 13 and 14 left the target below the fold.)
+    @MainActor func testTabBringsTheFocusedTargetIntoViewWithItsBadgeBesideIt() async throws {
+        let gtm = try await Pool.fresh("gtm")
+        let app = launch(gtm, size: "860x560")
+        openPartnerships(app)
+        app.el("toolbar.comment").click()
+        waitExists(app.el("comment.bar"))
+        let content = app.el("shell.content")
+        let badge = app.el("comment.badge")
+        var seen: [String] = []
+        for tab in 1...14 {
+            app.typeKey(.tab, modifierFlags: [])
+            waitExists(badge)
+            try await Task.sleep(for: .milliseconds(350))
+            guard let target = app.all(prefix: "comment.target.").first(where: { $0.exists && $0.isSelected }) else {
+                XCTFail("Tab \(tab): no target is the keyboard's")
+                continue
+            }
+            seen.append(target.identifier)
+            let page = content.frame.insetBy(dx: -1, dy: -1)
+            let frame = target.frame
+            XCTAssertTrue(page.contains(frame) || (frame.height > page.height && page.intersects(frame)),
+                          "Tab \(tab): \(target.identifier) at \(frame) is on the page \(content.frame)")
+            XCTAssertTrue(frame.insetBy(dx: -16, dy: -16).intersects(badge.frame),
+                          "Tab \(tab): the badge \(badge.frame) sits by its target \(target.identifier) at \(frame)")
+        }
+        XCTAssertGreaterThan(Set(seen).count, 8, "Tab went round the page (got \(seen))")
+    }
+
+    /// 9. With the Comments panel docked the page keeps its width rules: the words over the chart wrap in their column,
+    /// never narrower than readable, and nothing is drawn over the chart. (Round 09, w-21 and w-22.)
+    @MainActor func testTheWordsOverTheChartKeepAReadableColumnWithThePanelDocked() async throws {
+        let gtm = try await Pool.fresh("gtm")
+        try await CommentsOnStandin(base: gtm).create(brightmoor, text: "Find out who owns partners there before the call.")
+        let app = launch(gtm, size: "1360x860")
+        openPartnerships(app)
+        app.el("toolbar.comment").click()
+        waitExists(app.el("comment.bar"))
+        app.el("toolbar.comment.count").click()
+        waitExists(app.el("comment.panel"))
+        try await Task.sleep(for: .milliseconds(800))
+        let words = app.el("comment.words.insight")
+        waitExists(words)
+        app.reveal(words)
+        let chart = app.el("comment.target.item.chart.forecast")
+        waitExists(chart)
+        XCTAssertGreaterThanOrEqual(words.frame.width, 240, "the words are a readable column (got \(words.frame))")
+        XCTAssertLessThanOrEqual(words.frame.maxY, chart.frame.minY + 1, "the words end above the chart (words \(words.frame), chart \(chart.frame))")
+        XCTAssertLessThan(words.frame.height, 130, "a few lines, not one word per line (got \(words.frame))")
+    }
+
     /// 4 and the project page: words in the stuck box, a check's default recipient, a section's count.
     @MainActor func testAProjectsWordsAndChecksTakeComments() async throws {
         let dev = try await Pool.fresh("dev")

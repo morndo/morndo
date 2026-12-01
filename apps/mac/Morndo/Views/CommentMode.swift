@@ -418,7 +418,7 @@ private struct CommentLayer: View {
         let visible = comments.visible.isEmpty ? CGRect(origin: .zero, size: size) : comments.visible.intersection(CGRect(origin: .zero, size: size))
         let spots = comments.source?.spots ?? []
         let pills = spots.filter(\.isSection).compactMap { frames["pill.\($0.key)"] }
-        let boxKey = comments.boxSpot?.key
+        let boxKey = comments.boxRing
         let named = comments.on ? CommentBadge.named(pointed: comments.pointed, keyed: comments.keyed, last: comments.lastInput) : nil
         CommentPlacer(visible: visible.isNull ? CGRect(origin: .zero, size: size) : visible) {
             if comments.on, !spots.isEmpty {
@@ -430,7 +430,7 @@ private struct CommentLayer: View {
                 ring(frame, section: boxKey.hasPrefix("section."), strong: true)
             }
             if comments.on {
-                ForEach(ringKeys(boxKey: boxKey), id: \.self) { key in
+                ForEach(comments.ringedKeys, id: \.self) { key in
                     if let frame = frames["spot.\(key)"] { ring(frame, section: key.hasPrefix("section."), strong: key == comments.keyed && comments.lastInput == .keyboard) }
                 }
             }
@@ -457,13 +457,6 @@ private struct CommentLayer: View {
             }
         }
         .onChange(of: frames, initial: true) { _, next in comments.frames = next }
-    }
-
-    /// The targets ringed besides the box's: the pointer's and the keyboard's.
-    private func ringKeys(boxKey: String?) -> [String] {
-        var keys: [String] = []
-        for key in [comments.pointed, comments.keyed].compactMap({ $0 }) where key != boxKey && !keys.contains(key) { keys.append(key) }
-        return keys
     }
 
     private func ring(of frame: CGRect, section: Bool) -> CGRect {
