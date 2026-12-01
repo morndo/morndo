@@ -3336,7 +3336,7 @@ export const CONTROLS: Control[] = [
     find: "wait: { on: \"background\", tasks: [...t.tasks] }, ...said,", replace: "wait: { on: \"background\", tasks: [...t.tasks] },",
     run: ["packages/domain/test/run.test.ts", "apps/hub/test/board-projector.test.ts", "apps/fleet/test/runs.test.ts"], expect: "the turn's own outcome stays on the Run" },
   { id: "b10-state-changed-mend", task: "ADR-0032", file: "apps/hub/src/adapters/store.ts",
-    find: "this.mendStateChangedAt();\n      this.storeId", replace: "this.storeId",
+    find: "this.mendStateChangedAt();\n      this.sealFinalManagerDeliveries();", replace: "this.sealFinalManagerDeliveries();",
     run: ["apps/hub/test/migrations.test.ts"], expect: "takes state_changed_at from the task's events" },
   { id: "b10-board-reason", task: "ADR-0032", file: "packages/domain/src/board.ts",
     find: " || (actor.kind === \"board\" && given)) {", replace: ") {",
