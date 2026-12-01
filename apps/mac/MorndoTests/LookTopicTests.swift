@@ -71,6 +71,20 @@ struct TopicWordsTests {
         #expect(TopicWords.offer(theirs) == .nothing)
     }
 
+    /// Undo is the reader's to press only when the hub says the reader may decide (`canDecide`): a teammate without the
+    /// decision right sees the settled decision and no Undo, and so is not sent into a 403.
+    @Test func undoIsOfferedOnlyToAReaderWhoMayDecide() throws {
+        var approved = try #require(goal.decision)
+        approved.title = "Halden offer approved"
+        approved.detail = "It goes out tomorrow at 09:00."
+        approved.approveLabel = nil
+        approved.canDecide = true
+        #expect(TopicWords.offer(approved) == .undo("d4"), "the reader holds the right: Undo")
+        approved.canDecide = false
+        #expect(TopicWords.settled(approved), "still shown as taken")
+        #expect(TopicWords.offer(approved) == .nothing, "a reader without the right gets no Undo")
+    }
+
     @Test func theFunnelSaysSinceWhenItsChangesAndItsRatesAgainstThePlan() throws {
         let funnel = try #require(goal.funnel)
         #expect(TopicWords.funnelSince(funnel) == "Since 19 October \u{B7} change this week \u{B7} rate against the plan")
