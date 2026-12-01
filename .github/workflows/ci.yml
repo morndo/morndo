@@ -481,6 +481,13 @@ jobs:
         working-directory: apps/mac
         run: xcodebuild test -project Morndo.xcodeproj -scheme Morndo -destination 'platform=macOS' -derivedDataPath "$RUNNER_TEMP/dd" -only-testing:MorndoTests
 
+      # Keyboard navigation (System Settings, Keyboard) is the global default AppleKeyboardUIMode: 2 is "all controls".
+      # The Full Keyboard Access UI tests skip where it is off; this turns it on for the runner's user, here only.
+      - name: Keyboard navigation on
+        run: |
+          defaults write -g AppleKeyboardUIMode -int 2
+          defaults read -g AppleKeyboardUIMode
+
       - name: UI tests (automation mode on)
         env:
           MORNDO_SESSIONS_BIN: ${{ runner.temp }}/session-runtime/release
