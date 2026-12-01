@@ -3589,7 +3589,7 @@ export const CONTROLS: Control[] = [
     find: "    return this.#locked(() => this.#compact(maxBytes, hooks));", replace: "    return this.#compact(maxBytes, hooks);",
     run: ["packages/service-kit/test/revocation-journal.test.ts"], expect: "waits for it and is kept" },
   { id: "c2c-hub-journal-not-alerted", task: "c2c", file: "apps/hub/src/application/revocations.ts",
-    find: "  for (const b of bad) alerts.raise(\"journal_unreadable\", { file: \"revoked.log\", line: b.line, why: b.why }, at);",
+    find: "  for (const b of bad) alerts.raise(\"journal_unreadable\", { file: b.file ?? \"revoked.log\", line: b.line, why: b.why }, at);",
     replace: "  void alerts; void bad; void at;",
     run: ["apps/hub/test/revocation-journal.test.ts"], expect: "urgent journal_unreadable Alert" },
   // Merged with main: a dev hub that ran hub_store as 24 still gets main's board_merges from migration 25.
