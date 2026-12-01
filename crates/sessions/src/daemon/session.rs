@@ -28,7 +28,7 @@ use crate::engine::pty::PtyEngine;
 use crate::keeper::log::{Channel, LogReader, Record};
 use crate::keeper::proto::{FromKeeper, SpawnSpec, ToKeeper};
 use crate::projection::Projection;
-use crate::store::eventlog::{Batch, EventLog, EventPos, LogCursor, RangeReader};
+use crate::store::eventlog::{Batch, EventLog, EventPos, KeyOutcome, LogCursor, RangeReader};
 use crate::store::held::{self, Held};
 use crate::store::lenient::lenient;
 use crate::store::meta::{self, Meta, SessionDir};
@@ -113,7 +113,7 @@ pub enum Cmd {
         reply: Reply,
     },
     /// The first call of an idempotency key was answered (sent by the session to itself).
-    KeyOutcome { key: String, result: RpcResult },
+    KeyOutcome { key: CallKey, result: RpcResult },
     /// The incompatible keeper was asked to stop. `notice` is what the session's history should say.
     IncompatibleEnded { notice: String },
     /// Let go of the session's files (it is being removed); only an ended session accepts.
@@ -216,9 +216,9 @@ struct Inflight {
 /// A command that waits until a reconnected keeper's backlog has been read, so it is not decided on an old record.
 /// They are taken in the order they came: a stop that came before a message is decided before the message counts.
 enum AfterCatchUp {
-    Send(String, String, Option<String>, Reply),
-    Answer(AnswerParams, String, Reply),
-    Interrupt(String, Option<String>, Reply),
+    Send(String, String, Option<CallKey>, Reply),
+    Answer(AnswerParams, String, Option<CallKey>, Reply),
+    Interrupt(String, Option<CallKey>, Reply),
 }
 
 impl AfterCatchUp {
@@ -227,8 +227,9 @@ impl AfterCatchUp {
     }
 
     fn refuse_with(self, error: ErrorObject) {
-        let (Self::Send(_, _, _, reply) | Self::Answer(_, _, reply) | Self::Interrupt(_, _, reply)) =
-            self;
+        let (Self::Send(_, _, _, reply)
+        | Self::Answer(_, _, _, reply)
+        | Self::Interrupt(_, _, reply)) = self;
         let _ = reply.send(Err(error));
     }
 }
@@ -241,7 +242,7 @@ struct Job {
     durable: bool,
     force: bool,
     acks: Vec<(Reply, Value)>,
-    keys: Vec<(String, Value)>,
+    keys: Vec<KeyOutcome>,
 }
 
 impl Job {
@@ -262,6 +263,7 @@ impl Job {
 struct Stall {
     job: Job,
     pause: Duration,
+    since: tokio::time::Instant,
     retry_at: tokio::time::Instant,
 }
 
@@ -276,42 +278,74 @@ enum AfterStall {
 /// How many idempotency keys a session remembers; the oldest are forgotten first.
 const KEYS_KEPT: usize = 4096;
 
+/// An idempotency key and the fingerprint of the call that used it.
+#[derive(Clone)]
+pub struct CallKey {
+    name: String,
+    fingerprint: Option<String>,
+}
+
+impl CallKey {
+    fn new(name: String, call: Value) -> Self {
+        Self {
+            name,
+            fingerprint: Some(crate::engine::claude::fingerprint(&call)),
+        }
+    }
+
+    fn outcome(self, value: Value) -> KeyOutcome {
+        KeyOutcome {
+            key: self.name,
+            fingerprint: self.fingerprint,
+            value,
+        }
+    }
+
+    fn check(&self, first: Option<&str>) -> Result<(), ErrorObject> {
+        if first.is_some() && self.fingerprint.as_deref() != first {
+            return Err(err(
+                ErrorCode::InvalidParams,
+                "the idempotency key was used for a different call",
+            ));
+        }
+        Ok(())
+    }
+}
+
+struct RunningKey {
+    fingerprint: Option<String>,
+    waiting: Vec<Reply>,
+}
+
 /// What a session's keyed calls came to: a repeat of a key answers its first outcome and does nothing again.
 #[derive(Default)]
 struct Keys {
     /// The first outcome of each key. `Value::Null` stands for "the session as it is now" (a restart's answer).
-    done: std::collections::HashMap<String, Value>,
+    done: std::collections::HashMap<String, KeyOutcome>,
     /// The keys of `done`, oldest first.
     order: VecDeque<String>,
     /// The repeats that came while their key's first call still ran: they get its outcome.
-    running: std::collections::HashMap<String, Vec<Reply>>,
+    running: std::collections::HashMap<String, RunningKey>,
 }
 
 impl Keys {
-    /// Records the first outcome of `key`, and hands back the repeats that waited for it.
-    fn finish(&mut self, key: String, outcome: Value) -> Vec<Reply> {
-        let waiting = self.running.remove(&key).unwrap_or_default();
-        if !self.done.contains_key(&key) {
-            self.order.push_back(key.clone());
-            self.done.insert(key, outcome);
+    /// Records the first outcome of a call.
+    fn remember(&mut self, outcome: KeyOutcome) {
+        if !self.done.contains_key(&outcome.key) {
+            self.order.push_back(outcome.key.clone());
+            self.done.insert(outcome.key.clone(), outcome);
             while self.order.len() > KEYS_KEPT {
                 if let Some(oldest) = self.order.pop_front() {
                     self.done.remove(&oldest);
                 }
             }
         }
-        waiting
-    }
-
-    /// The first call of `key` did nothing: its repeats get its error, and the key can be used again.
-    fn fail(&mut self, key: &str) -> Vec<Reply> {
-        self.running.remove(key).unwrap_or_default()
     }
 }
 
 /// The idempotency key a client's write to the process carried, and what its call answered, read from the write's
 /// tag in the keeper's log: so a write a previous daemon made records its key too.
-fn written_key(record: &Record) -> Option<(String, Value)> {
+fn written_key(record: &Record) -> Option<KeyOutcome> {
     if record.channel != Channel::Stdin {
         return None;
     }
@@ -321,26 +355,50 @@ fn written_key(record: &Record) -> Option<(String, Value)> {
         "interrupt" => stopped(InterruptOutcome::Now),
         _ => json!({}),
     };
-    Some((key, outcome))
+    Some(KeyOutcome {
+        key,
+        fingerprint: tag
+            .get("keyFingerprint")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        value: outcome,
+    })
+}
+
+fn send_key(name: String, text: &str) -> CallKey {
+    CallKey::new(name, json!(["session.send", text]))
+}
+
+fn held_key(message: &Held) -> Option<CallKey> {
+    message
+        .key
+        .clone()
+        .map(|name| send_key(name, &message.text))
 }
 
 /// The keys of held messages that will never be sent. Their sends were answered when they were held, so the keys
 /// keep that answer: a repeat is not sent either, and the session's history says why.
-fn answered_keys(lost: &[Held]) -> Vec<(String, Value)> {
+fn answered_keys(lost: &[Held]) -> Vec<KeyOutcome> {
     lost.iter()
-        .filter_map(|message| message.key.clone().map(|key| (key, json!({}))))
+        .filter_map(|message| held_key(message).map(|key| key.outcome(json!({}))))
         .collect()
 }
 
 /// A write's tag as the keeper logs it, with the call's idempotency key in it when it has one. The engine reads the tag
 /// as it always did; the key beside it is for [`written_key`].
-fn tag_bytes(tag: &Tag, key: Option<&str>) -> Vec<u8> {
+fn tag_bytes(tag: &Tag, key: Option<&CallKey>) -> Vec<u8> {
     let Some(key) = key else {
         return tag.encode();
     };
     let mut value = serde_json::to_value(tag).unwrap_or(Value::Null);
     if let Some(object) = value.as_object_mut() {
-        object.insert("key".to_owned(), Value::from(key));
+        object.insert("key".to_owned(), Value::from(key.name.as_str()));
+        if let Some(fingerprint) = &key.fingerprint {
+            object.insert(
+                "keyFingerprint".to_owned(),
+                Value::from(fingerprint.as_str()),
+            );
+        }
     }
     serde_json::to_vec(&value).unwrap_or_default()
 }
@@ -374,7 +432,7 @@ struct Pending {
     durable: bool,
     acks: Vec<(Reply, Value)>,
     /// The idempotency keys whose outcome this batch records.
-    keys: Vec<(String, Value)>,
+    keys: Vec<KeyOutcome>,
     started: bool,
 }
 
@@ -654,12 +712,12 @@ pub async fn recover(ctx: Arc<Context>, dir: SessionDir) -> anyhow::Result<Sessi
     let held_messages = held::load(&dir);
     // the keyed calls a previous daemon answered: in the log with what they did, or held for the handshake
     let mut keys = Keys::default();
-    for (key, outcome) in recovered.keys {
-        keys.finish(key, outcome);
+    for outcome in recovered.keys {
+        keys.remember(outcome);
     }
     for message in &held_messages {
-        if let Some(key) = &message.key {
-            keys.finish(key.clone(), json!({}));
+        if let Some(key) = held_key(message) {
+            keys.remember(key.outcome(json!({})));
         }
     }
     let info = Arc::new(RwLock::new(projection.info()));
@@ -753,7 +811,7 @@ impl Actor {
                     }
                     self.keeper_messages(batch).await;
                 }
-                () = async { match deadline { Some(at) => tokio::time::sleep_until(at).await, None => std::future::pending().await } } => {
+                () = async { match deadline { Some(at) => tokio::time::sleep_until(at).await, None => std::future::pending().await } }, if rewrite.is_none() => {
                     self.handshake_deadline = None;
                     self.answer_restart();
                     if !self.held.is_empty() {
@@ -1277,19 +1335,28 @@ impl Actor {
             }
         }
         self.record_error = Some(why);
+        let since = tokio::time::Instant::now();
         self.stall = Some(Stall {
             job,
             pause: REWRITE_FIRST,
-            retry_at: tokio::time::Instant::now() + REWRITE_FIRST,
+            since,
+            retry_at: since + REWRITE_FIRST,
         });
         self.publish_info();
     }
 
     /// Writes the held batch again. Once it is on disk, what waited for it goes on, in order.
     fn rewrite(&mut self) {
-        let Some(Stall { job, pause, .. }) = self.stall.take() else {
+        let Some(Stall {
+            job, pause, since, ..
+        }) = self.stall.take()
+        else {
             return;
         };
+        // The keeper can have answered already, but we could not read that answer during the hold.
+        if let Some(deadline) = &mut self.handshake_deadline {
+            *deadline += since.elapsed();
+        }
         self.write_job(job);
         if let Some(stall) = &mut self.stall {
             stall.pause = (pause * 2).min(REWRITE_MOST);
@@ -1307,19 +1374,30 @@ impl Actor {
     /// Starts a call that may carry an idempotency key. A key seen before is answered here with its first outcome, or
     /// waits for its first call still running, and `None` comes back: nothing more is done. Otherwise the call goes on
     /// with the reply to hand it, which records its outcome under the key once it is answered.
-    fn keyed(&mut self, key: Option<String>, reply: Reply) -> Option<(Option<String>, Reply)> {
+    fn keyed(&mut self, key: Option<CallKey>, reply: Reply) -> Option<(Option<CallKey>, Reply)> {
         let Some(key) = key else {
             return Some((None, reply));
         };
+        if let Some(running) = self.keys.running.get_mut(&key.name) {
+            match key.check(running.fingerprint.as_deref()) {
+                Ok(()) => running.waiting.push(reply),
+                Err(error) => {
+                    let _ = reply.send(Err(error));
+                }
+            }
+            return None;
+        }
         if let Some(outcome) = self.first_outcome(Some(&key)) {
-            let _ = reply.send(Ok(outcome));
+            let _ = reply.send(outcome);
             return None;
         }
-        if let Some(waiting) = self.keys.running.get_mut(&key) {
-            waiting.push(reply);
-            return None;
-        }
-        self.keys.running.insert(key.clone(), Vec::new());
+        self.keys.running.insert(
+            key.name.clone(),
+            RunningKey {
+                fingerprint: key.fingerprint.clone(),
+                waiting: Vec::new(),
+            },
+        );
         let (inner, answered) = oneshot::channel();
         let commands = self.cmd_tx.clone();
         let named = key.clone();
@@ -1335,24 +1413,27 @@ impl Actor {
 
     /// What a key's first call answered, when the session has it: `Value::Null` (a restart) answers the session as it
     /// is now.
-    fn first_outcome(&self, key: Option<&str>) -> Option<Value> {
-        let outcome = self.keys.done.get(key?)?;
-        Some(if outcome.is_null() {
-            json!({"session": self.projection.info()})
-        } else {
-            outcome.clone()
-        })
+    fn first_outcome(&self, key: Option<&CallKey>) -> Option<RpcResult> {
+        let key = key?;
+        let outcome = self.keys.done.get(&key.name)?;
+        Some(key.check(outcome.fingerprint.as_deref()).map(|()| {
+            if outcome.value.is_null() {
+                json!({"session": self.projection.info()})
+            } else {
+                outcome.value.clone()
+            }
+        }))
     }
 
     /// Answers a keyed call whose outcome is known at once, once the key and that outcome are on disk.
-    fn answer_keyed(&mut self, key: Option<String>, reply: Reply, outcome: Value) {
+    fn answer_keyed(&mut self, key: Option<CallKey>, reply: Reply, outcome: Value) {
         match key {
             None => {
                 let _ = reply.send(Ok(outcome));
             }
             Some(key) => self.commit(
                 Pending {
-                    keys: vec![(key, outcome.clone())],
+                    keys: vec![key.outcome(outcome.clone())],
                     acks: vec![(reply, outcome)],
                     ..Pending::default()
                 },
@@ -1380,17 +1461,15 @@ impl Actor {
     fn after_write(
         &mut self,
         acks: Vec<(Reply, Value)>,
-        keys: Vec<(String, Value)>,
+        keys: Vec<KeyOutcome>,
         written: &[EventEnvelope],
     ) {
         for (reply, done) in acks {
             let _ = reply.send(Ok(done));
         }
         // the keys are on disk now, with what their calls did: their repeats get that
-        for (key, outcome) in keys {
-            for waiting in self.keys.finish(key, outcome.clone()) {
-                let _ = waiting.send(Ok(outcome.clone()));
-            }
+        for outcome in keys {
+            self.keys.remember(outcome);
         }
         self.resolving
             .retain(|id| self.projection.pending().iter().any(|a| &a.action_id == id));
@@ -1597,7 +1676,7 @@ impl Actor {
         for command in std::mem::take(&mut self.after_catch_up) {
             match command {
                 AfterCatchUp::Send(text, by, key, reply) => self.send(text, by, key, reply),
-                AfterCatchUp::Answer(params, by, reply) => self.answer(params, by, reply),
+                AfterCatchUp::Answer(params, by, key, reply) => self.answer(params, by, key, reply),
                 AfterCatchUp::Interrupt(by, key, reply) => self.interrupt(by, key, reply),
             }
         }
@@ -1615,11 +1694,12 @@ impl Actor {
             if matches!(&self.eng, Eng::Claude(e) if e.has_sent(&message.uuid)) {
                 continue;
             }
+            let key = held_key(&message);
             self.write_user(
                 &message.text,
                 message.by,
                 Some(message.uuid),
-                message.key.as_deref(),
+                key.as_ref(),
                 None,
             );
         }
@@ -1640,7 +1720,7 @@ impl Actor {
         line: String,
         reply: Option<Reply>,
         done: Value,
-        key: Option<&str>,
+        key: Option<&CallKey>,
     ) {
         let Some(link) = &self.link else {
             if let Some(reply) = reply {
@@ -1676,7 +1756,7 @@ impl Actor {
         text: &str,
         by: String,
         uuid: Option<String>,
-        key: Option<&str>,
+        key: Option<&CallKey>,
         reply: Option<Reply>,
     ) {
         let uuid = uuid.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
@@ -1806,32 +1886,41 @@ impl Actor {
                 key,
                 reply,
             } => {
+                let key = key.map(|name| send_key(name, &text));
                 if let Some((key, reply)) = self.keyed(key, reply) {
                     self.send(text, by, key, reply);
                 }
             }
-            Cmd::Answer { params, by, reply } => {
-                if let Some((_, reply)) = self.keyed(params.idempotency_key.clone(), reply) {
-                    self.answer(params, by, reply);
+            Cmd::Answer {
+                mut params,
+                by,
+                reply,
+            } => {
+                let key = params
+                    .idempotency_key
+                    .take()
+                    .map(|name| CallKey::new(name, json!(["session.answer", params])));
+                if let Some((key, reply)) = self.keyed(key, reply) {
+                    self.answer(params, by, key, reply);
                 }
             }
             Cmd::Interrupt { by, key, reply } => {
+                let key = key.map(|name| CallKey::new(name, json!(["session.interrupt"])));
                 if let Some((key, reply)) = self.keyed(key, reply) {
                     self.interrupt(by, key, reply);
                 }
             }
-            Cmd::KeyOutcome { key, result } => match result {
-                Ok(outcome) => {
-                    for waiting in self.keys.finish(key, outcome.clone()) {
-                        let _ = waiting.send(Ok(outcome.clone()));
+            Cmd::KeyOutcome { key, result } => {
+                let running = self.keys.running.remove(&key.name);
+                if let Ok(outcome) = &result {
+                    self.keys.remember(key.outcome(outcome.clone()));
+                }
+                if let Some(running) = running {
+                    for waiting in running.waiting {
+                        let _ = waiting.send(result.clone());
                     }
                 }
-                Err(error) => {
-                    for waiting in self.keys.fail(&key) {
-                        let _ = waiting.send(Err(error.clone()));
-                    }
-                }
-            },
+            }
             Cmd::SetModel { model, reply } => {
                 let outcome = self
                     .require_record()
@@ -1948,6 +2037,7 @@ impl Actor {
             // Read what the keeper logged while it was stopping, then end.
             Cmd::IncompatibleEnded { notice } => self.incompatible_ended(notice),
             Cmd::Restart { env, key, reply } => {
+                let key = key.map(|name| CallKey::new(name, json!(["session.restart", env])));
                 if let Some((key, reply)) = self.keyed(key, reply) {
                     self.restart(env, key, reply).await;
                 }
@@ -1967,10 +2057,10 @@ impl Actor {
         true
     }
 
-    fn send(&mut self, text: String, by: String, key: Option<String>, reply: Reply) {
+    fn send(&mut self, text: String, by: String, key: Option<CallKey>, reply: Reply) {
         // a call that waited behind a keeper's backlog finds its key there when an earlier daemon wrote it
-        if let Some(outcome) = self.first_outcome(key.as_deref()) {
-            let _ = reply.send(Ok(outcome));
+        if let Some(outcome) = self.first_outcome(key.as_ref()) {
+            let _ = reply.send(outcome);
             return;
         }
         if let Err(error) = self.require_record() {
@@ -2003,7 +2093,7 @@ impl Actor {
         }
         let ready = matches!(&self.eng, Eng::Claude(e) if e.checkpoint().ready);
         if ready && self.held.is_empty() {
-            self.write_user(&text, by, None, key.as_deref(), Some(reply));
+            self.write_user(&text, by, None, key.as_ref(), Some(reply));
         } else {
             // accepted now, written once the handshake is over (exactly once); if it never finishes, a notice
             // says the message was not sent
@@ -2011,7 +2101,7 @@ impl Actor {
                 uuid: uuid::Uuid::new_v4().to_string(),
                 text,
                 by,
-                key,
+                key: key.map(|key| key.name),
             });
             // recorded on disk before it is answered: a daemon restarted meanwhile still delivers it, once
             if let Err(error) = held::save(&self.dir, &self.held) {
@@ -2029,10 +2119,10 @@ impl Actor {
         }
     }
 
-    fn interrupt(&mut self, by: String, key: Option<String>, reply: Reply) {
+    fn interrupt(&mut self, by: String, key: Option<CallKey>, reply: Reply) {
         // a call that waited behind a keeper's backlog finds its key there when an earlier daemon wrote it
-        if let Some(outcome) = self.first_outcome(key.as_deref()) {
-            let _ = reply.send(Ok(outcome));
+        if let Some(outcome) = self.first_outcome(key.as_ref()) {
+            let _ = reply.send(outcome);
             return;
         }
         if let Err(error) = self.require_record() {
@@ -2070,7 +2160,7 @@ impl Actor {
                 let request_id = self.next_request_id("int");
                 let (tag, line) = Obligation::Interrupt { request_id, by }.line();
                 let now = stopped(InterruptOutcome::Now);
-                self.write_answering(tag, line, Some(reply), now, key.as_deref());
+                self.write_answering(tag, line, Some(reply), now, key.as_ref());
                 return;
             }
             StopPlan::Hold => {}
@@ -2079,9 +2169,9 @@ impl Actor {
         // Record acceptance before replying so a restarted daemon still owes this interrupt.
         engine.defer_interrupt(self.cursor.offset, by);
         let checkpoint = self.eng.checkpoint();
-        let keys: Vec<(String, Value)> = key
+        let keys: Vec<KeyOutcome> = key
             .into_iter()
-            .map(|key| (key, stopped(InterruptOutcome::AtStart)))
+            .map(|key| key.outcome(stopped(InterruptOutcome::AtStart)))
             .collect();
         let outcome = self.log.append_keyed(
             &mut Batch {
@@ -2110,9 +2200,9 @@ impl Actor {
         let _ = reply.send(result);
     }
 
-    fn answer(&mut self, params: AnswerParams, by: String, reply: Reply) {
-        if let Some(outcome) = self.first_outcome(params.idempotency_key.as_deref()) {
-            let _ = reply.send(Ok(outcome));
+    fn answer(&mut self, params: AnswerParams, by: String, key: Option<CallKey>, reply: Reply) {
+        if let Some(outcome) = self.first_outcome(key.as_ref()) {
+            let _ = reply.send(outcome);
             return;
         }
         if let Err(error) = self.require_record() {
@@ -2122,7 +2212,7 @@ impl Actor {
         if !self.caught_up() {
             // an answer the keeper logged before a crash must count first: wait until the backlog is read
             self.after_catch_up
-                .push(AfterCatchUp::Answer(params, by, reply));
+                .push(AfterCatchUp::Answer(params, by, key, reply));
             return;
         }
         let gone = || {
@@ -2166,8 +2256,7 @@ impl Actor {
                     resolution: mapped.resolution,
                     by: Some(by),
                 };
-                let key = params.idempotency_key.as_deref();
-                self.write_answering(tag, mapped.line, Some(reply), json!({}), key);
+                self.write_answering(tag, mapped.line, Some(reply), json!({}), key.as_ref());
                 if self.link.is_none() {
                     self.resolving.remove(&action.action_id);
                 }
@@ -2179,7 +2268,7 @@ impl Actor {
     async fn restart(
         &mut self,
         env: Option<BTreeMap<String, String>>,
-        key: Option<String>,
+        key: Option<CallKey>,
         reply: Reply,
     ) {
         if let Err(error) = self.require_record() {
@@ -2234,7 +2323,7 @@ impl Actor {
         pending.cursor = Some(self.cursor);
         pending.durable = true;
         // a repeat of the key answers the session as it is then, and starts nothing
-        pending.keys.extend(key.map(|key| (key, Value::Null)));
+        pending.keys.extend(key.map(|key| key.outcome(Value::Null)));
         self.commit(pending, true);
         self.restart_reply = Some(reply);
         let before = self.env.clone();

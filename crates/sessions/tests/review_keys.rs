@@ -10,6 +10,91 @@ use serde_json::{Value, json};
 use support::*;
 
 #[test]
+fn a_send_key_rejects_a_different_method_or_text() {
+    let root = scratch("key-conflict");
+    let _cleanup = Cleanup(root.clone());
+    let cwd = work(&root);
+    let daemon = start(&root);
+    let mut client = Client::connect(&root);
+    let sid = client.create_claude(&cwd, json!({}));
+    let send =
+        json!({"sessionId": sid, "text": "SCENARIO permission", "idempotencyKey": "send:first"});
+    assert_eq!(client.call("session.send", send.clone()), Ok(json!({})));
+    client.wait_state(&sid, "waiting", 20);
+    let snapshot = client
+        .call("session.subscribe", json!({"sessionId": sid}))
+        .unwrap();
+    let action = &snapshot["snapshot"]["pendingActions"][0]["actionId"];
+    let collisions = [
+        (
+            "session.answer",
+            json!({"sessionId": sid, "actionId": action, "answer": {"kind": "allow"}, "idempotencyKey": "send:first"}),
+        ),
+        (
+            "session.send",
+            json!({"sessionId": sid, "text": "another manuscript", "idempotencyKey": "send:first"}),
+        ),
+    ];
+    let check = |client: &mut Client| {
+        let outcomes: Vec<_> = collisions
+            .iter()
+            .map(|(method, params)| client.call(method, params.clone()))
+            .collect();
+        assert!(
+            outcomes.iter().all(|out| code(out) == Some(-32602)
+                && out.as_ref().unwrap_err()["message"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("used for a different call")),
+            "both collisions must say the key was used for a different call: {outcomes:?}"
+        );
+        assert_eq!(client.info(&sid)["pendingActions"], 1);
+        assert_eq!(client.user_texts(&sid), vec!["SCENARIO permission"]);
+        assert_eq!(client.call("session.send", send.clone()), Ok(json!({})));
+    };
+    check(&mut client);
+    daemon.kill();
+    let _daemon = start(&root);
+    check(&mut Client::connect(&root));
+}
+
+#[test]
+fn a_running_send_key_refuses_different_text_and_keeps_its_first_outcome() {
+    let root = scratch("key-running");
+    let _cleanup = Cleanup(root.clone());
+    let cwd = work(&root);
+    let _daemon = start(&root);
+    let mut client = Client::connect(&root);
+    let sid = client.create_claude(&cwd, json!({}));
+    client.wait_state(&sid, "idle", 10);
+    let events = root.join("d/sessions").join(&sid).join("events.jsonl");
+    fault_when(&events, "enospc", "one manuscript");
+    let send =
+        json!({"sessionId": sid, "text": "one manuscript", "idempotencyKey": "send:running"});
+    let spawn_send = || {
+        let (root, send) = (root.clone(), send.clone());
+        std::thread::spawn(move || Client::connect(&root).call("session.send", send))
+    };
+    let first = spawn_send();
+    assert!(wait_until(Duration::from_secs(5), || {
+        client.info(&sid)["recordError"].is_string()
+    }));
+    let repeat = spawn_send();
+    let collision = client.call(
+        "session.send",
+        json!({"sessionId": sid, "text": "two manuscripts", "idempotencyKey": "send:running"}),
+    );
+    assert_eq!(code(&collision), Some(-32602));
+    heal(&events);
+    assert_eq!(first.join().unwrap(), Ok(json!({})));
+    assert_eq!(repeat.join().unwrap(), Ok(json!({})));
+    assert_eq!(client.user_texts(&sid), vec!["one manuscript"]);
+    client
+        .call("session.stop", json!({"sessionId": sid, "force": true}))
+        .unwrap();
+}
+
+#[test]
 fn a_repeated_create_send_and_answer_key_returns_the_first_outcome_without_acting_again() {
     let root = scratch("keys");
     let _cleanup = Cleanup(root.clone());

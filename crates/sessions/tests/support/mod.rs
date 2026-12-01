@@ -91,7 +91,11 @@ fn login_shell(root: &Path) -> PathBuf {
 /// A daemon on `root/d` and `root/r`, with a real keeper and the scripted CLI, once its socket is there. Its stderr goes
 /// to `root/daemon.err`.
 pub fn start(root: &Path) -> Daemon {
-    let daemon = spawn(root);
+    start_with(root, &fake_claude())
+}
+
+pub fn start_with(root: &Path, claude: &Path) -> Daemon {
+    let daemon = spawn_with(root, claude);
     let socket = root.join("r/sessiond.sock");
     for _ in 0..200 {
         if socket.exists() {
@@ -104,6 +108,10 @@ pub fn start(root: &Path) -> Daemon {
 
 /// The daemon of [`start`], started and not waited for.
 pub fn spawn(root: &Path) -> Daemon {
+    spawn_with(root, &fake_claude())
+}
+
+fn spawn_with(root: &Path, claude: &Path) -> Daemon {
     private(&root.join("d"));
     private(&root.join("r"));
     std::fs::create_dir_all(root.join("fake")).unwrap();
@@ -123,7 +131,7 @@ pub fn spawn(root: &Path) -> Daemon {
         .arg("--keeper-bin")
         .arg(env!("CARGO_BIN_EXE_morndo-keeper"))
         .arg("--claude-bin")
-        .arg(fake_claude())
+        .arg(claude)
         .arg("--login-shell")
         .arg(&shell)
         .env("FAKE_CLAUDE_LOG", root.join("fake"))

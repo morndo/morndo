@@ -1,5 +1,6 @@
 //! The keeper process: spawns the child, logs everything, serves the socket.
 
+use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::os::unix::process::ExitStatusExt;
@@ -9,6 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use futures_util::{Stream, StreamExt, stream};
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
@@ -32,7 +34,7 @@ pub struct Config {
     pub idle: Duration,
 }
 
-/// What the stdin task does; the record of it is already in the log by the time it is sent.
+/// What the stdin task does. Writes are logged before delivery; a stop can close stdin during a log outage.
 enum StdinMsg {
     Write { data: Vec<u8> },
     Close,
@@ -46,6 +48,8 @@ struct Child {
     stopping: AtomicBool,
     /// Whether the child's stdin was closed: what is written after that is dropped, not logged.
     stdin_closed: AtomicBool,
+    close_sent: AtomicBool,
+    stop_close: Mutex<Option<JoinHandle<()>>>,
 }
 
 struct Shared {
@@ -69,21 +73,30 @@ const RELOG_MOST: Duration = Duration::from_secs(5);
 impl Shared {
     /// Appends `record` and, only once it is in the log, runs `then` (what makes it reach the process), under the
     /// log's lock: what reaches the process does so in log order.
-    fn try_log(&self, record: &Record, then: &mut dyn FnMut()) -> io::Result<()> {
+    fn try_log(
+        &self,
+        record: &Record,
+        cancelled: &impl Fn() -> bool,
+        then: &mut dyn FnMut(),
+    ) -> io::Result<bool> {
         let mut log = self.log.lock().unwrap_or_else(|e| e.into_inner());
+        if cancelled() {
+            return Ok(false);
+        }
         log.append(record)?;
         then();
         self.end.send_replace(log.end());
-        Ok(())
+        Ok(true)
     }
 
     /// Logs `record`, holding it and trying again with a growing pause while the log refuses it (a full disk), so
     /// nothing is lost; then runs `then`. Nothing reaches the process that the log did not take.
-    async fn log_then(&self, record: Record, mut then: impl FnMut()) {
+    async fn log_then(&self, record: Record, cancelled: impl Fn() -> bool, mut then: impl FnMut()) {
         let mut pause = RELOG_FIRST;
         loop {
-            match self.try_log(&record, &mut then) {
-                Ok(()) => {
+            match self.try_log(&record, &cancelled, &mut then) {
+                Ok(false) => return,
+                Ok(true) => {
                     if self.failing.swap(false, Ordering::SeqCst) {
                         crate::log!("keeper: the log takes writes again");
                     }
@@ -104,7 +117,7 @@ impl Shared {
 
     /// Logs `record`, as [`Shared::log_then`] does.
     async fn log(&self, record: Record) {
-        self.log_then(record, || {}).await;
+        self.log_then(record, || false, || {}).await;
     }
 
     fn child(&self) -> Option<Arc<Child>> {
@@ -219,7 +232,7 @@ impl Drop for Open {
 
 async fn connection(stream: UnixStream, shared: Arc<Shared>) {
     let _open = Open::new(&shared);
-    let (mut reader, writer) = stream.into_split();
+    let (reader, writer) = stream.into_split();
     let writer = Arc::new(tokio::sync::Mutex::new(writer));
     let hello = {
         let spawned = *shared.spawn_lock.lock().await;
@@ -232,8 +245,24 @@ async fn connection(stream: UnixStream, shared: Arc<Shared>) {
     if hello.write_to(&mut *writer.lock().await).await.is_err() {
         return;
     }
+    // Keep an incomplete frame read across retries so a stop can pass a stalled input without losing framing.
+    let frames = stream::unfold(reader, |mut reader| async {
+        let frame = ToKeeper::read_from(&mut reader).await.ok()??;
+        Some((frame, reader))
+    })
+    .fuse();
+    tokio::pin!(frames);
+    let mut frames = frames.as_mut();
+    let mut deferred = VecDeque::new();
     let mut subscription: Option<JoinHandle<()>> = None;
-    while let Ok(Some(frame)) = ToKeeper::read_from(&mut reader).await {
+    loop {
+        let frame = match deferred.pop_front() {
+            Some(frame) => frame,
+            None => match frames.next().await {
+                Some(frame) => frame,
+                None => break,
+            },
+        };
         match frame {
             ToKeeper::Spawn(spec) => {
                 let mut spawned = shared.spawn_lock.lock().await;
@@ -282,21 +311,28 @@ async fn connection(stream: UnixStream, shared: Arc<Shared>) {
             ToKeeper::Write { tag, data } => {
                 if let Some(child) = shared.child() {
                     // logged here, in the order frames arrive, so a barrier after this connection ends covers it
-                    if child.stdin_closed.load(Ordering::SeqCst) {
+                    if child.stdin_closed.load(Ordering::SeqCst)
+                        || child.stopping.load(Ordering::SeqCst)
+                    {
                         continue;
                     }
                     if child.kind == SpawnKind::Pipe {
-                        // written to the process only once it is in the log; while the log refuses it, this
-                        // connection's later frames wait behind it
+                        // Only a stop can pass a waiting write. Other frames keep their order.
                         let record = Record::new(Channel::Stdin, tag, data.clone());
                         let mut data = Some(data);
-                        shared
-                            .log_then(record, || {
+                        let logging = shared.log_then(
+                            record,
+                            || {
+                                child.stopping.load(Ordering::SeqCst)
+                                    || shared.exited.load(Ordering::SeqCst)
+                            },
+                            || {
                                 if let Some(data) = data.take() {
                                     let _ = child.stdin.send(StdinMsg::Write { data });
                                 }
-                            })
-                            .await;
+                            },
+                        );
+                        log_input(&shared, logging, &mut frames, &mut deferred).await;
                     } else {
                         let _ = child.stdin.send(StdinMsg::Write { data });
                     }
@@ -308,11 +344,15 @@ async fn connection(stream: UnixStream, shared: Arc<Shared>) {
                         && !child.stdin_closed.swap(true, Ordering::SeqCst)
                     {
                         let record = Record::new(Channel::CloseStdin, tag, vec![]);
-                        shared
-                            .log_then(record, || {
+                        let logging = shared.log_then(
+                            record,
+                            || child.stopping.load(Ordering::SeqCst),
+                            || {
+                                child.close_sent.store(true, Ordering::SeqCst);
                                 let _ = child.stdin.send(StdinMsg::Close);
-                            })
-                            .await;
+                            },
+                        );
+                        log_input(&shared, logging, &mut frames, &mut deferred).await;
                     } else {
                         let _ = child.stdin.send(StdinMsg::Close);
                     }
@@ -375,6 +415,37 @@ async fn connection(stream: UnixStream, shared: Arc<Shared>) {
     }
 }
 
+/// Try the append first. While it waits for the disk, catch a stop and cancel the append. Frames read
+/// along the way are still handled in order, and EOF still waits for the append (the reconnect barrier).
+async fn log_input(
+    shared: &Arc<Shared>,
+    logging: impl Future<Output = ()>,
+    frames: &mut (impl Stream<Item = ToKeeper> + Unpin),
+    deferred: &mut VecDeque<ToKeeper>,
+) {
+    tokio::pin!(logging);
+    if futures_util::poll!(&mut logging).is_ready() {
+        return;
+    }
+    loop {
+        tokio::select! {
+            biased;
+            frame = frames.next() => match frame {
+                Some(ToKeeper::Stop { force, term_after_ms, kill_after_ms }) => {
+                    stop(shared, force, term_after_ms, kill_after_ms);
+                    return;
+                }
+                Some(frame) => deferred.push_back(frame),
+                None => {
+                    logging.await;
+                    return;
+                }
+            },
+            () = &mut logging => return,
+        }
+    }
+}
+
 async fn stream_records(
     shared: Arc<Shared>,
     writer: Arc<tokio::sync::Mutex<OwnedWriteHalf>>,
@@ -430,27 +501,28 @@ fn stop(shared: &Arc<Shared>, force: bool, term_after_ms: u64, kill_after_ms: u6
     if shared.exited.load(Ordering::SeqCst) {
         return;
     }
+    // Serialize the stop with logging and delivery of input, so no held input reaches the child after the stop.
+    let was_stopping = {
+        let _log = shared.log.lock().unwrap_or_else(|e| e.into_inner());
+        child.stopping.swap(true, Ordering::SeqCst)
+    };
     if force {
         signals::kill_group(child.pid, signals::SIGKILL);
         return;
     }
-    if child.stopping.swap(true, Ordering::SeqCst) {
+    if was_stopping {
         return;
     }
     match child.kind {
         SpawnKind::Pipe => {
-            if !child.stdin_closed.swap(true, Ordering::SeqCst) {
-                // the input closes once that is in the log, as every write to it is
-                let (shared, child) = (shared.clone(), child.clone());
-                tokio::spawn(async move {
-                    let record = Record::new(Channel::CloseStdin, b"stop".to_vec(), vec![]);
-                    shared
-                        .log_then(record, || {
-                            let _ = child.stdin.send(StdinMsg::Close);
-                        })
-                        .await;
-                });
-            } else {
+            child.stdin_closed.store(true, Ordering::SeqCst);
+            if !child.close_sent.load(Ordering::SeqCst) {
+                let record = Record::new(Channel::CloseStdin, b"stop".to_vec(), vec![]);
+                if shared.try_log(&record, &|| false, &mut || {}).is_err() {
+                    let mut close = child.stop_close.lock().unwrap_or_else(|e| e.into_inner());
+                    let shared = shared.clone();
+                    *close = Some(tokio::spawn(async move { shared.log(record).await }));
+                }
                 let _ = child.stdin.send(StdinMsg::Close);
             }
         }
@@ -501,6 +573,16 @@ async fn finish(shared: Arc<Shared>, readers: Vec<JoinHandle<()>>, record: Recor
         let _ = tokio::time::timeout(Duration::from_secs(2), reader).await;
     }
     shared.exited.store(true, Ordering::SeqCst);
+    let close = shared.child().and_then(|child| {
+        child
+            .stop_close
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+    });
+    if let Some(close) = close {
+        let _ = close.await;
+    }
     shared.log(record).await;
     shared.linger_and_quit().await
 }
@@ -534,6 +616,8 @@ async fn spawn_pipe(shared: &Arc<Shared>, spec: &SpawnSpec) -> io::Result<()> {
         master: None,
         stopping: AtomicBool::new(false),
         stdin_closed: AtomicBool::new(false),
+        close_sent: AtomicBool::new(false),
+        stop_close: Mutex::new(None),
     }));
     if let Some(stdin) = stdin {
         tokio::spawn(pipe_stdin(stdin, rx));
@@ -724,6 +808,8 @@ async fn spawn_pty(shared: &Arc<Shared>, spec: &SpawnSpec) -> io::Result<()> {
         master: Some(master),
         stopping: AtomicBool::new(false),
         stdin_closed: AtomicBool::new(false),
+        close_sent: AtomicBool::new(false),
+        stop_close: Mutex::new(None),
     }));
 
     // the terminal's blocking ends run on threads; keystrokes are not logged

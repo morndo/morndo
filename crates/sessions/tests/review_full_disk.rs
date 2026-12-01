@@ -6,10 +6,11 @@
 
 mod support;
 
-use std::path::Path;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use session_api::{Event, SessionState, Timestamp};
@@ -209,6 +210,201 @@ fn a_send_that_arrives_once_the_record_cannot_be_written_is_refused_with_the_rea
     assert!(held.is_ok(), "{held:?}");
     whole_lines(&events).expect("no torn line was left");
     let _ = client.call("session.stop", json!({"sessionId": sid, "force": true}));
+}
+
+// A CLI that records EOF and SIGTERM but keeps running until SIGKILL. A gated handshake can
+// also emit a diagnostic before answering, so the daemon's event log can stall before the reply.
+fn diagnostic_claude(root: &Path) -> PathBuf {
+    let path = root.join("fake-claude.mjs");
+    std::fs::write(
+        &path,
+        r#"#!/usr/bin/env node
+import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+import { setTimeout as sleep } from "node:timers/promises";
+const root = process.env.FAKE_CLAUDE_LOG;
+const mark = (name, value = "") => writeFileSync(root + "/" + name, value);
+process.on("SIGTERM", () => mark("term"));
+setInterval(() => {}, 1000);
+const input = createInterface({ input: process.stdin });
+input.on("close", () => mark("eof"));
+input.on("line", async line => {
+    appendFileSync(root + "/stdin", line + "\n");
+    const msg = JSON.parse(line);
+    if (msg.request?.subtype !== "initialize") return;
+    mark("initialize");
+    if (process.argv.includes("--model=hold-handshake")) {
+        while (!existsSync(root + "/diagnose")) await sleep(10);
+        console.error("scripted handshake diagnostic");
+        while (!existsSync(root + "/ready")) await sleep(10);
+    }
+    console.log(JSON.stringify({ type: "control_response", response: {
+        subtype: "success", request_id: msg.request_id, response: {
+            session_state: "idle", current_permission_mode: "default", models: [],
+        },
+    } }));
+    mark("answered");
+});
+mark("pid", String(process.pid));
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+#[test]
+fn graceful_stop_cancels_a_keeper_write_while_the_log_refuses_it() {
+    stop_with_held_write(false);
+}
+
+#[test]
+fn forced_stop_cancels_a_keeper_write_while_the_log_refuses_it() {
+    stop_with_held_write(true);
+}
+
+fn stop_with_held_write(force: bool) {
+    let root = scratch(if force { "disk-kill" } else { "disk-stop" });
+    let _cleanup = Cleanup(root.clone());
+    let cwd = work(&root);
+    let _daemon = start_with(&root, &diagnostic_claude(&root));
+    let mut client = Client::connect(&root);
+    let sid = client.create_claude(&cwd, json!({}));
+    client.wait_state(&sid, "idle", 10);
+    let run = root.join("d/sessions").join(&sid).join("run-1");
+    let log = run.join("out.log");
+    let fake = root.join("fake");
+    let pid: libc::pid_t = std::fs::read_to_string(fake.join("pid"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    fault(&log, "enospc");
+    let (tx, rx) = mpsc::channel();
+    let sender = {
+        let (root, sid) = (root.clone(), sid.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(Client::connect(&root).call(
+                "session.send",
+                json!({"sessionId": sid, "text": "held manuscript"}),
+            ));
+        })
+    };
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            std::fs::read_to_string(run.join("keeper.err"))
+                .unwrap_or_default()
+                .contains("cannot write the log")
+        }),
+        "the write is waiting in the keeper"
+    );
+    let stopped = Instant::now();
+    client
+        .call("session.stop", json!({"sessionId": sid, "force": force}))
+        .unwrap();
+    if !force {
+        assert!(
+            wait_until(Duration::from_secs(3), || fake.join("eof").exists()),
+            "graceful stop did not close stdin while the log was refusing writes"
+        );
+        assert!(
+            wait_until(Duration::from_secs(10), || fake.join("term").exists()),
+            "graceful stop did not send SIGTERM"
+        );
+        let elapsed = stopped.elapsed();
+        assert!(
+            (Duration::from_secs(9)..Duration::from_secs(13)).contains(&elapsed),
+            "SIGTERM arrived after {elapsed:?}"
+        );
+    }
+    let limit = if force {
+        Duration::from_secs(3)
+    } else {
+        Duration::from_secs(18)
+    };
+    assert!(
+        wait_until(limit.saturating_sub(stopped.elapsed()), || {
+            // SAFETY: this PID came from the child this test started; signal zero only checks whether it exists.
+            unsafe { libc::kill(pid, 0) == -1 }
+        }),
+        "the child is still alive after session.stop (force={force})"
+    );
+    assert!(
+        force || stopped.elapsed() >= Duration::from_secs(14),
+        "SIGKILL followed SIGTERM too early"
+    );
+    heal(&log);
+    assert!(
+        rx.recv_timeout(Duration::from_secs(10)).unwrap().is_err(),
+        "the sender must not receive success"
+    );
+    sender.join().unwrap();
+    client.wait_state(&sid, "exited", 10);
+    assert_eq!(client.info(&sid)["exit"]["signal"], "SIGKILL");
+    assert!(
+        !std::fs::read_to_string(fake.join("stdin"))
+            .unwrap()
+            .contains("held manuscript")
+    );
+    assert!(!keeper_records(&log).1.iter().any(|r| {
+        r.channel == Channel::Stdin
+            && r.data
+                .windows(b"held manuscript".len())
+                .any(|s| s == b"held manuscript")
+    }));
+}
+
+#[test]
+fn a_record_hold_does_not_spend_the_handshake_deadline() {
+    let root = scratch("disk-handshake");
+    let _cleanup = Cleanup(root.clone());
+    let cwd = work(&root);
+    let _daemon = start_with(&root, &diagnostic_claude(&root));
+    let mut client = Client::connect(&root);
+    let sid = client.create_claude(&cwd, json!({"claude": {"model": "hold-handshake"}}));
+    let fake = root.join("fake");
+    assert!(wait_until(Duration::from_secs(5), || fake
+        .join("initialize")
+        .exists()));
+    let send =
+        json!({"sessionId": sid, "text": "early manuscript", "idempotencyKey": "send:early"});
+    assert_eq!(client.call("session.send", send.clone()), Ok(json!({})));
+    let events = root.join("d/sessions").join(&sid).join("events.jsonl");
+    fault(&events, "enospc");
+    std::fs::write(fake.join("diagnose"), "").unwrap();
+    assert!(
+        wait_until(Duration::from_secs(5), || client.info(&sid)["recordError"]
+            .is_string()),
+        "the daemon stops reading its keeper before the handshake reply"
+    );
+    std::fs::write(fake.join("ready"), "").unwrap();
+    assert!(wait_until(Duration::from_secs(5), || fake
+        .join("answered")
+        .exists()));
+    std::thread::sleep(Duration::from_secs(31));
+    heal(&events);
+    assert!(wait_until(Duration::from_secs(10), || {
+        client.info(&sid).get("recordError").is_none()
+    }));
+    let delivered = wait_until(Duration::from_secs(6), || {
+        std::fs::read_to_string(fake.join("stdin"))
+            .unwrap()
+            .contains("early manuscript")
+    });
+    assert_eq!(client.call("session.send", send), Ok(json!({})));
+    assert!(
+        delivered,
+        "the held send should reach the child as soon as the disk recovers"
+    );
+    assert_eq!(
+        std::fs::read_to_string(fake.join("stdin"))
+            .unwrap()
+            .matches("early manuscript")
+            .count(),
+        1
+    );
+    client
+        .call("session.stop", json!({"sessionId": sid, "force": true}))
+        .unwrap();
 }
 
 fn keeper_spec(argv: &[&str]) -> SpawnSpec {

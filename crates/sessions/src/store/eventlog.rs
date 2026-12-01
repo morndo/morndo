@@ -10,6 +10,7 @@
 //! read here after a rollback. The line stays on disk, is counted, and its event is handed out as a notice under the
 //! same seq, so the session recovers and a replay has no gap.
 
+use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -38,8 +39,8 @@ struct LineRef<'a> {
     ko: Option<LogCursor>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cp: Option<&'a Value>,
-    #[serde(skip_serializing_if = "<[_]>::is_empty")]
-    keys: &'a [(String, Value)],
+    #[serde(flatten)]
+    calls: Option<&'a KeyFields<'a>>,
 }
 
 /// The line of a batch without events: only its cursor and checkpoint.
@@ -49,11 +50,44 @@ struct LineRef0<'a> {
     ko: Option<LogCursor>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cp: Option<&'a Value>,
-    #[serde(skip_serializing_if = "<[_]>::is_empty")]
-    keys: &'a [(String, Value)],
+    #[serde(flatten)]
+    calls: &'a KeyFields<'a>,
 }
 
-#[derive(Serialize, Deserialize)]
+/// The first outcome a session recorded for a keyed call.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KeyOutcome {
+    /// The client-provided key.
+    pub key: String,
+    /// The call's fingerprint, if the writer recorded one.
+    pub fingerprint: Option<String>,
+    /// The reply the call will replay.
+    pub value: Value,
+}
+
+// Keep the original pairs readable on rollback. Fingerprints are an optional field on the same line.
+#[derive(Serialize)]
+struct KeyFields<'a> {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    keys: Vec<(&'a str, &'a Value)>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    key_fingerprints: BTreeMap<&'a str, &'a str>,
+}
+
+fn key_outcomes(
+    keys: Vec<(String, Value)>,
+    mut fingerprints: BTreeMap<String, String>,
+) -> Vec<KeyOutcome> {
+    keys.into_iter()
+        .map(|(key, value)| KeyOutcome {
+            fingerprint: fingerprints.remove(&key),
+            key,
+            value,
+        })
+        .collect()
+}
+
+#[derive(Deserialize)]
 struct Line {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     seq: Option<u64>,
@@ -65,8 +99,10 @@ struct Line {
     ko: Option<LogCursor>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cp: Option<Value>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     keys: Vec<(String, Value)>,
+    #[serde(default)]
+    key_fingerprints: BTreeMap<String, String>,
 }
 
 /// A line as this runtime reads it.
@@ -76,7 +112,7 @@ struct ReadLine {
     event: Option<Event>,
     ko: Option<LogCursor>,
     cp: Option<Value>,
-    keys: Vec<(String, Value)>,
+    keys: Vec<KeyOutcome>,
     /// Whether a part of the line could not be read (and was skipped).
     unreadable: bool,
 }
@@ -114,7 +150,7 @@ fn read_line(text: &str) -> Option<ReadLine> {
             event: line.event,
             ko: line.ko,
             cp: line.cp,
-            keys: line.keys,
+            keys: key_outcomes(line.keys, line.key_fingerprints),
             unreadable: false,
         });
     }
@@ -151,13 +187,19 @@ fn read_line(text: &str) -> Option<ReadLine> {
             Vec::new()
         })
     });
+    let fingerprints = part("key_fingerprints").map_or_else(BTreeMap::new, |value| {
+        serde_json::from_value(value).unwrap_or_else(|_| {
+            unreadable = true;
+            BTreeMap::new()
+        })
+    });
     Some(ReadLine {
         seq,
         at,
         event,
         ko,
         cp,
-        keys,
+        keys: key_outcomes(keys, fingerprints),
         unreadable,
     })
 }
@@ -188,7 +230,7 @@ pub struct Recovered {
     /// events were handed to `visit` as notices.
     pub unreadable: u64,
     /// The idempotency keys the batches carried, oldest first, each with what its call answered.
-    pub keys: Vec<(String, Value)>,
+    pub keys: Vec<KeyOutcome>,
 }
 
 /// Where one event's line sits in the log file, so it can be read back alone.
@@ -361,7 +403,7 @@ impl EventLog {
     pub fn append_keyed(
         &mut self,
         batch: &mut Batch,
-        keys: &[(String, Value)],
+        keys: &[KeyOutcome],
     ) -> io::Result<Vec<(EventEnvelope, EventPos)>> {
         if self.torn {
             self.file.set_len(self.length)?;
@@ -369,6 +411,16 @@ impl EventLog {
         }
         let mut bytes = Vec::new();
         let mut places = Vec::with_capacity(batch.events.len());
+        let calls = KeyFields {
+            keys: keys
+                .iter()
+                .map(|outcome| (outcome.key.as_str(), &outcome.value))
+                .collect(),
+            key_fingerprints: keys
+                .iter()
+                .filter_map(|outcome| Some((outcome.key.as_str(), outcome.fingerprint.as_deref()?)))
+                .collect(),
+        };
         let count = batch.events.len();
         let mut seq = self.last_seq;
         let mut new_index = Vec::new();
@@ -389,7 +441,7 @@ impl EventLog {
                 } else {
                     None
                 },
-                keys: if last { keys } else { &[] },
+                calls: last.then_some(&calls),
             };
             serde_json::to_writer(&mut bytes, &line).map_err(io::Error::other)?;
             bytes.push(b'\n');
@@ -405,7 +457,7 @@ impl EventLog {
                 &LineRef0 {
                     ko: batch.cursor,
                     cp: batch.checkpoint.as_ref(),
-                    keys,
+                    calls: &calls,
                 },
             )
             .map_err(io::Error::other)?;

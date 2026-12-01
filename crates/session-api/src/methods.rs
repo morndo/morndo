@@ -95,7 +95,7 @@ pub struct SendParams {
     pub text: String,
     /// Names this call. A repeat of a key the session has seen returns the first outcome and sends nothing again, also
     /// after a daemon restart; the key is kept with the message it sent (the newest 4096 keys of a session). At most
-    /// 512 bytes, no control characters.
+    /// 512 bytes, no control characters. Reusing the key for a different method or parameters returns InvalidParams.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idempotency_key: Option<String>,
 }

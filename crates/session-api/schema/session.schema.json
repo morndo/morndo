@@ -2171,7 +2171,7 @@
       "description": "`session.send` params.",
       "properties": {
         "idempotencyKey": {
-          "description": "Names this call. A repeat of a key the session has seen returns the first outcome and sends nothing again, also\nafter a daemon restart; the key is kept with the message it sent (the newest 4096 keys of a session). At most\n512 bytes, no control characters.",
+          "description": "Names this call. A repeat of a key the session has seen returns the first outcome and sends nothing again, also\nafter a daemon restart; the key is kept with the message it sent (the newest 4096 keys of a session). At most\n512 bytes, no control characters. Reusing the key for a different method or parameters returns InvalidParams.",
           "type": [
             "string",
             "null"
