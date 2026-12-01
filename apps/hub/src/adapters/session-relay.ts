@@ -8,9 +8,8 @@
 // - Events go out as the protocol's envelope, {sessionId, seq, at, event}; a subscribe with fromSeq is a replay from
 //   what the hub holds, else a snapshot (R1b; session-follow.ts). Subscribing again on the same socket ends the
 //   earlier subscription.
-// - A write the fleet keys carries relay:<session>:<connection>:<request id> (R1a, round 05's ruling): a client's
-//   retry of one request on one connection is one op; another connection is another key, and a write left unanswered
-//   stays "maybe" for the person to retry.
+// - Automatic request IDs are scoped to this connection (R1a). A caller that supplies a string ID and marks the
+//   request idempotent uses relayretry:<session>:<request id> so it can recover the same write on another connection.
 // - Every op that acts passes the step-up rule POST /actions applies, terminal input under the terminal's 5-minute
 //   window (R1c); the caller's device session is checked on every message and at every ping, and one that expired,
 //   signed out or was revoked closes the socket 4401. A client that misses a ping is dropped.
@@ -188,10 +187,12 @@ export function relayCockpitSessions(ws: WebSocket, o: RelayOptions): { close(co
     else attached.detach();
   };
 
-  const forward = (from: SessionLanes, id: unknown, hasId: boolean, method: string, sessionId: string, node: string, params: Record<string, unknown>) => {
+  const forward = (from: SessionLanes, id: unknown, hasId: boolean, method: string, sessionId: string, node: string, params: Record<string, unknown>, retryId: string | null) => {
     if (inFlight >= MAX_IN_FLIGHT) { if (hasId) fail(id, -32603, "Too many outstanding session calls."); return; }
     inFlight += 1;
-    const key = KEYED.has(method) ? relayKey(sessionId, connection, hasId ? id : undefined) : undefined;
+    const key = !KEYED.has(method) ? undefined
+      : retryId === null ? relayKey(sessionId, connection, hasId ? id : undefined)
+      : `relayretry:${sessionId}:${requestPart(retryId)}`;
     void from.op(node, method, params, { ...(key === undefined ? {} : { key }), timeoutMs: OP_TIMEOUT_MS }).then((out: OpOutcome) => {
       inFlight -= 1;
       if (closed) return;
@@ -216,7 +217,7 @@ export function relayCockpitSessions(ws: WebSocket, o: RelayOptions): { close(co
     }, () => { inFlight -= 1; if (hasId) fail(id, NO_HOST, "No session host is connected."); });
   };
 
-  const dispatch = (id: unknown, hasId: boolean, method: string, given: Record<string, unknown>) => {
+  const dispatch = (id: unknown, hasId: boolean, method: string, given: Record<string, unknown>, retryId: string | null) => {
     if (closed) return;
     if (!lanes) { if (hasId) fail(id, NO_HOST, "No session host is connected."); return; }
     let params = given;
@@ -251,7 +252,7 @@ export function relayCockpitSessions(ws: WebSocket, o: RelayOptions): { close(co
         params = { ...params, answer: restored.answer };
       }
     }
-    forward(lanes, id, hasId, method, sessionId, lane.node, params);
+    forward(lanes, id, hasId, method, sessionId, lane.node, params, retryId);
   };
 
   ws.on("message", (data, binary) => {
@@ -266,6 +267,7 @@ export function relayCockpitSessions(ws: WebSocket, o: RelayOptions): { close(co
     const method = value.method;
     const hasId = Object.hasOwn(value, "id");
     const id = hasId ? value.id ?? null : null;
+    const retryId = value.idempotent === true && typeof id === "string" ? id : null;
     const error = (code: number, message: string) => { if (hasId) fail(id, code, message); };
     // R1c: the caller's device session, on every message. A write the person makes keeps it awake.
     if (!o.caller.check(KEYED.has(method) || KEYSTROKES.has(method))) { shut(4401, "session ended"); return; }
@@ -289,14 +291,14 @@ export function relayCockpitSessions(ws: WebSocket, o: RelayOptions): { close(co
       }, () => { state = "refused"; error(NO_HOST, "No session host is connected."); return false; });
       return;
     }
-    if (state === "ready") { dispatch(id, hasId, method, params); return; }
+    if (state === "ready") { dispatch(id, hasId, method, params, retryId); return; }
     if (state !== "opening" || !handshake) { error(-32600, "Initialize the connection before calling session methods."); return; }
     if (queued >= MAX_PENDING) { error(-32603, "Too many outstanding session calls."); return; }
     queued += 1;
     void handshake.then(ok => {
       queued -= 1;
       if (closed) return;
-      if (ok) dispatch(id, hasId, method, params);
+      if (ok) dispatch(id, hasId, method, params, retryId);
       else error(NO_HOST, "No session host is connected.");
     });
   });

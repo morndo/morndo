@@ -212,7 +212,11 @@ impl Client {
     ) -> tokio::task::JoinHandle<Result<Vec<u8>, SessionRelayError>> {
         let relay = self.relay.clone();
         let method = method.to_owned();
-        tokio::spawn(async move { relay.call(method, params.to_string().into_bytes()).await })
+        tokio::spawn(async move {
+            relay
+                .call(method, params.to_string().into_bytes(), None)
+                .await
+        })
     }
 
     async fn next(&mut self) -> Delivery {
@@ -268,6 +272,46 @@ async fn connected(relay: &Relay) -> (Client, Socket) {
     client.state(ConnectionState::Reconnecting).await;
     client.state(ConnectionState::Connected).await;
     (client, socket)
+}
+
+#[tokio::test]
+async fn caller_key_is_the_request_id_before_and_after_reconnect() {
+    let relay = Relay::bind().await;
+    let (client, mut socket) = connected(&relay).await;
+    let key = "send-note-amber";
+    let send = || {
+        let relay = client.relay.clone();
+        tokio::spawn(async move {
+            relay
+                .call(
+                    "session.send".into(),
+                    br#"{"sessionId":"session-amber","text":"a sample note"}"#.to_vec(),
+                    Some(key.into()),
+                )
+                .await
+        })
+    };
+    let first = send();
+    let request = socket.request("session.send").await;
+    assert_eq!(request["id"], key);
+    assert_eq!(request["idempotent"], true);
+    socket.close(CloseCode::Away).await;
+    assert!(matches!(
+        timeout(LIMIT, first).await.unwrap().unwrap(),
+        Err(SessionRelayError::Disconnected)
+    ));
+
+    let mut socket = relay.initialized().await;
+    let second = send();
+    let request = socket.request("session.send").await;
+    assert_eq!(request["id"], key);
+    assert_eq!(request["idempotent"], true);
+    socket.ok(&request, json!({"accepted":true})).await;
+    let reply = timeout(LIMIT, second).await.unwrap().unwrap().unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&reply).unwrap(),
+        json!({"accepted":true})
+    );
 }
 
 #[tokio::test]

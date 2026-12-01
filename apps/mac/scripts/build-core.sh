@@ -4,8 +4,8 @@
 #
 #   CARGO_TARGET_DIR=<dir> apps/mac/scripts/build-core.sh
 #
-# Without CARGO_TARGET_DIR it builds into apps/mac/.build/cargo. The build uses -j 6 and no debug info; delete the target
-# folder when you are done with it.
+# Without CARGO_TARGET_DIR it builds into apps/mac/.build/cargo. The build uses CARGO_BUILD_JOBS (six by default)
+# and no debug info; delete the target folder when you are done with it.
 set -eu
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../../.." && pwd)"
@@ -20,8 +20,8 @@ CORE="$MAC/MorndoCore"
 OUT="$CORE/.generated"
 
 cd "$ROOT"
-cargo build -p morndo-core --release --locked --target "$TRIPLE" -j 6
-cargo build -p morndo-core --release --locked --features bindgen --bin uniffi-bindgen -j 6
+cargo build -p morndo-core --release --locked --target "$TRIPLE" -j "${CARGO_BUILD_JOBS:-6}"
+cargo build -p morndo-core --release --locked --features bindgen --bin uniffi-bindgen -j "${CARGO_BUILD_JOBS:-6}"
 
 LIB="$CARGO_TARGET_DIR/$TRIPLE/release/libmorndo_core.a"
 BINDGEN="$CARGO_TARGET_DIR/release/uniffi-bindgen"

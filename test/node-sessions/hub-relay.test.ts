@@ -413,7 +413,36 @@ describe("the hub's session relay on the real fleet", () => {
       });
     });
 
-    // R1a with the Mac core as it is: its request ids start at 1 again on every connection (session_relay/wire.rs,
+    it("reuses a caller's send key on a new socket and records one message in the daemon", async () => {
+      const lane = await rig.session("send-again", { prompt: "remember the note" });
+      await afterTurn(rig, lane.sessionId, NOTED);
+      const hr = await hub();
+      const firstRelay = await relayOn(hr, lane);
+      const key = appKey();
+      const params = { sessionId: lane.sessionId, text: "keep one copy" };
+      // The client has no answer. Wait for the fleet to finish the write before opening the next socket.
+      firstRelay.raw({ jsonrpc: "2.0", method: "session.send", id: key, params, idempotent: true });
+      const first = await rig.until("the fleet completed the send", () =>
+        rig.tap.opsOf("session.send").find(op => op.args.sessionId === lane.sessionId));
+      firstRelay.stop();
+      expect(first.answer).toMatchObject({ ok: true, result: { ok: true } });
+
+      const secondRelay = await relayOn(hr, lane);
+      const second = await secondRelay.call("session.send", params, { key });
+      await afterTurn(rig, lane.sessionId, "echo: keep one copy");
+      const keys = rig.tap.opsOf("session.send").filter(op => op.args.sessionId === lane.sessionId).map(op => op.key);
+      const fleetKey = `relayretry:${lane.sessionId}:${key}`;
+      expect({ keys, second, sent: (await rig.history(lane.sessionId)).filter(item => item.kind === "user" && item.text === params.text).length })
+        .toEqual({ keys: [fleetKey, fleetKey], second: { id: key, result: (first.answer as { result?: unknown }).result }, sent: 1 });
+
+      // Bypass the node's cached response and ask the real daemon with the same key.
+      if (!rig.daemon) throw new Error("the real daemon is not running");
+      const replay = await rig.daemon.call("session.send", { ...params, idempotencyKey: fleetKey });
+      expect(replay).toEqual({});
+      expect((await rig.history(lane.sessionId)).filter(item => item.kind === "user" && item.text === params.text)).toHaveLength(1);
+    });
+
+    // R1a with automatic request IDs: they start at 1 again on every connection (session_relay/wire.rs,
     // Wire::new), so two connections' writes must not share a key.
     it("keeps the writes of two relay connections apart, though the core numbers each connection's requests from 1", async () => {
       const lane = await rig.session("apart", { prompt: "remember the note" });
