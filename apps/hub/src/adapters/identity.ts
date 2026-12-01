@@ -29,6 +29,27 @@ export function loadOrCreateIdentity(dataDir: string): HubIdentity {
   };
 }
 
+// What the identity key signs for the Mac (S8 amendment, H50): its proof over a caller's nonce, and the statement of
+// the TLS keys it vouches for on the hub's origin. Each prefix is used for nothing else the key signs
+// (packages/protocol/src/principal.ts), so a signature of one kind can never pass as the other.
+export const IDENTITY_PROOF_PREFIX = "morndo-hub-identity:";
+export const TLS_KEYS_PREFIX = "morndo-hub-tls-keys:";
+
+export type IdentityProof = { publicKey: string; fingerprint: string; proof: string; statement: string; statementSignature: string };
+
+// Until the hub ends TLS itself (S11), the statement lists no key: version 0, and the platform's certificate check
+// decides alone. Its bytes are made and signed once, so every answer carries the same ones.
+export function identityProver(identity: HubIdentity, origin: string): (nonce: Buffer) => IdentityProof {
+  const statement = Buffer.from(JSON.stringify({ origin: new URL(origin).origin, version: 0, keys: [] }));
+  const statementSignature = identity.sign(Buffer.concat([Buffer.from(TLS_KEYS_PREFIX), statement])).toString("base64url");
+  const publicKey = identity.publicKeyRaw.toString("base64url");
+  return nonce => ({
+    publicKey, fingerprint: identity.fingerprint,
+    proof: identity.sign(Buffer.concat([Buffer.from(IDENTITY_PROOF_PREFIX), nonce])).toString("base64url"),
+    statement: statement.toString("base64url"), statementSignature,
+  });
+}
+
 // The identity's public key where the fleet reads it (updates §5.4, PR 6c round 2, R2): <dataDir>/identity.pub, the
 // 32 raw bytes as one line of base64, mode 0644. The fleet's principal check reads it afresh at each ask — the fleet
 // starts before the hub — so this is written on every start, and atomically (a temp file beside it, then the
