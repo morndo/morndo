@@ -1526,6 +1526,9 @@ export class World {
     view.history = role === "view" || (!stored.history && ![...this.history.values()].some(action => action.topicId === id))
       ? null : this.historyView(id, viewer, query);
     this.hideClosedReports(view, viewer);
+    // The real hub's project page carries its lanes and no crew (cockpit-views/topic.ts): the stand-in sends the same, so
+    // a client that reads the crew for what the lanes hold shows an empty page here too.
+    if (this.module === "dev" && view.kind === "project") view.crew = [];
     return view;
   }
 
