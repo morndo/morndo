@@ -667,7 +667,14 @@ async function main(): Promise<number> {
   // cockpit_comments and cockpit_comment_messages, with its delivery in manager_deliveries). The Manager opens a topic with an
   // intro through POST /api/agent/topics (http.ts agentApi: a manager token only; work-model.ts open -> work-tables.ts seals
   // the intro into topics.intro). `POST /api/agent/comments` is not a door: it stores only a Manager reply to a waiting thread.
-  const SEALED_TABLES = [["cockpit_comments", "body"], ["cockpit_comment_messages", "body"], ["manager_deliveries", "body"], ["topics", "intro"]] as const;
+  // A comment's body is JSON whose text fields alone are sealed (comment-seal.ts): a message's `text`, a words comment's
+  // `target.words.quote` (absent for a section comment). A delivery's body and a topic's intro are sealed whole.
+  const SEALED_TABLES = [
+    ["cockpit_comments", "json_extract(body, '$.target.words.quote')"],
+    ["cockpit_comment_messages", "json_extract(body, '$.text')"],
+    ["manager_deliveries", "body"],
+    ["topics", "intro"],
+  ] as const;
   const sealedRows = (sealed: boolean): number => Number(sqlite(HUB_DB, `SELECT ${sealedCountSql(SEALED_TABLES, sealed)}`));
   const sealedBefore = sealedRows(true);
   const plainBefore = sealedRows(false);
