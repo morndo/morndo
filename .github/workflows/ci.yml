@@ -91,6 +91,10 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.tools.outcome == 'success' }}
         env: { E2E_OUT: "${{ runner.temp }}/e2e/mac-signin" }
         run: node e2e/mac-signin.e2e.ts
+      - name: e2e hub cockpit
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.tools.outcome == 'success' }}
+        env: { E2E_OUT: "${{ runner.temp }}/e2e/hub-cockpit" }
+        run: node e2e/hub-cockpit.e2e.ts
       - name: e2e desktop
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.tools.outcome == 'success' }}
         env: { E2E_OUT: "${{ runner.temp }}/e2e/desktop" }
