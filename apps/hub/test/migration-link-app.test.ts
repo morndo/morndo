@@ -12,12 +12,13 @@ import { MIGRATIONS, migrate } from "../src/adapters/migrations.ts";
 import { expectAdditiveRollback, releaseRunner } from "./helpers/migration-rollback.ts";
 
 const NAME = "a link request can sign in a Mac";
+const COLLECTION = "Mac link collections await first authenticated use";
 const PEOPLE = "people: persons, invitations, and whose each device is";
 
 it("the link migration is additive, the last release opens the database, the entry before it migrates with its link rows kept", async () => {
   const migration = MIGRATIONS.find(item => item.name === NAME);
   expect(migration?.compat).toBe("additive");
-  expect(MIGRATIONS.at(-1)?.name, "it is appended at the end").toBe(NAME);
+  expect(migration?.version).toBe(43);
   const version = migration!.version;
   expect(lintMigrations(MIGRATIONS)).toEqual([]);
   const dir = mkdtempSync(join(tmpdir(), "morndo-link-migration-"));
@@ -41,7 +42,13 @@ it("the link migration is additive, the last release opens the database, the ent
       before.map(row => ({ ...(row as object), app_device: null, install_id: null })));
     const columns = (db.prepare("PRAGMA table_info(link_requests)").all() as { name: string }[]).map(column => column.name);
     expect(columns.slice(-2)).toEqual(["app_device", "install_id"]);
-    // Run again over a database that has the columns: nothing changes.
-    expect(migrate(db, MIGRATIONS)).toEqual({ from: version, to: MIGRATIONS.at(-1)!.version });
+    const collections = MIGRATIONS.find(item => item.name === COLLECTION);
+    expect(collections?.compat).toBe("additive");
+    expect(collections?.version).toBe(44);
+    expect(migrate(db, MIGRATIONS.slice(0, collections!.version))).toEqual({ from: version, to: 44 });
+    expect(expectAdditiveRollback(db, MIGRATIONS, COLLECTION, release)).toBe(MIGRATIONS.find(item => item.name === PEOPLE)!.version);
+    expect(db.prepare("SELECT * FROM link_requests").all()).toEqual(
+      before.map(row => ({ ...(row as object), app_device: null, install_id: null })));
+    expect(db.prepare("SELECT * FROM app_link_collections").all()).toEqual([]);
   } finally { db.close(); rmSync(dir, { recursive: true, force: true }); }
 });

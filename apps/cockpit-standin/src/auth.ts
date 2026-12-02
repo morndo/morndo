@@ -14,7 +14,9 @@
 //   POST /api/cockpit/auth/link {deviceName[, installId]}                           -> AppLink {linkId, secret, code, url, expiresAt}
 //   POST /api/cockpit/auth/link/{id}/collect {secret}                               -> AppLinkState: waiting, then approved with an
 //                                                                                      AppToken and the identity the approver
-//                                                                                      vouched for, once, then collected
+//                                                                                      vouched for, once, then collected.
+//                                                                                      The token activates on first use.
+//   POST /api/cockpit/auth/link/{id}/cancel {secret}                                -> AppLinkState: cancelled
 // Every other /api/cockpit/* request, and both sockets, need the bearer of a live session (401 unauthorized). The test
 // controls, on this loopback stand-in only:
 //   POST /__auth/revoke             every live session ends: 401 from then on, its sockets closed 4401
@@ -37,7 +39,7 @@ import { BASE, Problem } from "./protocol.ts";
 /** The one code the pair page hands out. */
 export const TEST_CODE = "standin-test-code";
 
-type Session = { token: string; endpointId: string; ended: boolean; stepUpNeeded: boolean; sockets: Set<WebSocket> };
+type Session = { token: string; endpointId: string; ended: boolean; stepUpNeeded: boolean; sockets: Set<WebSocket>; installId: string | null; pendingUntil: number | null };
 type Respond = (res: ServerResponse, status: number, definition: string, body: unknown) => void;
 type ReadJson = (req: IncomingMessage) => Promise<unknown>;
 
@@ -68,7 +70,8 @@ function single(value: string | string[] | undefined): string | undefined {
 }
 
 type Link = {
-  id: string; secret: string; state: "waiting" | "approved" | "collected"; deviceName: string; installId: string | null;
+  id: string; secret: string; state: "waiting" | "approved" | "collected" | "cancelled"; deviceName: string; installId: string | null;
+  collectedToken: string | null;
   /** What the approver vouched for: the fingerprint it pinned and the HMAC of it under the QR's key. */
   vouched: { fingerprint: string; proof: string } | null;
 };
@@ -77,7 +80,7 @@ export class StandinAuth {
   private readonly links = new Map<string, Link>();
   private newestLink: string | null = null;
   /** The challenge the latest pair page bound the test code to, until an exchange spends it. */
-  private pending: { challenge: string; spent: boolean } | null = null;
+  private pending: { challenge: string; installId: string | null; spent: boolean } | null = null;
   private readonly sessions = new Map<string, Session>();
   private readonly flows = new Map<string, { token: string; state: string }>();
   private readonly sheets = new Map<string, Sheet>();
@@ -124,9 +127,9 @@ export class StandinAuth {
       case "GET /__auth/log": this.json(res, 200, this.log); return true;
       default: break;
     }
-    const collect = method === "POST" ? /^\/api\/cockpit\/auth\/link\/([^/]+)\/collect$/.exec(url.pathname) : null;
-    if (collect) {
-      await this.collectLink(req, res, decodeURIComponent(collect[1] ?? ""));
+    const link = method === "POST" ? /^\/api\/cockpit\/auth\/link\/([^/]+)\/(collect|cancel)$/.exec(url.pathname) : null;
+    if (link) {
+      await this.answerLink(req, res, link[1] ?? "", link[2] === "cancel");
       return true;
     }
     return false;
@@ -143,6 +146,16 @@ export class StandinAuth {
     const token = /^Bearer\s+(\S+)\s*$/i.exec(raw)?.[1] ?? "";
     const session = token ? this.sessions.get(token) : undefined;
     if (!session || session.ended) throw new Problem("unauthorized", "Sign in again to open the cockpit.");
+    if (session.pendingUntil !== null) {
+      if (session.pendingUntil <= Date.now()) {
+        this.sessions.delete(token);
+        throw new Problem("unauthorized", "Sign in again to open the cockpit.");
+      }
+      if (session.installId) for (const old of this.sessions.values()) {
+        if (old !== session && old.pendingUntil === null && old.installId === session.installId) this.end(old);
+      }
+      session.pendingUntil = null;
+    }
     return session;
   }
 
@@ -216,7 +229,7 @@ export class StandinAuth {
       throw new Problem("badRequest", "The sign-in page takes the flow the Mac registered, and nothing else.");
     }
     this.sheets.delete(flow);
-    this.pending = { challenge: sheet.challenge, spent: false };
+    this.pending = { challenge: sheet.challenge, installId: sheet.install, spent: false };
     this.log.pairs.push({ device: sheet.device, install: sheet.install });
     this.redirect(res, `morndo://auth?${new URLSearchParams({ code: TEST_CODE, state: sheet.state }).toString()}`);
   }
@@ -232,13 +245,13 @@ export class StandinAuth {
     pending.spent = true;
     const verifier = createHash("sha256").update(body.value.codeVerifier).digest("base64url");
     if (verifier !== pending.challenge) throw new Problem("badRequest", "The sign-in code was refused.");
-    this.respond(res, 200, "AppToken", this.newToken());
+    this.respond(res, 200, "AppToken", this.newToken(pending.installId));
   }
 
   /** A device session, as the exchange and an approved link both end in. */
-  private newToken() {
+  private newToken(installId: string | null, pendingUntil: number | null = null) {
     const token = randomBytes(32).toString("base64url");
-    const session: Session = { token, endpointId: `app-${randomUUID()}`, ended: false, stepUpNeeded: false, sockets: new Set() };
+    const session: Session = { token, endpointId: `app-${randomUUID()}`, ended: false, stepUpNeeded: pendingUntil !== null, sockets: new Set(), installId, pendingUntil };
     this.sessions.set(token, session);
     return { token, endpointId: session.endpointId, policy: { stay: "7d", stepUp: "1h" } };
   }
@@ -246,7 +259,7 @@ export class StandinAuth {
   private async startLink(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const body = validate<AppLinkRequest>("AppLinkRequest", await this.readJson(req));
     if (!body.ok) throw new Problem("badRequest", "The link sign-in needs the device's name.");
-    const link: Link = { id: `link-${randomUUID()}`, secret: randomBytes(24).toString("base64url"), state: "waiting", deviceName: body.value.deviceName, installId: body.value.installId ?? null, vouched: null };
+    const link: Link = { id: `link-${randomUUID()}`, secret: randomBytes(24).toString("base64url"), state: "waiting", deviceName: body.value.deviceName, installId: body.value.installId ?? null, vouched: null, collectedToken: null };
     this.links.set(link.id, link);
     this.newestLink = link.id;
     this.respond(res, 200, "AppLink", {
@@ -255,14 +268,24 @@ export class StandinAuth {
     });
   }
 
-  private async collectLink(req: IncomingMessage, res: ServerResponse, id: string): Promise<void> {
+  private async answerLink(req: IncomingMessage, res: ServerResponse, id: string, cancel: boolean): Promise<void> {
     const body = validate<AppLinkCollect>("AppLinkCollect", await this.readJson(req));
     if (!body.ok) throw new Problem("badRequest", "Send the secret from the start of the link sign-in.");
     const link = this.links.get(id);
     if (!link || link.secret !== body.value.secret) throw new Problem("notFound", "No link sign-in with that id and secret.");
+    if (cancel) {
+      if (link.collectedToken) {
+        const session = this.sessions.get(link.collectedToken);
+        if (session?.pendingUntil === null) throw new Problem("conflict", "This link sign-in has ended.");
+        this.sessions.delete(link.collectedToken);
+      }
+      link.state = "cancelled";
+    }
     if (link.state === "approved") {
       link.state = "collected";
-      this.respond(res, 200, "AppLinkState", { state: "approved", token: this.newToken(), ...(link.vouched ? { identity: link.vouched } : {}) });
+      const token = this.newToken(link.installId, Date.now() + 60_000);
+      link.collectedToken = token.token;
+      this.respond(res, 200, "AppLinkState", { state: "approved", token, ...(link.vouched ? { identity: link.vouched } : {}) });
       return;
     }
     this.respond(res, 200, "AppLinkState", { state: link.state, token: null });

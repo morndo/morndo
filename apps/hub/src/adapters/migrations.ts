@@ -643,6 +643,22 @@ export const MIGRATIONS: readonly Migration[] = [
       if (!hasColumn(db, "link_requests", "install_id")) db.exec("ALTER TABLE link_requests ADD COLUMN install_id TEXT");
     },
   },
+  {
+    version: 44,
+    name: "Mac link collections await first authenticated use",
+    compat: "additive",
+    up: db => db.exec(`
+      CREATE TABLE IF NOT EXISTS app_link_collections (
+        link_id TEXT PRIMARY KEY NOT NULL,
+        token_hash TEXT UNIQUE NOT NULL,
+        endpoint_id TEXT,
+        pending_until INTEGER,
+        CHECK ((endpoint_id IS NULL) = (pending_until IS NULL))
+      );
+      CREATE INDEX IF NOT EXISTS app_link_pending_expiry ON app_link_collections (pending_until)
+        WHERE pending_until IS NOT NULL;
+    `),
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

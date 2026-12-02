@@ -14,9 +14,10 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use tokio::sync::watch;
 
 use crate::auth::TokenExchange;
-use crate::client::{Config, HubClient};
+use crate::client::Config;
 use crate::error::HubError;
 use crate::pin::HubPin;
 use crate::runtime;
@@ -69,7 +70,87 @@ pub(crate) struct Inner {
 /// A link sign-in that was started: show its code and QR address, then wait for the approval.
 #[derive(uniffi::Object)]
 pub struct LinkSignIn {
-    pub(crate) inner: Arc<Inner>,
+    request: Arc<Request>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Waiting,
+    Polling,
+    Finished,
+    Cancelling,
+    Cancelled(bool),
+}
+
+struct Request {
+    inner: Inner,
+    phase: watch::Sender<Phase>,
+}
+
+impl Request {
+    fn transition(&self, from: Phase, to: Phase) -> bool {
+        self.phase.send_if_modified(|phase| {
+            if *phase != from {
+                return false;
+            }
+            *phase = to;
+            true
+        })
+    }
+
+    fn cancel(self: &Arc<Self>) {
+        if self.transition(Phase::Waiting, Phase::Cancelling)
+            || self.transition(Phase::Polling, Phase::Cancelling)
+        {
+            let request = self.clone();
+            runtime().spawn(async move {
+                let inner = &request.inner;
+                let sent = inner
+                    .config
+                    .send_link(
+                        &format!("/api/cockpit/auth/link/{}/cancel", inner.id),
+                        json!({ "secret": inner.secret }).to_string(),
+                        inner.offset.clone(),
+                    )
+                    .await;
+                let ended = matches!(
+                    sent,
+                    Ok(_)
+                        | Err(HubError::Http {
+                            status: 404 | 409,
+                            ..
+                        })
+                );
+                request.phase.send_replace(Phase::Cancelled(ended));
+            });
+        }
+    }
+}
+
+impl LinkSignIn {
+    pub(crate) fn new(inner: Inner) -> Self {
+        Self {
+            request: Arc::new(Request {
+                inner,
+                phase: watch::Sender::new(Phase::Waiting),
+            }),
+        }
+    }
+}
+
+// The task on the core's runtime must stop even if the caller drops the future while retaining the link object.
+struct CancelOnDrop(Arc<Request>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
+impl Drop for LinkSignIn {
+    fn drop(&mut self) {
+        self.request.cancel();
+    }
 }
 
 impl fmt::Debug for LinkSignIn {
@@ -82,29 +163,65 @@ impl fmt::Debug for LinkSignIn {
 impl LinkSignIn {
     /// Six digits the person types on the approving device.
     pub fn code(&self) -> String {
-        self.inner.code.clone()
+        self.request.inner.code.clone()
     }
 
     /// The address to draw as a QR: the hub's approve page, with this request's id and this Mac's key in its fragment.
     pub fn qr_url(&self) -> String {
-        self.inner.qr.clone()
+        self.request.inner.qr.clone()
     }
 
     /// When the request stops working, as the hub said it.
     pub fn expires_at(&self) -> String {
-        self.inner.expires_at.clone()
+        self.request.inner.expires_at.clone()
+    }
+
+    /// Stops polling and waits for the hub to end this request. A completed request needs no further cancel.
+    pub async fn cancel(&self) -> Result<(), LinkError> {
+        let mut phase = self.request.phase.subscribe();
+        self.request.cancel();
+        let ended = phase
+            .wait_for(|p| matches!(p, Phase::Finished | Phase::Cancelled(_)))
+            .await
+            .map_err(|_| LinkError::Unavailable)?;
+        match *ended {
+            Phase::Cancelled(false) => Err(LinkError::Unavailable),
+            _ => Ok(()),
+        }
     }
 
     /// Asks the hub every `poll_millis` until the request is answered. On approval, the token is returned only if the
     /// approving device's HMAC under this Mac's key matches and the hub proves the key it vouched for; the pin to keep
-    /// goes with it and replaces any pin this client had.
+    /// goes with it. A tokenless client also keeps the proved pin.
     pub async fn collect_until_approved(
         &self,
         poll_millis: u64,
     ) -> Result<Arc<LinkSignedIn>, LinkError> {
-        let inner = self.inner.clone();
+        let request = self.request.clone();
+        if !request.transition(Phase::Waiting, Phase::Polling) {
+            return Err(match *request.phase.borrow() {
+                Phase::Cancelling | Phase::Cancelled(_) => LinkError::Cancelled,
+                _ => LinkError::Collected,
+            });
+        }
+        let _cancel_on_drop = CancelOnDrop(request.clone());
         runtime()
-            .spawn(async move { collect(&inner, Duration::from_millis(poll_millis)).await })
+            .spawn(async move {
+                let mut phase = request.phase.subscribe();
+                let result = tokio::select! {
+                    biased;
+                    _ = phase.wait_for(|p| matches!(p, Phase::Cancelling | Phase::Cancelled(_))) => return Err(LinkError::Cancelled),
+                    result = collect(&request, Duration::from_millis(poll_millis)) => result,
+                };
+                if matches!(result, Err(LinkError::Denied | LinkError::Expired | LinkError::Cancelled | LinkError::Collected)) {
+                    if !request.transition(Phase::Polling, Phase::Finished) {
+                        return Err(LinkError::Cancelled);
+                    }
+                } else if matches!(*request.phase.borrow(), Phase::Cancelling | Phase::Cancelled(_)) {
+                    return Err(LinkError::Cancelled);
+                }
+                result
+            })
             .await
             .map_err(|_| LinkError::Unavailable)?
     }
@@ -148,35 +265,25 @@ struct Vouch {
     proof: String,
 }
 
-async fn collect(inner: &Inner, every: Duration) -> Result<Arc<LinkSignedIn>, LinkError> {
-    let url = inner
-        .config
-        .url(
-            &format!("/api/cockpit/auth/link/{}/collect", inner.id),
-            true,
-        )
-        .map_err(|_| LinkError::Unavailable)?;
+async fn collect(request: &Request, every: Duration) -> Result<Arc<LinkSignedIn>, LinkError> {
+    let inner = &request.inner;
+    let path = format!("/api/cockpit/auth/link/{}/collect", inner.id);
     let body = json!({ "secret": inner.secret }).to_string();
     let deadline = Instant::now() + LINK_LIFE;
     loop {
         if Instant::now() > deadline {
             return Err(LinkError::Expired);
         }
-        let send = || {
-            let request = inner
-                .config
-                .private_http
-                .post(url.clone())
-                .header("content-type", "application/json")
-                .body(body.clone());
-            HubClient::send(request, inner.offset.clone(), None)
-        };
-        match inner.config.send_pinned(send).await {
+        match inner
+            .config
+            .send_link(&path, body.clone(), inner.offset.clone())
+            .await
+        {
             Ok(bytes) => {
                 let answer: State =
                     serde_json::from_slice(&bytes).map_err(|_| LinkError::Unavailable)?;
                 match answer.state.as_str() {
-                    "approved" => return keep(inner, answer, every).await,
+                    "approved" => return keep(request, answer, every).await,
                     "denied" => return Err(LinkError::Denied),
                     "expired" => return Err(LinkError::Expired),
                     "cancelled" => return Err(LinkError::Cancelled),
@@ -202,10 +309,11 @@ async fn collect(inner: &Inner, every: Duration) -> Result<Arc<LinkSignedIn>, Li
 /// The token came once. Keep it only if the approving device vouched for a key, under this Mac's `k`, and the hub proves
 /// that key.
 async fn keep(
-    inner: &Inner,
+    request: &Request,
     answer: State,
     every: Duration,
 ) -> Result<Arc<LinkSignedIn>, LinkError> {
+    let inner = &request.inner;
     let (Some(token), Some(vouch)) = (answer.token, answer.identity) else {
         return Err(LinkError::NotVouched);
     };
@@ -230,13 +338,20 @@ async fn keep(
     let mut tried = 0;
     loop {
         tried += 1;
-        match inner.config.prove_vouched(&vouch.fingerprint).await {
-            Ok(pinned) => {
+        match inner
+            .config
+            .prove_vouched(&vouch.fingerprint, || {
+                request.transition(Phase::Polling, Phase::Finished)
+            })
+            .await
+        {
+            Ok(Some(pinned)) => {
                 return Ok(Arc::new(LinkSignedIn {
                     exchange,
                     pin: pinned.hub_pin(),
                 }));
             }
+            Ok(None) => return Err(LinkError::Cancelled),
             Err(HubError::IdentityMismatch { pinned, presented }) => {
                 return Err(LinkError::IdentityMismatch { pinned, presented });
             }

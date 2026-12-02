@@ -79,7 +79,8 @@
   <a class="back" href="/">‹ Agents</a>
   {#if view === "ask" && details}
     {#if details.app}
-      <h1>Sign in {details.app.deviceName} as {details.app.personName}?</h1>
+      <h1>Sign in a Mac as {details.app.personName}?</h1>
+      <p class="muted">Name this Mac gave <bdi>{details.app.deviceName}</bdi></p>
     {:else}
       <h1>Link a new device?</h1>
     {/if}
@@ -99,7 +100,7 @@
       <p class="muted">Linking asks for your passkey. The new device then checks the hub's identity and makes its own passkey; it can't send anything before its own passkey check.</p>
     {/if}
   {:else if view === "approved"}
-    <h1>{details?.app ? "Signed in" : "Linked"}</h1>
+    <h1>{details?.app ? "Request approved" : "Linked"}</h1>
     <p>{details?.app ? "The Mac goes on by itself: it checks the hub's identity, then opens." : "The new device goes on by itself: it checks the hub's identity, then makes its passkey."}</p>
   {:else if view === "denied"}
     <h1>Denied</h1>

@@ -342,4 +342,17 @@ describe("the stand-in's auth mode", () => {
       bare: null,
     });
   });
+
+  it("cancels a Mac link with its own secret, even while held", async () => {
+    const base = await standin(true);
+    const post = (path: string, body: unknown) => call(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const start = await post("/api/cockpit/auth/link", { deviceName: "Fixture Mac" });
+    const link = start.json as { linkId: string; secret: string };
+    const path = `/api/cockpit/auth/link/${link.linkId}`;
+    expect((await post(`${path}/cancel`, { secret: "wrong-secret" })).status).toBe(404);
+    await post("/__hold", {});
+    expect((await post(`${path}/cancel`, { secret: link.secret })).json).toEqual({ state: "cancelled", token: null });
+    await call(`${base}/__hold`, { method: "DELETE" });
+    expect((await post(`${path}/collect`, { secret: link.secret })).json).toEqual({ state: "cancelled", token: null });
+  });
 });

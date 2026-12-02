@@ -766,7 +766,31 @@ CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF bo
     return (this.db.prepare("SELECT * FROM link_requests WHERE state = 'open'").all() as Row[]).map(linkFrom);
   }
   pruneLinks(before: number): number {
-    return this.db.prepare("DELETE FROM link_requests WHERE expires_at < ?").run(before).changes;
+    return this.transaction(() => {
+      const links = this.db.prepare("DELETE FROM link_requests WHERE expires_at < ?").run(before).changes;
+      this.db.prepare("DELETE FROM app_link_collections WHERE link_id NOT IN (SELECT id FROM link_requests)").run();
+      return links;
+    });
+  }
+
+  hasAppLinkCollection(id: string): boolean {
+    return this.db.prepare("SELECT 1 FROM app_link_collections WHERE link_id = ?").get(id) !== undefined;
+  }
+  saveAppLinkCollection(id: string, tokenHash: string, endpointId: string, until: number) {
+    this.db.prepare("INSERT INTO app_link_collections (link_id, token_hash, endpoint_id, pending_until) VALUES (?, ?, ?, ?)")
+      .run(id, tokenHash, endpointId, until);
+  }
+  pendingAppLink(tokenHash: string, now: number): { id: string; endpointId: string } | null {
+    const row = this.db.prepare("SELECT link_id, endpoint_id FROM app_link_collections WHERE token_hash = ? AND pending_until > ?")
+      .get(tokenHash, now) as Row | undefined;
+    return row ? { id: row.link_id as string, endpointId: row.endpoint_id as string } : null;
+  }
+  // Keep the collection marker so a lost, expired or consumed answer cannot be collected again.
+  clearPendingAppLink(id: string) {
+    this.db.prepare("UPDATE app_link_collections SET endpoint_id = NULL, pending_until = NULL WHERE link_id = ?").run(id);
+  }
+  expirePendingAppLinks(now: number) {
+    this.db.prepare("UPDATE app_link_collections SET endpoint_id = NULL, pending_until = NULL WHERE pending_until <= ?").run(now);
   }
 
   // Push subscriptions (ADR-0008 phase F, N4): at most one per Endpoint, as the browser gave it.
