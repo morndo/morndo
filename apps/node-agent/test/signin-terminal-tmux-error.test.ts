@@ -78,7 +78,7 @@ describe("sign-in tmux exit errors", () => {
       const child = spawn(process.execPath, ["-e", "process.exit(1)"], { stdio: ["pipe", "pipe", "pipe"] });
       child.stdin.destroy(closed);
       return child;
-    }) as typeof spawn;
+    }) as unknown as typeof spawn;            // a test double for one call shape of the overloaded spawn
     const terminal = tmuxTerminal(SOCKET, async () => { throw new Error("unexpected paste"); }, spawnWithClosedInput);
 
     await expect(terminal.type("si-retry", "fixture-code")).rejects.toBe(closed);
