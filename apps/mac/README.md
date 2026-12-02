@@ -53,7 +53,7 @@ Debug builds take four more, for the sign-in UI tests only (none of them is in a
 ## Signing in
 
 A hub that answers `unauthorized` shows the signed-out state: its address and Sign in. Sign in opens Apple's web
-authentication sheet (`ASWebAuthenticationSession` with `.customScheme("morndo")`, a private browser session). Before it
+authentication sheet (`ASWebAuthenticationSession` with `.customScheme("morndo")`, in the default browser). Before it
 opens, the hub proves its identity key (`GET /api/cockpit/identity`, through the core), and the app registers the sign-in
 with `POST /api/cockpit/auth/sheet`, no token: a fresh state, an S256 PKCE challenge, this Mac's name and this install's
 random id go in that body, and the sheet opens only the page the hub answers (`/pair/app?flow=<id>`, on the hub's own
