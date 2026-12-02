@@ -1,8 +1,8 @@
 // Stands in for the runtime binary of a key-pool run. It takes the key from the apiKeyHelper the launcher gave it (as the real
 // CLI does), appends that key to the job's record file, and answers as the job says for that key: what it prints, on which
 // stream, and how it exits. A key the job does not name answers with a normal result. The keys are synthetic.
-// The helper line is `helper --lease <id>` (a single Connection) or `helper --pool <name> --grant <id>` (a pooled run). `report`:
-// what a lane's tool would do, as a child of this run: the pool report command with the lease or the grant the helper line names.
+// The helper line is `helper --lease <id>` (a single Connection) or `helper --pool <name> --grant <id>` (a pooled run). `report`
+// takes one argument array or a list of them. Each runs the pool report command as a child with the lease or grant the helper line names.
 // `rehelp: n`: as Claude Code does when its cached key has expired, ask the helper n more times; every call is recorded, and the
 // key of the last one decides how the run ends. `killParent: true`: SIGKILL the launcher after the first helper call.
 import { execFileSync, spawnSync } from "node:child_process";
@@ -76,11 +76,12 @@ async function bypasses(answer) {
 }
 function reports(answer) {
   if (!answer.report) return;
-  const tail = grantForm
-    ? [...baseArgs, "keypool", "report", ...answer.report, "--grant", parts.at(-1)]
-    : [...baseArgs, "keypool", "report", ...answer.report, "--lease", parts.at(-1)];
-  try { execFileSync(parts[0], tail, { encoding: "utf8", timeout: 20_000, input: "", stdio: ["pipe", "pipe", "pipe"] }); appendFileSync(`${job.record}.report`, `${JSON.stringify({ code: 0, stderr: "" })}\n`); }
-  catch (error) { appendFileSync(`${job.record}.report`, `${JSON.stringify({ code: error.status ?? 1, stderr: String(error.stderr ?? "") })}\n`); }
+  const calls = Array.isArray(answer.report[0]) ? answer.report : [answer.report];
+  for (const args of calls) {
+    const tail = [...baseArgs, "keypool", "report", ...args, grantForm ? "--grant" : "--lease", parts.at(-1)];
+    try { execFileSync(parts[0], tail, { encoding: "utf8", timeout: 20_000, input: "", stdio: ["pipe", "pipe", "pipe"] }); appendFileSync(`${job.record}.report`, `${JSON.stringify({ code: 0, stderr: "" })}\n`); }
+    catch (error) { appendFileSync(`${job.record}.report`, `${JSON.stringify({ code: error.status ?? 1, stderr: String(error.stderr ?? "") })}\n`); }
+  }
 }
 
 // `hook`: what a hook of an interactive session would do, as a child of this run: the pool report command with the grant the helper line names and

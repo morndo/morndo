@@ -63,7 +63,7 @@ const refusal = (status: number | null, message: string, over: Record<string, un
   type: "result", subtype: "success", is_error: true, api_error_status: status, terminal_reason: "api_error", num_turns: 1,
   total_cost_usd: 0, modelUsage: {}, usage: { input_tokens: 0, output_tokens: 0 }, result: message, ...over,
 });
-type Answer = { exit: number; say?: string; sayErr?: string; json?: Record<string, unknown>; report?: string[] };
+type Answer = { exit: number; say?: string; sayErr?: string; json?: Record<string, unknown>; report?: string[] | string[][] };
 const reportsOf = (dir: string): { code: number; stderr: string }[] => {
   try { return readFileSync(join(dir, "work", "record.jsonl.report"), "utf8").trim().split("\n").map(line => JSON.parse(line) as { code: number; stderr: string }); } catch { return []; }
 };
@@ -330,16 +330,17 @@ describe("review F2: a lane reports only for the member of its own run", () => {
     expect((await pools(env))[0]?.members.map(m => m.state)).toEqual(["exhausted", "active", "active"]);
   });
   it("a lane cannot name a member (the grant's is the one), nor report ok", async () => {
-    const { env, dir } = await world(3);
-    const other = await run(env, dir, job(dir, { [KEYS[0]]: { exit: 0, report: ["p", "--member", "k2", "--outcome", "exhausted"] } }));
-    expect(other.code, other.stderr).toBe(0);
-    expect(reportsOf(dir)[0]?.code).toBe(1);
-    expect(reportsOf(dir)[0]?.stderr).toMatch(/usage/);
-    const ok = await run(env, dir, job(dir, { [KEYS[1]]: { exit: 0, report: ["p", "--outcome", "ok"] } }));
-    expect(ok.code, ok.stderr).toBe(0);
-    expect(reportsOf(dir)[1]?.code).toBe(1);
-    expect(reportsOf(dir)[1]?.stderr).toMatch(/not_allowed/);
-    expect((await pools(env))[0]?.members.map(m => m.state)).toEqual(["active", "active", "active"]);
+    const { env, dir } = await world(2);
+    const ran = await run(env, dir, job(dir, { [KEYS[0]]: { exit: 0, report: [
+      ["p", "--member", "k2", "--outcome", "exhausted"],
+      ["p", "--outcome", "ok"],
+    ] } }));
+    expect(ran.code, ran.stderr).toBe(0);
+    expect(reportsOf(dir)).toEqual([
+      { code: 1, stderr: expect.stringMatching(/usage/) },
+      { code: 1, stderr: expect.stringMatching(/not_allowed/) },
+    ]);
+    expect((await pools(env))[0]?.members.map(m => m.state)).toEqual(["active", "active"]);
   });
   it("a report naming a lease that is not open is refused", async () => {
     const { env } = await world(2);
