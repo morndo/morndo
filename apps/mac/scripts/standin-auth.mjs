@@ -13,6 +13,7 @@ const module = flag("--module", "gtm");
 // as the hub does when the approving device refuses. Done here, in front of the stand-in's own request handling.
 import http from "node:http";
 let denyNext = false;
+// oxlint-disable-next-line typescript/unbound-method -- called with the server as the receiver
 const emit = http.Server.prototype.emit;
 http.Server.prototype.emit = function (event, req, res, ...rest) {
   if (event === "request" && req?.method === "POST") {
