@@ -166,7 +166,14 @@ enum CommentAnchors {
                     spots.append(CommentSpot(kind: .item(item), type: "Check", owner: owner(lane: lane, in: view), lane: lane))
                 }
             }
-            if !view.crew.isEmpty { spots.append(section("crew", "Lanes")) }
+            // The page's Lanes are the project's lanes (the real hub sends no crew), each a row a comment can point at.
+            if !view.lanes.isEmpty {
+                spots.append(section("crew", "Lanes"))
+                for lane in view.lanes {
+                    let item = Cockpit.CommentItem(kind: .lane, id: lane.id.rawValue, label: lane.title)
+                    spots.append(CommentSpot(kind: .item(item), type: "Lane", owner: owner(lane: lane.id, in: view), lane: lane.id))
+                }
+            }
             if !view.tasks.isEmpty {
                 spots.append(section("tasks", "Tasks this week"))
                 for task in view.tasks {

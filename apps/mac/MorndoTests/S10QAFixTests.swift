@@ -242,9 +242,12 @@ struct PlannedLaneWordsTests {
 }
 
 struct FoldArrowTests {
-    @Test func theOpenAndTheClosedArrowAreTheSameIconTurned() {
-        let closed = FoldArrow.of(open: false), open = FoldArrow.of(open: true)
-        #expect(closed.name == open.name)
-        #expect(closed.degrees == 0 && open.degrees == 180)
+    @Test func theOpenAndTheClosedArrowAreOneChevronMirrored() {
+        let box = CGRect(x: 0, y: 0, width: 13, height: 13)
+        let closed = FoldChevron(up: false).path(in: box), open = FoldChevron(up: true).path(in: box)
+        #expect(closed.boundingRect == open.boundingRect, "the same size and place")
+        #expect(closed.currentPoint != nil && open.currentPoint != nil)
+        #expect(closed.currentPoint?.x == open.currentPoint?.x)
+        #expect(closed.currentPoint?.y != open.currentPoint?.y, "the ends sit on the other side")
     }
 }

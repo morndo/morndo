@@ -96,9 +96,19 @@ struct BoxGround: View {
     var body: some View { RoundedRectangle(cornerRadius: Tokens.Radius.rLg).fill(Palette.surface) }
 }
 
-/// The fold's arrow: one icon, turned half a turn when open.
-enum FoldArrow {
-    static func of(open: Bool) -> (name: String, degrees: Double) { (open ? "up" : "down", 0) }
+/// The fold's arrow: one chevron, pointing down while the fold is closed and up while it is open. Drawn as a path, so the
+/// two states are the same shape mirrored (the icon set's "up" is a different arrow, and a turned icon is motion).
+struct FoldChevron: Shape {
+    let up: Bool
+
+    func path(in rect: CGRect) -> Path {
+        let top = rect.minY + rect.height * 0.32, bottom = rect.minY + rect.height * 0.68
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX + rect.width * 0.1, y: up ? bottom : top))
+        path.addLine(to: CGPoint(x: rect.midX, y: up ? top : bottom))
+        path.addLine(to: CGPoint(x: rect.maxX - rect.width * 0.1, y: up ? bottom : top))
+        return path
+    }
 }
 
 /// Everything a page keeps closed until asked (`details.more`): the arrow, its name, a quiet line; opened, what it holds
@@ -116,7 +126,9 @@ struct Fold<Content: View>: View {
                 HoverReader { hovering in
                     HStack(spacing: 8) {
                         // The arrow points down while closed and up while open (the mock-up turns it half a turn).
-                        IconView(name: open ? "up" : "down", size: 13)
+                        FoldChevron(up: open)
+                            .stroke(style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                            .frame(width: 13, height: 13)
                         Text(title).font(Fonts.sans(Tokens.FontSize.fsUi, weight: 500))
                         if let note, !note.isEmpty {
                             Text(note).font(Fonts.sans(Tokens.FontSize.fsXs)).foregroundStyle(Palette.muted)

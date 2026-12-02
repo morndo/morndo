@@ -201,10 +201,12 @@ private struct PinTile: View {
                     // What is selected is marked in the colour theme's accent: its icon and a ring (`.tile[aria-current]`).
                     SafeIcon(name: pin.icon, size: 18)
                         .foregroundStyle(current ? (Palette.accent ?? Palette.coolText) : Palette.coolText2)
+                    // A long name takes a second line before it is cut ("Sample web app" is not "Sample...").
                     Text(pin.label)
                         .font(Fonts.sans(Tokens.FontSize.fs2xs, weight: 500))
                         .tracking(-0.012 * Tokens.FontSize.fs2xs)
-                        .lineLimit(1)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.center)
                         .padding(.horizontal, 1)
                 }
                 .foregroundStyle(current ? Palette.coolText : Palette.coolText2)
