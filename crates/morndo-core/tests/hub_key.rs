@@ -783,7 +783,10 @@ async fn an_error_status_from_the_identity_check_is_an_identity_failure_not_the_
         *rig.proof.lock().unwrap() = broken;
         rig.requests.lock().unwrap().clear();
         // A pinned client, and an unpinned one holding a token from before S8.
-        for client in [rig.client(&certs, pin.clone(), true), rig.unpinned(&certs, true)] {
+        for client in [
+            rig.client(&certs, pin.clone(), true),
+            rig.unpinned(&certs, true),
+        ] {
             assert!(
                 matches!(
                     client.get("/api/cockpit/brief".into()).await,
