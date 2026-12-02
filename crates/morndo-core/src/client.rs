@@ -293,10 +293,16 @@ impl Config {
         let status = response.status();
         let body = response.bytes().await.map_err(network)?.to_vec();
         if !status.is_success() {
-            return Err(HubError::Http {
-                status: status.as_u16(),
-                problem: body,
-            });
+            // H52: a check that does not succeed is never the hub's answer to the request that needed it. A server at
+            // the hub's address that answers it with an error status (a hub from before S8, or not a hub) did not prove
+            // the pinned key, and the token was never sent: the Mac sees an identity failure, not "the hub ended this
+            // session", and keeps its token.
+            let pinned = self
+                .pin
+                .current()
+                .map(|pin| pin.fingerprint)
+                .unwrap_or_default();
+            return Err(self.stopped(pinned, String::new()));
         }
         Ok((body, nonce.to_vec()))
     }

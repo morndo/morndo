@@ -1,7 +1,7 @@
 // End-to-end check of phase 1 of the hub cockpit (E1-E13): the real hub process on a synthetic office with its own port,
 // data folder, tmux server and keyring path, the owner and an invited member in headless Chromium (each with a virtual
 // passkey), and the Mac as its core makes its requests: no Origin, a bearer token. Every cockpit answer and every feed frame
-// is validated with the contract package's own validators (contract 1.10.0). Nothing here reads or touches the real lanes,
+// is validated with the contract package's own validators (contract 1.11.0). Nothing here reads or touches the real lanes,
 // the real hub or its data, the real ~/.config/morndo or the real keyring.
 // The office has no fleet, so it has no session host: lane.file, lane.act and lane.undoFile answer 400 here (the hub unit
 // tests carry those). The lanes of the office are placed, read and moved, which is what the rights are about.
@@ -162,7 +162,7 @@ try {
   await run.check("E1 the owner pairs; /workspace names the owner and the contract version", async () => {
     const view = ok(await get(owner, "/workspace"), "/workspace");
     assert(view.me.id === "owner" && view.me.name === "Demo office", `me is ${JSON.stringify(view.me)}`);
-    assert(view.contractVersion === contractVersion && contractVersion === "1.10.0", `contract ${view.contractVersion} / ${contractVersion}`);
+    assert(view.contractVersion === contractVersion && contractVersion === "1.11.0", `contract ${view.contractVersion} / ${contractVersion}`);
     assert(view.workspace.id === "office" && view.module.id === "dev", "the workspace or module is not the office's development module");
     assert(ownerPage.errors.length === 0, `the owner's page logged errors: ${ownerPage.errors.join(" | ")}`);
     await ownerPage.page.screenshot({ path: join(out, "e1-owner.png") });
@@ -501,7 +501,7 @@ const MARK_OPENED = "mark-opened-3b6e91d7";
   });
 
 
-  await run.check("E3 every answer in the script validates against contract 1.10.0", async () => {
+  await run.check("E3 every answer in the script validates against contract 1.11.0", async () => {
     const bad = answers.filter(a => a.problem !== null);
     assert(bad.length === 0, `${bad.length} answers failed: ${bad.map(b => `${b.who} ${b.method} ${b.path} ${b.status} ${b.problem}`).slice(0, 3).join(" | ")}`);
     const defs = new Set(answers.map(a => a.def));

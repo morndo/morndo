@@ -13790,5 +13790,5 @@
   },
   "$id": "urn:morndo:cockpit-api:1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "x-contract-version": "1.10.0"
+  "x-contract-version": "1.11.0"
 }

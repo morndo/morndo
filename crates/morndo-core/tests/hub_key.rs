@@ -766,3 +766,44 @@ async fn the_first_key_an_unpinned_client_proves_is_kept() {
     assert_eq!(fresh.check_hub_identity().await.unwrap(), expected);
     assert_eq!(fresh.hub_pin().unwrap(), expected);
 }
+
+/// H52: an identity check that does not succeed is never the hub's answer to the request. A server at the hub's address
+/// that answers the check with an error status (a hub from before S8, or not a hub) stops as an identity failure, so the
+/// app keeps the token, and nothing carrying it was sent.
+#[tokio::test]
+async fn an_error_status_from_the_identity_check_is_an_identity_failure_not_the_requests_answer() {
+    let certs = Certs::new();
+    let a = KeyPair::generate().unwrap();
+    let identity = Identity::new();
+    let rig = Rig::start(identity.clone(), Some(certs.server(&a, false))).await;
+    let pin = Proof::new(identity.clone(), &rig.origin, 0, Some(&spki(&a))).pin();
+    for (status, body) in [(401, r#"{"code":"unauthorized"}"#), (500, "boom")] {
+        let mut broken = Proof::new(identity.clone(), &rig.origin, 0, Some(&spki(&a)));
+        broken.raw = Some((status, body));
+        *rig.proof.lock().unwrap() = broken;
+        rig.requests.lock().unwrap().clear();
+        // A pinned client, and an unpinned one holding a token from before S8.
+        for client in [
+            rig.client(&certs, pin.clone(), true),
+            rig.unpinned(&certs, true),
+        ] {
+            assert!(
+                matches!(
+                    client.get("/api/cockpit/brief".into()).await,
+                    Err(HubError::IdentityMismatch { .. })
+                ),
+                "read, identity check answered {status}"
+            );
+            assert!(
+                matches!(
+                    client
+                        .act_keyed(b"{}".to_vec(), "fixture-action-key".into())
+                        .await,
+                    Err(HubError::IdentityMismatch { .. })
+                ),
+                "command, identity check answered {status}"
+            );
+        }
+        rig.only_identity();
+    }
+}

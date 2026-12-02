@@ -27,7 +27,9 @@ function run(args: string[]) {
   return { ok: result.status === 0, output: (result.stdout + result.stderr).trim() };
 }
 
-check("L1", schema["x-contract-version"] === "1.10.0" && openapi.info.version === "1.10.0", `version is 1.10.0 (schema ${schema["x-contract-version"]}, OpenAPI ${openapi.info.version})`);
+// 1.10.0 or a later 1.x minor: a later contract keeps every promise this one checks (amended for 1.11.0, hub-cockpit-fix2).
+const versionOk = (version: unknown) => typeof version === "string" && /^1\.(?:[1-9]\d+)\.\d+$/.test(version);
+check("L1", versionOk(schema["x-contract-version"]) && versionOk(openapi.info.version), `version is 1.10.0 or a later minor (schema ${schema["x-contract-version"]}, OpenAPI ${openapi.info.version})`);
 
 const own = defs.Actor?.properties?.pendingInvitations;
 const itemRef = JSON.stringify(own?.items ?? own);

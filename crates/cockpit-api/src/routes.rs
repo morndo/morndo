@@ -238,6 +238,13 @@ pub const ROUTES: &[Route] = &[
     },
     Route {
         method: "post",
+        path: "/auth/link/{id}/cancel",
+        response: Some("AppLinkState"),
+        errors: LINK,
+        parameters: || vec![parameter("id", "path", json!({"type": "string"}))],
+    },
+    Route {
+        method: "post",
         path: "/auth/step-up",
         response: Some("AppStepUp"),
         errors: STEP,
@@ -305,6 +312,11 @@ pub fn openapi_paths() -> Value {
                 "Each WebSocket text frame carries one JSON-RPC 2.0 session protocol message. The hub checks access on every call and event. The workspace owner and people with full topic access or access to the lane's stage may read the session, answer and otherwise work it. Status-only viewers cannot read session contents. Session lifecycle changes go through cockpit commands. JSON-RPC error -32050 (forbidden) means the person may not do this or may not know the session. Error -32051 means no session host is connected. -32052: the call needs a fresh passkey (`data.code` step_up_required). -32053: the hub is updating; send it again in a second (`data.code` unavailable). A write frame refused with -32053 was not forwarded; reads and events go on."
             );
         }
+        if route.path == "/auth/link/{id}/cancel" {
+            operation["description"] = json!(
+                "The Mac ends its own link sign-in with the secret it holds: the answer is `cancelled` with no token. 404 when no link has that id and secret; 409 when the link sign-in has already ended."
+            );
+        }
         if route.path == "/identity" {
             operation["description"] = json!(
                 "The hub proves its identity key for the caller's nonce, with no cookie, bearer or Origin, and answers the newest statement of the TLS keys that key signs. The Mac runs it before anything carries its token, a registration or a code, and before each feed or relay reconnect. Served while the hub is updating."
@@ -325,7 +337,7 @@ pub fn openapi_paths() -> Value {
                 "/auth/token" => "AppTokenRequest",
                 "/auth/sheet" => "AppSheetRequest",
                 "/auth/link" => "AppLinkRequest",
-                "/auth/link/{id}/collect" => "AppLinkCollect",
+                "/auth/link/{id}/collect" | "/auth/link/{id}/cancel" => "AppLinkCollect",
                 "/auth/step-up" => "AppStepUpRequest",
                 _ => "Command",
             };

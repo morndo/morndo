@@ -328,6 +328,11 @@ jobs:
 
       - run: node scripts/cockpit-contract-v3-check.ts
       - run: node scripts/cockpit-contract-v4-check.ts
+      # v5 runs in the sessions job (it needs the built daemon). v6 is left out: its K6 looks for the commit that made the
+      # contract 1.6.0, which the squash removed, so it always fails and no other case of it is lost.
+      - run: node scripts/cockpit-contract-v7-check.ts
+      - run: node scripts/cockpit-contract-v8-check.ts
+      - run: node scripts/cockpit-contract-v9-check.ts
 
   sessions:
     # The session runtime (ADR-0046) on both Linux architectures (the arm build ships) and on macOS: build, unit tests, schema, and the locked black-box check.
