@@ -298,6 +298,9 @@ final class AppModel {
     }
 
     private func startSession(_ module: Module) async {
+        // A sign-in with a phone that waits on another hub (the address or the module changed) ends there, and no approval of
+        // it stores anything.
+        await auth.endPhoneRequests(except: origin(for: module))
         connect(module)
         guard !needsAddress, !needsSignIn else { return }
         let session = self.session
@@ -361,7 +364,11 @@ final class AppModel {
         }
     }
 
-    var signingIn: Bool { signInState == .signingIn }
+    /// A sign-in with a phone is starting or waiting for the current hub.
+    var phoneSigningIn: Bool { currentOrigin.map { auth.phoneActive[$0, default: 0] > 0 } ?? false }
+
+    /// One sign-in at a time: the passkey's sheet is open or being exchanged, or one with a phone starts or waits.
+    var signingIn: Bool { signInState == .signingIn || phoneSigningIn }
 
     /// The Keychain item could not be read: the window offers Try again.
     var keychainUnreadable: Bool { signInState == .signedOut(.keychainUnreadable) }
@@ -399,17 +406,22 @@ final class AppModel {
     /// a first sign-in, or a pin that was lost) and what the hub showed, in the console's form (S8a).
     struct IdentityStop: Equatable, Sendable {
         var pinned: String?
-        var presented: String
+        /// What the hub showed; nil when it showed no key at all (an error status to the identity check).
+        var presented: String?
     }
 
     var identityStop: IdentityStop? {
         guard case .identityMismatch(let pinned, let presented) = signInState else { return nil }
-        return IdentityStop(pinned: pinned.isEmpty ? nil : HubFingerprint.display(pinned), presented: HubFingerprint.display(presented))
+        return IdentityStop(pinned: pinned.isEmpty ? nil : HubFingerprint.display(pinned), presented: presented.isEmpty ? nil : HubFingerprint.display(presented))
     }
 
-    /// What the stop offers. Until S8b (the link sign-in) there is no way to vouch for another key: Try again only.
-    enum StopOffer: Equatable, Sendable { case tryAgain }
-    var identityStopOffers: [StopOffer] { identityStop == nil ? [] : [.tryAgain] }
+    /// What the stop offers: Try again, and Sign in with your phone, the one way to vouch for another key (S8b, H52). It
+    /// never offers to trust the hub anyway, nor a sheet.
+    enum StopOffer: Equatable, Sendable { case tryAgain, phone }
+    var identityStopOffers: [StopOffer] { identityStop == nil ? [] : [.tryAgain, .phone] }
+
+    /// What the sign-in with a phone shows while it waits: the code and the QR address. nil when none is waiting.
+    var linkSheet: PhoneSheet? { currentOrigin.flatMap { auth.phoneSheets[$0] } }
 
     /// The pinned hub key as Settings shows it: the console's form, sixty-four hex digits in groups of four.
     var pinDisplay: String? { currentOrigin.flatMap { auth.pin($0) }.map { HubFingerprint.display($0.fingerprint) } }
@@ -417,8 +429,13 @@ final class AppModel {
     /// The signed-out state's line, when something happened to say.
     var signInWords: String? {
         if let origin = currentOrigin, !origin.isSecure, needsSignIn { return HubAddressWarning.insecure }
+        // Why the last sign-in with a phone did not sign this Mac in is said first; a stop stays a stop under it.
+        if let origin = currentOrigin, needsSignIn, let line = auth.phoneLine(origin) { return line.words(hub: hubName) }
         if let stop = identityStop, let origin = currentOrigin {
             if !auth.holdsToken(origin) { return "\(hubName) could not confirm its identity key. Nothing was sent to it. Try again." }
+            if stop.presented == nil, stop.pinned != nil {
+                return "\(hubName) did not prove its identity key. Nothing was sent to it, and this Mac stays signed in. Try again, or sign in with your phone."
+            }
             if stop.pinned == nil {
                 return "This Mac no longer has the identity key it kept for \(hubName), so nothing is sent to it. The sign-in is kept."
             }
@@ -432,7 +449,7 @@ final class AppModel {
     func signIn() async {
         guard let address = url(for: module), let origin = HubOrigin(address) else { return }
         // A hub that did not prove its key gets no sheet from here: only Try again.
-        guard identityStop == nil else { return }
+        guard identityStop == nil, !signingIn else { return }
         let exchanging = makeHub(HubEndpoint(url: address, viewer: options.viewer))
         defer { exchanging.close() }
         guard await auth.signIn(hub: exchanging, address: address, origin: origin) else { return }
@@ -442,6 +459,52 @@ final class AppModel {
         await startSession(self.module)
         await openPending()
     }
+
+    /// Sign in with your phone (S8b): the Mac shows a QR and a code, and a signed-in device of the person approves. The
+    /// request is made on a client that carries no token (H52's recovery), and on approval the new token and the vouched pin
+    /// go to a fresh client together; the old client, with the old pin, is let go. The hub holds the new token pending until its
+    /// first request and lets it lapse after 60 seconds, so the first request is made at once; a 401 to it shows the sign-in
+    /// again with a plain sentence.
+    func signInWithPhone() async {
+        guard let address = url(for: module), let origin = HubOrigin(address), !(signInState == .signingIn) else { return }
+        // The request is made on a client that carries no token, but the pin this Mac keeps: the core checks the vouched
+        // statement against it (H52's version rule), and starts, collects and cancels over the platform's TLS check alone.
+        let asking = makeHub(HubEndpoint(url: address, viewer: options.viewer, token: nil, pin: auth.pin(origin)))
+        defer { asking.close() }
+        guard await auth.signInWithPhone(hub: asking, origin: origin) else { return }
+        // The first request with the new token, from a client made with the token and the vouched pin. The hub activates the
+        // new token (and replaces this install's old session) only at this request.
+        if let first = makeTokenHub(address: address, origin: origin, token: auth.token(origin)) {
+            defer { first.close() }
+            do {
+                _ = try await first.get("/workspace")
+                await auth.newSignInUsed(origin)
+            } catch let failure as HubFailure where failure.isSignedOut {
+                auth.lapsed(origin)
+                // A sign-out the hub never heard is still owed: it goes on being told.
+                tellHubLater(origin, address: address)
+                return
+            } catch {
+                // Any other answer: the window starts and says what it finds; an owed sign-out goes on being told.
+                tellHubLater(origin, address: address)
+            }
+        }
+        guard currentOrigin == origin else { return }
+        await startSession(self.module)
+        await openPending()
+    }
+
+    /// The sheet's close: the request ends on the hub, so no link place stays held.
+    func closeLinkSheet() async {
+        guard let origin = currentOrigin else { return }
+        await auth.closePhoneSheet(origin)
+    }
+
+    /// Every request still waiting, whatever hub it is for, taken for the app's quit to end (see `QuitHook`).
+    func takeLinkRequests() -> [any LinkAttempt] { auth.takePhoneRequests() }
+
+    /// Ends every request still waiting.
+    func endLinkRequests() async { await auth.endPhoneRequests() }
 
     /// Settings' Sign out: the feed and the relay stop, the hub ends this Mac's session, and the token goes.
     func signOut() async {
@@ -462,6 +525,10 @@ final class AppModel {
         do {
             try await hub.signOut()
         } catch let failure as HubFailure where failure.isSignedOut {
+        } catch HubFailure.identityMismatch {
+            // The hub does not show the key this Mac pinned: the sign-out can never be sent, and is not tried again.
+            await auth.abandoned(origin)
+            return true
         } catch {
             return false
         }

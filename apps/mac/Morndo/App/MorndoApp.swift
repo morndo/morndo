@@ -7,6 +7,8 @@ struct MorndoApp: App {
     @State private var attention: LaneAttention
     private let options: LaunchOptions
     private let store: DefaultsStore
+    /// Ends a waiting sign-in with a phone when the app quits.
+    private let quitHook: QuitHook
     /// Under the unit tests the app is only a host: it draws nothing and reaches for no hub. (A UI test launches the app
     /// under the same test environment, but with launch arguments; that one is the real app.)
     private let hosting: Bool
@@ -45,6 +47,7 @@ struct MorndoApp: App {
         let model = AppModel(options: options, store: store, makeHub: CoreHub.make, signIn: signIn)
         let attention = LaneAttention()
         attention.prepare(model)
+        quitHook = QuitHook(model: model)
         _model = State(initialValue: model)
         _attention = State(initialValue: attention)
     }

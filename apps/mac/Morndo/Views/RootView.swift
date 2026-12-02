@@ -58,6 +58,10 @@ struct RootView: View {
         // A key's move snaps, a click's eases (LD7): the model notes which started it as it makes the move.
         .motionAnimation(.sidebar, value: model.sidebarVisible, by: model.panelTrigger)
         .sheet(isPresented: $model.addressSheetOpen) { AddressSheet(model: model) }
+        // The sign-in with a phone: closing the sheet, by its button or by Escape, ends the request on the hub.
+        .sheet(isPresented: Binding(get: { model.linkSheet != nil }, set: { open in if !open { Task { await model.closeLinkSheet() } } })) {
+            if let shown = model.linkSheet { PhoneSignInSheet(model: model, shown: shown) }
+        }
         .onAppear { keys.install(model) }
     }
 }

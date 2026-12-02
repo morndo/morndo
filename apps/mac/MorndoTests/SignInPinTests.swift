@@ -257,8 +257,8 @@ private func settle(_ condition: () -> Bool, within: Duration = .seconds(2)) asy
     private let changed = HubFailure.identityMismatch(pinned: SignInFixtures.pin.fingerprint, presented: SignInFixtures.otherFingerprint)
 
     @Test func anIdentityMismatchStopsKeepsTheTokenUnsentAndOffersOnlyThePhone() async throws {
-        // Until S8b the phone path does not exist: the stop offers only Try again. The asserts about Sign in with your
-        // phone, and about a link sign-in that vouches for the new key replacing the pin, wait for S8b.
+        // The stop offers Try again and Sign in with your phone (S8b): a link sign-in that vouches for the new key replaces
+        // the pin and ends the stop (H52).
         let origin = SignInFixtures.origin
         let app = await rig(token: "fixture-token-kept", pin: SignInFixtures.pin)
         app.script.readFailure = changed
@@ -271,7 +271,7 @@ private func settle(_ condition: () -> Bool, within: Duration = .seconds(2)) asy
         #expect(stop.pinned != stop.presented)
         #expect(app.model.needsSignIn, "the window shows the stop instead of the hub's pages")
         #expect(app.model.signInWords?.contains("hub.example.test") == true)
-        #expect(app.model.identityStopOffers == [.tryAgain], "until S8b: Try again only")
+        #expect(app.model.identityStopOffers == [.tryAgain, .phone], "Try again, and Sign in with your phone: no sheet, no trust anyway")
         // No read, feed or command went out with the token.
         #expect(app.script.sentWithToken == 0)
         #expect(app.script.reads == 0)
@@ -298,6 +298,24 @@ private func settle(_ condition: () -> Bool, within: Duration = .seconds(2)) asy
         #expect(app.model.signedIn && app.model.identityStop == nil && !app.model.needsSignIn)
         #expect(app.script.sentWithToken > 0)
         #expect(app.pins.peek(origin) == SignInFixtures.pin)
+
+        // The hub changes its key again, and this time the person signs in with the phone: the key a signed-in device
+        // vouched for replaces the pin together with the new token, and the stop ends.
+        let hub = try #require(app.script.hubs.last)
+        await Task.detached { hub.emit(.identityChanged(pinned: SignInFixtures.pin.fingerprint, presented: SignInFixtures.otherFingerprint)) }.value
+        #expect(await settle { app.model.identityStop != nil })
+        #expect(app.model.identityStopOffers.contains(.phone))
+        let vouched = HubPin(publicKey: "fixture-key-two", fingerprint: SignInFixtures.otherFingerprint,
+                             statement: "fixture-statement-two", statementSignature: "fixture-signature-two")
+        let run = Task { @MainActor in await app.model.signInWithPhone() }
+        #expect(await settle { app.script.links.last?.collecting == true })
+        #expect(app.model.identityStop != nil, "the stop stays while the sheet waits")
+        app.script.links[0].approve(token: "fixture-token-phone", pin: vouched)
+        await run.value
+        #expect(app.pins.peek(origin) == vouched, "a link sign-in vouching for the new key replaces the pin")
+        #expect(app.tokens.peek(origin) == DeviceToken("fixture-token-phone"))
+        #expect(app.model.identityStop == nil && app.model.signedIn)
+        #expect(app.script.made.last?.pin == vouched && app.script.made.last?.token == DeviceToken("fixture-token-phone"))
     }
 
     @Test func aFeedThatFindsAnotherKeyStopsTheWindowToo() async throws {

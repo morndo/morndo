@@ -347,6 +347,25 @@ final class CommentModel {
         }
     }
 
+    /// Whether a To menu entry is the one the comment goes to: the person's choice, else the item's default recipient, whatever
+    /// the entry's label (an agent's entry reads "<agent> \u{B7} <lane title>" and carries its lane's id, so the plain agent name
+    /// of the default does not match it).
+    func isRecipient(_ actor: Cockpit.Actor) -> Bool {
+        if let recipient { return recipient.id == actor.id }
+        func named(_ other: Cockpit.Actor) -> Bool {
+            other.id == actor.id || other.name == actor.name || actor.name.hasPrefix(other.name + " \u{B7} ")
+        }
+        switch box {
+        case .draft(let spot, _):
+            guard let owner = spot.owner else { return actor.id == CommentAnchors.manager.id }
+            // The item's own lane finds its entry; an agent who leads two lanes has an entry for each.
+            if let lane = spot.lane, recipients.contains(where: { $0.id.rawValue == lane.rawValue }) { return actor.id.rawValue == lane.rawValue }
+            return named(owner)
+        case .thread(let id): return named(thread(id)?.recipient ?? CommentAnchors.manager)
+        case nil: return actor.id == CommentAnchors.manager.id
+        }
+    }
+
     /// The box's target, whatever it holds.
     var boxSpot: CommentSpot? {
         switch box {
