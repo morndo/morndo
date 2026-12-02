@@ -47,6 +47,11 @@ final class SignInScript {
     var steps: [String] = []
     /// Requests that would have carried the token: a read, a command or a feed, answered at all.
     var sentWithToken = 0
+    /// The fingerprint the hub shows to a hub object made with a pin: another key than the pin's is the core's mismatch,
+    /// and nothing is sent. nil: not scripted (every key passes). A hub object made WITHOUT a pin takes whatever key
+    /// answers, as the core does on first use, and counts it in `sentUnpinned`: a token that went out unguarded.
+    var hubKey: String?
+    var sentUnpinned = 0
 
     func make(_ endpoint: HubEndpoint) -> any Hub {
         made.append(endpoint)
@@ -72,7 +77,20 @@ final class SignInHub: Hub, @unchecked Sendable {
         self.script = script
     }
 
+    /// What the core does before it sends anything that carries the token (S8a, H50).
+    private func guardKey() async throws {
+        guard endpoint.token != nil else { return }
+        let (key, shown) = await MainActor.run { (endpoint.pin?.fingerprint, script.hubKey) }
+        guard let shown else { return }
+        if let key {
+            if key != shown { throw HubFailure.identityMismatch(pinned: key, presented: shown) }
+        } else {
+            await MainActor.run { script.sentUnpinned += 1 }
+        }
+    }
+
     func get(_ path: String) async throws -> Data {
+        try await guardKey()
         let (failure, anonymous) = await MainActor.run { (script.readFailure, script.anonymousIsRefused && endpoint.token == nil) }
         // A hub that did not prove its key gets nothing: the token stays where it is.
         if case .identityMismatch? = failure { throw failure! }
@@ -83,6 +101,7 @@ final class SignInHub: Hub, @unchecked Sendable {
     }
 
     func act(_ command: Data, key: String) async throws -> Data {
+        try await guardKey()
         let failure = await MainActor.run { () -> HubFailure? in
             script.keys.append(key)
             return script.actFailures.isEmpty ? nil : script.actFailures.removeFirst()
@@ -148,6 +167,7 @@ final class SignInHub: Hub, @unchecked Sendable {
     func clearToken() { clearLock.withLock { cleared += 1 } }
 
     func signOut() async throws {
+        try await guardKey()
         let answer = await MainActor.run { () -> Result<Void, HubFailure> in
             script.signOuts += 1
             return script.signOut
