@@ -28,6 +28,8 @@ export type TopicAccessOptions = {
   door: PeopleDoor;
   now: () => number;
   ownerName: () => string;
+  /** The owner's name as anyone else reads it: the office name, or the workspace's own name for a member when none is set, never "You". */
+  ownerNameToOthers: () => string;
   /** The page a person opens to join, from the invitation's secret. */
   link: (secret: string) => string;
 };
@@ -150,7 +152,8 @@ export class TopicAccess {
       const seen = topic !== null && (this.grants.get(topic.id, person) ?? "none") !== "none";
       return {
         id: invitation.id, topicId: seen ? topic.id : null, topicName: seen ? topic.name : null,
-        invitedByName: this.#o.ownerName(), invitedAt: stamp(invitation.invitedAt), expiresAt: stamp(invitation.expiresAt),
+        invitedByName: this.#o.ownerNameToOthers(), invitedAt: stamp(invitation.invitedAt),
+        ...(invitation.expiresAt === null ? {} : { expiresAt: stamp(invitation.expiresAt) }),
       } as PendingInvitation;
     });
   }

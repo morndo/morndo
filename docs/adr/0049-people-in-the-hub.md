@@ -92,9 +92,12 @@ the device is the person's and a pairing gives no step-up credit. Each change wr
 An invitee finds their own invitation in their own workspace, and needs nothing from the owner's answer, the members list
 or the topic's access page, which are the owner's. After the link has paired their device, `GET /workspace` carries
 `me.pendingInvitations` (contract 1.10.0, additive): each invitation they hold and have not accepted, with its `id`, the
-topic it lets them see (id and name, only while they hold `view` or more of it, else null), who invited them, when, and when
-it lapses. The hub fills it from the caller's own person alone, so another person's invitation never appears, and an
-invitation that was accepted, withdrawn or renewed, or whose link lapsed before it was used, is gone from the list. The
+topic it lets them see (id and name, only while they hold `view` or more of it, else null), who invited them (the owner reads
+as the office name, or as the workspace's name when none is set, never "You"), when, and, while the link is still unused, when
+it lapses. Once a device has paired with the link the invitation does not lapse and the list carries no expiry; it stays until
+accepted or withdrawn, even after retention has deleted the used pairing token. The hub fills it from the caller's own person
+alone, so another person's invitation never appears, and an invitation that was accepted, withdrawn or renewed, or whose link
+lapsed before it was used, is gone from the list. The
 field is absent for anyone without one. The invitee sends `access.accept` with that `id`. The Mac's own way to accept comes
 in a later slice.
 

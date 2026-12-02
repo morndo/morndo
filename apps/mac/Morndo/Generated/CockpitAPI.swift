@@ -204,8 +204,8 @@ extension Cockpit {
         /// Name shown to the reader.
         var name: String
         /// The reader's own pending invitations, set on `WorkspaceView.me` for an invited person and absent
-        /// everywhere else. It never names another person's invitation. An accepted, withdrawn or expired
-        /// invitation is not listed. `access.accept` takes the `id` of one of these.
+        /// everywhere else. It never names another person's invitation. An accepted or withdrawn invitation is not listed, nor one
+        /// whose link lapsed before it was used. `access.accept` takes the `id` of one of these.
         var pendingInvitations: [PendingInvitation]? = nil
         /// Record for this record.
         @Present var record: String?
@@ -4699,8 +4699,9 @@ extension Cockpit {
     struct PendingInvitation: Codable, Hashable, Sendable {
         /// The invitation, for `access.accept`.
         var id: InvitationId
-        /// Time the invitation lapses.
-        var expiresAt: Timestamp
+        /// Time the invitation's link lapses. Present only while the link is unused: once a device has paired with it, the invitation does
+        /// not lapse and this is absent.
+        var expiresAt: Timestamp? = nil
         /// Time the invitation was sent.
         var invitedAt: Timestamp
         /// Name of the person who invited the reader.

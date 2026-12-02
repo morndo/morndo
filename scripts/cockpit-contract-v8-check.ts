@@ -2,7 +2,7 @@
 // (.keryx/runs/hub-cockpit-s9b, the S9 review's spec gap; ADR-0049, rights in the cockpit).
 //
 // 1.10.0 is additive over 1.9.0: Actor.pendingInvitations (optional, set on WorkspaceView.me only) lists PendingInvitation
-// (id, topicId, topicName, invitedByName, invitedAt, expiresAt) so an invitee can run access.accept without the owner's answer.
+// (id, topicId, topicName, invitedByName, invitedAt, and expiresAt while the link is unused) so an invitee can run access.accept without the owner's answer.
 // The check reads the exported schema and OpenAPI document, runs compat and the generators' --check, and drives the stand-in.
 // Assertion ids L1..L5. Locked: implementers do not edit it.
 //
@@ -32,8 +32,8 @@ check("L1", schema["x-contract-version"] === "1.10.0" && openapi.info.version ==
 const own = defs.Actor?.properties?.pendingInvitations;
 const itemRef = JSON.stringify(own?.items ?? own);
 check("L2", own && !defs.Actor?.required?.includes("pendingInvitations") && itemRef.includes("PendingInvitation")
-  && fields("PendingInvitation", ["id", "topicId", "topicName", "invitedByName", "invitedAt", "expiresAt"])
-  && defs.WorkspaceView?.properties?.me?.$ref === "#/$defs/Actor", "Actor.pendingInvitations is optional and lists PendingInvitation (id, topic, who invited, when, expiry)");
+  && fields("PendingInvitation", ["id", "topicId", "topicName", "invitedByName", "invitedAt"]) && defs.PendingInvitation?.properties?.expiresAt && !defs.PendingInvitation?.required?.includes("expiresAt")
+  && defs.WorkspaceView?.properties?.me?.$ref === "#/$defs/Actor", "Actor.pendingInvitations is optional and lists PendingInvitation (id, topic, who invited, when, optional expiry)");
 
 const baseline = spawnSync("git", ["log", "--format=%H", "-1", "-S", 'CONTRACT_VERSION: &str = "1.9.0"', "--", "crates/cockpit-api/src/wire.rs"], { encoding: "utf8" }).stdout.trim();
 const versionAt = (ref: string) => spawnSync("git", ["show", `${ref}:crates/cockpit-api/src/wire.rs`], { encoding: "utf8" }).stdout;

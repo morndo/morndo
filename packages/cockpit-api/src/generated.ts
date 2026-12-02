@@ -14,6 +14,13 @@ export type AccessKind = "all" | "stages" | "view" | "none";
  */
 export type MembershipState = "active" | "invited";
 /**
+ * A point in time with an RFC 3339 UTC offset.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "Timestamp".
+ */
+export type Timestamp = string;
+/**
  * Identifier of a topic or project.
  *
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
@@ -27,13 +34,6 @@ export type TopicId = string;
  * via the `definition` "LaneState".
  */
 export type LaneState = "new" | "ok" | "warn" | "bad" | "done" | "idle" | "next" | "parked";
-/**
- * A point in time with an RFC 3339 UTC offset.
- *
- * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
- * via the `definition` "Timestamp".
- */
-export type Timestamp = string;
 /**
  * Identifier of an action recorded in history.
  *
@@ -2103,8 +2103,8 @@ export interface Actor {
   name: string;
   /**
    * The reader's own pending invitations, set on `WorkspaceView.me` for an invited person and absent
-   * everywhere else. It never names another person's invitation. An accepted, withdrawn or expired
-   * invitation is not listed. `access.accept` takes the `id` of one of these.
+   * everywhere else. It never names another person's invitation. An accepted or withdrawn invitation is not listed, nor one
+   * whose link lapsed before it was used. `access.accept` takes the `id` of one of these.
    */
   pendingInvitations?: PendingInvitation[];
   /**
@@ -2144,15 +2144,16 @@ export interface Actor {
  */
 export interface PendingInvitation {
   /**
-   * Time the invitation lapses.
+   * Time the invitation's link lapses. Present only while the link is unused: once a device has paired with it, the invitation does
+   * not lapse and this is absent.
    */
-  expiresAt: string;
+  expiresAt?: Timestamp | null;
   /**
    * The invitation, for `access.accept`.
    */
   id: string;
   /**
-   * Time the invitation was sent.
+   * A point in time with an RFC 3339 UTC offset.
    */
   invitedAt: string;
   /**
@@ -2270,8 +2271,8 @@ export interface Actor1 {
   name: string;
   /**
    * The reader's own pending invitations, set on `WorkspaceView.me` for an invited person and absent
-   * everywhere else. It never names another person's invitation. An accepted, withdrawn or expired
-   * invitation is not listed. `access.accept` takes the `id` of one of these.
+   * everywhere else. It never names another person's invitation. An accepted or withdrawn invitation is not listed, nor one
+   * whose link lapsed before it was used. `access.accept` takes the `id` of one of these.
    */
   pendingInvitations?: PendingInvitation[];
   /**
@@ -3815,8 +3816,8 @@ export interface Actor2 {
   name: string;
   /**
    * The reader's own pending invitations, set on `WorkspaceView.me` for an invited person and absent
-   * everywhere else. It never names another person's invitation. An accepted, withdrawn or expired
-   * invitation is not listed. `access.accept` takes the `id` of one of these.
+   * everywhere else. It never names another person's invitation. An accepted or withdrawn invitation is not listed, nor one
+   * whose link lapsed before it was used. `access.accept` takes the `id` of one of these.
    */
   pendingInvitations?: PendingInvitation[];
   /**
@@ -4231,8 +4232,8 @@ export interface Actor3 {
   name: string;
   /**
    * The reader's own pending invitations, set on `WorkspaceView.me` for an invited person and absent
-   * everywhere else. It never names another person's invitation. An accepted, withdrawn or expired
-   * invitation is not listed. `access.accept` takes the `id` of one of these.
+   * everywhere else. It never names another person's invitation. An accepted or withdrawn invitation is not listed, nor one
+   * whose link lapsed before it was used. `access.accept` takes the `id` of one of these.
    */
   pendingInvitations?: PendingInvitation[];
   /**
@@ -4497,8 +4498,8 @@ export interface Actor4 {
   name: string;
   /**
    * The reader's own pending invitations, set on `WorkspaceView.me` for an invited person and absent
-   * everywhere else. It never names another person's invitation. An accepted, withdrawn or expired
-   * invitation is not listed. `access.accept` takes the `id` of one of these.
+   * everywhere else. It never names another person's invitation. An accepted or withdrawn invitation is not listed, nor one
+   * whose link lapsed before it was used. `access.accept` takes the `id` of one of these.
    */
   pendingInvitations?: PendingInvitation[];
   /**
@@ -6428,8 +6429,8 @@ export interface Actor5 {
   name: string;
   /**
    * The reader's own pending invitations, set on `WorkspaceView.me` for an invited person and absent
-   * everywhere else. It never names another person's invitation. An accepted, withdrawn or expired
-   * invitation is not listed. `access.accept` takes the `id` of one of these.
+   * everywhere else. It never names another person's invitation. An accepted or withdrawn invitation is not listed, nor one
+   * whose link lapsed before it was used. `access.accept` takes the `id` of one of these.
    */
   pendingInvitations?: PendingInvitation[];
   /**
@@ -6843,8 +6844,8 @@ export interface Actor6 {
   name: string;
   /**
    * The reader's own pending invitations, set on `WorkspaceView.me` for an invited person and absent
-   * everywhere else. It never names another person's invitation. An accepted, withdrawn or expired
-   * invitation is not listed. `access.accept` takes the `id` of one of these.
+   * everywhere else. It never names another person's invitation. An accepted or withdrawn invitation is not listed, nor one
+   * whose link lapsed before it was used. `access.accept` takes the `id` of one of these.
    */
   pendingInvitations?: PendingInvitation[];
   /**
@@ -7255,8 +7256,8 @@ export interface Actor7 {
   name: string;
   /**
    * The reader's own pending invitations, set on `WorkspaceView.me` for an invited person and absent
-   * everywhere else. It never names another person's invitation. An accepted, withdrawn or expired
-   * invitation is not listed. `access.accept` takes the `id` of one of these.
+   * everywhere else. It never names another person's invitation. An accepted or withdrawn invitation is not listed, nor one
+   * whose link lapsed before it was used. `access.accept` takes the `id` of one of these.
    */
   pendingInvitations?: PendingInvitation[];
   /**
@@ -7408,8 +7409,8 @@ export interface Actor8 {
   name: string;
   /**
    * The reader's own pending invitations, set on `WorkspaceView.me` for an invited person and absent
-   * everywhere else. It never names another person's invitation. An accepted, withdrawn or expired
-   * invitation is not listed. `access.accept` takes the `id` of one of these.
+   * everywhere else. It never names another person's invitation. An accepted or withdrawn invitation is not listed, nor one
+   * whose link lapsed before it was used. `access.accept` takes the `id` of one of these.
    */
   pendingInvitations?: PendingInvitation[];
   /**
@@ -8163,8 +8164,8 @@ export interface Actor9 {
   name: string;
   /**
    * The reader's own pending invitations, set on `WorkspaceView.me` for an invited person and absent
-   * everywhere else. It never names another person's invitation. An accepted, withdrawn or expired
-   * invitation is not listed. `access.accept` takes the `id` of one of these.
+   * everywhere else. It never names another person's invitation. An accepted or withdrawn invitation is not listed, nor one
+   * whose link lapsed before it was used. `access.accept` takes the `id` of one of these.
    */
   pendingInvitations?: PendingInvitation[];
   /**
@@ -8284,8 +8285,8 @@ export interface Actor10 {
   name: string;
   /**
    * The reader's own pending invitations, set on `WorkspaceView.me` for an invited person and absent
-   * everywhere else. It never names another person's invitation. An accepted, withdrawn or expired
-   * invitation is not listed. `access.accept` takes the `id` of one of these.
+   * everywhere else. It never names another person's invitation. An accepted or withdrawn invitation is not listed, nor one
+   * whose link lapsed before it was used. `access.accept` takes the `id` of one of these.
    */
   pendingInvitations?: PendingInvitation[];
   /**
@@ -8873,8 +8874,8 @@ export interface Actor11 {
   name: string;
   /**
    * The reader's own pending invitations, set on `WorkspaceView.me` for an invited person and absent
-   * everywhere else. It never names another person's invitation. An accepted, withdrawn or expired
-   * invitation is not listed. `access.accept` takes the `id` of one of these.
+   * everywhere else. It never names another person's invitation. An accepted or withdrawn invitation is not listed, nor one
+   * whose link lapsed before it was used. `access.accept` takes the `id` of one of these.
    */
   pendingInvitations?: PendingInvitation[];
   /**
@@ -9733,8 +9734,8 @@ export interface Actor12 {
   name: string;
   /**
    * The reader's own pending invitations, set on `WorkspaceView.me` for an invited person and absent
-   * everywhere else. It never names another person's invitation. An accepted, withdrawn or expired
-   * invitation is not listed. `access.accept` takes the `id` of one of these.
+   * everywhere else. It never names another person's invitation. An accepted or withdrawn invitation is not listed, nor one
+   * whose link lapsed before it was used. `access.accept` takes the `id` of one of these.
    */
   pendingInvitations?: PendingInvitation[];
   /**

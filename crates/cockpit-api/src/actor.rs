@@ -26,8 +26,8 @@ pub struct Actor {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub membership_state: Option<MembershipState>,
     /// The reader's own pending invitations, set on `WorkspaceView.me` for an invited person and absent
-    /// everywhere else. It never names another person's invitation. An accepted, withdrawn or expired
-    /// invitation is not listed. `access.accept` takes the `id` of one of these.
+    /// everywhere else. It never names another person's invitation. An accepted or withdrawn invitation is not listed, nor one
+    /// whose link lapsed before it was used. `access.accept` takes the `id` of one of these.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_invitations: Vec<PendingInvitation>,
     /// Stable identifier for this record.
@@ -82,6 +82,8 @@ pub struct PendingInvitation {
     pub invited_by_name: String,
     /// Time the invitation was sent.
     pub invited_at: Timestamp,
-    /// Time the invitation lapses.
-    pub expires_at: Timestamp,
+    /// Time the invitation's link lapses. Present only while the link is unused: once a device has paired with it, the invitation does
+    /// not lapse and this is absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<Timestamp>,
 }

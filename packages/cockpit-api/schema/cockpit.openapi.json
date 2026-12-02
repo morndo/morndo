@@ -209,7 +209,7 @@
             "type": "string"
           },
           "pendingInvitations": {
-            "description": "The reader's own pending invitations, set on `WorkspaceView.me` for an invited person and absent\neverywhere else. It never names another person's invitation. An accepted, withdrawn or expired\ninvitation is not listed. `access.accept` takes the `id` of one of these.",
+            "description": "The reader's own pending invitations, set on `WorkspaceView.me` for an invited person and absent\neverywhere else. It never names another person's invitation. An accepted or withdrawn invitation is not listed, nor one\nwhose link lapsed before it was used. `access.accept` takes the `id` of one of these.",
             "items": {
               "$ref": "#/components/schemas/PendingInvitation"
             },
@@ -9351,8 +9351,15 @@
         "description": "An invitation the reader holds and has not accepted.",
         "properties": {
           "expiresAt": {
-            "$ref": "#/components/schemas/Timestamp",
-            "description": "Time the invitation lapses."
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Time the invitation's link lapses. Present only while the link is unused: once a device has paired with it, the invitation does\nnot lapse and this is absent."
           },
           "id": {
             "$ref": "#/components/schemas/InvitationId",
@@ -9394,8 +9401,7 @@
           "topicId",
           "topicName",
           "invitedByName",
-          "invitedAt",
-          "expiresAt"
+          "invitedAt"
         ],
         "type": "object"
       },

@@ -7,7 +7,6 @@ import { expectContract } from "./helpers/cockpit.ts";
 import { pair } from "./helpers/people.ts";
 import { startRights, T1, T2, type Rig } from "./helpers/rights.ts";
 
-const WEEK = 7 * 24 * 60 * 60_000;
 const START = Date.parse("2026-12-01T09:00:00Z");
 let rig: Rig | null = null;
 let clock = START;
@@ -46,7 +45,7 @@ it("an invited person's workspace names their own pending invitation, and access
   expect(view.me.membershipState).toBe("invited");
   expect(view.me.pendingInvitations).toEqual([{
     id: rin.id, topicId: T1, topicName: "Sample project", invitedByName: "North Annex",
-    invitedAt: new Date(START).toISOString(), expiresAt: new Date(START + WEEK).toISOString(),
+    invitedAt: new Date(START).toISOString(),
   }]);
 
   // the id the invitee read is the one that accepts; nobody gave it to them but their own workspace
