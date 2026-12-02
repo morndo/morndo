@@ -100,18 +100,26 @@ final class WebAuthSheet: NSObject, AuthSheet, ASWebAuthenticationPresentationCo
     func present(_ url: URL, callbackScheme: String) async throws -> URL {
         try await withCheckedThrowingContinuation { continuation in
             let reply = OneReply(continuation)
-            let session = ASWebAuthenticationSession(url: url, callback: .customScheme(callbackScheme)) { callback, error in
-                if let callback {
-                    reply.give(.success(callback))
-                } else if let error = error as? ASWebAuthenticationSessionError, error.code == .canceledLogin {
-                    reply.give(.failure(AuthSheetFailure.cancelled))
-                } else {
-                    reply.give(.failure(AuthSheetFailure.failed))
-                }
-            }
+            let session = ASWebAuthenticationSession(url: url, callback: .customScheme(callbackScheme),
+                                                     completionHandler: Self.answer(reply))
             session.presentationContextProvider = self
             session.prefersEphemeralWebBrowserSession = true
             if !session.start() { reply.give(.failure(AuthSheetFailure.failed)) }
+        }
+    }
+
+    /// The session's answer, however the sheet ends. AuthenticationServices calls it on a queue of its own (Safari's
+    /// answer arrives on an XPC reply queue), so it must not belong to the main actor: Swift 6 checks a closure's actor
+    /// when the closure runs, and a handler written inline in `present` inherits the main actor and traps there.
+    nonisolated static func answer(_ reply: OneReply) -> @Sendable (URL?, (any Error)?) -> Void {
+        { callback, error in
+            if let callback {
+                reply.give(.success(callback))
+            } else if let error = error as? ASWebAuthenticationSessionError, error.code == .canceledLogin {
+                reply.give(.failure(AuthSheetFailure.cancelled))
+            } else {
+                reply.give(.failure(AuthSheetFailure.failed))
+            }
         }
     }
 
@@ -120,8 +128,8 @@ final class WebAuthSheet: NSObject, AuthSheet, ASWebAuthenticationPresentationCo
     }
 }
 
-/// Resumes a continuation once, whichever of the session's answers comes first.
-private final class OneReply: @unchecked Sendable {
+/// Resumes a continuation once, whichever of the session's answers comes first, on whichever queue it arrives.
+final class OneReply: @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<URL, Error>?
 
