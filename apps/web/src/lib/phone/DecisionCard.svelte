@@ -23,8 +23,8 @@
   import { actions, brief, due } from "./brief.ts";
   import type { Body } from "../catchup/run.ts";
   import { MAY_HAVE_GONE, againLabel } from "../catchup/answer.ts";
-  import SignInSheet from "../signin/SignInSheet.svelte";
-  import { signinApi, type SignInTarget } from "../signin/api.ts";
+  import { signinApi } from "../signin/api.ts";
+  import { openSignInSheet } from "../signin/host.svelte.ts";
   import { explain } from "../api.ts";
   import { avatarLook } from "../avatar-look.ts";
   import MorndoMark from "../MorndoMark.svelte";
@@ -84,8 +84,6 @@
     if (t && await onPick({ text: t }, "your own words")) writing = false;
   }
 
-  let signInTarget = $state<SignInTarget | null>(null);
-  let signInOpen = $state(false);
   let signInProblem = $state("");
 
   async function openSignInCard() {
@@ -95,8 +93,7 @@
       const { cards } = await signinApi.cards();
       const card = cards.find(c => c.id === item.id);
       if (!card) { signInProblem = "This sign-in card is no longer on the hub."; return; }
-      signInTarget = { node: card.node, runtime: card.runtime, account: card.account, create: card.create };
-      signInOpen = true;
+      openSignInSheet({ node: card.node, runtime: card.runtime, account: card.account, create: card.create });
     } catch (e) {
       signInProblem = explain(e);
     }
@@ -222,7 +219,6 @@
   {/if}
 </div>
 
-<SignInSheet target={signInTarget} bind:open={signInOpen} onClosed={() => { signInTarget = null; }} />
 
 <style>
   .card-head { padding: 16px 20px 13px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 10px; }
