@@ -76,12 +76,53 @@ final class SignInLinkTests: XCTestCase {
         waitExists(again.el("signin.page"), timeout: 20)
         waitText(again.el("signin.identity.pinned"), contains: pinned)
         waitText(again.el("signin.identity.presented"), contains: presented)
-        XCTAssertTrue(again.el("signin.tryagain").exists, "until the phone path exists (S8b), the stop offers Try again")
-        // Sign in with your phone: S8b adds it, and its assert, here.
+        XCTAssertTrue(again.el("signin.tryagain").exists, "the stop offers Try again")
+        XCTAssertTrue(again.el("signin.phone").exists, "and Sign in with your phone, the one way to vouch for the new key")
+        XCTAssertFalse(again.el("signin.button").exists, "and no sheet for a hub that did not show its key")
         XCTAssertFalse(again.el("sidebar.settings").exists, "no page of the hub shows")
         try await Task.sleep(for: .seconds(2))
         let log = try await standin.log()
         XCTAssertEqual(log["bearerRequests"] as? Int, sent, "no request carrying the token after the change")
         XCTAssertEqual((log["pairs"] as? [Any])?.count, 1, "no second sheet registered or opened")
+    }
+
+    /// The Mac shows a QR and a code; the person's other device approves it (the stand-in's `/__auth/link-approve`, with
+    /// the key `k` the QR carries in its fragment, as the accessibility value of the QR gives it), and the Mac is signed
+    /// in, with the key the other device vouched for kept as its pin.
+    @MainActor func testSignInWithAPhoneShowsAQRAndACodeAndSignsIn() async throws {
+        let standin = try AuthStandin.start(for: self)
+        let shown = try await fingerprint(of: standin)
+        let app = app(for: standin, reset: true)
+        app.launchInForeground()
+        waitExists(app.el("signin.page"), timeout: 20)
+        app.el("signin.phone").click()
+        waitExists(app.el("signin.link.sheet"), timeout: 20)
+        waitText(app.el("signin.link.code"), contains: "135790")
+        let qr = app.el("signin.link.qr")
+        waitExists(qr)
+        let address = try XCTUnwrap(qr.value as? String, "the QR's accessibility value is the address it draws")
+        let parts = try XCTUnwrap(URLComponents(string: address))
+        XCTAssertEqual(parts.scheme, "http")
+        XCTAssertEqual(parts.host, standin.url.host(), "the address is the hub's own page")
+        XCTAssertEqual(parts.port, standin.url.port)
+        let fragment = try XCTUnwrap(parts.fragment)
+        let key = try XCTUnwrap(fragment.split(separator: "&").first { $0.hasPrefix("k=") }.map { String($0.dropFirst(2)) }, "the key rides in the fragment")
+        XCTAssertGreaterThanOrEqual(key.count, 22)
+        XCTAssertFalse(app.el("sidebar.settings").exists, "nothing signed in before the approval")
+
+        var approval = URLRequest(url: standin.url.appending(path: "__auth/link-approve"))
+        approval.httpMethod = "POST"
+        approval.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        approval.httpBody = try JSONSerialization.data(withJSONObject: ["k": key])
+        let (_, response) = try await URLSession.shared.data(for: approval)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+
+        waitExists(app.el("sidebar.settings"), timeout: 20)
+        XCTAssertFalse(app.el("signin.link.sheet").exists, "the sheet is gone once signed in")
+        app.el("sidebar.settings").click()
+        waitExists(app.el("settings.page"))
+        waitText(app.el("settings.pin"), contains: shown)
+        let log = try await standin.log()
+        XCTAssertGreaterThan(log["bearerRequests"] as? Int ?? 0, 0, "the first request with the token went out")
     }
 }

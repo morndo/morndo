@@ -31,6 +31,17 @@ final class SignInScript {
     var sheetPage: ((String) -> Result<URL, SignInFailure>)?
     /// A newer statement the core would hand back with the same key, or the pin it reports when none was handed to it.
     var reported: HubPin?
+    /// What starting a link sign-in answers (S8b): a request the test then approves or ends, or a failure.
+    var linkStart: Result<Void, SignInFailure> = .success(())
+    /// The link sign-ins this Mac started, in order.
+    private(set) var links: [ScriptedLink] = []
+
+    func startedLink(device: String, install: String) throws -> ScriptedLink {
+        try linkStart.get()
+        let link = ScriptedLink(device: device, install: install, number: links.count + 1)
+        links.append(link)
+        return link
+    }
 
     private(set) var made: [HubEndpoint] = []
     private(set) var hubs: [SignInHub] = []
@@ -153,6 +164,10 @@ final class SignInHub: Hub, @unchecked Sendable {
         return try page.get()
     }
 
+    func startLink(device: String, install: String) async throws -> any LinkAttempt {
+        try await MainActor.run { try script.startedLink(device: device, install: install) }
+    }
+
     func startStepUp(state: String) async throws -> URL {
         let page = await MainActor.run { () -> Result<URL, HubFailure> in
             script.stepUps.append(state)
@@ -174,6 +189,64 @@ final class SignInHub: Hub, @unchecked Sendable {
             return script.signOut
         }
         try answer.get()
+    }
+}
+
+/// A link sign-in as a test plays it (S8b): its code and QR address are shown; the test approves it (with the token and the
+/// pin the core would hand over) or ends it as the hub does; closing or replacing it is the core's cancel, counted here.
+final class ScriptedLink: LinkAttempt, @unchecked Sendable {
+    let device: String
+    let install: String
+    let code = "135790"
+    let qrURL: String
+    let expiresAt = "2026-12-02T10:10:00Z"
+    private let lock = NSLock()
+    private var waiter: CheckedContinuation<LinkApproval, any Error>?
+    private var outcome: Result<LinkApproval, LinkFailure>?
+    private var asked = 0
+    private var cancelled = 0
+
+    init(device: String, install: String, number: Int) {
+        self.device = device
+        self.install = install
+        qrURL = "https://hub.example.test/link#r=fixture-link-\(number)&k=fixture-key"
+    }
+
+    /// How often the core was asked to end this request.
+    var cancels: Int { lock.withLock { cancelled } }
+    /// Whether the app is waiting for the approval now.
+    var collecting: Bool { lock.withLock { asked > 0 } }
+
+    func collect(pollEvery: Duration) async throws -> LinkApproval {
+        try await withCheckedThrowingContinuation { continuation in
+            let ready = lock.withLock { () -> Result<LinkApproval, LinkFailure>? in
+                asked += 1
+                if outcome == nil { waiter = continuation }
+                return outcome
+            }
+            if let ready { continuation.resume(with: ready.mapError { $0 as any Error }) }
+        }
+    }
+
+    func cancel() async {
+        lock.withLock { cancelled += 1 }
+        finish(.failure(.cancelled))
+    }
+
+    /// The approving device approved, and the hub proved the key it vouched for.
+    func approve(token: String = "fixture-token-phone", pin: HubPin) { finish(.success(LinkApproval(token: DeviceToken(token), pin: pin))) }
+
+    /// The request ended as the hub or the core says.
+    func end(_ failure: LinkFailure) { finish(.failure(failure)) }
+
+    private func finish(_ result: Result<LinkApproval, LinkFailure>) {
+        let waiting = lock.withLock { () -> CheckedContinuation<LinkApproval, any Error>? in
+            guard outcome == nil else { return nil }
+            outcome = result
+            defer { waiter = nil }
+            return waiter
+        }
+        waiting?.resume(with: result.mapError { $0 as any Error })
     }
 }
 
