@@ -61,9 +61,16 @@ struct SidebarPane: View {
                     .accessibilityLabel(failure)
                     .accessibilityIdentifier("sidebar.failure")
                 }
-                ScrollView {
-                    tree.padding(.vertical, 2).padding(.horizontal, Tokens.Space.sp1)
-                        .background(NoBounce())
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        tree.padding(.vertical, 2).padding(.horizontal, Tokens.Space.sp1)
+                            .background(NoBounce())
+                    }
+                    // Opening a project brings it, with its lanes, to the top of the tree: many lanes the Manager has not
+                    // placed sit above the projects (as in the design) and would hide them below the fold.
+                    .onChange(of: model.page) { _, page in
+                        if case .topic(let id) = page { proxy.scrollTo(id, anchor: .top) }
+                    }
                 }
                 .scrollIndicators(.never)
                 .padding(.horizontal, -Tokens.Space.sp1)
@@ -122,6 +129,7 @@ struct SidebarPane: View {
                         kids(group.lanes, in: group.id)
                     }
                 }
+                .id(group.id)
             }
         }
     }
