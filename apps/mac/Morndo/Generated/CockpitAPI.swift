@@ -203,6 +203,10 @@ extension Cockpit {
         var membershipState: MembershipState? = nil
         /// Name shown to the reader.
         var name: String
+        /// The reader's own pending invitations, set on `WorkspaceView.me` for an invited person and absent
+        /// everywhere else. It never names another person's invitation. An accepted or withdrawn invitation is not listed, nor one
+        /// whose link lapsed before it was used. `access.accept` takes the `id` of one of these.
+        var pendingInvitations: [PendingInvitation]? = nil
         /// Record for this record.
         @Present var record: String?
         /// Role for this record.
@@ -4689,6 +4693,23 @@ extension Cockpit {
         @Present var rounds: Int64?
         /// Whether the action sent something outside the workspace. Such an action cannot be undone.
         var sentOutside: Bool
+    }
+
+    /// An invitation the reader holds and has not accepted.
+    struct PendingInvitation: Codable, Hashable, Sendable {
+        /// The invitation, for `access.accept`.
+        var id: InvitationId
+        /// Time the invitation's link lapses. Present only while the link is unused: once a device has paired with it, the invitation does
+        /// not lapse and this is absent.
+        var expiresAt: Timestamp? = nil
+        /// Time the invitation was sent.
+        var invitedAt: Timestamp
+        /// Name of the person who invited the reader.
+        var invitedByName: String
+        /// Topic the invitation lets the reader see, or null when it is for the workspace or the reader cannot see the topic.
+        @Present var topicId: TopicId?
+        /// Name of that topic, or null when there is none to show.
+        @Present var topicName: String?
     }
 
     /// Identifier of an actor, whether a person or an agent.

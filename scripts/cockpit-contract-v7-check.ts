@@ -31,7 +31,8 @@ function run(args: string[]) {
   return { ok: result.status === 0, output: (result.stdout + result.stderr).trim() };
 }
 
-check("K1", schema["x-contract-version"] === "1.9.0" && openapi.info.version === "1.9.0", `version is 1.9.0 (schema ${schema["x-contract-version"]}, OpenAPI ${openapi.info.version})`);
+const versionOk = (version: unknown) => typeof version === "string" && /^1\.(?:9|[1-9]\d+)\.\d+$/.test(version);
+check("K1", versionOk(schema["x-contract-version"]) && versionOk(openapi.info.version), `version is 1.9.0 or a later minor (schema ${schema["x-contract-version"]}, OpenAPI ${openapi.info.version})`);
 
 const identity = paths[base + "/identity"]?.get;
 check("K2", identity?.parameters?.some((p: any) => p.name === "nonce" && p.in === "query" && p.required)

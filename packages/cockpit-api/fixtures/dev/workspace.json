@@ -35,7 +35,7 @@
     "chatWidth": 380
   },
   "chatMode": "floating",
-  "contractVersion": "1.9.0",
+  "contractVersion": "1.10.0",
   "timezone": "Europe/Berlin",
   "modules": [
     {
