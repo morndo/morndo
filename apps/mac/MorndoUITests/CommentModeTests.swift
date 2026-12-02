@@ -341,7 +341,8 @@ final class CommentModeTests: XCTestCase {
         XCTAssertTrue(failing.isSelected, "Tab reached the failing check (got \(names))")
         app.typeKey(.return, modifierFlags: [])
         waitText(app.el("comment.box.title"), contains: "Check \u{B7} Sign-in, end to end")
-        waitText(app.el("comment.box.to"), contains: "Builder")
+        // The real hub sends no crew on a project, so the stand-in sends none: the check's answer goes to the Manager.
+        waitText(app.el("comment.box.to"), contains: "Manager")
         app.typeText("Pin it.")
         XCTAssertEqual(app.el("comment.box.field").value as? String, "Pin it.", "the keyboard is in the box")
         app.typeKey(.escape, modifierFlags: [])
@@ -472,7 +473,8 @@ final class CommentModeTests: XCTestCase {
         waitExists(check)
         app.reveal(check)
         check.click()
-        waitText(app.el("comment.box.to"), contains: "Builder")
+        // The real hub sends no crew on a project, so the stand-in sends none: the check's answer goes to the Manager.
+        waitText(app.el("comment.box.to"), contains: "Manager")
         app.typeKey(.escape, modifierFlags: [])
         waitGone(app.el("comment.box"))
         let words = app.el("comment.words.detail")
@@ -482,7 +484,8 @@ final class CommentModeTests: XCTestCase {
         waitExists(app.el("comment.bubble"))
         app.el("comment.bubble").click()
         waitText(app.el("comment.box.quote"), contains: "The")
-        waitText(app.el("comment.box.to"), contains: "Builder")
+        // The real hub sends no crew on a project, so the stand-in sends none: the check's answer goes to the Manager.
+        waitText(app.el("comment.box.to"), contains: "Manager")
         app.el("comment.box.field").typeText("Since when exactly?")
         app.el("comment.box.send").click()
         let items = try await CommentsOnStandin(base: dev).wait("web") { $0.count == 1 }
