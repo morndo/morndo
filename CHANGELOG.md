@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.5.0](https://github.com/morndo/morndo/compare/v0.4.0...v0.5.0) (2026-12-02)
+
+
+### ⚠ BREAKING CHANGES
+
+* the people migration (40) raises the hub's schema floor once. A release older than this one opens the database only from the backup the update takes right before it, and the updater restores that backup on a rollback.
+
+### Features
+
+* **cockpit:** API contract 1.1.0 for the UI promises 1.0.0 left open ([#253](https://github.com/morndo/morndo/issues/253)) ([48bd1d0](https://github.com/morndo/morndo/commit/48bd1d02010ad191bfeb51b8e64bf3a506bbbdd8))
+* **cockpit:** API contract 1.2.0: who may decide, budget and priority without a goal ([#254](https://github.com/morndo/morndo/issues/254)) ([055b84b](https://github.com/morndo/morndo/commit/055b84b9ae5aed7c627a7a66bfe76a19a123be78))
+* **cockpit:** design, ADR-0044 and API contract 1.0.0 with a stand-in hub ([#251](https://github.com/morndo/morndo/issues/251)) ([017d760](https://github.com/morndo/morndo/commit/017d7608470baa733db21ef3dc64cfdacf10b741))
+* Morndo for Mac and our own session runtime for Claude Code lanes ([#257](https://github.com/morndo/morndo/issues/257)) ([7d397af](https://github.com/morndo/morndo/commit/7d397af7bb69471d98568c9ca685b660e888d139))
+* the hub serves the cockpit (phase 1): the record, commands, topics, people, rights, preferences and the Mac's sign-in by phone ([#260](https://github.com/morndo/morndo/issues/260)) ([ab9ec4a](https://github.com/morndo/morndo/commit/ab9ec4aa2821ef0960f206cbf39f38d92c2afa32))
+
 ## [0.4.0](https://github.com/morndo/morndo/compare/v0.3.0...v0.4.0) (2026-11-11)
 
 
