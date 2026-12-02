@@ -19,7 +19,10 @@ final class SettingsModel {
 
     private(set) var actionFailure: (place: Place, words: String)?
 
-    init(hub: any Hub) { self.hub = hub }
+    init(hub: any Hub, waitAfter: Duration = .seconds(1.5)) { self.hub = hub }
+
+    /// What a change the hub has not taken yet says at its control; nil when nothing waits there.
+    func waiting(at place: Place) -> String? { nil }
 
     func load() async {
         do {

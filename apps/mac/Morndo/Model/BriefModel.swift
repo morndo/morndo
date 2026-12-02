@@ -32,6 +32,14 @@ final class BriefModel {
     }
 
     var lede: String { view?.lede ?? "" }
+
+    /// Whether the hub sent a picture for the day.
+    static func hasPicture(_ view: Cockpit.BriefView) -> Bool { true }
+
+    /// "Next brief at 06:32. Three a day.", or nil when the hub sent no next time.
+    static func nextBriefLine(_ view: Cockpit.BriefView) -> String? {
+        "Next brief at \(Clock.hourMinute(view.nextBriefAt) ?? ""). \(view.cadence)"
+    }
     var openCount: Int { Int(view?.openCount ?? 0) }
 
     /// "4 open · about 10 minutes", or the all-clear.

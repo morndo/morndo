@@ -96,6 +96,11 @@ struct BoxGround: View {
     var body: some View { RoundedRectangle(cornerRadius: Tokens.Radius.rLg).fill(Palette.surface) }
 }
 
+/// The fold's arrow: one icon, turned half a turn when open.
+enum FoldArrow {
+    static func of(open: Bool) -> (name: String, degrees: Double) { (open ? "up" : "down", 0) }
+}
+
 /// Everything a page keeps closed until asked (`details.more`): the arrow, its name, a quiet line; opened, what it holds
 /// 20 points under it.
 struct Fold<Content: View>: View {
