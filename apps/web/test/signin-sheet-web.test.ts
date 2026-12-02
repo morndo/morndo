@@ -79,6 +79,8 @@ function cardPageHtml() {
 </script><script type="module">
   import { mount } from "svelte";
   import DecisionCard from "/src/lib/desktop/DecisionCard.svelte";
+  import SignInHost from "/src/lib/signin/SignInHost.svelte";
+  mount(SignInHost, { target: document.body });
   mount(DecisionCard, { target: document.body, props: {
     item: ${JSON.stringify(CARD_ITEM)}, variant: "panel", now: Date.now(), verifiedFresh: true,
     onAnswer: async () => null, onOpenScreen: () => {},

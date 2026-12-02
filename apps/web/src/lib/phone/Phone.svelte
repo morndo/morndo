@@ -12,6 +12,7 @@
   import { LiveFeed } from "../feed.svelte.ts";
   import { loadSessionLane, SessionLaneLocation } from "../session/lane-location.svelte.ts";
   import LinkedNotice from "../LinkedNotice.svelte";
+  import SignInHost from "../signin/SignInHost.svelte";
   import FleetNotice from "../FleetNotice.svelte";
   import { api, ApiError, explain } from "../api.ts";
   import type { SentFile } from "../attach.ts";
@@ -469,6 +470,7 @@
       onPick={answerFromSheet} onUndo={() => session.undo()} onVerifyAgain={() => void verifySheetAgain()} onTryAgain={() => void trySheetAgain()} onAskBrief={askForBrief} />
   {/if}
   <LinkedNotice linked={feed.linked} onReview={() => void goto("/devices")} onSeen={at => feed.seeLinked(at)} />
+  <SignInHost />
   <FleetNotice available={feed.fleetAvailable} />
 </div>
 
