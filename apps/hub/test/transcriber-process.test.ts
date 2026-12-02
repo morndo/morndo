@@ -3,11 +3,12 @@
 import { existsSync, readFileSync, readlinkSync, readdirSync } from "node:fs";
 import { constants, getPriority, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { SENTENCE } from "../../../packages/protocol/test/answers.mjs";
 import { alive, until } from "../../../packages/protocol/test/proc.ts";
 import { transcriberContract } from "../../../packages/protocol/test/transcriber-contract.ts";
 import { processTranscriber } from "../src/adapters/transcriber-process.ts";
+import { aliveIn, helperGroups } from "./helpers-started.ts";
 
 const FIXTURE = fileURLToPath(new URL("../../../packages/protocol/test/fixtures/fake-transcribe.mjs", import.meta.url));
 
@@ -17,6 +18,10 @@ const call = (path: string, signal = new AbortController().signal) =>
 // An abort rejects the call at once, but the run's working directory goes when the child's stdio closes, a moment
 // later. A test that aborts waits for that before it ends, or the directory is still there when the scratch check runs.
 const removed = (dir: string) => until(() => !existsSync(dir), 5000);
+
+// Every helper group the file started, taken after each test while its leader is still a child of this worker.
+const started = new Set<number>();
+afterEach(() => { for (const group of helperGroups()) started.add(group); });
 
 transcriberContract(() => {
   const transcriber = processTranscriber(FIXTURE);
@@ -127,4 +132,14 @@ describe("process host", () => {
     await expect(pending).rejects.toMatchObject({ name: "AbortError" });
     expect(await removed(dir)).toBe(true);
   });
+});
+
+describe("helpers", () => {
+  // Last in the file: every helper a test above started has ended once the file's own teardown has run. The SIGKILL
+  // escalation for a member that ignores SIGTERM takes up to 10 seconds, so the wait is longer than that.
+  it("leaves no helper process alive at the end of the file", async () => {
+    for (const group of helperGroups()) started.add(group);
+    await until(() => aliveIn(started).length === 0, 15_000);
+    expect(aliveIn(started)).toEqual([]);
+  }, 30_000);
 });
