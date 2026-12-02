@@ -2,6 +2,7 @@
 // owns its retry: one put again with the same delivery id until the fleet stores it or reports it done; a queue row
 // that was given up or cancelled is never counted as delivered; the outbox row goes only once the comment was
 // delivered; and a comment that can no longer be delivered is said in its thread. Synthetic data only.
+import { openMessage } from "../src/adapters/comment-seal.ts";
 import { FleetUnavailable, type FleetClient } from "@morndo/fleet-client";
 import type { Delivery } from "@morndo/protocol";
 import { expect, it } from "vitest";
@@ -26,8 +27,8 @@ async function comment(hub: InProcessHub, key: string, text = "Check the sample.
 
 const outbox = (hub: InProcessHub) => hub.store.db.prepare("SELECT message_id FROM cockpit_comment_outbox").all() as { message_id: string }[];
 const messages = (hub: InProcessHub, id: string) =>
-  (hub.store.db.prepare("SELECT body FROM cockpit_comment_messages WHERE comment_id = ? ORDER BY position").all(id) as { body: string }[])
-    .map(row => JSON.parse(row.body) as { text: string; author: { kind: string; id: string } });
+  (hub.store.db.prepare("SELECT id, body FROM cockpit_comment_messages WHERE comment_id = ? ORDER BY position").all(id) as { id: string; body: string }[])
+    .map(row => JSON.parse(openMessage(row.body, row.id, hub.store.seals)) as { text: string; author: { kind: string; id: string } });
 
 const delivery = (id: string, state: Delivery["state"], extra: Partial<Delivery> = {}): Delivery =>
   ({ id, node: "sample-node", target: { lane: "manager" }, state, queuedAt: 1, notAfter: 2, ...extra }) as Delivery;

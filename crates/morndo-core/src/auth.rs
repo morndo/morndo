@@ -61,10 +61,25 @@ pub enum TokenExchangeError {
     Unavailable,
     #[error("the hub returned an invalid sign-in response")]
     InvalidResponse,
+    /// The hub did not prove the pinned identity key (as `HubError::IdentityMismatch`): the code was not sent.
+    #[error("the hub did not prove the identity key this Mac pinned")]
+    IdentityMismatch { pinned: String, presented: String },
+}
+
+impl From<crate::HubError> for TokenExchangeError {
+    /// What stopped a sign-in before its answer: a hub that did not prove its key, or one that could not be reached.
+    fn from(error: crate::HubError) -> Self {
+        match error {
+            crate::HubError::IdentityMismatch { pinned, presented } => {
+                Self::IdentityMismatch { pinned, presented }
+            }
+            _ => Self::Unavailable,
+        }
+    }
 }
 
 /// Authentication failures the app can handle independently of transport and connection state.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error, uniffi::Error)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error, uniffi::Error)]
 pub enum HubAuthError {
     #[error("sign in to the hub again")]
     Unauthorized,
@@ -74,6 +89,9 @@ pub enum HubAuthError {
     SessionEnded,
     #[error("invalid device token")]
     InvalidToken,
+    /// The feed or relay stopped because the hub did not prove the pinned key (as `HubError::IdentityMismatch`).
+    #[error("the hub did not prove the identity key this Mac pinned")]
+    IdentityMismatch { pinned: String, presented: String },
 }
 
 /// Classifies the fields of an existing HubError.Http without changing that error's Swift cases.

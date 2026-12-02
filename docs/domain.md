@@ -158,7 +158,7 @@ Aggregate **Claim**, with Evidence entities, judged against a **Done-means** val
 
 Events: ClaimSubmitted, EvidenceRecorded, ClaimVerified, ClaimRefuted, ClaimLeftUnverified.
 
-## Access: which devices speak for the principal
+## Access: which devices speak for which person
 
 Added 2026-09-30 by [ADR-0004](adr/0004-principal-web-endpoint.md). Endpoint pairing, listed as deferred above, lands here for the web endpoint. It is modeled on Signal's linked devices.
 
@@ -166,7 +166,7 @@ Added 2026-09-30 by [ADR-0004](adr/0004-principal-web-endpoint.md). Endpoint pai
 |---|---|---|
 | Hub | The principal's own server process on his machine. It serves the web endpoint and holds Access and Observation state. | A relay, a vendor service, a worker. |
 | Hub identity | The hub's key pair. Its fingerprint is pinned by each Endpoint at pairing. | The TLS certificate of the network proxy. |
-| Pairing token | A one-time secret issued from the hub's console (later: from an active Endpoint), valid for 10 minutes. | A password, a session, a reusable invite. |
+| Pairing token | A one-time secret issued from the console or an active Endpoint. Device links last ten minutes. Invitations last seven days. | A password, a session, a reusable invite. |
 | Passkey | The credential an Endpoint registered at pairing; every use requires user verification. | A shared login; a bearer token. |
 | Session | A time-limited login of one Endpoint, started by a user-verified passkey assertion. | The Endpoint itself; proof the principal read anything. |
 
@@ -174,13 +174,13 @@ Aggregates **Endpoint** (with its passkey), **PairingToken** and **Session**.
 
 | # | Invariant |
 |---|---|
-| AC1 | An Endpoint is paired only by redeeming a pairing token that is unexpired (at most 10 minutes old) and unused. A token pairs at most one Endpoint. |
-| AC2 | At most 6 Endpoints are active at once; a seventh pairing is refused. |
+| AC1 | An Endpoint pairs by redeeming an unexpired, unused pairing token. A token pairs at most one Endpoint. |
+| AC2 | At most six Endpoints per person are active at once. A seventh pairing for that person is refused. |
 | AC3 | A Session starts only for an active Endpoint, from a passkey assertion with user verification whose signature counter did not go backwards, or from the Endpoint's own pairing, once, within a minute of it (the registration was already user-verified under AC1). |
 | AC4 | Revoking an Endpoint ends its Sessions at once. A revoked Endpoint never becomes active again; pairing again creates a new Endpoint. (Amended by ADR-0019: every revocation is also appended, synced, to a journal beside the hub's database, and the hub applies that journal at every start, idempotently — a database restored from a Backup can't bring a revoked Endpoint back, however old the Backup.) |
 | AC5 | A Session is valid only within the access policy's idle and absolute limits: 12 hours (2 hours idle), 7 days (1 day idle, the default) or 30 days (7 days idle). The hub holds the policy. A Session past the limits of the policy in force is over for good: before any policy change applies, the hub ends it (SessionEnded "expired"), so loosening the policy extends only live Sessions and never revives an expired one. |
 | AC6 | An Endpoint that sees a hub identity different from the one it pinned stops and asks to pair again. |
-| AC7 | A Command (text sent into a worker) needs a valid Session whose user verification is fresher than the policy's step-up window: 10 minutes, 1 hour (the default), 8 hours, or only at sign-in; otherwise the principal verifies again ([ADR-0006](adr/0006-slack-style-desktop-client.md)). |
+| AC7 | A Command (text sent into a worker) needs a valid Session whose user verification is fresher than the policy's step-up window: 10 minutes, 1 hour (the default), 8 hours, or only at sign-in; otherwise the principal verifies again ([ADR-0006](adr/0006-slack-style-desktop-client.md)). (Amended by ADR-0048: the window covers a command that acts on work, people or an outside system. A reader's own view state — preferences, pins, recent pages, last-seen marks, "since" lines, the module — needs a valid Session only, with no fresh verification.) |
 | AC8 | Loosening the access policy (a longer sign-in or a wider step-up window) needs a user verification from the last 5 minutes; tightening it never does. Every change is recorded. |
 | AC9 | Watching a worker's terminal or the office's desktop needs a valid Session. Controlling one (keys, pointer, clipboard) is a Command, granted per connection only when the principal asks for it. Starting it needs a user verification from the last 5 minutes, whatever the step-up policy. It then holds while AC7 holds, and lapses as soon as AC7 stops holding. Starting and ending control are recorded; the input never is. |
 
@@ -188,7 +188,7 @@ Events: PairingTokenIssued, EndpointPaired, EndpointRevoked, SessionStarted, Ses
 
 ### Adding a device from an active Endpoint
 
-Added 2026-10-02 by [ADR-0008](adr/0008-patterns-borrowed-from-signal.md), modeled on Signal's linked devices, with the product lane's constraints (§12). Two new sources of a pairing token join the console; AC1 and AC2 hold unchanged for both.
+Added 2026-10-02 by [ADR-0008](adr/0008-patterns-borrowed-from-signal.md), modeled on Signal's linked devices, with the product lane's constraints (§12). Two new sources of a pairing token join the console. Both use the same AC1 rules and the AC2 device cap.
 
 | Term | Means | Is not |
 |---|---|---|
@@ -199,8 +199,9 @@ Added 2026-10-02 by [ADR-0008](adr/0008-patterns-borrowed-from-signal.md), model
 |---|---|
 | AC10 | An active Endpoint issues a pairing token, or approves a Link request, only with a user verification from the last 5 minutes (as in AC8 and AC9). PairingTokenIssued records it as the issuer. A token issued by "Add a device" carries a 6-digit code, shown on the issuing screen and typed on the new device before it pairs; the link alone isn't enough, and a wrong code ends the token at once (amendment 11). |
 | AC11 | A Link request lives 10 minutes, at most 3 are open at once, and it is answered once: approved, which binds exactly one new pairing token to it, or denied. Approval needs the code the new device shows, typed on the approving device; a wrong one ends the request at once, with no second try (amendment 11). Only the requester's secret collects that token. An expired, denied or mistyped request yields nothing. The approving screen shows what the hub knows of the requester (when it asked, and the network's identity header if present), never the code. |
-| AC12 | An Endpoint paired with a token from an Endpoint or a Link request starts with no step-up credit: its first Command needs a fresh user verification, whatever the step-up policy. An Endpoint paired from the console keeps its registration's credit toward AC7. |
-| AC13 | When a device is linked from an Endpoint or a Link request, every active Endpoint is told: a notice in the app, and a Notification (N2). An Endpoint that wasn't connected then is told when it next connects, until it has seen it. |
+| AC12 | An Endpoint paired with a token from an Endpoint or a Link request starts with no step-up credit: its first Command needs a fresh user verification, whatever the step-up policy. A device paired with the owner's console token keeps its registration's credit toward AC7. An invited person's first device needs its own step-up. |
+| AC13 | When a device is linked from an owner Endpoint or an approved Link request, the owner's active Endpoints are told: a notice in the app, and a Notification (N2). An Endpoint that wasn't connected then is told when it next connects, until it has seen it. |
+| AC14 | The owner can invite a person after verifying their passkey in the last five minutes. The person's token expires after seven days. It needs the six-digit code the owner gives separately and is spent by pairing or a wrong code. Renewing an invitation withdraws the old token. |
 
 Events: LinkRequested, LinkApproved, LinkDenied, LinkExpired, LinkCancelled, LinkCodeMismatched; PairingTokenIssued (issuedBy the Endpoint), PairingTokenCodeMismatched, PairingTokenWithdrawn (by its issuer, or when its issuer is revoked).
 
@@ -236,6 +237,29 @@ Added 2026-10-02 by [ADR-0008](adr/0008-patterns-borrowed-from-signal.md), model
 Decision answers are not in the Outbox: E8, E10 and E11 already judge them on arrival. Events: CommandSent (as before). A refused Command is answered with its reason and logged, never with the text, and not audited.
 
 Relations: Access supplies EndpointId to the other contexts. A future Delivery to the web endpoint targets Endpoints that Access holds active. Adapters: the passkey library turns a browser response into the fact "user-verified assertion, counter n"; the network proxy's identity header is a hint and never a login.
+
+## People
+
+[ADR-0049](adr/0049-people-in-the-hub.md) defines the owner as the person with id `owner`. A device without a person id
+belongs to the owner. Other people have their own opaque ids, devices, sessions and passkeys. The owner sets one policy
+for everyone. Invited people pair as themselves before accepting. Removal ends their devices and tokens and keeps
+their identity in history; it is journaled beside the database before it is written and applied at every start, so a
+restored database cannot invite them again. The cap of six devices counts per person, and the owner's device lists name
+the person on every device that is not the owner's.
+
+## Rights ([ADR-0049](adr/0049-people-in-the-hub.md))
+
+| Term | Meaning |
+| --- | --- |
+| Grant | What a member holds of one topic: `all`, `view` or `none`. It is kept per person and topic. The owner holds every topic and has no grant. |
+| Role | What a reader is on a topic: the owner, or what their grant makes of it. An invited person is never more than `view`. |
+| Verdict | What a reader gets of a view or a command: all of it, their own, a cut, nothing, forbidden or not found. |
+| Audience | The people a frame is for, worked out when it is published, and who may still hear it when it is sent. |
+
+Legacy routes and sockets that expose the owner's workspace require the owner. Members can manage their own devices and
+their own sign-in. In the cockpit a record the reader has no role on is not found, one they may read and not use is
+forbidden, and the owner may do everything. A stored answer is asked again under the caller's rights of now before it is
+replayed. Decisions stay the owner's.
 
 ## Observation: what the workers are doing
 
@@ -1004,9 +1028,31 @@ One list of everything that changed since the principal last looked, every line 
 | DG11 | The digest grants and starts nothing (O4, B8, C6): seeing, marking, opening, and a veto are not a Mandate, a Decision, an Acknowledgement, a Verdict or a board move. A veto is a Command (AC7) that sends the manager a message naming the decision. |
 | DG12 | A claim is judged at the revisions it was made at. The claim row carries them, filled in by the hub when it files the claim: a change claim's named revision, or the change's head then; for a task claim, each change rooted under the task then, at its head then, and a deploy linked then. Never a later head, never the live head. Its root is the first link at or below its own sequence. A claim is counted once per root and set of revisions, at the lowest sequence of its sources. A task with no change has one round per hand-over, stamped on the row, and that round counts once at its lowest sequence. It counts as later failed when, within 14 days, failing evidence lands on one of its revisions, a change it names is reverted, a deploy it carries is rolled back, or its task is reopened. A claim with no entries fails on failing evidence against the task itself, with no revision, inside its round, or on a reopen. A deploy's failure record fails the claims that carry that deploy, not every claim under the deploy's root task. Its level is the level of those revisions computed from records before the failure, or at the end of the 14 days. Links and claims count as claimants by sequence: at or below the claim, and later sequences whose clock falls between the claim and that moment. Assignments are read up to that moment. Only a round's evidence is limited to the round. A round is keyed by its sequence (`r`), and a claim that joins none by its own sequence (`s`), so a clock cannot collide with a round. A revision the hub could not learn stays unknown, and the claim counts as claimed. |
 
-## Candidate: Record context (ADR-0002 after the name)
+## Record: what happened to a topic, kept sealed ([ADR-0047](adr/0047-the-hub-keeps-the-record-sealed.md))
 
-Not adopted; nothing in the trial needs it. The core would be the owner's record: an append-only log of approvals with provenance, worker claims, and checks run by someone other than the worker on a named commit. Authority, Escalation and Verification would become projections of it: status, Verdict and staleness are computed, and a new push voids older Evidence. It would replace the cross-context calls below.
+One append-only line for each change to a topic or a lane (a lane filed, a task moved, access granted), the history read built from them for the people who may see it, and where each person last looked. The hub also keeps the text people write in page comments and the text of Manager deliveries still to be sent; that text is sealed in the same way, so a copy of the database does not carry it. Code in `apps/hub/src/application/record-store.ts`, `apps/hub/src/adapters/record-seal.ts` and `record-keys.ts`. The route and the seen command come with the topic page.
+
+| Term | Means | Is not |
+|---|---|---|
+| Line | One change: its id (`h<seq>`), time, topic, lane, who did it (kind, id, name), a kind from a closed list, flags (decision, sent outside, undoable, undone), a count, samples, and neutral words. | A message; a Delivery; an Event of the Board. |
+| Seal | Text turned into `s1.<keyId>.<nonce>.<ciphertext>` with AES-256-GCM, bound to its table, row, column and key id. | A hash; a redaction. |
+| Keyring | The file of keys outside the data directory (`~/.config/morndo/record-keys.json`, or `MORNDO_RECORD_KEYS`); the hub makes it at its first start, everything else only opens it. | A secret in the database; an Endpoint's credential. |
+| Seen mark | The time one person last looked at one topic. | A Read mark of a Conversation; the Digest's Mark. |
+| Day | A calendar date in the workspace's time zone, labelled Today, Yesterday, then "Friday, 13 November". | 24 hours before now. |
+
+| # | Invariant |
+|---|---|
+| RC1 | A Line is never rewritten or deleted; only `undone` changes. Nothing is dropped. |
+| RC2 | The text of a comment, a comment's quote, a Manager delivery still to be sent and a record line is sealed when it is written, whatever it looks like; whether a row is sealed is its own `sealed` flag, and every start seals the rows an older build wrote at 0. No code decides "already sealed" from a text's form. What stays in the clear: ids, times, kinds, names, and board text, briefs, decision text, `pending_answers` and `transcriptions.body`, because tables a release already ships keep their form for a rollback (ADR-0047, H37). |
+| RC3 | A value that cannot be opened (a key this hub does not have, or a value that was changed or moved) reads as "Sealed with a key this hub does not have" and never makes a list or a page fail. |
+| RC4 | Only the hub makes the keyring, exclusively, at its first start; two first starts end with one key. Every other entry point opens the existing one at the hub's path or is refused with the path named. |
+| RC5 | While sealed values name a key the keyring lacks, every start says so in one log line naming the keyring's path and raises one alert, which names the file and not the host's path, until the key is back. The key comes back by adding the old file's entries (`morndo keyring add`), never by replacing the keyring file. |
+| RC6 | Four hashes of a person's words are keyed (HMAC-SHA256 under the keyring): the reply dedupe, a saved comment command's fingerprint, a delivered message's digest (`manager_deliveries.body_digest`) and a sent comment's audit digest. A copy of the database cannot confirm a guess at those. A digest's own form says which it is: `m1:` is a keyed one this build wrote, `l1:` an earlier plain one already converted, and a bare 64-hex digest is a plain sha256 that a build from main wrote (also after a rollback and a new update); every start converts the bare ones, so a build from main can write plain digests and the next start of this build keys them again. Not keyed, because those tables and keys ship in a release a rollback must read, and a repeat of an answer must find its earlier record: the audit's 16-character plain sha256 digest of a message typed to a lane, and an answer's length and 16-character plain digest, which sits in `manager_deliveries.choice`, in the audit, in `sends.key` (inside the answer key) and in the delivery id the fleet is given (when the key is not of the fleet's shape the delivery id is itself a hash of the key). A copy of the database can confirm a guess at those. |
+| RC7 | The history is read by owners and full readers; `view` readers and stage-only readers get none until access by stage is decided. |
+| RC8 | A seen mark is one person's, per topic, and never pruned. One person's mark leaves another's alone. |
+| RC9 | The Record grants and starts nothing: reading, marking and sealing are not a Mandate, a Decision, an Acknowledgement or a Verdict. |
+
+The wider idea of ADR-0002, that Authority, Escalation and Verification become projections of one owner's log of approvals, claims and checks, is not adopted; nothing in the trial needs it.
 
 ## Context map
 
@@ -1027,6 +1073,7 @@ Not adopted; nothing in the trial needs it. The core would be the owner's record
 - *Connections stands beside Usage*. Usage shows a subscription's windows. Under Auto a window may rank, fence or exclude, and it does not grant a lease.
 - *Pool → Connections* (customer/supplier): the pool reads its members and takes a Lease per turn through the existing gate (on, terms, repo, isolation).
 - *Key pool → Connections* (inside it, ADR-0037): a key pool is an aggregate of the Connections context. Its members are Connections named by name; the lease gate (CN8) runs on the member a pick names, and a pool never reads or holds a key. Names are shared (KP1). A Connection's revocation and rotation reach the pool through a lifecycle hook.
+- *Record stands beside the Board, the Fleet and Comments* (ADR-0047). The hub writes a Line for what happened, and seals the text of page comments and of pending Manager deliveries with the same keyring. Record reads none of them to decide anything, and grants nothing (RC9).
 - *Pool → Usage* (publisher): readings go out as status-line reports through the agents' door. The read model doesn't change.
 - *Engine layer → Pool* (conformist at the edge): the engine layer runs its `codex` provider through the pool's wrapper. The pool never edits a chain.
 - *Access supplies Secrets*: the Session and its fresh verification (SR5).
@@ -1075,3 +1122,13 @@ Not adopted; nothing in the trial needs it. The core would be the owner's record
 | Peer credentials and the pane table (`SO_PEERCRED` or `LOCAL_PEERPID`, process ancestry, tmux `#{pane_pid}`, `git rev-parse --git-common-dir`) | a socket connection to a Caller: a lane or none, a workspace or none. The domain never sees a pid, a pane id or a path |
 | Fleet hook path `/secrets/requested` | a node's request, as the node saw it, to SecretRequested at the hub |
 | Token shape catalog (`packages/protocol/catalog/secret-shapes.json`) | a vendor's documented token prefix to a shape id the redactor uses. The domain never names a vendor |
+
+## Work model ([ADR-0050](adr/0050-the-work-model-and-preferences.md))
+
+| Term | Meaning |
+| --- | --- |
+| Workspace | The hub's office, with id `office` and its configured name. |
+| Module | Development or Go to market. Each topic and lane belongs to one module. The owner starts in Development. |
+| Topic | A named collection of work with a stable id, icon, sealed introduction and record. Development calls it a project. The Manager or owner opens it. |
+| Lane record | A lane's placement and lead, with the filing and lifecycle details. Its key is the session's worker id or the fleet-wide name of its tmux window. An unplaced lane sits under the Manager. |
+| Preference | A reader's active module, theme, chat mode, brief cadence or interrupt rule. Layout can vary by device. Pins and recent pages can vary by module. |

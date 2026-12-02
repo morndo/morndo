@@ -32,8 +32,8 @@
   import { CLOSED, current, noteIdOfAsk, shownFor, validUntil, type CodeOutcome, type Reveal } from "./memory-code.ts";
   import { DELIVERED, MAY_HAVE_BEEN, QUEUED } from "../queue-words.ts";
   import { clock } from "./grouping.ts";
-  import SignInSheet from "../signin/SignInSheet.svelte";
-  import { signinApi, type SignInTarget } from "../signin/api.ts";
+  import { signinApi } from "../signin/api.ts";
+  import { openSignInSheet } from "../signin/host.svelte.ts";
   import { explain } from "../api.ts";
 
   let { item, variant, now, verifiedFresh, briefOpen = false, session: given, onAnswer, onOpenScreen, onOpenChat, onOpen, onMemoryCode }: {
@@ -112,16 +112,13 @@
   function closeCode() { reveal = CLOSED; }
   async function copyCommand(text: string) { try { await navigator.clipboard.writeText(text); } catch { /* clipboard refused */ } }
 
-  let signInTarget = $state<SignInTarget | null>(null);
-  let signInOpen = $state(false);
 
   async function openSignInCard() {
     try {
       const { cards } = await signinApi.cards();
       const card = cards.find(c => c.id === item.id);
       if (!card) { session.error = "This sign-in card is no longer on the hub."; return; }
-      signInTarget = { node: card.node, runtime: card.runtime, account: card.account, create: card.create };
-      signInOpen = true;
+      openSignInSheet({ node: card.node, runtime: card.runtime, account: card.account, create: card.create });
     } catch (e) {
       session.error = explain(e);
     }
@@ -286,7 +283,6 @@
   {/if}
 </article>
 
-<SignInSheet target={signInTarget} bind:open={signInOpen} onClosed={() => { signInTarget = null; }} />
 
 <style>
   /* A card is a surface of its own: on a tinted row (a hovered message) it keeps muted text muted, and its recessed parts

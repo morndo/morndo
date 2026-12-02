@@ -132,14 +132,14 @@ describe("Add a device (AC10)", () => {
 
 describe("Link requests (AC11)", () => {
   const ask = (login?: string) => hub.post("/api/link", {}, login ? { "tailscale-user-login": login } : {});
-  it("a device asks, a signed-in one sees the code and who asked, approves with a fresh check, and the device collects its token", async () => {
+  it("a device asks, a signed-in one sees the request, approves with a fresh check, and the device collects its token", async () => {
     const phone = await hub.cookie();
     const req = await json<Request>(ask("principal@example.test"));
     expect(req.code).toMatch(/^\d{6}$/);
     expect(req.expiresAt).toBe(now + LINK_TTL_MS);
     expect(await json(poll(req.requestId, req.secret))).toEqual({ state: "waiting" });
     expect(await json(get(`/api/link/${req.requestId}/details`, as(phone)))).toEqual({   // never the code: it is typed
-      createdAt: now, expiresAt: now + LINK_TTL_MS, requester: { login: "principal@example.test" }, state: "open",
+      createdAt: now, expiresAt: now + LINK_TTL_MS, requester: { login: null }, state: "open",
     });
     const fingerprint = "ab".repeat(32), proof = "p".repeat(43);
     const bare = await hub.post(`/api/link/${req.requestId}/approve`, {}, as(phone));
@@ -148,7 +148,7 @@ describe("Link requests (AC11)", () => {
     const got = await json<{ state: string; token: string; fingerprint: string }>(poll(req.requestId, req.secret));
     expect(got).toEqual({ state: "approved", token: linkTokenSecret(req.secret), fingerprint, proof });
     const trail = hub.store.audit().filter(a => a.type === "LinkRequested" || a.type === "LinkApproved").map(a => a.body);
-    expect(trail).toEqual(expect.arrayContaining([expect.objectContaining({ requester: { login: "principal@example.test" } }), expect.objectContaining({ tokenId: expect.any(String) })]));   // L2
+    expect(trail).toEqual(expect.arrayContaining([expect.objectContaining({ requester: { login: null } }), expect.objectContaining({ tokenId: expect.any(String) })]));   // L2
     expect(await json(poll(req.requestId, req.secret))).toEqual(got);                // a lost reply can be asked for again
     expect(await json(hub.post("/api/pair/check", { token: got.token }))).toMatchObject({ needsCode: false });   // typed on the approver
     const laptop = await pairWith(got.token);

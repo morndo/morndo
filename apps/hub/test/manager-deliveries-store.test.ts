@@ -73,7 +73,7 @@ describe("the manager's deliveries", () => {
       const raw = store.db.prepare("SELECT body, body_len, body_digest FROM manager_deliveries WHERE delivery_id = ?").get(id) as { body: string | null; body_len: number | null; body_digest: string | null };
       expect(raw.body, state).toBeNull();
       expect(raw.body_len, state).toBe("made-up words".length);
-      expect(raw.body_digest, state).toMatch(/^[0-9a-f]{64}$/);
+      expect(raw.body_digest, state).toMatch(/^m1:[0-9a-f]{64}$/);
     }
   });
   it("a row already left final with its text is cleared when the store opens", () => {

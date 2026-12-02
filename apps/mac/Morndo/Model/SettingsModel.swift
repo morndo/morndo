@@ -19,7 +19,21 @@ final class SettingsModel {
 
     private(set) var actionFailure: (place: Place, words: String)?
 
-    init(hub: any Hub) { self.hub = hub }
+    /// How long a change may take before it says it waits for the hub (a hub that holds writes, as for an update, answers
+    /// late; a quick change never shows the line).
+    private let waitAfter: Duration
+    private var waitingPlaces: Set<Place> = []
+
+    init(hub: any Hub, waitAfter: Duration = .seconds(1.5)) {
+        self.hub = hub
+        self.waitAfter = waitAfter
+    }
+
+    /// What a change the hub has not taken yet says at its control; nil when nothing waits there. Once the hub takes the
+    /// change the line goes and the control reads as saved.
+    func waiting(at place: Place) -> String? {
+        waitingPlaces.contains(place) ? "Waiting for the hub. This change is kept until the hub takes it." : nil
+    }
 
     func load() async {
         do {
@@ -64,6 +78,16 @@ final class SettingsModel {
 
     private func run(_ command: Cockpit.Command, at place: Place) async {
         actionFailure = nil
+        let pause = waitAfter
+        let marker = Task { [weak self] in
+            try? await Task.sleep(for: pause)
+            guard !Task.isCancelled else { return }
+            self?.waitingPlaces.insert(place)
+        }
+        defer {
+            marker.cancel()
+            waitingPlaces.remove(place)
+        }
         do {
             try await hub.send(command)
         } catch {

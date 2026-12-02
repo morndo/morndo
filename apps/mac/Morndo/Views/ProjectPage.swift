@@ -13,12 +13,29 @@ struct ProjectPage: View {
         PageColumn(width: nil, spacing: 28, id: "topic.page", label: view.name) {
             PageHead(title: view.name, intro: view.intro, titleID: "topic.title")
             if let stuck = view.stuck { StuckBox(model: model, topic: topic, stuck: stuck) }
-            if !view.crew.isEmpty {
+            if !view.lanes.isEmpty {
                 VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
                     PageSectionHead(title: "Lanes", standalone: true, comments: model.comments, section: CommentAnchors.sectionKey("crew"))
-                    AutoFillGrid(minimum: 200, hSpacing: 10, vSpacing: 10, fit: true) {
-                        ForEach(view.crew, id: \.id) { actor in ActorCard(actor: actor) }
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(view.lanes, id: \.id) { lane in
+                            HStack(spacing: 11) {
+                                LaneStateMark(state: lane.state)
+                                    .frame(width: 28, height: 28)
+                                    .background(RoundedRectangle(cornerRadius: Tokens.Radius.rSm).fill(Palette.fill))
+                                RowText(title: lane.title, line: TopicWords.laneLine(lane, now: topic.hubNow))
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                Text(lane.stateWord).font(Fonts.sans(Tokens.FontSize.fsXs)).foregroundStyle(Palette.text2).fixedSize()
+                                Button("Open") { model.navigate(to: .lane(lane.id)) }
+                                    .buttonStyle(PillButtonStyle(kind: .quiet, small: true))
+                                    .accessibilityIdentifier("topic.lane.\(lane.id).open")
+                            }
+                            .padding(.horizontal, 15)
+                            .frame(minHeight: 52)
+                            .commentSpot(CommentAnchors.itemKey(.lane, lane.id.rawValue), model.comments)
+                        }
                     }
+                    .padding(.vertical, 5)
+                    .background(BoxGround())
                 }
                 .landmark("topic.crew", label: "Lanes")
                 .commentSpot(CommentAnchors.sectionKey("crew"), model.comments)

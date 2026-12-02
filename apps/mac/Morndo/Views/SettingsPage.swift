@@ -53,6 +53,16 @@ struct SettingsPage: View {
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Signed in to \(model.hubName) on this Mac")
             .accessibilityIdentifier("settings.signedin")
+            // The hub's identity key this Mac keeps, as the console shows it: to compare with `morndo pair`'s line.
+            if let pin = model.pinDisplay {
+                SettingRow(title: "This hub's identity key",
+                           line: pin) {
+                    EmptyView()
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(pin)
+                .accessibilityIdentifier("settings.pin")
+            }
         }
         .landmark("settings.thisMac", label: "This Mac")
     }
@@ -148,6 +158,16 @@ struct SettingsPage: View {
 
     /// A refused change, said under the control that made it, with a way to dismiss it (A28).
     @ViewBuilder private func refusal(at place: SettingsModel.Place, inset: CGFloat = 0) -> some View {
+        if let waiting = settings.waiting(at: place) {
+            // The hub holds writes (an update): the change is kept and goes through when it takes writes again.
+            HStack(spacing: 8) {
+                Spinner(color: Palette.muted)
+                Text(waiting).font(Fonts.sans(Tokens.FontSize.fsSm)).foregroundStyle(Palette.text2)
+            }
+            .padding(.horizontal, inset > 0 ? inset : 4).padding(.bottom, inset > 0 ? 8 : 0)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("settings.waiting.\(Self.name(of: place))")
+        }
         if let words = settings.failure(at: place) {
             FailureLine(words: words, id: "settings.failure.\(Self.name(of: place))") { settings.dismissFailure() }
                 .clipShape(RoundedRectangle(cornerRadius: Tokens.Radius.rLg))

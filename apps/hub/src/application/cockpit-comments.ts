@@ -6,10 +6,13 @@ import {
   type CommentView, type CommentsView, type ErrorCode, type Event,
 } from "@morndo/cockpit-api";
 import type { Store } from "../adapters/store.ts";
+import { openHead, openMessage, sealHead, sealMessage } from "../adapters/comment-seal.ts";
 import { log } from "../adapters/log.ts";
 import type { Authenticated } from "./access-service.ts";
+import { owner } from "./cockpit-views/actors.ts";
 import { parseSessionLaneId } from "@morndo/protocol";
-import { commandFingerprint } from "./session-commands.ts";
+import { sameDigest } from "./digest.ts";
+import { stableCommand } from "./session-commands.ts";
 
 /** The comment as stored. `managerLane` is the lane a Manager comment was sent to (never served): only a session lane
  * with that id may answer it as the Manager. */
@@ -18,19 +21,21 @@ type CommentRow = {
   id: string; body: string; worker_id: string | null; worker_name: string | null; source_hash: string | null; resolved: number; words_changed: number;
 };
 type SavedCommand = { fingerprint: string; comment_id: string; position: number; resolved: number; words_changed: number };
-type StoredMessage = { position: number; body: string };
+type StoredMessage = { id: string; position: number; body: string };
 type OutgoingRow = StoredMessage & { comment_id: string; endpoint_id: string; session_id: string; created_at: number; direct_manager_id: string | null };
 
 export type CommentDestination = { actor: Actor; worker: { id: string; name: string } | null };
 export type CommentDelivery = {
   id: string; worker: CommentDestination["worker"]; text: string; endpointId: string; sessionId: string; createdAt: number;
   directManagerId: string | null; bindManager: (id: string | null) => void;
-  /** The outbox's day has passed: read where the comment stands, never send it now. */
-  expired: boolean;
+  /** After this time the outbox only settles a send it already attempted. */
+  expiresAt: number;
 };
 /** What a delivery answers: delivered (true, or the lane that has it), handed to the fleet's queue which now owns it ("handed"),
  * or not delivered (false: the outbox tries again, until its day passes). */
-export type CommentDelivered = boolean | { workerId: string } | "handed";
+// "handed": the fleet's queue holds it. "unconfirmed": past its day, with a send that may have arrived and cannot be
+// confirmed or withdrawn; the thread says so.
+export type CommentDelivered = boolean | { workerId: string } | "handed" | "unconfirmed";
 export type CommentEvent = Extract<Event, { type: "comment.changed" }>;
 type Refused = { ok: false; status: number; code: ErrorCode; detail: string };
 type Options = {
@@ -49,10 +54,9 @@ const replyLine = /^\[reply ([a-z0-9][a-z0-9-]{0,199})\][ \t]+(\S.*)$/u;
 const replyTo = /^\[to (cm-[a-z0-9-]+)\](?:[ \t]+|$)/u;
 const hash = (text: string): string => createHash("sha256").update(text).digest("hex");
 const refused = (status: number, code: ErrorCode, detail: string): Refused => ({ ok: false, status, code, detail });
-const parseComment = (row: CommentRow): StoredComment => JSON.parse(row.body) as StoredComment;
-const parseMessage = (row: StoredMessage): CommentMessage => JSON.parse(row.body) as CommentMessage;
 // Match the maximum lifetime of a queued message. This is shorter than the fleet's retention of its delivery keys.
 const DELIVERY_WINDOW_MS = 24 * 60 * 60 * 1000;
+const HUB_AUTHOR: Actor = { ...owner("Hub"), id: "hub", shortName: "Hub", kind: "agent" };
 const CLOSE_WAIT_MS = 3000;                       // how long stopping waits for a delivery in flight
 // An agent's answer is no longer than a person's comment (the contract's 4000 characters). A longer one is cut, with a
 // marker that says how long it was: the person sees the start of the answer and knows it is not whole; refusing it would
@@ -81,6 +85,10 @@ export class CockpitComments {
     this.#options = options;
   }
 
+  // The stored JSON has its text fields sealed (H37); these give the comment and the message as they read.
+  #comment(row: CommentRow): StoredComment { return JSON.parse(openHead(row.body, row.id, this.#options.store.seals)) as StoredComment; }
+  #message(row: StoredMessage): CommentMessage { return JSON.parse(openMessage(row.body, row.id, this.#options.store.seals)) as CommentMessage; }
+
   list(page: CommentPage): CommentsView {
     const rows = this.#options.store.db.prepare("SELECT * FROM cockpit_comments WHERE page_key = ? ORDER BY rowid DESC")
       .all(commentPageKey(page)) as CommentRow[];
@@ -95,11 +103,11 @@ export class CockpitComments {
   command(command: CommentCommand, key: string | null, caller: Authenticated): { ok: true; comment: CommentView } | Refused {
     if (!key || key.length > 200) return refused(400, "badRequest", "A comment command needs an Idempotency-Key of up to 200 characters.");
     const store = this.#options.store;
-    const fingerprint = commandFingerprint(command);
+    const { fingerprint, earlier } = this.#fingerprints(command);
     const outcome = store.transaction(() => {
       const saved = store.db.prepare("SELECT * FROM cockpit_comment_commands WHERE key = ?").get(key) as SavedCommand | undefined;
       if (saved) {
-        if (saved.fingerprint !== fingerprint) return refused(422, "idempotencyKeyReused", "This Idempotency-Key was used for another comment command.");
+        if (!sameDigest(saved.fingerprint, fingerprint) && !sameDigest(saved.fingerprint, earlier)) return refused(422, "idempotencyKeyReused", "This Idempotency-Key was used for another comment command.");
         const row = this.#row(saved.comment_id);
         if (!row) throw new Error("A saved comment command has no comment");
         return { ok: true as const, changed: false, comment: this.#view(row, saved) };
@@ -138,7 +146,7 @@ export class CockpitComments {
   }
 
   /** Only call with agent-authored text and the verified source lane (null is the Manager role). */
-  ingest(workerId: string | null, text: string, at: number, sourceId?: string, laneId?: string): void {
+  ingest(workerId: string | null, text: string, at: number, sourceId?: string, laneId?: string, requireWindowDelivery = false): void {
     if (!text.includes("[reply ")) return;
     const store = this.#options.store;
     const changes = store.transaction(() => {
@@ -155,11 +163,14 @@ export class CockpitComments {
         const row = this.#row(id);
         if (!row || workerId !== row.worker_id) continue;
         // A session lane is the Manager for this comment only when the comment went to it (its id), whatever its title.
-        if (workerId === null && laneId !== undefined && parseSessionLaneId(laneId) && !this.#sentTo(row, laneId)) continue;
+        if (workerId === null && laneId !== undefined) {
+          if (requireWindowDelivery && !this.#sentTo(row, laneId, "window-queue", to)) continue;
+          if (parseSessionLaneId(laneId) && !this.#sentTo(row, laneId, laneId, to)) continue;
+        }
         if (to && !store.db.prepare("SELECT 1 FROM cockpit_comment_messages WHERE id = ? AND comment_id = ? AND json_extract(body, '$.author.kind') = 'person'").get(to, id)) continue;
         // An answer is kept on its thread at once, resolved or not (the thread view shows a resolved thread's messages).
         if (this.#seenReply(id, body, to, sourceId)) continue;
-        const comment = parseComment(row);
+        const comment = this.#comment(row);
         this.#append(id, comment.recipient, at, body);
         changed.set(id, comment);
       }
@@ -168,18 +179,37 @@ export class CockpitComments {
     for (const comment of changes.values()) this.#changed(comment);
   }
 
-  /** Whether this Manager comment went to the session lane `laneId`: the hub bound it there before sending, or the queue routed it. */
-  #sentTo(row: CommentRow, laneId: string): boolean {
-    if (parseComment(row).managerLane === laneId) return true;
+  /** Match the direct lane binding or the queue route kept for the original message. */
+  #sentTo(row: CommentRow, laneId: string, route: string, messageId: string | undefined): boolean {
+    if (this.#comment(row).managerLane === laneId) return true;
     return this.#options.store.db.prepare(`
-      SELECT 1 FROM manager_deliveries d JOIN cockpit_comment_messages m ON m.comment_id = ?
-      WHERE d.comment_target = ? AND (d.delivery_id = 'hub:comment:' || m.id OR d.delivery_id LIKE 'hub:comment:' || m.id || '~%') LIMIT 1
-    `).get(row.id, laneId) !== undefined;
+      SELECT 1 FROM manager_deliveries d JOIN cockpit_comment_messages m ON m.comment_id = @comment
+      WHERE d.comment_target = @route AND (@message IS NULL OR m.id = @message)
+        AND (@route != 'window-queue' OR d.state IN ('typed', 'delivered', 'uncertain'))
+        AND (d.delivery_id = 'hub:comment:' || m.id OR d.delivery_id LIKE 'hub:comment:' || m.id || '~%') LIMIT 1
+    `).get({ comment: row.id, route, message: messageId ?? null }) !== undefined;
+  }
+
+  /** What a repeat of a command is compared by: HMAC-SHA256 of the command under the keyring's key, so a copy of the database
+   * cannot confirm a guessed text (H37). `earlier` is how the one-time pass keeps an earlier build's plain sha256 (it is
+   * of that hash, not of the text), so a command it saved still replays. */
+  #fingerprints(command: CommentCommand): { fingerprint: string; earlier: string } {
+    const { seals } = this.#options.store;
+    const stable = stableCommand(command as unknown as Record<string, unknown>);
+    return { fingerprint: `m1:${seals.hmac(stable, "comment-command")}`, earlier: seals.earlier(createHash("sha256").update(stable).digest("hex")) };
   }
 
   #seenReply(id: string, body: string, to: string | undefined, sourceId: string | undefined): boolean {
-    const insert = this.#options.store.db.prepare("INSERT OR IGNORE INTO cockpit_comment_replies VALUES (?, ?)");
-    const seen = (...claim: (string | null)[]) => insert.run(id, hash(JSON.stringify(claim))).changes === 0;
+    const { db, seals } = this.#options.store;
+    const insert = db.prepare("INSERT OR IGNORE INTO cockpit_comment_replies VALUES (?, ?)");
+    const known = db.prepare("SELECT 1 FROM cockpit_comment_replies WHERE comment_id = ? AND fingerprint = ?");
+    // HMAC-SHA256 under a key from the keyring, so a copy of the database cannot confirm a guessed reply (H37). A reply an
+    // earlier build took is kept as the HMAC of its plain sha256 (Sealer.earlier), which is how it stays recognised in whatever form it came in.
+    const seen = (...claim: (string | null)[]) => {
+      const text = JSON.stringify(claim);
+      const before = known.get(id, seals.earlier(createHash("sha256").update(text).digest("hex"))) !== undefined;
+      return insert.run(id, `m1:${seals.hmac(text)}`).changes === 0 || before;
+    };
     if (to || !sourceId) return seen(to ?? null, body);
     if (seen("source", sourceId, body)) return true;
     const anotherSource = seen("sourced", body);
@@ -193,7 +223,7 @@ export class CockpitComments {
     const db = this.#options.store.db;
     const rows = db.prepare("SELECT * FROM cockpit_comments WHERE source_hash IS NOT NULL AND words_changed = 0").all() as CommentRow[];
     for (const row of rows) {
-      const comment = parseComment(row);
+      const comment = this.#comment(row);
       if (!this.#wordsChanged(comment, row.source_hash)) continue;
       db.prepare("UPDATE cockpit_comments SET words_changed = 1 WHERE id = ?").run(row.id);
       this.#changed(comment);
@@ -223,7 +253,6 @@ export class CockpitComments {
 
   async #drain(): Promise<void> {
     const db = this.#options.store.db;
-    const now = this.#options.now();
     const rows = db.prepare(`
       SELECT m.*, o.endpoint_id, o.session_id, o.created_at, o.direct_manager_id
       FROM cockpit_comment_outbox o JOIN cockpit_comment_messages m ON m.id = o.message_id
@@ -234,17 +263,18 @@ export class CockpitComments {
       if (this.#stopped) return;
       const row = this.#row(pending.comment_id);
       if (!row || blocked.has(row.id)) continue;
-      const message = parseMessage(pending);
+      const message = this.#message(pending);
       const worker = row.worker_id && row.worker_name ? { id: row.worker_id, name: row.worker_name } : null;
       const { store } = this.#options;
-      const text = deliveryText(parseComment(row), message);
-      const expired = pending.created_at <= now - DELIVERY_WINDOW_MS;
+      const text = deliveryText(this.#comment(row), message);
+      const expiresAt = pending.created_at + DELIVERY_WINDOW_MS;
+      const expired = this.#options.now() >= expiresAt;
       let delivered: CommentDelivered = false;
       try {
         delivered = await this.#options.deliver({
           id: `hub:comment:${message.id}`, worker, text,
           endpointId: pending.endpoint_id, sessionId: pending.session_id, createdAt: pending.created_at,
-          directManagerId: pending.direct_manager_id, expired,
+          directManagerId: pending.direct_manager_id, expiresAt,
           bindManager: id => {
             db.prepare("UPDATE cockpit_comment_outbox SET direct_manager_id = ? WHERE message_id = ?").run(id, message.id);
             db.prepare(id === null ? "UPDATE cockpit_comments SET body = json_remove(body, '$.managerLane') WHERE id = ?" : "UPDATE cockpit_comments SET body = json_set(body, '$.managerLane', ?) WHERE id = ?")
@@ -253,17 +283,22 @@ export class CockpitComments {
         });
       } catch (error) {
         log.error("could not deliver a cockpit comment", error);
+        blocked.add(row.id);
+        continue;
       }
       // The fleet's queue holds it and keeps its order: the next message of the thread may go behind it. The outbox row
       // stays until the queue says it was delivered, so a row the fleet gives up is put again.
-      if (delivered === "handed" && !expired) continue;
-      if (!delivered || delivered === "handed") {
+      if (delivered === "handed") continue;
+      if (!delivered || delivered === "unconfirmed") {
         if (!expired) { blocked.add(row.id); continue; }
         // The outbox's day has passed: say it in the thread, once, and stop.
-        const comment = parseComment(row);
+        const comment = this.#comment(row);
+        const notice = delivered === "unconfirmed"
+          ? `This comment may not have been delivered to ${comment.recipient.name}: the hub could not confirm within a day that it arrived, and has stopped trying. It may have arrived; send it again if it still matters.`
+          : `This comment was not delivered to ${comment.recipient.name}: the hub could not reach them within a day and has stopped trying. Send it again if it still matters.`;
         store.transaction(() => {
           if (!db.prepare("DELETE FROM cockpit_comment_outbox WHERE message_id = ?").run(message.id).changes) return;
-          this.#append(row.id, comment.recipient, this.#options.now(), `This comment was not delivered to ${comment.recipient.name}: the hub could not reach them within a day and has stopped trying. Send it again if it still matters.`);
+          this.#append(row.id, HUB_AUTHOR, this.#options.now(), notice, true);
         });
         this.#changed(comment);
         continue;
@@ -272,7 +307,7 @@ export class CockpitComments {
         const deleted = db.prepare("DELETE FROM cockpit_comment_outbox WHERE message_id = ?").run(message.id).changes;
         if (deleted && typeof delivered === "object") store.record([{
           type: "CommandSent", endpointId: endpointId(pending.endpoint_id), sessionId: sessionId(pending.session_id),
-          workerId: delivered.workerId, length: text.length, digest: hash(text).slice(0, 16), at: this.#options.now(),
+          workerId: delivered.workerId, length: text.length, digest: store.seals.hmac(text, "sent").slice(0, 16), at: this.#options.now(),
         }]);
       });
     }
@@ -299,40 +334,57 @@ export class CockpitComments {
       at: new Date(this.#options.now()).toISOString(), recipient: recipient.actor,
     };
     const row: CommentRow = {
-      id: comment.id, body: JSON.stringify(comment), resolved: 0, words_changed: 0,
+      id: comment.id, body: sealHead(JSON.stringify(comment), comment.id, this.#options.store.seals), resolved: 0, words_changed: 0,
       worker_id: recipient.worker?.id ?? null, worker_name: recipient.worker?.name ?? null,
-      source_hash: source === undefined ? null : hash(source),
+      source_hash: source === undefined ? null : this.#digest(source),
     };
     this.#options.store.db.prepare(`
-      INSERT INTO cockpit_comments (id, page_key, body, worker_id, worker_name, source_hash)
-      VALUES (@id, @page_key, @body, @worker_id, @worker_name, @source_hash)
+      INSERT INTO cockpit_comments (id, page_key, body, worker_id, worker_name, source_hash, sealed)
+      VALUES (@id, @page_key, @body, @worker_id, @worker_name, @source_hash, 1)
     `).run({ ...row, page_key: commentPageKey(page) });
     return row;
   }
 
-  #append(id: string, author: Actor, at: number, text: string): CommentMessage {
-    const message = { id: `cm-${randomUUID()}`, author, at: new Date(at).toISOString(), text };
-    this.#options.store.db.prepare("INSERT INTO cockpit_comment_messages (id, comment_id, body) VALUES (?, ?, ?)")
-      .run(message.id, id, JSON.stringify(message));
+  #append(id: string, author: Actor, at: number, text: string, system?: true): CommentMessage {
+    const message: CommentMessage = { id: `cm-${randomUUID()}`, author, at: new Date(at).toISOString(), text, ...(system ? { system } : {}) };
+    this.#options.store.db.prepare("INSERT INTO cockpit_comment_messages (id, comment_id, body, sealed) VALUES (?, ?, ?, 1)")
+      .run(message.id, id, sealMessage(JSON.stringify(message), message.id, this.#options.store.seals));
     return message;
   }
 
   #view(row: CommentRow, saved?: SavedCommand): CommentView {
-    const { managerLane: _unserved, ...record } = parseComment(row);
+    const { managerLane: _unserved, ...record } = this.#comment(row);
     const messages = this.#options.store.db.prepare(`
       SELECT * FROM cockpit_comment_messages WHERE comment_id = ? AND position <= ? ORDER BY position
     `).all(row.id, saved?.position ?? Number.MAX_SAFE_INTEGER) as StoredMessage[];
     return {
-      ...record, messages: messages.map(parseMessage),
+      ...record, messages: messages.map(m => this.#message(m)),
       state: (saved?.resolved ?? row.resolved) ? "resolved" : "open",
       wordsChanged: saved ? Boolean(saved.words_changed) : Boolean(row.words_changed) || this.#wordsChanged(record, row.source_hash),
     };
   }
 
+  /** The digest kept of the field the words came from: keyed by the record key (a plain hash of short sealed text can be guessed),
+   * tagged `k1:` with the key's id so it still checks after the keyring changes. */
+  #digest(text: string): string {
+    const seals = this.#options.store.seals;
+    const keyId = seals.hmacKeyId;
+    return `k1:${keyId}:${seals.hmacUnder(keyId, text, "comment-source")}`;
+  }
+
+  /** Whether `text` is what `stored` digests. A row from before the keyed digest holds a plain sha256; one whose key this hub
+   * no longer has cannot be told, so it reads as unchanged. */
+  #sameSource(text: string, stored: string): boolean {
+    if (!stored.startsWith("k1:")) return hash(text) === stored;
+    const [, keyId = "", mac = ""] = stored.split(":");
+    try { return sameDigest(this.#options.store.seals.hmacUnder(keyId, text, "comment-source"), mac); }
+    catch { return true; }
+  }
+
   #wordsChanged(comment: StoredComment, sourceHash: string | null): boolean {
     if (comment.target.kind !== "words" || this.#options.anchorsReady?.() === false) return false;
     const source = commentWordsText(this.#options.page(comment.page), comment.target);
-    if (sourceHash !== null) return source === undefined || hash(source) !== sourceHash;
+    if (sourceHash !== null) return source === undefined || !this.#sameSource(source, sourceHash);
     const { start, end, quote } = comment.target.words;
     return source !== undefined && source.slice(start, end) !== quote;
   }

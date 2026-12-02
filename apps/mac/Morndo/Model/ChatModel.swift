@@ -96,7 +96,14 @@ final class ChatModel {
             }
         } catch {
             if self.place == place {
-                readFailure = (error as? HubFailure)?.words(record: "conversation") ?? "The hub cannot be reached."
+                let failure = error as? HubFailure
+                // The Manager has no conversation to read while it is not running (the hub answers 404): say what is true.
+                // A conversation that ended keeps its own words.
+                if place.page.kind == .manager, case .http(let status, _)? = failure, status == 404 {
+                    readFailure = "The Manager is not running."
+                } else {
+                    readFailure = failure?.words(record: "conversation") ?? "The hub cannot be reached."
+                }
             }
         }
     }

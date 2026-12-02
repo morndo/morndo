@@ -12,6 +12,9 @@ enum StoreKey: String, CaseIterable {
     case installID
     /// The hub origins whose Keychain item could not be deleted, one per line (`SignInModel`). No token, never reset.
     case keychainDeletesOwed
+    /// The hub origins whose token was saved together with a pin (S8a), one per line, never reset: a token of such an origin
+    /// whose pin is gone is a stop, not a first use. No secret.
+    case pinnedSignIns
 }
 
 extension StoreKey {
@@ -32,9 +35,8 @@ enum WindowFrames {
         return CGRect(x: parts[0], y: parts[1], width: parts[2], height: parts[3])
     }
 
-    /// Keep the most-overlapped screen, or the nearest one when the saved screen is gone. The frame is reduced to the
-    /// screen's visible bounds and moved inside them; `minimum` holds wherever the screen is large enough for it.
-    static func fitted(_ frame: CGRect, to screens: [CGRect], minimum: CGSize = .zero) -> CGRect {
+    /// The screen a frame is on: the most-overlapped one, or the nearest one when it overlaps none.
+    private static func home(of frame: CGRect, in screens: [CGRect]) -> CGRect? {
         func overlap(_ screen: CGRect) -> CGFloat {
             let area = screen.intersection(frame)
             return area.isNull ? 0 : area.width * area.height
@@ -44,10 +46,27 @@ enum WindowFrames {
             let y = max(screen.minY - frame.midY, 0, frame.midY - screen.maxY)
             return x * x + y * y
         }
-        guard let screen = screens.filter({ !$0.isEmpty }).max(by: { left, right in
+        return screens.filter { !$0.isEmpty }.max { left, right in
             let a = overlap(left), b = overlap(right)
             return a == b ? distance(left) > distance(right) : a < b
-        }) else { return frame }
+        }
+    }
+
+    /// A size asked for at launch (`--window-size`), on a screen that holds it. AppKit opens the window on the active
+    /// display, which can be a narrow one (a portrait display beside a wide one), where `fitted` would then shrink it.
+    /// The frame stays where it is when its own screen holds it; else it is centred on the first screen that does; when
+    /// none does, it stays, and `fitted` reduces it to its own screen.
+    static func placed(_ frame: CGRect, on screens: [CGRect]) -> CGRect {
+        func holds(_ screen: CGRect) -> Bool { screen.width >= frame.width && screen.height >= frame.height }
+        if let own = home(of: frame, in: screens), holds(own) { return frame }
+        guard let roomy = screens.filter({ !$0.isEmpty }).first(where: holds) else { return frame }
+        return CGRect(x: roomy.midX - frame.width / 2, y: roomy.midY - frame.height / 2, width: frame.width, height: frame.height)
+    }
+
+    /// Keep the most-overlapped screen, or the nearest one when the saved screen is gone. The frame is reduced to the
+    /// screen's visible bounds and moved inside them; `minimum` holds wherever the screen is large enough for it.
+    static func fitted(_ frame: CGRect, to screens: [CGRect], minimum: CGSize = .zero) -> CGRect {
+        guard let screen = home(of: frame, in: screens) else { return frame }
         let width = min(max(frame.width, minimum.width), screen.width)
         let height = min(max(frame.height, minimum.height), screen.height)
         return CGRect(

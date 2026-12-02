@@ -306,8 +306,9 @@ export class SessionLanes {
     return this.#follow(row).attach(fromSeq, sink);
   }
 
-  /** One session op, as the principal. A session titled with the manager's window is refused while that window is listed. */
-  async op(node: string, op: string, args: Record<string, unknown>, o: { key?: string; timeoutMs?: number } = {}): Promise<OpOutcome> {
+  /** One session op, as the principal, or as `o.person` when a member's command or relay call is the one asking (A6). A session
+   * titled with the manager's window is refused while that window is listed. */
+  async op(node: string, op: string, args: Record<string, unknown>, o: { key?: string; timeoutMs?: number; person?: string } = {}): Promise<OpOutcome> {
     if (op === "session.create" && await this.#managerWindowListed(args)) {
       return {
         ok: false, code: "lane_conflict", executed: "no",
@@ -316,7 +317,7 @@ export class SessionLanes {
     }
     try {
       return opOutcome(await this.#client.sessionOp({ node }, op, args, {
-        personId: PRINCIPAL, timeoutMs: o.timeoutMs ?? OP_TIMEOUT_MS, ...(o.key === undefined ? {} : { key: o.key }),
+        personId: o.person ?? PRINCIPAL, timeoutMs: o.timeoutMs ?? OP_TIMEOUT_MS, ...(o.key === undefined ? {} : { key: o.key }),
       }));
     } catch (e) {
       const reached = !(e instanceof FleetUnavailable) || e.reached;

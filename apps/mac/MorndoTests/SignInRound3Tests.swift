@@ -106,7 +106,9 @@ final class GateSheet: AuthSheet {
 
     func present(_ url: URL, callbackScheme: String) async throws -> URL {
         presented.append(url)
-        state = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "state" }?.value ?? ""
+        // The page carries only the flow, which the scripted hub made from the registered state.
+        let flow = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "flow" }?.value ?? ""
+        state = String(flow.dropFirst("fixture-flow-".count))
         return try await withCheckedThrowingContinuation { waiting = $0 }
     }
 

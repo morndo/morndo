@@ -43,6 +43,7 @@
   import { decodeJobs, type ShownJob } from "./jobs.ts";
   import { stepUp, withStepUp } from "../stepup.ts";
   import LinkedNotice from "../LinkedNotice.svelte";
+  import SignInHost from "../signin/SignInHost.svelte";
   import FleetNotice from "../FleetNotice.svelte";
   import "./desk-tokens.css";
 
@@ -444,6 +445,7 @@
       onClose={() => (details = null)} />
   {/if}
   <LinkedNotice linked={feed.linked} onReview={() => (preferences = "devices")} onSeen={at => feed.seeLinked(at)} />
+  <SignInHost />
   <FleetNotice available={feed.fleetAvailable} />
   <TopNav {office} {sidebarWidth} workers={feed.workers} status={feed.status} onPick={open} bind:searchEl />
   <div class="body">

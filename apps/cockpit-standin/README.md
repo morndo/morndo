@@ -11,12 +11,17 @@ with the Mac user's rights through an agent. The `--allow-terminal-lanes` flag
 also lets callers open login shells directly. The real hub keeps its authentication.
 
 `--auth` turns on an opt-in auth mode for the Mac app's sign-in UI tests (off by default, and then nothing about the
-stand-in changes; `src/auth.ts`). Every `/api/cockpit/*` request and both sockets then need a bearer: `GET /pair/app`
-hands back a known test code as `morndo://auth?code&state`, bound to the page's S256 challenge, and
-`POST /api/cockpit/auth/token` checks the verifier and spends the code once. `POST /api/cockpit/auth/step-up` and
-`GET /step-up/app` step the session up; `POST /api/cockpit/auth/sign-out` ends it. Test controls on the loopback port:
-`POST /__auth/revoke` (401 from then on, its sockets closed 4401), `POST /__auth/step-up-next` (the next command answers
-403 `step_up_required` until the step-up page is visited) and `GET /__auth/log`. There is no passkey: never expose it.
+stand-in changes; `src/auth.ts`). Every `/api/cockpit/*` request and both sockets then need a bearer.
+`GET /api/cockpit/identity?nonce=` proves a test identity key made at start (its statement lists no TLS key), as the
+hub proves its own. `POST /api/cockpit/auth/sheet` registers the sheet's S256 challenge, state, name and install id
+(no Origin) and answers `<origin>/pair/app?flow=<id>`; `GET /pair/app` takes that flow and nothing else and hands back a
+known test code as `morndo://auth?code&state`, bound to the registered challenge, and `POST /api/cockpit/auth/token`
+checks the verifier and spends the code once. `POST /api/cockpit/auth/step-up` and `GET /step-up/app` step the session
+up; `POST /api/cockpit/auth/sign-out` ends it. Test controls on the loopback port: `POST /__auth/revoke` (401 from then
+on, its sockets closed 4401), `POST /__auth/step-up-next` (the next command answers 403 `step_up_required` until the
+step-up page is visited), `POST /__auth/identity-change` (another identity key from then on, as a different hub) and
+`GET /__auth/log` (with `bearerRequests`, every request and upgrade that carried a bearer). There is no passkey: never
+expose it.
 
 The stand-in creates a directory for each new session under the session root.
 Clients open `/api/cockpit/sessions` as a WebSocket and initialize using the

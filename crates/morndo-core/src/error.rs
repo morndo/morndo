@@ -10,4 +10,10 @@ pub enum HubError {
     /// The address given for the hub is not an http or https address.
     #[error("not a hub address: {message}")]
     InvalidUrl { message: String },
+    /// The hub could not prove the identity key this Mac pinned, or showed a TLS key that key did not sign: nothing that
+    /// carries the token was sent. `pinned` is the pinned key's fingerprint (empty before any pin); `presented` the
+    /// fingerprint the hub showed, or, for a TLS key the pinned statement does not list, that key's SPKI SHA-256 in
+    /// base64url (empty when the answer named none).
+    #[error("the hub did not prove the identity key this Mac pinned")]
+    IdentityMismatch { pinned: String, presented: String },
 }

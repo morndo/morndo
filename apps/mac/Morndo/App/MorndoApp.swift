@@ -7,6 +7,8 @@ struct MorndoApp: App {
     @State private var attention: LaneAttention
     private let options: LaunchOptions
     private let store: DefaultsStore
+    /// Ends a waiting sign-in with a phone when the app quits.
+    private let quitHook: QuitHook
     /// Under the unit tests the app is only a host: it draws nothing and reaches for no hub. (A UI test launches the app
     /// under the same test environment, but with launch arguments; that one is the real app.)
     private let hosting: Bool
@@ -40,10 +42,12 @@ struct MorndoApp: App {
         // The tokens live in the Keychain only; the sheet is Apple's web authentication session.
         let signIn = SignInModel(store: KeychainTokenStore(service: Self.keychainService(options)), sheet: Self.sheet(options),
                                  device: Self.deviceName(options), install: InstallID.current(store), notes: store,
-                                 pending: KeychainTokenStore(service: Self.keychainService(options) + ".pending-sign-out"))
+                                 pending: KeychainTokenStore(service: Self.keychainService(options) + ".pending-sign-out"),
+                                 pins: KeychainPinStore(service: Self.pinService(options)))
         let model = AppModel(options: options, store: store, makeHub: CoreHub.make, signIn: signIn)
         let attention = LaneAttention()
         attention.prepare(model)
+        quitHook = QuitHook(model: model)
         _model = State(initialValue: model)
         _attention = State(initialValue: attention)
     }
@@ -61,6 +65,13 @@ struct MorndoApp: App {
                     .onOpenURL { url in Task { await model.open(url: url) } }
                     .onChange(of: model.waitingLanes, initial: true) { _, _ in attention.update(model) }
                     .task {
+                        #if DEBUG
+                        if options.forgetKeychain {
+                            let origins = [options.hubURL, options.hubURLDev].compactMap { $0.flatMap(HubOrigin.init) }
+                            await DebugForget.run(service: Self.keychainService(options), origins: origins)
+                            return
+                        }
+                        #endif
                         await model.start()
                         #if DEBUG
                         DebugSnapshots.recordPressIfRequested()
@@ -115,6 +126,14 @@ extension MorndoApp {
         return KeychainTokenStore.appService
     }
 
+    /// The pin items' service: the app's own, `com.morndo.Morndo.pin`; a UI test's is its Keychain service plus ".pin".
+    static func pinService(_ options: LaunchOptions) -> String {
+        #if DEBUG
+        if let name = options.keychainService { return name + ".pin" }
+        #endif
+        return KeychainPinStore.appService
+    }
+
     /// Apple's sheet; a debug build's UI test has the hook instead (`--auth-sheet-hook`).
     @MainActor static func sheet(_ options: LaunchOptions) -> any AuthSheet {
         #if DEBUG
@@ -155,6 +174,9 @@ private struct WindowConfigurator: NSViewRepresentable {
             if let size {
                 window.setContentSize(size)
                 window.center()
+                // On a screen that holds the size asked for, when the active display (where AppKit opened it) does not.
+                let placed = WindowFrames.placed(window.frame, on: screens)
+                if placed != window.frame { window.setFrame(placed, display: true) }
             } else if restore, let frame = WindowFrames.decode(store.string(for: .windowFrame)) {
                 window.setFrame(frame, display: true)
             }

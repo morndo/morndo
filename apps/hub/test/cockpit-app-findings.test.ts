@@ -10,7 +10,8 @@ import { passkeys } from "../src/adapters/passkeys.ts";
 import { hashSecret } from "../src/application/access-service.ts";
 import { Store } from "../src/adapters/store.ts";
 import {
-  DEVICE, exchange, issuedCode, openBearerFeed, pairQuery, phoneEndpoint, revokeDevice, stringField, verifierPair, waitClose,
+  DEVICE, exchange, issuedCode, openBearerFeed, pairQuery, phoneEndpoint, problemCode, registerSheet, revokeDevice, stringField, verifierPair,
+  waitClose,
 } from "./helpers/app-auth.ts";
 import { ORIGIN, startInProcessHub, type InProcessHub } from "./inprocess-hub.ts";
 
@@ -78,7 +79,7 @@ describe("the sheet and the challenge", () => {
   it("serves the sign-in page under the hub's normal CSP, not a bare page", async () => {
     const started = await hub();
     const { challenge } = verifierPair();
-    const page = await fetch(`${started.base}/pair/app?${pairQuery({ state: "state-north-annex", challenge, method: "S256" })}`, { redirect: "manual" });
+    const page = await fetch(`${started.base}/pair/app?${await pairQuery(started, { state: "state-north-annex", challenge, method: "S256" })}`, { redirect: "manual" });
     const text = await page.text();
     expect({
       csp: page.headers.get("content-security-policy") ?? "",
@@ -93,7 +94,7 @@ describe("the sheet and the challenge", () => {
     const started = await hub(checkingPasskeys(() => 2));
     const phone = phoneEndpoint(started, await started.cookie());
     const { challenge } = verifierPair();
-    const query = pairQuery({ state: "state-north-annex", challenge, method: "S256" });
+    const query = await pairQuery(started, { state: "state-north-annex", challenge, method: "S256" });
     const options = await readJson(await fetch(`${started.base}/api/pair/app/options?${query}`));
     const flowId = options.json.flowId;
     const webauthn = (options.json.options as { challenge?: string } | undefined)?.challenge ?? "";
@@ -102,7 +103,9 @@ describe("the sheet and the challenge", () => {
       headers: { origin: ORIGIN, "content-type": "application/json" },
       body: JSON.stringify({ flowId, response: assertion(phone?.credential.id ?? "missing", webauthn) }),
     }));
-    const again = await readJson(await fetch(`${started.base}/api/pair/app/options?${query}`));
+    // Its code spent that registration (H53): the PKCE challenge is tried on a second one.
+    const second = await pairQuery(started, { state: "state-north-annex", challenge, method: "S256" });
+    const again = await readJson(await fetch(`${started.base}/api/pair/app/options?${second}`));
     const wrong = await readJson(await fetch(`${started.base}/api/pair/app/verify`, {
       method: "POST", redirect: "manual",
       headers: { origin: ORIGIN, "content-type": "application/json" },
@@ -126,7 +129,7 @@ describe("the sheet and the challenge", () => {
     const started = await hub(checkingPasskeys(() => 0));
     const phone = phoneEndpoint(started, await started.cookie());
     const { challenge } = verifierPair();
-    const query = pairQuery({ state: "state-north-annex", challenge, method: "S256" });
+    const query = await pairQuery(started, { state: "state-north-annex", challenge, method: "S256" });
     const options = await readJson(await fetch(`${started.base}/api/pair/app/options?${query}`));
     const webauthn = (options.json.options as { challenge?: string } | undefined)?.challenge ?? "";
     const body = JSON.stringify({ flowId: options.json.flowId, response: assertion(phone?.credential.id ?? "missing", webauthn) });
@@ -207,7 +210,7 @@ describe("a Mac is a device", () => {
     for (let n = 0; n < 4; n++) await started.cookie();
     const phone = phoneEndpoint(started, await started.cookie());
     const { verifier, challenge } = verifierPair();
-    const query = pairQuery({ state: "state-north-annex", challenge, method: "S256" });
+    const query = await pairQuery(started, { state: "state-north-annex", challenge, method: "S256" });
     const offered = await readJson(await fetch(`${started.base}/api/pair/app/options?${query}`));
     const fromOptions = (offered.json.options as { challenge?: unknown } | undefined)?.challenge;
     const webauthn = typeof fromOptions === "string" ? fromOptions : typeof offered.json.challenge === "string" ? offered.json.challenge : "";
@@ -223,14 +226,14 @@ describe("a Mac is a device", () => {
       ? new URL(verified.json.callback).searchParams.get("code") ?? ""
       : new URL(verified.location ?? "http://unused.example.test").searchParams.get("code") ?? "";
     const traded = await exchange(started, { code, codeVerifier: verifier, deviceName: DEVICE });
-    const again = await readJson(await fetch(`${started.base}/api/pair/app/options?${query}`));
+    const again = await registerSheet(started, { state: "state-north-annex", challenge, method: "S256" });
     const detail = stringField(traded.json, "detail") ?? "";
     expect({
-      beforePrompt: again.json.error ?? null,
+      beforePrompt: [again.status, problemCode(again.json)],
       exchange: traded.status,
       words: detail.includes("Six devices are paired already"),
-    }, "the cap is the phone pairing's refusal, before the prompt and again at the exchange").toEqual({
-      beforePrompt: "too_many_endpoints",
+    }, "the cap is said before any sheet opens (the registration's 409) and again at the exchange").toEqual({
+      beforePrompt: [409, "limitReached"],
       exchange: 409,
       words: true,
     });

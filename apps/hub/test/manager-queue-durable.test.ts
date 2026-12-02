@@ -99,15 +99,16 @@ describe("the manager queue keeps a re-send", () => {
     });
     const pending = await world.q.put(command("seal"), text);
     expect(pending).toMatchObject({ ok: false, problem: "uncertain" });
-    const held = world.store.db.prepare("SELECT body FROM manager_deliveries WHERE delivery_id = ?").get("hub:ep1:seal") as { body: string | null };
-    expect(held.body).toBe(text);
+    const held = world.store.managerDelivery("hub:ep1:seal");          // read through the store, which opens the sealed text
+    expect(held?.body).toBe(text);
     answer = { ok: true, result: { ok: true } };
     await world.q.poll();
     const row = world.store.db.prepare("SELECT body, body_len, body_digest, state FROM manager_deliveries WHERE delivery_id = ?").get("hub:ep1:seal") as { body: string | null; body_len: number | null; body_digest: string | null; state: string };
     expect(row.state).toBe("delivered");
     expect(row.body).toBeNull();
     expect(row.body_len).toBe(text.length);
-    expect(row.body_digest).toBe(createHash("sha256").update(text).digest("hex"));
+    expect(row.body_digest).toBe(`m1:${world.store.seals.hmac(text, "delivered")}`);         // keyed: a copy cannot confirm a guessed text
+    expect(row.body_digest).not.toBe(createHash("sha256").update(text).digest("hex"));
     expect(JSON.stringify(row)).not.toContain(text);
     world.close();
   });

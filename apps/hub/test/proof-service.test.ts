@@ -1064,6 +1064,8 @@ describe("a Done task is a snapshot (B13, B16)", () => {
   });
 
   it("a merge recorded after the Done changes neither the card's line nor its rows, and asks the forge nothing", async () => {
+    const briefRepo = "acme/shop";
+    const mergeRepo = "acme/vault";
     const store = new Store(tempDir());
     const board = new BoardService({ store, policy: () => DEFAULT_POLICY, now: () => NOW });
     const calls: string[] = [];
@@ -1073,15 +1075,17 @@ describe("a Done task is a snapshot (B13, B16)", () => {
       checkRuns: (...a) => { calls.push("ci"); return gf.checkRuns(...a); },
       requiredChecks: (...a) => gf.requiredChecks(...a),
     };
-    const proof = new ProofService({ store, board, now: () => NOW, forge, mode: "on" });
+    const proof = new ProofService({ store, board, now: () => NOW, forge, mode: "on", allowedRepos: [briefRepo, mergeRepo] });
     atReview(board);
-    await proof.file("T-1", brief, lane);
+    const filed = await proof.file("T-1", { ...brief, refs: [`${briefRepo}#42@3e9d1a7`, `${briefRepo}@3e9d1a7:ci,lint`] }, lane);
+    expect(filed.ok).toBe(true);
     await proof.idle();
     expect((await board.actChecked("T-1", { action: "move", to: "done", reason: "read the diff" }, manager)).ok).toBe(true);
     const before = { view: proof.view("T-1"), rows: store.proofResultsOf("T-1", 4), calls: calls.length };
     expect(before.view?.state.line).toBe("proof: 2 of 2 green");
-    // a merge of the task recorded in another repository afterwards: the live rule would unverify the brief
-    expect(board.act("T-1", { action: "merged", sha: "1111111", repo: "acme/vault" }, manager).ok).toBe(true);
+    // The live rule would require proof from the readable repository of this later merge.
+    expect(board.act("T-1", { action: "merged", sha: "1111111", repo: mergeRepo }, manager).ok).toBe(true);
+    expect(store.mergesOf("T-1")).toMatchObject([{ repo: mergeRepo, sha: "1111111" }]);
     await proof.idle();
     expect(proof.view("T-1")).toEqual(before.view);
     expect(store.proofResultsOf("T-1", 4)).toEqual(before.rows);

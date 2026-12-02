@@ -8,7 +8,7 @@
   import AddDevice from "$lib/AddDevice.svelte";
   import PushToggle from "$lib/PushToggle.svelte";
 
-  type Device = { id: string; name: string; pairedAt: number; lastSeenAt: number | null; revokedAt: number | null; current: boolean; approvedBy?: string | null };
+  type Device = { id: string; name: string; pairedAt: number; lastSeenAt: number | null; revokedAt: number | null; current: boolean; approvedBy?: string | null; person?: { id: string; name: string } };
   let { embedded = false }: { embedded?: boolean } = $props();
   let devices = $state<Device[]>([]);
   let engines = $state(false);
@@ -18,21 +18,21 @@
   const when = (t: number | null) => (t ? new Date(t).toLocaleString() : "never");
 
   async function load() {
-    // The three reads are independent. A failed /api/me only hides Engines; the device list and the policy still load.
-    const me = api.get<{ engines?: boolean }>("/api/me").then(
-      m => { engines = m.engines === true; },
-      () => { engines = false; },
-    );
-    try {
-      const [listed, chosen] = await Promise.all([
-        api.get<Device[]>("/api/devices"),
-        api.get<{ policy: Policy }>("/api/policy"),
-        me,
-      ]);
-      devices = listed;
-      policy = chosen.policy;
-    }
-    catch (e) { problem = explain(e); if (/signed out/i.test(problem)) await goto("/"); }
+    // A member has one web page, and it lists their own devices (ADR-0049): the owner's policy is refused to a member, so
+    // a member goes to theirs. The three are asked together (the owner's page appears at once); only a `me` that names a
+    // person other than the owner sends the member away, whatever else came back. A `me` with no person is the owner's
+    // (H10: an older hub names none), and a failed /api/me only hides Engines.
+    const [me, list, chosen] = await Promise.allSettled([
+      api.get<{ engines?: boolean; person?: { id: string } }>("/api/me"),
+      api.get<Device[]>("/api/devices"),
+      api.get<{ policy: Policy }>("/api/policy"),
+    ]);
+    if (me.status === "fulfilled" && me.value.person && me.value.person.id !== "owner") { await goto("/"); return; }
+    engines = me.status === "fulfilled" && me.value.engines === true;
+    if (list.status === "fulfilled" && chosen.status === "fulfilled") { devices = list.value; policy = chosen.value.policy; return; }
+    const e = list.status === "rejected" ? list.reason : (chosen as PromiseRejectedResult).reason;
+    problem = explain(e);
+    if (/signed out/i.test(problem)) await goto("/");
   }
   async function revoke(d: Device) {
     try {
@@ -58,7 +58,7 @@
     <section class="sec"><SecurityChoices {policy} onChanged={p => (policy = p)} /></section>
   {/if}
   {#if embedded}<h2>Devices</h2>{:else}<h1>Devices</h1>{/if}
-  <p class="muted">These devices can see your agents. Up to six at once.</p>
+  <p class="muted">These devices can see your agents. Up to six at once for each person.</p>
   <section class="sec"><PushToggle /></section>
   <section class="sec"><AddDevice onAdded={load} /></section>
   <ul>
@@ -66,13 +66,14 @@
       <li class:revoked={d.revokedAt}>
         <div>
           <strong>{d.name}</strong>{#if d.current}<span class="tag">this device</span>{/if}
+          {#if d.person}<p class="muted whose">{d.person.name}'s device</p>{/if}
           <p class="muted">Paired {when(d.pairedAt)} · last seen {when(d.lastSeenAt)}{#if d.approvedBy} · approved by {d.approvedBy}{/if}</p>
           {#if d.revokedAt}<p class="muted">Revoked {when(d.revokedAt)}</p>{/if}
         </div>
         {#if !d.revokedAt}
           {#if confirming === d.id}
             <div class="confirm">
-              <span>{d.current ? "Revoke and sign out here?" : `Revoke ${d.name}?`}</span>
+              <span>{d.current ? "Revoke and sign out here?" : d.person ? `Revoke ${d.name} (${d.person.name})?` : `Revoke ${d.name}?`}</span>
               <button class="btn danger" onclick={() => revoke(d)}>Revoke</button>
               <button class="btn quiet" onclick={() => (confirming = null)}>Keep</button>
             </div>

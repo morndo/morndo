@@ -55,6 +55,7 @@ export class BoardService {
   // gate it hands the domain is whatever the proof service says the task's proof is, and the refresh is the hub's own
   // re-reading of a brief's references before a Done is judged.
   #proof: { gate(key: string): ProofGate | undefined; refresh(key: string): Promise<void> } | null = null;
+  #observeMove: ((event: TaskEvent, task: Task) => (() => void) | undefined) | null = null;
   #eventListeners = new Set<(e: TaskEvent) => void>();
   #repos: () => readonly string[];
   #cards: boolean;
@@ -94,6 +95,11 @@ export class BoardService {
   onEvent(fn: (e: TaskEvent) => void): () => void {
     this.#eventListeners.add(fn);
     return () => { this.#eventListeners.delete(fn); };
+  }
+  /** Writes a related record in the task's transaction. The returned notification runs after commit. */
+  observeMove(observer: (event: TaskEvent, task: Task) => (() => void) | undefined): () => void {
+    this.#observeMove = observer;
+    return () => { if (this.#observeMove === observer) this.#observeMove = null; };
   }
   // The proof service's hooks (ADR-0035): the gate the domain judges a Done and a brief against, and the refresh a
   // Done attempt waits for first. null: none attached, Done is not held for proof.
@@ -191,6 +197,7 @@ export class BoardService {
   // `actor`: an agents' door actor, the console, or the board itself (follow, below); the domain judges each (B2 to B5,
   // B10).
   act(key: string, action: TaskAction, actor: TaskActor): BoardResult {
+    let notify: (() => void) | undefined;
     const r = this.#store.transaction(() => {
       const task = this.#store.task(key);
       if (!task) return null;
@@ -218,13 +225,16 @@ export class BoardService {
       const applied = applyAction(task, kept, actor, this.#now(), this.#store.tasksInProgress(),
         { merges: this.#store.mergesOf(key), liveness: this.#liveness, ...(proof !== undefined ? { proof } : {}), repos: this.#repos(), cards: this.#cards, ...(this.#blockGate !== null ? { blockGate: this.#blockGate(this.#now()) } : {}) });
       if (!applied.ok) return applied;
-      this.#write(applied.value.task, applied.value.event);
+      const { task: updated, event } = applied.value;
+      this.#write(updated, event);
+      if (event.change.kind === "moved") notify = this.#observeMove?.(event, updated);
       return applied;
     });
     if (r === null) return { ok: false, problem: "unknown" };
     if (!r.ok) return { ok: false, ...r.error };
     this.#tell();
     this.#said(r.value.event);
+    notify?.();
     return { ok: true, ...r.value };
   }
 

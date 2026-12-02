@@ -25,9 +25,14 @@ afterEach(async () => { await hub.close(); });
 const post = (path: string, body: unknown, headers: Record<string, string> = {}) => hub.post(path, body, headers);
 const cookie = () => hub.cookie();
 const pairAs = (login?: string) => post("/api/pair/options", { token: "not-a-token" }, login ? { "tailscale-user-login": login } : {});
+async function useProxyIdentity() {
+  await hub.close();
+  hub = await startInProcessHub({ limits: SMALL, requireProxyIdentity: true });
+}
 
 describe("pairing and login, per caller", () => {
   it("a caller who spends its attempts gets 429 with Retry-After; another caller is still served", async () => {
+    await useProxyIdentity();
     for (let i = 0; i < 3; i++) expect((await pairAs("intruder@example.test")).status).toBe(400);   // a bad token, but served
     const refused = await pairAs("intruder@example.test");
     expect(refused.status).toBe(429);
@@ -42,12 +47,13 @@ describe("pairing and login, per caller", () => {
     expect((await check()).status).toBe(429);                                                       // the poll bucket
     for (let i = 0; i < 3; i++) expect((await pairAs("new@example.test")).status).toBe(400);       // passkey attempts intact
   });
-  it("without an identity header, the caller is its remote address", async () => {
+  it("without a proxy identity check, the caller is its remote address even with a login header", async () => {
     for (let i = 0; i < 3; i++) await pairAs();
     expect((await pairAs()).status).toBe(429);
-    expect((await pairAs("someone@example.test")).status).toBe(400);
+    expect((await pairAs("someone@example.test")).status).toBe(429);
   });
   it("a looser global ceiling still holds across callers", async () => {
+    await useProxyIdentity();
     for (const who of ["a", "a", "a", "b", "b"]) expect((await pairAs(`${who}@example.test`)).status).toBe(400);
     expect((await pairAs("c@example.test")).status).toBe(429);
   });
@@ -60,6 +66,7 @@ describe("pairing and login, per caller", () => {
 describe("Link requests, per caller (phase E)", () => {
   const ask = (login: string) => post("/api/link", {}, { "tailscale-user-login": login });
   it("asking to be added: past the caller's bucket, 429 with Retry-After; another caller is still served", async () => {
+    await useProxyIdentity();
     for (let i = 0; i < 2; i++) expect((await ask("new@example.test")).status).toBe(200);
     const refused = await ask("new@example.test");
     expect(refused.status).toBe(429);

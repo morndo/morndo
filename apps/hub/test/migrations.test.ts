@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { DatabaseFromFuture, MIGRATIONS, migrate, type Migration } from "../src/adapters/migrations.ts";
 import { Store } from "../src/adapters/store.ts";
+import { testKeyring } from "./helpers/keyring.ts";
 
 const dirs: string[] = [];
 const tempDir = () => { const d = mkdtempSync(join(tmpdir(), "morndo-migrate-")); dirs.push(d); return d; };
@@ -336,7 +337,7 @@ describe("numbered migrations (user_version)", { timeout: 30_000 }, () => {
     db.pragma(`user_version = ${LATEST + 1}`);
     db.close();
     const main = join(import.meta.dirname, "../src/main.ts");
-    const r = spawnSync(process.execPath, ["--no-warnings", main, "devices"], { env: { ...process.env, MORNDO_HOME: dir }, encoding: "utf8", timeout: 20_000 });
+    const r = spawnSync(process.execPath, ["--no-warnings", main, "devices"], { env: { ...process.env, MORNDO_HOME: dir, MORNDO_RECORD_KEYS: testKeyring() }, encoding: "utf8", timeout: 20_000 });
     expect(r.status).toBe(78);                                         // EX_CONFIG: not a crash to restart into (review L5)
     expect(r.stderr).toMatch(new RegExp(`newer Morndo.*version ${LATEST + 1}.*up to ${LATEST}`, "s"));
     expect(r.stderr).not.toMatch(/\n\s+at /);                         // a message, not a stack trace

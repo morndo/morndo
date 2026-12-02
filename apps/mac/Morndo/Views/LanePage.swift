@@ -331,15 +331,23 @@ struct PlannedLane: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 28) {
-            VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
-                SectionLabel(number: 1, title: "What you asked")
-                AskedBox(text: view.asked)
-                MetaLine(text: [view.askedMeta.source, view.askedMeta.note].compactMap { $0 }.joined(separator: "  \u{B7}  "))
+            if let asked = PlannedLaneWords.asked(view) {
+                VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
+                    SectionLabel(number: 1, title: "What you asked")
+                    AskedBox(text: asked)
+                    MetaLine(text: [view.askedMeta.source, view.askedMeta.note].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "  \u{B7}  "))
+                }
             }
             VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
-                SectionLabel(number: 2, title: "Where it stands")
-                StatusCard(mark: .dot(Self.tone(view.state)), headline: view.standing.headline, detail: view.standing.detail,
-                           buttonBeside: metrics.buttonBeside)
+                SectionLabel(number: PlannedLaneWords.asked(view) == nil ? 1 : 2, title: "Where it stands")
+                if let line = PlannedLaneWords.plainStanding(view) {
+                    Text(line).font(Fonts.sans(Tokens.FontSize.fsMd)).foregroundStyle(Palette.prose)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("lane.standing")
+                } else {
+                    StatusCard(mark: .dot(Self.tone(view.state)), headline: view.standing.headline, detail: view.standing.detail,
+                               buttonBeside: metrics.buttonBeside)
+                }
                 if !view.steps.isEmpty {
                     VStack(alignment: .leading, spacing: 2) {
                         ForEach(Array(view.steps.enumerated()), id: \.offset) { _, step in
@@ -353,7 +361,7 @@ struct PlannedLane: View {
             }
             if !view.crew.isEmpty {
                 VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
-                    SectionLabel(number: 3, title: "Who is on it")
+                    SectionLabel(number: PlannedLaneWords.asked(view) == nil ? 2 : 3, title: "Who is on it")
                     CardGrid(count: view.crew.count, columns: metrics.cardColumns(min(3, view.crew.count))) { index in
                         CrewCard(actor: view.crew[index])
                     }

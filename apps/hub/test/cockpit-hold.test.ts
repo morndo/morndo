@@ -11,10 +11,14 @@ import { join } from "node:path";
 import { WebSocket } from "ws";
 import { afterEach, describe, expect, it } from "vitest";
 import { ORIGIN, startInProcessHub, type InProcessHub } from "./inprocess-hub.ts";
-import { expectApiError, readCockpit, signedCookie } from "./helpers/cockpit.ts";
+import { ObservationService } from "../src/application/observation-service.ts";
+import type { CommandResult } from "@morndo/cockpit-api";
+import { expectApiError, expectContract, readCockpit, rowsIn, signedCookie } from "./helpers/cockpit.ts";
+import { fakeSessionFleet, type SessionFleet } from "./helpers/session-fleet.ts";
 
 let hub: InProcessHub | null = null;
-afterEach(async () => { await hub?.close(); hub = null; });
+let fleet: SessionFleet | null = null;
+afterEach(async () => { await hub?.close(); hub = null; fleet?.restore(); fleet = null; });
 
 const KEY = "north-annex-hold-1";
 const command = { type: "comment.create", page: { kind: "brief" }, target: { kind: "section", sectionId: "outcomes", label: "Outcomes" }, text: "Check the sample." };
@@ -140,5 +144,119 @@ describe("a cockpit write is counted in flight while it runs", () => {
     await expect.poll(async () => (await flights()).filter(entry => entry.id.includes("/api/cockpit/actions")).length, { timeout: 1000 }).toBe(1);
     expect(await answered).toBe(200);
     expect((await flights()).filter(entry => entry.id.includes("/api/cockpit/actions"))).toEqual([]);
+  });
+});
+
+// S3: the pipeline's own hold tests, on a hub with a session host (a command that acts on a node is what an update must not
+// cut in half).
+const SESSION = "3f1c2d4e-5b6a-4c7d-8e9f-0a1b2c3d4e5f";
+const FILE = { type: "lane.file", text: "Check the north annex logs." };
+
+async function startWithFleet() {
+  fleet = fakeSessionFleet({ sessions: [{ sessionId: SESSION, title: "Reviewer" }] });
+  const observation = new ObservationService({ listWorkers: async () => [], captureMany: async () => new Map() }, 1000);
+  const started = await startInProcessHub({ observation, fleetSocket: "/sample/fleet.sock", officeName: "North Annex" });
+  hub = started;
+  const cookie = await signedCookie(started);
+  const file = join(started.dir, "hold.json");
+  const health = async () => (await readCockpit(started, "/api/health", cookie)).body as { held?: boolean; inFlight?: { kind: string; id: string }[] };
+  return {
+    hub: started, fleet, cookie, health,
+    async hold() {
+      writeFileSync(file, JSON.stringify({ since: new Date().toISOString(), services: ["hub"], reason: "drain", version: "0.1.0" }));
+      await expect.poll(async () => (await health()).held, { timeout: 4000 }).toBe(true);
+    },
+    async release() {
+      rmSync(file);
+      await expect.poll(async () => (await health()).held, { timeout: 4000 }).toBe(false);
+    },
+  };
+}
+
+describe("the command pipeline while the hub updates", () => {
+  it("a held hub answers a command 503 unavailable with Retry-After 1, and runs nothing", async () => {
+    const s = await startWithFleet();
+    await s.hold();
+    const res = await fetch(s.hub.base + "/api/cockpit/actions", {
+      method: "POST", headers: { origin: ORIGIN, "content-type": "application/json", cookie: `__Host-morndo=${s.cookie}`, "idempotency-key": "hold-lane-1" }, body: JSON.stringify(FILE),
+    });
+    const json: unknown = await res.json();
+    expect(res.status).toBe(503);
+    expect(res.headers.get("retry-after")).toBe("1");
+    expectApiError(503, json);
+    expect(json).toMatchObject({ code: "unavailable" });
+    expect(s.fleet.calls, "no fleet call").toEqual([]);
+    expect(rowsIn(s.hub, "cockpit_commands"), "no stored row").toBe(0);
+  });
+
+  it("the same key after the hold runs once", async () => {
+    const s = await startWithFleet();
+    await s.hold();
+    expect((await post(s.hub, s.cookie, "/api/cockpit/actions", FILE, { "idempotency-key": "hold-lane-2" })).status).toBe(503);
+    await s.release();
+    const first = await post(s.hub, s.cookie, "/api/cockpit/actions", FILE, { "idempotency-key": "hold-lane-2" });
+    expectContract<CommandResult>("CommandResult", first.status, first.body);
+    expect(await post(s.hub, s.cookie, "/api/cockpit/actions", FILE, { "idempotency-key": "hold-lane-2" })).toEqual(first);
+    expect(s.fleet.creates(), "one session.create").toHaveLength(1);
+  });
+
+  it("a command that began before the hold finishes and is counted in flight", async () => {
+    const s = await startWithFleet();
+    let release: () => void = () => {};
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    s.fleet.onCreate(async call => { await gate; return { ok: true, result: { sessionId: SESSION.replace(/^3/, "4"), laneId: `${s.fleet.node}.session.${SESSION.replace(/^3/, "4")}`, key: call.key } }; });
+    const answered = post(s.hub, s.cookie, "/api/cockpit/actions", FILE, { "idempotency-key": "hold-lane-3" });
+    await expect.poll(() => s.fleet.creates().length, { timeout: 4000 }).toBe(1);
+    expect((await s.health()).inFlight?.filter(entry => entry.kind === "cockpit"), "counted while it runs").toHaveLength(1);
+    await s.hold();
+    expect((await s.health()).inFlight?.filter(entry => entry.kind === "cockpit"), "and still, once the hold has begun").toHaveLength(1);
+    release();
+    const done = await answered;
+    expectContract<CommandResult>("CommandResult", done.status, done.body);
+    expect((await s.health()).inFlight?.filter(entry => entry.kind === "cockpit"), "none after").toEqual([]);
+  });
+
+  it("reads, step-up and sign-out stay open while held", async () => {
+    const s = await startWithFleet();
+    await s.hold();
+    for (const path of ["/api/cockpit/workspace", "/api/cockpit/sidebar", "/api/cockpit/brief", "/api/cockpit/comments?kind=brief"]) {
+      expect((await readCockpit(s.hub, path, s.cookie)).status, path).toBe(200);
+    }
+    for (const path of ["/api/cockpit/auth/step-up", "/api/cockpit/auth/sign-out"]) {
+      const res = await post(s.hub, s.cookie, path, { state: "state-north-annex" });
+      expect(res.status, `${path} is not held`).not.toBe(503);
+    }
+  });
+
+  it("a relay write while held is -32053 with data.code unavailable; a subscribe still works", async () => {
+    const s = await startWithFleet();
+    await s.hold();
+    const socket = new WebSocket(s.hub.base.replace(/^http/, "ws") + "/api/cockpit/sessions", { headers: { cookie: `__Host-morndo=${s.cookie}`, origin: ORIGIN } });
+    const frames: Record<string, unknown>[] = [];
+    socket.on("message", data => { const bytes = Array.isArray(data) ? Buffer.concat(data) : data instanceof ArrayBuffer ? Buffer.from(data) : data; frames.push(JSON.parse(bytes.toString("utf8")) as Record<string, unknown>); });
+    await new Promise<void>((resolve, reject) => { socket.on("open", () => resolve()); socket.on("unexpected-response", (_req, res) => reject(new Error(`refused ${res.statusCode}`))); socket.on("error", reject); });
+    const call = (id: number, method: string, params: Record<string, unknown>) => socket.send(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
+    call(1, "initialize", { protocolVersion: "1.0", client: { name: "Morndo", version: "0.0.0-test" } });
+    await expect.poll(() => frames.find(f => f.id === 1)?.result, { timeout: 4000 }).toBeTruthy();
+    call(2, "session.send", { sessionId: SESSION, text: "Draft the note" });
+    await expect.poll(() => frames.find(f => f.id === 2), { timeout: 4000 }).toBeTruthy();
+    expect(frames.find(f => f.id === 2)?.error).toMatchObject({ code: -32053, data: { code: "unavailable" } });
+    expect(s.fleet.calls.filter(c => c.op === "session.send"), "nothing reached the host").toEqual([]);
+    call(3, "session.subscribe", { sessionId: SESSION });
+    await expect.poll(() => s.fleet.streams.length, { timeout: 4000 }).toBeGreaterThan(0);
+    s.fleet.streams.at(-1)?.onSnapshot({ session: { sessionId: SESSION, lastSeq: 1, state: "idle" }, items: [], pendingActions: [] });
+    await expect.poll(() => frames.find(f => f.id === 3), { timeout: 4000 }).toBeTruthy();
+    expect(frames.find(f => f.id === 3)).toMatchObject({ result: { mode: "snapshot" } });
+    socket.close();
+  });
+
+  it("comment commands while held are 503 unavailable, no longer internal", async () => {
+    const s = await startWithFleet();
+    await s.hold();
+    const res = await post(s.hub, s.cookie, "/api/cockpit/actions", command, { "idempotency-key": "hold-comment-1" });
+    expect(res.status).toBe(503);
+    expectApiError(503, res.body);
+    expect(res.body).toMatchObject({ code: "unavailable", title: "Unavailable" });
+    expect((res.body as { code: string }).code).not.toBe("internal");
   });
 });

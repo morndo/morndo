@@ -78,6 +78,7 @@ export type InProcessHub = {
 // `orphans`: the to do tasks the board frame flags as waiting for a lane the fleet no longer lists (B2; default none),
 // as the projector would flag them.
 export async function startInProcessHub(o: {
+  seed?: (dir: string) => void;
   limits?: Limits; heartbeatMs?: number; cockpitPingMs?: number; now?: () => number; observation?: ObservationService;
   // `passkeys`: the ceremony adapter (a test's own). Absent: the fake that accepts every ceremony.
   passkeys?: Passkeys;
@@ -126,6 +127,7 @@ export async function startInProcessHub(o: {
   const web = join(dir, "web");
   mkdirSync(web);
   writeFileSync(join(web, "200.html"), "<!doctype html><html><body>shell</body></html>");
+  o.seed?.(dir);
   const store = new Store(dir);
   // No identity required, so callers can differ by header; the gate itself is tested elsewhere.
   const config: Config = {

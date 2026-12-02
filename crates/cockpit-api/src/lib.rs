@@ -33,10 +33,11 @@ pub use access::{
     AccessGrant, AccessKind, AccessPerson, AccessView, Invitation, Member, MembersView,
     OtherTopicAccess,
 };
-pub use actor::{Actor, ActorKind};
+pub use actor::{Actor, ActorKind, PendingInvitation};
 pub use auth::{
-    AppLink, AppLinkCollect, AppLinkRequest, AppLinkState, AppLinkStatus, AppSignOut, AppStepUp,
-    AppStepUpRequest, AppToken, AppTokenRequest, SessionPolicy,
+    AppLink, AppLinkCollect, AppLinkIdentity, AppLinkRequest, AppLinkState, AppLinkStatus,
+    AppSheet, AppSheetRequest, AppSignOut, AppStepUp, AppStepUpRequest, AppToken, AppTokenRequest,
+    CodeChallengeMethod, HubIdentityProof, SessionPolicy, TlsKey, TlsKeyStatement,
 };
 pub use brief::{
     Artwork, BriefDecision, BriefTopic, BriefView, Burn, DraftsSummary, OutcomeKind,

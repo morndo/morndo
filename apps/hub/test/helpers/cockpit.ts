@@ -8,6 +8,7 @@ import type { MemoryBackend, MemoryPane } from "./fake-fleet.ts";
 import { localNode, memoryBackend } from "./fake-fleet.ts";
 import { TEST_NODE, TEST_SERVER, fleetRig, observationFor } from "./hub-mode.ts";
 import { startInProcessHub, type InProcessHub } from "../inprocess-hub.ts";
+import type { AlertsService } from "../../src/application/alerts-service.ts";
 import type { ObservationService } from "../../src/application/observation-service.ts";
 
 export const COCKPIT_ID = /^[a-z0-9][a-z0-9-]{0,199}$/;
@@ -36,7 +37,9 @@ export type RosterHub = {
   close(): Promise<void>;
 };
 
-export type OpenFeed = { ws: WebSocket; messages: string[]; pings: { n: number } };
+// `invalid` holds a line for every frame that is not a FeedEvent or a feed.reset, so a test that reads its frames can say
+// none was (S3: every feed frame a hub test sees is validated against the contract).
+export type OpenFeed = { ws: WebSocket; messages: string[]; pings: { n: number }; invalid: string[] };
 
 // Needs you, then working, then idle. Offline wins over all of them. The only words the roster has.
 export function wordOf(entry: { offline: boolean; needsYou: boolean; state: string }): string {
@@ -61,7 +64,7 @@ export function pane(backend: MemoryBackend, id: string): MemoryPane {
   return found;
 }
 
-// The hub has no person record of its own. me is the office name, or You when none is set.
+// The owner is the implicit first person. Their name is the office name, or You when none is set.
 export function expectOwner(actor: Actor, name: string): void {
   expect(actor).toMatchObject({
     id: "owner", name, shortName: "You", kind: "person",
@@ -70,7 +73,7 @@ export function expectOwner(actor: Actor, name: string): void {
   expect(actor.membershipState ?? null).toBeNull();
 }
 
-export async function startRosterHub(officeName: string | null = "North Annex"): Promise<RosterHub> {
+export async function startRosterHub(officeName: string | null = "North Annex", extra: { alerts?: AlertsService } = {}): Promise<RosterHub> {
   const online = memoryBackend({
     "%1": { name: "Alpha", cwd: "/work/alpha", screen: QUIET },
     "%2": { name: "alpha", cwd: "/work/alpha-lower", screen: QUIET },
@@ -93,7 +96,7 @@ export async function startRosterHub(officeName: string | null = "North Annex"):
     await rig.fleet.setStatus("edge", "offline");
     await observation.poll();
     assertRoster(observation);
-    const hub = await startInProcessHub({ observation, officeName });
+    const hub = await startInProcessHub({ observation, officeName, ...(extra.alerts ? { alerts: extra.alerts } : {}) });
     return {
       hub, observation, online, edge,
       close: async () => { try { await hub.close(); } finally { await rig.close(); } },
@@ -146,11 +149,21 @@ export function openFeed(hub: InProcessHub, path: string, cookie: string | null)
     const ws = new WebSocket(hub.base.replace(/^http/, "ws") + path, { headers });
     const messages: string[] = [];
     const pings = { n: 0 };
-    ws.on("message", data => { messages.push(frameText(data)); });
+    const invalid: string[] = [];
+    ws.on("message", data => {
+      const text = frameText(data);
+      messages.push(text);
+      let frame: unknown = null;
+      try { frame = JSON.parse(text) as unknown; } catch { invalid.push(`not JSON: ${text}`); return; }
+      const reset = validate("FeedResetSignal", frame);
+      if (reset.ok) return;
+      const event = validate("FeedEvent", frame);
+      if (!event.ok) invalid.push(`${text} (${event.errors.join("; ")})`);
+    });
     ws.on("ping", () => { pings.n += 1; });
     ws.on("unexpected-response", (_req, res) => { reject(new Error(`upgrade refused: ${res.statusCode}`)); });
     ws.on("error", () => {});
-    ws.on("open", () => resolve({ ws, messages, pings }));
+    ws.on("open", () => resolve({ ws, messages, pings, invalid }));
   });
 }
 
@@ -167,3 +180,10 @@ export async function waitUntil(ready: () => boolean, ms: number): Promise<void>
 }
 
 const frameText = (data: RawData) => (Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data as ArrayBuffer)).toString("utf8");
+
+// The rows of a table, or 0 while the table is not there (a test of what changed need not know the schema has it yet).
+export function rowsIn(hub: InProcessHub, table: string): number {
+  const found = hub.store.db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) as { n: number };
+  if (found.n === 0) return 0;
+  return (hub.store.db.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n;
+}

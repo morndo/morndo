@@ -133,7 +133,8 @@ export async function start(
   // before anything runs; reads, the feed and the relay go on. DELETE ends it.
   let held = false;
   const heldWrite = (method: string, path: string) => method === "POST"
-    && (path === `${BASE}/actions` || path === `${BASE}/uploads` || path === `${BASE}/auth/token` || path === `${BASE}/auth/link` || path.startsWith(`${BASE}/auth/link/`));
+    && (path === `${BASE}/actions` || path === `${BASE}/uploads` || path === `${BASE}/auth/sheet` || path === `${BASE}/auth/token`
+      || path === `${BASE}/auth/link` || (path.startsWith(`${BASE}/auth/link/`) && !path.endsWith("/cancel")));
   const hubDate = () => new Date(Date.parse(now())).toUTCString();
   const refuseUpgrade = (socket: Duplex, problem: Problem["body"]) => {
     if (!validate("ApiError", problem).ok) { socket.destroy(); return; }
@@ -172,6 +173,7 @@ export async function start(
     res.setHeader("date", hubDate());
     void (async () => {
       requireLocal(req);
+      auth?.note(req);
       const url = parseUrl(req);
       if (url.pathname === "/__hold" && (req.method === "POST" || req.method === "DELETE")) {
         held = req.method === "POST";
@@ -285,6 +287,7 @@ export async function start(
   server.on("upgrade", (req, socket, head) => {
     try {
       requireLocal(req);
+      auth?.note(req);
       const url = parseUrl(req);
       const session = auth?.require(req);
       const route = matchRoute(url.pathname);

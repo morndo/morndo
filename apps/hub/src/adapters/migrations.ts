@@ -412,13 +412,260 @@ export const MIGRATIONS: readonly Migration[] = [
       if (!hasColumn(db, "manager_deliveries", "comment_target")) db.exec("ALTER TABLE manager_deliveries ADD COLUMN comment_target TEXT");
     },
   },
+  {
+    // The record (ADR-0047): one append-only line per change to a topic or a lane, and where each person last looked.
+    // Their text and samples are sealed values (record-seal.ts). The comment and delivery columns keep their names: sealed
+    // values are text, and a build that does not know the new tables ignores them. The guard that keeps the lines append-only
+    // is a trigger, which the additive lint does not allow in a migration: the Store makes it at every start (store.ts).
+    // `sealed` marks, per row, that its text is sealed (comments, their messages, pending deliveries): 0 by default, which an
+    // older build that inserts a row and does not know the column leaves in place, so every start seals what it finds at 0.
+    version: 36,
+    name: "the record: lines, seen marks, sealed comment text",
+    compat: "additive",
+    up: db => {
+      db.exec(`
+      CREATE TABLE IF NOT EXISTS record_entries (
+        seq INTEGER PRIMARY KEY,
+        id TEXT NOT NULL UNIQUE,
+        at INTEGER NOT NULL,
+        topic TEXT NOT NULL,
+        lane TEXT,
+        actor_kind TEXT NOT NULL CHECK (actor_kind IN ('person', 'agent')),
+        actor_id TEXT NOT NULL,
+        actor_name TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('topic.opened', 'topic.renamed', 'lane.filed', 'lane.moved', 'lane.stopped', 'lane.restarted',
+          'lane.removed', 'task.moved', 'access.granted', 'access.changed', 'access.ended', 'person.invited', 'person.joined')),
+        decision INTEGER NOT NULL DEFAULT 0,
+        sent_outside INTEGER NOT NULL DEFAULT 0,
+        undoable INTEGER NOT NULL DEFAULT 0,
+        undone INTEGER NOT NULL DEFAULT 0,
+        count INTEGER,
+        samples TEXT,
+        decision_id TEXT,
+        check_id TEXT,
+        text TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS record_entries_topic ON record_entries(topic, seq);
+      CREATE INDEX IF NOT EXISTS record_entries_lane ON record_entries(topic, lane, seq);
+      CREATE TABLE IF NOT EXISTS seen_marks (
+        person TEXT NOT NULL,
+        target TEXT NOT NULL,
+        at INTEGER NOT NULL,
+        PRIMARY KEY (person, target)
+      );
+    `);
+      for (const table of ["cockpit_comments", "cockpit_comment_messages", "manager_deliveries"]) {
+        if (!hasColumn(db, table, "sealed")) db.exec(`ALTER TABLE ${table} ADD COLUMN sealed INTEGER NOT NULL DEFAULT 0`);
+      }
+    },
+  },
+  {
+    // The answer a cockpit command gave for a key (ADR-0048, H3), kept per person for a day: the same key and body answer
+    // the stored result, another body is refused. `placed` is a lane.file whose create is in doubt: the node it went to and
+    // what it asked, so a retry after a restart asks that node again. The answer and `placed` are sealed values (record-seal.ts);
+    // `fingerprint` is a keyed digest of the body, never a plain hash of the ask. A release that does not know the table ignores it.
+    version: 37,
+    name: "cockpit commands: stored answers per person and key",
+    compat: "additive",
+    up: db => db.exec(`
+      CREATE TABLE IF NOT EXISTS cockpit_commands (
+        person TEXT NOT NULL,
+        key TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('placed', 'done')),
+        node TEXT,
+        placed TEXT,
+        result TEXT,
+        status INTEGER,
+        at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        PRIMARY KEY (person, key)
+      );
+      CREATE INDEX IF NOT EXISTS cockpit_commands_expiry ON cockpit_commands(expires_at);
+    `),
+  },
+  {
+    version: 38,
+    name: "topics and their module",
+    compat: "additive",
+    up: db => db.exec(`
+      CREATE TABLE IF NOT EXISTS topics (
+        id TEXT PRIMARY KEY NOT NULL,
+        module TEXT NOT NULL CHECK (module IN ('gtm', 'dev')),
+        kind TEXT NOT NULL CHECK ((module = 'gtm' AND kind = 'topic') OR (module = 'dev' AND kind = 'project')),
+        name TEXT NOT NULL,
+        icon TEXT NOT NULL,
+        intro TEXT NOT NULL,
+        open INTEGER NOT NULL CHECK (open IN (0, 1)),
+        created_at INTEGER NOT NULL,
+        created_by TEXT NOT NULL,
+        created_by_kind TEXT NOT NULL CHECK (created_by_kind IN ('person', 'agent')),
+        renamed_at INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS topics_module ON topics (module, created_at, id);
+    `),
+  },
+  {
+    // A reader's own view state (ADR-0050, H39): preferences per person ('' scope), a layout per device ('device:<id>') and the
+    // pins' first use per module ('module:<id>'); the pins in the order chosen, and the pages last opened, per person and module.
+    // A release that does not know the tables ignores them and shows the defaults.
+    version: 39,
+    name: "preferences: per person, device and module; pins; recent pages",
+    compat: "additive",
+    up: db => db.exec(`
+      CREATE TABLE IF NOT EXISTS cockpit_prefs (
+        person TEXT NOT NULL,
+        scope TEXT NOT NULL,
+        key TEXT NOT NULL,
+        value TEXT NOT NULL,
+        PRIMARY KEY (person, scope, key)
+      );
+      CREATE TABLE IF NOT EXISTS cockpit_pins (
+        person TEXT NOT NULL,
+        module TEXT NOT NULL CHECK (module IN ('gtm', 'dev')),
+        pin_id TEXT NOT NULL,
+        position INTEGER NOT NULL,
+        PRIMARY KEY (person, module, pin_id)
+      );
+      CREATE TABLE IF NOT EXISTS cockpit_recent (
+        person TEXT NOT NULL,
+        module TEXT NOT NULL CHECK (module IN ('gtm', 'dev')),
+        kind TEXT NOT NULL,
+        target_id TEXT NOT NULL,
+        at INTEGER NOT NULL,
+        PRIMARY KEY (person, module, kind, target_id)
+      );
+    `),
+  },
+  {
+    version: 40,
+    name: "people: persons, invitations, and whose each device is",
+    compat: "breaking",
+    up: db => {
+      db.exec(`
+        CREATE TABLE people (
+          id TEXT PRIMARY KEY NOT NULL,
+          name TEXT NOT NULL,
+          short_name TEXT NOT NULL,
+          email TEXT,
+          role TEXT,
+          state TEXT NOT NULL CHECK (state IN ('invited', 'active', 'removed')),
+          invited_at INTEGER NOT NULL,
+          joined_at INTEGER,
+          removed_at INTEGER,
+          invited_by TEXT NOT NULL
+        );
+        CREATE TABLE invitations (
+          id TEXT PRIMARY KEY NOT NULL,
+          person_id TEXT NOT NULL REFERENCES people(id),
+          token_id TEXT NOT NULL UNIQUE,
+          code_hash TEXT NOT NULL,
+          topic_id TEXT,
+          invited_at INTEGER NOT NULL,
+          withdrawn_at INTEGER
+        );
+        CREATE INDEX invitations_person ON invitations (person_id);
+        ALTER TABLE endpoints ADD COLUMN person_id TEXT REFERENCES people(id);
+        ALTER TABLE pairing_tokens ADD COLUMN person_id TEXT REFERENCES people(id);
+        CREATE INDEX endpoints_person ON endpoints (person_id, revoked_at);
+        CREATE INDEX pairing_tokens_person ON pairing_tokens (person_id, redeemed_at);
+      `);
+    },
+  },
+  {
+    version: 41,
+    name: "lanes as records: topic, lead, what was asked",
+    compat: "additive",
+    up: db => db.exec(`
+      CREATE TABLE lane_records (
+        identity TEXT PRIMARY KEY NOT NULL,
+        history_id TEXT UNIQUE,
+        cockpit_id TEXT,
+        topic TEXT REFERENCES topics(id),
+        module TEXT NOT NULL CHECK (module IN ('gtm', 'dev')),
+        lead_kind TEXT CHECK (lead_kind IN ('person', 'agent')),
+        lead_id TEXT,
+        asked TEXT,
+        source TEXT,
+        filed_by TEXT,
+        filed_at INTEGER,
+        closed_at INTEGER
+      );
+
+      CREATE INDEX lane_records_cockpit ON lane_records(cockpit_id, topic);
+
+      -- Old placements contain only a topic and the same stable lane identity. Filing and its actor are unknown.
+      INSERT INTO lane_records (identity, topic, module)
+      SELECT substr(s.key, length('cockpit:placement:') + 1), t.id, t.module
+      FROM settings s
+      JOIN topics t ON t.id = CASE WHEN json_valid(s.value) THEN json_extract(s.value, '$') END
+      WHERE s.key GLOB 'cockpit:placement:session:?*' OR s.key GLOB 'cockpit:placement:window:?*';
+
+      DELETE FROM settings
+      WHERE key GLOB 'cockpit:placement:session:?*' OR key GLOB 'cockpit:placement:window:?*';
+    `),
+  },
+  {
+    version: 42,
+    name: "topic access: grants per person and topic",
+    compat: "additive",
+    // What a member may do in each topic (H20): all, view or none. The previous release ignores the table.
+    up: db => db.exec(`
+      CREATE TABLE topic_grants (
+        topic TEXT NOT NULL REFERENCES topics(id),
+        person TEXT NOT NULL REFERENCES people(id),
+        access TEXT NOT NULL CHECK (access IN ('all', 'view', 'none')),
+        granted_by TEXT NOT NULL,
+        granted_at INTEGER NOT NULL,
+        changed_at INTEGER NOT NULL,
+        PRIMARY KEY (topic, person)
+      );
+      CREATE INDEX topic_grants_person ON topic_grants (person);
+
+      -- A person invited to a topic from the console before this migration holds view of it, as an invitation from the
+      -- cockpit gives. A person who was removed, or an invitation that was withdrawn, holds nothing.
+      INSERT OR IGNORE INTO topic_grants (topic, person, access, granted_by, granted_at, changed_at)
+      SELECT i.topic_id, i.person_id, 'view', 'owner', i.invited_at, i.invited_at
+      FROM invitations i
+      JOIN people p ON p.id = i.person_id AND p.state <> 'removed'
+      JOIN topics t ON t.id = i.topic_id
+      WHERE i.withdrawn_at IS NULL;
+    `),
+  },
+  {
+    version: 43,
+    name: "a link request can sign in a Mac",
+    compat: "additive",
+    // The Mac's name and install id on the request it started (S8b, H23): a request with a name is the Mac's, and its
+    // approval signs that Mac in. The previous release reads link rows by name and ignores both columns.
+    up: db => {
+      if (!hasColumn(db, "link_requests", "app_device")) db.exec("ALTER TABLE link_requests ADD COLUMN app_device TEXT");
+      if (!hasColumn(db, "link_requests", "install_id")) db.exec("ALTER TABLE link_requests ADD COLUMN install_id TEXT");
+    },
+  },
+  {
+    version: 44,
+    name: "Mac link collections await first authenticated use",
+    compat: "additive",
+    up: db => db.exec(`
+      CREATE TABLE IF NOT EXISTS app_link_collections (
+        link_id TEXT PRIMARY KEY NOT NULL,
+        token_hash TEXT UNIQUE NOT NULL,
+        endpoint_id TEXT,
+        pending_until INTEGER,
+        CHECK ((endpoint_id IS NULL) = (pending_until IS NULL))
+      );
+      CREATE INDEX IF NOT EXISTS app_link_pending_expiry ON app_link_collections (pending_until)
+        WHERE pending_until IS NOT NULL;
+    `),
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;
 
 // Runs every migration newer than the database's user_version, in order, in one IMMEDIATE transaction that ends by
 // setting user_version and the floor. Throws DatabaseFromFuture, changing nothing, if the database's floor is above
-// this hub (§11.1). Every migration so far is additive, so the hub's floor is 0.
+// this hub (§11.1). Person-bound devices raise the floor because an older hub would read them as the owner's.
 export function migrate(db: Database.Database, migrations: readonly Migration[] = MIGRATIONS): { from: number; to: number } {
   return runMigrations(db, migrations, (found, known) => new DatabaseFromFuture(found, known));
 }

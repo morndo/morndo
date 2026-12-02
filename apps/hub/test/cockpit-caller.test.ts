@@ -46,7 +46,7 @@ describe("cockpit caller", () => {
   it("answers an unknown cockpit route as 404 ApiError", async () => {
     const started = await hub();
     const cookie = await signedCookie(started);
-    const got = await readCockpit(started, "/api/cockpit/manager", cookie);
+    const got = await readCockpit(started, "/api/cockpit/pulls", cookie);
     expect(got.status).toBe(404);
     expectApiError(404, got.body);
   });

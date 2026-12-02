@@ -1,37 +1,54 @@
-// HTTP for /api/cockpit/. The views are built in application/cockpit.ts. This file matches the path
+// HTTP for /api/cockpit/. The views are built in application/cockpit-views/. This file matches the path
 // and refuses what the hub does not do. The cockpit tests check the answer against the contract.
 import { hostname } from "node:os";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { mayCommand, type AccessPolicy, type RosterEntry } from "@morndo/domain";
-import type { SessionLaneListing } from "../application/ports.ts";
-import type { CommandOutcome } from "../application/session-commands.ts";
-import { commentPageFromQuery, isCommentCommand, validate, type CommentCommand, type ErrorCode } from "@morndo/cockpit-api";
-import type { Authenticated } from "../application/access-service.ts";
+import { commentPageFromQuery, type AccessView, type ErrorCode, type LaneView, type ManagerView, type MembersView, type SidebarView, type TopicView, type WorkspaceView } from "@morndo/cockpit-api";
+import { rightFor, type RightsReader, type RightsVerdict } from "@morndo/domain";
+import type { PersonSession } from "../application/access-service.ts";
+import { validDeviceId, type CockpitPrefs } from "../application/cockpit-prefs.ts";
 import type { CockpitComments } from "../application/cockpit-comments.ts";
+import type { CockpitRights } from "../application/cockpit-rights.ts";
+import type { Answer } from "../application/cockpit-commands.ts";
 import {
-  COCKPIT_CONTRACT_VERSION, briefView, cockpitLaneId, cockpitProblem, decisionsView, laneView, modelsView, officeNameOf, openAskCount, principalName, sidebarView, skillsView,
+  COCKPIT_CONTRACT_VERSION, briefView, cockpitProblem, decisionsView, modelsView, officeNameOf, openAskCount, skillsView,
   timeZoneOf, workspaceView,
 } from "../application/cockpit.ts";
+import type { workViews } from "../application/cockpit-views/work.ts";
+import { OWNER_ID } from "../application/cockpit-views/actors.ts";
+import { draftsView } from "../application/cockpit-views/lists.ts";
+import { settingsView } from "../application/cockpit-views/settings.ts";
 import { log } from "./log.ts";
 import { redactFeed } from "./view-redact.ts";
 
 export type CockpitHttp = {
-  caller: () => Authenticated | null;
+  caller: () => PersonSession | null;
   originOk: boolean;
-  policy: () => AccessPolicy;
   officeName: string | null;
   timeZone: () => unknown;
   now: () => number;
-  lanes: () => readonly RosterEntry[];
-  sessionOf: (id: string) => SessionLaneListing | null;
-  /** A session lane the roster does not show yet (one lane.file opened a moment ago), by its cockpit id. */
-  sessionLane?: (id: string) => { entry: RosterEntry; session: SessionLaneListing } | null;
-  managerWindow: string;
+  actor: (personId: string) => WorkspaceView["me"] | null;
+  /** The invitations this person holds and has not accepted: their own, and no one else's. */
+  invitations: (personId: string) => NonNullable<WorkspaceView["me"]["pendingInvitations"]>;
+  members: () => MembersView;
+  /** Who may read what (S9): the table's verdict for each view, from the caller's own grants. */
+  rights: CockpitRights;
+  /** A topic's sharing settings, for the owner. */
+  access: (topicId: string) => AccessView | null;
+  /** The person this caller is: their own. Their preferences, pins, recent pages and module are theirs alone. */
+  person: (who: PersonSession) => string;
+  /** The reader's own preferences, pins, recent pages and module (application/cockpit-prefs.ts). */
+  prefs: CockpitPrefs;
+  sidebar: (person: string) => SidebarView;
+  topic: (id: string, person: string) => TopicView | null;
+  history: ReturnType<typeof workViews>["history"];
+  manager: () => ManagerView;
+  /** A lane as `person` reads it: their own person is "You". */
+  lane: (id: string, person: string) => LaneView | null;
   asks: () => readonly { status: string }[];
   headers: Record<string, string>;
-  command: (body: Record<string, unknown>, key: string | null) => Promise<CommandOutcome>;
+  /** The command pipeline (application/cockpit-commands.ts): the body as read, the caller, the Idempotency-Key. */
+  command: (who: PersonSession, body: unknown, key: string | null) => Promise<Answer>;
   comments: CockpitComments;
-  commentWritesReady: () => boolean;
 };
 
 /** Answers a cockpit request. A command runs after this returns its promise, which settles when the answer is written, so
@@ -61,12 +78,14 @@ function serve(req: IncomingMessage, res: ServerResponse, path: string, http: Co
     refuse(res, http.headers, 401, "unauthorized", "Sign in again to open the cockpit.");
     return;
   }
+  const method = req.method ?? "GET";
+  const reader = http.rights.reader(http.person(who));
+  if (!reader) return refuse(res, http.headers, 401, "unauthorized", "Sign in again to open the cockpit.");
   const url = new URL(req.url ?? "/", "http://hub");
   if (url.searchParams.has("as")) {
-    refuse(res, http.headers, 400, "badRequest", "The hub has one principal and does not act as someone else.");
+    refuse(res, http.headers, 400, "badRequest", "The hub does not act as someone else.");
     return;
   }
-  const method = req.method ?? "GET";
   // A cookie is an ambient credential. A browser write from another origin must not ride it. GET stays open:
   // the Mac app sends no Origin, and /api checks Origin on a state change.
   if (method !== "GET" && method !== "HEAD" && !http.originOk) {
@@ -78,9 +97,13 @@ function serve(req: IncomingMessage, res: ServerResponse, path: string, http: Co
     refuse(res, http.headers, 404, "notFound", "No such cockpit route.");
     return;
   }
-  const place = officeNameOf(http.officeName, hostname());
-  const person = principalName(http.officeName);
+  const place = officeNameOf(http.officeName, who.person === OWNER_ID ? hostname() : "Morndo");
   const zone = timeZoneOf(http.timeZone());
+  // What only the owner reads: refused before any lookup, so a member learns nothing of what is there (H22 c).
+  if (reader.kind !== "owner" && (parts[0] === "comments" || (parts.length === 3 && parts[0] === "topics" && parts[2] === "access")
+    || (parts.length === 1 && OWNER_VIEWS.has(parts[0] ?? "")))) {
+    return refuse(res, http.headers, 403, "forbidden", "This is the owner's.");
+  }
   if (parts[0] === "comments" && parts.length <= 2) {
     if (method !== "GET" && method !== "HEAD") return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for comments.");
     const id = parts[1];
@@ -93,27 +116,78 @@ function serve(req: IncomingMessage, res: ServerResponse, path: string, http: Co
     if (!page) return refuse(res, http.headers, 400, "badRequest", "Choose a page for the comments.");
     return send(res, http.headers, 200, http.comments.list(page));
   }
-  if (parts.length === 1) return one(req, res, http, method, parts[0] ?? "", place, person, zone, who);
-  if (parts.length === 2) return two(res, http, method, parts[0] ?? "", parts[1] ?? "", person);
+  if (parts.length === 1) return one(req, res, http, method, parts[0] ?? "", place, zone, who, reader);
+  if (parts.length === 2) return two(res, http, method, parts[0] ?? "", parts[1] ?? "", http.person(who), reader);
+  if (parts.length === 3 && parts[0] === "topics" && parts[2] === "access") {
+    if (method !== "GET" && method !== "HEAD") return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for a topic's access.");
+    const view = http.access(parts[1]!);
+    return view ? send(res, http.headers, 200, view) : refuse(res, http.headers, 404, "notFound", "No topic with that id.");
+  }
+  if (parts.length === 3 && parts[0] === "topics" && parts[2] === "history") {
+    if (method !== "GET" && method !== "HEAD") return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for history.");
+    const rawLimit = url.searchParams.get("limit");
+    const cursor = url.searchParams.get("cursor");
+    if (rawLimit !== null && !/^\d+$/.test(rawLimit)) return refuse(res, http.headers, 400, "badRequest", "limit must be a whole number from 1 to 100.");
+    if (cursor !== null && !/^[a-zA-Z0-9_-]{1,24}$/.test(cursor)) return refuse(res, http.headers, 400, "badRequest", "This cursor is not one this history gave.");
+    const result = http.history(parts[1]!, http.person(who), {
+      ...(rawLimit === null ? {} : { limit: Number(rawLimit) }), cursor, laneId: url.searchParams.get("laneId"),
+    });
+    if (!result.ok) return refuse(res, http.headers, result.status, result.code, result.detail);
+    return send(res, http.headers, 200, result.page);
+  }
   refuse(res, http.headers, 404, "notFound", "No such cockpit route.");
 }
 
+// The views only the owner reads. A member is refused at the top of `serve`, and the owner meets the routes below (usage and pulls
+// are not routed by this hub yet: 404).
+const OWNER_VIEWS: ReadonlySet<string> = new Set(["members", "manager", "skills", "usage", "pulls"]);
+
 function one(
-  req: IncomingMessage, res: ServerResponse, http: CockpitHttp, method: string, head: string, place: string, person: string, zone: string,
-  who: Authenticated,
+  req: IncomingMessage, res: ServerResponse, http: CockpitHttp, method: string, head: string, place: string, zone: string,
+  who: PersonSession, reader: RightsReader,
 ): void | Promise<void> {
   const read = method === "GET" || method === "HEAD";
-  if (head === "workspace") {
-    if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for the workspace.");
-    return send(res, http.headers, 200, workspaceView({ officeName: place, ownerName: person, timezone: zone }));
+  if (head === "workspace" || head === "settings") {
+    if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", `Use GET for ${head === "workspace" ? "the workspace" : "settings"}.`);
+    // The layout of one device: `?deviceId=`, 1 to 200 characters. Without it, the reader's own default.
+    const query = new URL(req.url ?? "/", "http://hub").searchParams;
+    const device = query.get("deviceId");
+    if (device !== null && !validDeviceId(device)) return refuse(res, http.headers, 400, "badRequest", "The deviceId has 1 to 200 characters.");
+    const reader = http.person(who);
+    const prefs = http.prefs.preferences(reader, device);
+    const module = http.prefs.moduleOf(reader);
+    if (head === "settings") return send(res, http.headers, 200, settingsView(prefs, module));
+    const me = http.actor(reader);
+    if (!me) return refuse(res, http.headers, 401, "unauthorized", "Sign in again to open the cockpit.");
+    const pending = http.invitations(reader);
+    return send(res, http.headers, 200, workspaceView({ officeName: place, me: pending.length === 0 ? me : { ...me, pendingInvitations: pending }, timezone: zone, module, prefs }));
+  }
+  if (head === "members") {
+    if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for members.");
+    return send(res, http.headers, 200, http.members());
+  }
+  if (head === "recent") {
+    if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for recent pages.");
+    return send(res, http.headers, 200, http.prefs.recent(http.person(who)));
   }
   if (head === "sidebar") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for the sidebar.");
-    return send(res, http.headers, 200, sidebarView(http.lanes(), http.managerWindow, id => http.sessionOf(id)));
+    return send(res, http.headers, 200, http.sidebar(http.person(who)));
+  }
+  if (head === "manager") {
+    if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for the Manager.");
+    return send(res, http.headers, 200, http.manager());
+  }
+  if (head === "drafts") {
+    if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for drafts.");
+    return send(res, http.headers, 200, draftsView());
   }
   if (head === "brief") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for the brief.");
-    return send(res, http.headers, 200, briefView(openAskCount(http.asks()), http.now()));
+    // Decisions are the owner's until their own slice (H24): a member's brief has nothing waiting.
+    // Nothing waits for a member, and the owner's longer line sends them to the web, which a member's gate refuses.
+    const view = briefView(reader.kind === "owner" ? openAskCount(http.asks()) : 0, http.now());
+    return send(res, http.headers, 200, reader.kind === "owner" ? view : { ...view, lede: "Nothing waits for you." });
   }
   if (head === "decisions") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for decisions.");
@@ -129,25 +203,28 @@ function one(
   }
   if (head === "actions") {
     if (method !== "POST") return refuse(res, http.headers, 405, "methodNotAllowed", "Use POST for a command.");
-    if (!mayCommand(who.session, http.now(), http.policy())) {
-      req.resume();
-      return refuse(res, http.headers, 403, "step_up_required", "This command needs a fresh passkey.");
-    }
     return runAction(req, res, http, who);
   }
   refuse(res, http.headers, 404, "notFound", "No such cockpit route.");
 }
 
-function two(res: ServerResponse, http: CockpitHttp, method: string, head: string, id: string, office: string): void {
+function two(res: ServerResponse, http: CockpitHttp, method: string, head: string, id: string, person: string, reader: RightsReader): void {
   const read = method === "GET" || method === "HEAD";
   if (head === "lanes") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for a lane.");
-    const lane = http.lanes().find(entry => cockpitLaneId(entry.id) === id);
-    if (lane) return send(res, http.headers, 200, laneView(lane, office, http.sessionOf(lane.id)));
-    // A lane lane.file opened is served before the next poll puts it on the roster (round 07).
-    const filed = http.sessionLane?.(id) ?? null;
-    if (filed) return send(res, http.headers, 200, laneView(filed.entry, office, filed.session));
+    // A lane in a topic is read by who holds all of it; one in none is the owner's. A lane the reader has no role on is not found.
+    const held = http.rights.lane(person, id);
+    const verdict = rightFor(reader, held.role, held.topic === null ? "lane.unplaced" : "lane.placed");
+    if (verdict !== "full") return refused(res, http, verdict, "lane");
+    const lane = http.lane(id, person);
+    if (lane) return send(res, http.headers, 200, lane);
     return refuse(res, http.headers, 404, "notFound", "No lane with that id.");
+  }
+  if (head === "topics") {
+    if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for a topic.");
+    const topic = http.topic(id, person);
+    if (topic) return send(res, http.headers, 200, topic);
+    return refuse(res, http.headers, 404, "notFound", "No topic with that id.");
   }
   if (head === "decisions") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for a decision.");
@@ -158,6 +235,12 @@ function two(res: ServerResponse, http: CockpitHttp, method: string, head: strin
     return refuse(res, http.headers, 404, "notFound", "No thread with that id.");
   }
   refuse(res, http.headers, 404, "notFound", "No such cockpit route.");
+}
+
+// A verdict that is not the whole view: not found for what the reader has no role on, forbidden for what they may read and not use.
+function refused(res: ServerResponse, http: CockpitHttp, verdict: RightsVerdict, what: string): void {
+  if (verdict === "notFound") return refuse(res, http.headers, 404, "notFound", `No ${what} with that id.`);
+  return refuse(res, http.headers, 403, "forbidden", "This is outside this reader's access.");
 }
 
 function segmentsOf(path: string): string[] | null {
@@ -174,9 +257,9 @@ function segmentsOf(path: string): string[] | null {
   return decoded;
 }
 
-const SESSION_COMMANDS = new Set(["lane.file", "lane.act", "lane.undoFile"]);
-
-async function runAction(req: IncomingMessage, res: ServerResponse, http: CockpitHttp, who: Authenticated): Promise<void> {
+// The body is read here, and everything after it is the pipeline's: validation, the hold, the passkey, idempotency, rights,
+// the effect (application/cockpit-commands.ts). A command is read before any of those, so a refusal is answered in full.
+async function runAction(req: IncomingMessage, res: ServerResponse, http: CockpitHttp, who: PersonSession): Promise<void> {
   try {
     const read = await readJson(req);
     if (!read.ok) {
@@ -185,35 +268,12 @@ async function runAction(req: IncomingMessage, res: ServerResponse, http: Cockpi
       refuse(res, read.status === 413 ? { ...http.headers, Connection: "close" } : http.headers, read.status, read.code, read.detail);
       return;
     }
-    const body = read.value;
-    const type = isRecord(body) && typeof body.type === "string" ? body.type : "";
-    const key = headerText(req, "idempotency-key");
-    if (isCommentCommand(type)) {
-      if (!http.commentWritesReady()) return refuse(res, { ...http.headers, "Retry-After": "1" }, 503, "unavailable", "The hub is updating.");
-      const command = validate<CommentCommand>("Command", body);
-      if (!command.ok) {
-        return refuse(res, http.headers, 400, "badRequest", "The comment command is invalid.");
-      }
-      const result = http.comments.command(command.value, key, who);
-      if (!result.ok) return refuse(res, http.headers, result.status, result.code, result.detail);
-      return send(res, http.headers, 200, { ok: true, comment: result.comment, events: [], receipt: null, laneId: null, message: null });
-    }
-    if (!SESSION_COMMANDS.has(type)) {
-      refuse(res, http.headers, 400, "badRequest", "The hub does not carry out cockpit commands yet.");
-      return;
-    }
-    const done = await http.command(body as Record<string, unknown>, key);
-    // The contract's CommandResult (R7a). lane.file names the lane it opened; the hub keeps no receipt or events here.
-    if (done.ok) send(res, http.headers, 200, { receipt: null, ok: true, events: [], laneId: done.laneId, message: null });
-    else refuse(res, http.headers, done.status, done.code, done.detail);
+    const answer = await http.command(who, read.value, headerText(req, "idempotency-key"));
+    write(res, { ...http.headers, ...answer.headers }, answer.status, answer.body);
   } catch (error) {
     log.error("cockpit command failed", error);
     if (!res.headersSent) refuse(res, http.headers, 500, "internal", "The cockpit could not finish the request.");
   }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function headerText(req: IncomingMessage, name: string): string | null {

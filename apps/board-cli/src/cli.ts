@@ -18,6 +18,11 @@ export type Io = {
 export type Env = { MORNDO_HUB?: string | undefined; MORNDO_AGENT_TOKEN?: string | undefined; MORNDO_LANE?: string | undefined };
 
 export const HELP = `morndo-board: the team's board, for the manager and the lanes.
+  morndo-board topic add <name> [--module dev|gtm] [--icon <icon>] [--intro <text>]
+  morndo-board topic rename <id> <name> [--icon <icon>] [--intro <text>]
+  morndo-board topic list [--module dev|gtm]
+  morndo-board topic place <lane> <topic-id>
+
 
   list [--mine] [--status S] [--json]   the board (In progress, Blocked, In review, To do, Backlog, Done this week)
   show T-12 [--json]                    one task with its history and comments
@@ -353,6 +358,36 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
     };
 
     switch (cmd) {
+      case "topic": {
+        const [action, first, second] = rest;
+        const module = text("module");
+        const usage = 'usage: morndo-board topic add <name> | rename <id> <name> | list | place <lane> <topic-id>';
+        const options = action === "add" ? ["module", "icon", "intro"]
+          : action === "rename" ? ["icon", "intro"] : action === "list" ? ["module"] : [];
+        if (Object.entries(flags).some(([key, value]) => key !== "json" && (!options.includes(key) || typeof value !== "string"))) throw new Usage(usage);
+        if (module !== undefined && module !== "dev" && module !== "gtm") throw new Usage("choose --module dev or gtm");
+        const fields = Object.fromEntries(options.flatMap(key => flags[key] === undefined ? [] : [[key, flags[key]]]));
+        if (action === "list" && rest.length === 1) {
+          const data = await call("GET", `/api/agent/topics${module === undefined ? "" : `?module=${module}`}`);
+          if (asJson) io.out(JSON.stringify(data));
+          else {
+            const topics = data.topics as { id: string; module: string; name: string }[];
+            for (const topic of topics) io.out(`${topic.id}  ${topic.module}  ${topic.name}`);
+            if (!topics.length) io.out("No topics.");
+          }
+          return 0;
+        }
+        let data: Record<string, unknown>;
+        if (action === "add" && first && rest.length === 2) {
+          data = await call("POST", "/api/agent/topics", { ...fields, name: first });
+        } else if (action === "rename" && first && second && rest.length === 3) {
+          data = await call("POST", `/api/agent/topics/${encodeURIComponent(first)}`, { ...fields, name: second });
+        } else if (action === "place" && first && second && rest.length === 3) {
+          data = await call("POST", `/api/agent/lanes/${encodeURIComponent(first)}/topic`, { topicId: second });
+        } else throw new Usage(usage);
+        io.out(asJson ? JSON.stringify(data) : String(data.id));
+        return 0;
+      }
       case "whoami": {
         const d = await call("GET", "/api/agent/whoami");
         if (asJson) { io.out(JSON.stringify(d)); return 0; }

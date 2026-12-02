@@ -87,7 +87,21 @@ const MESSAGES: Record<string, string> = {
   InvalidStateError: "This device already has a Morndo passkey. Unlock with it instead.",
 };
 
-export function explain(e: unknown): string {
+// What an invitee is told when their invitation fails: they have no signed-in device and no console, so every way out is
+// to ask the person who invited them.
+const INVITATION_MESSAGES: Record<string, string> = {
+  expired: "This invitation expired or was replaced. Ask the person who invited you for a new one.",
+  used: "This invitation was already used. Ask the person who invited you for a new one.",
+  unknown_token: "The hub doesn't know this invitation. Ask the person who invited you for a new one.",
+  wrong_code: "That code does not match. Check the code you were given, and ask the person who invited you for a new invitation: this one has ended.",
+};
+
+// `invitation`: the page is for an invitation (its link says so, or it showed one).
+export function explain(e: unknown, o: { invitation?: boolean } = {}): string {
+  if (e instanceof ApiError && o.invitation === true) {
+    const invited = INVITATION_MESSAGES[e.code];
+    if (invited) return invited;
+  }
   if (e instanceof ApiError && e.code === "rate_limited") {
     const s = e.retryAfterMs === null ? null : Math.max(1, Math.ceil(e.retryAfterMs / 1000));
     return s === null ? "Too many attempts. Wait a moment, then try again." : `Too many attempts. Try again in ${s} second${s === 1 ? "" : "s"}.`;

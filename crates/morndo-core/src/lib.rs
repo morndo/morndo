@@ -8,6 +8,8 @@ mod backoff;
 mod client;
 mod error;
 mod feed;
+mod link;
+mod pin;
 mod session_relay;
 mod socket;
 pub mod unavailable;
@@ -17,9 +19,11 @@ pub use auth::{
     generate_pkce_verifier, hub_auth_error, pkce_s256_challenge,
 };
 pub use backoff::Backoff;
-pub use client::HubClient;
+pub use client::{HubClient, SheetPage};
 pub use error::HubError;
 pub use feed::{ConnectionState, FeedListener};
+pub use link::{LinkError, LinkSignIn, LinkSignedIn};
+pub use pin::HubPin;
 pub use session_relay::{SessionRelay, SessionRelayError, SessionRelayListener};
 
 uniffi::setup_scaffolding!();

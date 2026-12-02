@@ -1,6 +1,7 @@
 // Access context: which devices speak for the principal (docs/domain.md, "Access"). Modeled on Signal's linked devices.
 // Pure: secrets arrive already hashed, passkey checks arrive as facts ("user verified, counter n"), time arrives as `now`.
 
+import { INVITATION_TTL_MS, personMaySignIn, type PersonState } from "./people.ts";
 import { err, ok, type EndpointId, type PairingTokenId, type Result, type SessionId } from "./shared.ts";
 
 export const PAIRING_TOKEN_TTL_MS = 10 * 60_000;        // AC1: Signal's link token also lasts 10 minutes
@@ -32,6 +33,8 @@ export type Issuer = { kind: "console" } | { kind: "endpoint"; endpointId: Endpo
 
 export type PairingToken = {
   id: PairingTokenId;
+  personId?: string;
+  codeHash?: string;
   secretHash: string;                                    // the secret itself never enters the domain
   issuedBy: Issuer;
   code: string | null;                                   // AC10: six digits the redeeming device must type (amendment 11)
@@ -50,6 +53,7 @@ export type PasskeyCredential = {
 
 export type Endpoint = {
   id: EndpointId;
+  personId?: string;
   name: string;
   /** Absent on a phone, the device the passkey was registered on. "app" reuses that passkey for the Mac. */
   kind?: "phone" | "app";
@@ -96,10 +100,11 @@ export type AccessEvent =
 
 export const isActive = (e: Endpoint) => e.revokedAt === null;
 
-export function issuePairingToken(p: { id: PairingTokenId; secretHash: string; issuedBy: Issuer; code?: string | null; now: number }) {
+export function issuePairingToken(p: { id: PairingTokenId; secretHash: string; issuedBy: Issuer; code?: string | null; now: number; invitation?: { personId: string; codeHash: string } }) {
   const token: PairingToken = {
-    id: p.id, secretHash: p.secretHash, issuedBy: p.issuedBy, code: p.code ?? null, issuedAt: p.now,
-    expiresAt: p.now + PAIRING_TOKEN_TTL_MS, redeemedAt: null, redeemedBy: null,
+    id: p.id, secretHash: p.secretHash, issuedBy: p.issuedBy, code: p.invitation ? null : p.code ?? null, issuedAt: p.now,
+    ...p.invitation,
+    expiresAt: p.now + (p.invitation ? INVITATION_TTL_MS : PAIRING_TOKEN_TTL_MS), redeemedAt: null, redeemedBy: null,
   };
   const event: AccessEvent = { type: "PairingTokenIssued", tokenId: p.id, issuedBy: p.issuedBy, at: p.now };
   return { token, events: [event] };
@@ -109,7 +114,7 @@ export type TokenProblem = "expired" | "used";
 
 export function tokenProblem(token: PairingToken, now: number): TokenProblem | null {
   if (token.redeemedAt !== null) return "used";
-  if (now >= token.expiresAt) return "expired";
+  if (token.expiresAt <= token.issuedAt || now >= token.expiresAt) return "expired";
   return null;
 }
 
@@ -123,17 +128,20 @@ export function pairEndpoint(p: {
   name: string;
   credential: PasskeyCredential;
   userVerified: boolean;
+  presentedCodeHash?: string;
   typedCode: string | null;                                // what the new device typed for a token with a code
   now: number;
 }): Result<{ endpoint: Endpoint; token: PairingToken; events: AccessEvent[] }, PairingRefusal> {
   const problem = tokenProblem(p.token, p.now);
   if (problem) return err(problem);
+  if (p.token.personId !== undefined && (!p.token.codeHash || p.presentedCodeHash !== p.token.codeHash)) return err("wrong_code");
   if (p.token.code !== null && p.typedCode !== p.token.code) return err("wrong_code");   // amendment 11: the link alone isn't enough
   if (p.activeEndpoints >= MAX_ACTIVE_ENDPOINTS) return err("too_many_endpoints");
   if (!p.userVerified) return err("no_user_verification");
   const endpoint: Endpoint = {
     id: p.id, name: p.name.trim().slice(0, 40) || "Device", credential: p.credential,
     pairedAt: p.now, pairedWith: p.token.id, lastSeenAt: p.now, revokedAt: null,
+    ...(p.token.personId === undefined ? {} : { personId: p.token.personId }),
   };
   const token: PairingToken = { ...p.token, redeemedAt: p.now, redeemedBy: p.id };
   return ok({ endpoint, token, events: [{ type: "EndpointPaired", endpointId: p.id, name: endpoint.name, tokenId: token.id, issuedBy: token.issuedBy, at: p.now }] });
@@ -160,9 +168,10 @@ export function startSession(p: {
   endpoint: Endpoint;
   id: SessionId;
   proof: SessionProof;
+  personState?: PersonState | undefined;
   now: number;
 }): Result<{ session: Session; endpoint: Endpoint; events: AccessEvent[] }, SessionRefusal> {
-  if (!isActive(p.endpoint)) return err("revoked");
+  if (!isActive(p.endpoint) || !personMaySignIn(p.endpoint.personId, p.personState)) return err("revoked");
   let endpoint: Endpoint = { ...p.endpoint, lastSeenAt: p.now };
   if (p.proof.kind === "assertion") {
     if (!p.proof.userVerified) return err("no_user_verification");
@@ -172,7 +181,7 @@ export function startSession(p: {
     return err("stale_pairing");
   }
   // verifiedAt 0: no user verification yet counts for Commands (AC12).
-  const verifiedAt = p.proof.kind === "pairing" && p.proof.issuedBy.kind !== "console" ? 0 : p.now;
+  const verifiedAt = p.proof.kind === "pairing" && (p.proof.issuedBy.kind !== "console" || p.endpoint.personId !== undefined) ? 0 : p.now;
   const session: Session = { id: p.id, endpointId: p.endpoint.id, startedAt: p.now, lastSeenAt: p.now, verifiedAt, endedAt: null, endReason: null };
   return ok({ session, endpoint, events: [{ type: "SessionStarted", sessionId: p.id, endpointId: p.endpoint.id, at: p.now }] });
 }

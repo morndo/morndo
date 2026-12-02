@@ -48,7 +48,7 @@
    - Each migration is `additive` or `breaking`. A database's floor is its highest breaking migration.
    - An older version opens a newer database whose floor it knows, and refuses one it doesn't (exit 78, as today).
    - Every database that will migrate is backed up first with SQLite's online backup API [U20]. A Backup is restored only when the floor requires it.
-   - While a rollback could still restore, every write it would drop is held: refused with a 503 that the web app's outbox retries (RL9).
+   - While a rollback could still restore, every write it would drop is held: refused with a 503 that the web app's outbox retries (RL9). (Amended by [ADR-0048](0048-cockpit-commands-on-the-hub.md), 2026-12-01: the cockpit's writes are on the list now: a command, an upload and a sign-in token or link answer 503 `unavailable` with `Retry-After: 1` while the hold names the hub, and a command already running is counted in flight until it ends.)
    - The hub's database gets a store id, as a node's has, so a restored hub answers a Command stamped with the old store as `uncertain` instead of typing it again. No clock decides it (RL10).
    - Revocations of devices, agent tokens and nodes also go to an append-only journal that each service applies at start, so a restore can't bring a revoked one back (RL10).
    - The connections store, which has no service to stop, takes additive migrations only.

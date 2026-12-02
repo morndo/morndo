@@ -24,6 +24,27 @@ final class SignInScript {
         .success(URL(string: "https://hub.example.test/step-up/app?flow=fixture-flow&state=\(state)")!)
     }
     var signOut: Result<Void, HubFailure> = .success(())
+    /// What the hub proves when this Mac asks for its identity before a sign-in.
+    var identity: Result<HubPin, SignInFailure> = .success(SignInFixtures.pin)
+    /// The page the hub answers a registration with, from the registered state, when a test scripts one. By default the page
+    /// is the hub's own: its origin (the hub address the Mac registered with) and `/pair/app?flow=<id>`, the flow only.
+    var sheetPage: ((String) -> Result<URL, SignInFailure>)?
+    /// A newer statement the core would hand back with the same key, or the pin it reports when none was handed to it.
+    var reported: HubPin?
+    /// What starting a link sign-in answers (S8b): a request the test then approves or ends, or a failure.
+    var linkStart: Result<Void, SignInFailure> = .success(())
+    /// How long starting a link takes (the hub's answer), and an identity check.
+    var linkDelay: Duration = .zero
+    var identityDelay: Duration = .zero
+    /// The link sign-ins this Mac started, in order.
+    private(set) var links: [ScriptedLink] = []
+
+    func startedLink(device: String, install: String) throws -> ScriptedLink {
+        try linkStart.get()
+        let link = ScriptedLink(device: device, install: install, number: links.count + 1)
+        links.append(link)
+        return link
+    }
 
     private(set) var made: [HubEndpoint] = []
     private(set) var hubs: [SignInHub] = []
@@ -31,6 +52,19 @@ final class SignInScript {
     var stepUps: [String] = []
     var signOuts = 0
     var keys: [String] = []
+    /// The pins this Mac handed the hub for each identity check (nil: none kept).
+    var identityChecks: [HubPin?] = []
+    /// What each registration of a sheet carried.
+    var registrations: [(challenge: String, state: String, device: String, install: String)] = []
+    /// What the hub was asked, in order: "identity", "sheet", "exchange".
+    var steps: [String] = []
+    /// Requests that would have carried the token: a read, a command or a feed, answered at all.
+    var sentWithToken = 0
+    /// The fingerprint the hub shows to a hub object made with a pin: another key than the pin's is the core's mismatch,
+    /// and nothing is sent. nil: not scripted (every key passes). A hub object made WITHOUT a pin takes whatever key
+    /// answers, as the core does on first use, and counts it in `sentUnpinned`: a token that went out unguarded.
+    var hubKey: String?
+    var sentUnpinned = 0
 
     func make(_ endpoint: HubEndpoint) -> any Hub {
         made.append(endpoint)
@@ -56,14 +90,31 @@ final class SignInHub: Hub, @unchecked Sendable {
         self.script = script
     }
 
+    /// What the core does before it sends anything that carries the token (S8a, H50).
+    private func guardKey() async throws {
+        guard endpoint.token != nil else { return }
+        let (key, shown) = await MainActor.run { (endpoint.pin?.fingerprint, script.hubKey) }
+        guard let shown else { return }
+        if let key {
+            if key != shown { throw HubFailure.identityMismatch(pinned: key, presented: shown) }
+        } else {
+            await MainActor.run { script.sentUnpinned += 1 }
+        }
+    }
+
     func get(_ path: String) async throws -> Data {
+        try await guardKey()
         let (failure, anonymous) = await MainActor.run { (script.readFailure, script.anonymousIsRefused && endpoint.token == nil) }
+        // A hub that did not prove its key gets nothing: the token stays where it is.
+        if case .identityMismatch? = failure { throw failure! }
         if anonymous { _ = try? await base.get(path); throw SignInFixtures.unauthorized }
         if let failure { _ = try? await base.get(path); throw failure }
+        if endpoint.token != nil { await MainActor.run { script.sentWithToken += 1 } }
         return try await base.get(path)
     }
 
     func act(_ command: Data, key: String) async throws -> Data {
+        try await guardKey()
         let failure = await MainActor.run { () -> HubFailure? in
             script.keys.append(key)
             return script.actFailures.isEmpty ? nil : script.actFailures.removeFirst()
@@ -78,10 +129,50 @@ final class SignInHub: Hub, @unchecked Sendable {
 
     func exchangeSignIn(code: String, verifier: String, device: String, install: String) async throws -> DeviceToken {
         let answer = await MainActor.run { () -> Result<String, SignInFailure> in
+            script.steps.append("exchange")
             script.exchanges.append((code, verifier, device, install))
             return script.exchange
         }
         return try DeviceToken(answer.get())
+    }
+
+    private let heldLock = NSLock()
+    private var held: HubPin?
+
+    func proveIdentity(pin: HubPin?) async throws -> HubPin {
+        let delay = await MainActor.run { script.identityDelay }
+        if delay > .zero { try await Task.sleep(for: delay) }
+        let answer = await MainActor.run { () -> Result<HubPin, SignInFailure> in
+            script.steps.append("identity")
+            script.identityChecks.append(pin)
+            return script.identity
+        }
+        let proven = try answer.get()
+        heldLock.withLock { held = proven }
+        return proven
+    }
+
+    var hubPin: HubPin? {
+        // Read by the window, on the main actor.
+        let reported = MainActor.assumeIsolated { script.reported }
+        return reported ?? heldLock.withLock { held } ?? endpoint.pin
+    }
+
+    func startSheet(challenge: String, state: String, device: String, install: String) async throws -> URL {
+        let page = await MainActor.run { () -> Result<URL, SignInFailure> in
+            script.steps.append("sheet")
+            script.registrations.append((challenge, state, device, install))
+            if let scripted = script.sheetPage { return scripted(state) }
+            let origin = HubOrigin(endpoint.url)?.value ?? endpoint.url.absoluteString
+            return .success(URL(string: "\(origin)/pair/app?flow=fixture-flow-\(state)")!)
+        }
+        return try page.get()
+    }
+
+    func startLink(device: String, install: String) async throws -> any LinkAttempt {
+        let delay = await MainActor.run { script.linkDelay }
+        if delay > .zero { try await Task.sleep(for: delay) }
+        return try await MainActor.run { try script.startedLink(device: device, install: install) }
     }
 
     func startStepUp(state: String) async throws -> URL {
@@ -99,6 +190,7 @@ final class SignInHub: Hub, @unchecked Sendable {
     func clearToken() { clearLock.withLock { cleared += 1 } }
 
     func signOut() async throws {
+        try await guardKey()
         let answer = await MainActor.run { () -> Result<Void, HubFailure> in
             script.signOuts += 1
             return script.signOut
@@ -107,21 +199,85 @@ final class SignInHub: Hub, @unchecked Sendable {
     }
 }
 
+/// A link sign-in as a test plays it (S8b): its code and QR address are shown; the test approves it (with the token and the
+/// pin the core would hand over) or ends it as the hub does; closing or replacing it is the core's cancel, counted here.
+final class ScriptedLink: LinkAttempt, @unchecked Sendable {
+    let device: String
+    let install: String
+    let code = "135790"
+    let qrURL: String
+    let expiresAt = "2026-12-02T10:10:00Z"
+    private let lock = NSLock()
+    private var waiter: CheckedContinuation<LinkApproval, any Error>?
+    private var outcome: Result<LinkApproval, LinkFailure>?
+    private var asked = 0
+    private var cancelled = 0
+
+    init(device: String, install: String, number: Int) {
+        self.device = device
+        self.install = install
+        qrURL = "https://hub.example.test/link#r=fixture-link-\(number)&k=fixture-key"
+    }
+
+    /// How often the core was asked to end this request.
+    var cancels: Int { lock.withLock { cancelled } }
+    /// Whether the app is waiting for the approval now.
+    var collecting: Bool { lock.withLock { asked > 0 } }
+
+    func collect(pollEvery: Duration) async throws -> LinkApproval {
+        try await withCheckedThrowingContinuation { continuation in
+            let ready = lock.withLock { () -> Result<LinkApproval, LinkFailure>? in
+                asked += 1
+                if outcome == nil { waiter = continuation }
+                return outcome
+            }
+            if let ready { continuation.resume(with: ready.mapError { $0 as any Error }) }
+        }
+    }
+
+    func cancel() async {
+        lock.withLock { cancelled += 1 }
+        finish(.failure(.cancelled))
+    }
+
+    /// The approving device approved, and the hub proved the key it vouched for.
+    func approve(token: String = "fixture-token-phone", pin: HubPin) { finish(.success(LinkApproval(token: DeviceToken(token), pin: pin))) }
+
+    /// The request ended as the hub or the core says.
+    func end(_ failure: LinkFailure) { finish(.failure(failure)) }
+
+    private func finish(_ result: Result<LinkApproval, LinkFailure>) {
+        let waiting = lock.withLock { () -> CheckedContinuation<LinkApproval, any Error>? in
+            guard outcome == nil else { return nil }
+            outcome = result
+            defer { waiter = nil }
+            return waiter
+        }
+        waiting?.resume(with: result.mapError { $0 as any Error })
+    }
+}
+
 /// The system sheet as a test plays it: it records each page and answers what the test says.
 @MainActor
 final class ScriptedSheet: AuthSheet {
-    enum Reply { case callback, cancel, fail, otherState, otherHost }
+    enum Reply { case callback, cancel, fail, otherState, otherHost, pageCancelNoState, pageCancelOurState, pageCancelOtherState }
     var reply: Reply = .callback
     private(set) var presented: [URL] = []
 
     func present(_ url: URL, callbackScheme: String) async throws -> URL {
         presented.append(url)
-        let state = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "state" }?.value ?? ""
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         let stepUp = url.path().hasSuffix("/step-up/app")
+        // A sign-in's page carries only the flow, which the scripted hub made from the registered state.
+        let flow = items.first { $0.name == "flow" }?.value ?? ""
+        let state = stepUp ? (items.first { $0.name == "state" }?.value ?? "") : String(flow.dropFirst("fixture-flow-".count))
         switch reply {
         case .cancel: throw AuthSheetFailure.cancelled
         case .fail: throw AuthSheetFailure.failed
         case .otherState: return URL(string: stepUp ? "morndo://step-up?state=fixture-other" : "morndo://auth?code=fixture-code&state=fixture-other")!
+        case .pageCancelNoState: return URL(string: "morndo://auth?error=cancelled")!
+        case .pageCancelOurState: return URL(string: "morndo://auth?error=cancelled&state=\(state)")!
+        case .pageCancelOtherState: return URL(string: "morndo://auth?error=cancelled&state=fixture-other")!
         case .otherHost: return URL(string: "morndo://decision/d1?code=fixture-code&state=\(state)")!
         case .callback:
             return URL(string: stepUp ? "morndo://step-up?state=\(state)" : "morndo://auth?code=fixture-code&state=\(state)")!
@@ -140,6 +296,12 @@ enum SignInFixtures {
 
     static let unauthorized = HubFailure.http(status: 401, problem: problem("unauthorized", 401))
     static let stepUpRequired = HubFailure.http(status: 403, problem: problem("step_up_required", 403))
+
+    /// A pin as the core hands it out (the key, the statement and both signatures as the hub sent them; made up here).
+    static let pin = HubPin(publicKey: "fixture-key-one", fingerprint: String(repeating: "ab12", count: 16),
+                            statement: "fixture-statement-one", statementSignature: "fixture-signature-one")
+    /// Another hub's key: sixty-four hex digits that are not the pinned ones.
+    static let otherFingerprint = String(repeating: "cd34", count: 16)
 }
 
 @MainActor
@@ -241,31 +403,24 @@ enum KeychainProbe {
 // MARK: The sign-in request
 
 @MainActor struct SignInRequestTests {
-    @Test func thePageCarriesAFreshStateAnS256ChallengeThisMacsNameAndItsInstall() throws {
-        let request = try #require(SignInRequest.make(hub: SignInFixtures.hub, device: "Fixture Mac", install: "fixture-install"))
-        let other = try #require(SignInRequest.make(hub: SignInFixtures.hub, device: "Fixture Mac", install: "fixture-install"))
-        let parts = try #require(URLComponents(url: request.url, resolvingAgainstBaseURL: false))
-        let query = Dictionary(uniqueKeysWithValues: (parts.queryItems ?? []).map { ($0.name, $0.value ?? "") })
-        #expect(parts.scheme == "https" && parts.host == "hub.example.test" && parts.path == "/pair/app")
-        #expect(query["state"] == request.state)
-        #expect(query["code_challenge"] == pkceS256Challenge(verifier: request.verifier), "the challenge is S256 of this request's verifier")
-        #expect(query["code_challenge_method"] == "S256")
-        #expect(query["device"] == "Fixture Mac")
-        #expect(query["install"] == "fixture-install")
-        #expect(Set(query.keys) == ["state", "code_challenge", "code_challenge_method", "device", "install"], "nothing else, and never a token")
+    @Test func theRegistrationCarriesAFreshStateAnS256ChallengeThisMacsNameAndItsInstall() {
+        let request = SignInRequest.make(device: "Fixture Mac", install: "fixture-install")
+        let other = SignInRequest.make(device: "Fixture Mac", install: "fixture-install")
+        #expect(request.challenge == pkceS256Challenge(verifier: request.verifier), "the challenge is S256 of this request's verifier")
+        #expect(request.device == "Fixture Mac")
+        #expect(request.install == "fixture-install")
         #expect(request.state.count >= 43 && request.verifier.count >= 43)
         #expect(request.state != other.state && request.verifier != other.verifier, "each sign-in makes its own")
     }
 
-    @Test func aHubUnderAPathKeepsItAndALongNameIsCut() throws {
-        let request = try #require(SignInRequest.make(hub: URL(string: "https://hub.example.test/morndo/")!, device: String(repeating: "N", count: 120), install: "fixture-install"))
-        let parts = try #require(URLComponents(url: request.url, resolvingAgainstBaseURL: false))
-        #expect(parts.path == "/morndo/pair/app")
-        #expect(parts.queryItems?.first { $0.name == "device" }?.value?.count == 40, "the hub keeps 40 characters and refuses past 80")
+    @Test func aLongNameIsCutAndAnEmptyOneIsMac() {
+        let long = SignInRequest.make(device: String(repeating: "N", count: 120), install: "fixture-install")
+        #expect(long.device.count == 40, "the hub keeps 40 characters and refuses past 80")
+        #expect(SignInRequest.make(device: "  ", install: "fixture-install").device == "Mac")
     }
 
     @Test func aCallbackWhoseStateIsNotOursIsRefused() throws {
-        let request = try #require(SignInRequest.make(hub: SignInFixtures.hub, device: "Fixture Mac", install: "fixture-install"))
+        let request = SignInRequest.make(device: "Fixture Mac", install: "fixture-install")
         let ours = URL(string: "morndo://auth?code=fixture-code&state=\(request.state)")!
         #expect(request.code(from: ours) == "fixture-code")
         #expect(request.code(from: URL(string: "morndo://auth?code=fixture-code&state=fixture-other")!) == nil, "another state")
@@ -312,10 +467,13 @@ enum KeychainProbe {
         let page = try #require(sheet.presented.first)
         let query = Dictionary(uniqueKeysWithValues: (URLComponents(url: page, resolvingAgainstBaseURL: false)?.queryItems ?? []).map { ($0.name, $0.value ?? "") })
         #expect(page.host() == "hub.example.test" && page.path() == "/pair/app")
+        #expect(Set(query.keys) == ["flow"], "the page carries only the flow the hub registered")
+        let registration = try #require(script.registrations.first)
         let exchange = try #require(script.exchanges.first)
         #expect(exchange.code == "fixture-code")
-        #expect(pkceS256Challenge(verifier: exchange.verifier) == query["code_challenge"], "the exchange proves the page's challenge")
+        #expect(pkceS256Challenge(verifier: exchange.verifier) == registration.challenge, "the exchange proves the registered challenge")
         #expect(exchange.device == "Fixture Mac" && exchange.install == "fixture-install")
+        #expect(registration.device == "Fixture Mac" && registration.install == "fixture-install")
         #expect(script.made.contains { $0.token == nil }, "the exchange runs on a hub without a token")
         #expect(try await tokens.load(SignInFixtures.origin) == DeviceToken("fixture-token-one"), "kept in the token store")
         #expect(script.made.last?.token == DeviceToken("fixture-token-one"), "the hub is made again with the token")

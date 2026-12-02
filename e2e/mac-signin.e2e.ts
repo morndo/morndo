@@ -1,5 +1,7 @@
 // The Mac sign-in sheet and the step-up sheet, in the browser.
-// Headless Chromium, a virtual passkey with user verification, from the page to the morndo:// callback it opens.
+// Headless Chromium, a virtual passkey with user verification, from the page to the morndo:// callback it opens. The Mac
+// registers its sheet first (S8 amendment, H53), as the core does: no token, no Origin; the page's address carries only
+// the flow, and a page's own script cannot register one.
 // Run: npm run build && node e2e/mac-signin.e2e.ts
 // Screenshots go to $E2E_OUT (default: a temp dir). Exit code 0 only if every check passed.
 import { createHash, randomBytes } from "node:crypto";
@@ -37,12 +39,27 @@ try {
   const challenge = createHash("sha256").update(verifier).digest("base64url");
   const state = "state-north-annex";
   const device = "North Annex Mac";
-  const signIn = `${office.base}/pair/app?${new URLSearchParams({
-    state, code_challenge: challenge, code_challenge_method: "S256", device,
-  }).toString()}`;
+  const registration = JSON.stringify({ codeChallenge: challenge, codeChallengeMethod: "S256", state, deviceName: device });
+  // What the core sends (crates/morndo-core start_sheet): the page the hub answers, on this office's address.
+  const register = async () => {
+    const registered = await fetch(`${office.base}/api/cockpit/auth/sheet`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: registration,
+    });
+    assert(registered.status === 200, `the registration was ${registered.status}`);
+    const page = new URL(((await registered.json()) as { url: string }).url);
+    assert([...page.searchParams.keys()].join() === "flow", "the sheet's address carries more than its flow");
+    return `${office.base}${page.pathname}${page.search}`;
+  };
+
+  await run.check("a page's own script cannot register a sign-in: its POST carries an Origin and is refused", async () => {
+    const status = await paired.page.evaluate(async body => (await fetch("/api/cockpit/auth/sheet", {
+      method: "POST", headers: { "content-type": "application/json" }, body,
+    })).status, registration);
+    assert(status === 403, `a page's registration was ${status}`);
+  });
 
   await run.check("the sign-in page opens morndo://auth after the passkey", async () => {
-    await paired.page.goto(signIn);
+    await paired.page.goto(await register());
     await paired.page.getByRole("heading", { name: `Sign in Morndo for Mac on ${device}?` }).waitFor();
     const callback = await callbackOf(paired.page, "morndo://auth?", () => paired.page.getByRole("button", { name: "Sign in" }).click());
     assert(callback.searchParams.get("state") === state, "the callback did not echo the state");
@@ -72,7 +89,9 @@ try {
   });
 
   await run.check("Cancel on the sign-in page opens morndo://auth?error=cancelled", async () => {
-    await paired.page.goto(signIn);
+    // The first sign-in's code spent its registration: this is a new one, whose state comes back with its name.
+    await paired.page.goto(await register());
+    await paired.page.getByRole("heading", { name: `Sign in Morndo for Mac on ${device}?` }).waitFor();
     const callback = await callbackOf(paired.page, "morndo://auth?", () => paired.page.getByRole("button", { name: "Cancel" }).click());
     assert(callback.searchParams.get("error") === "cancelled", "Cancel did not say cancelled");
     assert(callback.searchParams.get("state") === state, "Cancel did not echo the state");

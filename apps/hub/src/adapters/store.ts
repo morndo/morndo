@@ -1,15 +1,19 @@
 // SQLite adapter for the Access context (ADR-0005). The domain never sees SQL; this maps rows to domain values.
 import Database from "better-sqlite3";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync, statSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { assertLocalDisk } from "@morndo/service-kit";
 import { log } from "./log.ts";
 import { migrate } from "./migrations.ts";
+import { foldPlacements } from "./placement-fold.ts";
+import { Keyring } from "./record-keys.ts";
+import { SealError, Sealer } from "./record-seal.ts";
+import { sealHead, sealMessage } from "./comment-seal.ts";
 import { FINAL_DELIVERY_STATES, type DeliveryState } from "@morndo/protocol";
 import {
   endpointId, pairingTokenId, sessionId, REF_STATES, START_RECORD_HOLD_MS, RECORD_CONFLICT_MS,
-  type AccessEvent, type AccountUsage, type BoardChanged, type DecisionBrief, type EnginesChanged, type EscalationAnswered, type Endpoint, type LinkRequest, type LinkState, type NotificationEvent, type PairingToken,
+  type AccessEvent, type AccountUsage, type BoardChanged, type DecisionBrief, type EnginesChanged, type EscalationAnswered, type Endpoint, type LinkRequest, type LinkState, type NotificationEvent, type PairingToken, type Person,
   type RefResult, type Session, type Task, type TaskEvent, type TaskStatus, type Transcription, type UpdateCommanded, type Upload, type MergeRecord,
   type SourceHealth, type UsageNotice, type SeatRecord, type WindowReading, type LaneRecord,
 } from "@morndo/domain";
@@ -25,7 +29,7 @@ export type BriefAudit = {
 export type SignInAudit = {
   type: "SignIn"; kind: string; node: string; runtime: string; account: string; id: string; phase: string; by: string; at: number;
 };
-export type AuditEvent = AccessEvent | NotificationEvent | (EscalationAnswered & { length?: number; digest?: string }) | EnginesChanged | BoardChanged | BriefAudit | UpdateCommanded | SignInAudit;
+export type AuditEvent = AccessEvent | NotificationEvent | (EscalationAnswered & { length?: number; digest?: string }) | EnginesChanged | BoardChanged | BriefAudit | UpdateCommanded | SignInAudit | PersonChange;
 
 export type BriefState = "draft" | "open" | "withdrawn" | "settled" | "expired" | "declined";
 // One version of a filed brief. A restate is the next row; the earlier JSON stays.
@@ -61,6 +65,12 @@ export type UsageWatchKind = "plan" | "threshold" | "cycle";
 export type UsageWatchRow = { account: string; kind: UsageWatchKind; key: string; body: unknown };
 
 type Row = Record<string, unknown>;
+export type StoredInvitation = { id: string; personId: string; tokenId: string; codeHash: string; topicId: string | null; invitedAt: number };
+// A person's pairing records the device it paired as a device pairing records it: the endpoint, its name and the token.
+type PersonChange =
+  | { type: "PersonInvited" | "PersonRemoved"; personId: string; at: number }
+  | { type: "PersonPaired"; personId: string; endpointId: string; name: string; tokenId: string; at: number };
+
 
 // A sends row, its state first (as Store.send returned it before `workerId` and `key` were added, so a failed assertion on
 // one still prints its state). `request`: "<endpoint>:<request id>" for an escalation answer, naming the endpoint whose
@@ -112,13 +122,24 @@ type ManagerDeliverySql = {
 };
 const managerRetry = (v: string | null | undefined): ManagerRetry | null =>
   v === "unstored" || v === "maybe" || v === "session" ? v : null;
-const managerDeliveryRow = (r: ManagerDeliverySql): ManagerDeliveryRow => ({
+// A delivery's text as the queue sends it: opened, and null when it cannot be (a key this hub does not have, a value that was
+// changed): never the notice, which must not be sent to anyone.
+const deliveryContext = (id: string) => ({ table: "manager_deliveries", row: id, column: "body" });
+function deliveryText(r: { delivery_id: string; body?: string | null }, seals: Sealer): string | null {
+  if (r.body == null) return null;
+  try { return seals.open(r.body, deliveryContext(r.delivery_id)); }
+  catch (e) { if (e instanceof SealError) return null; throw e; }
+}
+const managerDeliveryRow = (r: ManagerDeliverySql, seals: Sealer): ManagerDeliveryRow => ({
   deliveryId: r.delivery_id, kind: r.kind, escalationId: r.escalation_id, ask: r.ask, choice: r.choice, endpointId: r.endpoint_id,
   sessionId: r.session_id, requestId: r.request_id, queuedAt: r.queued_at, state: r.state, updatedAt: r.updated_at,
-  body: r.body ?? null, retry: managerRetry(r.retry), ttlMs: r.ttl_ms ?? null,
+  body: deliveryText(r, seals), retry: managerRetry(r.retry), ttlMs: r.ttl_ms ?? null,
   ...(r.comment_target != null ? { commentTarget: r.comment_target } : {}),
 });
 const OPEN_STATES = "('sending', 'queued', 'typed', 'held')";
+
+/** The Mac a link request signs in: its name, and its install id when it sent one. */
+export type LinkApp = { device: string; installId: string | null };
 
 const linkFrom = (r: Row): LinkRequest => ({
   id: r.id as string, secretHash: r.secret_hash as string, tokenSecretHash: r.token_secret_hash as string, code: r.code as string,
@@ -139,6 +160,27 @@ function fileIdentity(path: string): string {
 // The inode of a recorded identity ("<device>:<inode>"): the part compared.
 const inodeOf = (identity: string): string => identity.slice(identity.lastIndexOf(":") + 1);
 
+const SEALED_MARK = "record.sealed-earlier-rows";      // the one-time sealing of an earlier build's rows is done
+const VACUUM_DUE = "record.vacuum-due";                // text was blanked and the file is not yet rewritten, so free pages may hold it
+const KEY_IDS = "record.key-ids";                      // the ids of the keys the sealed values name
+const memory = new Map<string, Keyring>();
+function memoryKeys(dataDir: string): Keyring {
+  const at = resolve(dataDir);
+  let ring = memory.get(at);
+  if (!ring) { ring = Keyring.inMemory(); memory.set(at, ring); }
+  return ring;
+}
+
+/** The database was made by an unreleased build of the record (migration 36 without the `sealed` column). Said as one line. */
+export class UnreleasedRecordBuild extends Error {
+  readonly file: string;
+  constructor(file: string) {
+    super(`${file} was made by an unreleased build of the record (its chat tables lack the sealed mark): this hub will not guess at it. Start from a copy of the database made before that build ran.`);
+    this.name = "UnreleasedRecordBuild";
+    this.file = file;
+  }
+}
+
 export class Store {
   readonly db: Database.Database;
   // This database file's store (RL10, §11.5), as the row beside it holds it: renewed whenever the file's inode isn't
@@ -146,7 +188,17 @@ export class Store {
   // old one typed stay uncertain on the devices that saw it. Every API answer names it (Morndo-Store).
   readonly storeId: string;
 
-  constructor(dataDir: string) {
+  // Seals the record's text (ADR-0047). Without `keys` (tests, a tool that writes no text) the keys live in memory, shared by
+  // every Store of the same directory in this process; the hub's own start passes the keyring file.
+  readonly seals: Sealer;
+  // The keyring was missing while sealed text exists: this start made a new key, and the old text reads as sealed with a
+  // key this hub does not have until the old keyring is put back (H36).
+  readonly keyringLost: boolean;
+  /** Where the keyring is (null: the keys live in memory). */
+  readonly keyringPath: string | null;
+  readonly #keyIds = new Set<string>();                  // key ids this store knows are written to the settings row
+
+  constructor(dataDir: string, options: { keys?: Keyring } = {}) {
     assertLocalDisk(dataDir);                            // before anything is created: a missing dir is judged by its parent
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     const path = join(dataDir, "morndo.db");
@@ -158,13 +210,138 @@ export class Store {
     // never corrupt (https://www.sqlite.org/pragma.html#pragma_synchronous); fleet core §16.4.
     this.db.pragma("synchronous = NORMAL");
     this.db.pragma("foreign_keys = ON");
+    const keys = options.keys ?? memoryKeys(dataDir);
+    this.keyringPath = keys.path;
+    this.seals = new Sealer(keys, id => this.#noteKeyId(id));
     try {
+      const fresh = (this.db.prepare("SELECT count(*) AS n FROM sqlite_master").get() as { n: number }).n === 0;
       migrate(this.db);                                  // numbered migrations (migrations.ts); refuses a newer database
+      foldPlacements(this.db);                           // a placement an older build wrote after a rollback (ADR-0019 11.2)
+      for (const t of ["cockpit_comments", "cockpit_comment_messages", "manager_deliveries"]) {
+        if (!(this.db.prepare(`SELECT count(*) AS n FROM pragma_table_info('${t}') WHERE name = 'sealed'`).get() as { n: number }).n) throw new UnreleasedRecordBuild(path);
+      }
+      // While sealed values name a key id the keyring lacks, every start says so (H36): the ids in use are one settings row.
+      this.learnKeyIds();
+      const missing = this.keyIdsInUse().filter(id => !keys.has(id));
+      this.keyringLost = keys.path !== null && missing.length > 0;
+      if (this.keyringLost) log.warn(`the keyring ${keys.path} is missing a key its sealed text needs: this start uses ${keys.created ? "a new key" : "the keys it has"}; the old text reads as sealed with a key this hub does not have until the old keys are added: run "morndo keyring add <the old keyring file>" on this machine, then restart the hub (the old file must not overwrite ${keys.path}: text sealed since is under the new key)`);
+      this.guardRecord();
+      this.sealEarlierRows(fresh);
       this.mendStateChangedAt();
       this.sealFinalManagerDeliveries();
       this.storeId = this.storeOfThisFile(path);
     }
     catch (e) { this.db.close(); throw e; }
+  }
+
+  // The ids of the keys the sealed values name, kept in one settings row so a start can read them cheaply. A seal under a key
+  // not yet there adds it. Not remembered while a transaction is open: it may be rolled back, and the next seal writes it again.
+  private keyIdsInUse(): string[] { return this.setting<string[]>(KEY_IDS) ?? []; }
+  #noteKeyId(id: string): void {
+    if (this.#keyIds.has(id)) return;
+    const ids = this.keyIdsInUse();
+    if (!ids.includes(id)) this.saveSetting(KEY_IDS, [...ids, id]);
+    if (!this.db.inTransaction) this.#keyIds.add(id);
+  }
+
+  // The record's lines are append-only: only `undone` ever changes, and nothing is deleted (C12, H38). A trigger is not
+  // allowed in an additive migration (migration-lint), so it is made here, at every start; an older build never touches
+  // the table, so the guard costs it nothing.
+  private guardRecord(): void {
+    this.db.exec(`
+CREATE TRIGGER IF NOT EXISTS record_entries_no_rewrite BEFORE UPDATE ON record_entries
+        WHEN NEW.seq IS NOT OLD.seq OR NEW.id IS NOT OLD.id OR NEW.at IS NOT OLD.at OR NEW.topic IS NOT OLD.topic OR NEW.lane IS NOT OLD.lane
+          OR NEW.actor_kind IS NOT OLD.actor_kind OR NEW.actor_id IS NOT OLD.actor_id OR NEW.actor_name IS NOT OLD.actor_name OR NEW.kind IS NOT OLD.kind
+          OR NEW.decision IS NOT OLD.decision OR NEW.sent_outside IS NOT OLD.sent_outside OR NEW.undoable IS NOT OLD.undoable OR NEW.count IS NOT OLD.count
+          OR NEW.samples IS NOT OLD.samples OR NEW.decision_id IS NOT OLD.decision_id OR NEW.check_id IS NOT OLD.check_id OR NEW.text IS NOT OLD.text
+        BEGIN SELECT RAISE(ABORT, 'record_entries is append-only: only undone changes'); END;
+CREATE TRIGGER IF NOT EXISTS record_entries_no_delete BEFORE DELETE ON record_entries
+        BEGIN SELECT RAISE(ABORT, 'record_entries is append-only: nothing is dropped'); END;
+-- A delivery's text rewritten by a build that does not know \`sealed\` (a retry after a rollback) leaves the flag as it was; this build
+-- flips it between 1 and 2 whenever it writes the text, so a text written without that flip is marked unsealed (0) and the
+-- next start seals it. Any value but 0 means sealed.
+CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF body ON manager_deliveries
+        WHEN NEW.body IS NOT NULL AND NEW.body IS NOT OLD.body AND NEW.sealed = OLD.sealed
+        BEGIN UPDATE manager_deliveries SET sealed = 0 WHERE delivery_id = NEW.delivery_id; END;
+    `);
+  }
+
+  // A database a build wrote before the ids were kept (never released) still names its keys in the record's lines, which are
+  // all sealed: read them once from there. Nothing is guessed from how a comment's or a delivery's text looks.
+  private learnKeyIds(): void {
+    if (this.setting<string[]>(KEY_IDS) !== null) return;
+    const ids = new Set<string>();
+    for (const r of this.db.prepare("SELECT DISTINCT text FROM record_entries").pluck().all() as string[]) {
+      const id = /^s1\.([A-Za-z0-9_-]+)\./.exec(r)?.[1];
+      if (id) ids.add(id);
+    }
+    if (ids.size > 0) this.saveSetting(KEY_IDS, [...ids]);
+  }
+
+  // Rows a build before this one wrote in the clear (comment text, a comment's quote, pending delivery text) are sealed, and the
+  // plaintext blanked, at every start. Whether a row is sealed is the row's own `sealed` flag (0 until sealed; a build that
+  // does not know the column inserts at 0, so a rollback's writes are found), never a guess from how its text looks: every
+  // value this build writes is sealed on the way in with the flag set. The earlier build's plain sha256 hashes (the reply dedupe,
+  // a saved comment command) are kept as HMACs of themselves (Sealer.earlier; a hash already kept has its own tag), and a
+  // delivered message's digest once. When the pass blanked text the file is rewritten (VACUUM), so text an earlier build had
+  // freed is not left in its free pages, and the log is truncated (H37): a start that stopped between the two finishes it. A
+  // database this build made, and one that never held the text (v0.4.0's), is not rewritten.
+  private sealEarlierRows(fresh: boolean): void {
+    const db = this.db;
+    const seals = this.seals;
+    if (fresh) { this.saveSetting(SEALED_MARK, true); return; }
+    const work: (() => void)[] = [];
+    let blanked = false;
+    const rows = <T>(sql: string) => db.prepare(sql).all() as T[];
+    const head = db.prepare("UPDATE cockpit_comments SET body = ?, sealed = 1 WHERE id = ?");
+    for (const r of rows<{ id: string; body: string }>("SELECT id, body FROM cockpit_comments WHERE sealed = 0")) {
+      const sealed = sealHead(r.body, r.id, seals);
+      if (sealed !== r.body) blanked = true;
+      work.push(() => head.run(sealed, r.id));
+    }
+    const message = db.prepare("UPDATE cockpit_comment_messages SET body = ?, sealed = 1 WHERE id = ?");
+    for (const r of rows<{ id: string; body: string }>("SELECT id, body FROM cockpit_comment_messages WHERE sealed = 0")) {
+      const sealed = sealMessage(r.body, r.id, seals);
+      if (sealed !== r.body) blanked = true;
+      work.push(() => message.run(sealed, r.id));
+    }
+    const delivery = db.prepare("UPDATE manager_deliveries SET body = ?, sealed = 1 WHERE delivery_id = ?");
+    for (const r of rows<{ delivery_id: string; body: string | null; body_len: number | null }>("SELECT delivery_id, body, body_len FROM manager_deliveries WHERE sealed = 0")) {
+      if (r.body !== null || r.body_len != null) blanked = true;   // text it held (still there, or cleared with its length kept): its pages may hold it; a row that never had text does not
+      work.push(() => delivery.run(r.body === null ? null : seals.seal(r.body, deliveryContext(r.delivery_id)), r.delivery_id));
+    }
+    const keep = (table: string, column: string, where: string) => {
+      const found = rows<{ id: number; value: string }>(`SELECT rowid AS id, ${column} AS value FROM ${table} WHERE ${column} IS NOT NULL AND ${where}`);
+      const update = db.prepare(`UPDATE ${table} SET ${column} = ? WHERE rowid = ?`);
+      for (const r of found) work.push(() => update.run(seals.earlier(r.value), r.id));
+    };
+    keep("cockpit_comment_replies", "fingerprint", "fingerprint NOT LIKE 'm1:%' AND fingerprint NOT LIKE 'l1:%'");
+    keep("cockpit_comment_commands", "fingerprint", "fingerprint NOT LIKE 'm1:%' AND fingerprint NOT LIKE 'l1:%'");
+    // A delivered message's digest says by its own form which it is: `m1:` is this build's, `l1:` a plain one already converted,
+    // and a bare 64-hex is a plain sha256 an earlier build (or main, after a rollback) wrote. Every start converts the bare ones.
+    const digest = db.prepare("UPDATE manager_deliveries SET body_digest = ? WHERE delivery_id = ?");
+    for (const r of rows<{ delivery_id: string; body_digest: string }>("SELECT delivery_id, body_digest FROM manager_deliveries WHERE body_digest IS NOT NULL AND body_digest NOT LIKE 'm1:%' AND body_digest NOT LIKE 'l1:%'")) {
+      work.push(() => digest.run(seals.earlier(r.body_digest), r.delivery_id));
+    }
+    const digestsDone = this.setting<boolean>(SEALED_MARK) === true;
+    if (work.length > 0 || !digestsDone) {
+      const secure = db.pragma("secure_delete", { simple: true }) as number;
+      db.pragma("secure_delete = ON");
+      try {
+        db.transaction(() => {
+          for (const f of work) f();
+          if (blanked) this.saveSetting(VACUUM_DUE, true);
+          if (!digestsDone) this.saveSetting(SEALED_MARK, true);
+        }).immediate();
+      } finally {
+        db.pragma(`secure_delete = ${secure}`);
+      }
+    }
+    if (this.setting<boolean>(VACUUM_DUE) === true) {
+      db.exec("VACUUM");                                 // rewrites every page: free pages hold no earlier text afterwards
+      db.pragma("wal_checkpoint(TRUNCATE)");
+      this.saveSetting(VACUUM_DUE, false);
+    }
   }
 
   // The store this file answers for: the row's, or, when the file's inode isn't the one recorded with it, a new one
@@ -200,7 +377,7 @@ export class Store {
       WHERE state_changed_at IS NULL OR updated_at > state_changed_at`);
   }
 
-  transaction<T>(fn: () => T): T { return this.db.transaction(fn)(); }
+  transaction<T>(fn: () => T, mode: "deferred" | "immediate" = "deferred"): T { return this.db.transaction(fn)[mode](); }
 
   // The usage writes that must stand or fall together (fix round on PR #125, finding 4c): a watch and the notice that
   // goes with it commit as one, over better-sqlite3's transaction as `transaction` above (nested calls become savepoints).
@@ -269,13 +446,13 @@ export class Store {
   // changes nothing: the row of its first attempt stands.
   saveManagerDelivery(r: ManagerDeliveryRow) {
     // ON CONFLICT, not OR IGNORE: that would also swallow a CHECK on a kind or a state this table doesn't know.
-    this.db.prepare(`INSERT INTO manager_deliveries (delivery_id, kind, escalation_id, ask, choice, endpoint_id, session_id, request_id, queued_at, state, updated_at, body, retry, ttl_ms, comment_target)
-      VALUES (@deliveryId, @kind, @escalationId, @ask, @choice, @endpointId, @sessionId, @requestId, @queuedAt, @state, @updatedAt, @body, @retry, @ttlMs, @commentTarget)
-      ON CONFLICT(delivery_id) DO NOTHING`).run({ ...r, body: r.body ?? null, retry: r.retry ?? null, ttlMs: r.ttlMs ?? null, commentTarget: r.commentTarget ?? null });
+    this.db.prepare(`INSERT INTO manager_deliveries (delivery_id, kind, escalation_id, ask, choice, endpoint_id, session_id, request_id, queued_at, state, updated_at, body, retry, ttl_ms, comment_target, sealed)
+      VALUES (@deliveryId, @kind, @escalationId, @ask, @choice, @endpointId, @sessionId, @requestId, @queuedAt, @state, @updatedAt, @body, @retry, @ttlMs, @commentTarget, 1)
+      ON CONFLICT(delivery_id) DO NOTHING`).run({ ...r, body: r.body == null ? null : this.seals.seal(r.body, deliveryContext(r.deliveryId)), retry: r.retry ?? null, ttlMs: r.ttlMs ?? null, commentTarget: r.commentTarget ?? null });
   }
   // What a later process needs to send this id again, or to know the session already has it.
   setManagerDeliveryRetry(id: string, retry: ManagerRetry | null, body: string | null, ttlMs: number | null) {
-    this.db.prepare("UPDATE manager_deliveries SET body = ?, retry = ?, ttl_ms = ? WHERE delivery_id = ?").run(body, retry, ttlMs, id);
+    this.db.prepare("UPDATE manager_deliveries SET body = ?, retry = ?, ttl_ms = ?, sealed = CASE sealed WHEN 1 THEN 2 ELSE 1 END WHERE delivery_id = ?").run(body == null ? null : this.seals.seal(body, deliveryContext(id)), retry, ttlMs, id);
   }
   bindManagerComment(id: string, target: string): void {
     this.db.prepare("UPDATE manager_deliveries SET comment_target = ? WHERE delivery_id = ? AND comment_target = 'unbound'").run(target, id);
@@ -285,20 +462,20 @@ export class Store {
   }
   managerDelivery(id: string): ManagerDeliveryRow | null {
     const r = this.db.prepare("SELECT * FROM manager_deliveries WHERE delivery_id = ?").get(id) as ManagerDeliverySql | undefined;
-    return r ? managerDeliveryRow(r) : null;
+    return r ? managerDeliveryRow(r, this.seals) : null;
   }
   // The latest delivery a request made (an answer, or a message).
   managerDeliveryOfRequest(endpointId: string, requestId: string): ManagerDeliveryRow | null {
     const r = this.db.prepare("SELECT * FROM manager_deliveries WHERE endpoint_id = ? AND request_id = ? ORDER BY queued_at DESC, length(delivery_id) DESC, delivery_id DESC LIMIT 1")
       .get(endpointId, requestId) as ManagerDeliverySql | undefined;
-    return r ? managerDeliveryRow(r) : null;
+    return r ? managerDeliveryRow(r, this.seals) : null;
   }
   // The delivery of the answer whose Decision was taken at `queuedAt`.
   answerDelivery(escalationId: string, queuedAt: number): ManagerDeliveryRow | null {
     // The latest attempt: of ids that share a key, the longer suffix is the higher number ("~10" after "~9"; review #12).
     const r = this.db.prepare("SELECT * FROM manager_deliveries WHERE kind = 'answer' AND escalation_id = ? AND queued_at = ? ORDER BY length(delivery_id) DESC, delivery_id DESC LIMIT 1")
       .get(escalationId, queuedAt) as ManagerDeliverySql | undefined;
-    return r ? managerDeliveryRow(r) : null;
+    return r ? managerDeliveryRow(r, this.seals) : null;
   }
   // Every delivery under one key: the key itself, then "<key>~2", "<key>~3" … (manager-queue.ts idFor), oldest first.
   // SQLite's substr counts characters, so the prefix is counted in code points.
@@ -306,23 +483,23 @@ export class Store {
     const again = `${base}~`;
     return (this.db.prepare("SELECT * FROM manager_deliveries WHERE delivery_id = ? OR substr(delivery_id, 1, ?) = ? ORDER BY queued_at, delivery_id")
       // oxlint-disable-next-line typescript/no-misused-spread -- code points on purpose: SQLite's substr counts them (above)
-      .all(base, [...again].length, again) as ManagerDeliverySql[]).map(managerDeliveryRow);
+      .all(base, [...again].length, again) as ManagerDeliverySql[]).map(r => managerDeliveryRow(r, this.seals));
   }
   // Every delivery whose id starts with `prefix` (the answers to one ask: "hub:answer:<id>:<ask>:"), oldest first.
   managerDeliveriesWithPrefix(prefix: string): ManagerDeliveryRow[] {
     return (this.db.prepare("SELECT * FROM manager_deliveries WHERE substr(delivery_id, 1, ?) = ? ORDER BY queued_at, delivery_id")
       // oxlint-disable-next-line typescript/no-misused-spread -- code points on purpose: SQLite's substr counts them (above)
-      .all([...prefix].length, prefix) as ManagerDeliverySql[]).map(managerDeliveryRow);
+      .all([...prefix].length, prefix) as ManagerDeliverySql[]).map(r => managerDeliveryRow(r, this.seals));
   }
   // The deliveries not final yet: still to be followed.
   openManagerDeliveries(): ManagerDeliveryRow[] {
     return (this.db.prepare(`SELECT * FROM manager_deliveries WHERE state IN ${OPEN_STATES} ORDER BY queued_at, delivery_id`).all() as ManagerDeliverySql[])
-      .map(managerDeliveryRow);
+      .map(r => managerDeliveryRow(r, this.seals));
   }
   // One device's messages to the manager changed since `since`, oldest first.
   commandDeliveriesOf(endpointId: string, since: number): ManagerDeliveryRow[] {
     return (this.db.prepare("SELECT * FROM manager_deliveries WHERE kind = 'command' AND endpoint_id = ? AND updated_at >= ? ORDER BY queued_at, delivery_id")
-      .all(endpointId, since) as ManagerDeliverySql[]).map(managerDeliveryRow);
+      .all(endpointId, since) as ManagerDeliverySql[]).map(r => managerDeliveryRow(r, this.seals));
   }
   setManagerDeliveryState(id: string, state: ManagerDeliveryState, at: number) {
     // Any final state (delivered, uncertain, given up): the row keeps the text's length and hash, and the text itself goes.
@@ -330,7 +507,7 @@ export class Store {
       const row = this.managerDelivery(id);
       if (row?.body) {
         const length = row.body.length;
-        const digest = createHash("sha256").update(row.body).digest("hex");
+        const digest = `m1:${this.seals.hmac(row.body, "delivered")}`;
         this.db.prepare("UPDATE manager_deliveries SET state = ?, updated_at = ?, body = NULL, body_len = ?, body_digest = ? WHERE delivery_id = ?")
           .run(state, at, length, digest, id);
         return;
@@ -344,8 +521,11 @@ export class Store {
     const finals = [...FINAL_DELIVERY_STATES];
     const rows = this.db.prepare(`SELECT delivery_id, body FROM manager_deliveries WHERE body IS NOT NULL AND state IN (${finals.map(() => "?").join(",")})`)
       .all(...finals) as { delivery_id: string; body: string }[];
-    const seal = this.db.prepare("UPDATE manager_deliveries SET body = NULL, body_len = ?, body_digest = ? WHERE delivery_id = ?");
-    for (const r of rows) seal.run(r.body.length, createHash("sha256").update(r.body).digest("hex"), r.delivery_id);
+    const clear = this.db.prepare("UPDATE manager_deliveries SET body = NULL, body_len = ?, body_digest = ? WHERE delivery_id = ?");
+    for (const r of rows) {
+      const text = deliveryText(r, this.seals);                     // null: sealed with a key this hub does not have, so no length or hash to keep
+      clear.run(text?.length ?? null, text === null ? null : `m1:${this.seals.hmac(text, "delivered")}`, r.delivery_id);
+    }
   }
   dropManagerDelivery(id: string) { this.db.prepare("DELETE FROM manager_deliveries WHERE delivery_id = ?").run(id); }
   // Rows last changed before `before` (the node keeps a final delivery 7 days, spec §4.3; the hub keeps its row as long).
@@ -474,14 +654,77 @@ export class Store {
     this.db.prepare("INSERT INTO conversation_prefs (conversation, muted) VALUES (?, 1) ON CONFLICT(conversation) DO UPDATE SET muted = 1").run(conversation);
   }
 
+  #person(r: Row): Person {
+    return {
+      id: r.id as string, name: r.name as string, shortName: r.short_name as string,
+      email: r.email as string | null, role: r.role as string | null, state: r.state as Person["state"],
+      invitedAt: r.invited_at as number, joinedAt: r.joined_at as number | null,
+      removedAt: r.removed_at as number | null, invitedBy: r.invited_by as string,
+    };
+  }
+  person(id: string): Person | null {
+    const row = this.db.prepare("SELECT * FROM people WHERE id = ?").get(id) as Row | undefined;
+    return row ? this.#person(row) : null;
+  }
+  people(): Person[] {
+    return (this.db.prepare("SELECT * FROM people ORDER BY invited_at, id").all() as Row[]).map(row => this.#person(row));
+  }
+  savePerson(person: Person): void {
+    this.db.prepare(`INSERT INTO people (id, name, short_name, email, role, state, invited_at, joined_at, removed_at, invited_by)
+      VALUES (@id, @name, @shortName, @email, @role, @state, @invitedAt, @joinedAt, @removedAt, @invitedBy)
+      ON CONFLICT(id) DO UPDATE SET name = excluded.name, short_name = excluded.short_name, email = excluded.email,
+        role = excluded.role, state = excluded.state, joined_at = excluded.joined_at, removed_at = excluded.removed_at`).run(person);
+  }
+  saveInvitation(invitation: StoredInvitation): void {
+    this.db.prepare(`INSERT INTO invitations (id, person_id, token_id, code_hash, topic_id, invited_at)
+      VALUES (@id, @personId, @tokenId, @codeHash, @topicId, @invitedAt)`).run(invitation);
+  }
+  // A person who has paired a device (the audit's PersonPaired, which retention keeps) needs no link: their invitation never lapses,
+  // whichever invitation it is, and the token row may be gone too (retention deletes a used token after 30 days).
+  static readonly #PAIRED = "EXISTS (SELECT 1 FROM audit a WHERE a.type = 'PersonPaired' AND json_extract(a.body, '$.personId') = i.person_id)";
+  pendingInvitations(now: number): Pick<StoredInvitation, "id" | "personId" | "topicId" | "invitedAt">[] {
+    return this.db.prepare(`SELECT i.id, i.person_id AS personId, i.topic_id AS topicId, i.invited_at AS invitedAt
+      FROM invitations i JOIN people p ON p.id = i.person_id LEFT JOIN pairing_tokens t ON t.id = i.token_id
+      WHERE i.withdrawn_at IS NULL AND p.state = 'invited'
+        AND (t.id IS NULL OR t.redeemed_at IS NOT NULL OR ${Store.#PAIRED} OR (t.expires_at > t.issued_at AND t.expires_at > ?))
+      ORDER BY i.invited_at, i.id`).all(now) as StoredInvitation[];
+  }
+  /**
+   * One person's invitations that can still be accepted: not withdrawn, the person still invited. While the link is unused it must
+   * be neither lapsed nor withdrawn, and `expiresAt` is when it lapses. Once the person has paired a device the invitation does not
+   * lapse, and the token row may be gone, so the list never reads it then: no `expiresAt`. The owner's list (`pendingInvitations`) is the same set.
+   */
+  pendingInvitationsOf(personId: string, now: number): (Pick<StoredInvitation, "id" | "topicId" | "invitedAt"> & { expiresAt: number | null })[] {
+    const rows = this.db.prepare(`SELECT i.id, i.topic_id AS topicId, i.invited_at AS invitedAt,
+        CASE WHEN t.id IS NOT NULL AND t.redeemed_at IS NULL AND NOT ${Store.#PAIRED} THEN t.expires_at END AS expiresAt
+      FROM invitations i JOIN people p ON p.id = i.person_id LEFT JOIN pairing_tokens t ON t.id = i.token_id
+      WHERE i.person_id = ? AND i.withdrawn_at IS NULL AND p.state = 'invited'
+        AND (t.id IS NULL OR t.redeemed_at IS NOT NULL OR ${Store.#PAIRED} OR (t.expires_at > t.issued_at AND t.expires_at > ?))
+      ORDER BY i.invited_at, i.id`).all(personId, now) as (Pick<StoredInvitation, "id" | "topicId" | "invitedAt"> & { expiresAt: number | null })[];
+    return rows;
+  }
+  withdrawInvitations(personId: string, now: number): void {
+    this.db.prepare(`UPDATE pairing_tokens SET expires_at = issued_at
+      WHERE person_id = ? AND redeemed_at IS NULL AND expires_at > issued_at`).run(personId);
+    this.db.prepare("UPDATE invitations SET withdrawn_at = ? WHERE person_id = ? AND withdrawn_at IS NULL").run(now, personId);
+  }
+  auditHead(): number {
+    return (this.db.prepare("SELECT COALESCE(MAX(seq), 0) AS seq FROM audit").get() as { seq: number }).seq;
+  }
+  peopleChanges(after: number, through: number): PersonChange[] {
+    return (this.db.prepare(`SELECT body FROM audit WHERE seq > ? AND seq <= ?
+      AND type IN ('PersonInvited', 'PersonPaired', 'PersonRemoved') ORDER BY seq`).all(after, through) as { body: string }[])
+      .map(row => JSON.parse(row.body) as PersonChange);
+  }
+
   saveToken(t: PairingToken) {
-    this.db.prepare(`INSERT INTO pairing_tokens (id, secret_hash, issued_by, code, issued_at, expires_at, redeemed_at, redeemed_by)
-      VALUES (@id, @secretHash, @issuedBy, @code, @issuedAt, @expiresAt, @redeemedAt, @redeemedBy)
+    this.db.prepare(`INSERT INTO pairing_tokens (id, secret_hash, issued_by, code, issued_at, expires_at, redeemed_at, redeemed_by, person_id)
+      VALUES (@id, @secretHash, @issuedBy, @code, @issuedAt, @expiresAt, @redeemedAt, @redeemedBy, @personId)
       ON CONFLICT(id) DO UPDATE SET redeemed_at = excluded.redeemed_at, redeemed_by = excluded.redeemed_by, expires_at = excluded.expires_at`)
-      .run({ ...t, issuedBy: JSON.stringify(t.issuedBy) });
+      .run({ ...t, personId: t.personId ?? null, issuedBy: JSON.stringify(t.issuedBy) });
   }
   tokenBySecretHash(hash: string): PairingToken | null {
-    return this.#token(this.db.prepare("SELECT * FROM pairing_tokens WHERE secret_hash = ?").get(hash) as Row | undefined);
+    return this.#token(this.db.prepare(`SELECT t.*, i.code_hash FROM pairing_tokens t LEFT JOIN invitations i ON i.token_id = t.id WHERE t.secret_hash = ?`).get(hash) as Row | undefined);
   }
   // The tokens an Endpoint issued that are neither used nor past their time (whole-branch review M1).
   openTokensIssuedBy(endpointId: string, now: number): PairingToken[] {
@@ -489,11 +732,13 @@ export class Store {
       .all(now, endpointId) as Row[]).flatMap(r => this.#token(r) ?? []);
   }
   token(id: string): PairingToken | null {
-    return this.#token(this.db.prepare("SELECT * FROM pairing_tokens WHERE id = ?").get(id) as Row | undefined);
+    return this.#token(this.db.prepare(`SELECT t.*, i.code_hash FROM pairing_tokens t LEFT JOIN invitations i ON i.token_id = t.id WHERE t.id = ?`).get(id) as Row | undefined);
   }
   #token(r: Row | undefined): PairingToken | null {
     return r ? {
       id: pairingTokenId(r.id as string), secretHash: r.secret_hash as string, issuedBy: JSON.parse(r.issued_by as string),
+      ...(typeof r.person_id === "string" ? { personId: r.person_id } : {}),
+      ...(typeof r.code_hash === "string" ? { codeHash: r.code_hash } : {}),
       code: (r.code as string | null) ?? null, issuedAt: r.issued_at as number, expiresAt: r.expires_at as number,
       redeemedAt: (r.redeemed_at as number | null) ?? null,
       redeemedBy: r.redeemed_by === null ? null : endpointId(r.redeemed_by as string),
@@ -502,24 +747,54 @@ export class Store {
 
   // Link requests (ADR-0008 phase E, AC11). `identity`: the hub identity the approving device had pinned, and its
   // proof (an HMAC under a key only the two devices saw), handed to the new device for its fingerprint check.
-  saveLink(r: LinkRequest, identity: { pinned: string; proof: string } | null = null) {
-    this.db.prepare(`INSERT INTO link_requests (id, secret_hash, token_secret_hash, code, created_at, expires_at, state, requester, token_id, decided_by, pinned, proof)
-      VALUES (@id, @secretHash, @tokenSecretHash, @code, @createdAt, @expiresAt, @state, @requester, @tokenId, @decidedBy, @pinned, @proof)
+  // `app`: the Mac that asked, by name and install id (S8b); a request without one is a web device's. It is set when
+  // the request is made and never changed by a later answer.
+  saveLink(r: LinkRequest, identity: { pinned: string; proof: string } | null = null, app: LinkApp | null = null) {
+    this.db.prepare(`INSERT INTO link_requests (id, secret_hash, token_secret_hash, code, created_at, expires_at, state, requester, token_id, decided_by, pinned, proof, app_device, install_id)
+      VALUES (@id, @secretHash, @tokenSecretHash, @code, @createdAt, @expiresAt, @state, @requester, @tokenId, @decidedBy, @pinned, @proof, @appDevice, @installId)
       ON CONFLICT(id) DO UPDATE SET state = excluded.state, token_id = excluded.token_id, decided_by = excluded.decided_by,
         pinned = COALESCE(excluded.pinned, link_requests.pinned), proof = COALESCE(excluded.proof, link_requests.proof)`)
-      .run({ ...r, requester: JSON.stringify(r.requester), pinned: identity?.pinned ?? null, proof: identity?.proof ?? null });
+      .run({
+        ...r, requester: JSON.stringify(r.requester), pinned: identity?.pinned ?? null, proof: identity?.proof ?? null,
+        appDevice: app?.device ?? null, installId: app?.installId ?? null,
+      });
   }
-  link(id: string): { request: LinkRequest; identity: { pinned: string; proof: string } | null } | null {
+  link(id: string): { request: LinkRequest; identity: { pinned: string; proof: string } | null; app: LinkApp | null } | null {
     const r = this.db.prepare("SELECT * FROM link_requests WHERE id = ?").get(id) as Row | undefined;
     if (!r) return null;
     const identity = typeof r.pinned === "string" && typeof r.proof === "string" ? { pinned: r.pinned, proof: r.proof } : null;
-    return { request: linkFrom(r), identity };
+    const app = typeof r.app_device === "string" ? { device: r.app_device, installId: typeof r.install_id === "string" ? r.install_id : null } : null;
+    return { request: linkFrom(r), identity, app };
   }
   openLinks(): LinkRequest[] {
     return (this.db.prepare("SELECT * FROM link_requests WHERE state = 'open'").all() as Row[]).map(linkFrom);
   }
   pruneLinks(before: number): number {
-    return this.db.prepare("DELETE FROM link_requests WHERE expires_at < ?").run(before).changes;
+    return this.transaction(() => {
+      const links = this.db.prepare("DELETE FROM link_requests WHERE expires_at < ?").run(before).changes;
+      this.db.prepare("DELETE FROM app_link_collections WHERE link_id NOT IN (SELECT id FROM link_requests)").run();
+      return links;
+    });
+  }
+
+  hasAppLinkCollection(id: string): boolean {
+    return this.db.prepare("SELECT 1 FROM app_link_collections WHERE link_id = ?").get(id) !== undefined;
+  }
+  saveAppLinkCollection(id: string, tokenHash: string, endpointId: string, until: number) {
+    this.db.prepare("INSERT INTO app_link_collections (link_id, token_hash, endpoint_id, pending_until) VALUES (?, ?, ?, ?)")
+      .run(id, tokenHash, endpointId, until);
+  }
+  pendingAppLink(tokenHash: string, now: number): { id: string; endpointId: string } | null {
+    const row = this.db.prepare("SELECT link_id, endpoint_id FROM app_link_collections WHERE token_hash = ? AND pending_until > ?")
+      .get(tokenHash, now) as Row | undefined;
+    return row ? { id: row.link_id as string, endpointId: row.endpoint_id as string } : null;
+  }
+  // Keep the collection marker so a lost, expired or consumed answer cannot be collected again.
+  clearPendingAppLink(id: string) {
+    this.db.prepare("UPDATE app_link_collections SET endpoint_id = NULL, pending_until = NULL WHERE link_id = ?").run(id);
+  }
+  expirePendingAppLinks(now: number) {
+    this.db.prepare("UPDATE app_link_collections SET endpoint_id = NULL, pending_until = NULL WHERE pending_until <= ?").run(now);
   }
 
   // Push subscriptions (ADR-0008 phase F, N4): at most one per Endpoint, as the browser gave it.
@@ -543,13 +818,13 @@ export class Store {
     // An app reuses the phone's passkey, which stays unique on the phone row. The app's own credential_id is a
     // random base64url id no authenticator holds, so a hub from before this column still treats it as a passkey id.
     const credentialId = app ? randomBytes(32).toString("base64url") : e.credential.id;
-    this.db.prepare(`INSERT INTO endpoints (id, name, credential_id, public_key, counter, transports, paired_at, paired_with, last_seen_at, revoked_at, kind, approved_credential_id)
-      VALUES (@id, @name, @credentialId, @publicKey, @counter, @transports, @pairedAt, @pairedWith, @lastSeenAt, @revokedAt, @kind, @approved)
+    this.db.prepare(`INSERT INTO endpoints (id, name, credential_id, public_key, counter, transports, paired_at, paired_with, last_seen_at, revoked_at, kind, approved_credential_id, person_id)
+      VALUES (@id, @name, @credentialId, @publicKey, @counter, @transports, @pairedAt, @pairedWith, @lastSeenAt, @revokedAt, @kind, @approved, @personId)
       ON CONFLICT(id) DO UPDATE SET name = excluded.name, counter = excluded.counter,
         last_seen_at = excluded.last_seen_at, revoked_at = excluded.revoked_at,
         kind = excluded.kind, approved_credential_id = excluded.approved_credential_id`)
       .run({
-        id: e.id, name: e.name, credentialId, publicKey: Buffer.from(e.credential.publicKey),
+        id: e.id, personId: e.personId ?? null, name: e.name, credentialId, publicKey: Buffer.from(e.credential.publicKey),
         counter: e.credential.counter, transports: JSON.stringify(e.credential.transports),
         pairedAt: e.pairedAt, pairedWith: e.pairedWith, lastSeenAt: e.lastSeenAt, revokedAt: e.revokedAt,
         kind: app ? "app" : "phone", approved: app ? e.credential.id : null,
@@ -568,6 +843,7 @@ export class Store {
       lastSeenAt: (r.last_seen_at as number | null) ?? null, revokedAt: (r.revoked_at as number | null) ?? null,
     };
     if (app) endpoint.kind = "app";
+    if (typeof r.person_id === "string") endpoint.personId = r.person_id;
     return endpoint;
   }
   endpoint(id: string): Endpoint | null {
@@ -598,8 +874,17 @@ export class Store {
   endpoints(): Endpoint[] {
     return (this.db.prepare("SELECT * FROM endpoints ORDER BY paired_at").all() as Row[]).map(r => this.#endpoint(r));
   }
-  activeEndpointCount(): number {
-    return (this.db.prepare("SELECT COUNT(*) AS n FROM endpoints WHERE revoked_at IS NULL").get() as { n: number }).n;
+  personEndpoints(personId: string | null): Endpoint[] {
+    return (this.db.prepare("SELECT * FROM endpoints WHERE person_id IS ? ORDER BY paired_at").all(personId) as Row[]).map(row => this.#endpoint(row));
+  }
+  activeEndpointCount(personId: string | null = null): number {
+    return (this.db.prepare("SELECT COUNT(*) AS n FROM endpoints WHERE person_id IS ? AND revoked_at IS NULL")
+      .get(personId) as { n: number }).n;
+  }
+  recentOwnerSessions(since: number, now: number): Session[] {
+    return (this.db.prepare(`SELECT s.* FROM sessions s JOIN endpoints e ON e.id = s.endpoint_id
+      WHERE e.person_id IS NULL AND e.revoked_at IS NULL AND s.ended_at IS NULL
+        AND s.verified_at > ? AND s.verified_at <= ?`).all(since, now) as Row[]).map(row => this.#session(row));
   }
 
   saveSession(s: Session) {
@@ -608,6 +893,17 @@ export class Store {
       ON CONFLICT(id) DO UPDATE SET last_seen_at = excluded.last_seen_at, verified_at = excluded.verified_at,
         ended_at = excluded.ended_at, end_reason = excluded.end_reason`)
       .run(s);
+  }
+  touchDevice(session: Session, at: number): boolean {
+    return this.transaction(() => {
+      // A console revocation may have committed since authenticate read this session.
+      const touched = this.db.prepare("UPDATE sessions SET last_seen_at = MAX(last_seen_at, ?) WHERE id = ? AND ended_at IS NULL")
+        .run(at, session.id);
+      if (touched.changes === 0) return false;
+      this.db.prepare("UPDATE endpoints SET last_seen_at = MAX(COALESCE(last_seen_at, 0), ?) WHERE id = ? AND revoked_at IS NULL")
+        .run(at, session.endpointId);
+      return true;
+    });
   }
   #session(r: Row): Session {
     return {

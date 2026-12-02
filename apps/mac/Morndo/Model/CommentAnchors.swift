@@ -23,6 +23,9 @@ struct CommentSpot: Hashable, Sendable, Identifiable {
     let type: String
     /// The agent that answers by default, as the page shows it: the agent that leads the item's lane. Nil: the Manager.
     let owner: Cockpit.Actor?
+    /// The lane the item belongs to, when the page names it: the lane whose lead answers by default. The To menu names an
+    /// agent "<agent> \u{B7} <lane title>" and its entry's id is the lane's, so this is what finds the default's entry.
+    var lane: Cockpit.LaneId? = nil
 
     var id: String { key }
 
@@ -149,7 +152,7 @@ enum CommentAnchors {
             spots.append(section("deals", TopicWords.rowsHeading(goal).title))
             for deal in goal.deals {
                 let item = Cockpit.CommentItem(kind: .deal, id: deal.name, label: deal.name)
-                spots.append(CommentSpot(kind: .item(item), type: "Deal", owner: owner(lane: deal.laneId, in: view)))
+                spots.append(CommentSpot(kind: .item(item), type: "Deal", owner: owner(lane: deal.laneId, in: view), lane: deal.laneId))
             }
             spots.append(section("needs", "Needs you"))
             if let funnel = goal.funnel, !funnel.steps.isEmpty { spots.append(section("funnel", funnel.title)) }
@@ -157,31 +160,43 @@ enum CommentAnchors {
         } else if view.kind == .project {
             if let stuck = view.stuck {
                 spots.append(section("stuck", stuck.title))
-                let lane = stuck.actions.first?.laneId ?? view.focusLaneId
+                let lane = firstLane(of: stuck) ?? view.focusLaneId
                 for (index, check) in stuck.checks.enumerated() {
                     let item = Cockpit.CommentItem(kind: .check, id: "check-\(index + 1)", label: check.name)
-                    spots.append(CommentSpot(kind: .item(item), type: "Check", owner: owner(lane: lane, in: view)))
+                    spots.append(CommentSpot(kind: .item(item), type: "Check", owner: owner(lane: lane, in: view), lane: lane))
                 }
             }
-            if !view.crew.isEmpty { spots.append(section("crew", "Lanes")) }
+            // The page's Lanes are the project's lanes (the real hub sends no crew), each a row a comment can point at.
+            if !view.lanes.isEmpty {
+                spots.append(section("crew", "Lanes"))
+                for lane in view.lanes {
+                    let item = Cockpit.CommentItem(kind: .lane, id: lane.id.rawValue, label: lane.title)
+                    spots.append(CommentSpot(kind: .item(item), type: "Lane", owner: owner(lane: lane.id, in: view), lane: lane.id))
+                }
+            }
             if !view.tasks.isEmpty {
                 spots.append(section("tasks", "Tasks this week"))
                 for task in view.tasks {
                     guard let lane = task.laneId else { continue }
                     let item = Cockpit.CommentItem(kind: .task, id: lane.rawValue, label: task.task)
-                    spots.append(CommentSpot(kind: .item(item), type: "Task", owner: owner(lane: lane, in: view)))
+                    spots.append(CommentSpot(kind: .item(item), type: "Task", owner: owner(lane: lane, in: view), lane: lane))
                 }
             }
         }
         return spots
     }
 
+    /// The lane of the stuck box's first action that names one, as the hub's `commentItemSource` takes it.
+    static func firstLane(of stuck: Cockpit.StuckReport) -> Cockpit.LaneId? {
+        stuck.actions.map(\.laneId).first { !$0.rawValue.isEmpty }
+    }
+
     /// Items whose words can be commented on without being targets of their own: a project's stuck box, whose story
     /// belongs to the stuck lane's agent.
     static func wordSpots(_ view: Cockpit.TopicView) -> [CommentSpot] {
         guard view.goal == nil, view.kind == .project, let stuck = view.stuck else { return [] }
-        let lane = stuck.actions.first?.laneId ?? view.focusLaneId
-        return [CommentSpot(kind: .item(storyItem(stuck)), type: "Blocker", owner: owner(lane: lane, in: view))]
+        let lane = firstLane(of: stuck) ?? view.focusLaneId
+        return [CommentSpot(kind: .item(storyItem(stuck)), type: "Blocker", owner: owner(lane: lane, in: view), lane: lane)]
     }
 
     /// The agent that works on a lane of the page: its lead when an agent leads it, else the agent the page's plan shows
@@ -197,9 +212,21 @@ enum CommentAnchors {
         return rows.lazy.filter { $0.kind == .agent && $0.laneId == id }.compactMap { agent(named: $0.who) }.first
     }
 
-    /// Who a comment on the page may go to: the Manager, then the page's agents.
+    /// Who a comment on the page may go to, as the hub takes it: the Manager, then each lane an agent leads, named by the
+    /// agent and its lane (an agent who leads two lanes can be picked for either). The hub refuses a recipient on a
+    /// terminal (pty) lane, whose lead is the person, and on a conflicted lane, which a page does not list; a lane a
+    /// person leads is not offered, whatever agent its plan shows. The hub's recipient is `manager` or a lane's cockpit
+    /// id, so an entry's id is its lane's, never the agent's own.
     static func recipients(_ view: Cockpit.TopicView) -> [Cockpit.Actor] {
-        [manager] + view.crew.filter { $0.kind == .agent && $0.id != manager.id }
+        var list = [manager]
+        for lane in view.lanes {
+            guard var agent = view.crew.first(where: { $0.kind == .agent && ($0.name == lane.leadName || $0.shortName == lane.leadName) }),
+                  agent.id != manager.id else { continue }
+            agent.id = Cockpit.PersonId(lane.id.rawValue)
+            agent.name = "\(agent.name) \u{B7} \(lane.title)"
+            list.append(agent)
+        }
+        return list
     }
 
     // MARK: Words

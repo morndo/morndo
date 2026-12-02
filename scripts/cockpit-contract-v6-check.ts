@@ -16,7 +16,9 @@ const OPENAPI = "packages/cockpit-api/schema/cockpit.openapi.json";
 const SWIFT = "apps/mac/Morndo/Generated/CockpitAPI.swift";
 const STANDIN = "apps/cockpit-standin/src/main.ts";
 const BASE = "/api/cockpit";
-const VERSION = "1.7.0";
+// 1.7.0 or a later 1.x minor: a later contract keeps every promise this one checks (amended for 1.8.0, hub-cockpit-s4)
+const VERSION_OK = (v: unknown) => typeof v === "string" && /^1\.([7-9]|[1-9]\d+)\.\d+$/.test(v);
+const VERSION = "1.7.0 or later";
 
 let passed = 0, failed = 0;
 function ok(cond: unknown, what: string) { if (cond) passed++; else { failed++; console.log(`FAIL ${what}`); } }
@@ -31,8 +33,8 @@ const defs: Record<string, any> = schema.$defs ?? {};
 const op = (path: string, method: string) => openapi.paths?.[`${BASE}${path}`]?.[method];
 
 // ---- K1: the schema is 1.7.0 and ErrorCode has unavailable; the TypeScript is generated and current
-ok(schema["x-contract-version"] === VERSION, `K1 the schema's x-contract-version is ${VERSION} (got ${schema["x-contract-version"]})`);
-ok(openapi.info?.version === VERSION, `K1 the OpenAPI info.version is ${VERSION} (got ${openapi.info?.version})`);
+ok(VERSION_OK(schema["x-contract-version"]), `K1 the schema's x-contract-version is ${VERSION} (got ${schema["x-contract-version"]})`);
+ok(VERSION_OK(openapi.info?.version), `K1 the OpenAPI info.version is ${VERSION} (got ${openapi.info?.version})`);
 {
   const text = JSON.stringify(defs.ErrorCode ?? {});
   ok(text.includes('"unavailable"') && text.includes("step_up_required") && /cockpit-reader:enum/.test(text), `K1 ErrorCode lists unavailable, and stays a reader-fallback enum (${text.slice(0, 200)})`);

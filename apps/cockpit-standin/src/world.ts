@@ -446,7 +446,7 @@ export class World {
     switch (definition) {
       case "WorkspaceView": {
         const prefs = this.prefsOf(viewer, query.get("deviceId"));
-        return { ...this.workspace, me: viewer, workspace: { ...this.workspace.workspace, theme: prefs.theme }, chatMode: prefs.chatMode, layout: prefs.layout };
+        return { ...this.workspace, me: this.withInvitations(viewer), workspace: { ...this.workspace.workspace, theme: prefs.theme }, chatMode: prefs.chatMode, layout: prefs.layout };
       }
       case "SidebarView": return this.sidebar(viewer);
       case "UsageView": this.requireOwner(viewer); return this.usage;
@@ -699,21 +699,30 @@ export class World {
           throw new Problem("conflict", "The selected words changed. Select them again.");
         }
       }
-      const lane = item?.laneId ? this.lanes.get(item.laneId) : undefined;
       const manager = blankActor("Manager");
       const topic = command.page.kind === "topic" ? this.topics.get(command.page.id) : undefined;
       const pageLane = command.page.kind === "lane" ? this.lanes.get(command.page.id) : undefined;
       const crew = topic?.crew ?? (pageLane ? [pageLane.lead, ...pageLane.crew] : []);
-      // A comment goes to the agent working on the item: the item's own agent, the agent leading its lane, or, when a
-      // person leads the lane, the agent the page shows working on it. The Manager gets it only when none does.
+      // A comment goes to the lane working on the item (the hub's rule), named by the agent working there: the agent
+      // leading the lane or, when a person leads it, the agent the page shows working on it. The Manager gets it only
+      // when no lane does. The recipient's id is the lane's, as the hub's is; "manager" or a lane's id are all it takes.
       const rows = page && "plan" in page ? (page.plan?.stages ?? []).flatMap(stage => stage.rows ?? []) : [];
-      const working = item?.laneId && lane?.lead.kind !== "agent"
-        ? crew.find(actor => actor.kind === "agent" && rows.some(row => row.laneId === item.laneId && row.kind === "agent" && row.who === actor.name))
-          ?? (pageLane && item.laneId === pageLane.id ? pageLane.crew.find(actor => actor.kind === "agent") : undefined)
-        : undefined;
-      const lead = item?.owner?.kind === "agent" ? item.owner : lane?.lead.kind === "agent" ? lane.lead : working ?? lane?.lead;
-      const recipient = command.recipientId == null ? (lead?.kind === "agent" ? lead : manager) :
-        [manager, ...crew, ...(lead ? [lead] : [])].find(actor => actor.id === command.recipientId && actor.kind === "agent");
+      const agentOf = (laneId: string): Actor | undefined => {
+        const own = this.lanes.get(laneId);
+        if (!own) return undefined;
+        if (own.lead.kind === "agent") return own.lead;
+        return crew.find(actor => actor.kind === "agent" && rows.some(row => row.laneId === laneId && row.kind === "agent" && row.who === actor.name))
+          ?? (pageLane && laneId === pageLane.id ? pageLane.crew.find(actor => actor.kind === "agent") : undefined);
+      };
+      const forLane = (laneId: string): Actor | undefined => {
+        const agent = agentOf(laneId);
+        return agent ? { ...agent, id: laneId } : undefined;
+      };
+      // As the hub does: the recipient's id is the lane's, never the agent's own, whoever the item names as its owner.
+      const itemLane = item?.laneId ?? (pageLane && target.kind !== "section" ? pageLane.id : undefined);
+      const lead = itemLane ? forLane(itemLane) : undefined;
+      const recipient = command.recipientId == null ? (lead ?? manager)
+        : command.recipientId === manager.id ? manager : forLane(command.recipientId);
       if (!recipient) throw missing("recipient");
       record = {
         thread: {
@@ -1517,6 +1526,9 @@ export class World {
     view.history = role === "view" || (!stored.history && ![...this.history.values()].some(action => action.topicId === id))
       ? null : this.historyView(id, viewer, query);
     this.hideClosedReports(view, viewer);
+    // The real hub's project page carries its lanes and no crew (cockpit-views/topic.ts): the stand-in sends the same, so
+    // a client that reads the crew for what the lanes hold shows an empty page here too.
+    if (this.module === "dev" && view.kind === "project") view.crew = [];
     return view;
   }
 
@@ -2448,6 +2460,24 @@ export class World {
       expiresAt: new Date(Date.parse(this.now) + 7 * 24 * 3_600_000).toISOString(),
     };
     return { ...done([{ type: "access.changed", topicId: id, personId: person.id }, { type: "topic.changed", topicId: id }, { type: "members.changed", personId: person.id }]), invitation };
+  }
+
+  /** The viewer as the workspace names them: an invited person also lists their own pending invitations, and no one else's. */
+  private withInvitations(viewer: Actor): Actor {
+    if (viewer.membershipState !== "invited") return viewer;
+    const mine = [...this.access.values()].flatMap(record => record.invitations).filter(item => item.personId === viewer.id && item.state === "pending");
+    if (mine.length === 0) return viewer;
+    return {
+      ...viewer,
+      pendingInvitations: mine.map(item => {
+        const topic = item.topicId === null ? null : this.topics.get(item.topicId);
+        const seen = topic !== null && topic !== undefined && this.role(topic.id, viewer) !== "none";
+        return {
+          id: item.id, topicId: seen ? topic.id : null, topicName: seen ? topic.name : null, invitedByName: this.owner.name,
+          invitedAt: item.invitedAt, expiresAt: new Date(Date.parse(item.invitedAt) + 7 * 24 * 3_600_000).toISOString(),
+        };
+      }),
+    } as Actor;
   }
 
   private acceptInvitation(id: string, viewer: Actor): Effect {

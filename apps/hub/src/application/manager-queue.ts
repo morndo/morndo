@@ -184,17 +184,19 @@ export class ManagerQueue {
       return view ? [queuedCommand(row, view)] : [];
     });
   }
+  // A comment's send that cannot be confirmed past its day: the row ends in the state "the node cannot say".
+  settleUnconfirmed(id: string) { this.#store.setManagerDeliveryState(id, "uncertain", this.#now()); this.#views.delete(id); }
   // A message's row given up while the switch is off: the hub types it directly now (nothing of it was typed).
   forget(id: string) { this.#store.dropManagerDelivery(id); this.#views.delete(id); this.#latest.delete(id); }
 
   // Withdraws a delivery still queued (spec §4.3 delivery.cancel). One typed already can't be (already_typed): it is
   // followed to its end. A row still "sending" whose delivery the fleet doesn't know (its cancel answered 404
   // no_such_delivery: cancelDelivery's null, rulings 3 and 56) was never queued: it goes.
-  async cancel(id: string): Promise<CancelResult> {
+  async cancel(id: string, preserveSending = false): Promise<CancelResult> {
     const r = await this.#deliveries.cancel(id);
     if (r.ok) { this.#safeApply(r.delivery); return { ok: true, view: this.view(id) ?? viewOf(r.delivery) }; }
     if ("unknown" in r) {
-      if (this.#store.managerDelivery(id)?.state === "sending") this.#store.dropManagerDelivery(id);
+      if (!preserveSending && this.#store.managerDelivery(id)?.state === "sending") this.#store.dropManagerDelivery(id);
       else log.warn(`${id}: the fleet knows no such delivery; it is followed until its row is pruned`);
       return { ok: false, problem: "unknown" };
     }
@@ -205,7 +207,7 @@ export class ManagerQueue {
     if (r.refused === "already_typed") { log.info(`${id} was typed already: it is followed to its end`); return { ok: false, problem: "already_typed" }; }
     // A "sending" row the node refused to cancel is one it never got (dropped), unless the refusal says it holds it:
     // busy is the node typing that delivery this moment (review of 2026-10-22), and offline or a timeout says nothing.
-    if (this.#store.managerDelivery(id)?.state === "sending"
+    if (!preserveSending && this.#store.managerDelivery(id)?.state === "sending"
       && r.refused !== "node_offline" && r.refused !== "timeout" && r.refused !== "busy") {
       this.#store.dropManagerDelivery(id);
       return { ok: false, problem: r.refused };

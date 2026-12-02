@@ -1,8 +1,10 @@
 // The stand-in's opt-in auth mode, for the Mac app's sign-in UI tests (sign-in part B, item 6). Off by default. In auth
 // mode a known test code becomes a token through the same exchange as the hub's (the PKCE verifier checked), the bearer
 // is required on /api/cockpit/* and on both sockets, and test controls revoke the session (401, and 4401 on its sockets)
-// and ask for a step-up on the next command, which the step-up page lets through.
-import { createHash } from "node:crypto";
+// and ask for a step-up on the next command, which the step-up page lets through. Since S8 (H50, H53) the Mac registers
+// its sheet first and the pair page takes only the flow; the stand-in proves a test identity, changes it on request,
+// and counts every request that carried a bearer.
+import { createHash, createHmac, createPublicKey, randomBytes, verify } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { validate } from "@morndo/cockpit-api";
@@ -38,13 +40,22 @@ function bearer(token: string): Record<string, string> {
   return { authorization: `Bearer ${token}` };
 }
 
-function pairQuery(state: string, challenge = CHALLENGE): string {
-  return new URLSearchParams({ state, code_challenge: challenge, code_challenge_method: "S256", device: "Fixture Mac", install: "fixture-install-1" }).toString();
+/** The Mac's registration of its sheet, as the core posts it: no token, no Origin. */
+function register(base: string, state: string, challenge = CHALLENGE, method = "S256", headers: Record<string, string> = {}): Promise<Answer> {
+  return call(`${base}/api/cockpit/auth/sheet`, {
+    method: "POST", headers: { "content-type": "application/json", ...headers },
+    body: JSON.stringify({ codeChallenge: challenge, codeChallengeMethod: method, state, deviceName: "Fixture Mac", installId: "fixture-install-1" }),
+  });
 }
 
-/** The sheet's step: the pair page answers the callback the app's session would catch. */
+function urlOf(answer: Answer): string | null {
+  return typeof answer.json === "object" && answer.json !== null && "url" in answer.json ? String((answer.json as { url: unknown }).url) : null;
+}
+
+/** The sheet's step: the Mac registers, then the pair page at the registered address answers the callback the app's
+ * session would catch. */
 async function pair(base: string, state: string, challenge = CHALLENGE): Promise<{ status: number; code: string | null; state: string | null; scheme: string | null }> {
-  const page = await call(`${base}/pair/app?${pairQuery(state, challenge)}`);
+  const page = await call(urlOf(await register(base, state, challenge)) ?? `${base}/pair/app`);
   const callback = page.location ? new URL(page.location) : null;
   return { status: page.status, code: callback?.searchParams.get("code") ?? null, state: callback?.searchParams.get("state") ?? null, scheme: callback ? `${callback.protocol}//${callback.host}` : null };
 }
@@ -86,11 +97,13 @@ describe("the stand-in's auth mode", () => {
     const brief = await call(`${base}/api/cockpit/brief`);
     const feed = await socket(base, "/api/cockpit/feed");
     const token = await exchange(base, { code: "standin-test-code", codeVerifier: VERIFIER, deviceName: "Fixture Mac" });
-    const page = await call(`${base}/pair/app?${pairQuery("fixture-state-1")}`);
+    const sheet = await register(base, "fixture-state-1");
+    const identity = await call(`${base}/api/cockpit/identity?nonce=${randomBytes(32).toString("base64url")}`);
+    const page = await call(`${base}/pair/app?flow=fixture-flow`);
     const control = await call(`${base}/__auth/revoke`, { method: "POST" });
     feed.ws?.close();
-    expect({ brief: brief.status, feed: feed.open, token: token.status, page: page.status, control: control.status }, "the default stand-in is unchanged").toEqual({
-      brief: 200, feed: true, token: 404, page: 404, control: 404,
+    expect({ brief: brief.status, feed: feed.open, token: token.status, sheet: sheet.status, identity: identity.status, page: page.status, control: control.status }, "the default stand-in is unchanged").toEqual({
+      brief: 200, feed: true, token: 404, sheet: 404, identity: 404, page: 404, control: 404,
     });
   });
 
@@ -147,11 +160,51 @@ describe("the stand-in's auth mode", () => {
     });
   });
 
-  it("refuses a sign-in page without an S256 challenge", async () => {
+  it("refuses a registration without an S256 challenge or from a page, and a sign-in page given more than its flow", async () => {
     const base = await standin(true);
-    const plain = await call(`${base}/pair/app?${new URLSearchParams({ state: "s", code_challenge: CHALLENGE, code_challenge_method: "plain", device: "Fixture Mac" }).toString()}`);
-    const noState = await call(`${base}/pair/app?${new URLSearchParams({ code_challenge: CHALLENGE, code_challenge_method: "S256", device: "Fixture Mac" }).toString()}`);
-    expect({ plain: plain.status, noState: noState.status, location: plain.location ?? noState.location }).toEqual({ plain: 400, noState: 400, location: null });
+    const plain = await register(base, "s", CHALLENGE, "plain");
+    const fromPage = await register(base, "s", CHALLENGE, "S256", { origin: base });
+    const registered = urlOf(await register(base, "s")) ?? `${base}/pair/app?flow=missing`;
+    const extra = await call(`${registered}&code_challenge=${CHALLENGE}`);
+    const old = await call(`${base}/pair/app?${new URLSearchParams({ state: "s", code_challenge: CHALLENGE, code_challenge_method: "S256", device: "Fixture Mac" }).toString()}`);
+    const opened = await call(registered);
+    expect({
+      plain: [plain.status, code(plain.json)], fromPage: [fromPage.status, code(fromPage.json)], extra: extra.status, old: old.status,
+      location: extra.location ?? old.location, opened: [opened.status, opened.location ? new URL(opened.location).searchParams.get("state") : null],
+    }, "only the Mac's own registration binds the sign-in, and the page reads only its flow").toEqual({
+      plain: [400, "badRequest"], fromPage: [403, "forbidden"], extra: 400, old: 400, location: null, opened: [302, "s"],
+    });
+  });
+
+  it("proves a test identity for a nonce, another after the identity change, and counts every request with a bearer", async () => {
+    const base = await standin(true);
+    const nonce = randomBytes(32);
+    const prove = async () => (await call(`${base}/api/cockpit/identity?nonce=${nonce.toString("base64url")}`)).json as {
+      publicKey: string; fingerprint: string; proof: string; statement: string; statementSignature: string;
+    };
+    const proves = (answer: Awaited<ReturnType<typeof prove>>) => {
+      const key = createPublicKey({ format: "jwk", key: { kty: "OKP", crv: "Ed25519", x: answer.publicKey } });
+      const statement = Buffer.from(answer.statement, "base64url");
+      return validate("HubIdentityProof", answer).ok
+        && verify(null, Buffer.concat([Buffer.from("morndo-hub-identity:"), nonce]), key, Buffer.from(answer.proof, "base64url"))
+        && verify(null, Buffer.concat([Buffer.from("morndo-hub-tls-keys:"), statement]), key, Buffer.from(answer.statementSignature, "base64url"))
+        && JSON.stringify(JSON.parse(statement.toString())) === JSON.stringify({ origin: base, version: 0, keys: [] });
+    };
+    const first = await prove();
+    const changed = await call(`${base}/__auth/identity-change`, { method: "POST" });
+    const second = await prove();
+    const short = await call(`${base}/api/cockpit/identity?nonce=${randomBytes(15).toString("base64url")}`);
+    const bearers = async () => ((await call(`${base}/__auth/log`)).json as { bearerRequests?: number }).bearerRequests;
+    const before = await bearers();
+    await call(`${base}/api/cockpit/brief`, { headers: bearer("fixture-not-a-token") });
+    const feed = await socket(base, "/api/cockpit/feed", bearer("fixture-not-a-token"));
+    const after = await bearers();
+    expect({
+      first: proves(first), changed: changed.status, second: proves(second), other: first.fingerprint !== second.fingerprint,
+      short: short.status, counted: [before, after, feed.status],
+    }, "the identity is the stand-in's own test key, and every bearer it sees is counted").toEqual({
+      first: true, changed: 200, second: true, other: true, short: 400, counted: [0, 2, 401],
+    });
   });
 
   it("revokes the session from its test control: 401 next, and its sockets close 4401", async () => {
@@ -251,5 +304,55 @@ describe("the stand-in's auth mode", () => {
       signOuts: 2,
       leaked: false,
     });
+  });
+
+  // S8b: the link sign-in. The approving device (the test control) vouches for the stand-in's identity under the key the
+  // Mac put in its QR's fragment; without that key it vouches for nothing.
+  it("signs in by link request: the address carries the request, approval vouches for the identity under k, the token comes once", async () => {
+    const base = await standin(true);
+    const post = (path: string, body: unknown) => call(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const start = await post("/api/cockpit/auth/link", { deviceName: "Fixture Mac", installId: "fixture-install-1" });
+    const link = start.json as { linkId: string; secret: string; url: string };
+    const key = randomBytes(16).toString("base64url");
+    const collect = () => post(`/api/cockpit/auth/link/${link.linkId}/collect`, { secret: link.secret });
+    const waiting = await collect();
+    const nonce = randomBytes(32).toString("base64url");
+    const proved = (await call(`${base}/api/cockpit/identity?nonce=${nonce}`)).json as { fingerprint: string };
+    const approve = await post("/__auth/link-approve", { k: key });
+    const approved = await collect();
+    const again = await collect();
+    const body = approved.json as { token: { token: string } | null; identity?: { fingerprint: string; proof: string } };
+    const unvouched = await post("/api/cockpit/auth/link", { deviceName: "Fixture Mac" });
+    const other = unvouched.json as { linkId: string; secret: string };
+    await post("/__auth/link-approve", {});
+    const bare = await post(`/api/cockpit/auth/link/${other.linkId}/collect`, { secret: other.secret });
+    expect({
+      url: link.url, contract: [validate("AppLink", start.json).ok, validate("AppLinkState", approved.json).ok],
+      waiting: waiting.json, approve: approve.status,
+      identity: body.identity,
+      works: (await call(`${base}/api/cockpit/brief`, { headers: bearer(body.token?.token ?? "") })).status,
+      again: again.json,
+      bare: (bare.json as { identity?: unknown }).identity ?? null,
+    }, "the approval vouches under k").toEqual({
+      url: `${base}/link#r=${link.linkId}`, contract: [true, true],
+      waiting: { state: "waiting", token: null }, approve: 200,
+      identity: { fingerprint: proved.fingerprint, proof: createHmac("sha256", Buffer.from(key, "base64url")).update(proved.fingerprint).digest("base64url") },
+      works: 200,
+      again: { state: "collected", token: null },
+      bare: null,
+    });
+  });
+
+  it("cancels a Mac link with its own secret, even while held", async () => {
+    const base = await standin(true);
+    const post = (path: string, body: unknown) => call(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const start = await post("/api/cockpit/auth/link", { deviceName: "Fixture Mac" });
+    const link = start.json as { linkId: string; secret: string };
+    const path = `/api/cockpit/auth/link/${link.linkId}`;
+    expect((await post(`${path}/cancel`, { secret: "wrong-secret" })).status).toBe(404);
+    await post("/__hold", {});
+    expect((await post(`${path}/cancel`, { secret: link.secret })).json).toEqual({ state: "cancelled", token: null });
+    await call(`${base}/__hold`, { method: "DELETE" });
+    expect((await post(`${path}/collect`, { secret: link.secret })).json).toEqual({ state: "cancelled", token: null });
   });
 });

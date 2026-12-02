@@ -38,13 +38,43 @@ function byTitle(lanes: readonly SidebarLane[]): Map<string, SidebarLane> {
 }
 
 describe("cockpit sidebar", () => {
-  it("lists one sidebar lane per roster lane, with no groups, pins or pinnable", async () => {
+  it("lists one sidebar lane per roster lane, with no groups, the page pins by default, and a pin limit of 12", async () => {
     const words = assertRoster(live().observation);
     const view = await sidebar();
     expect(view.groups).toEqual([]);
-    expect(view.pins).toEqual([]);
-    expect(view.pinnable).toEqual([]);
+    expect(view.pinLimit).toBe(12);
+    expect(view.pins.map(pin => pin.id)).toEqual(["t-brief", "t-decide", "t-pulls", "t-skills"]);
+    expect(view.pinnable.map(pin => pin.id)).toEqual(["t-brief", "t-decide", "t-pulls", "t-skills"]);
     expect(view.managerLanes.map(lane => lane.title).sort()).toEqual([...words.keys()].sort());
+  });
+
+  it("groups a placed lane under its project", async () => {
+    const hub = extra = await startInProcessHub({ observation: live().observation });
+    const ownerCookie = await signedCookie(hub);
+    const token = hub.agents.issue("sample-manager", "manager").secret;
+    const headers = { authorization: `Bearer ${token}` };
+    expect((await hub.post("/api/agent/topics", { name: "Sample project", module: "dev" }, headers)).status).toBe(201);
+    expect((await hub.post("/api/agent/lanes/builder/topic", { topicId: "sample-project" }, headers)).status).toBe(200);
+    const got = await readCockpit(hub, "/api/cockpit/sidebar", ownerCookie);
+    const view = expectContract<SidebarView>("SidebarView", got.status, got.body);
+    expect(view.groups).toMatchObject([{ id: "sample-project", lanes: [{ title: "builder" }], stateWord: "Working" }]);
+    expect(view.managerLanes.map(lane => lane.title)).not.toContain("builder");
+  });
+
+  it("refuses to place a lane into a topic of another module, and says why", async () => {
+    const hub = extra = await startInProcessHub({ observation: live().observation });
+    const ownerCookie = await signedCookie(hub);
+    const token = hub.agents.issue("sample-manager", "manager").secret;
+    const headers = { authorization: `Bearer ${token}` };
+    expect((await hub.post("/api/agent/topics", { name: "Sample launch", module: "gtm" }, headers)).status).toBe(201);
+    const refused = await hub.post("/api/agent/lanes/builder/topic", { topicId: "sample-launch" }, headers);
+    expect(refused.status).toBe(400);
+    expect(await refused.json()).toMatchObject({ error: "builder belongs to Development, and sample-launch to Go to market." });
+    const got = await readCockpit(hub, "/api/cockpit/sidebar", ownerCookie);
+    const view = expectContract<SidebarView>("SidebarView", got.status, got.body);
+    expect(view.managerLanes.map(lane => lane.title)).toContain("builder");
+    const topic = await readCockpit(hub, "/api/cockpit/topics/sample-launch", ownerCookie);
+    expect(topic.body).toMatchObject({ lanes: [] });
   });
 
   it("gives each lane a cockpit id inside the id pattern", async () => {

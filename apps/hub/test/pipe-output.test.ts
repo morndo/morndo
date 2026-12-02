@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { runIntoHead, runOnPipe } from "../../../test/pipe-child.ts";
 import { Store } from "../src/adapters/store.ts";
+import { testKeyring } from "./helpers/keyring.ts";
 
 const MAIN = join(import.meta.dirname, "../src/main.ts");
 let home: string;
@@ -17,7 +18,7 @@ beforeAll(() => {
   const now = Date.now();
   store.record(Array.from({ length: 4000 }, (_, i) => ({ type: "device.paired", at: now + i, deviceId: `d-${i}`, name: `Phone ${i} ${"x".repeat(200)}` }) as never));
   store.close();
-  env = { ...process.env, MORNDO_HOME: home, MORNDO_PORT: "0" };
+  env = { ...process.env, MORNDO_HOME: home, MORNDO_RECORD_KEYS: testKeyring(), MORNDO_PORT: "0" };
   for (const name of ["MORNDO_FLEET_SOCKET", "TMUX"]) delete env[name];
 });
 afterAll(() => { rmSync(home, { recursive: true, force: true }); });

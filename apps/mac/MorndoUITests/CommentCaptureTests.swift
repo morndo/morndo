@@ -127,7 +127,7 @@ final class CommentCaptureTests: XCTestCase {
             app.typeKey(.escape, modifierFlags: [])
         }
 
-        // A section: Funnel's pill, the To menu, Sender.
+        // A section: Funnel's pill, the To menu, Sender (the menu names each lane an agent leads, by the lane's id).
         let pill = app.el("comment.section.funnel")
         if pill.waitForExistence(timeout: 5) {
             app.reveal(pill)
@@ -137,9 +137,9 @@ final class CommentCaptureTests: XCTestCase {
             _ = field.waitForExistence(timeout: 5)
             field.typeText("Why is booking below plan?")
             app.el("comment.box.to").click()
-            _ = app.el("comment.box.to.sender").waitForExistence(timeout: 4)
+            _ = app.el("comment.box.to.outreach-wave-2").waitForExistence(timeout: 4)
             try await take(app, "gtm-desk-10-section-to")
-            app.el("comment.box.to.sender").click()
+            app.el("comment.box.to.outreach-wave-2").click()
             field.typeKey(.return, modifierFlags: [])
             waitFor(app.el("comment.box.message.1"), "check")
             try await take(app, "gtm-desk-11-section-thread")
