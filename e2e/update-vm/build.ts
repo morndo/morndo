@@ -1,7 +1,10 @@
-// The host side of the throwaway-machine run (design §13, e2e/update.e2e.ts): six whole Releases of this very
+// The host side of the throwaway-machine run (design §13, e2e/update.e2e.ts): seven whole Releases of this very
 // repository, built and signed the way the pipeline builds them (§9) — scripts/release's own writers for the
 // stage, the file list, the archive, the manifest and the feed, throwaway keys made in memory by the updater's
-// test helper — plus the six publish points of the run's story. Version A (0.1.0) is the tree as it stands;
+// test helper — plus the seven publish points of the run's story. The update drill's Release P (0.0.10, hub cockpit S10)
+// comes first: this tree as it stands, whose hub serves and answers health, then exits 1 after 20 s, so the released
+// updater's apply of it ends in the automatic rollback and the restore for phase 1's breaking migration; feed-0 offers it
+// alone and feed-1 offers it beside A. Version A (0.1.0) is the tree as it stands;
 // B (0.2.0) appends one additive hub migration; C (0.3.0) appends B's change, one breaking hub migration (so the
 // old Version cannot open the database and a rollback must restore the backup) and a hub that exits 1 right
 // after its store opened; 0.3.1 appends B's change and a migration whose `up` throws (the failed migration); 0.3.2
@@ -22,8 +25,8 @@
 // for the host's own platform, which is the machine's (linux-x64); the sets for the fleet and the adoption rehearsal
 // ship no runtime. The vm set installs, before A, the newest release tag's own tree (`git describe --tags
 // --abbrev=0 origin/main`), built with that tag's release scripts and that tag's dependencies and stamped 0.0.9,
-// so the updater already on the machine applies the update to A. It is unpacked at tree-before and is not a feed
-// publish point, so feed-1 still offers 0.1.0.
+// so the updater already on the machine applies the drill's Release P and then the update to A. It is unpacked at
+// tree-before and is not a feed publish point.
 //
 // The units test run (build QA, not part of the artifact) is not this build's to do. The web UI is. The updater
 // already on the machine judges that the hub's own pages still answer, and the released tag's hub does answer:
@@ -52,6 +55,7 @@ export const FEED_PORT = 8443;
 export const FEED_URL = `https://127.0.0.1:${FEED_PORT}/`;
 
 const VERSION_BEFORE = "0.0.9";                       // the released tag, stamped below A so its updater takes the update
+const VERSION_P = "0.0.10";                          // the drill's release: this tree, between the released tag and A, that dies in probation
 const VERSION_A = "0.1.0";
 const VERSION_B = "0.2.0";
 const VERSION_C = "0.3.0";
@@ -242,11 +246,15 @@ function buildInto(repo: string, scratch: string, set: WorldSet): BuiltWorld {
       { version: "0.4.0", edit: () => [additiveMigration(), dropAgentProtocol()] },
     ]
     : [
+      // The update drill's release (hub cockpit S10): this tree as it stands (phase 1's migrations, the breaking one
+      // among them) whose hub serves, answers health, and dies after 20 s. No session runtime, like the released tag
+      // it is applied over, so the released updater's rollback leaves the machine exactly as the story's step 1 expects.
+      { version: VERSION_P, edit: () => [hubDiesInProbation(VERSION_P)], native: false },
       { version: VERSION_A, edit: () => [] },
       { version: VERSION_B, edit: () => [additiveMigration()] },
       { version: VERSION_C, edit: () => [additiveMigration(), breakingMigration(), plantedHubFailure()] },
       { version: VERSION_D, edit: () => [additiveMigration(), failingMigration()] },
-      { version: VERSION_E, edit: () => [additiveMigration(), breakingMigration(), hubDiesInProbation()] },
+      { version: VERSION_E, edit: () => [additiveMigration(), breakingMigration(), hubDiesInProbation(VERSION_E)] },
       { version: VERSION_F, edit: () => [additiveMigration(), secondAdditiveMigration()] },
     ];
   const built: { version: string; archive: Buffer; manifestBytes: Buffer }[] = [];
@@ -318,14 +326,15 @@ function buildInto(repo: string, scratch: string, set: WorldSet): BuiltWorld {
     built.push({ version: spec.version, archive, manifestBytes: readFileSync(manifestPath) });
   }
 
-  // The six publish points (§13's run): feed-1 offers A, feed-2 adds B, feed-3 adds C, feed-4 adds the failed
+  // The seven publish points (§13's run): feed-0 offers the drill's P, feed-1 adds A, feed-2 adds B, feed-3 adds C, feed-4 adds the failed
   // migration, feed-5 adds the probation death, feed-6 adds the healthy ending. Each is a complete servable feed
   // directory — keys, channel document, every release it lists — with the archives shared by hard link so the
   // scratch stays honest about how much is really new.
   let feedText: string | null = null;
   for (let i = 0; i < built.length; i++) {
     const b = built[i]!;
-    const dir = join(feeds, `feed-${i + 1}`);
+    // The vm set's first Release is the drill's (feed-0, before feed-1 offers A); every other set numbers from 1.
+    const dir = join(feeds, `feed-${set === "vm" ? i : i + 1}`);
     mkdirSync(join(dir, "keys"), { recursive: true });
     writeFileSync(join(dir, "keys", "1.json"), keysBytes);
     writeFileSync(join(dir, "keys", "1.json.sig"), keysSig);
@@ -528,14 +537,14 @@ function failingMigration(): (copy: string) => void {
 // normally, then exits 1 after 20 s — past the health walk, inside the probation window, where a restart counts
 // against the Version. Serve path only: the console commands the run types while this hub is up (the two
 // revocations) are never the process that dies.
-function hubDiesInProbation(): (copy: string) => void {
+function hubDiesInProbation(version: string): (copy: string) => void {
   return copy => {
     const path = join(copy, "apps/hub/src/main.ts");
     const text = readFileSync(path, "utf8");
     const anchor = "    await running(http.ready);";
     if (!text.includes(anchor)) throw new Error("hub main.ts: http.ready's line moved; the probation death needs a new anchor");
     writeFileSync(path, text.replace(anchor, `${anchor}
-// The update-vm run's planted death (release 0.3.2; a scratch-copy edit, never shipped): serving and healthy,
+// The update-vm run's planted death (release ${version}; a scratch-copy edit, never shipped): serving and healthy,
 // then gone — serve only, so the console commands the run types while this hub is up are never the one that dies.
 if (process.argv[2] === undefined || process.argv[2] === "serve") setTimeout(() => process.exit(1), 20_000);`));
   };

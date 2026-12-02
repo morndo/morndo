@@ -1,10 +1,13 @@
 // The end-to-end run on a throwaway machine (design §13, e2e/update-vm/): a whole systemd in a Docker container,
-// Morndo installed into it as install.sh would, then the whole update story — one update that commits, one
+// Morndo installed into it as install.sh would, then the update drill of hub cockpit S10 (rows seeded through the
+// released Version's own interfaces, an update to this tree that dies in probation and is rolled back with the
+// restore for phase 1's breaking migration, the released Version healthy with its rows again), then the whole update
+// story — one update that commits, one
 // rollback, one update that fails health and rolls the machine back, the first update killed mid-walk for the
 // recovery timer to finish alone, kills before and after the swap answered by `update recover`, a migration that
 // throws, a Version that dies in probation with revocations typed across its restore, and a full disk under the
 // Backup — every step a JSON check line from the scenario inside the machine (e2e/update-vm/scenario.ts). The
-// host side builds the six Releases (e2e/update-vm/build.ts), builds the machine, copies the bundle in, runs the
+// host side builds the seven Releases (e2e/update-vm/build.ts), builds the machine, copies the bundle in, runs the
 // scenario under the unpacked A tree's own Node, and copies the evidence out. Nothing of this run touches the
 // host's own Morndo, and nothing is left behind: the container is removed in the finally block and the run
 // asserts no container with its label remains. The session story rides in it (e2e/update-vm/scenario.ts, S8): a
@@ -43,7 +46,7 @@ function docker(args: string[], o: { timeoutMs?: number } = {}): { code: number;
   return { code: done.status ?? -1, out: (done.stdout ?? "").trim(), err: (done.stderr ?? "").trim() };
 }
 
-// The one long call (the scenario, up to 50 minutes) runs without blocking, so a signal's cleanup can run during it.
+// The one long call (the scenario, up to 70 minutes) runs without blocking, so a signal's cleanup can run during it.
 let running: ChildProcess | null = null;
 function dockerAsync(args: string[], timeoutMs: number): Promise<{ code: number; out: string; err: string }> {
   return new Promise(resolve => {
@@ -67,7 +70,7 @@ const outDir = process.env.E2E_OUT ?? mkdtempSync(join(tmpdir(), "morndo-update-
 mkdirSync(outDir, { recursive: true });
 
 // The session runtime is built from this repository for the throwaway machine (e2e/update-vm/build.ts): a Rust toolchain
-// must answer here, or the run says so before it spends minutes on the six Releases.
+// must answer here, or the run says so before it spends minutes on the seven Releases.
 const cargoAnswers = spawnSync("cargo", ["--version"], { encoding: "utf8", timeout: 30_000 });
 if (cargoAnswers.status !== 0) refuse("cargo does not answer; the session runtime in the Releases is built from this repository");
 
@@ -126,8 +129,8 @@ sweepContainers({
 sweepScratch(tmpdir(), { keep: process.env.E2E_KEEP === "1", say: line => process.stdout.write(`${line}\n`) });
 
 try {
-  // ---- the six Releases, signed, and the six publish points (build.ts does it the pipeline's way).
-  process.stdout.write(`building the six releases (this takes a few minutes)…\n`);
+  // ---- the seven Releases, signed, and the seven publish points (build.ts does it the pipeline's way).
+  process.stdout.write(`building the seven releases (this takes a few minutes)…\n`);
   const world = buildWorld(ROOT);
   scratch = world.scratch;
 
@@ -145,6 +148,7 @@ try {
   copyFileSync(join(ROOT, "e2e/update-vm/checks.ts"), join(world.bundle, "checks.ts"));             // its judgements
   copyFileSync(join(ROOT, "scripts/fixtures/fake-claude.mjs"), join(world.bundle, "fake-claude.mjs"));   // the session story's scripted agent CLI
   copyFileSync(join(ROOT, "e2e/update-vm/session-story.ts"), join(world.bundle, "session-story.ts"));  // its doors to the session runtime
+  copyFileSync(join(ROOT, "e2e/update-vm/drill.ts"), join(world.bundle, "drill.ts"));                  // its doors to the hub, for the update drill
 
   // ---- the machine itself, and the bundle into it.
   process.stdout.write(`building the machine…\n`);
@@ -197,14 +201,14 @@ try {
   if (owned.code !== 0) throw new Error(`chown of the bundle failed: ${owned.err}`);
 
   // ---- the scenario, inside the machine, under the unpacked A tree's own Node. The story waits minutes on the
-  // recovery timer alone, so the wall is the story's own: 50 minutes.
-  process.stdout.write(`running the scenario inside the machine (a good half hour)…\n`);
+  // recovery timer alone, so the wall is the story's own: 70 minutes (the update drill, hub cockpit S10, adds about 10).
+  process.stdout.write(`running the scenario inside the machine (about 45 minutes, the update drill included)…\n`);
   const scenarioRun = await dockerAsync([
     "exec", "-u", "worker:1000",
     "-e", "HOME=/srv/worker", "-e", "XDG_RUNTIME_DIR=/run/user/1000",
     "-e", "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus",
     CONTAINER, "/srv/worker/e2e/tree-a/node/bin/node", "/srv/worker/e2e/scenario.ts",
-  ], 50 * 60_000);
+  ], 70 * 60_000);
   process.stdout.write(`${scenarioRun.out}\n`);
   if (scenarioRun.err !== "") process.stderr.write(`${scenarioRun.err}\n`);
   mkdirSync(join(outDir, "evidence"), { recursive: true });
