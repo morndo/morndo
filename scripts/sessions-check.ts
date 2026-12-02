@@ -1170,8 +1170,14 @@ scenario(["K45"], "several sessions on one connection", async () => {
   const a = await claudeSession(c, d), b = await claudeSession(c, d);
   await say(c, a.sid, "SCENARIO flood 20000");
   await say(c, b.sid, "SCENARIO flood 20000");
-  await c.waitFor(() => c.of(a.sid).some(n => n.event.type === "turn.completed") && c.of(b.sid).some(n => n.event.type === "turn.completed"), 90000, "two floods");
-  const lastA = lastSeq(c, a.sid), lastB = lastSeq(c, b.sid);
+  // The engine emits an idle state after turn.completed. Wait for that event before bounding either replay.
+  const floodEnd = (sid: string) => c.waitFor(() => {
+    const events = c.of(sid);
+    const done = events.find(n => n.event.type === "turn.completed");
+    if (done === undefined) return;
+    return events.find(n => n.seq > done.seq && n.event.type === "state" && n.event.state === "idle")?.seq;
+  }, 90000, "idle after flood");
+  const [lastA, lastB] = await Promise.all([floodEnd(a.sid), floodEnd(b.sid)]);
   const rpc = (cl: Client, id: number, method: string, params: unknown) => cl.send(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
   // unsubscribing A while both replays wait in the queue
   const { c: r } = await connect(d, "two-replays");
