@@ -315,12 +315,14 @@ jobs:
         env:
           COCKPIT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          # Fetch the base revision, or main when a push has none (a new branch).
+          # Fetch the base revision, or main when a push has none (a new branch). No --depth: the job
+          # checks out the whole history, and a shallow fetch would cut it at the base, so the later
+          # contract checks could not reach a commit below it.
           if [ -n "$COCKPIT_BASE" ] && [ "$COCKPIT_BASE" != "0000000000000000000000000000000000000000" ] \
-            && git fetch --no-tags --depth=1 origin "$COCKPIT_BASE"; then
+            && git fetch --no-tags origin "$COCKPIT_BASE"; then
             node packages/cockpit-api/scripts/compat.ts --base-ref FETCH_HEAD
           else
-            git fetch --no-tags --depth=1 origin main
+            git fetch --no-tags origin main
             node packages/cockpit-api/scripts/compat.ts --base-ref FETCH_HEAD
           fi
 
