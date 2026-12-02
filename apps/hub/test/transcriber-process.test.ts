@@ -21,7 +21,14 @@ const removed = (dir: string) => until(() => !existsSync(dir), 5000);
 
 // Every helper group the file started, taken after each test while its leader is still a child of this worker.
 const started = new Set<number>();
-afterEach(() => { for (const group of helperGroups()) started.add(group); });
+// A test that fails before its own abort (on macOS group() reads /proc and answers nothing) must not leave the hanging
+// run behind: each controller a test made is aborted here, which signals the run's process group.
+const controllers: AbortController[] = [];
+const controller = () => { const ac = new AbortController(); controllers.push(ac); return ac; };
+afterEach(() => {
+  for (const group of helperGroups()) started.add(group);
+  for (const ac of controllers.splice(0)) ac.abort();
+});
 
 transcriberContract(() => {
   const transcriber = processTranscriber(FIXTURE);
@@ -50,7 +57,7 @@ describe("process host", () => {
 
   it("runs the child below normal, with only PATH, HOME, LANG and TMPDIR", async () => {
     const host = processTranscriber(FIXTURE);
-    const ac = new AbortController();
+    const ac = controller();
     const pending = host.transcribe(call("/audio/hang.wav", ac.signal));
     expect(await until(() => host.group().length > 0, 2000)).toBe(true);
     const pid = host.group()[0];
@@ -101,7 +108,7 @@ describe("process host", () => {
 
   it("a group member that ignores SIGTERM is still killed after the leader closes", async () => {
     const host = processTranscriber(FIXTURE);
-    const ac = new AbortController();
+    const ac = controller();
     const pending = host.transcribe(call("/audio/stubborn.wav", ac.signal));
     expect(await until(() => host.group().length > 1, 2000)).toBe(true);   // the leader and its stubborn child
     const member = host.group()[1];
@@ -118,7 +125,7 @@ describe("process host", () => {
 
   it("a probe during a run neither takes the run's group nor empties it", async () => {
     const host = processTranscriber(FIXTURE);
-    const ac = new AbortController();
+    const ac = controller();
     const pending = host.transcribe(call("/audio/hang.wav", ac.signal));
     expect(await until(() => host.group().length > 0, 2000)).toBe(true);   // the run's leader is in place
     const leader = host.group()[0];
