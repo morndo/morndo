@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "channel": "latest",
-  "seq": 8,
-  "issuedAt": "2026-11-11T19:39:13Z",
-  "expiresAt": "2026-11-25T19:39:13Z",
+  "seq": 9,
+  "issuedAt": "2026-12-02T15:41:44Z",
+  "expiresAt": "2026-12-16T15:41:44Z",
   "keySetVersion": 1,
   "releases": [
     {

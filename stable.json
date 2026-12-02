@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "channel": "stable",
-  "seq": 2,
-  "issuedAt": "2026-11-09T08:23:18Z",
-  "expiresAt": "2026-11-23T08:23:18Z",
+  "seq": 3,
+  "issuedAt": "2026-12-02T15:41:44Z",
+  "expiresAt": "2026-12-16T15:41:44Z",
   "keySetVersion": 1,
   "releases": [],
   "withdrawn": []
