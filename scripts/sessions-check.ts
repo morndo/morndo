@@ -1320,23 +1320,36 @@ scenario(["K51"], "bounded per connection", async () => {
 scenario(["K52"], "slow replayer", async () => {
   const d = await daemon();
   const { c } = await connect(d);
-  const { sid } = await claudeSession(c, d);
-  // a history larger than the daemon's send queue (32 MiB), so a replay to a reader that has stopped must wait for room
-  // (measured on 2026-11-27: with the held events bounded by size the daemon grows about 5 MB here, without it 100 MB
-  // or more; the bound below leaves room for a full send queue)
+  const cwd = join(d.root, "slow-replay");
+  mkdirSync(cwd);
+  const { session } = await c.request("session.create", { engine: "claude", cwd, title: "slow replay" });
+  valid("SessionInfo", session, "session.create result");
+  const sid: string = session.sessionId;
+  const waitForTurn = async (after: number, results: number, timeoutMs: number) => {
+    const end = Date.now() + timeoutMs;
+    for (;;) {
+      const { state, lastSeq } = (await c.request("session.get", { sessionId: sid })).session;
+      // Each tool call produces at least two events. Require progress so the previous idle state cannot satisfy this.
+      if (state === "idle" && lastSeq >= after + 2 * results) return lastSeq;
+      if (Date.now() >= end) throw new Error(`the ${results}-result turn did not reach idle (state ${state}, seq ${lastSeq}, started at ${after})`);
+      await sleep(250);
+    }
+  };
+  // Keep the control socket unsubscribed. A burst of live results can overflow its send queue during setup.
   await say(c, sid, "SCENARIO bigresults 40");
-  await c.waitFor(() => c.of(sid).some(n => n.event.type === "turn.completed"), 120000, "40 MB of history");
-  await c.request("session.unsubscribe", { sessionId: sid });
+  const seq0 = await waitForTurn(session.lastSeq, 40, 120000);
   const rss = () => Number(spawnSync("ps", ["-o", "rss=", "-p", String(d.ready.pid)], { encoding: "utf8" }).stdout.trim()) * 1024;
   const { c: slow } = await connect(d, "slow");
+  // Start the replay before pausing. The queued history must outlast the socket's buffers.
+  const replay = await slow.request("session.subscribe", { sessionId: sid, fromSeq: 1 });
+  valid("SubscribeResult", replay, "session.subscribe result");
+  if (replay.mode !== "replay") throw new Error(`expected a replay, got ${replay.mode}`);
+  await slow.waitFor(() => slow.of(sid).length > 0, 30000, "first replay event");
   slow.pause();
-  slow.send(JSON.stringify({ jsonrpc: "2.0", id: 990040, method: "session.subscribe", params: { sessionId: sid, fromSeq: 1 } }));
-  await sleep(800);
+  if (lastSeq(slow, sid) >= seq0) throw new Error("the replay finished before its reader was paused");
   const before = rss();
-  const seq0 = (await c.request("session.get", { sessionId: sid })).session.lastSeq;
   await say(c, sid, "SCENARIO bigresults 200");
-  let info: any;
-  for (let i = 0; i < 960; i++) { info = (await c.request("session.get", { sessionId: sid })).session; if (info.state === "idle" && info.lastSeq >= seq0 + 400) break; await sleep(250); }
+  await waitForTurn(seq0, 200, 240000);
   const grew = rss() - before;
   ok(grew < 48 * 1024 * 1024, `K52 a subscriber that stopped reading during its replay does not make the daemon hold a 200 MB turn for it (grew ${(grew / 1048576).toFixed(1)} MB)`);
   slow.resume();
