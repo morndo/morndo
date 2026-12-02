@@ -26,10 +26,9 @@ final class SignInScript {
     var signOut: Result<Void, HubFailure> = .success(())
     /// What the hub proves when this Mac asks for its identity before a sign-in.
     var identity: Result<HubPin, SignInFailure> = .success(SignInFixtures.pin)
-    /// The page the hub answers a registration with, from the registered state: the flow only, as the hub's page takes.
-    var sheetPage: ((String) -> Result<URL, SignInFailure>) = { state in
-        .success(URL(string: "https://hub.example.test/pair/app?flow=fixture-flow-\(state)")!)
-    }
+    /// The page the hub answers a registration with, from the registered state, when a test scripts one. By default the page
+    /// is the hub's own: its origin (the hub address the Mac registered with) and `/pair/app?flow=<id>`, the flow only.
+    var sheetPage: ((String) -> Result<URL, SignInFailure>)?
     /// A newer statement the core would hand back with the same key, or the pin it reports when none was handed to it.
     var reported: HubPin?
 
@@ -147,7 +146,9 @@ final class SignInHub: Hub, @unchecked Sendable {
         let page = await MainActor.run { () -> Result<URL, SignInFailure> in
             script.steps.append("sheet")
             script.registrations.append((challenge, state, device, install))
-            return script.sheetPage(state)
+            if let scripted = script.sheetPage { return scripted(state) }
+            let origin = HubOrigin(endpoint.url)?.value ?? endpoint.url.absoluteString
+            return .success(URL(string: "\(origin)/pair/app?flow=fixture-flow-\(state)")!)
         }
         return try page.get()
     }

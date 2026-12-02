@@ -182,6 +182,26 @@ private func settle(_ condition: () -> Bool, within: Duration = .seconds(2)) asy
         #expect(app.script.made.dropLast().allSatisfy { $0.token == nil }, "the registration and the exchange run on a hub without a token: only the hub made after the sign-in has one")
     }
 
+    @Test func aHubOnThisMacOverPlainHttpIsRegisteredWithAndItsOwnPageOpens() async throws {
+        // H50, A-S8-5: a hub on this Mac over plain http signs in as before. Its page is on its own origin, which the
+        // sheet opens; the rule that a page off the hub's origin opens nothing is the same one.
+        let hub = try #require(URL(string: "http://127.0.0.1:4100"))
+        let script = SignInScript()
+        let sheet = ScriptedSheet()
+        let options = LaunchOptions(hubURL: hub, hubURLDev: nil, viewer: nil, windowSize: nil, resetState: true)
+        let signIn = SignInModel(store: MemoryTokenStore(), sheet: sheet, device: "Fixture Mac", install: "fixture-install")
+        let model = AppModel(options: options, store: MemoryStore(), makeHub: { script.make($0) }, signIn: signIn, display: .plain)
+        await model.start()
+        await model.signIn()
+        let registration = try #require(script.registrations.first)
+        let page = try #require(sheet.presented.first)
+        #expect(sheet.presented.count == 1)
+        #expect(page.scheme == "http" && page.host() == "127.0.0.1" && page.port == 4100 && page.path() == "/pair/app")
+        #expect(page.absoluteString == "http://127.0.0.1:4100/pair/app?flow=fixture-flow-\(registration.state)")
+        #expect(script.steps == ["identity", "sheet", "exchange"])
+        #expect(model.signedIn)
+    }
+
     @Test func aUrlOffTheHubsOriginOpensNothing() async {
         let off: [(String, URL)] = [
             ("another host", URL(string: "https://evil.example.test/pair/app?flow=fixture-flow")!),
