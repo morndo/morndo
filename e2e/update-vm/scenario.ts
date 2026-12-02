@@ -1,8 +1,15 @@
 // The machine side of the throwaway-machine run (design §13, e2e/update.e2e.ts): this runs INSIDE the container
 // as the worker user, under the unpacked A tree's own Node (e2e/update.e2e.ts names it on its command line). It
 // serves the feed over HTTPS on the container's own 127.0.0.1 — the port is baked into the signed documents by
-// e2e/update-vm/build.ts, and the two must agree — through a directory link it repoints at feed-1 … feed-6, so
+// e2e/update-vm/build.ts, and the two must agree — through a directory link it repoints at feed-0 … feed-6, so
 // the machine's MORNDO_UPDATE_FEED never changes while the story moves on.
+//
+// The update drill (hub cockpit S10) opens it: with the released Version (v0.4.0, stamped 0.0.9) up, rows are seeded through
+// its own interfaces (a device paired with a software passkey, a manager token, a board task carrying a made-up
+// marker); feed-0 then offers 0.0.10 (this tree, whose hub dies 20 s after it serves), the hold is checked while it
+// stands in probation, and the released updater's automatic rollback must restore the backup taken right before the
+// update (phase 1's migration 40 is breaking), leaving 0.0.9 healthy with its rows and its own schema. After the update
+// to A the seeded rows are migrated, the device is the owner's, and the record keyring and its sealing are there.
 //
 // The story: install the released updater, join, and let it update to A; A's first tick brings the session
 // runtime up; the first update this machine's own updater sees is killed at `stopping`, for the recovery timer to
@@ -36,6 +43,10 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { recoverUnitRan, saysDiskFull, seqsContinue, startsFromCurrent } from "./checks.ts";
 import {
+  SoftPasskey, commentCommand, commentsShow, filesHolding, healthOf, heldReadVerdict, heldWriteVerdict, hubCall, keyringVerdict, pairDevice, pairSecretOf, sealedCountSql, signIn, tokenIdOf, tokenSecretOf, topicBody, topicIdOf,
+  type Outcome, type Reply,
+} from "./drill.ts";
+import {
   sendAndWatch as sendAndWatchAt, sessionFacts as sessionFactsAt, sessionsRpc as sessionsRpcAt, sessionsVersion as sessionsVersionAt,
   waitSession as waitSessionAt,
 } from "./session-story.ts";
@@ -57,6 +68,15 @@ const FLEET_DB = join(HOME, ".local/share/morndo-fleet/fleet.db");
 const NODE_DB = join(HOME, ".local/state/morndo-node/agent.db");
 const UNIT_DIR = join(HOME, ".config/systemd/user");
 const SERVICE_UNITS = ["morndo-hub.service", "morndo-fleet.service", "morndo-node.service", "morndo-sessions.service"];
+// The update drill's rows (hub cockpit S10): every name and marker is made up. The board task's marker is found again later; the
+// other two are written after A, into text the record seals (an owner's comment to the Manager, a topic's intro).
+const DRILL_DEVICE = "e2e-seed-phone";
+const DRILL_TOKEN_NAME = "e2e-seed-manager";
+const SEED_MARKER = "SEED-MARKER-7f3a9c41";
+const SEAL_MARKER = "SEAL-MARKER-b41d02e8";
+const TOPIC_MARKER = "SEAL-TOPIC-5c19e7a3";
+const KEYRING_DIR = join(HOME, ".config/morndo");
+const KEYRING = join(KEYRING_DIR, "record-keys.json");
 // The session runtime's socket (crates/sessions/src/client.rs default_socket: XDG_RUNTIME_DIR, then morndo-sessions/),
 // the scripted agent CLI's stand-in on the daemon's PATH, and the session story's working folder.
 const SESSIONS_SOCKET = join(process.env.XDG_RUNTIME_DIR ?? "/run/user/1000", "morndo-sessions", "sessiond.sock");
@@ -65,6 +85,7 @@ const SESSION_CWD = join(E2E, "work");
 // services-systemd.ts's UNIT_MARK: the first line of every unit file a render writes.
 const UNIT_MARK = "# Morndo's own unit: every update rewrites it. Put changes in a drop-in (<unit>.d/*.conf).";
 const VERSION_BEFORE = "0.0.9";   // staged without the runtime; the update to A is what installs the sessions unit
+const VERSION_P = "0.0.10";   // the drill's: this tree, between the released tag and A; its hub dies 20 s after it serves
 const VERSION_A = "0.1.0";
 const VERSION_B = "0.2.0";
 const VERSION_C = "0.3.0";
@@ -115,13 +136,13 @@ const firstLines = (r: { out: string; err: string }, n = 14): string => (r.err |
 
 const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
 
-async function waitUntil(what: string, deadlineMs: number, probe: () => Promise<string | null>): Promise<string | null> {
+async function waitUntil(what: string, deadlineMs: number, probe: () => Promise<string | null>, everyMs = 1000): Promise<string | null> {
   const end = Date.now() + deadlineMs;
   for (;;) {
     const answer = await probe();
     if (answer !== null) return answer;
     if (Date.now() >= end) return null;
-    await sleep(1000);
+    await sleep(everyMs);
   }
 }
 
@@ -250,6 +271,12 @@ function sqlite(db: string, sql: string): string {
   return run("sqlite3", [db, sql]).out.trim();
 }
 
+// The update drill's readings of the hub (hub cockpit S10): its health document as a caller on this machine sees it, whether
+// phase 1's people table is in the hub's database, and how many board tasks in a database carry the seeded marker.
+const hubHealthNow = async () => healthOf(await hubCall({ path: "/api/health", timeoutMs: 3000 }));
+const hasPeopleTable = (): boolean => sqlite(HUB_DB, "SELECT count(*) FROM sqlite_master WHERE name = 'people'") === "1";
+const boardMarkerRows = (db: string): string => sqlite(db, `SELECT count(*) FROM board_tasks WHERE title LIKE '%${SEED_MARKER}%'`);
+
 // A database's own health word, asked the way the product asks it (§11.3): quick_check must answer ok.
 const quickCheck = (db: string) => sqlite(db, "PRAGMA quick_check");
 
@@ -264,7 +291,7 @@ function journals(title: string): void {
   ].join("\n"));
 }
 
-function pointFeedAt(which: "feed-1" | "feed-2" | "feed-3" | "feed-4" | "feed-5" | "feed-6"): void {
+function pointFeedAt(which: "feed-0" | "feed-1" | "feed-2" | "feed-3" | "feed-4" | "feed-5" | "feed-6"): void {
   rmSync(FEED_LINK, { force: true });
   symlinkSync(join(FEEDS, which), FEED_LINK);
 }
@@ -421,7 +448,7 @@ async function main(): Promise<number> {
     && !run("systemctl", ["--user", "show-environment"]).out.includes(FAKE_BIN),
     `the scripted agent CLI is \`claude\` on the interactive login shell's PATH only (it finds ${JSON.stringify(shellSees)}); a unit of the user manager finds ${unitSees === "" ? "no claude" : JSON.stringify(unitSees)}`);
 
-  pointFeedAt("feed-1");
+  pointFeedAt("feed-0");                                       // the drill's: it offers 0.0.10 alone; feed-1 offers A beside it
   const server = await serveFeed();
   const selfProbe = await httpsStatus(`${FEED_URL}keys/1.json`, readFileSync(join(E2E, "tls/ca.pem"), "utf8"));
   check("0-feed-server", selfProbe === 200, `the feed answers on ${FEED_URL}keys/1.json (HTTP ${selfProbe})`);
@@ -463,6 +490,131 @@ async function main(): Promise<number> {
   check("0b-node-up", await waitHealthy("node", VERSION_BEFORE, 90_000), `the node answers at ${VERSION_BEFORE} before the update`);
   if (failed) { journals("0b-node"); return finish(server); }
 
+  // ---- 0c: the drill's rows (hub cockpit S10), seeded at 0.0.9 through that Version's own interfaces — its console
+  // (`morndo pair`, `morndo agent-token new`), its pairing and sign-in routes (a software passkey, drill.ts) and its
+  // agent API — never through SQL. Secrets (the pairing link, the token) stay out of the evidence files.
+  const passkey = new SoftPasskey();
+  const pairRun = run(MORNDO, ["pair"]);
+  writeFileSync(join(EVIDENCE, "command-0c-pair.txt"), `$ morndo pair\nexit ${pairRun.code}\n(the QR and the link are not kept: the link carries a one-time secret)\n--- stderr ---\n${pairRun.err}\n`);
+  const pairSecret = pairSecretOf(pairRun.out);
+  const paired: Outcome<{ cookie: string; endpoint: { id?: unknown; name?: unknown } | null }> = pairSecret === null
+    ? { ok: false, why: `no pairing link in the answer (exit ${pairRun.code}): ${firstLines(pairRun, 3)}` }
+    : await pairDevice(passkey, pairSecret, DRILL_DEVICE);
+  const listed0 = command("0c-devices", MORNDO, ["devices"]);
+  const deviceListed0 = listed0.out.split("\n").some(l => l.includes(DRILL_DEVICE) && l.includes("active") && !l.includes("REVOKED"));
+  const me0 = paired.ok ? await hubCall({ path: "/api/me", cookie: paired.value.cookie }) : null;
+  const me0Name = (me0?.json as { endpoint?: { name?: unknown } } | null)?.endpoint?.name;
+  check("0c-seed-owner-device", paired.ok && deviceListed0 && me0?.status === 200 && me0Name === DRILL_DEVICE,
+    paired.ok ? `the console's pairing link paired the software passkey as ${JSON.stringify(DRILL_DEVICE)}: \`morndo devices\` lists it ${deviceListed0 ? "active" : "NOT active"}, /api/me answers ${me0?.status} for ${JSON.stringify(me0Name ?? null)}`
+      : `pairing failed: ${paired.why}`);
+
+  const tokenRun = run(MORNDO, ["agent-token", "new", DRILL_TOKEN_NAME, "--role", "manager"]);
+  const seedToken = tokenSecretOf(tokenRun.out);
+  const seedTokenId = tokenIdOf(tokenRun.out);
+  writeFileSync(join(EVIDENCE, "command-0c-agent-token.txt"), `$ morndo agent-token new ${DRILL_TOKEN_NAME} --role manager\nexit ${tokenRun.code}\n(the secret on the first line is not kept)\n${tokenRun.out.split("\n").slice(1).join("\n")}\n${tokenRun.err}\n`);
+  const bearer = seedToken ?? "";
+  const filed0 = seedToken === null ? null
+    : await hubCall({ path: "/api/agent/board/tasks", bearer, body: { title: `${SEED_MARKER} the seeded task`, description: "Made by the update drill while the released Version ran." } });
+  const board0 = seedToken === null ? null : await hubCall({ path: "/api/agent/board", bearer });
+  const rows0 = boardMarkerRows(HUB_DB);
+  check("0c-seed-record", seedToken !== null && filed0 !== null && filed0.status >= 200 && filed0.status < 300 && board0?.status === 200 && board0.text.includes(SEED_MARKER) && rows0 === "1",
+    seedToken === null ? `no token secret in \`agent-token new\`'s answer (exit ${tokenRun.code}): ${firstLines(tokenRun, 3)}`
+      : `a manager token (${seedTokenId ?? "?"}) filed a board task carrying ${SEED_MARKER}: the create answered ${filed0?.status}, the board read ${board0?.status} ${board0?.text.includes(SEED_MARKER) ? "shows" : "does NOT show"} it, ${rows0} board_tasks row(s) hold it`);
+
+  const seededSchema = sqlite(HUB_DB, "PRAGMA user_version");
+  const seededFloor = sqlite(HUB_DB, "SELECT floor FROM _morndo_schema WHERE id = 1");
+  const seededStore = sqlite(HUB_DB, "SELECT store FROM hub_store WHERE id = 1");
+  const health0 = await hubHealthNow();
+  check("0c-seed-state", /^\d+$/.test(seededSchema) && health0?.version === VERSION_BEFORE && health0.schema === Number(seededSchema) && seededFloor === "0" && seededStore !== "" && !hasPeopleTable(),
+    `the hub at ${health0?.version ?? "?"} has schema ${seededSchema} (health says ${health0?.schema ?? "?"}), floor ${seededFloor}, a store row, ${hasPeopleTable() ? "a people table (it should not have one)" : "no people table"}`);
+  if (failed) { journals("0c-seed"); return finish(server); }
+
+  // ---- 0d: the update to this tree's Release P (0.0.10), which dies in probation. The released updater drains, backs up
+  // the hub's database (the backup holds the seeded rows), swaps, and starts P: its hub runs phase 1's migrations — 40 is
+  // breaking, the floor rises — serves, answers health, and exits 1 after 20 s. While it serves the hold is on: a
+  // cockpit write must be refused with 503 `unavailable` and Retry-After 1, a read answered 200. Then the updater rolls
+  // back by itself and restores the backup, because the old hub cannot open a database past the floor.
+  const update0d = startUpdate("0d-update");
+  const standing = await waitUntil("0.0.10 held", 8 * 60_000, async () => {
+    if (update0d.exited()) return "exited";
+    const h = healthOf(await hubCall({ path: "/api/health", timeoutMs: 3000 }));
+    return h?.version === VERSION_P && h.held === true ? "held" : null;
+  }, 250);
+  let heldWrite: Reply | null = null, heldRead: Reply | null = null, heldHealth: ReturnType<typeof healthOf> = null;
+  let signedIn: Outcome<{ cookie: string }> = { ok: false, why: "the 0.0.10 hub never answered healthy and held" };
+  // The hub stands about 20 s at a time (it dies, systemd restarts it after 5 s, it dies again, until probation ends and the
+  // updater rolls back): the four calls take milliseconds, but one that lands on a dying hub answers status 0 and the
+  // round is made again at the next time the hub stands held. A real answer, whatever it is, is the verdict.
+  const droppedRound = (): boolean => heldRead?.status === 0 || heldWrite?.status === 0 || heldHealth === null || (!signedIn.ok && signedIn.why.includes("answered 0"));
+  for (let round = 0; standing === "held" && round < 4; round += 1) {
+    if (round > 0) {
+      const again = await waitUntil("0.0.10 held again", 90_000, async () => {
+        if (update0d.exited()) return "exited";
+        const h = healthOf(await hubCall({ path: "/api/health", timeoutMs: 3000 }));
+        return h?.version === VERSION_P && h.held === true ? "held" : null;
+      }, 250);
+      if (again !== "held") break;
+    }
+    signedIn = await signIn(passkey);
+    const cookie = signedIn.ok ? signedIn.value.cookie : undefined;
+    heldRead = await hubCall({ path: "/api/cockpit/workspace", cookie });
+    heldWrite = await hubCall({ path: "/api/cockpit/actions", cookie, body: {} });
+    heldHealth = healthOf(await hubCall({ path: "/api/health", timeoutMs: 3000 }));
+    if (!droppedRound()) break;
+  }
+  const done0d = await update0d.wait(standing === "held" ? "" : `the 0.0.10 hub was not seen healthy and held (${standing ?? "timed out"})\n`);
+  const writeVerdict = heldWrite === null ? null : heldWriteVerdict(heldWrite);
+  const readVerdict = heldRead === null ? null : heldReadVerdict(heldRead);
+  check("0d-hold-write-refused", standing === "held" && writeVerdict?.ok === true && heldHealth?.held === true,
+    standing !== "held" ? `the 0.0.10 hub never answered healthy and held (${standing ?? "timed out"}); update --yes exited ${done0d.code}: ${firstLines(done0d, 4)}`
+      : `POST /api/cockpit/actions while 0.0.10 stood in probation: ${writeVerdict?.detail}; health says held=${heldHealth?.held}`);
+  check("0d-hold-read-served", standing === "held" && readVerdict?.ok === true && signedIn.ok,
+    standing !== "held" ? "no read was made: 0.0.10 was not seen held"
+      : `the seeded device ${signedIn.ok ? "signed in" : `could NOT sign in (${signedIn.why})`} on 0.0.10's migrated database; GET /api/cockpit/workspace while held: ${readVerdict?.detail}`);
+
+  check("0d-rolled-back-automatically", done0d.code === 1 && (done0d.out + done0d.err).includes(`Rolled back from ${VERSION_P}`),
+    `update --yes exited ${done0d.code}: ${firstLines(done0d)}`);
+  if (failed) { journals("0d-update"); return finish(server); }
+
+  // What the rollback leaves: the restore (the schema is the seeded one, phase 1's tables are gone, the store row is a new
+  // one, RL10), and the record's word that the hub's backup was taken. A kept backup copy must be the one from before the
+  // update: the seeded schema, the seeded task.
+  const last0d = lastRecord();
+  const backupFiles = (() => {
+    try { return readdirSync(join(UPDATE_STATE, "backups")).map(id => join(UPDATE_STATE, "backups", id, "hub.db")).filter(f => existsSync(f)); } catch { return []; }
+  })();
+  const backupHeld = backupFiles.map(f => ({ f, schema: sqlite(f, "PRAGMA user_version"), rows: boardMarkerRows(f), people: sqlite(f, "SELECT count(*) FROM sqlite_master WHERE name = 'people'") }));
+  const backupsRight = backupHeld.every(b => b.schema === seededSchema && b.rows === "1" && b.people === "0");
+  const restoredSchema = sqlite(HUB_DB, "PRAGMA user_version");
+  const restoredStore = sqlite(HUB_DB, "SELECT store FROM hub_store WHERE id = 1");
+  check("0d-backup-restored", last0d?.target === VERSION_P && last0d.state === "rolled_back" && last0d.hubBackupDone && backupsRight
+    && restoredSchema === seededSchema && !hasPeopleTable() && restoredStore !== "" && restoredStore !== seededStore,
+    `the record is ${last0d?.state} at ${last0d?.target ?? "?"} with its hub backup done=${last0d?.hubBackupDone}; the database is back at schema ${restoredSchema} (seeded ${seededSchema}), ${hasPeopleTable() ? "phase 1's people table STILL THERE" : "phase 1's people table gone"}, the store row ${restoredStore !== seededStore ? "renewed" : "NOT renewed"}; ${backupHeld.length === 0 ? "no backup copy kept on disk (the record's word stands)" : `${backupHeld.length} backup copy(ies) kept: ${backupHeld.map(b => `schema ${b.schema}, seeded task rows ${b.rows}, people ${b.people}`).join("; ")}`}`);
+  check("0d-marked-bad", sqlite(UPDATE_DB, `SELECT count(*) FROM bad WHERE version = '${VERSION_P}'`) === "1",
+    `${VERSION_P} is recorded bad on this machine, so the update to A that follows is not blocked by it`);
+
+  // The released Version, whole again: its three services at its own version, its own schema, its sound databases — and
+  // the seeded rows, asked through its own interfaces.
+  const unitsBack = await waitUnits(["morndo-hub.service", "morndo-fleet.service", "morndo-node.service"], 120_000);
+  const healthyBack = unitsBack !== null && (await waitHealthy("hub", VERSION_BEFORE, 120_000)) && (await waitHealthy("fleet", VERSION_BEFORE, 120_000)) && (await waitHealthy("node", VERSION_BEFORE, 120_000));
+  const health0d = await hubHealthNow();
+  const quicks0d = [HUB_DB, FLEET_DB, NODE_DB, UPDATE_DB].map(quickCheck);
+  check("0d-old-version-healthy", linkName("current") === VERSION_BEFORE && healthyBack && health0d?.version === VERSION_BEFORE && health0d.schema === Number(seededSchema)
+    && quicks0d.every(q => q === "ok") && !existsSync(join(UPDATE_STATE, "applying")),
+    `current=${linkName("current")}; ${unitsBack === null ? "units not active" : healthyBack ? `hub, fleet and node healthy at ${VERSION_BEFORE}` : "a service is not healthy"}; the hub's health says schema ${health0d?.schema ?? "?"} (seeded ${seededSchema}); quick_check ${quicks0d.join(", ")}`);
+  const listed0d = command("0d-devices", MORNDO, ["devices"]);
+  const deviceBack = listed0d.out.split("\n").some(l => l.includes(DRILL_DEVICE) && l.includes("active") && !l.includes("REVOKED"));
+  const again0d = await signIn(passkey);
+  const meBack = again0d.ok ? await hubCall({ path: "/api/me", cookie: again0d.value.cookie }) : null;
+  const whoBack = await hubCall({ path: "/api/agent/whoami", bearer });
+  const boardBack = await hubCall({ path: "/api/agent/board", bearer });
+  const rowsBack = boardMarkerRows(HUB_DB);
+  check("0d-seeded-rows-back", deviceBack && again0d.ok && meBack?.status === 200 && whoBack.status === 200 && boardBack.text.includes(SEED_MARKER) && rowsBack === "1",
+    `after the restore, at ${VERSION_BEFORE}: the device is ${deviceBack ? "listed active" : "NOT listed active"} and ${again0d.ok ? "signs in again" : `cannot sign in (${again0d.why})`} (/api/me ${meBack?.status ?? "-"}), the manager token's whoami answers ${whoBack.status}, the board read ${boardBack.text.includes(SEED_MARKER) ? "shows" : "does NOT show"} the seeded task, ${rowsBack} row(s) hold ${SEED_MARKER}`);
+  if (failed) { journals("0d-end"); return finish(server); }
+
+  pointFeedAt("feed-1");                                       // A, beside the drill's bad 0.0.10: the story goes on as before
+
   const toA = command("1-install", MORNDO, ["update", "--yes"], { timeoutMs: 15 * 60_000 });
   check("1-install", toA.code === 0 && toA.out.includes(`Committed ${VERSION_A}.`),
     `the update to ${VERSION_A} exited ${toA.code}: ${firstLines(toA)}`);
@@ -485,6 +637,62 @@ async function main(): Promise<number> {
   if (failed) { journals("1-join"); return finish(server); }
   await servicesAt("1-services-healthy", VERSION_A);
   if (failed) { journals("1-services"); return finish(server); }
+
+  // ---- 1m: what the update to A did to the drill's rows (hub cockpit S10): migrated, not lost; the seeded device is the
+  // owner's; the record keyring is there, and what the record seals is not in the database file's bytes.
+  const healthA = await hubHealthNow();
+  const schemaDrillA = sqlite(HUB_DB, "PRAGMA user_version");
+  const floorA = sqlite(HUB_DB, "SELECT floor FROM _morndo_schema WHERE id = 1");
+  const whoA = await hubCall({ path: "/api/agent/whoami", bearer });
+  const boardA = await hubCall({ path: "/api/agent/board", bearer });
+  const rowsA = boardMarkerRows(HUB_DB);
+  check("1-seeded-rows-migrated", Number(schemaDrillA) > Number(seededSchema) && healthA?.schema === Number(schemaDrillA) && Number(floorA) > Number(seededFloor) && hasPeopleTable()
+    && whoA.status === 200 && boardA.text.includes(SEED_MARKER) && rowsA === "1",
+    `schema ${seededSchema} -> ${schemaDrillA} (health ${healthA?.schema ?? "?"}), floor ${seededFloor} -> ${floorA}, people table ${hasPeopleTable() ? "there" : "MISSING"}; the seeded manager token's whoami answers ${whoA.status}; the board read ${boardA.text.includes(SEED_MARKER) ? "shows" : "does NOT show"} the seeded task, ${rowsA} row(s) hold ${SEED_MARKER}`);
+
+  const ownerRows = sqlite(HUB_DB, `SELECT count(*) FROM endpoints WHERE name = '${DRILL_DEVICE}' AND person_id IS NULL AND revoked_at IS NULL`);
+  const ownerAny = sqlite(HUB_DB, `SELECT count(*) FROM endpoints WHERE name = '${DRILL_DEVICE}'`);
+  const signedA = await signIn(passkey);
+  const workspaceA = signedA.ok ? await hubCall({ path: "/api/cockpit/workspace", cookie: signedA.value.cookie }) : null;
+  const meA = (workspaceA?.json as { me?: { id?: unknown } } | null)?.me?.id;
+  check("1-seeded-device-is-the-owners", ownerRows === "1" && ownerAny === "1" && signedA.ok && workspaceA?.status === 200 && meA === "owner",
+    `the seeded device's row is the owner's (person_id null, active: ${ownerRows} of ${ownerAny}); it ${signedA.ok ? "signs in" : `could NOT sign in (${signedA.why})`}, and /api/cockpit/workspace (${workspaceA?.status ?? "-"}) names ${JSON.stringify(meA ?? null)} as the person`);
+
+  const ring = keyringVerdict(KEYRING, KEYRING_DIR);
+  check("1-record-keyring", ring.ok, ring.detail);
+
+  // What phase 1 seals, and the two doors that store it. The owner's own comment to the Manager goes through the cockpit's command
+  // route from the seeded device's fresh sign-in (cockpit-routes.ts runAction -> cockpit-commands.ts run: the hold, then the
+  // passkey window (a comment is not VIEW_STATE), then #comment, which needs an Idempotency-Key and stores the thread in
+  // cockpit_comments and cockpit_comment_messages, with its delivery in manager_deliveries). The Manager opens a topic with an
+  // intro through POST /api/agent/topics (http.ts agentApi: a manager token only; work-model.ts open -> work-tables.ts seals
+  // the intro into topics.intro). `POST /api/agent/comments` is not a door: it stores only a Manager reply to a waiting thread.
+  const SEALED_TABLES = [["cockpit_comments", "body"], ["cockpit_comment_messages", "body"], ["manager_deliveries", "body"], ["topics", "intro"]] as const;
+  const sealedRows = (sealed: boolean): number => Number(sqlite(HUB_DB, `SELECT ${sealedCountSql(SEALED_TABLES, sealed)}`));
+  const sealedBefore = sealedRows(true);
+  const plainBefore = sealedRows(false);
+
+  const commenter = await signIn(passkey);                         // fresh: the comment command needs the passkey window
+  const commentSent = commenter.ok
+    ? await hubCall({ path: "/api/cockpit/actions", cookie: commenter.value.cookie, headers: { "Idempotency-Key": `e2e-drill-comment-${Date.now()}` }, body: commentCommand(`A drill note to the Manager, written after the update: ${SEAL_MARKER}`) })
+    : null;
+  const commentsRead = commenter.ok ? await hubCall({ path: "/api/cockpit/comments?kind=manager", cookie: commenter.value.cookie }) : null;
+  const sealedAfterComment = sealedRows(true);
+  const commentHolders = filesHolding([HUB_DB, `${HUB_DB}-wal`], SEAL_MARKER);
+  check("1-record-sealed-comment", commenter.ok && commentSent?.status === 200 && (commentSent.json as { ok?: unknown } | null)?.ok === true
+    && commentsRead !== null && commentsShow(commentsRead, SEAL_MARKER) && sealedAfterComment > sealedBefore && sealedRows(false) === plainBefore
+    && commentHolders.every(h => !h.found) && commentHolders[0]!.bytes > 0,
+    `the owner's comment to the Manager carrying ${SEAL_MARKER}: ${commenter.ok ? `the cockpit command answered ${commentSent?.status} ${(commentSent?.text ?? "").slice(0, 160)}` : `the device could NOT sign in (${commenter.why})`}; the comments view (${commentsRead?.status ?? "-"}) ${commentsRead !== null && commentsShow(commentsRead, SEAL_MARKER) ? "shows" : "does NOT show"} it; sealed text rows ${sealedBefore} -> ${sealedAfterComment}, plain text rows ${plainBefore} -> ${sealedRows(false)}; the marker is ${commentHolders.map(h => `${h.found ? "IN" : "absent from"} ${h.file.split("/").pop()} (${h.bytes} bytes)`).join(", ")}`);
+
+  const topicOpened = await hubCall({ path: "/api/agent/topics", bearer, body: topicBody("Drill topic", `An intro the Manager wrote after the update: ${TOPIC_MARKER}`) });
+  const topicId = topicIdOf(topicOpened);
+  const topicRead = topicId !== null && commenter.ok ? await hubCall({ path: `/api/cockpit/topics/${topicId}`, cookie: commenter.value.cookie }) : null;
+  const sealedAfterTopic = sealedRows(true);
+  const topicHolders = filesHolding([HUB_DB, `${HUB_DB}-wal`], TOPIC_MARKER);
+  check("1-record-sealed-topic", topicId !== null && topicRead?.status === 200 && topicRead.text.includes(TOPIC_MARKER) && sealedAfterTopic > sealedAfterComment
+    && sealedRows(false) === plainBefore && topicHolders.every(h => !h.found) && topicHolders[0]!.bytes > 0,
+    `the Manager's topic with an intro carrying ${TOPIC_MARKER}: the create answered ${topicOpened.status} (id ${topicId ?? "none"}); the topic view (${topicRead?.status ?? "-"}) ${topicRead?.text.includes(TOPIC_MARKER) ? "shows" : "does NOT show"} the intro; sealed text rows ${sealedAfterComment} -> ${sealedAfterTopic}, plain text rows ${sealedRows(false)}; the marker is ${topicHolders.map(h => `${h.found ? "IN" : "absent from"} ${h.file.split("/").pop()} (${h.bytes} bytes)`).join(", ")}. The seeded task's marker ${SEED_MARKER} is a board title, which phase 1 does not seal, so it is not asked to be absent`);
+  if (failed) { journals("1-seeded"); return finish(server); }
 
   // ---- 1s: the session story begins (S8). A session through the daemon's socket with the scripted CLI behind it: its
   // keeper is a transient user unit of its own, started through the `current` link (S7), not part of the service.
