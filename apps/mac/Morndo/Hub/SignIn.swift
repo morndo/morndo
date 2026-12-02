@@ -1,7 +1,7 @@
 // The Mac signs in through the system's web authentication sheet (sign-in part B, H3.1-H3.2, H3.7). Apple's
 // ASWebAuthenticationSession (init(url:callback:completionHandler:), macOS 14.4) opens the hub's page in the person's
-// browser, private to this attempt, and hands back only the callback on the app's own `morndo` scheme. The app never
-// shows a web view of its own and never sees the passkey.
+// default browser and hands back only the callback on the app's own `morndo` scheme. The app never shows a web view of
+// its own and never sees the passkey.
 
 import AppKit
 import AuthenticationServices
@@ -93,8 +93,10 @@ protocol AuthSheet: AnyObject {
     func present(_ url: URL, callbackScheme: String) async throws -> URL
 }
 
-/// Apple's web authentication sheet, anchored on the app's window, in a private browser session (the passkey proves the
-/// person; no cookie of the person's browser takes part).
+/// Apple's web authentication sheet, anchored on the app's window, in the person's default browser. Not a private
+/// session: macOS passes over a default browser that cannot do one and opens Safari instead. Nothing of the browser's
+/// data decides the sign-in: the hub's page for the sheet sets no cookie and asks for the passkey every time, and the
+/// code it hands back is bound to this Mac's PKCE verifier.
 @MainActor
 final class WebAuthSheet: NSObject, AuthSheet, ASWebAuthenticationPresentationContextProviding {
     func present(_ url: URL, callbackScheme: String) async throws -> URL {
@@ -110,7 +112,7 @@ final class WebAuthSheet: NSObject, AuthSheet, ASWebAuthenticationPresentationCo
     static func session(_ url: URL, callbackScheme: String,
                         completion: @escaping @Sendable (URL?, (any Error)?) -> Void) -> ASWebAuthenticationSession {
         let session = ASWebAuthenticationSession(url: url, callback: .customScheme(callbackScheme), completionHandler: completion)
-        session.prefersEphemeralWebBrowserSession = true
+        session.prefersEphemeralWebBrowserSession = false
         return session
     }
 
