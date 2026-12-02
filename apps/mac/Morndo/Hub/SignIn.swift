@@ -100,12 +100,18 @@ final class WebAuthSheet: NSObject, AuthSheet, ASWebAuthenticationPresentationCo
     func present(_ url: URL, callbackScheme: String) async throws -> URL {
         try await withCheckedThrowingContinuation { continuation in
             let reply = OneReply(continuation)
-            let session = ASWebAuthenticationSession(url: url, callback: .customScheme(callbackScheme),
-                                                     completionHandler: Self.answer(reply))
+            let session = Self.session(url, callbackScheme: callbackScheme, completion: Self.answer(reply))
             session.presentationContextProvider = self
-            session.prefersEphemeralWebBrowserSession = true
             if !session.start() { reply.give(.failure(AuthSheetFailure.failed)) }
         }
+    }
+
+    /// The session for one sheet, not yet started.
+    static func session(_ url: URL, callbackScheme: String,
+                        completion: @escaping @Sendable (URL?, (any Error)?) -> Void) -> ASWebAuthenticationSession {
+        let session = ASWebAuthenticationSession(url: url, callback: .customScheme(callbackScheme), completionHandler: completion)
+        session.prefersEphemeralWebBrowserSession = true
+        return session
     }
 
     /// The session's answer, however the sheet ends. AuthenticationServices calls it on a queue of its own (Safari's
