@@ -207,6 +207,13 @@
           "description": "Name shown to the reader.",
           "type": "string"
         },
+        "pendingInvitations": {
+          "description": "The reader's own pending invitations, set on `WorkspaceView.me` for an invited person and absent\neverywhere else. It never names another person's invitation. An accepted, withdrawn or expired\ninvitation is not listed. `access.accept` takes the `id` of one of these.",
+          "items": {
+            "$ref": "#/$defs/PendingInvitation"
+          },
+          "type": "array"
+        },
         "record": {
           "anyOf": [
             {
@@ -9339,6 +9346,58 @@
       ],
       "type": "object"
     },
+    "PendingInvitation": {
+      "description": "An invitation the reader holds and has not accepted.",
+      "properties": {
+        "expiresAt": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "Time the invitation lapses."
+        },
+        "id": {
+          "$ref": "#/$defs/InvitationId",
+          "description": "The invitation, for `access.accept`."
+        },
+        "invitedAt": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "Time the invitation was sent."
+        },
+        "invitedByName": {
+          "description": "Name of the person who invited the reader.",
+          "type": "string"
+        },
+        "topicId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TopicId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Topic the invitation lets the reader see, or null when it is for the workspace or the reader cannot see the topic."
+        },
+        "topicName": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Name of that topic, or null when there is none to show."
+        }
+      },
+      "required": [
+        "id",
+        "topicId",
+        "topicName",
+        "invitedByName",
+        "invitedAt",
+        "expiresAt"
+      ],
+      "type": "object"
+    },
     "PersonId": {
       "description": "Identifier of an actor, whether a person or an agent.",
       "pattern": "^[a-z0-9][a-z0-9-]{0,199}$",
@@ -13725,5 +13784,5 @@
   },
   "$id": "urn:morndo:cockpit-api:1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "x-contract-version": "1.9.0"
+  "x-contract-version": "1.10.0"
 }

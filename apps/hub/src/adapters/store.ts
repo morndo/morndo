@@ -682,6 +682,14 @@ CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF bo
       WHERE i.withdrawn_at IS NULL AND p.state = 'invited' AND ((t.expires_at > t.issued_at AND t.expires_at > ?) OR t.redeemed_at IS NOT NULL)
       ORDER BY i.invited_at, i.id`).all(now) as StoredInvitation[];
   }
+  /** One person's invitations that can still be accepted: not withdrawn, the person still invited, the link neither lapsed nor withdrawn (or already used). */
+  pendingInvitationsOf(personId: string, now: number): (Pick<StoredInvitation, "id" | "topicId" | "invitedAt"> & { expiresAt: number })[] {
+    return this.db.prepare(`SELECT i.id, i.topic_id AS topicId, i.invited_at AS invitedAt, t.expires_at AS expiresAt
+      FROM invitations i JOIN people p ON p.id = i.person_id JOIN pairing_tokens t ON t.id = i.token_id
+      WHERE i.person_id = ? AND i.withdrawn_at IS NULL AND p.state = 'invited'
+        AND ((t.expires_at > t.issued_at AND t.expires_at > ?) OR t.redeemed_at IS NOT NULL)
+      ORDER BY i.invited_at, i.id`).all(personId, now) as (Pick<StoredInvitation, "id" | "topicId" | "invitedAt"> & { expiresAt: number })[];
+  }
   withdrawInvitations(personId: string, now: number): void {
     this.db.prepare(`UPDATE pairing_tokens SET expires_at = issued_at
       WHERE person_id = ? AND redeemed_at IS NULL AND expires_at > issued_at`).run(personId);

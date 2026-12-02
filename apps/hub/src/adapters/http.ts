@@ -900,6 +900,7 @@ export function startHttp(p: {
         timeZone: () => p.store.setting<unknown>("time_zone"),
         now: clock,
         actor: selfActor,
+        invitations: person => topicAccess.pendingFor(person),
         members: () => membersView(principal.name, p.store.people(), p.store.pendingInvitations(clock()), rights.grants.held()),
         rights,
         access: topicId => topicAccess.view(topicId),

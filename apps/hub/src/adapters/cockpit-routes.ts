@@ -27,6 +27,8 @@ export type CockpitHttp = {
   timeZone: () => unknown;
   now: () => number;
   actor: (personId: string) => WorkspaceView["me"] | null;
+  /** The invitations this person holds and has not accepted: their own, and no one else's. */
+  invitations: (personId: string) => NonNullable<WorkspaceView["me"]["pendingInvitations"]>;
   members: () => MembersView;
   /** Who may read what (S9): the table's verdict for each view, from the caller's own grants. */
   rights: CockpitRights;
@@ -157,7 +159,8 @@ function one(
     if (head === "settings") return send(res, http.headers, 200, settingsView(prefs, module));
     const me = http.actor(reader);
     if (!me) return refuse(res, http.headers, 401, "unauthorized", "Sign in again to open the cockpit.");
-    return send(res, http.headers, 200, workspaceView({ officeName: place, me, timezone: zone, module, prefs }));
+    const pending = http.invitations(reader);
+    return send(res, http.headers, 200, workspaceView({ officeName: place, me: pending.length === 0 ? me : { ...me, pendingInvitations: pending }, timezone: zone, module, prefs }));
   }
   if (head === "members") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for members.");

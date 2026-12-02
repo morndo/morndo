@@ -89,6 +89,15 @@ and grants nothing. The owner needs a passkey from the last five minutes. `acces
 `access.accept` is the invitee's own: it needs a valid session and no fresh passkey, because the passkey that paired
 the device is the person's and a pairing gives no step-up credit. Each change writes a line in the topic's record.
 
+An invitee finds their own invitation in their own workspace, and needs nothing from the owner's answer, the members list
+or the topic's access page, which are the owner's. After the link has paired their device, `GET /workspace` carries
+`me.pendingInvitations` (contract 1.10.0, additive): each invitation they hold and have not accepted, with its `id`, the
+topic it lets them see (id and name, only while they hold `view` or more of it, else null), who invited them, when, and when
+it lapses. The hub fills it from the caller's own person alone, so another person's invitation never appears, and an
+invitation that was accepted, withdrawn or renewed, or whose link lapsed before it was used, is gone from the list. The
+field is absent for anyone without one. The invitee sends `access.accept` with that `id`. The Mac's own way to accept comes
+in a later slice.
+
 Each logged frame carries its audience, worked out when it is published: a lane's frames go to the owner and the people
 holding `all` of the lane's topic, a topic's to the owner and everyone who reads it, `access.changed` to the owner and
 the person it is about, and everything else the owner. A frame reaches a socket only while its person can still see what it

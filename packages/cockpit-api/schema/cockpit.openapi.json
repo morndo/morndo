@@ -208,6 +208,13 @@
             "description": "Name shown to the reader.",
             "type": "string"
           },
+          "pendingInvitations": {
+            "description": "The reader's own pending invitations, set on `WorkspaceView.me` for an invited person and absent\neverywhere else. It never names another person's invitation. An accepted, withdrawn or expired\ninvitation is not listed. `access.accept` takes the `id` of one of these.",
+            "items": {
+              "$ref": "#/components/schemas/PendingInvitation"
+            },
+            "type": "array"
+          },
           "record": {
             "anyOf": [
               {
@@ -9340,6 +9347,58 @@
         ],
         "type": "object"
       },
+      "PendingInvitation": {
+        "description": "An invitation the reader holds and has not accepted.",
+        "properties": {
+          "expiresAt": {
+            "$ref": "#/components/schemas/Timestamp",
+            "description": "Time the invitation lapses."
+          },
+          "id": {
+            "$ref": "#/components/schemas/InvitationId",
+            "description": "The invitation, for `access.accept`."
+          },
+          "invitedAt": {
+            "$ref": "#/components/schemas/Timestamp",
+            "description": "Time the invitation was sent."
+          },
+          "invitedByName": {
+            "description": "Name of the person who invited the reader.",
+            "type": "string"
+          },
+          "topicId": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TopicId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Topic the invitation lets the reader see, or null when it is for the workspace or the reader cannot see the topic."
+          },
+          "topicName": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Name of that topic, or null when there is none to show."
+          }
+        },
+        "required": [
+          "id",
+          "topicId",
+          "topicName",
+          "invitedByName",
+          "invitedAt",
+          "expiresAt"
+        ],
+        "type": "object"
+      },
       "PersonId": {
         "description": "Identifier of an actor, whether a person or an agent.",
         "pattern": "^[a-z0-9][a-z0-9-]{0,199}$",
@@ -13728,7 +13787,7 @@
   "info": {
     "description": "Every cockpit response carries an HTTP Date header giving the hub's clock (the demo clock in the stand-in). Use it to judge undoUntilAt, due times and relative times such as ‘ago’, rather than the client's clock.",
     "title": "Morndo cockpit API",
-    "version": "1.9.0"
+    "version": "1.10.0"
   },
   "openapi": "3.1.1",
   "paths": {
