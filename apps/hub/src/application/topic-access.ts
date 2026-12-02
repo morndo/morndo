@@ -57,6 +57,8 @@ export class TopicAccess {
     if ((grant.stages?.length ?? 0) > 0) return refuse(400, "badRequest", "Stages are only for access by stage.");
     const at = this.#o.now();
     const before = this.grants.get(topicId, personId);
+    // Nothing held and nothing given: nothing changed, so no one is told, and a person with no role on the topic is not told its id.
+    if ((before ?? "none") === "none" && grant.kind === "none") return { ok: true, events: [] };
     this.grants.set(topicId, personId, grant.kind, OWNER_ID, at);
     this.#line(topicId, at, before, grant.kind, person);
     return { ok: true, events: this.#changed(topicId, personId) };
@@ -73,6 +75,7 @@ export class TopicAccess {
     const known = this.#o.store.people().find(person => person.state !== "removed"
       && (email !== null ? person.email === email : person.name.toLowerCase() === name.toLowerCase()));
     if (known?.state === "active") return { ok: true, events: [] };
+    const held = known ? this.grants.get(topicId, known.id) : null;
     const made = this.#o.door.invitePerson({
       name: known?.name ?? name.slice(0, 100), email: known?.email ?? email, role: known?.role ?? null, topicId,
     }, by);
@@ -81,7 +84,8 @@ export class TopicAccess {
         : refuse(403, "step_up_required", "Inviting someone needs a passkey from the last 5 minutes.");
     }
     const at = this.#o.now();
-    if (!known) this.#line(topicId, at, null, "view", this.#o.store.person(made.personId)!, "person.invited");
+    // A line for each topic the invitation gives something of: a person already pending has none of this one yet.
+    if (!known || held === null || held === "none") this.#line(topicId, at, null, "view", this.#o.store.person(made.personId)!, "person.invited");
     return {
       ok: true, events: this.#changed(topicId, made.personId),
       invitation: { invitationId: made.invitationId, url: this.#o.link(made.secret), code: made.code, expiresAt: stamp(made.expiresAt) } as InvitationLink,

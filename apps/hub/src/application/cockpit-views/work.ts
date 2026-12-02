@@ -3,7 +3,7 @@ import { OWNER_ID, rightFor, type Person, type RosterEntry, type Task } from "@m
 import type { CockpitPrefs } from "../cockpit-prefs.ts";
 import type { CockpitRights } from "../cockpit-rights.ts";
 import { laneHistoryId, type LaneIdentity } from "../lane-records.ts";
-import type { WorkModel } from "../work-model.ts";
+import { renderTopicRefs, type WorkModel } from "../work-model.ts";
 import type { SessionLaneListing } from "../ports.ts";
 import { owner } from "./actors.ts";
 import { cockpitLaneId } from "./common.ts";
@@ -30,11 +30,11 @@ export function workViews(input: {
   const { work, prefs, rights, people, roster, sessionOf, conflicted, managerWindow, ownerName } = input;
   const placeable = (lane: LaneIdentity) => lane.name !== managerWindow && !conflicted(lane.id);
   const recordOf = (lane: LaneIdentity) => placeable(lane) ? work.lanes.get(lane) : null;
-  const toLane = (lane: RosterEntry, record = recordOf(lane)) => {
+  const toLane = (lane: RosterEntry, record = recordOf(lane), viewer: string = OWNER_ID) => {
     const session = sessionOf(lane.id);
-    const view = topicLane(lane, session, ownerName);
+    const view = topicLane(lane, session, ownerName, viewer === OWNER_ID);
     if (record?.lead_kind && record.lead_id) {
-      view.leadName = laneLead(session, ownerName, { kind: record.lead_kind, id: record.lead_id }, people).shortName;
+      view.leadName = laneLead(session, ownerName, { kind: record.lead_kind, id: record.lead_id }, people, viewer).shortName;
     }
     return view;
   };
@@ -55,7 +55,12 @@ export function workViews(input: {
     if (!result.ok) return result;
     const liveIds = new Map(roster().filter(placeable).map(lane => [laneHistoryId(lane), cockpitLaneId(lane.id)]));
     if (laneId != null && historyId !== null) liveIds.set(historyId, laneId);
-    return { ok: true as const, page: topicHistory(result.page, id => liveIds.get(id) ?? work.lanes.byHistoryId(id)?.cockpit_id ?? id) };
+    // A line that names another topic names it to a reader of that topic only.
+    const named = (id: string) => {
+      const topic = work.topic(id);
+      return topic && rightFor(reader!, rights.role(person, id), "topic") !== "notFound" ? topic.name : null;
+    };
+    return { ok: true as const, page: topicHistory(result.page, id => liveIds.get(id) ?? work.lanes.byHistoryId(id)?.cockpit_id ?? id, text => renderTopicRefs(text, named)) };
   };
   return {
     placeable,
@@ -69,7 +74,7 @@ export function workViews(input: {
       const groups = work.list(module).flatMap(topic => {
         const verdict = reader ? rightFor(reader, rights.role(person, topic.id), "sidebar.topic") : "hidden";
         if (verdict === "hidden") return [];
-        return [topicGroup(topic, placed.filter(row => row.record?.topic === topic.id).map(row => toLane(row.lane, row.record)), verdict === "listed")];
+        return [topicGroup(topic, placed.filter(row => row.record?.topic === topic.id).map(row => toLane(row.lane, row.record, person)), verdict === "listed")];
       });
       const manager = reader?.kind === "owner";
       const unplaced = manager ? placed.filter(row => (row.record?.module ?? "dev") === module && row.record?.topic == null).map(row => row.lane) : [];
@@ -85,10 +90,11 @@ export function workViews(input: {
       const role = rights.role(person, id);
       const verdict = rightFor(reader, role, "topic");
       if (verdict === "notFound") return null;
-      const lanes = verdict === "full" ? roster().flatMap(lane => {
+      // The topic's health is the real lanes' (a view reader's page cuts them after it is worked out, topicView).
+      const lanes = roster().flatMap(lane => {
         const record = recordOf(lane);
-        return record?.topic === id ? [toLane(lane, record)] : [];
-      }) : [];
+        return record?.topic === id ? [toLane(lane, record, person)] : [];
+      });
       const result = verdict === "full" ? history(id, person) : null;
       const faces: SeenByFace[] = rights.grants.holders(id).flatMap(holder => {
         const held = people(holder.person);
@@ -96,8 +102,8 @@ export function workViews(input: {
         const pending = holder.state === "invited";
         return [{ pending, id: held.id, name: held.name, avatar: null, access: !pending && holder.access === "all" ? "work" as const : "view" as const }];
       });
-      return topicView(topic, lanes, result?.ok ? result.page : null, lanes.length ? input.tasks() : [], {
-        role: role === "owner" ? "owner" : role === "all" ? "all" : "view", sharedBy: reader.kind === "owner" ? null : owner(ownerName), faces,
+      return topicView(topic, lanes, result?.ok ? result.page : null, verdict === "full" && lanes.length ? input.tasks() : [], {
+        role: role === "owner" ? "owner" : role === "all" ? "all" : "view", sharedBy: reader.kind === "owner" ? null : owner(ownerName, false), faces,
       });
     },
     manager: () => {

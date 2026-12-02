@@ -364,6 +364,11 @@ export class CockpitCommands {
         if (topic === null || led.state !== "active" || this.rights.role(led.id, topic) !== "all") return problem(403, "forbidden", "The lead needs full access to the topic.");
         lead = memberActor(led, led.id === caller.person);
       }
+      // A terminal lane is led by whoever filed it: the owner's is the owner's, a member's is theirs (H29).
+      if (lead === null && body.engine === "pty" && body.leadId !== OWNER_ID && caller.person !== OWNER_ID) {
+        const filer = this.#o.store.person(caller.person);
+        if (filer && filer.state !== "removed") lead = memberActor(filer, true);
+      }
       lead ??= topic !== null && body.leadId === OWNER_ID ? person : leadForEngine(body.engine === "pty" ? "pty" : "claude", person.name);
       filing = { topic, module: filingModule, lead, asked: String(body.text) };
     }

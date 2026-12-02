@@ -1471,12 +1471,12 @@ export function startHttp(p: {
       }
     },
   }) : null;
-  function cockpitLaneView(id: string) {
+  function cockpitLaneView(id: string, viewer: string = OWNER_ID) {
     const lane = cockpitLane(id);
     if (!lane) return null;
     const record = officeViews.placeable(lane.entry) ? work.lanes.view(lane.entry) : undefined;
     return laneView(lane.entry, principal.name, lane.session, {
-      topicId: record?.topicId ?? null, manager: lane.entry.name === config.managerWindow, ...(record && { record }), people: personId => p.store.person(personId),
+      topicId: record?.topicId ?? null, manager: lane.entry.name === config.managerWindow, ...(record && { record }), people: personId => p.store.person(personId), viewer,
     });
   }
   const managerDestination = { actor: manager, worker: null };
@@ -1667,6 +1667,13 @@ export function startHttp(p: {
         const ids = sidebarWorkerIds(events);
         if (ids.length === 0) return;
         cockpitFeed.lanes(ids, forWhom);
+        // A lane's state is part of its topic's health: a reader who sees the topic and not its lanes hears the topic change.
+        const topics = new Set<string>();
+        for (const id of ids) {
+          const topic = laneTopicOf(cockpitLaneId(id));
+          if (topic !== null) topics.add(topic);
+        }
+        if (topics.size) cockpitFeed.publish([...topics].map(topicId => ({ type: "topic.changed" as const, topicId })), { actor: "", audience: forWhom });
       } catch (error) {
         log.error("cockpit feed failed", error);
       }

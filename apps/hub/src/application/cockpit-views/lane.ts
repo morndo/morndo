@@ -9,22 +9,27 @@ function laneSession(session: SessionLaneListing): LaneSession {
   return { engine: session.engine, host: session.host, sessionId: session.sessionId, state: session.state };
 }
 
-export function laneLead(session: SessionLaneListing | null, ownerName: string, lead: LaneLead | null = null, people: (id: string) => Person | null = () => null) {
+/** Who leads a lane, as `viewer` reads it: their own person is "You", every other person is their name. */
+export function laneLead(
+  session: SessionLaneListing | null, ownerName: string, lead: LaneLead | null = null, people: (id: string) => Person | null = () => null,
+  viewer: string = OWNER_ID,
+) {
+  const self = viewer === OWNER_ID;
   if (lead?.kind === "person") {
     const member = lead.id === OWNER_ID ? null : people(lead.id);
-    return member && member.state !== "removed" ? memberActor(member) : owner(ownerName);
+    return member && member.state !== "removed" ? memberActor(member, member.id === viewer) : owner(ownerName, self);
   }
-  if (lead?.id === "claude") return leadForEngine("claude", ownerName);
-  return leadOf(session, ownerName);
+  if (lead?.id === "claude") return leadForEngine("claude", ownerName, self);
+  return leadOf(session, ownerName, self);
 }
 
 // Agent-led sessions still need an owner's answer when they wait on a person.
 export function laneView(
   lane: RosterEntry, ownerName: string, session: SessionLaneListing | null = null,
-  placement: { topicId: string | null; manager: boolean; record?: ReturnType<LaneRecords["view"]>; people?: (id: string) => Person | null } = { topicId: null, manager: false },
+  placement: { topicId: string | null; manager: boolean; record?: ReturnType<LaneRecords["view"]>; people?: (id: string) => Person | null; viewer?: string } = { topicId: null, manager: false },
 ): LaneView {
   const { record } = placement;
-  const lead = placement.manager ? managerActor() : laneLead(session, ownerName, record?.lead, placement.people);
+  const lead = placement.manager ? managerActor() : laneLead(session, ownerName, record?.lead, placement.people, placement.viewer);
   return {
     id: cockpitLaneId(lane.id),
     title: lane.name,
@@ -40,7 +45,7 @@ export function laneView(
     scheduleId: null,
     attachment: null,
     tries: null,
-    waitsFor: session !== null && (lane.needsYou || session.state === "waiting") ? (lead.kind === "person" ? lead : owner(ownerName)) : null,
+    waitsFor: session !== null && (lane.needsYou || session.state === "waiting") ? (lead.kind === "person" ? lead : owner(ownerName, (placement.viewer ?? OWNER_ID) === OWNER_ID)) : null,
     handover: null,
     reminder: null,
     after: null,

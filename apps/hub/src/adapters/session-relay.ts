@@ -20,6 +20,7 @@
 // - Every frame passes the relay's redaction (view-redact.ts).
 import { createHash, randomBytes } from "node:crypto";
 import type { RawData, WebSocket } from "ws";
+import { OWNER_ID } from "@morndo/domain";
 import type { Authenticated } from "../application/access-service.ts";
 import type { Attached, Envelope, SubscribeResult } from "../application/session-follow.ts";
 import { restoreSessionAnswer } from "../application/session-asks.ts";
@@ -66,7 +67,10 @@ export function relayKey(sessionId: string, connection: string, id: unknown): st
   return `relay:${sessionId}:${connection}:${requestPart(id)}`;
 }
 
-function retryKey(sessionId: string, key: string): string {
+/** A client's own key, one person's: the owner's stays `relayretry:<session>:<key>` (a retry across the upgrade still finds it), another
+ * person's is a digest of their id and the key in a namespace of its own, so two people's one key never meet. */
+function retryKey(sessionId: string, key: string, person: string = OWNER_ID): string {
+  if (person !== OWNER_ID) return `relayretryperson:${sessionId}:${requestPart([person, key])}`;
   if (/^[\x21-\x7e]{1,64}$/.test(key)) return `relayretry:${sessionId}:${key}`;
   // Keep the digests in their own namespace so a caller's literal key cannot alias one.
   return `relayretryhash:${sessionId}:${requestPart(key)}`;
@@ -235,7 +239,7 @@ export function relayCockpitSessions(ws: WebSocket, o: RelayOptions): { close(co
     }
     const person = known?.person;
     const key = !keyed ? undefined
-      : typeof idempotencyKey === "string" ? retryKey(sessionId, idempotencyKey)
+      : typeof idempotencyKey === "string" ? retryKey(sessionId, idempotencyKey, person)
       : relayKey(sessionId, connection, hasId ? id : undefined);
     inFlight += 1;
     // A write forwarded before an update's hold began is counted until its answer, so the drain waits for it. The end

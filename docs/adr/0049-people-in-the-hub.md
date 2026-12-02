@@ -75,6 +75,12 @@ means the reader may read it and not do this; the owner-only routes answer forbi
 from the stand-in: members pin and switch their own module, because pins and the module are per person, and what a member
 may pin is Brief, Decide and their readable topics. Decisions stay the owner's until their own slice.
 
+Views are worked out for the person who reads them: their own person reads "You" and every other person, the owner
+included, reads their name. A line in a topic's record that refers to another topic keeps which topic, and its name is
+chosen when the line is read: a reader of that topic gets the name, anyone else gets "a topic you do not see". A topic's
+health is that of its real lanes whatever the reader may see of them, and a lane's state change reaches the readers of
+its topic as `topic.changed` as well as the holders of `all` as `lane.changed`.
+
 The owner invites from the cockpit with `access.invite`: the person is invited with `view` of the topic, and the answer
 carries the link and the code once. A repeat of the command answers without them, because the hub keeps only hashes.
 Inviting someone still pending renews the token and withdraws the old one; inviting someone already active answers no link

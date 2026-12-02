@@ -40,7 +40,8 @@ export type CockpitHttp = {
   topic: (id: string, person: string) => TopicView | null;
   history: ReturnType<typeof workViews>["history"];
   manager: () => ManagerView;
-  lane: (id: string) => LaneView | null;
+  /** A lane as `person` reads it: their own person is "You". */
+  lane: (id: string, person: string) => LaneView | null;
   asks: () => readonly { status: string }[];
   headers: Record<string, string>;
   /** The command pipeline (application/cockpit-commands.ts): the body as read, the caller, the Idempotency-Key. */
@@ -210,7 +211,7 @@ function two(res: ServerResponse, http: CockpitHttp, method: string, head: strin
     const held = http.rights.lane(person, id);
     const verdict = rightFor(reader, held.role, held.topic === null ? "lane.unplaced" : "lane.placed");
     if (verdict !== "full") return refused(res, http, verdict, "lane");
-    const lane = http.lane(id);
+    const lane = http.lane(id, person);
     if (lane) return send(res, http.headers, 200, lane);
     return refuse(res, http.headers, 404, "notFound", "No lane with that id.");
   }

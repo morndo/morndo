@@ -110,6 +110,7 @@ export class CockpitRights {
   mayWorkLane(person: string, laneId: string): boolean {
     const reader = this.reader(person);
     if (!reader) return false;
+    if (reader.kind === "owner") return true;                                       // the owner's answer is full whichever topic it is: no roster scan
     const { topic, role } = this.lane(person, laneId);
     return rightFor(reader, role, topic === null ? "relay.unplaced" : "relay.placed") === "full";
   }
