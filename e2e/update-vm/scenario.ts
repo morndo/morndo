@@ -43,7 +43,7 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { recoverUnitRan, saysDiskFull, seqsContinue, startsFromCurrent } from "./checks.ts";
 import {
-  SoftPasskey, filesHolding, healthOf, heldReadVerdict, heldWriteVerdict, hubCall, keyringVerdict, pairDevice, pairSecretOf, signIn, tokenIdOf, tokenSecretOf,
+  SoftPasskey, commentCommand, commentsShow, filesHolding, healthOf, heldReadVerdict, heldWriteVerdict, hubCall, keyringVerdict, pairDevice, pairSecretOf, sealedCountSql, signIn, tokenIdOf, tokenSecretOf, topicBody, topicIdOf,
   type Outcome, type Reply,
 } from "./drill.ts";
 import {
@@ -69,11 +69,12 @@ const NODE_DB = join(HOME, ".local/state/morndo-node/agent.db");
 const UNIT_DIR = join(HOME, ".config/systemd/user");
 const SERVICE_UNITS = ["morndo-hub.service", "morndo-fleet.service", "morndo-node.service", "morndo-sessions.service"];
 // The update drill's rows (hub cockpit S10): every name and marker is made up. The board task's marker is found again later; the
-// other is written after A, into text the record seals.
+// other two are written after A, into text the record seals (an owner's comment to the Manager, a topic's intro).
 const DRILL_DEVICE = "e2e-seed-phone";
 const DRILL_TOKEN_NAME = "e2e-seed-manager";
 const SEED_MARKER = "SEED-MARKER-7f3a9c41";
 const SEAL_MARKER = "SEAL-MARKER-b41d02e8";
+const TOPIC_MARKER = "SEAL-TOPIC-5c19e7a3";
 const KEYRING_DIR = join(HOME, ".config/morndo");
 const KEYRING = join(KEYRING_DIR, "record-keys.json");
 // The session runtime's socket (crates/sessions/src/client.rs default_socket: XDG_RUNTIME_DIR, then morndo-sessions/),
@@ -660,15 +661,37 @@ async function main(): Promise<number> {
   const ring = keyringVerdict(KEYRING, KEYRING_DIR);
   check("1-record-keyring", ring.ok, ring.detail);
 
-  const sealedCount = (where: string): number => ["cockpit_comments", "cockpit_comment_messages", "manager_deliveries"]
-    .reduce((n, table) => n + Number(sqlite(HUB_DB, `SELECT count(*) FROM ${table} WHERE body IS NOT NULL AND body ${where} 's1.%'`)), 0);
-  const sealedBefore = sealedCount("LIKE");
-  const noted = await hubCall({ path: "/api/agent/comments", bearer, body: { text: `A drill note, made after the update: ${SEAL_MARKER}` } });
-  const sealedAfter = sealedCount("LIKE");
-  const plainRows = sealedCount("NOT LIKE");
-  const holders = filesHolding([HUB_DB, `${HUB_DB}-wal`], SEAL_MARKER);
-  check("1-record-sealed", noted.status === 200 && sealedAfter > sealedBefore && plainRows === 0 && holders.every(h => !h.found) && holders[0]!.bytes > 0,
-    `a comment carrying ${SEAL_MARKER} was taken (HTTP ${noted.status}); sealed text rows ${sealedBefore} -> ${sealedAfter}, rows holding plain text ${plainRows}; the marker is ${holders.map(h => `${h.found ? "IN" : "absent from"} ${h.file.split("/").pop()} (${h.bytes} bytes)`).join(", ")}. The seeded task's marker ${SEED_MARKER} is a board title, which phase 1 does not seal, so it is not asked to be absent`);
+  // What phase 1 seals, and the two doors that store it. The owner's own comment to the Manager goes through the cockpit's command
+  // route from the seeded device's fresh sign-in (cockpit-routes.ts runAction -> cockpit-commands.ts run: the hold, then the
+  // passkey window (a comment is not VIEW_STATE), then #comment, which needs an Idempotency-Key and stores the thread in
+  // cockpit_comments and cockpit_comment_messages, with its delivery in manager_deliveries). The Manager opens a topic with an
+  // intro through POST /api/agent/topics (http.ts agentApi: a manager token only; work-model.ts open -> work-tables.ts seals
+  // the intro into topics.intro). `POST /api/agent/comments` is not a door: it stores only a Manager reply to a waiting thread.
+  const SEALED_TABLES = [["cockpit_comments", "body"], ["cockpit_comment_messages", "body"], ["manager_deliveries", "body"], ["topics", "intro"]] as const;
+  const sealedRows = (sealed: boolean): number => Number(sqlite(HUB_DB, `SELECT ${sealedCountSql(SEALED_TABLES, sealed)}`));
+  const sealedBefore = sealedRows(true);
+  const plainBefore = sealedRows(false);
+
+  const commenter = await signIn(passkey);                         // fresh: the comment command needs the passkey window
+  const commentSent = commenter.ok
+    ? await hubCall({ path: "/api/cockpit/actions", cookie: commenter.value.cookie, headers: { "Idempotency-Key": `e2e-drill-comment-${Date.now()}` }, body: commentCommand(`A drill note to the Manager, written after the update: ${SEAL_MARKER}`) })
+    : null;
+  const commentsRead = commenter.ok ? await hubCall({ path: "/api/cockpit/comments?kind=manager", cookie: commenter.value.cookie }) : null;
+  const sealedAfterComment = sealedRows(true);
+  const commentHolders = filesHolding([HUB_DB, `${HUB_DB}-wal`], SEAL_MARKER);
+  check("1-record-sealed-comment", commenter.ok && commentSent?.status === 200 && (commentSent.json as { ok?: unknown } | null)?.ok === true
+    && commentsRead !== null && commentsShow(commentsRead, SEAL_MARKER) && sealedAfterComment > sealedBefore && sealedRows(false) === plainBefore
+    && commentHolders.every(h => !h.found) && commentHolders[0]!.bytes > 0,
+    `the owner's comment to the Manager carrying ${SEAL_MARKER}: ${commenter.ok ? `the cockpit command answered ${commentSent?.status} ${(commentSent?.text ?? "").slice(0, 160)}` : `the device could NOT sign in (${commenter.why})`}; the comments view (${commentsRead?.status ?? "-"}) ${commentsRead !== null && commentsShow(commentsRead, SEAL_MARKER) ? "shows" : "does NOT show"} it; sealed text rows ${sealedBefore} -> ${sealedAfterComment}, plain text rows ${plainBefore} -> ${sealedRows(false)}; the marker is ${commentHolders.map(h => `${h.found ? "IN" : "absent from"} ${h.file.split("/").pop()} (${h.bytes} bytes)`).join(", ")}`);
+
+  const topicOpened = await hubCall({ path: "/api/agent/topics", bearer, body: topicBody("Drill topic", `An intro the Manager wrote after the update: ${TOPIC_MARKER}`) });
+  const topicId = topicIdOf(topicOpened);
+  const topicRead = topicId !== null && commenter.ok ? await hubCall({ path: `/api/cockpit/topics/${topicId}`, cookie: commenter.value.cookie }) : null;
+  const sealedAfterTopic = sealedRows(true);
+  const topicHolders = filesHolding([HUB_DB, `${HUB_DB}-wal`], TOPIC_MARKER);
+  check("1-record-sealed-topic", topicId !== null && topicRead?.status === 200 && topicRead.text.includes(TOPIC_MARKER) && sealedAfterTopic > sealedAfterComment
+    && sealedRows(false) === plainBefore && topicHolders.every(h => !h.found) && topicHolders[0]!.bytes > 0,
+    `the Manager's topic with an intro carrying ${TOPIC_MARKER}: the create answered ${topicOpened.status} (id ${topicId ?? "none"}); the topic view (${topicRead?.status ?? "-"}) ${topicRead?.text.includes(TOPIC_MARKER) ? "shows" : "does NOT show"} the intro; sealed text rows ${sealedAfterComment} -> ${sealedAfterTopic}, plain text rows ${sealedRows(false)}; the marker is ${topicHolders.map(h => `${h.found ? "IN" : "absent from"} ${h.file.split("/").pop()} (${h.bytes} bytes)`).join(", ")}. The seeded task's marker ${SEED_MARKER} is a board title, which phase 1 does not seal, so it is not asked to be absent`);
   if (failed) { journals("1-seeded"); return finish(server); }
 
   // ---- 1s: the session story begins (S8). A session through the daemon's socket with the scripted CLI behind it: its

@@ -8,8 +8,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { generateAuthenticationOptions, generateRegistrationOptions, verifyAuthenticationResponse, verifyRegistrationResponse } from "@simplewebauthn/server";
 import { afterEach, describe, expect, it } from "vitest";
+import { validate } from "@morndo/cockpit-api";
 import {
-  SoftPasskey, cookieOf, filesHolding, healthOf, heldReadVerdict, heldWriteVerdict, hubCall, keyringVerdict, modeOf, pairDevice, pairSecretOf, signIn,
+  SoftPasskey, commentCommand, commentsShow, sealedCountSql, topicBody, topicIdOf, cookieOf, filesHolding, healthOf, heldReadVerdict, heldWriteVerdict, hubCall, keyringVerdict, modeOf, pairDevice, pairSecretOf, signIn,
   tokenIdOf, tokenSecretOf, type Reply,
 } from "./drill.ts";
 
@@ -223,5 +224,50 @@ describe("the readings", () => {
     chmodSync(path, 0o600);
     expect(keyringVerdict(path, folder).ok).toBe(false);
     expect(keyringVerdict(join(d, "none.json"), folder).detail).toContain("mode missing");
+  });
+});
+
+describe("the sealing doors", () => {
+  const reply = (status: number, json: unknown, text?: string): Reply => ({ status, headers: {}, text: text ?? JSON.stringify(json), json });
+
+  it("builds a comment command the cockpit contract accepts, and one it refuses when the text is empty", () => {
+    expect(validate("Command", commentCommand("A note with SEAL-MARKER-test")).ok).toBe(true);
+    expect(validate("Command", commentCommand("")).ok).toBe(false);
+  });
+
+  it("sends the comment's Idempotency-Key and the cookie through hubCall", async () => {
+    const seen: { key: string | string[] | undefined; cookie: string | string[] | undefined; body: string }[] = [];
+    const server = createServer((req, res) => {
+      const parts: Buffer[] = [];
+      req.on("data", (c: Buffer) => parts.push(c));
+      req.on("end", () => { seen.push({ key: req.headers["idempotency-key"], cookie: req.headers.cookie, body: Buffer.concat(parts).toString() }); res.writeHead(200, { "Content-Type": "application/json" }); res.end('{"ok":true}'); });
+    });
+    servers.push(server);
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as AddressInfo).port;
+    await hubCall({ path: "/api/cockpit/actions", port, cookie: "__Host-morndo=x", headers: { "Idempotency-Key": "k-1" }, body: commentCommand("hi") });
+    expect(seen[0]).toMatchObject({ key: "k-1", cookie: "__Host-morndo=x" });
+    expect(JSON.parse(seen[0]!.body)).toMatchObject({ type: "comment.create", page: { kind: "manager" } });
+  });
+
+  it("builds the topic body the hub's topicPatch takes (name, intro, module) and reads the id it answers", () => {
+    expect(topicBody("Drill topic", "an intro")).toEqual({ name: "Drill topic", intro: "an intro", module: "dev" });
+    expect(topicIdOf(reply(201, { id: "drill-topic" }))).toBe("drill-topic");
+    expect(topicIdOf(reply(200, { id: "drill-topic" }))).toBeNull();
+    expect(topicIdOf(reply(201, { id: "Not A Slug" }))).toBeNull();
+    expect(topicIdOf(reply(400, { error: "x" }))).toBeNull();
+  });
+
+  it("counts sealed and plain rows with SQL sqlite accepts", () => {
+    const tables = [["cockpit_comments", "body"], ["topics", "intro"]] as const;
+    const sql = (sealed: boolean) => `SELECT ${sealedCountSql(tables, sealed)}`;
+    expect(sql(true)).toBe("SELECT (SELECT count(*) FROM cockpit_comments WHERE body IS NOT NULL AND body LIKE 's1.%') + (SELECT count(*) FROM topics WHERE intro IS NOT NULL AND intro LIKE 's1.%')");
+    expect(sql(false)).toContain("intro NOT LIKE 's1.%'");
+  });
+
+  it("finds a text in a comments view only when the view answered 200", () => {
+    expect(commentsShow(reply(200, {}, '{"items":[{"messages":[{"text":"x SEAL-MARKER-test"}]}]}'), "SEAL-MARKER-test")).toBe(true);
+    expect(commentsShow(reply(200, {}, '{"items":[]}'), "SEAL-MARKER-test")).toBe(false);
+    expect(commentsShow(reply(401, {}, "SEAL-MARKER-test"), "SEAL-MARKER-test")).toBe(false);
   });
 });

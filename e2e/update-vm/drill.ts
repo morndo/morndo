@@ -110,7 +110,7 @@ export class SoftPasskey {
 export type Reply = { status: number; headers: Record<string, string>; text: string; json: unknown };
 export type Call = {
   method?: string; path: string; cookie?: string | undefined; bearer?: string | undefined; body?: unknown;
-  host?: string; port?: number; origin?: string; timeoutMs?: number;
+  host?: string; port?: number; origin?: string; timeoutMs?: number; headers?: Record<string, string>;
 };
 
 export function hubCall(c: Call): Promise<Reply> {
@@ -119,6 +119,7 @@ export function hubCall(c: Call): Promise<Reply> {
   if (payload !== null) { headers["Content-Type"] = "application/json"; headers["Content-Length"] = String(payload.length); }
   if (c.cookie !== undefined) headers.Cookie = c.cookie;
   if (c.bearer !== undefined) headers.Authorization = `Bearer ${c.bearer}`;
+  for (const [name, value] of Object.entries(c.headers ?? {})) headers[name] = value;
   return new Promise(resolve => {
     const fail = (why: string): void => resolve({ status: 0, headers: {}, text: why, json: null });
     const req = request({ host: c.host ?? "127.0.0.1", port: c.port ?? HUB_PORT, path: c.path, method: c.method ?? (payload === null ? "GET" : "POST"), headers, timeout: c.timeoutMs ?? 10_000 }, res => {
@@ -245,4 +246,33 @@ export function keyringVerdict(path: string, folder: string): { ok: boolean; det
     ok: mode === "0600" && folderMode === "0700" && shaped,
     detail: `${path}: mode ${mode ?? "missing"}, folder mode ${folderMode ?? "missing"}, ${shaped ? "a current key it holds" : "no readable current key"}`,
   };
+}
+
+/** The cockpit command the owner's comment to the Manager is (contract: `comment.create`, page `manager`, a section target, no
+ *  recipient so it goes to the Manager). Sent to POST /api/cockpit/actions with an Idempotency-Key, from a session whose passkey
+ *  check is fresh (a comment is not view state, H5). */
+export function commentCommand(text: string): Record<string, unknown> {
+  return { type: "comment.create", page: { kind: "manager" }, target: { kind: "section", sectionId: "drill-note", label: "Drill note" }, text };
+}
+
+/** The body of the Manager's `POST /api/agent/topics` (work-model.ts topicPatch): a name and an intro, module dev (a project). */
+export function topicBody(name: string, intro: string): Record<string, unknown> {
+  return { name, intro, module: "dev" };
+}
+
+/** Rows holding a text, by column, as a count over `tables` (table, column): `sealed` the rows whose value is a sealed one
+ *  (`s1.…`, record-seal.ts), otherwise the rows with a value that is not. The scenario sums them through sqlite3. */
+export function sealedCountSql(tables: readonly (readonly [string, string])[], sealed: boolean): string {
+  return tables.map(([table, column]) => `(SELECT count(*) FROM ${table} WHERE ${column} IS NOT NULL AND ${column} ${sealed ? "LIKE" : "NOT LIKE"} 's1.%')`).join(" + ");
+}
+
+/** Whether a cockpit comments list (`GET /api/cockpit/comments?kind=manager`) holds the text in some message. */
+export function commentsShow(r: Reply, text: string): boolean {
+  return r.status === 200 && r.text.includes(text);
+}
+
+/** The id a created topic answers (`201 {"id": …}`), or null. */
+export function topicIdOf(r: Reply): string | null {
+  const id = (r.json as { id?: unknown } | null)?.id;
+  return r.status === 201 && typeof id === "string" && /^[a-z0-9][a-z0-9-]{0,199}$/.test(id) ? id : null;
 }
