@@ -12,6 +12,9 @@ enum StoreKey: String, CaseIterable {
     case installID
     /// The hub origins whose Keychain item could not be deleted, one per line (`SignInModel`). No token, never reset.
     case keychainDeletesOwed
+    /// The hub origins whose token was saved together with a pin (S8a), one per line, never reset: a token of such an origin
+    /// whose pin is gone is a stop, not a first use. No secret.
+    case pinnedSignIns
 }
 
 extension StoreKey {

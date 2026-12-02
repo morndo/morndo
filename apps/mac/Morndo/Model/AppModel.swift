@@ -1,4 +1,5 @@
 import Foundation
+import MorndoCore
 import Observation
 
 /// The window's state: which module, which page, the chat and the palette, and the live connection. It holds no
@@ -197,6 +198,21 @@ final class AppModel {
     var savedAddress: String { url(for: .gtm)?.absoluteString ?? "" }
     var savedDevAddress: String { url(for: .dev)?.absoluteString ?? "" }
 
+    /// The one place a hub that may carry a token is built: from the token and its origin's pin. nil when the pin cannot
+    /// be read or was lost: that token is not sent. Without a token, a hub of its own, which carries nothing.
+    private func makeTokenHub(address: URL, origin: HubOrigin?, token: DeviceToken?) -> (any Hub)? {
+        guard let token else { return makeHub(HubEndpoint(url: address, viewer: options.viewer)) }
+        var pin: HubPin?
+        if let origin {
+            switch auth.pinGuard(origin) {
+            case .blocked: return nil
+            case .pin(let kept): pin = kept
+            case .none: pin = nil
+            }
+        }
+        return makeHub(HubEndpoint(url: address, viewer: options.viewer, token: token, pin: pin))
+    }
+
     private func connect(_ module: Module) {
         lane?.close()
         lane = nil
@@ -219,9 +235,9 @@ final class AppModel {
             // The token kept for this hub's origin goes to the core, which sends it on every request and upgrade.
             let origin = HubOrigin(address)
             let token = origin.flatMap { auth.token($0) }
-            hubHasToken = token != nil
-            // The pin kept for the hub goes with its token: the core checks the hub's key before anything carries it.
-            let base = makeHub(HubEndpoint(url: address, viewer: options.viewer, token: token, pin: token == nil ? nil : origin.flatMap { auth.pin($0) }))
+            let built = makeTokenHub(address: address, origin: origin, token: token)
+            let base = built ?? makeHub(HubEndpoint(url: address, viewer: options.viewer))
+            hubHasToken = built != nil && token != nil
             next = origin.map { SignedInHub(base: base, events: events(origin: $0, base: base, session: session, hadToken: token != nil)) } ?? base
         } else {
             hubHasToken = false
@@ -363,8 +379,12 @@ final class AppModel {
     /// out only if the core is satisfied with the key.
     func tryAgain() async {
         if keychainUnreadable { await tryReadAgain(); return }
-        guard let origin = currentOrigin, identityStop != nil else { return }
-        auth.liftIdentityStop(origin)
+        guard let address = url(for: module), let origin = currentOrigin, identityStop != nil else { return }
+        // The hub proves its key first, from a hub object that carries no token; the stop clears only when it does.
+        let looking = makeHub(HubEndpoint(url: address, viewer: options.viewer))
+        await auth.retryIdentity(hub: looking, origin: origin)
+        looking.close()
+        guard currentOrigin == origin, identityStop == nil, !keychainUnreadable else { return }
         await startSession(module)
         await openPending()
     }
@@ -375,10 +395,16 @@ final class AppModel {
     /// The hub as the window names it: its host, and the port when its address has one.
     var hubName: String { currentOrigin?.name ?? "" }
 
-    /// The stop for another identity key, when the hub is stopped for one: both fingerprints in the console's form (S8a).
-    var identityStop: (pinned: String, presented: String)? {
+    /// The stop for another identity key, when the hub is stopped for one: what this Mac keeps (nil when it keeps no key:
+    /// a first sign-in, or a pin that was lost) and what the hub showed, in the console's form (S8a).
+    struct IdentityStop: Equatable, Sendable {
+        var pinned: String?
+        var presented: String
+    }
+
+    var identityStop: IdentityStop? {
         guard case .identityMismatch(let pinned, let presented) = signInState else { return nil }
-        return (HubFingerprint.display(pinned), HubFingerprint.display(presented))
+        return IdentityStop(pinned: pinned.isEmpty ? nil : HubFingerprint.display(pinned), presented: HubFingerprint.display(presented))
     }
 
     /// What the stop offers. Until S8b (the link sign-in) there is no way to vouch for another key: Try again only.
@@ -391,7 +417,11 @@ final class AppModel {
     /// The signed-out state's line, when something happened to say.
     var signInWords: String? {
         if let origin = currentOrigin, !origin.isSecure, needsSignIn { return HubAddressWarning.insecure }
-        if identityStop != nil {
+        if let stop = identityStop, let origin = currentOrigin {
+            if !auth.holdsToken(origin) { return "\(hubName) could not confirm its identity key. Nothing was sent to it. Try again." }
+            if stop.pinned == nil {
+                return "This Mac no longer has the identity key it kept for \(hubName), so nothing is sent to it. The sign-in is kept."
+            }
             return "\(hubName) did not show the identity key this Mac keeps for it. Nothing was sent to it, and this Mac stays signed in."
         }
         if case .signedOut(let line?) = signInState { return line.words(hub: hubName) }
@@ -426,7 +456,8 @@ final class AppModel {
     /// One try at telling the hub: true once it has heard it (a 401 counts as heard) and the pending item is gone.
     private func tellHubOnce(_ origin: HubOrigin, address: URL) async -> Bool {
         guard let token = auth.unheardToken(origin) else { return true }
-        let hub = makeHub(HubEndpoint(url: address, viewer: options.viewer, token: token))
+        // The owed token goes only with the pin that guards it; without it, it waits.
+        guard let hub = makeTokenHub(address: address, origin: origin, token: token) else { return false }
         defer { hub.close() }
         do {
             try await hub.signOut()
@@ -790,8 +821,17 @@ final class AppModel {
 
         if let path = place.checkPath {
             // The other module's hub is a hub of its own origin's token: signed in there, its 401 is not the answer.
-            let probe = target == module ? nil : makeHub(HubEndpoint(
-                url: address, viewer: options.viewer, token: HubOrigin(address).flatMap { auth.token($0) }))
+            var probe: (any Hub)?
+            if target != module {
+                let origin = HubOrigin(address)
+                probe = makeTokenHub(address: address, origin: origin, token: origin.flatMap { auth.token($0) })
+                if probe == nil {
+                    // A token whose pin cannot be read is not sent: the check waits, and the link is tried again.
+                    guard let request = currentLink(id) else { return }
+                    scheduleLinkRetry(request, after: started)
+                    return
+                }
+            }
             defer { probe?.close() }
             do {
                 try await (probe ?? hub).checkLink(path)

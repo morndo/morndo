@@ -26,7 +26,9 @@ struct SignInPage: View {
             }
             if let stop = model.identityStop {
                 VStack(alignment: .leading, spacing: 12) {
-                    fingerprint("This Mac keeps this key for the hub", stop.pinned, id: "signin.identity.pinned")
+                    if let pinned = stop.pinned {
+                        fingerprint("This Mac keeps this key for the hub", pinned, id: "signin.identity.pinned")
+                    }
                     fingerprint("The hub showed this one", stop.presented, id: "signin.identity.presented")
                 }
                 .padding(.horizontal, 19).padding(.vertical, 17)

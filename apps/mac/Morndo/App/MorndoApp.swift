@@ -62,6 +62,13 @@ struct MorndoApp: App {
                     .onOpenURL { url in Task { await model.open(url: url) } }
                     .onChange(of: model.waitingLanes, initial: true) { _, _ in attention.update(model) }
                     .task {
+                        #if DEBUG
+                        if options.forgetKeychain {
+                            let origins = [options.hubURL, options.hubURLDev].compactMap { $0.flatMap(HubOrigin.init) }
+                            await DebugForget.run(service: Self.keychainService(options), origins: origins)
+                            return
+                        }
+                        #endif
                         await model.start()
                         #if DEBUG
                         DebugSnapshots.recordPressIfRequested()

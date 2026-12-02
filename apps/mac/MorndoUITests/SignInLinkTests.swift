@@ -13,9 +13,17 @@ final class SignInLinkTests: XCTestCase {
 
     override func setUp() { continueAfterFailure = false }
 
-    override func tearDown() { MainActor.assumeIsolated { quitTheApp() } }
+    /// The hubs this test launched the app against, for the Keychain clean-up at its end.
+    private var hubs: [URL] = []
+
+    /// Nothing stays behind: the token and the hub's identity pin are removed through the app's own Keychain code.
+    @MainActor override func tearDown() async throws {
+        quitTheApp()
+        forgetKeychain(service: service, hubs: hubs)
+    }
 
     @MainActor private func app(for standin: AuthStandin, reset: Bool) -> XCUIApplication {
+        if !hubs.contains(standin.url) { hubs.append(standin.url) }
         let app = XCUIApplication()
         app.launchArguments = [
             "--hub-url", standin.url.absoluteString, "--window-size", "1440x900",

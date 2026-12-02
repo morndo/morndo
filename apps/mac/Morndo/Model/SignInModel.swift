@@ -69,6 +69,10 @@ final class SignInModel {
     /// The identity pin each origin's hub is checked against (kept in the pin store beside the token, H51).
     private(set) var pins: [HubOrigin: HubPin] = [:]
     @ObservationIgnored private let pinStore: any PinStore
+    /// Origins whose pin item is there and could not be read: no token goes to that hub, and none is used.
+    @ObservationIgnored private var pinUnreadable: Set<HubOrigin> = []
+    /// Origins whose token was saved with a pin and whose pin is now gone: a stop, never a first use.
+    @ObservationIgnored private var pinLost: Set<HubOrigin> = []
     @ObservationIgnored private let store: any TokenStore
     @ObservationIgnored private let sheet: any AuthSheet
     @ObservationIgnored private let deviceName: () -> String
@@ -107,6 +111,42 @@ final class SignInModel {
     /// The identity pin kept for a hub, which goes with its token to the core.
     func pin(_ origin: HubOrigin) -> HubPin? { pins[origin] }
 
+    /// What a hub object that may carry this origin's token is built with: its pin; nothing, for a token from before the
+    /// pin existed (it pins at its next start); or no token at all when the pin cannot be read or has been lost.
+    enum PinGuard { case pin(HubPin), none, blocked }
+
+    func pinGuard(_ origin: HubOrigin) -> PinGuard {
+        if pinUnreadable.contains(origin) || pinLost.contains(origin) { return .blocked }
+        return pins[origin].map(PinGuard.pin) ?? .none
+    }
+
+    /// Whether this Mac keeps a token for the hub (also while it is stopped).
+    func holdsToken(_ origin: HubOrigin) -> Bool { tokens[origin] != nil }
+
+    /// Reads the origin's pin item into memory, and what its absence means.
+    private func readPin(_ origin: HubOrigin) async {
+        pinUnreadable.remove(origin)
+        pinLost.remove(origin)
+        do {
+            pins[origin] = try await pinStore.load(origin)
+        } catch {
+            pins[origin] = nil
+            pinUnreadable.insert(origin)
+            return
+        }
+        if pins[origin] == nil, pinnedSince.contains(origin.value) { pinLost.insert(origin) }
+    }
+
+    private var pinnedSince: Set<String> {
+        Set((notes.string(for: .pinnedSignIns) ?? "").split(separator: "\n").map(String.init))
+    }
+
+    private func markPinned(_ origin: HubOrigin) {
+        var all = pinnedSince
+        all.insert(origin.value)
+        notes.set(all.sorted().joined(separator: "\n"), for: .pinnedSignIns)
+    }
+
     /// Reads each origin's item from the store (at launch, and when the addresses change). An origin with a token is
     /// signed in. A delete the Keychain refused earlier is tried again first, and an item that cannot be read for any
     /// reason but "no such item" is not "no token": the window says so, and nothing deletes it.
@@ -116,6 +156,8 @@ final class SignInModel {
         for origin in Set(origins) where unheard[origin] == nil && origin.isSecure {
             if let token = try? await pending.load(origin) {
                 unheard[origin] = token
+                // The pin that guards it goes with it when the hub is told (a missing one is a pre-pin token's).
+                await readPin(origin)
                 if tokens[origin] == nil, state(origin) == .unknown { states[origin] = .signedOut(.signedOutUnreached) }
             }
         }
@@ -135,11 +177,14 @@ final class SignInModel {
                     continue
                 }
                 // The pin that guards the token is read first: one that cannot be read is not "no pin", and the token is
-                // not used without it.
-                let pin = try await pinStore.load(origin)
+                // not used without it. A token saved with a pin whose pin is gone is a stop, not a first use.
+                await readPin(origin)
+                if pinUnreadable.contains(origin) {
+                    states[origin] = .signedOut(.keychainUnreadable)
+                    continue
+                }
                 tokens[origin] = token
-                pins[origin] = pin
-                states[origin] = .signedIn
+                states[origin] = pinLost.contains(origin) ? .identityMismatch(pinned: "", presented: "") : .signedIn
             } catch {
                 states[origin] = .signedOut(.keychainUnreadable)
             }
@@ -174,14 +219,18 @@ final class SignInModel {
         guard origin.isSecure else { return false }
         states[origin] = .signingIn
         let device = deviceName(), install = installID()
-        // The pin this Mac kept for the hub: one that cannot be read is not "no pin" (a first use would replace it).
-        let stored: HubPin?
-        do {
-            stored = try await pinStore.load(origin)
-        } catch {
+        // The pin this Mac kept for the hub: one that cannot be read is not "no pin" (a first use would replace it), and one
+        // that was kept before and is gone is a stop, not a first use.
+        await readPin(origin)
+        if pinUnreadable.contains(origin) {
             states[origin] = .signedOut(.keychainUnreadable)
             return false
         }
+        if pinLost.contains(origin) {
+            states[origin] = .identityMismatch(pinned: "", presented: "")
+            return false
+        }
+        let stored = pins[origin]
         // Every sign-in runs the identity check first (H50): against the pin, or, with none, the key it proves is kept
         // only with this sign-in's token.
         let proven: HubPin
@@ -280,6 +329,9 @@ final class SignInModel {
             return false
         }
         pins[origin] = keeping ?? stored
+        pinUnreadable.remove(origin)
+        pinLost.remove(origin)
+        markPinned(origin)
         // The new sign-in replaces this Mac on the hub by its install id: an old sign-out is not sent any more.
         unheard[origin] = nil
         try? await pending.delete(origin)
@@ -295,11 +347,34 @@ final class SignInModel {
         states[origin] = .identityMismatch(pinned: pinned, presented: presented)
     }
 
-    /// Try again after a stop: the window asks the hub again, and the core checks its key again. Signed in, as before the
-    /// stop, when a token is kept.
-    func liftIdentityStop(_ origin: HubOrigin) {
+    /// Try again after a stop: the hub proves its key (`hub` carries no token), against the pin when this Mac keeps one,
+    /// and the stop clears only when it does: the pinned key, or, on a first sign-in with no pin, a valid one. A pin that
+    /// was lost is not mended by a look: it stays a stop. Signed in as before the stop when a token is kept.
+    func retryIdentity(hub: any Hub, origin: HubOrigin) async {
         guard case .identityMismatch = state(origin) else { return }
-        states[origin] = tokens[origin] != nil ? .signedIn : nil
+        await readPin(origin)
+        if pinUnreadable.contains(origin) {
+            tokens[origin] = nil
+            states[origin] = .signedOut(.keychainUnreadable)
+            return
+        }
+        if pinLost.contains(origin) {
+            states[origin] = .identityMismatch(pinned: "", presented: "")
+            return
+        }
+        let stored = pins[origin]
+        do {
+            let proven = try await hub.proveIdentity(pin: stored)
+            if let stored, proven.fingerprint != stored.fingerprint {
+                states[origin] = .identityMismatch(pinned: stored.fingerprint, presented: proven.fingerprint)
+                return
+            }
+            states[origin] = tokens[origin] != nil ? .signedIn : nil
+        } catch SignInFailure.identityMismatch(let pinned, let presented) {
+            states[origin] = .identityMismatch(pinned: pinned, presented: presented)
+        } catch {
+            states[origin] = .identityMismatch(pinned: stored?.fingerprint ?? "", presented: "")
+        }
     }
 
     /// A token from before S8 has no pin yet, and a pin may have a newer statement of the same key: the pin this hub
@@ -310,6 +385,7 @@ final class SignInModel {
         do {
             try await pinStore.save(current, for: origin)
             pins[origin] = current
+            markPinned(origin)
         } catch {
             // Nothing was lost: the next start tries again.
         }

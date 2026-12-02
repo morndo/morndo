@@ -45,9 +45,9 @@ to that defaults suite and never to the app's own domain; the UI tests pass `com
 `--open <place>`. Without a hub address the app asks for one (Hub Address, ⌘,). At launch, the app fits a restored frame
 inside a screen's current visible area.
 
-Debug builds take three more, for the sign-in UI tests only (none of them is in a Release build): `--keychain-service
+Debug builds take four more, for the sign-in UI tests only (none of them is in a Release build): `--keychain-service
 <name>` (the Keychain service the tokens are kept under, and `<name>.pin` the pins, so a run never touches the app's own items),
-`--auth-sheet-hook` (the sign-in sheet's stand-in: the app asks for the hub page itself and takes its redirect to
+`--forget-keychain` (removes the run's token, owed sign-out and pin through the app's own Keychain code and does nothing else; the UI tests end with it), `--auth-sheet-hook` (the sign-in sheet's stand-in: the app asks for the hub page itself and takes its redirect to
 `morndo://` as the callback; `--auth-sheet-hook cancel` is the person closing the sheet) and `--device-name <name>`.
 
 ## Signing in
