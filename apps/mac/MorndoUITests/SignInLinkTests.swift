@@ -123,4 +123,31 @@ final class SignInLinkTests: XCTestCase {
         let log = try await standin.log()
         XCTAssertGreaterThan(log["bearerRequests"] as? Int ?? 0, 0, "the first request with the token went out")
     }
+
+    /// The other device refuses: the sheet goes, the page says so, and nothing is stored or sent with a token.
+    @MainActor func testWhenThePhoneDeniesTheMacSaysSoAndKeepsNothing() async throws {
+        let standin = try AuthStandin.start(for: self)
+        let app = app(for: standin, reset: true)
+        app.launchInForeground()
+        waitExists(app.el("signin.page"), timeout: 20)
+        app.el("signin.phone").click()
+        waitExists(app.el("signin.link.sheet"), timeout: 20)
+        try await standin.control("link-deny")
+        waitGone(app.el("signin.link.sheet"), timeout: 15)
+        waitText(app.el("signin.line"), contains: "did not approve")
+        XCTAssertFalse(app.el("sidebar.settings").exists, "not signed in")
+        let attachment = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
+        attachment.name = "phone denied"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        app.terminate()
+        _ = app.wait(for: .notRunning, timeout: 10)
+        let log = try await standin.log()
+        XCTAssertEqual(log["bearerRequests"] as? Int, 0, "no request carried a token")
+        // Started again with nothing reset: still no token, so the sign-in page.
+        let again = self.app(for: standin, reset: false)
+        again.launchInForeground()
+        waitExists(again.el("signin.page"), timeout: 20)
+        XCTAssertFalse(again.el("sidebar.settings").exists, "nothing was stored")
+    }
 }

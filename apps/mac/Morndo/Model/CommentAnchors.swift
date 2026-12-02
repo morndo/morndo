@@ -23,6 +23,9 @@ struct CommentSpot: Hashable, Sendable, Identifiable {
     let type: String
     /// The agent that answers by default, as the page shows it: the agent that leads the item's lane. Nil: the Manager.
     let owner: Cockpit.Actor?
+    /// The lane the item belongs to, when the page names it: the lane whose lead answers by default. The To menu names an
+    /// agent "<agent> \u{B7} <lane title>" and its entry's id is the lane's, so this is what finds the default's entry.
+    var lane: Cockpit.LaneId? = nil
 
     var id: String { key }
 
@@ -149,7 +152,7 @@ enum CommentAnchors {
             spots.append(section("deals", TopicWords.rowsHeading(goal).title))
             for deal in goal.deals {
                 let item = Cockpit.CommentItem(kind: .deal, id: deal.name, label: deal.name)
-                spots.append(CommentSpot(kind: .item(item), type: "Deal", owner: owner(lane: deal.laneId, in: view)))
+                spots.append(CommentSpot(kind: .item(item), type: "Deal", owner: owner(lane: deal.laneId, in: view), lane: deal.laneId))
             }
             spots.append(section("needs", "Needs you"))
             if let funnel = goal.funnel, !funnel.steps.isEmpty { spots.append(section("funnel", funnel.title)) }
@@ -160,7 +163,7 @@ enum CommentAnchors {
                 let lane = firstLane(of: stuck) ?? view.focusLaneId
                 for (index, check) in stuck.checks.enumerated() {
                     let item = Cockpit.CommentItem(kind: .check, id: "check-\(index + 1)", label: check.name)
-                    spots.append(CommentSpot(kind: .item(item), type: "Check", owner: owner(lane: lane, in: view)))
+                    spots.append(CommentSpot(kind: .item(item), type: "Check", owner: owner(lane: lane, in: view), lane: lane))
                 }
             }
             if !view.crew.isEmpty { spots.append(section("crew", "Lanes")) }
@@ -169,7 +172,7 @@ enum CommentAnchors {
                 for task in view.tasks {
                     guard let lane = task.laneId else { continue }
                     let item = Cockpit.CommentItem(kind: .task, id: lane.rawValue, label: task.task)
-                    spots.append(CommentSpot(kind: .item(item), type: "Task", owner: owner(lane: lane, in: view)))
+                    spots.append(CommentSpot(kind: .item(item), type: "Task", owner: owner(lane: lane, in: view), lane: lane))
                 }
             }
         }
@@ -186,7 +189,7 @@ enum CommentAnchors {
     static func wordSpots(_ view: Cockpit.TopicView) -> [CommentSpot] {
         guard view.goal == nil, view.kind == .project, let stuck = view.stuck else { return [] }
         let lane = firstLane(of: stuck) ?? view.focusLaneId
-        return [CommentSpot(kind: .item(storyItem(stuck)), type: "Blocker", owner: owner(lane: lane, in: view))]
+        return [CommentSpot(kind: .item(storyItem(stuck)), type: "Blocker", owner: owner(lane: lane, in: view), lane: lane)]
     }
 
     /// The agent that works on a lane of the page: its lead when an agent leads it, else the agent the page's plan shows

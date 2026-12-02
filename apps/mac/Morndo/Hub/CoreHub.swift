@@ -112,11 +112,12 @@ final class CoreHub: Hub, @unchecked Sendable {
     }
 
     func startLink(device: String, install: String) async throws -> any LinkAttempt {
+        // No gate: the core starts, collects and cancels a link over the platform's TLS check alone, so a pin this Mac cannot
+        // check (the very thing a sign-in with a phone recovers from) does not block it.
         do {
-            try gate()
             return CoreLink(try await client.startLink(deviceName: device, installId: install.isEmpty ? nil : install))
         } catch {
-            throw Self.signIn(error)
+            throw Self.linkStart(error)
         }
     }
 
@@ -182,7 +183,7 @@ final class CoreHub: Hub, @unchecked Sendable {
 
     /// What stopped a sign-in's identity check or registration, for the model's line. A refusal of the registration (the
     /// device cap, a bad request) is the hub saying no; a page off the hub's origin is not opened.
-    private static func signIn(_ error: any Error) -> SignInFailure {
+    static func signIn(_ error: any Error) -> SignInFailure {
         if let failure = error as? HubFailure {
             if case .identityMismatch(let pinned, let presented) = failure { return .identityMismatch(pinned: pinned, presented: presented) }
             return .unreachable
@@ -196,7 +197,32 @@ final class CoreHub: Hub, @unchecked Sendable {
         }
     }
 
-    private static func failure(_ error: any Error) -> HubFailure {
+    /// What stopped a link's start: the hub's own refusals in their own words (three waiting already, too many tries), else as a
+    /// registration's.
+    static func linkStart(_ error: any Error) -> SignInFailure {
+        if let error = error as? MorndoCore.HubError, case .Http(let status, _) = error {
+            if status == 409 { return .linkFull }
+            if status == 429 { return .tooManyTries }
+        }
+        return signIn(error)
+    }
+
+    /// How the core's link errors read to the model.
+    static func linkFailure(_ error: LinkError) -> LinkFailure {
+        switch error {
+        case .Denied: .denied
+        case .Expired: .expired
+        case .Cancelled: .cancelled
+        case .Collected: .collected
+        case .NotVouched: .notVouched
+        case .IdentityMismatch(let pinned, let presented): .identityMismatch(pinned: pinned, presented: presented)
+        case .Unavailable: .unavailable
+        }
+    }
+
+    /// A call's failure as the model reads it. A pin problem the gate found is already an identity stop and stays one, from every call.
+    static func failure(_ error: any Error) -> HubFailure {
+        if let failure = error as? HubFailure { return failure }
         guard let error = error as? MorndoCore.HubError else { return .unreachable("\(error)") }
         switch error {
         case .Http(let status, let problem):
@@ -228,15 +254,7 @@ private final class CoreLink: LinkAttempt, @unchecked Sendable {
             let signedIn = try await link.collectUntilApproved(pollMillis: millis)
             return LinkApproval(token: DeviceToken(signedIn.exchange().token()), pin: signedIn.pin())
         } catch let error as LinkError {
-            switch error {
-            case .Denied: throw LinkFailure.denied
-            case .Expired: throw LinkFailure.expired
-            case .Cancelled: throw LinkFailure.cancelled
-            case .Collected: throw LinkFailure.collected
-            case .NotVouched: throw LinkFailure.notVouched
-            case .IdentityMismatch(let pinned, let presented): throw LinkFailure.identityMismatch(pinned: pinned, presented: presented)
-            case .Unavailable: throw LinkFailure.unavailable
-            }
+            throw CoreHub.linkFailure(error)
         } catch is CancellationError {
             throw LinkFailure.cancelled
         } catch {

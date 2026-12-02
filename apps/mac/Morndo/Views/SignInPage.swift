@@ -29,7 +29,19 @@ struct SignInPage: View {
                     if let pinned = stop.pinned {
                         fingerprint("This Mac keeps this key for the hub", pinned, id: "signin.identity.pinned")
                     }
-                    fingerprint("The hub showed this one", stop.presented, id: "signin.identity.presented")
+                    if let presented = stop.presented {
+                        fingerprint("The hub showed this one", presented, id: "signin.identity.presented")
+                    } else if stop.pinned != nil {
+                        // An error status to the identity check: the hub showed no key at all, so there is nothing to compare.
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("The hub showed no identity key").font(Fonts.sans(Tokens.FontSize.fsSm)).foregroundStyle(Palette.text2)
+                            Text("Its answer to the check was not a key. Nothing was sent to it.")
+                                .font(Fonts.sans(Tokens.FontSize.fsSm)).foregroundStyle(Palette.text)
+                        }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("The hub showed no identity key")
+                        .accessibilityIdentifier("signin.identity.notshown")
+                    }
                 }
                 .padding(.horizontal, 19).padding(.vertical, 17)
                 .background(BoxGround())
@@ -47,13 +59,14 @@ struct SignInPage: View {
                 }
                 // The phone is the way to vouch for another key (S8b): a signed-in device approves, and its vouched key
                 // replaces the pin. It is offered on the stop and on the plain page.
-                Button("Sign in with your phone") { Task { await model.signInWithPhone() } }
+                Button(model.phoneSigningIn ? "Signing in with your phone\u{2026}" : "Sign in with your phone") { Task { await model.signInWithPhone() } }
                     .buttonStyle(PillButtonStyle(kind: model.identityStop == nil ? .quiet : .ink))
                     .disabled(model.signingIn)
+                    .accessibilityLabel("Sign in with your phone")
                     .accessibilityIdentifier("signin.phone")
                 // A hub that did not show its key gets no sheet: only Try again and the phone.
                 if model.identityStop == nil {
-                    Button(model.signingIn ? "Signing in\u{2026}" : "Sign in") { Task { await model.signIn() } }
+                    Button(model.signingIn && !model.phoneSigningIn ? "Signing in\u{2026}" : "Sign in") { Task { await model.signIn() } }
                         .buttonStyle(PillButtonStyle(kind: .ink))
                         .disabled(model.signingIn)
                         .accessibilityIdentifier("signin.button")

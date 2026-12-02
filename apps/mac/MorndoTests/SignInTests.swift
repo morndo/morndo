@@ -33,6 +33,9 @@ final class SignInScript {
     var reported: HubPin?
     /// What starting a link sign-in answers (S8b): a request the test then approves or ends, or a failure.
     var linkStart: Result<Void, SignInFailure> = .success(())
+    /// How long starting a link takes (the hub's answer), and an identity check.
+    var linkDelay: Duration = .zero
+    var identityDelay: Duration = .zero
     /// The link sign-ins this Mac started, in order.
     private(set) var links: [ScriptedLink] = []
 
@@ -137,6 +140,8 @@ final class SignInHub: Hub, @unchecked Sendable {
     private var held: HubPin?
 
     func proveIdentity(pin: HubPin?) async throws -> HubPin {
+        let delay = await MainActor.run { script.identityDelay }
+        if delay > .zero { try await Task.sleep(for: delay) }
         let answer = await MainActor.run { () -> Result<HubPin, SignInFailure> in
             script.steps.append("identity")
             script.identityChecks.append(pin)
@@ -165,7 +170,9 @@ final class SignInHub: Hub, @unchecked Sendable {
     }
 
     func startLink(device: String, install: String) async throws -> any LinkAttempt {
-        try await MainActor.run { try script.startedLink(device: device, install: install) }
+        let delay = await MainActor.run { script.linkDelay }
+        if delay > .zero { try await Task.sleep(for: delay) }
+        return try await MainActor.run { try script.startedLink(device: device, install: install) }
     }
 
     func startStepUp(state: String) async throws -> URL {

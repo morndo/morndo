@@ -75,6 +75,10 @@ enum SignInFailure: Error, Equatable, Sendable {
     case identityMismatch(pinned: String, presented: String)
     /// The page the hub registered is not on the hub's own origin: the sheet opens nothing.
     case offOrigin
+    /// The hub holds three sign-in requests already (409 on a link's start).
+    case linkFull
+    /// Too many tries (429 on a link's start).
+    case tooManyTries
 }
 
 /// How the sheet ended without a callback.

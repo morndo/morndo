@@ -1075,7 +1075,7 @@ struct CommentBox: View {
                                 }
                             }
                             Spacer(minLength: 4)
-                            if comments.recipient.map({ $0.id == actor.id }) ?? (comments.recipientName == actor.name) { IconView(name: "check", size: 13).foregroundStyle(CommentInk.mark) }
+                            if comments.isRecipient(actor) { IconView(name: "check", size: 13).foregroundStyle(CommentInk.mark) }
                         }
                         .padding(.leading, 8).padding(.trailing, 10).padding(.vertical, 5)
                         .frame(minHeight: 40)
