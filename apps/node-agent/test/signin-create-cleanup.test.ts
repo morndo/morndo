@@ -57,7 +57,8 @@ describe("sign-in create home cleanup", () => {
     await runner.code({ id: "si-a9", sealed: await seal(started.result.recipient!, "wrong-code") });
     expect((await untilFinished(runner, "si-a9")).phase).toBe("failed");
     expect(existsSync(dir)).toBe(false);
-    expect((await runner.start({ id: "si-a9b", runtime: "claude", account: "a9", create: true })).ok).toBe(true);
+    const retried = await runner.start({ id: "si-a9b", runtime: "claude", account: "a9", create: true });
+    expect(retried.ok, retried.ok ? undefined : retried.error.message).toBe(true);
   });
 
   it("removes a create:true home on cancel", async () => {
