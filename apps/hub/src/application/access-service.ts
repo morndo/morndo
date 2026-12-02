@@ -13,7 +13,7 @@ import type { Passkeys } from "../adapters/passkeys.ts";
 import type { RemovalJournal } from "../adapters/removal-journal.ts";
 import type { RevocationJournal } from "@morndo/service-kit";
 import { log } from "../adapters/log.ts";
-import { APP_CODE_TTL_MS, appCallback, appStepUpCallback, type AppSignInQuery } from "./app-signin.ts";
+import { APP_CODE_TTL_MS, APP_SHEET_TTL_MS, appCallback, appStepUpCallback, type AppSheetRegistration } from "./app-signin.ts";
 
 const FLOW_TTL_MS = 5 * 60_000;
 const TOUCH_WRITE_EVERY_MS = 60_000;                   // persist lastSeenAt at most once a minute per session
@@ -38,8 +38,12 @@ type Flow =
   | { kind: "pair"; challenge: string; secretHash: string; deviceName: string; typedCode: string | null; presentedCodeHash?: string; expires: number }
   | { kind: "login"; challenge: string; expires: number }
   | { kind: "stepup"; challenge: string; sessionId: string; expires: number }
-  | { kind: "apppair"; challenge: string; codeChallenge: string; state: string; deviceName: string; installId: string; expires: number }
+  | { kind: "apppair"; challenge: string; sheet: string; expires: number }
   | { kind: "appstepup"; challenge: string; sessionId: string; state: string; options: CeremonyOptions; expires: number };
+
+// What the Mac registered for its sheet (H53): kept in memory beside the flows, for five minutes. The page's looks at it
+// each get their own WebAuthn challenge; the first code its passkey approves spends it.
+type SheetRegistration = { challenge: string; state: string; deviceName: string; installId: string; expires: number };
 
 // The one-time code for the Mac sheet. Only its hash is kept. It is spent on any exchange, matching or not.
 // counterBefore is the phone's counter before this assertion, so the app session can record the new one.
@@ -73,6 +77,7 @@ export class AccessService {
   #journal: RevocationJournal | null;
   #removals: RemovalJournal | null;
   #flows = new Map<string, Flow>();
+  #appSheets = new Map<string, SheetRegistration>();
   #appGrants = new Map<string, AppGrant>();
   #onRevoked: (endpointId: string) => void = () => {};
   #onLinked = new Set<(e: Linked) => void>();
@@ -610,33 +615,57 @@ export class AccessService {
     return r.events.length > 0;
   }
 
-  // The sheet's ceremony. One fresh challenge, bound to this PKCE request, spent by the verify that follows.
-  // The device cap is the same refusal phone pairing gives, before any passkey prompt. A Mac that already has this
-  // install id is replaced by the exchange, so it does not take another seat.
-  async appPairOptions(query: AppSignInQuery): Promise<{ flowId: string; options: CeremonyOptions & { userVerification: "required" } } | { refused: "too_many_endpoints" }> {
-    const installId = query.installId ?? "";
+  // A seat for the Mac a sheet signs in: the same refusal phone pairing gives, before any passkey prompt. A Mac that
+  // already has this install id is replaced by the exchange, so it does not take another seat. The discoverable passkey
+  // identifies its person only at verify: refuse when nobody who could approve the sign-in has a seat, then check the
+  // approver at exchange.
+  #appSeat(installId: string): boolean {
     const replacing = installId.length > 0 ? this.#store.appsByInstall(installId) : [];
     const hasSeat = (personId?: string) =>
       replacing.some(app => app.personId === personId) || this.#store.activeEndpointCount(personId) < MAX_ACTIVE_ENDPOINTS;
-    // The discoverable passkey identifies its person only at verify. Refuse before the prompt
-    // when nobody who could approve the sign-in has a seat, then check the approver at exchange.
-    if (!hasSeat() && !this.#store.people().some(person =>
-      person.state !== "removed" && this.#store.personEndpoints(person.id).some(device => device.kind !== "app" && isActive(device)) && hasSeat(person.id))) {
-      return { refused: "too_many_endpoints" };
-    }
-    const options = await this.#passkeys.authenticationOptions();
-    const flowId = this.#putFlow({
-      kind: "apppair", challenge: options.challenge, codeChallenge: query.challenge, state: query.state,
-      deviceName: query.device, installId, expires: this.#now() + FLOW_TTL_MS,
-    });
-    return { flowId, options: { ...options, userVerification: "required" } };
+    return hasSeat() || this.#store.people().some(person =>
+      person.state !== "removed" && this.#store.personEndpoints(person.id).some(device => device.kind !== "app" && isActive(device)) && hasSeat(person.id));
   }
 
-  // A user-verified assertion over that challenge approves one code, bound to the flow's PKCE challenge and to that
-  // passkey. The flow is spent either way. The raw code is returned once, inside the callback the page opens.
+  #liveSheet(id: string): SheetRegistration | null {
+    const sheet = this.#appSheets.get(id);
+    if (!sheet || sheet.expires <= this.#now()) return null;
+    return sheet;
+  }
+
+  // The Mac registers its sheet (H53), without a token, on its own connection: the challenge, the state, its name and its
+  // install id stay here, and the page's address carries only the flow. The device cap answers before any sheet opens.
+  registerAppSheet(registration: AppSheetRegistration): { flow: string; expiresAt: number } | { refused: "too_many_endpoints" } {
+    const installId = registration.installId ?? "";
+    if (!this.#appSeat(installId)) return { refused: "too_many_endpoints" };
+    const now = this.#now();
+    for (const [id, sheet] of this.#appSheets) if (sheet.expires <= now) this.#appSheets.delete(id);
+    const flow = randomUUID();
+    const expires = now + APP_SHEET_TTL_MS;
+    this.#appSheets.set(flow, {
+      challenge: registration.challenge, state: registration.state, deviceName: registration.device, installId, expires,
+    });
+    return { flow, expiresAt: expires };
+  }
+
+  // The sheet's ceremony. One fresh challenge for each look at the page (a reloaded page may prompt again), bound to the
+  // registration the flow names, and spent by the verify that follows. The answer names the Mac and the state, for the
+  // page's heading and its Cancel: the page reads neither from its own address.
+  async appPairOptions(flow: string): Promise<{ flowId: string; options: CeremonyOptions & { userVerification: "required" }; deviceName: string; state: string } | { refused: "bad_flow" | "too_many_endpoints" }> {
+    const sheet = this.#liveSheet(flow);
+    if (!sheet) return { refused: "bad_flow" };
+    if (!this.#appSeat(sheet.installId)) return { refused: "too_many_endpoints" };
+    const options = await this.#passkeys.authenticationOptions();
+    const flowId = this.#putFlow({ kind: "apppair", challenge: options.challenge, sheet: flow, expires: this.#now() + FLOW_TTL_MS });
+    return { flowId, options: { ...options, userVerification: "required" }, deviceName: sheet.deviceName, state: sheet.state };
+  }
+
+  // A user-verified assertion over that challenge approves one code, bound to the registration's PKCE challenge, name
+  // and install id, and to that passkey. The ceremony's flow is spent either way; the registration only by the code.
+  // The raw code is returned once, inside the callback the page opens.
   async issueAppCode(p: { flowId: string; response: AuthenticationResponseJSON }): Promise<{ callback: string } | { refused: string }> {
     const flow = this.#takeFlow(p.flowId, "apppair");
-    if (!flow) return { refused: "bad_flow" };
+    if (!flow || !this.#liveSheet(flow.sheet)) return { refused: "bad_flow" };
     const id = p.response?.id;
     if (typeof id !== "string" || id.length === 0) return { refused: "unknown_device" };
     const endpoint = this.#store.endpointByCredential(id);
@@ -659,17 +688,21 @@ export class AccessService {
       return null;
     }, "immediate");
     if (refused) return { refused };
+    // Another look at the same page may have had its code approved during the passkey check: the first one spends it.
+    const sheet = this.#liveSheet(flow.sheet);
+    if (!sheet) return { refused: "bad_flow" };
+    this.#appSheets.delete(flow.sheet);
     const code = newSecret();
     const now = this.#now();
     for (const [key, grant] of this.#appGrants) {
       if (grant.spent || grant.expires < now) this.#appGrants.delete(key);
     }
     this.#appGrants.set(hashSecret(code), {
-      challenge: flow.codeChallenge, credentialId: endpoint.credential.id, newCounter: next,
+      challenge: sheet.challenge, credentialId: endpoint.credential.id, newCounter: next,
       counterBefore: endpoint.credential.counter, expires: now + APP_CODE_TTL_MS, spent: false,
-      deviceName: flow.deviceName, installId: flow.installId,
+      deviceName: sheet.deviceName, installId: sheet.installId,
     });
-    return { callback: appCallback(code, flow.state) };
+    return { callback: appCallback(code, sheet.state) };
   }
 
   // The code becomes a device token. A miss, a reuse, an expiry, or a verifier that does not match spends it.

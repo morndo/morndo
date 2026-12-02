@@ -8,30 +8,36 @@ import AuthenticationServices
 import Foundation
 import MorndoCore
 
-/// One sign-in: the state its callback must bring back, the PKCE verifier its exchange proves, and the hub's page
-/// `<hub>/pair/app?state&code_challenge&code_challenge_method=S256&device&install`.
+/// One sign-in: the state its callback must bring back, the PKCE verifier its exchange proves, and what the registration
+/// carries (S8a, H53): the challenge, this Mac's name and its install id. The hub keeps them and answers the page the
+/// sheet opens, `<hub>/pair/app?flow=<id>`; the page's address carries none of them.
 struct SignInRequest: Sendable {
     let state: String
     let verifier: String
-    let url: URL
+    /// The name the registration carries, as the exchange repeats it.
+    let device: String
+    let install: String
 
     /// The hub keeps 40 characters of the device's name and refuses more than 80.
     static let deviceLimit = 40
 
-    static func make(hub: URL, device: String, install: String,
-                     state: String = generateCallbackState(), verifier: String = generatePkceVerifier()) -> SignInRequest? {
-        // A hub under a path (https://host/prefix/) serves its pages under that path too.
-        let page = hub.appending(path: "pair/app", directoryHint: .notDirectory)
-        guard var parts = URLComponents(url: page, resolvingAgainstBaseURL: false) else { return nil }
+    static func make(device: String, install: String,
+                     state: String = generateCallbackState(), verifier: String = generatePkceVerifier()) -> SignInRequest {
         let name = String(device.trimmingCharacters(in: .whitespacesAndNewlines).prefix(deviceLimit))
-        parts.queryItems = [
-            URLQueryItem(name: "state", value: state),
-            URLQueryItem(name: "code_challenge", value: pkceS256Challenge(verifier: verifier)),
-            URLQueryItem(name: "code_challenge_method", value: "S256"),
-            URLQueryItem(name: "device", value: name.isEmpty ? "Mac" : name),
-        ] + (install.isEmpty ? [] : [URLQueryItem(name: "install", value: install)])
-        guard let url = parts.url else { return nil }
-        return SignInRequest(state: state, verifier: verifier, url: url)
+        return SignInRequest(state: state, verifier: verifier, device: name.isEmpty ? "Mac" : name, install: install)
+    }
+
+    /// The S256 challenge of this request's verifier, which the registration carries.
+    var challenge: String { pkceS256Challenge(verifier: verifier) }
+
+    /// Whether a callback is the hub's page saying the person cancelled (`morndo://auth?error=cancelled`). Before the hub
+    /// answered, the page has no state to carry; after, it carries the registered one. Another state is not ours.
+    func isCancel(_ callback: URL) -> Bool {
+        guard callback.scheme == AppScheme.name, callback.host() == "auth" else { return false }
+        let items = URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        guard items.first(where: { $0.name == "error" })?.value == "cancelled", !items.contains(where: { $0.name == "code" }) else { return false }
+        let state = items.first { $0.name == "state" }?.value
+        return state == nil || state == self.state
     }
 
     /// The one-time code of a callback that is this request's own (`morndo://auth?code=…&state=<ours>`); nil for any
@@ -65,6 +71,10 @@ enum SignInFailure: Error, Equatable, Sendable {
     case unreachable
     /// An answer this app cannot read.
     case unreadable
+    /// The hub did not prove the identity key this Mac pinned: nothing was sent (S8a, H52).
+    case identityMismatch(pinned: String, presented: String)
+    /// The page the hub registered is not on the hub's own origin: the sheet opens nothing.
+    case offOrigin
 }
 
 /// How the sheet ended without a callback.

@@ -127,6 +127,11 @@ fn export() -> Value {
         cockpit_api::auth::AppLink,
         cockpit_api::auth::AppLinkCollect,
         cockpit_api::auth::AppLinkState,
+        cockpit_api::auth::AppLinkIdentity,
+        cockpit_api::auth::HubIdentityProof,
+        cockpit_api::auth::TlsKeyStatement,
+        cockpit_api::auth::AppSheetRequest,
+        cockpit_api::auth::AppSheet,
     );
     let defs = generator.take_definitions(true);
     for response in routes::ROUTES.iter().filter_map(|route| route.response) {

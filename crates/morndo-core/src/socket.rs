@@ -1,6 +1,7 @@
 //! Cockpit WebSocket upgrades for the feed and relay.
 
 use std::pin::Pin;
+use std::sync::Arc;
 
 use futures_util::{Sink, Stream};
 use reqwest::header::{AUTHORIZATION, CONNECTION, HeaderMap, UPGRADE};
@@ -9,7 +10,7 @@ use tokio_tungstenite::tungstenite::{
     handshake::{client::generate_key, derive_accept_key},
     protocol::{Role, WebSocketConfig, frame::coding::CloseCode},
 };
-use tokio_tungstenite::{WebSocketStream, connect_async_with_config};
+use tokio_tungstenite::{Connector, WebSocketStream, connect_async_tls_with_config};
 use url::Url;
 
 use crate::HubAuthError;
@@ -33,9 +34,11 @@ pub(crate) struct UpgradeFailure {
     pub auth: Option<HubAuthError>,
 }
 
+/// `http` carries an upgrade with the bearer; `tls` is the token-less upgrade's, both with the pinned certificate check.
 pub(crate) async fn connect(
     mut url: Url,
     http: &reqwest::Client,
+    tls: &Arc<rustls::ClientConfig>,
     bearer: Option<&Bearer>,
     config: Option<WebSocketConfig>,
 ) -> Result<Socket, UpgradeFailure> {
@@ -46,7 +49,8 @@ pub(crate) async fn connect(
     let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
     url.set_scheme(scheme)
         .map_err(|()| UpgradeFailure::default())?;
-    match connect_async_with_config(url.as_str(), config, false).await {
+    let connector = Connector::Rustls(tls.clone());
+    match connect_async_tls_with_config(url.as_str(), config, false, Some(connector)).await {
         Ok((stream, _)) => Ok(Box::pin(stream)),
         Err(Error::Http(response)) => Err(UpgradeFailure {
             status: response.status().as_u16(),

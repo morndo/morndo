@@ -167,6 +167,13 @@ export type MeasuredValue =
  */
 export type ScheduleId = string;
 /**
+ * How the challenge was made from the verifier (RFC 7636). Only S256.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "CodeChallengeMethod".
+ */
+export type CodeChallengeMethod = "S256";
+/**
  * A user request accepted by the cockpit.
  *
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
@@ -2495,7 +2502,8 @@ export interface AppLink {
    */
   secret: string;
   /**
-   * The hub's page to open on a device that is signed in.
+   * The hub's page to open on a device that is signed in. The Mac appends `&k=<16 random bytes, base64url>` to its
+   * fragment in the QR it shows: the approving device answers with an HMAC under that key (`AppLinkState.identity`).
    */
   url: string;
 }
@@ -2510,6 +2518,22 @@ export interface AppLinkCollect {
    * The secret from the start of this link sign-in.
    */
   secret: string;
+}
+/**
+ * What the approving device vouches for: the hub identity it pinned, and an HMAC of it under the QR's key.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "AppLinkIdentity".
+ */
+export interface AppLinkIdentity {
+  /**
+   * The fingerprint the approving device pinned, lowercase hex SHA-256 of the hub's identity key.
+   */
+  fingerprint: string;
+  /**
+   * HMAC-SHA256 of the fingerprint under the 16 bytes of the QR's `k=`, base64url.
+   */
+  proof: string;
 }
 /**
  * The Mac asks to be signed in by a link: it names itself and receives a link to open on a device that is signed in.
@@ -2534,6 +2558,11 @@ export interface AppLinkRequest {
  * via the `definition` "AppLinkState".
  */
 export interface AppLinkState {
+  /**
+   * The hub identity the approving device pinned, and its proof under the QR's `k=`, only with `approved`.
+   * The Mac keeps the token only if the proof matches and the hub then proves that key. Absent from older hubs.
+   */
+  identity?: AppLinkIdentity | null;
   /**
    * Where the link sign-in stands.
    */
@@ -2572,6 +2601,51 @@ export interface SessionPolicy {
    * How fresh a passkey check must be before a command.
    */
   stepUp: string;
+}
+/**
+ * The registered sign-in: the page the sheet opens.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "AppSheet".
+ */
+export interface AppSheet {
+  /**
+   * A point in time with an RFC 3339 UTC offset.
+   */
+  expiresAt: string;
+  /**
+   * `<hub>/pair/app?flow=<id>`, on the hub's origin. It carries nothing else.
+   */
+  url: string;
+}
+/**
+ * The Mac registers its sign-in before the sheet opens, without a token: the sheet's page then carries only the flow,
+ * and the code the person's passkey approves is bound to this challenge, name and install id.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "AppSheetRequest".
+ */
+export interface AppSheetRequest {
+  /**
+   * S256 PKCE challenge of the Mac's verifier, base64url.
+   */
+  codeChallenge: string;
+  /**
+   * Always `S256`.
+   */
+  codeChallengeMethod: "S256";
+  /**
+   * Name the person will see on the sheet, and the device's name once signed in.
+   */
+  deviceName: string;
+  /**
+   * Install id of this Mac. The same id on a later sign-in replaces that Mac. Absent when the app has none.
+   */
+  installId?: string | null;
+  /**
+   * The app's state, echoed in the callback.
+   */
+  state: string;
 }
 /**
  * The Mac's own sign-out: its device session has ended, now or before. Signing out again answers the same.
@@ -6358,6 +6432,35 @@ export interface SeenMarker1 {
   at: Timestamp | null;
 }
 /**
+ * The hub proves its identity key for the caller's nonce (`GET /identity`), with the newest statement of the TLS keys
+ * that key signs. Nothing re-serializes the statement before the check: its bytes come as they were signed.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "HubIdentityProof".
+ */
+export interface HubIdentityProof {
+  /**
+   * SHA-256 of the raw key, in lowercase hex: the fingerprint the console and Settings show.
+   */
+  fingerprint: string;
+  /**
+   * Ed25519 signature, base64url, over the ASCII `morndo-hub-identity:` followed by the nonce's bytes.
+   */
+  proof: string;
+  /**
+   * The hub's Ed25519 identity key, its 32 raw bytes in base64url without padding.
+   */
+  publicKey: string;
+  /**
+   * The signed bytes of a `TlsKeyStatement` (UTF-8 JSON), base64url.
+   */
+  statement: string;
+  /**
+   * Ed25519 signature, base64url, over the ASCII `morndo-hub-tls-keys:` followed by the statement's bytes.
+   */
+  statementSignature: string;
+}
+/**
  * Job for the cockpit.
  *
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
@@ -8930,6 +9033,44 @@ export interface ThreadView {
    * Title displayed above the record.
    */
   title: string;
+}
+/**
+ * One TLS key the statement lists.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "TlsKey".
+ */
+export interface TlsKey {
+  /**
+   * SHA-256 of the certificate's DER SubjectPublicKeyInfo, base64url without padding.
+   */
+  spkiSha256: string;
+  /**
+   * A point in time with an RFC 3339 UTC offset.
+   */
+  until: string;
+}
+/**
+ * The TLS keys the hub's identity key vouches for on one origin. A client keeps the newest version it has checked;
+ * a lower version, or the same version with other keys, is refused. No key listed: the platform's certificate check
+ * decides alone.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "TlsKeyStatement".
+ */
+export interface TlsKeyStatement {
+  /**
+   * The TLS keys a connection to this origin may present.
+   */
+  keys: TlsKey[];
+  /**
+   * The origin these keys serve (`https://host[:port]`), as the hub's own address names it.
+   */
+  origin: string;
+  /**
+   * Rises with each change to the keys.
+   */
+  version: number;
 }
 /**
  * Topic lane for the cockpit.

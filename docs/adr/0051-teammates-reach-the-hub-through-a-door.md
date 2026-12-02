@@ -685,3 +685,64 @@ Where the docs are unclear or the claim is an inference:
 - Render's pricing page lists the free workspace's "5 GB of bandwidth included" without saying over what period [RD3].
   That a hub's keepalive messages keep a free Render service awake follows from "This includes both HTTP requests and
   WebSocket messages from existing connections" [RD2].
+
+## Addendum (2026-12-01): the Mac checks the hub's key, and the sign-in code leaves the page's address
+
+The two items of New work before any door exists, as the hub-cockpit run builds them (its S8 amendment, decisions H50
+to H53). Rulings within ADR-0004, ADR-0044 and this ADR; no owner question.
+
+1. **The Mac pins the hub's identity key and the TLS keys that key signs (H50).** Per hub origin the Mac keeps the
+   Ed25519 identity key (`apps/hub/src/adapters/identity.ts`) and the newest statement of TLS keys it signed.
+   `GET /api/cockpit/identity?nonce=` answers the key, its signature over `morndo-hub-identity:` and the caller's nonce
+   (the web's message), and the statement's bytes `{origin, version, keys: [{spkiSha256, until}]}`, signed under
+   `morndo-hub-tls-keys:`, a prefix the key signs nothing else under. Every sign-in runs it, and the Mac's core runs it
+   itself before the first request that carries the token, a registration or a code, and before each feed or relay
+   connection. Plain http to this Mac with no pin skips it (the stand-in, the core's tests). Every TLS connection, the
+   token-less sockets included, keeps the platform's certificate check and then, when the statement lists keys, refuses
+   a certificate whose SPKI SHA-256 it does not list, in the handshake, before anything carries the token: a rustls
+   `ServerCertVerifier` of the core's own around the platform's [D3], given to reqwest with
+   `tls_backend_preconfigured` [D1] and to the sockets as tokio-tungstenite's `Connector::Rustls`. The identity key
+   signs only TLS keys the hub holds. Until the hub ends TLS itself (decision 6), the statement lists none, so on the
+   private path the check is the identity key alone: Serve's key is not the hub's to vouch for, and on the tailnet the
+   one party that could sit on the path with another valid certificate already ends TLS there.
+2. **Where the pin comes from, and where it is kept (H51).** A link sign-in is vouched: the Mac appends
+   `&k=<16 random bytes, base64url>` to the approve address's fragment in its QR, the approving device sends the
+   fingerprint it pinned and an HMAC of it under that key, and the Mac keeps the token only if the HMAC matches and the
+   hub proves that key. A sheet sign-in pins on first use: the key the hub proves at the first sheet sign-in to an
+   origin is kept only with that sign-in's token, and a token from before this addendum pins at its next start. Later
+   sign-ins check the pin and never replace it. The Mac keeps it in the Keychain, one item per origin in its own
+   service, beside the token; it outlives sign-out, revocation and a lost token, and takes any newer statement the core
+   hands back.
+3. **A mismatch stops (H52).** Another identity key, a bad proof, a statement with another signer, origin or a lower
+   version, or a TLS key the statement lacks: the core names both fingerprints (for a TLS key, its SPKI hash), sends
+   nothing that carries the token, and ends the feed and the relay as a 4401 does. There is no "trust anyway" and no
+   "forget, then sheet": a first-use pin right after a mismatch would pin whoever caused it. The identity key never
+   rotates; a new one is AC6's hard stop, recovered by the console, a phone, then the Mac's link sign-in. TLS keys rotate
+   by statement: its version rises with each change of keys, the Mac takes newer ones at each identity check, and on a
+   key it does not list it fetches the newest statement without the token and tries once more if the pinned key signed a
+   higher version that lists it. Any failure of that fetch (an error status, an unreadable answer, a statement that does
+   not admit the key) is the same stop: the server behind a refused key never decides what the original request gets
+   back, so its 401 cannot sign the Mac out. The statement's origin scopes its TLS keys: the core compares it with the
+   address it uses only when the statement lists keys, so a hub reached at another address is checked by its identity
+   proof alone. A listed key past its `until` counts as not listed; a statement whose keys are all past refuses every key.
+4. **The PKCE challenge goes in a registration's body, not in the page's address (H53).** The Mac posts
+   `{codeChallenge, codeChallengeMethod: "S256", state, deviceName, installId?}` to `POST /api/cockpit/auth/sheet`,
+   without a token, on the connection that passed decision 1, and opens the `<hub>/pair/app?flow=<id>` it answers; the
+   core refuses an address off the hub's origin. The page sends the hub only that flow; the hub answers the Mac's name and
+   its state, issues one passkey challenge per look, and binds the code to the registered challenge, name and install
+   id, whatever the page's address adds. A registration lives five minutes beside the hub's flows, may prompt again, and
+   its first code spends it. With an Origin it is 403: a browser sends one on every POST, the core never does, so a
+   page's script cannot register a challenge. It says the device cap before any sheet (409 `limitReached`), counts as a
+   passkey attempt, and a hold holds it. Gained: a code minted for this Mac redeems only with its verifier, whoever
+   served the page. Not gained: a page server with a valid certificate can still ask the passkey for a sign-in of its
+   own; against a party on the network that holds once the connection is TLS-pinned (decision 6).
+
+Contract 1.9.0 carries both routes (`HubIdentityProof`, `TlsKeyStatement`, `AppSheetRequest`, `AppSheet`) and
+`AppLinkState.identity`. The schema is additive over 1.8.0; behaviour is not, since the sheet's address is outside the
+contract: a Mac from before this addendum cannot use a later hub's sheet, nor the reverse. Neither has shipped. Left for
+later: the hub's own TLS key in the statement with its `until` (decision 6), and links with `f=` and `k=` over a door.
+
+Libraries read on 2026-12-01, in the versions Cargo.lock holds: [D1] reqwest 0.13.5 `ClientBuilder::tls_backend_preconfigured`
+("There is no semver stability on the internals of this method"); [D3] rustls 0.23.46 `ServerCertVerifier`; tokio-tungstenite
+0.30.0 `Connector::Rustls` and `connect_async_tls_with_config`, https://docs.rs/tokio-tungstenite/0.30.0/tokio_tungstenite/enum.Connector.html;
+rustls-platform-verifier 0.7.1 `Verifier::new`, https://docs.rs/rustls-platform-verifier/0.7.1/rustls_platform_verifier/struct.Verifier.html.

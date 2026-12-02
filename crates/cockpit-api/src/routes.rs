@@ -23,6 +23,8 @@ const TOKEN: &[u16] = &[400, 409, 429, 500, 503];
 const LINK: &[u16] = &[400, 404, 409, 429, 500, 503];
 const STEP: &[u16] = &[400, 401, 429, 500];
 const SIGN_OUT: &[u16] = &[400, 401, 403, 500];
+const IDENTITY: &[u16] = &[400, 429, 500];
+const SHEET: &[u16] = &[400, 403, 409, 429, 500, 503];
 
 fn parameter(name: &str, location: &str, schema: Value) -> Value {
     json!({"name": name, "in": location, "required": location == "path", "schema": schema})
@@ -194,6 +196,26 @@ pub const ROUTES: &[Route] = &[
         )
     ),
     Route {
+        method: "get",
+        path: "/identity",
+        response: Some("HubIdentityProof"),
+        errors: IDENTITY,
+        parameters: || {
+            vec![json!({
+                "name": "nonce", "in": "query", "required": true,
+                "description": "16 to 64 random bytes, base64url without padding, fresh for each check.",
+                "schema": {"type": "string", "pattern": "^[A-Za-z0-9_-]{22,86}$"}
+            })]
+        },
+    },
+    Route {
+        method: "post",
+        path: "/auth/sheet",
+        response: Some("AppSheet"),
+        errors: SHEET,
+        parameters: Vec::new,
+    },
+    Route {
         method: "post",
         path: "/auth/token",
         response: Some("AppToken"),
@@ -283,6 +305,15 @@ pub fn openapi_paths() -> Value {
                 "Each WebSocket text frame carries one JSON-RPC 2.0 session protocol message. The hub checks access on every call and event. The workspace owner and people with full topic access or access to the lane's stage may read the session, answer and otherwise work it. Status-only viewers cannot read session contents. Session lifecycle changes go through cockpit commands. JSON-RPC error -32050 (forbidden) means the person may not do this or may not know the session. Error -32051 means no session host is connected. -32052: the call needs a fresh passkey (`data.code` step_up_required). -32053: the hub is updating; send it again in a second (`data.code` unavailable). A write frame refused with -32053 was not forwarded; reads and events go on."
             );
         }
+        if route.path == "/identity" {
+            operation["description"] = json!(
+                "The hub proves its identity key for the caller's nonce, with no cookie, bearer or Origin, and answers the newest statement of the TLS keys that key signs. The Mac runs it before anything carries its token, a registration or a code, and before each feed or relay reconnect. Served while the hub is updating."
+            );
+        } else if route.path == "/auth/sheet" {
+            operation["description"] = json!(
+                "The Mac registers its sign-in without a token and without an Origin (403 with one: a page's script cannot register a challenge). The answer's page carries only the flow; its options, and the code the person's passkey approves there, are bound to this challenge, name and install id. 409 `limitReached` when no seat is free; it lives five minutes, and its first code spends it."
+            );
+        }
         if route.path == "/auth/sign-out" {
             // The bearer names the session to end; there is no body.
             operation["description"] = json!(
@@ -292,6 +323,7 @@ pub fn openapi_paths() -> Value {
             let schema = match route.path {
                 "/uploads" => "UploadInput",
                 "/auth/token" => "AppTokenRequest",
+                "/auth/sheet" => "AppSheetRequest",
                 "/auth/link" => "AppLinkRequest",
                 "/auth/link/{id}/collect" => "AppLinkCollect",
                 "/auth/step-up" => "AppStepUpRequest",

@@ -55,7 +55,7 @@ function pausingPasskeys(): { passkeys: Passkeys; gate: () => void; release: () 
 
 async function signMac(hub: InProcessHub, credentialId: string, install: string, pageName = DEVICE, exchangeName = pageName) {
   const { verifier, challenge } = verifierPair();
-  const query = `${pairQuery({ state: "state-north-annex", challenge, method: "S256", device: pageName })}&install=${encodeURIComponent(install)}`;
+  const query = await pairQuery(hub, { state: "state-north-annex", challenge, method: "S256", device: pageName, installId: install });
   const options = await pairOptions(hub, query);
   const flowId = stringField(options.json, "flowId") ?? "";
   const webauthn = stringField(field(options.json, "options"), "challenge") ?? "";
@@ -86,7 +86,9 @@ describe("a step-up does not undo a revocation", () => {
     const phone = phoneEndpoint(started, await started.cookie());
     const credentialId = phone?.credential.id ?? "";
     const { verifier, challenge } = verifierPair();
-    const offered = await started.access.appPairOptions({ state: "s1", challenge, device: "Mac" });
+    const sheet = started.access.registerAppSheet({ state: "s1", challenge, device: "Mac" });
+    if (!("flow" in sheet)) throw new Error(sheet.refused);
+    const offered = await started.access.appPairOptions(sheet.flow);
     if (!("flowId" in offered)) throw new Error(offered.refused);
     const issued = await started.access.issueAppCode({ flowId: offered.flowId, response: { id: credentialId } as never });
     if (!("callback" in issued)) throw new Error(issued.refused);
@@ -170,7 +172,7 @@ describe("the same Mac signs in again", () => {
     const first = await signMac(started, credentialId, INSTALL);
     const again = await signMac(started, credentialId, INSTALL);
     const { verifier, challenge } = verifierPair();
-    const query = `${pairQuery({ state: "state-north-annex", challenge, method: "S256" })}&install=${encodeURIComponent(INSTALL)}`;
+    const query = await pairQuery(started, { state: "state-north-annex", challenge, method: "S256", installId: INSTALL });
     const options = await pairOptions(started, query);
     const flowId = stringField(options.json, "flowId") ?? "";
     const webauthn = stringField(field(options.json, "options"), "challenge") ?? "";
@@ -348,7 +350,7 @@ describe("the new JSON routes use protocol schemas", () => {
     const phone = phoneEndpoint(started, await started.cookie());
     const credentialId = phone?.credential.id ?? "";
     const { challenge } = verifierPair();
-    const options = await pairOptions(started, pairQuery({ state: "state-north-annex", challenge, method: "S256" }));
+    const options = await pairOptions(started, await pairQuery(started, { state: "state-north-annex", challenge, method: "S256" }));
     const flowId = stringField(options.json, "flowId") ?? "";
     const huge = await pairVerify(started, {
       flowId,

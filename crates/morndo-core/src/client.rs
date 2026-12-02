@@ -1,8 +1,11 @@
-use std::sync::atomic::{AtomicI64, AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use reqwest::header::AUTHORIZATION;
+use rustls::client::danger::ServerCertVerifier;
 use serde_json::json;
 use tokio::sync::watch;
 use url::Url;
@@ -11,6 +14,7 @@ use crate::auth::{Bearer, HubAuthError, TokenExchange, TokenExchangeError};
 use crate::backoff::Backoff;
 use crate::error::HubError;
 use crate::feed::{FeedListener, Outbox, run_feed};
+use crate::pin::{self, HubPin, IDENTITY_PATH, PinState, PinVerifier, Pinned};
 use crate::unavailable::{self, Attempt};
 use crate::{SessionRelay, SessionRelayListener, runtime};
 
@@ -21,15 +25,30 @@ pub(crate) struct Config {
     base: Url,
     viewer: Option<String>,
     bearer: Mutex<Option<Arc<Bearer>>>,
+    /// Anonymous reads. Like every client here, its TLS is the pinned check (H50).
+    pub http: reqwest::Client,
+    /// Everything that carries the token, a registration or a code: no redirect, HTTP/1.1, never retried.
     pub private_http: reqwest::Client,
+    /// The inner certificate check only, never with the token: the fetch of the newest statement after the pin refused
+    /// a TLS key (H52).
+    unpinned_http: reqwest::Client,
+    /// The token-less sockets' TLS, with the same pinned check.
+    pub socket_tls: Arc<rustls::ClientConfig>,
+    pin: Arc<PinState>,
+    /// The hub proved the pinned key on this client since the pin last changed or a check failed.
+    verified: AtomicBool,
+    /// One identity check or statement fetch at a time.
+    check: tokio::sync::Mutex<()>,
     pub backoff: Backoff,
 }
 
 impl Config {
+    /// `inner`: the certificate check the pin narrows (the platform's when none is given).
     pub(crate) fn new(
         base_url: &str,
         viewer: Option<String>,
         backoff: Backoff,
+        inner: Option<Arc<dyn ServerCertVerifier>>,
     ) -> Result<Self, HubError> {
         let base = Url::parse(base_url).map_err(|e| HubError::InvalidUrl {
             message: e.to_string(),
@@ -39,17 +58,44 @@ impl Config {
                 message: "the address must start with http:// or https://".into(),
             });
         }
+        let inner = match inner {
+            Some(inner) => inner,
+            None => pin::platform_verifier().map_err(tls)?,
+        };
+        let state = Arc::new(PinState::default());
+        let pinned: Arc<dyn ServerCertVerifier> =
+            Arc::new(PinVerifier::new(inner.clone(), state.clone()));
+        let one = || {
+            http_builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .http1_only()
+                .retry(reqwest::retry::never())
+        };
         Ok(Self {
             base,
             viewer,
             backoff,
             bearer: Mutex::new(None),
-            private_http: http_builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .http1_only()
-                .retry(reqwest::retry::never())
+            http: http_builder()
+                .tls_backend_preconfigured(
+                    pin::tls_config(pinned.clone(), &[b"h2", b"http/1.1"]).map_err(tls)?,
+                )
                 .build()
                 .map_err(network)?,
+            private_http: one()
+                .tls_backend_preconfigured(
+                    pin::tls_config(pinned.clone(), &[b"http/1.1"]).map_err(tls)?,
+                )
+                .build()
+                .map_err(network)?,
+            unpinned_http: one()
+                .tls_backend_preconfigured(pin::tls_config(inner, &[b"http/1.1"]).map_err(tls)?)
+                .build()
+                .map_err(network)?,
+            socket_tls: Arc::new(pin::tls_config(pinned, &[b"http/1.1"]).map_err(tls)?),
+            pin: state,
+            verified: AtomicBool::new(false),
+            check: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -84,6 +130,159 @@ impl Config {
         }
         Ok(url)
     }
+
+    /// The client for a request: the private one when it carries the token.
+    pub(crate) fn client(&self, private: bool) -> &reqwest::Client {
+        if private {
+            &self.private_http
+        } else {
+            &self.http
+        }
+    }
+
+    /// Plain http to this Mac itself (the stand-in, a local hub, the core's tests): with no pin, nothing to check.
+    fn plain_loopback(&self) -> bool {
+        self.base.scheme() == "http" && secure_enough(&self.base)
+    }
+
+    /// Before the first request that carries the token, a registration or a code (H50): the hub proves its key once on
+    /// this client, again after a failed check or a new pin. Always with a pin; without one, except over plain http to
+    /// this Mac, and then the first key the hub proves is kept (the first sign-in's pin, or a token's from before S8).
+    pub(crate) async fn ensure_identity(&self) -> Result<(), HubError> {
+        if self.pin.current().is_none() && self.plain_loopback() {
+            return Ok(());
+        }
+        let _turn = self.check.lock().await;
+        if self.verified.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        self.prove_locked().await.map(|_| ())
+    }
+
+    /// Before each feed or relay connection (H50): with a pin, every time, token or not, so a hub answering another key
+    /// ends the socket as a 4401 does. Without one, only for a token leaving this Mac.
+    pub(crate) async fn check_before_socket(&self, has_token: bool) -> Result<(), HubError> {
+        if self.pin.current().is_none() && (!has_token || self.plain_loopback()) {
+            return Ok(());
+        }
+        let _turn = self.check.lock().await;
+        self.prove_locked().await.map(|_| ())
+    }
+
+    /// One identity check, now, over the pinned connection. When the handshake refused a TLS key the statement does not
+    /// list, the newest statement is fetched without the token instead (H52).
+    async fn prove_locked(&self) -> Result<Pinned, HubError> {
+        let mark = self.pin.refusals();
+        let asked = self.ask_identity(&self.private_http).await;
+        let refused = self.pin.refused_since(mark);
+        match (asked, refused) {
+            (Err(HubError::Network { .. }), Some(presented)) => self.rotate_locked(presented).await,
+            (Ok((body, nonce)), _) => {
+                let current = self.pin.current();
+                match pin::check_answer(&body, &nonce, current.as_ref(), &self.base.origin()) {
+                    Ok(next) => {
+                        self.pin.keep(next.clone());
+                        self.verified.store(true, Ordering::Release);
+                        Ok(next)
+                    }
+                    Err(mismatch) => Err(self.stopped(mismatch.pinned, mismatch.presented)),
+                }
+            }
+            (Err(error), _) => {
+                self.verified.store(false, Ordering::Release);
+                Err(error)
+            }
+        }
+    }
+
+    /// The pin refused the hub's TLS key `presented`: fetch the newest statement without the token, over the inner
+    /// check alone, and keep it if the pinned key proves itself and signed a higher version that lists the key.
+    async fn rotate_locked(&self, presented: String) -> Result<Pinned, HubError> {
+        let Some(current) = self.pin.current() else {
+            return Err(HubError::Network {
+                message: "the hub's TLS key was refused".into(),
+            });
+        };
+        if current.lists(&presented) {
+            // Another request took the newer statement meanwhile.
+            return Ok(current);
+        }
+        // Whatever that server answers, the key it showed is not the pinned hub's: an error status, an unreadable answer or
+        // a statement that does not admit the key all stop as a mismatch, never as the answer to the original request.
+        let Ok((body, nonce)) = self.ask_identity(&self.unpinned_http).await else {
+            return Err(self.stopped(current.fingerprint.clone(), presented));
+        };
+        match pin::check_answer(&body, &nonce, Some(&current), &self.base.origin()) {
+            Ok(next) if next.version > current.version && next.lists(&presented) => {
+                self.pin.keep(next.clone());
+                self.verified.store(true, Ordering::Release);
+                Ok(next)
+            }
+            // The pinned key proved itself, but vouches for no such TLS key: that key is what does not match.
+            Ok(_) => Err(self.stopped(current.fingerprint.clone(), presented)),
+            Err(mismatch) if mismatch.presented == current.fingerprint => {
+                Err(self.stopped(mismatch.pinned, presented))
+            }
+            Err(mismatch) => Err(self.stopped(mismatch.pinned, mismatch.presented)),
+        }
+    }
+
+    fn stopped(&self, pinned: String, presented: String) -> HubError {
+        self.verified.store(false, Ordering::Release);
+        HubError::IdentityMismatch { pinned, presented }
+    }
+
+    /// `GET /api/cockpit/identity` with a fresh 32-byte nonce, with no token: the answer's bytes and the nonce.
+    async fn ask_identity(&self, http: &reqwest::Client) -> Result<(Vec<u8>, Vec<u8>), HubError> {
+        let nonce = rand::random::<[u8; 32]>();
+        let mut url = self.url(IDENTITY_PATH, true)?;
+        url.query_pairs_mut()
+            .append_pair("nonce", &URL_SAFE_NO_PAD.encode(nonce));
+        let response = http.get(url).send().await.map_err(network)?;
+        let status = response.status();
+        let body = response.bytes().await.map_err(network)?.to_vec();
+        if !status.is_success() {
+            return Err(HubError::Http {
+                status: status.as_u16(),
+                problem: body,
+            });
+        }
+        Ok((body, nonce.to_vec()))
+    }
+
+    /// After a send that failed to connect (`network`): if the pin refused the hub's TLS key in its handshake since
+    /// `mark`, take the newest statement (H52). True: send once more. Nothing went out in the refused handshake, so the
+    /// second send is the first that arrives.
+    pub(crate) async fn after_refusal(&self, mark: u64, network: bool) -> Result<bool, HubError> {
+        let Some(presented) = self.pin.refused_since(mark).filter(|_| network) else {
+            return Ok(false);
+        };
+        let _turn = self.check.lock().await;
+        self.rotate_locked(presented).await.map(|_| true)
+    }
+
+    /// Sends; when the pin refused the hub's TLS key in that handshake, takes the newest statement (H52) and sends once
+    /// more.
+    pub(crate) async fn send_pinned<T, F>(&self, send: impl Fn() -> F) -> Result<T, HubError>
+    where
+        F: Future<Output = Result<T, HubError>>,
+    {
+        let mark = self.refusals();
+        let sent = send().await;
+        if self.after_refusal(mark, is_network(&sent)).await? {
+            return send().await;
+        }
+        sent
+    }
+
+    /// Whether the pin refused a TLS key since `mark` (`refusals`).
+    pub(crate) fn refused_since(&self, mark: u64) -> bool {
+        self.pin.refused_since(mark).is_some()
+    }
+
+    pub(crate) fn refusals(&self) -> u64 {
+        self.pin.refusals()
+    }
 }
 
 /// The bearer travels over https, or over plain http only to this Mac itself (the stand-in, a local hub).
@@ -109,7 +308,6 @@ struct Feed {
 #[derive(uniffi::Object)]
 pub struct HubClient {
     config: Arc<Config>,
-    http: reqwest::Client,
     feed: Mutex<Option<Feed>>,
     /// The hub's clock minus this device's, in milliseconds, from the latest answer's Date header; `NO_OFFSET` until one came.
     offset: Arc<AtomicI64>,
@@ -124,11 +322,23 @@ impl HubClient {
         viewer: Option<String>,
         backoff: Backoff,
     ) -> Result<Arc<HubClient>, HubError> {
-        let config = Config::new(&base_url, viewer, backoff)?;
-        let http = http_builder().build().map_err(network)?;
+        Self::open(Config::new(&base_url, viewer, backoff, None)?)
+    }
+
+    /// As `with_backoff`, with the certificate check the pin narrows instead of the platform's: a test gives one that
+    /// trusts its own CA, so the pin's rules are tested on any machine.
+    pub fn with_verifier(
+        base_url: String,
+        viewer: Option<String>,
+        backoff: Backoff,
+        verifier: Arc<dyn ServerCertVerifier>,
+    ) -> Result<Arc<HubClient>, HubError> {
+        Self::open(Config::new(&base_url, viewer, backoff, Some(verifier))?)
+    }
+
+    fn open(config: Config) -> Result<Arc<HubClient>, HubError> {
         Ok(Arc::new(HubClient {
             config: Arc::new(config),
-            http,
             feed: Mutex::new(None),
             offset: Arc::new(AtomicI64::new(NO_OFFSET)),
         }))
@@ -142,31 +352,34 @@ impl HubClient {
             .config
             .url("/api/cockpit/auth/token", true)
             .map_err(|_| TokenExchangeError::Unavailable)?;
-        let request = self
-            .config
-            .private_http
-            .post(url)
-            .header("content-type", "application/json")
-            .body(body.to_string());
-        let request = authorize(request, self.config.bearer().as_deref());
+        let config = self.config.clone();
         let offset = self.offset.clone();
         runtime()
             .spawn(async move {
-                let response = request
-                    .send()
-                    .await
-                    .map_err(|_| TokenExchangeError::Unavailable)?;
-                update_clock(&response, &offset);
-                let status = response.status();
+                // A code: the hub proves its key first (H50).
+                config.ensure_identity().await?;
+                let send = || {
+                    let request = config
+                        .private_http
+                        .post(url.clone())
+                        .header("content-type", "application/json")
+                        .body(body.to_string());
+                    HubClient::exchange_once(
+                        authorize(request, config.bearer().as_deref()),
+                        offset.clone(),
+                    )
+                };
+                let mark = config.refusals();
+                let mut sent = send().await;
+                if config.after_refusal(mark, is_network(&sent)).await? {
+                    sent = send().await;
+                }
+                let (status, body) = sent?;
                 if !status.is_success() {
                     return Err(TokenExchangeError::Refused {
                         status: status.as_u16(),
                     });
                 }
-                let body = response
-                    .bytes()
-                    .await
-                    .map_err(|_| TokenExchangeError::Unavailable)?;
                 TokenExchange::decode(&body)
             })
             .await
@@ -178,14 +391,23 @@ impl HubClient {
     async fn post_private(&self, path: &str, body: serde_json::Value) -> Result<Vec<u8>, HubError> {
         let bearer = self.config.bearer();
         let url = self.config.url(path, true)?;
-        let request = self
-            .config
-            .private_http
-            .post(url)
-            .header("content-type", "application/json")
-            .body(body.to_string());
+        let config = self.config.clone();
+        let offset = self.offset.clone();
         runtime()
-            .spawn(HubClient::send(request, self.offset.clone(), bearer))
+            .spawn(async move {
+                if bearer.is_some() {
+                    config.ensure_identity().await?;
+                }
+                let send = || {
+                    let request = config
+                        .private_http
+                        .post(url.clone())
+                        .header("content-type", "application/json")
+                        .body(body.to_string());
+                    HubClient::send(request, offset.clone(), bearer.clone())
+                };
+                config.send_pinned(send).await
+            })
             .await
             .map_err(joined)?
     }
@@ -193,22 +415,36 @@ impl HubClient {
     async fn read(&self, path: String, timeout: Option<Duration>) -> Result<Vec<u8>, HubError> {
         let bearer = self.config.bearer();
         let url = self.config.url(&path, bearer.is_some())?;
-        let mut request = self.http(bearer.as_deref()).get(url);
-        if let Some(timeout) = timeout {
-            request = request.timeout(timeout);
-        }
+        let config = self.config.clone();
+        let offset = self.offset.clone();
         runtime()
-            .spawn(HubClient::send(request, self.offset.clone(), bearer))
+            .spawn(async move {
+                if bearer.is_some() {
+                    config.ensure_identity().await?;
+                }
+                let send = || {
+                    let mut request = config.client(bearer.is_some()).get(url.clone());
+                    if let Some(timeout) = timeout {
+                        request = request.timeout(timeout);
+                    }
+                    HubClient::send(request, offset.clone(), bearer.clone())
+                };
+                config.send_pinned(send).await
+            })
             .await
             .map_err(joined)?
     }
 
-    fn http(&self, bearer: Option<&Bearer>) -> &reqwest::Client {
-        if bearer.is_some() {
-            &self.config.private_http
-        } else {
-            &self.http
-        }
+    /// One token exchange: the answer's status and bytes, or why it never came.
+    async fn exchange_once(
+        request: reqwest::RequestBuilder,
+        offset: Arc<AtomicI64>,
+    ) -> Result<(reqwest::StatusCode, Vec<u8>), HubError> {
+        let response = request.send().await.map_err(network)?;
+        update_clock(&response, &offset);
+        let status = response.status();
+        let body = response.bytes().await.map_err(network)?;
+        Ok((status, body.to_vec()))
     }
 
     async fn send(
@@ -274,6 +510,16 @@ fn http_builder() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(5))
         .timeout(Duration::from_secs(30))
+}
+
+fn is_network<T>(result: &Result<T, HubError>) -> bool {
+    matches!(result, Err(HubError::Network { .. }))
+}
+
+fn tls(error: rustls::Error) -> HubError {
+    HubError::Network {
+        message: format!("the TLS check could not start: {error}"),
+    }
 }
 
 fn authorize(request: reqwest::RequestBuilder, bearer: Option<&Bearer>) -> reqwest::RequestBuilder {
@@ -353,11 +599,14 @@ impl HubClient {
     ) -> Result<Vec<u8>, HubError> {
         let bearer = self.config.bearer();
         let url = self.config.url("/api/cockpit/actions", bearer.is_some())?;
-        let http = self.http(bearer.as_deref()).clone();
         let config = self.config.clone();
         let offset = self.offset.clone();
         runtime()
             .spawn(async move {
+                if bearer.is_some() {
+                    config.ensure_identity().await?;
+                }
+                let http = config.client(bearer.is_some());
                 let request = || {
                     http.post(url.clone())
                         .header("content-type", "application/json")
@@ -366,24 +615,30 @@ impl HubClient {
                 };
                 // A hub that is updating answers 503 `unavailable`: nothing ran, and the same request, with the same
                 // key, is sent again after its Retry-After (unavailable.rs).
-                unavailable::resend_while_unavailable(|| async {
-                    let answer =
-                        HubClient::send_timed(request(), offset.clone(), bearer.clone()).await;
-                    if matches!(answer.result, Err(HubError::Network { .. })) {
-                        // An unanswered POST may already have run. The retry carries the same key.
-                        tokio::time::sleep(Duration::from_millis(200)).await;
-                        if config.bearer() == bearer {
-                            return HubClient::send_timed(
-                                request(),
-                                offset.clone(),
-                                bearer.clone(),
-                            )
-                            .await;
+                let send = || {
+                    unavailable::resend_while_unavailable(|| async {
+                        let mark = config.refusals();
+                        let answer =
+                            HubClient::send_timed(request(), offset.clone(), bearer.clone()).await;
+                        // A handshake the pin refused sent nothing: send_pinned decides what comes next.
+                        if matches!(answer.result, Err(HubError::Network { .. }))
+                            && !config.refused_since(mark)
+                        {
+                            // An unanswered POST may already have run. The retry carries the same key.
+                            tokio::time::sleep(Duration::from_millis(200)).await;
+                            if config.bearer() == bearer {
+                                return HubClient::send_timed(
+                                    request(),
+                                    offset.clone(),
+                                    bearer.clone(),
+                                )
+                                .await;
+                            }
                         }
-                    }
-                    answer
-                })
-                .await
+                        answer
+                    })
+                };
+                config.send_pinned(send).await
             })
             .await
             .map_err(joined)?
@@ -412,8 +667,8 @@ impl HubClient {
             .await
     }
 
-    /// As `exchange_app_token`, with this install's id: the app sends it on the sheet's query and with the exchange
-    /// (ADR-0044), and the hub refuses a code whose sheet named another install.
+    /// As `exchange_app_token`, with this install's id: the app registers it with the sheet (`start_sheet`) and sends it
+    /// with the exchange (ADR-0044, amended by S8), and the hub refuses a code whose registration named another install.
     pub async fn exchange_app_token_for_install(
         &self,
         code: String,
@@ -447,6 +702,97 @@ impl HubClient {
             return Err(off_origin());
         }
         Ok(url.into())
+    }
+
+    /// Registers this Mac's sign-in before the sheet opens (S8, H53): `POST /api/cockpit/auth/sheet` with the PKCE
+    /// challenge, the state, the Mac's name and its install id, with no token and no Origin, after the hub proved its
+    /// key. Answers the page the sheet opens, which carries only the flow; a page that is not on the hub's own origin is
+    /// refused, as for the step-up.
+    pub async fn start_sheet(
+        &self,
+        code_challenge: String,
+        state: String,
+        device_name: String,
+        install_id: Option<String>,
+    ) -> Result<SheetPage, HubError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Answer {
+            url: String,
+            expires_at: String,
+        }
+        let url = self.config.url("/api/cockpit/auth/sheet", true)?;
+        let mut body = json!({
+            "codeChallenge": code_challenge, "codeChallengeMethod": "S256", "state": state, "deviceName": device_name,
+        });
+        if let Some(install_id) = install_id {
+            body["installId"] = json!(install_id);
+        }
+        let config = self.config.clone();
+        let offset = self.offset.clone();
+        let answer = runtime()
+            .spawn(async move {
+                // A registration: the hub proves its key first (H50).
+                config.ensure_identity().await?;
+                let send = || {
+                    let request = config
+                        .private_http
+                        .post(url.clone())
+                        .header("content-type", "application/json")
+                        .body(body.to_string());
+                    HubClient::send(request, offset.clone(), None)
+                };
+                config.send_pinned(send).await
+            })
+            .await
+            .map_err(joined)??;
+        let off_origin = || HubError::InvalidUrl {
+            message: "the sign-in page is not on the hub's origin".into(),
+        };
+        let answer: Answer = serde_json::from_slice(&answer).map_err(|_| off_origin())?;
+        let page = Url::parse(&answer.url).map_err(|_| off_origin())?;
+        let hub = self.config.url("/", true)?;
+        if !matches!(page.scheme(), "http" | "https") || page.origin() != hub.origin() {
+            return Err(off_origin());
+        }
+        Ok(SheetPage {
+            url: page.into(),
+            expires_at: answer.expires_at,
+        })
+    }
+
+    /// Installs the pin the app keeps for this hub. One that does not check (its own signature, fingerprint or origin)
+    /// is refused as a mismatch, and nothing is installed. The next request that carries the token checks the hub
+    /// against it.
+    pub fn set_hub_pin(&self, pin: HubPin) -> Result<(), HubError> {
+        let checked = Pinned::from_pin(&pin, &self.config.base.origin()).map_err(|mismatch| {
+            HubError::IdentityMismatch {
+                pinned: mismatch.pinned,
+                presented: mismatch.presented,
+            }
+        })?;
+        self.config.pin.set(checked);
+        self.config.verified.store(false, Ordering::Release);
+        Ok(())
+    }
+
+    /// The pin as it stands: the one installed, with any newer statement the hub proved since, or the first key a check
+    /// proved on a client that had none. The app keeps it with the token.
+    pub fn hub_pin(&self) -> Option<HubPin> {
+        self.config.pin.current().map(|pinned| pinned.hub_pin())
+    }
+
+    /// The hub proves its key now, over any address: against the pin, or, with none yet, against itself, and that key is
+    /// then this client's pin. Every sign-in runs it before the sheet opens; it answers the pin to keep.
+    pub async fn check_hub_identity(&self) -> Result<HubPin, HubError> {
+        let config = self.config.clone();
+        runtime()
+            .spawn(async move {
+                let _turn = config.check.lock().await;
+                config.prove_locked().await.map(|pinned| pinned.hub_pin())
+            })
+            .await
+            .map_err(joined)?
     }
 
     /// Ends this device session on the hub (`POST /api/cockpit/auth/sign-out` with the bearer). The token stays installed
@@ -499,7 +845,12 @@ impl HubClient {
     /// The feed's terminal authentication failure, available when its listener reports Offline.
     pub fn feed_auth_error(&self) -> Option<HubAuthError> {
         let guard = self.feed.lock().expect("feed lock");
-        *guard.as_ref()?.auth_error.lock().expect("feed auth lock")
+        guard
+            .as_ref()?
+            .auth_error
+            .lock()
+            .expect("feed auth lock")
+            .clone()
     }
 
     /// The latest feed upgrade's HTTP status, including 101 for an open feed.
@@ -524,6 +875,13 @@ impl HubClient {
             feed.end();
         }
     }
+}
+
+/// The page a registered sheet opens: `<hub>/pair/app?flow=<id>`, and when the registration stops working.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct SheetPage {
+    pub url: String,
+    pub expires_at: String,
 }
 
 impl Feed {

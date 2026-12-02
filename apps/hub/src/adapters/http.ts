@@ -14,7 +14,7 @@ import { Flight, HoldWatch, productStamp } from "@morndo/service-kit";
 import { catchUp } from "../application/catchup.ts";
 import { chats, digest } from "../application/chats.ts";
 import { CockpitFeed, COCKPIT_PING_MS, COCKPIT_SOCKETS_PER_DEVICE, offerCockpitFrame, sidebarWorkerIds } from "../application/cockpit-feed.ts";
-import { appSignInQuery } from "../application/app-signin.ts";
+import { appSheetFlow, appSheetRequest } from "../application/app-signin.ts";
 import { COCKPIT_CONTRACT_VERSION, OWNER_ID, briefView, cockpitErrorCode, cockpitLaneId, cockpitProblem, decisionsView, laneView, openAskCount, owner, principalName, timeZoneOf } from "../application/cockpit.ts";
 import { managerActor, memberActor } from "../application/cockpit-views/actors.ts";
 import { membersView } from "../application/cockpit-views/members.ts";
@@ -39,7 +39,7 @@ import { handleCockpit, writeCockpitError } from "./cockpit-routes.ts";
 import { relayCockpitSessions } from "./session-relay.ts";
 import type { PresenceService } from "../application/presence-service.ts";
 import type { Config } from "../config.ts";
-import type { HubIdentity } from "./identity.ts";
+import { IDENTITY_PROOF_PREFIX, identityProver, type HubIdentity } from "./identity.ts";
 import type { Store } from "./store.ts";
 import type { AccessService, Authenticated, PersonSession } from "../application/access-service.ts";
 import type { ObservationService, OlderResult } from "../application/observation-service.ts";
@@ -343,11 +343,12 @@ export function startHttp(p: {
   const refusesWhenHeld = (method: string, path: string) => {
     if (method === "GET" || method === "HEAD" || method === "OPTIONS") return false;
     if (path.endsWith("/revoke") || path.endsWith("/narrow")) return false;
-    // Every cockpit write is held: a command acts on nodes now, and an upload and a sign-in (the token exchange, the
-    // link routes) create a file or a device. They answer 503 `unavailable` as an ApiError (the catch below), and are
-    // counted in flight while they run. A step-up and a sign-out are not held: a sign-out is a revocation, and the
-    // Mac's step-up is the same ceremony as the web's, which a hold already lets through.
-    if (path === "/api/cockpit/actions" || path === "/api/cockpit/uploads" || path === "/api/cockpit/auth/token" || path.startsWith("/api/cockpit/auth/link")) return true;
+    // Every cockpit write is held: a command acts on nodes now, and an upload and a sign-in (the sheet's registration,
+    // the token exchange, the link routes) create a file or a device. They answer 503 `unavailable` as an ApiError (the
+    // catch below), and are counted in flight while they run. A step-up and a sign-out are not held: a sign-out is a
+    // revocation, and the Mac's step-up is the same ceremony as the web's, which a hold already lets through.
+    if (path === "/api/cockpit/actions" || path === "/api/cockpit/uploads" || path === "/api/cockpit/auth/sheet"
+      || path === "/api/cockpit/auth/token" || path.startsWith("/api/cockpit/auth/link")) return true;
     if (path.startsWith("/api/pair/app/step-up/")) return false;
     if (path === "/api/cockpit" || path.startsWith("/api/cockpit/")) return false;
     if (path === "/api/login/options" || path === "/api/login/verify" || path === "/api/logout") return false;
@@ -428,6 +429,71 @@ export function startHttp(p: {
     approvedBy: e.kind === "app" ? (p.store.endpointByCredential(e.credential.id)?.name ?? null) : null,
     pairedAt: e.pairedAt, lastSeenAt: e.lastSeenAt, revokedAt: e.revokedAt, current: a?.endpoint.id === e.id,
   });
+
+  // A cockpit answer the routes below write themselves, with the contract's headers.
+  const cockpitAnswer = (res: ServerResponse, body: unknown) => {
+    res.writeHead(200, {
+      ...secureHeaders(), "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store",
+      "cockpit-contract": COCKPIT_CONTRACT_VERSION,
+    });
+    res.end(JSON.stringify(body));
+  };
+
+  // The hub proves its identity key for the Mac's nonce before anything carries the Mac's token (S8 amendment, H50):
+  // no cookie, bearer or Origin is asked for. It is a look, not a passkey ceremony, so it spends the caller's poll
+  // bucket, as the pairing page's look at its link does, and never the passkey attempts. A read: served while held.
+  const proveIdentity = identityProver(identity, config.origin);
+  const cockpitIdentity = (req: IncomingMessage, res: ServerResponse) => {
+    req.resume();
+    limited(buckets.linkPolls.take(callerOf(req)));
+    const query = new URL(req.url ?? "/", "http://hub").searchParams;
+    if (query.has("as")) {
+      writeCockpitError(res, secureHeaders(), 400, "badRequest", "The hub does not act as someone else.");
+      return;
+    }
+    const raw = query.get("nonce") ?? "";
+    const nonce = /^[A-Za-z0-9_-]+$/.test(raw) ? Buffer.from(raw, "base64url") : Buffer.alloc(0);
+    if (nonce.length < 16 || nonce.length > 64) {
+      writeCockpitError(res, secureHeaders(), 400, "badRequest", "The nonce is 16 to 64 random bytes, base64url.");
+      return;
+    }
+    cockpitAnswer(res, proveIdentity(nonce));
+  };
+
+  // The Mac registers its sheet before it opens it (S8 amendment, H53), with no token, on the connection that passed the
+  // identity check. A browser sends an Origin on every POST, so any Origin is refused: a page's script cannot register a
+  // challenge here. Each registration is a passkey attempt for the buckets, the device cap answers before any sheet
+  // opens, and a hold holds it (refusesWhenHeld). The page's address carries only the flow.
+  const registerAppSheet = async (req: IncomingMessage, res: ServerResponse) => {
+    if (req.headers.origin !== undefined) {
+      req.resume();
+      writeCockpitError(res, secureHeaders(), 403, "forbidden", "Only the Mac app registers its sign-in, and it sends no Origin.");
+      return;
+    }
+    if (new URL(req.url ?? "/", "http://hub").searchParams.has("as")) {
+      req.resume();
+      writeCockpitError(res, secureHeaders(), 400, "badRequest", "The hub does not act as someone else.");
+      return;
+    }
+    limited(takeAll([[buckets.passkeyPerCaller, callerOf(req)], [buckets.passkeyGlobal, "all"]]));
+    let body: unknown = null;
+    try { body = await readJson(req); }
+    catch (e) { if (!(e instanceof HttpError) || e.status === 413) throw e; }
+    const registration = appSheetRequest(body);
+    if (!registration) {
+      writeCockpitError(res, secureHeaders(), 400, "badRequest", "The registration needs an S256 challenge, a state and the Mac's name.");
+      return;
+    }
+    const registered = access.registerAppSheet(registration);
+    if ("refused" in registered) {
+      writeCockpitError(res, secureHeaders(), 409, "limitReached", "Six devices are paired already. Revoke one first under Devices.");
+      return;
+    }
+    cockpitAnswer(res, {
+      url: `${config.origin}/pair/app?${new URLSearchParams({ flow: registered.flow }).toString()}`,
+      expiresAt: new Date(registered.expiresAt).toISOString(),
+    });
+  };
 
   // The one-time code is exchanged here and nowhere else. The token is written into this response and into no log.
   // A refusal spends the same bucket a guessed agent token spends. The bucket is looked at before the code is tried.
@@ -822,6 +888,8 @@ export function startHttp(p: {
     // Reads stay ahead of the Origin rule: the Mac app sends no Origin. A cookie write is checked inside
     // handleCockpit. Errors here are ApiError, so they never fall through to the web's `{error}` body.
     if (path === "/api/cockpit" || path.startsWith("/api/cockpit/")) {
+      if (path === "/api/cockpit/identity" && method === "GET") return cockpitIdentity(req, res);
+      if (path === "/api/cockpit/auth/sheet" && method === "POST") return registerAppSheet(req, res);
       if (path === "/api/cockpit/auth/token" && method === "POST") return exchangeAppToken(req, res);
       if (path === "/api/cockpit/auth/step-up" && method === "POST") return startAppStepUp(req, res);
       if (path === "/api/cockpit/auth/sign-out" && method === "POST") return signOutApp(req, res);
@@ -856,7 +924,7 @@ export function startHttp(p: {
     if (path === "/api/identity/prove" && method === "POST") {
       const nonce = Buffer.from((await readBody(req, IdentityProveBody)).nonce, "base64url");
       if (nonce.length < 16 || nonce.length > 64) throw new HttpError(400, "nonce must be 16-64 bytes");
-      const signature = identity.sign(Buffer.concat([Buffer.from("morndo-hub-identity:"), nonce]));
+      const signature = identity.sign(Buffer.concat([Buffer.from(IDENTITY_PROOF_PREFIX), nonce]));
       return json(res, 200, { signature: signature.toString("base64url") }, {}, path);
     }
     const a = auth(req);
@@ -907,11 +975,18 @@ export function startHttp(p: {
       if ("refused" in r) return json(res, 400, { error: r.refused });
       return json(res, 200, { endpoint: { id: r.endpoint.id, name: r.endpoint.name }, fingerprint: identity.fingerprint }, { "Set-Cookie": setCookie(r.cookieSecret) }, path);
     }
+    // The sheet's page sends its flow and nothing else (H53): a challenge, a state or a name in its address is refused,
+    // so whoever served the page cannot bind the code. The answer names the Mac and the state the Mac registered, for the
+    // page's heading and its Cancel; like the callback, it does not pass through the response redactor, which could
+    // blank a random state.
     if (path === "/api/pair/app/options" && method === "GET") {
-      const query = appSignInQuery(new URL(req.url ?? "/", "http://hub").searchParams);
-      if (!query) throw new HttpError(400, "bad_request");
-      const offered = await access.appPairOptions(query);
-      return "refused" in offered ? json(res, 400, { error: offered.refused }, {}, path) : json(res, 200, offered, {}, path);
+      const flow = appSheetFlow(new URL(req.url ?? "/", "http://hub").searchParams);
+      if (!flow) throw new HttpError(400, "bad_request");
+      const offered = await access.appPairOptions(flow);
+      if ("refused" in offered) return json(res, 400, { error: offered.refused }, {}, path);
+      res.writeHead(200, { ...secureHeaders(), "Content-Type": "application/json", "Cache-Control": "no-store", "Morndo-Store": p.store.storeId });
+      res.end(JSON.stringify(offered));
+      return;
     }
     if (path === "/api/pair/app/verify" && method === "POST") {
       const body = await readBody(req, AppPairVerifyBody);

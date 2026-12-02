@@ -4,7 +4,7 @@ import { STEP_UP_CHOICES } from "@morndo/domain";
 import type { Passkeys } from "../src/adapters/passkeys.ts";
 import {
   DEVICE, CODE_TTL_MS, deviceList, devices, exchange, fileCommand, issuedCode, pairOptions, pairQuery, pairVerify,
-  phoneEndpoint, problemCode, sessionForToken, stepUp, stringField, verifierPair,
+  phoneEndpoint, problemCode, registerSheet, sessionForToken, stepUp, stringField, verifierPair,
 } from "./helpers/app-auth.ts";
 import { startInProcessHub, type InProcessHub } from "./inprocess-hub.ts";
 
@@ -45,13 +45,13 @@ describe("app sign-in edges", () => {
   it("refuses a challenge whose method is missing", async () => {
     const hub = await started();
     const { challenge } = verifierPair();
-    const page = await pairOptions(hub, pairQuery({ state: "state-north-annex", challenge }));
+    const registered = await registerSheet(hub, { state: "state-north-annex", challenge });
     await hub.cookie();
     const known = verifierPair();
-    const query = pairQuery({ state: "state-north-annex", challenge: known.challenge, method: "S256" });
+    const query = await pairQuery(hub, { state: "state-north-annex", challenge: known.challenge, method: "S256" });
     const options = await pairOptions(hub, query);
     const refused = await pairVerify(hub, { flowId: stringField(options.json, "flowId") ?? "", response: { id: "cred-never-issued" } });
-    expect({ page: page.status, status: refused.status, location: refused.location }).toEqual({ page: 400, status: 400, location: null });
+    expect({ registered: registered.status, status: refused.status, location: refused.location }).toEqual({ registered: 400, status: 400, location: null });
   });
 
   it("exchanges a code at the 60 second mark and refuses a bad bearer that rides a live cookie", async () => {

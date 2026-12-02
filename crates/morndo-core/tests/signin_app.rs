@@ -166,3 +166,43 @@ async fn the_exchange_for_an_install_carries_its_id() {
         json!({"code":"fixture-code","codeVerifier":"fixture-verifier","deviceName":"Example Mac","installId":"fixture-install"})
     );
 }
+
+#[tokio::test]
+async fn the_sheet_is_registered_without_a_token_on_the_hubs_origin() {
+    let mock = Mock::start().await;
+    let page = format!("{}/pair/app?flow=fixture-flow", mock.url);
+    let response = |url: &str| json!({"url": url, "expiresAt": "2027-01-01T00:00:00Z"}).to_string();
+    mock.route("/api/cockpit/auth/sheet", 200, &response(&page));
+    let client = client(mock.url.clone(), Some("fixture-viewer".into()));
+    let start = || {
+        client.start_sheet(
+            "fixture-challenge".into(),
+            "fixture-state".into(),
+            "North Annex Mac".into(),
+            Some("fixture-install".into()),
+        )
+    };
+    let sheet = start().await.unwrap();
+    assert_eq!(sheet.url, page);
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 1);
+    let request = &requests[0];
+    assert_eq!(request.method, "POST");
+    assert_eq!(request.target, "/api/cockpit/auth/sheet");
+    assert!(!request.headers.contains_key("authorization"));
+    assert!(!request.headers.contains_key("origin"));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&request.body).unwrap(),
+        json!({
+            "codeChallenge": "fixture-challenge", "codeChallengeMethod": "S256",
+            "state": "fixture-state", "deviceName": "North Annex Mac", "installId": "fixture-install"
+        })
+    );
+
+    mock.route(
+        "/api/cockpit/auth/sheet",
+        200,
+        &response("https://elsewhere.example.test/pair/app?flow=f"),
+    );
+    assert!(matches!(start().await, Err(HubError::InvalidUrl { .. })));
+}

@@ -59,6 +59,8 @@ pub enum SessionRelayError {
     SessionEnded,
     #[error("Sign in to the hub again")]
     Unauthorized,
+    #[error("The hub did not prove the identity key this Mac pinned")]
+    IdentityMismatch { pinned: String, presented: String },
 }
 
 impl SessionRelayError {
@@ -79,6 +81,9 @@ impl SessionRelayError {
             HubAuthError::SessionEnded => Self::SessionEnded,
             HubAuthError::Unauthorized => Self::Unauthorized,
             HubAuthError::InvalidToken => Self::Disconnected,
+            HubAuthError::IdentityMismatch { pinned, presented } => {
+                Self::IdentityMismatch { pinned, presented }
+            }
         }
     }
 
@@ -87,6 +92,10 @@ impl SessionRelayError {
             Self::StepUpRequired => Some(HubAuthError::StepUpRequired),
             Self::SessionEnded => Some(HubAuthError::SessionEnded),
             Self::Unauthorized => Some(HubAuthError::Unauthorized),
+            Self::IdentityMismatch { pinned, presented } => Some(HubAuthError::IdentityMismatch {
+                pinned: pinned.clone(),
+                presented: presented.clone(),
+            }),
             _ => None,
         }
     }
@@ -168,7 +177,10 @@ impl SessionRelay {
         listener: Arc<dyn SessionRelayListener>,
         backoff: Backoff,
     ) -> Result<Arc<Self>, HubError> {
-        Self::open(Arc::new(Config::new(&base_url, viewer, backoff)?), listener)
+        Self::open(
+            Arc::new(Config::new(&base_url, viewer, backoff, None)?),
+            listener,
+        )
     }
 
     pub(crate) fn open(
@@ -244,7 +256,7 @@ impl SessionRelay {
 
     /// The terminal authentication failure, available when the listener reports Offline.
     pub fn auth_error(&self) -> Option<HubAuthError> {
-        *self.auth_error.lock().expect("relay auth lock")
+        self.auth_error.lock().expect("relay auth lock").clone()
     }
 
     /// Stop the connection and discard deliveries still waiting for the listener.

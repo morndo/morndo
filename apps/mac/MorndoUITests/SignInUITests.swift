@@ -1,7 +1,8 @@
 // The Mac app signs in (sign-in part B), against the stand-in's auth mode (apps/mac/scripts/standin-auth.mjs): sign in
 // through the debug hook that hands the app the page's callback without the system sheet, signed out when the hub
 // revokes the session, a step-up and then the retried command, and Sign out from Settings. Each run keeps its token
-// under a Keychain service of its own and ends signed out, so nothing stays behind. Made-up names only.
+// under Keychain services of its own (the token's and the pin's) and removes them at its end through the app's own code, so
+// nothing stays behind. Made-up names only.
 
 import CryptoKit
 import Foundation
@@ -55,11 +56,21 @@ final class SignInUITests: XCTestCase {
     /// This run's own Keychain service: the app's items, and another run's, are never touched.
     private let service = "com.morndo.Morndo.ui-tests.\(UUID().uuidString)"
 
+    /// The hubs this test launched the app against, for the Keychain clean-up at its end.
+    private var hubs: [URL] = []
+
     override func setUp() { continueAfterFailure = false }
+
+    /// Nothing stays behind: the token, an owed sign-out and the hub's identity pin are removed through the app's own code.
+    @MainActor override func tearDown() async throws {
+        quitTheApp()
+        forgetKeychain(service: service, hubs: hubs)
+    }
 
     @MainActor private func launch(_ standin: AuthStandin) -> XCUIApplication { launch(url: standin.url) }
 
     @MainActor private func launch(url: URL) -> XCUIApplication {
+        if !hubs.contains(url) { hubs.append(url) }
         let app = XCUIApplication()
         app.launchArguments = [
             "--hub-url", url.absoluteString, "--window-size", "1440x900", "--reset-state",
@@ -219,19 +230,19 @@ final class SignInUITests: XCTestCase {
         waitGone(warning)
     }
 
-    /// A terminal lane filed on a stand-in in auth mode: this test's own sign-in (the stand-in's known code, the S256
+    /// A terminal lane filed on a stand-in in auth mode: this test's own sign-in (the registered sheet, the stand-in's known code, the S256
     /// verifier) gets a token, and the lane is filed with it.
     private static func fileTerminalLane(on hub: URL) async throws -> String {
         let verifier = "fixture-verifier-for-the-lane-0123456789abcdef"
         let challenge = Data(SHA256.hash(data: Data(verifier.utf8))).base64EncodedString()
             .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
-        var page = URLComponents(url: hub.appending(path: "pair/app"), resolvingAgainstBaseURL: false)!
-        page.queryItems = [
-            URLQueryItem(name: "state", value: "fixture-state-direct"), URLQueryItem(name: "code_challenge", value: challenge),
-            URLQueryItem(name: "code_challenge_method", value: "S256"), URLQueryItem(name: "device", value: "Direct Fixture"),
-        ]
+        // The sheet is registered first, as the app does (no token, no Origin); its page carries only the flow.
+        let sheet = try await Self.post(hub.appending(path: "api/cockpit/auth/sheet"), body: [
+            "codeChallenge": challenge, "codeChallengeMethod": "S256", "state": "fixture-state-direct", "deviceName": "Direct Fixture",
+        ], bearer: nil)
+        let page = try XCTUnwrap((sheet["url"] as? String).flatMap(URL.init(string:)), "the hub registered the sheet")
         // The page answers a redirect to the app's scheme: read it, never follow it.
-        _ = try await URLSession(configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil).data(from: page.url!)
+        _ = try await URLSession(configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil).data(from: page)
         let token = try await Self.post(hub.appending(path: "api/cockpit/auth/token"), body: [
             "code": "standin-test-code", "codeVerifier": verifier, "deviceName": "Direct Fixture",
         ], bearer: nil)["token"] as? String ?? ""

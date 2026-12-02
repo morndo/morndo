@@ -1,6 +1,12 @@
 // The stand-in's opt-in auth mode (`--auth`, or `start(..., { auth: true })`), for the Mac app's sign-in UI tests. Off by
 // default, and then nothing here runs. In auth mode it plays the hub's side of the app's sign-in:
-//   GET  /pair/app?state&code_challenge&code_challenge_method=S256&device[&install]  -> 302 morndo://auth?code=<test code>&state
+//   GET  /api/cockpit/identity?nonce=<16-64 bytes, base64url>                          -> HubIdentityProof of a test identity
+//                                                                                      key made at start, its statement
+//                                                                                      {origin, version 0, keys: []}
+//   POST /api/cockpit/auth/sheet {codeChallenge, codeChallengeMethod: S256, state, deviceName[, installId]}, no Origin
+//                                                                                   -> AppSheet {url: <origin>/pair/app?flow}
+//   GET  /pair/app?flow=<id>, and nothing else                                       -> 302 morndo://auth?code=<test code>&state
+//                                                                                      (the registered state), once
 //   POST /api/cockpit/auth/token {code, codeVerifier, deviceName[, installId]}      -> AppToken, the verifier checked, spent once
 //   POST /api/cockpit/auth/step-up {state} (bearer)                                -> AppStepUp {url: <origin>/step-up/app?...}
 //   GET  /step-up/app?flow&state                                                    -> 302 morndo://step-up?state, the session stepped up
@@ -10,15 +16,19 @@
 //                                                                                      AppToken once, then collected
 // Every other /api/cockpit/* request, and both sockets, need the bearer of a live session (401 unauthorized). The test
 // controls, on this loopback stand-in only:
-//   POST /__auth/revoke         every live session ends: 401 from then on, its sockets closed 4401
-//   POST /__auth/step-up-next   the next command answers 403 step_up_required until the step-up page is visited
-//   POST /__auth/link-approve   the newest link sign-in is approved, as the person's other device would
-//   GET  /__auth/log            what happened, for a test to check (never a token)
+//   POST /__auth/revoke             every live session ends: 401 from then on, its sockets closed 4401
+//   POST /__auth/step-up-next       the next command answers 403 step_up_required until the step-up page is visited
+//   POST /__auth/link-approve       the newest link sign-in is approved, as the person's other device would
+//   POST /__auth/identity-change    the stand-in proves another identity key from then on, as a different hub would
+//   GET  /__auth/log                what happened, for a test to check (never a token), with bearerRequests: every
+//                                   request and upgrade that carried a bearer, valid or not
 // The pages are not the hub's: there is no passkey. The pair page hands the known test code straight back, as the hub's
 // page does after the person's passkey; the sheet (or the app's debug hook) catches the morndo:// redirect.
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign, type KeyObject } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { validate, type AppLinkCollect, type AppLinkRequest, type AppStepUpRequest, type AppTokenRequest } from "@morndo/cockpit-api";
+import {
+  validate, type AppLinkCollect, type AppLinkRequest, type AppSheetRequest, type AppStepUpRequest, type AppTokenRequest, type HubIdentityProof,
+} from "@morndo/cockpit-api";
 import type { WebSocket } from "ws";
 import { BASE, Problem } from "./protocol.ts";
 
@@ -35,7 +45,21 @@ export type AuthLog = {
   stepUps: number;
   signOuts: number;
   commands: Array<{ key: string | null; status: number }>;
+  bearerRequests: number;
 };
+
+/** A test identity key, made in memory: never the hub's, never on disk. */
+type Identity = { key: KeyObject; publicKey: Buffer; fingerprint: string };
+
+function newIdentity(): Identity {
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const raw = Buffer.from(publicKey.export({ format: "jwk" }).x ?? "", "base64url");
+  return { key: privateKey, publicKey: raw, fingerprint: createHash("sha256").update(raw).digest("hex") };
+}
+
+/** What a Mac registered for its sheet: the pair page reads only the flow. */
+type Sheet = { challenge: string; state: string; device: string; install: string | null; expires: number };
+const SHEET_TTL_MS = 5 * 60_000;
 
 function single(value: string | string[] | undefined): string | undefined {
   return Array.isArray(value) ? value[0] : value;
@@ -50,7 +74,9 @@ export class StandinAuth {
   private pending: { challenge: string; spent: boolean } | null = null;
   private readonly sessions = new Map<string, Session>();
   private readonly flows = new Map<string, { token: string; state: string }>();
-  private readonly log: AuthLog = { pairs: [], exchanges: 0, stepUps: 0, signOuts: 0, commands: [] };
+  private readonly sheets = new Map<string, Sheet>();
+  private identity = newIdentity();
+  private readonly log: AuthLog = { pairs: [], exchanges: 0, stepUps: 0, signOuts: 0, commands: [], bearerRequests: 0 };
   private readonly origin: () => string;
   private readonly respond: Respond;
   private readonly readJson: ReadJson;
@@ -67,6 +93,8 @@ export class StandinAuth {
     const method = req.method ?? "GET";
     const route = `${method} ${url.pathname}`;
     switch (route) {
+      case `GET ${BASE}/identity`: this.prove(req, res, url.searchParams); return true;
+      case `POST ${BASE}/auth/sheet`: await this.registerSheet(req, res); return true;
       case "GET /pair/app": this.pairPage(res, url.searchParams); return true;
       case "GET /step-up/app": this.stepUpPage(res, url.searchParams); return true;
       case `POST ${BASE}/auth/token`: await this.exchange(req, res); return true;
@@ -82,6 +110,11 @@ export class StandinAuth {
         return true;
       case `POST ${BASE}/auth/link`: await this.startLink(req, res); return true;
       case "POST /__auth/link-approve": this.approveLink(res); return true;
+      case "POST /__auth/identity-change":
+        req.resume();
+        this.identity = newIdentity();
+        this.json(res, 200, {});
+        return true;
       case "GET /__auth/log": this.json(res, 200, this.log); return true;
       default: break;
     }
@@ -91,6 +124,11 @@ export class StandinAuth {
       return true;
     }
     return false;
+  }
+
+  /** Counts a request or an upgrade that carries a bearer, valid or not: a test checks that none went out. */
+  note(req: IncomingMessage): void {
+    if (/^Bearer\s/i.test(single(req.headers.authorization) ?? "")) this.log.bearerRequests += 1;
   }
 
   /** The bearer's live session; a missing, unknown or ended one is the hub's 401. */
@@ -124,19 +162,57 @@ export class StandinAuth {
     session.sockets.clear();
   }
 
-  private pairPage(res: ServerResponse, query: URLSearchParams): void {
-    const state = query.get("state") ?? "";
-    const challenge = query.get("code_challenge") ?? "";
-    const device = (query.get("device") ?? "").trim();
-    const install = (query.get("install") ?? "").trim();
-    if (state.length === 0 || state.length > 200 || challenge.length === 0 || challenge.length > 128
-      || query.get("code_challenge_method") !== "S256" || device.length === 0 || device.length > 80
-      || install.length > 80 || (install.length > 0 && !/^[A-Za-z0-9_-]+$/.test(install))) {
-      throw new Problem("badRequest", "The sign-in page needs a state, an S256 challenge and the device's name.");
+  /** The hub's identity proof, with the test key: its signature over the prefix and the caller's nonce, and the
+   * statement of no TLS key for this origin, as the hub's is until it ends TLS itself. */
+  private prove(req: IncomingMessage, res: ServerResponse, query: URLSearchParams): void {
+    req.resume();
+    const raw = query.get("nonce") ?? "";
+    const nonce = /^[A-Za-z0-9_-]+$/.test(raw) ? Buffer.from(raw, "base64url") : Buffer.alloc(0);
+    if ([...query.keys()].some(key => key !== "nonce") || nonce.length < 16 || nonce.length > 64) {
+      throw new Problem("badRequest", "The nonce is 16 to 64 random bytes, base64url.");
     }
-    this.pending = { challenge, spent: false };
-    this.log.pairs.push({ device, install: install || null });
-    this.redirect(res, `morndo://auth?${new URLSearchParams({ code: TEST_CODE, state }).toString()}`);
+    const statement = Buffer.from(JSON.stringify({ origin: this.origin(), version: 0, keys: [] }));
+    const signed = (prefix: string, bytes: Buffer) => sign(null, Buffer.concat([Buffer.from(prefix), bytes]), this.identity.key).toString("base64url");
+    const proof: HubIdentityProof = {
+      publicKey: this.identity.publicKey.toString("base64url"), fingerprint: this.identity.fingerprint,
+      proof: signed("morndo-hub-identity:", nonce), statement: statement.toString("base64url"),
+      statementSignature: signed("morndo-hub-tls-keys:", statement),
+    };
+    this.respond(res, 200, "HubIdentityProof", proof);
+  }
+
+  /** The Mac's registration, as the hub takes it: no Origin (a page's script cannot register a challenge). */
+  private async registerSheet(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (req.headers.origin !== undefined) {
+      req.resume();
+      throw new Problem("forbidden", "Only the Mac app registers its sign-in, and it sends no Origin.");
+    }
+    const body = validate<AppSheetRequest>("AppSheetRequest", await this.readJson(req));
+    const device = body.ok ? body.value.deviceName.trim() : "";
+    if (!body.ok || device.length === 0) throw new Problem("badRequest", "The registration needs an S256 challenge, a state and the Mac's name.");
+    const now = Date.now();
+    for (const [id, sheet] of this.sheets) if (sheet.expires <= now) this.sheets.delete(id);
+    const flow = randomUUID();
+    this.sheets.set(flow, {
+      challenge: body.value.codeChallenge, state: body.value.state, device, install: body.value.installId ?? null, expires: now + SHEET_TTL_MS,
+    });
+    this.respond(res, 200, "AppSheet", {
+      url: `${this.origin()}/pair/app?${new URLSearchParams({ flow }).toString()}`,
+      expiresAt: new Date(now + SHEET_TTL_MS).toISOString(),
+    });
+  }
+
+  /** The sheet's page: the flow and nothing else, as the hub's page sends. The registration's state comes back once. */
+  private pairPage(res: ServerResponse, query: URLSearchParams): void {
+    const flow = query.get("flow") ?? "";
+    const sheet = this.sheets.get(flow);
+    if ([...query.keys()].join() !== "flow" || !sheet || sheet.expires <= Date.now()) {
+      throw new Problem("badRequest", "The sign-in page takes the flow the Mac registered, and nothing else.");
+    }
+    this.sheets.delete(flow);
+    this.pending = { challenge: sheet.challenge, spent: false };
+    this.log.pairs.push({ device: sheet.device, install: sheet.install });
+    this.redirect(res, `morndo://auth?${new URLSearchParams({ code: TEST_CODE, state: sheet.state }).toString()}`);
   }
 
   private async exchange(req: IncomingMessage, res: ServerResponse): Promise<void> {

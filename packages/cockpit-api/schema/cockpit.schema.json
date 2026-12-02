@@ -449,7 +449,7 @@
           "type": "string"
         },
         "url": {
-          "description": "The hub's page to open on a device that is signed in.",
+          "description": "The hub's page to open on a device that is signed in. The Mac appends `&k=<16 random bytes, base64url>` to its\nfragment in the QR it shows: the approving device answers with an HMAC under that key (`AppLinkState.identity`).",
           "format": "uri",
           "type": "string"
         }
@@ -475,6 +475,25 @@
       },
       "required": [
         "secret"
+      ],
+      "type": "object"
+    },
+    "AppLinkIdentity": {
+      "description": "What the approving device vouches for: the hub identity it pinned, and an HMAC of it under the QR's key.",
+      "properties": {
+        "fingerprint": {
+          "description": "The fingerprint the approving device pinned, lowercase hex SHA-256 of the hub's identity key.",
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "proof": {
+          "description": "HMAC-SHA256 of the fingerprint under the 16 bytes of the QR's `k=`, base64url.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "fingerprint",
+        "proof"
       ],
       "type": "object"
     },
@@ -505,6 +524,17 @@
     "AppLinkState": {
       "description": "The answer to a collect: the state, and the device token once, in the answer that says approved.",
       "properties": {
+        "identity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AppLinkIdentity"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The hub identity the approving device pinned, and its proof under the QR's `k=`, only with `approved`.\nThe Mac keeps the token only if the proof matches and the hub then proves that key. Absent from older hubs."
+        },
         "state": {
           "$ref": "#/$defs/AppLinkStatus",
           "description": "Where the link sign-in stands."
@@ -539,6 +569,68 @@
         "cancelled"
       ],
       "type": "string"
+    },
+    "AppSheet": {
+      "description": "The registered sign-in: the page the sheet opens.",
+      "properties": {
+        "expiresAt": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "Time the registration stops working."
+        },
+        "url": {
+          "description": "`<hub>/pair/app?flow=<id>`, on the hub's origin. It carries nothing else.",
+          "format": "uri",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "expiresAt"
+      ],
+      "type": "object"
+    },
+    "AppSheetRequest": {
+      "description": "The Mac registers its sign-in before the sheet opens, without a token: the sheet's page then carries only the flow,\nand the code the person's passkey approves is bound to this challenge, name and install id.",
+      "properties": {
+        "codeChallenge": {
+          "description": "S256 PKCE challenge of the Mac's verifier, base64url.",
+          "pattern": "^[A-Za-z0-9_-]{43}$",
+          "type": "string"
+        },
+        "codeChallengeMethod": {
+          "$ref": "#/$defs/CodeChallengeMethod",
+          "description": "Always `S256`."
+        },
+        "deviceName": {
+          "description": "Name the person will see on the sheet, and the device's name once signed in.",
+          "maxLength": 80,
+          "minLength": 1,
+          "type": "string"
+        },
+        "installId": {
+          "description": "Install id of this Mac. The same id on a later sign-in replaces that Mac. Absent when the app has none.",
+          "maxLength": 80,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "description": "The app's state, echoed in the callback.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "codeChallenge",
+        "codeChallengeMethod",
+        "state",
+        "deviceName"
+      ],
+      "type": "object"
     },
     "AppSignOut": {
       "description": "The Mac's own sign-out: its device session has ended, now or before. Signing out again answers the same.",
@@ -1452,6 +1544,13 @@
         "followUpLaneId"
       ],
       "type": "object"
+    },
+    "CodeChallengeMethod": {
+      "description": "How the challenge was made from the verifier (RFC 7636). Only S256.",
+      "enum": [
+        "S256"
+      ],
+      "type": "string"
     },
     "Command": {
       "description": "A user request accepted by the cockpit.",
@@ -6800,6 +6899,44 @@
         "shown",
         "since",
         "days"
+      ],
+      "type": "object"
+    },
+    "HubIdentityProof": {
+      "description": "The hub proves its identity key for the caller's nonce (`GET /identity`), with the newest statement of the TLS keys\nthat key signs. Nothing re-serializes the statement before the check: its bytes come as they were signed.",
+      "properties": {
+        "fingerprint": {
+          "description": "SHA-256 of the raw key, in lowercase hex: the fingerprint the console and Settings show.",
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "proof": {
+          "description": "Ed25519 signature, base64url, over the ASCII `morndo-hub-identity:` followed by the nonce's bytes.",
+          "pattern": "^[A-Za-z0-9_-]{86}$",
+          "type": "string"
+        },
+        "publicKey": {
+          "description": "The hub's Ed25519 identity key, its 32 raw bytes in base64url without padding.",
+          "pattern": "^[A-Za-z0-9_-]{43}$",
+          "type": "string"
+        },
+        "statement": {
+          "description": "The signed bytes of a `TlsKeyStatement` (UTF-8 JSON), base64url.",
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "type": "string"
+        },
+        "statementSignature": {
+          "description": "Ed25519 signature, base64url, over the ASCII `morndo-hub-tls-keys:` followed by the statement's bytes.",
+          "pattern": "^[A-Za-z0-9_-]{86}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "publicKey",
+        "fingerprint",
+        "proof",
+        "statement",
+        "statementSignature"
       ],
       "type": "object"
     },
@@ -12613,6 +12750,54 @@
       "format": "date-time",
       "type": "string"
     },
+    "TlsKey": {
+      "description": "One TLS key the statement lists.",
+      "properties": {
+        "spkiSha256": {
+          "description": "SHA-256 of the certificate's DER SubjectPublicKeyInfo, base64url without padding.",
+          "pattern": "^[A-Za-z0-9_-]{43}$",
+          "type": "string"
+        },
+        "until": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "Time the hub stops using this key."
+        }
+      },
+      "required": [
+        "spkiSha256",
+        "until"
+      ],
+      "type": "object"
+    },
+    "TlsKeyStatement": {
+      "description": "The TLS keys the hub's identity key vouches for on one origin. A client keeps the newest version it has checked;\na lower version, or the same version with other keys, is refused. No key listed: the platform's certificate check\ndecides alone.",
+      "properties": {
+        "keys": {
+          "description": "The TLS keys a connection to this origin may present.",
+          "items": {
+            "$ref": "#/$defs/TlsKey"
+          },
+          "type": "array"
+        },
+        "origin": {
+          "description": "The origin these keys serve (`https://host[:port]`), as the hub's own address names it.",
+          "format": "uri",
+          "type": "string"
+        },
+        "version": {
+          "description": "Rises with each change to the keys.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "origin",
+        "version",
+        "keys"
+      ],
+      "type": "object"
+    },
     "TopicId": {
       "description": "Identifier of a topic or project.",
       "pattern": "^[a-z0-9][a-z0-9-]{0,199}$",
@@ -13540,5 +13725,5 @@
   },
   "$id": "urn:morndo:cockpit-api:1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "x-contract-version": "1.8.0"
+  "x-contract-version": "1.9.0"
 }

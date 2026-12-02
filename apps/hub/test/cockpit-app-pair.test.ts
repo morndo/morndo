@@ -1,9 +1,11 @@
-// The app pairing page (H3.2). A passkey with user verification, every time. A cookie never skips it.
+// The app pairing page (H3.2). A passkey with user verification, every time. A cookie never skips it. Since S8 (H53) the
+// page's address carries only the flow the Mac registered; the registration is what refuses a challenge it cannot use.
 import { Buffer } from "node:buffer";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Passkeys } from "../src/adapters/passkeys.ts";
 import {
-  DEVICE, assertion, callbackOf, field, getPairPage, issuedCode, pairOptions, pairQuery, pairVerify, phoneEndpoint, stringField, verifierPair,
+  DEVICE, assertion, callbackOf, field, getPairPage, issuedCode, pairOptions, pairQuery, pairVerify, phoneEndpoint, problemCode, registerSheet,
+  stringField, verifierPair,
 } from "./helpers/app-auth.ts";
 import { startInProcessHub, type InProcessHub } from "./inprocess-hub.ts";
 
@@ -45,7 +47,7 @@ describe("the app pairing page", () => {
     const started = await hub();
     const cookie = await started.cookie();
     const { challenge } = verifierPair();
-    const query = pairQuery({ state: "state-north-annex", challenge, method: "S256" });
+    const query = await pairQuery(started, { state: "state-north-annex", challenge, method: "S256" });
     const page = await getPairPage(started, query, cookie);
     const options = await pairOptions(started, query, cookie);
     expect({
@@ -78,24 +80,24 @@ describe("the app pairing page", () => {
     });
   });
 
-  it("refuses a /pair/app request that has no code challenge", async () => {
+  it("refuses a sheet's registration that has no code challenge", async () => {
     const started = await hub();
-    const options = await pairOptions(started, pairQuery({ state: "state-north-annex" }));
-    expect(options.status, "options without a challenge are refused").toBe(400);
+    const registered = await registerSheet(started, { state: "state-north-annex", method: "S256" });
+    expect([registered.status, problemCode(registered.json)], "a registration without a challenge is refused").toEqual([400, "badRequest"]);
   });
 
-  it("refuses a /pair/app request whose challenge method is not S256", async () => {
+  it("refuses a sheet's registration whose challenge method is not S256", async () => {
     const started = await hub();
     const { challenge } = verifierPair();
-    const options = await pairOptions(started, pairQuery({ state: "state-north-annex", challenge, method: "plain" }));
-    expect(options.status, "a challenge method other than S256 is refused").toBe(400);
+    const registered = await registerSheet(started, { state: "state-north-annex", challenge, method: "plain" });
+    expect([registered.status, problemCode(registered.json)], "a challenge method other than S256 is refused").toEqual([400, "badRequest"]);
   });
 
   it("refuses the passkey when user verification did not succeed", async () => {
     const started = await hub(passkeysOf(response => (response as { uv?: boolean }).uv !== false));
     const phone = phoneEndpoint(started, await started.cookie());
     const { challenge } = verifierPair();
-    const query = pairQuery({ state: "state-north-annex", challenge, method: "S256" });
+    const query = await pairQuery(started, { state: "state-north-annex", challenge, method: "S256" });
     const options = await pairOptions(started, query, await started.cookie());
     const webauthn = stringField(field(options.json, "options"), "challenge") ?? "";
     const refused = await pairVerify(started, {

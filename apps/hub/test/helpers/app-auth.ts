@@ -1,7 +1,9 @@
 // The Mac app's sign-in, as the hub's routes serve it.
-// The web app serves /pair/app. GET /api/pair/app/options creates one challenge (userVerification required).
-// POST /api/pair/app/verify {flowId, response} answers {callback} for morndo://auth?code&state. The code is 32
-// bytes, one use, 60 seconds, bound to the S256 challenge and to the passkey that approved it.
+// The Mac registers first (S8, H53): POST /api/cockpit/auth/sheet {codeChallenge, codeChallengeMethod, state,
+// deviceName, installId?}, no token, no Origin, answers {url: <hub>/pair/app?flow=<id>, expiresAt}. The web app serves
+// /pair/app. GET /api/pair/app/options?flow=<id> creates one challenge (userVerification required) and names the Mac
+// and the state. POST /api/pair/app/verify {flowId, response} answers {callback} for morndo://auth?code&state. The code
+// is 32 bytes, one use, 60 seconds, bound to the registered S256 challenge and to the passkey that approved it.
 // POST /api/cockpit/auth/token {code, codeVerifier, deviceName} answers {token, endpointId, policy}.
 // The token is the session secret. A bearer presents it on /api/cockpit and on /api/cockpit/feed.
 // POST /api/cockpit/auth/step-up starts a step-up for that session. The page posts {flow, response} and opens
@@ -24,13 +26,22 @@ export function verifierPair(): { verifier: string; challenge: string } {
   return { verifier, challenge };
 }
 
-export function pairQuery(p: { state: string; challenge?: string; method?: string; device?: string }): string {
-  const q = new URLSearchParams();
-  q.set("state", p.state);
-  if (p.challenge !== undefined) q.set("code_challenge", p.challenge);
-  if (p.method !== undefined) q.set("code_challenge_method", p.method);
-  q.set("device", p.device ?? DEVICE);
-  return q.toString();
+export type SheetFields = { state: string; challenge?: string; method?: string; device?: string; installId?: string };
+
+/** The Mac's registration of its sheet, as the core posts it: a field left out is not sent. */
+export function registerSheet(hub: InProcessHub, p: SheetFields, headers: Record<string, string> = {}): Promise<Read> {
+  return cockpit(hub, "/api/cockpit/auth/sheet", headers, "POST", {
+    state: p.state, deviceName: p.device ?? DEVICE,
+    ...(p.challenge === undefined ? {} : { codeChallenge: p.challenge }),
+    ...(p.method === undefined ? {} : { codeChallengeMethod: p.method }),
+    ...(p.installId === undefined ? {} : { installId: p.installId }),
+  });
+}
+
+/** The sheet page's query once the Mac has registered: `flow=<id>`, from the hub's answer; empty when it refused. */
+export async function pairQuery(hub: InProcessHub, p: SheetFields): Promise<string> {
+  const url = stringField((await registerSheet(hub, p)).json, "url");
+  return url ? new URL(url).searchParams.toString() : "";
 }
 
 export function assertion(id: string, userVerified = true, challenge = ""): unknown {
@@ -113,7 +124,7 @@ export type Issued = { state: string; verifier: string; code: string; location: 
 
 export async function issuedCode(hub: InProcessHub, credentialId: string, state: string): Promise<Issued> {
   const { verifier, challenge } = verifierPair();
-  const query = pairQuery({ state, challenge, method: "S256" });
+  const query = await pairQuery(hub, { state, challenge, method: "S256" });
   const options = await pairOptions(hub, query);
   const flowId = stringField(options.json, "flowId") ?? "";
   const webauthn = stringField(field(options.json, "options"), "challenge") ?? "";

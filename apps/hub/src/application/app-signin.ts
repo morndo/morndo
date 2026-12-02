@@ -1,24 +1,38 @@
-// The Mac app's sign-in (H3.2). The web app serves /pair/app. The hub issues one WebAuthn challenge for that
-// page's PKCE request, then the page opens morndo://auth itself from the verify route's JSON.
+// The Mac app's sign-in (H3.2), amended by S8 (H53). The Mac first registers its PKCE challenge, its state, its name and
+// its install id with the hub, on its own connection (POST /api/cockpit/auth/sheet, no token). The sheet then opens the
+// web app's /pair/app?flow=<id>, which reads only the flow: whoever serves that page can neither see nor swap the
+// challenge. The hub issues one WebAuthn challenge per look at the page, and the page opens morndo://auth itself from
+// the verify route's JSON, with a code bound to what was registered.
+import { validate, type AppSheetRequest } from "@morndo/cockpit-api";
 
 export const APP_CODE_TTL_MS = 60_000;
+/** How long a registration waits for its sheet (the flows' five minutes). */
+export const APP_SHEET_TTL_MS = 5 * 60_000;
 
-export type AppSignInQuery = { state: string; challenge: string; device: string; installId?: string };
+/** What the Mac registered: the code the sheet's passkey approves is bound to it. */
+export type AppSheetRegistration = { state: string; challenge: string; device: string; installId?: string };
 
-export function appSignInQuery(params: URLSearchParams): AppSignInQuery | null {
-  const state = params.get("state") ?? "";
-  const challenge = params.get("code_challenge") ?? "";
-  const method = params.get("code_challenge_method");
-  const device = (params.get("device") ?? "").trim();
+/** The registration's body, as the contract's AppSheetRequest checks it. The name is trimmed and kept to 40 characters. */
+export function appSheetRequest(body: unknown): AppSheetRegistration | null {
+  const checked = validate<AppSheetRequest>("AppSheetRequest", body);
+  if (!checked.ok) return null;
+  const device = checked.value.deviceName.trim();
   // The app's install id is not a secret. Absent on a sign-in that has none; a later sign-in with the same id replaces that Mac.
-  const installId = (params.get("install") ?? "").trim();
-  if (state.length === 0 || state.length > 200) return null;
-  if (challenge.length === 0 || challenge.length > 128) return null;
-  if (method !== "S256") return null;
-  if (device.length === 0 || device.length > 80) return null;
-  if (installId.length > 80) return null;
-  if (installId.length > 0 && !/^[A-Za-z0-9_-]+$/.test(installId)) return null;
-  return { state, challenge, device: device.slice(0, 40), ...(installId.length > 0 ? { installId } : {}) };
+  const installId = (checked.value.installId ?? "").trim();
+  if (device.length === 0) return null;
+  return {
+    state: checked.value.state, challenge: checked.value.codeChallenge, device: device.slice(0, 40),
+    ...(installId.length > 0 ? { installId } : {}),
+  };
+}
+
+/** The page's look at its registration takes the flow and nothing else: a challenge, a state or a name in the page's
+ * address is refused, so nothing the page's server put there can bind the code. */
+export function appSheetFlow(params: URLSearchParams): string | null {
+  const keys = [...params.keys()];
+  const flow = params.get("flow") ?? "";
+  if (keys.length !== 1 || keys[0] !== "flow" || flow.length === 0 || flow.length > 100) return null;
+  return flow;
 }
 
 export function appCallback(code: string, state: string): string {

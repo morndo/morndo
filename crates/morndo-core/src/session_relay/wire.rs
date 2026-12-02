@@ -9,6 +9,7 @@ use tokio::time::{Instant, timeout};
 use tokio_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
 
 use super::{CALL_BOUND, Cursor, Reply, SessionRelayError, delivery};
+use crate::HubError;
 use crate::auth::Bearer;
 use crate::client::Config;
 use crate::socket::{self, SESSION_ENDED, Socket};
@@ -112,17 +113,32 @@ pub(super) async fn connect(hub: &Config, path: &str) -> Result<Wire, SessionRel
         .url(path, bearer.is_some())
         .map_err(|_| SessionRelayError::Disconnected)?;
     timeout(IO_TIMEOUT, async {
+        // The hub proves its key before each connection (H50): another key ends the relay as a 4401 does.
+        hub.check_before_socket(bearer.is_some())
+            .await
+            .map_err(|error| match error {
+                HubError::IdentityMismatch { pinned, presented } => {
+                    SessionRelayError::IdentityMismatch { pinned, presented }
+                }
+                _ => SessionRelayError::Disconnected,
+            })?;
         let config = WebSocketConfig::default()
             .max_message_size(Some(delivery::BYTES))
             .max_frame_size(Some(delivery::BYTES));
-        let socket = socket::connect(url, &hub.private_http, bearer.as_deref(), Some(config))
-            .await
-            .map_err(|failure| {
-                failure.auth.map_or(
-                    SessionRelayError::Disconnected,
-                    SessionRelayError::from_auth,
-                )
-            })?;
+        let socket = socket::connect(
+            url,
+            &hub.private_http,
+            &hub.socket_tls,
+            bearer.as_deref(),
+            Some(config),
+        )
+        .await
+        .map_err(|failure| {
+            failure.auth.map_or(
+                SessionRelayError::Disconnected,
+                SessionRelayError::from_auth,
+            )
+        })?;
         let mut wire = Wire::new(
             socket,
             bearer.as_ref().map_or_else(Weak::new, Arc::downgrade),

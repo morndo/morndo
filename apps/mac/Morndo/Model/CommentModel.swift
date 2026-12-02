@@ -635,7 +635,7 @@ final class CommentModel {
         switch failure {
         case .unreachable, .undecodable: return true
         case .http(let status, _): return status >= 500
-        case .stepUp: return false
+        case .stepUp, .identityMismatch: return false
         }
     }
 
