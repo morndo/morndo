@@ -54,7 +54,10 @@ check("K4", defs.AppLinkState?.properties?.identity && !defs.AppLinkState?.requi
 
 const baseline = spawnSync("git", ["log", "--format=%H", "-1", "-S", 'CONTRACT_VERSION: &str = "1.8.0"', "--", "crates/cockpit-api/src/wire.rs"], { encoding: "utf8" }).stdout.trim();
 const versionAt = (ref: string) => spawnSync("git", ["show", `${ref}:crates/cockpit-api/src/wire.rs`], { encoding: "utf8" }).stdout;
-const baseRef = versionAt(baseline).includes('CONTRACT_VERSION: &str = "1.8.0"') ? baseline : `${baseline}^`;
+// A squash merge leaves no commit on this branch that names 1.8.0: then compare with the tree before the last
+// change of the contract version (the squashed range's parent), as the v9 check does.
+const lastBump = spawnSync("git", ["log", "--format=%H", "-1", "-G", "CONTRACT_VERSION: &str", "--", "crates/cockpit-api/src/wire.rs"], { encoding: "utf8" }).stdout.trim();
+const baseRef = baseline ? (versionAt(baseline).includes('CONTRACT_VERSION: &str = "1.8.0"') ? baseline : `${baseline}^`) : `${lastBump}^`;
 const compat = run(["packages/cockpit-api/scripts/compat.ts", "--base-ref", baseRef]);
 check("K5", compat.ok, compat.output);
 const generated = ["generate.ts", "generate-swift.ts"].map(script => run([`packages/cockpit-api/scripts/${script}`, "--check"]));
