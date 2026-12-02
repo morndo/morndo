@@ -632,6 +632,17 @@ export const MIGRATIONS: readonly Migration[] = [
       WHERE i.withdrawn_at IS NULL;
     `),
   },
+  {
+    version: 43,
+    name: "a link request can sign in a Mac",
+    compat: "additive",
+    // The Mac's name and install id on the request it started (S8b, H23): a request with a name is the Mac's, and its
+    // approval signs that Mac in. The previous release reads link rows by name and ignores both columns.
+    up: db => {
+      if (!hasColumn(db, "link_requests", "app_device")) db.exec("ALTER TABLE link_requests ADD COLUMN app_device TEXT");
+      if (!hasColumn(db, "link_requests", "install_id")) db.exec("ALTER TABLE link_requests ADD COLUMN install_id TEXT");
+    },
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

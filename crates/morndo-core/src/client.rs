@@ -14,6 +14,7 @@ use crate::auth::{Bearer, HubAuthError, TokenExchange, TokenExchangeError};
 use crate::backoff::Backoff;
 use crate::error::HubError;
 use crate::feed::{FeedListener, Outbox, run_feed};
+use crate::link::{self, LinkSignIn};
 use crate::pin::{self, HubPin, IDENTITY_PATH, PinState, PinVerifier, Pinned};
 use crate::unavailable::{self, Attempt};
 use crate::{SessionRelay, SessionRelayListener, runtime};
@@ -224,6 +225,23 @@ impl Config {
                 Err(self.stopped(mismatch.pinned, presented))
             }
             Err(mismatch) => Err(self.stopped(mismatch.pinned, mismatch.presented)),
+        }
+    }
+
+    /// After a link sign-in's approval (S8b, H51): the hub proves its key, over the platform's check alone, and that key
+    /// must be the one the approving device vouched for. It then is this client's pin, in place of any other: a vouched
+    /// key is how a Mac recovers from a changed one. Another key stops, naming both.
+    pub(crate) async fn prove_vouched(&self, fingerprint: &str) -> Result<Pinned, HubError> {
+        let _turn = self.check.lock().await;
+        let (body, nonce) = self.ask_identity(&self.unpinned_http).await?;
+        match pin::check_answer(&body, &nonce, None, &self.base.origin()) {
+            Ok(next) if next.fingerprint == fingerprint => {
+                self.pin.set(next.clone());
+                self.verified.store(true, Ordering::Release);
+                Ok(next)
+            }
+            Ok(next) => Err(self.stopped(fingerprint.to_string(), next.fingerprint)),
+            Err(mismatch) => Err(self.stopped(fingerprint.to_string(), mismatch.presented)),
         }
     }
 
@@ -447,7 +465,7 @@ impl HubClient {
         Ok((status, body.to_vec()))
     }
 
-    async fn send(
+    pub(crate) async fn send(
         request: reqwest::RequestBuilder,
         offset: Arc<AtomicI64>,
         bearer: Option<Arc<Bearer>>,
@@ -759,6 +777,76 @@ impl HubClient {
             url: page.into(),
             expires_at: answer.expires_at,
         })
+    }
+
+    /// Starts a link sign-in (S8b): `POST /api/cockpit/auth/link` with the Mac's name and install id, no token. The
+    /// answer is the code to show and the hub's approve page; the QR address adds this request's fresh key (`k=`) to
+    /// its fragment, which no server sees, and a page that is not on the hub's own origin is refused.
+    pub async fn start_link(
+        &self,
+        device_name: String,
+        install_id: Option<String>,
+    ) -> Result<Arc<LinkSignIn>, HubError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Answer {
+            link_id: String,
+            secret: String,
+            code: String,
+            url: String,
+            expires_at: String,
+        }
+        let url = self.config.url("/api/cockpit/auth/link", true)?;
+        let mut body = json!({ "deviceName": device_name });
+        if let Some(install_id) = install_id {
+            body["installId"] = json!(install_id);
+        }
+        let config = self.config.clone();
+        let offset = self.offset.clone();
+        let answer = runtime()
+            .spawn(async move {
+                let send = || {
+                    let request = config
+                        .private_http
+                        .post(url.clone())
+                        .header("content-type", "application/json")
+                        .body(body.to_string());
+                    HubClient::send(request, offset.clone(), None)
+                };
+                config.send_pinned(send).await
+            })
+            .await
+            .map_err(joined)??;
+        let off_origin = || HubError::InvalidUrl {
+            message: "the approve page is not on the hub's origin".into(),
+        };
+        let answer: Answer = serde_json::from_slice(&answer).map_err(|_| off_origin())?;
+        let mut page = Url::parse(&answer.url).map_err(|_| off_origin())?;
+        let hub = self.config.url("/", true)?;
+        let fragment = page.fragment().unwrap_or_default().to_string();
+        if !matches!(page.scheme(), "http" | "https")
+            || page.origin() != hub.origin()
+            || fragment.is_empty()
+        {
+            return Err(off_origin());
+        }
+        let key = rand::random::<[u8; 16]>();
+        page.set_fragment(Some(&format!(
+            "{fragment}&k={}",
+            URL_SAFE_NO_PAD.encode(key)
+        )));
+        Ok(Arc::new(LinkSignIn {
+            inner: Arc::new(link::Inner {
+                config: self.config.clone(),
+                offset: self.offset.clone(),
+                id: answer.link_id,
+                secret: answer.secret,
+                key,
+                code: answer.code,
+                qr: page.into(),
+                expires_at: answer.expires_at,
+            }),
+        }))
     }
 
     /// Installs the pin the app keeps for this hub. One that does not check (its own signature, fingerprint or origin)

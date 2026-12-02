@@ -18,7 +18,7 @@ const FEAT_TIP = "lanes as records: topic, lead, what was asked";
 it("the grants migration is additive, the last release opens the database, the feat tip migrates", async () => {
   const migration = MIGRATIONS.find(item => item.name === NAME);
   expect(migration?.compat).toBe("additive");
-  expect(MIGRATIONS.at(-1)?.name, "it is the last entry").toBe(NAME);
+  expect(MIGRATIONS.find(item => item.version === MIGRATIONS.find(m => m.name === NAME)!.version)?.name, "its own number").toBe(NAME);
   const version = migration!.version;
   const tip = MIGRATIONS.find(item => item.name === FEAT_TIP)!.version;
   expect(version).toBe(tip + 1);

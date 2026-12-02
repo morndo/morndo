@@ -138,6 +138,9 @@ const managerDeliveryRow = (r: ManagerDeliverySql, seals: Sealer): ManagerDelive
 });
 const OPEN_STATES = "('sending', 'queued', 'typed', 'held')";
 
+/** The Mac a link request signs in: its name, and its install id when it sent one. */
+export type LinkApp = { device: string; installId: string | null };
+
 const linkFrom = (r: Row): LinkRequest => ({
   id: r.id as string, secretHash: r.secret_hash as string, tokenSecretHash: r.token_secret_hash as string, code: r.code as string,
   createdAt: r.created_at as number, expiresAt: r.expires_at as number, state: r.state as LinkState,
@@ -726,18 +729,24 @@ CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF bo
 
   // Link requests (ADR-0008 phase E, AC11). `identity`: the hub identity the approving device had pinned, and its
   // proof (an HMAC under a key only the two devices saw), handed to the new device for its fingerprint check.
-  saveLink(r: LinkRequest, identity: { pinned: string; proof: string } | null = null) {
-    this.db.prepare(`INSERT INTO link_requests (id, secret_hash, token_secret_hash, code, created_at, expires_at, state, requester, token_id, decided_by, pinned, proof)
-      VALUES (@id, @secretHash, @tokenSecretHash, @code, @createdAt, @expiresAt, @state, @requester, @tokenId, @decidedBy, @pinned, @proof)
+  // `app`: the Mac that asked, by name and install id (S8b); a request without one is a web device's. It is set when
+  // the request is made and never changed by a later answer.
+  saveLink(r: LinkRequest, identity: { pinned: string; proof: string } | null = null, app: LinkApp | null = null) {
+    this.db.prepare(`INSERT INTO link_requests (id, secret_hash, token_secret_hash, code, created_at, expires_at, state, requester, token_id, decided_by, pinned, proof, app_device, install_id)
+      VALUES (@id, @secretHash, @tokenSecretHash, @code, @createdAt, @expiresAt, @state, @requester, @tokenId, @decidedBy, @pinned, @proof, @appDevice, @installId)
       ON CONFLICT(id) DO UPDATE SET state = excluded.state, token_id = excluded.token_id, decided_by = excluded.decided_by,
         pinned = COALESCE(excluded.pinned, link_requests.pinned), proof = COALESCE(excluded.proof, link_requests.proof)`)
-      .run({ ...r, requester: JSON.stringify(r.requester), pinned: identity?.pinned ?? null, proof: identity?.proof ?? null });
+      .run({
+        ...r, requester: JSON.stringify(r.requester), pinned: identity?.pinned ?? null, proof: identity?.proof ?? null,
+        appDevice: app?.device ?? null, installId: app?.installId ?? null,
+      });
   }
-  link(id: string): { request: LinkRequest; identity: { pinned: string; proof: string } | null } | null {
+  link(id: string): { request: LinkRequest; identity: { pinned: string; proof: string } | null; app: LinkApp | null } | null {
     const r = this.db.prepare("SELECT * FROM link_requests WHERE id = ?").get(id) as Row | undefined;
     if (!r) return null;
     const identity = typeof r.pinned === "string" && typeof r.proof === "string" ? { pinned: r.pinned, proof: r.proof } : null;
-    return { request: linkFrom(r), identity };
+    const app = typeof r.app_device === "string" ? { device: r.app_device, installId: typeof r.install_id === "string" ? r.install_id : null } : null;
+    return { request: linkFrom(r), identity, app };
   }
   openLinks(): LinkRequest[] {
     return (this.db.prepare("SELECT * FROM link_requests WHERE state = 'open'").all() as Row[]).map(linkFrom);

@@ -5,6 +5,8 @@
 // once, with that identity, and then `collected`. The Mac that results belongs to the approving person, keeps the
 // credential that approved it, and needs a fresh passkey for its first command (AC12). Synthetic data only.
 import { createHmac, randomBytes } from "node:crypto";
+import { rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { validate } from "@morndo/cockpit-api";
 import { LINK_TTL_MS } from "@morndo/domain";
@@ -162,8 +164,6 @@ describe("the Mac asks to be signed in by a link", () => {
       lateApproval: 409,
     });
 
-    const { writeFileSync, rmSync } = await import("node:fs");
-    const { join } = await import("node:path");
     const file = join(started.dir, "hold.json");
     const before = await begun(started);
     writeFileSync(file, JSON.stringify({ since: new Date().toISOString(), services: ["hub"], reason: "drain", version: "0.1.0" }));

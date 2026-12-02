@@ -5,6 +5,8 @@
   // when the request came and the network's identity header. Answered once. Linking sends the hub
   // identity this device pinned, with a proof under the key from the QR code that the new device checks (review M1);
   // a device that has no pinned identity can't link another.
+  // A Mac that asked to be signed in by link request (S8b) is named, with the person it signs in; the same code, passkey
+  // check and proof apply, and the Mac keeps its token only if the proof matches and the hub proves this identity.
   import { onMount } from "svelte";
   import { api, ApiError, explain } from "$lib/api.ts";
   import { withStepUp } from "$lib/stepup.ts";
@@ -13,7 +15,11 @@
   import Fingerprint from "$lib/Fingerprint.svelte";
   import CodeInput from "$lib/CodeInput.svelte";
 
-  type Details = { createdAt: number; expiresAt: number; requester: { login: string | null }; state: "open" | "approved" | "denied" | "expired" | "cancelled" | "mistyped" };
+  type Details = {
+    createdAt: number; expiresAt: number; requester: { login: string | null };
+    state: "open" | "approved" | "denied" | "expired" | "cancelled" | "mistyped";
+    app?: { deviceName: string; personName: string };
+  };
   let id = $state("");
   let key = $state("");
   const pin = readPin();
@@ -72,21 +78,29 @@
 <main class="page">
   <a class="back" href="/">‹ Agents</a>
   {#if view === "ask" && details}
-    <h1>Link a new device?</h1>
-    <CodeInput label="The code the new device shows" bind:value={typed} disabled={busy}
-      warning="Type the code from the device you're holding. If someone sent you a code or a QR, stop." />
+    {#if details.app}
+      <h1>Sign in {details.app.deviceName} as {details.app.personName}?</h1>
+    {:else}
+      <h1>Link a new device?</h1>
+    {/if}
+    <CodeInput label={details.app ? "The code the Mac shows" : "The code the new device shows"} bind:value={typed} disabled={busy}
+      warning={details.app ? "Type the code from the Mac you're looking at. If someone sent you a code or a QR, stop." : "Type the code from the device you're holding. If someone sent you a code or a QR, stop."} />
     {#if pin}
       <details><summary>The hub identity this device vouches for</summary><Fingerprint value={pin.fingerprint} /></details>
     {/if}
     <p class="muted">Asked at {new Date(details.createdAt).toLocaleTimeString()}{#if details.requester.login} by {details.requester.login} on your network{/if}.</p>
     <div class="actions">
-      <button class="btn" onclick={() => answer(true)} disabled={busy || typed.length !== 6}>{busy ? "Checking your passkey…" : "Link it"}</button>
+      <button class="btn" onclick={() => answer(true)} disabled={busy || typed.length !== 6}>{busy ? "Checking your passkey…" : details.app ? "Sign it in" : "Link it"}</button>
       <button class="btn quiet" onclick={() => answer(false)} disabled={busy}>Deny</button>
     </div>
-    <p class="muted">Linking asks for your passkey. The new device then checks the hub's identity and makes its own passkey; it can't send anything before its own passkey check.</p>
+    {#if details.app}
+      <p class="muted">This asks for your passkey. The Mac checks that this hub is the one your device vouches for, then signs in as you; it can't send a command before its own passkey check.</p>
+    {:else}
+      <p class="muted">Linking asks for your passkey. The new device then checks the hub's identity and makes its own passkey; it can't send anything before its own passkey check.</p>
+    {/if}
   {:else if view === "approved"}
-    <h1>Linked</h1>
-    <p>The new device goes on by itself: it checks the hub's identity, then makes its passkey.</p>
+    <h1>{details?.app ? "Signed in" : "Linked"}</h1>
+    <p>{details?.app ? "The Mac goes on by itself: it checks the hub's identity, then opens." : "The new device goes on by itself: it checks the hub's identity, then makes its passkey."}</p>
   {:else if view === "denied"}
     <h1>Denied</h1>
     <p>Nothing was added.</p>

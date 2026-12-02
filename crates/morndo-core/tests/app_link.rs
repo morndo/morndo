@@ -10,10 +10,10 @@ use std::time::Duration;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use morndo_core::{Backoff, HubClient, LinkError};
 use rcgen::{KeyPair, PKCS_ED25519};
+use rustls::SignatureScheme;
 use rustls::crypto::aws_lc_rs;
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::sign::Signer;
-use rustls::SignatureScheme;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -94,15 +94,25 @@ impl Hub {
     async fn start(identity: Arc<Identity>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
-        let collects = Arc::new(Mutex::new(vec![json!({ "state": "waiting", "token": null })]));
+        let collects = Arc::new(Mutex::new(vec![
+            json!({ "state": "waiting", "token": null }),
+        ]));
         let seen = Arc::new(Mutex::new(Vec::new()));
         let task = {
-            let (origin, identity, collects, seen) =
-                (origin.clone(), identity.clone(), collects.clone(), seen.clone());
+            let (origin, identity, collects, seen) = (
+                origin.clone(),
+                identity.clone(),
+                collects.clone(),
+                seen.clone(),
+            );
             tokio::spawn(async move {
                 while let Ok((mut socket, _)) = listener.accept().await {
-                    let (origin, identity, collects, seen) =
-                        (origin.clone(), identity.clone(), collects.clone(), seen.clone());
+                    let (origin, identity, collects, seen) = (
+                        origin.clone(),
+                        identity.clone(),
+                        collects.clone(),
+                        seen.clone(),
+                    );
                     tokio::spawn(async move {
                         let _ = serve(&mut socket, &origin, &identity, &collects, &seen).await;
                     });
@@ -187,7 +197,8 @@ async fn serve(
     let answer = if path == "/api/cockpit/identity" {
         let nonce = target.split_once("nonce=").unwrap().1;
         let nonce = URL_SAFE_NO_PAD.decode(nonce).unwrap();
-        let statement = serde_json::to_vec(&json!({ "origin": origin, "version": 0, "keys": [] })).unwrap();
+        let statement =
+            serde_json::to_vec(&json!({ "origin": origin, "version": 0, "keys": [] })).unwrap();
         json!({
             "publicKey": identity.public, "fingerprint": identity.fingerprint,
             "proof": identity.sign(b"morndo-hub-identity:", &nonce),
@@ -201,7 +212,11 @@ async fn serve(
         })
     } else if path == "/api/cockpit/auth/link/link-1/collect" {
         let mut answers = collects.lock().unwrap();
-        if answers.len() > 1 { answers.remove(0) } else { answers[0].clone() }
+        if answers.len() > 1 {
+            answers.remove(0)
+        } else {
+            answers[0].clone()
+        }
     } else {
         json!({})
     };
@@ -221,9 +236,10 @@ async fn serve(
 /// The key the Mac put in the QR's fragment, as the approving device reads it.
 fn key_of(qr: &str) -> Vec<u8> {
     let url = url::Url::parse(qr).unwrap();
-    let fragment: Vec<(String, String)> = url::form_urlencoded::parse(url.fragment().unwrap().as_bytes())
-        .into_owned()
-        .collect();
+    let fragment: Vec<(String, String)> =
+        url::form_urlencoded::parse(url.fragment().unwrap().as_bytes())
+            .into_owned()
+            .collect();
     assert_eq!(fragment[0], ("r".to_string(), "link-1".to_string()));
     assert_eq!(fragment[1].0, "k");
     URL_SAFE_NO_PAD.decode(&fragment[1].1).unwrap()
@@ -250,16 +266,42 @@ async fn start_and_collect_until_approved() {
     assert_eq!(link.code(), "424242");
     assert_eq!(link.expires_at(), "2099-01-01T00:00:00Z");
     let qr = link.qr_url();
-    assert!(qr.starts_with(&format!("{}/link#r=link-1&k=", hub.origin)), "{qr}");
+    assert!(
+        qr.starts_with(&format!("{}/link#r=link-1&k=", hub.origin)),
+        "{qr}"
+    );
     let key = key_of(&qr);
     assert_eq!(key.len(), 16);
-    assert_ne!(key_of(&client.start_link("Other".into(), None).await.unwrap().qr_url()), key, "k is fresh each time");
+    assert_ne!(
+        key_of(
+            &client
+                .start_link("Other".into(), None)
+                .await
+                .unwrap()
+                .qr_url()
+        ),
+        key,
+        "k is fresh each time"
+    );
     let started = hub.seen.lock().unwrap()[0].clone();
     assert_eq!(
-        (started.method.as_str(), started.target.as_str(), started.authorization, started.body),
-        ("POST", "/api/cockpit/auth/link", false, json!({ "deviceName": "North Annex Mac", "installId": "install-north-annex" }))
+        (
+            started.method.as_str(),
+            started.target.as_str(),
+            started.authorization,
+            started.body
+        ),
+        (
+            "POST",
+            "/api/cockpit/auth/link",
+            false,
+            json!({ "deviceName": "North Annex Mac", "installId": "install-north-annex" })
+        )
     );
-    assert_eq!(hub.seen.lock().unwrap()[1].body, json!({ "deviceName": "Other" }));
+    assert_eq!(
+        hub.seen.lock().unwrap()[1].body,
+        json!({ "deviceName": "Other" })
+    );
 
     // Two waiting answers, then the approval the phone vouched for, under this key.
     let fingerprint = hub.identity.fingerprint.clone();
@@ -279,9 +321,19 @@ async fn start_and_collect_until_approved() {
     assert_eq!(pin.public_key, hub.identity.public);
     let polls = hub.polls();
     assert_eq!(polls.len(), 3, "it asked until the third answer");
-    assert!(polls.iter().all(|p| !p.authorization && p.body == json!({ "secret": SECRET })));
+    assert!(
+        polls
+            .iter()
+            .all(|p| !p.authorization && p.body == json!({ "secret": SECRET }))
+    );
     // The identity was proved after the approval, before the token was kept, and no request carried the token.
-    let order: Vec<String> = hub.seen.lock().unwrap().iter().map(|s| s.target.split('?').next().unwrap().to_string()).collect();
+    let order: Vec<String> = hub
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|s| s.target.split('?').next().unwrap().to_string())
+        .collect();
     assert_eq!(order.last().unwrap(), "/api/cockpit/identity");
     assert!(hub.seen.lock().unwrap().iter().all(|s| !s.authorization));
     // In memory only: nothing prints it, and the client did not install it.
@@ -289,35 +341,96 @@ async fn start_and_collect_until_approved() {
     assert!(!shown.contains(TOKEN) && !shown.contains(SECRET), "{shown}");
 }
 
+/// What the case is called, what the hub answers to the Mac's key, and the error that must come back.
+type Case<'a> = (&'a str, Box<dyn Fn(&[u8]) -> Value + 'a>, &'a str);
+
 #[tokio::test]
 async fn a_vouch_that_fails_gives_no_token() {
     let hub = Hub::start(Identity::new()).await;
     let other = Identity::new();
     let fingerprint = hub.identity.fingerprint.clone();
-    let cases: Vec<(&str, Box<dyn Fn(&[u8]) -> Value>, &str)> = vec![
-        ("a wrong HMAC", Box::new(|_| approved(&URL_SAFE_NO_PAD.encode([9u8; 32]), &hub.identity.fingerprint)), "NotVouched"),
-        ("a proof over another key", {
-            let fp = fingerprint.clone();
-            Box::new(move |key| approved(&URL_SAFE_NO_PAD.encode(hmac(&[key, b"x"].concat(), fp.as_bytes())), &fp))
-        }, "NotVouched"),
-        ("no identity at all", Box::new(|_| json!({ "state": "approved", "token": { "token": TOKEN, "endpointId": "endpoint-1", "policy": { "stay": "12h", "stepUp": "10m" } } })), "NotVouched"),
-        ("a fingerprint this hub does not prove", {
-            let fp = other.fingerprint.clone();
-            Box::new(move |key| approved(&URL_SAFE_NO_PAD.encode(hmac(key, fp.as_bytes())), &fp))
-        }, "IdentityMismatch"),
-        ("denied", Box::new(|_| json!({ "state": "denied", "token": null })), "Denied"),
-        ("expired", Box::new(|_| json!({ "state": "expired", "token": null })), "Expired"),
-        ("cancelled", Box::new(|_| json!({ "state": "cancelled", "token": null })), "Cancelled"),
-        ("collected already", Box::new(|_| json!({ "state": "collected", "token": null })), "Collected"),
+    let cases: Vec<Case> = vec![
+        (
+            "a wrong HMAC",
+            Box::new(|_| {
+                approved(
+                    &URL_SAFE_NO_PAD.encode([9u8; 32]),
+                    &hub.identity.fingerprint,
+                )
+            }),
+            "NotVouched",
+        ),
+        (
+            "a proof over another key",
+            {
+                let fp = fingerprint.clone();
+                Box::new(move |key| {
+                    approved(
+                        &URL_SAFE_NO_PAD.encode(hmac(&[key, b"x"].concat(), fp.as_bytes())),
+                        &fp,
+                    )
+                })
+            },
+            "NotVouched",
+        ),
+        (
+            "no identity at all",
+            Box::new(
+                |_| json!({ "state": "approved", "token": { "token": TOKEN, "endpointId": "endpoint-1", "policy": { "stay": "12h", "stepUp": "10m" } } }),
+            ),
+            "NotVouched",
+        ),
+        (
+            "a fingerprint this hub does not prove",
+            {
+                let fp = other.fingerprint.clone();
+                Box::new(move |key| {
+                    approved(&URL_SAFE_NO_PAD.encode(hmac(key, fp.as_bytes())), &fp)
+                })
+            },
+            "IdentityMismatch",
+        ),
+        (
+            "denied",
+            Box::new(|_| json!({ "state": "denied", "token": null })),
+            "Denied",
+        ),
+        (
+            "expired",
+            Box::new(|_| json!({ "state": "expired", "token": null })),
+            "Expired",
+        ),
+        (
+            "cancelled",
+            Box::new(|_| json!({ "state": "cancelled", "token": null })),
+            "Cancelled",
+        ),
+        (
+            "collected already",
+            Box::new(|_| json!({ "state": "collected", "token": null })),
+            "Collected",
+        ),
     ];
     for (what, answer, expected) in cases {
-        let link = hub.client().start_link("North Annex Mac".into(), None).await.unwrap();
+        let link = hub
+            .client()
+            .start_link("North Annex Mac".into(), None)
+            .await
+            .unwrap();
         hub.answer_collects(vec![answer(&key_of(&link.qr_url()))]);
-        let error = link.collect_until_approved(10).await.err().unwrap_or_else(|| panic!("{what} gave a token"));
+        let error = link
+            .collect_until_approved(10)
+            .await
+            .err()
+            .unwrap_or_else(|| panic!("{what} gave a token"));
         let name = match &error {
             LinkError::NotVouched => "NotVouched",
             LinkError::IdentityMismatch { pinned, presented } => {
-                assert_eq!((pinned, presented), (&other.fingerprint, &fingerprint), "{what}");
+                assert_eq!(
+                    (pinned, presented),
+                    (&other.fingerprint, &fingerprint),
+                    "{what}"
+                );
                 "IdentityMismatch"
             }
             LinkError::Denied => "Denied",

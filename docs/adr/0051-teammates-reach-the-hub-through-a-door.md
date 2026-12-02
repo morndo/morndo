@@ -746,3 +746,23 @@ Libraries read on 2026-12-01, in the versions Cargo.lock holds: [D1] reqwest 0.1
 ("There is no semver stability on the internals of this method"); [D3] rustls 0.23.46 `ServerCertVerifier`; tokio-tungstenite
 0.30.0 `Connector::Rustls` and `connect_async_tls_with_config`, https://docs.rs/tokio-tungstenite/0.30.0/tokio_tungstenite/enum.Connector.html;
 rustls-platform-verifier 0.7.1 `Verifier::new`, https://docs.rs/rustls-platform-verifier/0.7.1/rustls_platform_verifier/struct.Verifier.html.
+
+### S8b: how the link sign-in is built (2026-12-02)
+
+The Mac starts a link request with `POST /api/cockpit/auth/link` (its name and install id, no token, limited per caller,
+the three open places shared with web devices, held while an update runs). The answer is a six-digit code and
+`<hub>/link#r=<id>`; the Mac appends `&k=<16 random bytes>` to that fragment for its QR. A signed-in device of the person
+opens the page, types the code and passes a passkey check from the last five minutes; it sends the fingerprint it pinned
+and an HMAC of it under `k`, which the hub stores beside the request (`pinned`, `proof`) and has never seen the key for.
+The page names the Mac and the person it signs in. A member may answer a Mac's request and no other kind, since a web
+device's approval pairs as the owner.
+
+The approval makes no device and issues no pairing token. The Mac's collect (`POST /api/cockpit/auth/link/{id}/collect`,
+its secret) makes it: in the one answer that says `approved`, the hub starts the Mac's app endpoint under the approving
+person with the credential that approved it, a session that has not verified for Commands (AC12), and a token derived from
+the Mac's own secret, so the hub never held it. The same install id replaces that Mac, as the sheet does. The answer
+carries `AppLinkState.identity` as the approval sent it; every later answer says `collected`. A wrong code ends the
+request, and collect answers `denied`. Two columns record the Mac on the request (`link_requests.app_device`,
+`install_id`; additive, the previous release ignores them). The core keeps the token only if the HMAC matches under its
+`k` and the hub then proves that key, over the platform's check alone; the proved key replaces any pin it had, which is
+how a Mac recovers from a changed key. No contract change: 1.9.0 already carries all of it.
