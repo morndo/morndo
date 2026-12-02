@@ -45,7 +45,13 @@ struct SignInPage: View {
                         .buttonStyle(PillButtonStyle(kind: .quiet))
                         .accessibilityIdentifier("signin.tryagain")
                 }
-                // A hub that did not show its key gets no sheet: only Try again, until a vouched key can replace the pin.
+                // The phone is the way to vouch for another key (S8b): a signed-in device approves, and its vouched key
+                // replaces the pin. It is offered on the stop and on the plain page.
+                Button("Sign in with your phone") { Task { await model.signInWithPhone() } }
+                    .buttonStyle(PillButtonStyle(kind: model.identityStop == nil ? .quiet : .ink))
+                    .disabled(model.signingIn)
+                    .accessibilityIdentifier("signin.phone")
+                // A hub that did not show its key gets no sheet: only Try again and the phone.
                 if model.identityStop == nil {
                     Button(model.signingIn ? "Signing in\u{2026}" : "Sign in") { Task { await model.signIn() } }
                         .buttonStyle(PillButtonStyle(kind: .ink))

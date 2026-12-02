@@ -111,6 +111,15 @@ final class CoreHub: Hub, @unchecked Sendable {
         return url
     }
 
+    func startLink(device: String, install: String) async throws -> any LinkAttempt {
+        do {
+            try gate()
+            return CoreLink(try await client.startLink(deviceName: device, installId: install.isEmpty ? nil : install))
+        } catch {
+            throw Self.signIn(error)
+        }
+    }
+
     func startStepUp(state: String) async throws -> URL {
         let page: String
         do {
@@ -200,6 +209,42 @@ final class CoreHub: Hub, @unchecked Sendable {
             return .identityMismatch(pinned: pinned, presented: presented)
         }
     }
+}
+
+/// A link sign-in the core runs: it polls on its own runtime, and dropping or cancelling it ends the request on the hub.
+private final class CoreLink: LinkAttempt, @unchecked Sendable {
+    private let link: LinkSignIn
+
+    init(_ link: LinkSignIn) { self.link = link }
+
+    var code: String { link.code() }
+    var qrURL: String { link.qrUrl() }
+    var expiresAt: String { link.expiresAt() }
+
+    func collect(pollEvery: Duration) async throws -> LinkApproval {
+        let parts = pollEvery.components
+        let millis = max(100, UInt64(max(0, parts.seconds)) * 1000 + UInt64(max(0, parts.attoseconds / 1_000_000_000_000_000)))
+        do {
+            let signedIn = try await link.collectUntilApproved(pollMillis: millis)
+            return LinkApproval(token: DeviceToken(signedIn.exchange().token()), pin: signedIn.pin())
+        } catch let error as LinkError {
+            switch error {
+            case .Denied: throw LinkFailure.denied
+            case .Expired: throw LinkFailure.expired
+            case .Cancelled: throw LinkFailure.cancelled
+            case .Collected: throw LinkFailure.collected
+            case .NotVouched: throw LinkFailure.notVouched
+            case .IdentityMismatch(let pinned, let presented): throw LinkFailure.identityMismatch(pinned: pinned, presented: presented)
+            case .Unavailable: throw LinkFailure.unavailable
+            }
+        } catch is CancellationError {
+            throw LinkFailure.cancelled
+        } catch {
+            throw LinkFailure.unavailable
+        }
+    }
+
+    func cancel() async { try? await link.cancel() }
 }
 
 private struct CoreSubscription: FeedSubscription {

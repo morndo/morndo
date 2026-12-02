@@ -98,6 +98,44 @@ enum HubFailure: Error, Equatable, Sendable {
     }
 }
 
+/// What a link sign-in that was approved hands over: the device token, and the hub identity the approving device vouched
+/// for, which the core has seen the hub prove. They are kept together.
+struct LinkApproval: Sendable, Equatable {
+    let token: DeviceToken
+    let pin: HubPin
+}
+
+/// Why a link sign-in ended without a token this Mac may keep (S8b).
+enum LinkFailure: Error, Equatable, Sendable {
+    /// The other device refused, or typed a wrong code.
+    case denied
+    /// The request ran out, or the hub no longer knows it.
+    case expired
+    /// This Mac ended it (the sheet closed, a new attempt, the app's quit).
+    case cancelled
+    /// The answer was given once already.
+    case collected
+    /// The approving device did not vouch for the hub's identity key.
+    case notVouched
+    /// The hub does not prove the key the approving device vouched for; `pinned` is the vouched key's fingerprint.
+    case identityMismatch(pinned: String, presented: String)
+    case unavailable
+}
+
+/// A link sign-in this Mac started: the code and the QR address to show, and the wait for the approval. The core polls;
+/// ending it (the sheet's close, a new attempt, the app's quit) frees the hub's link place.
+protocol LinkAttempt: Sendable {
+    /// Six digits the person types on the approving device.
+    var code: String { get }
+    /// The address the QR draws: the hub's approve page with this request's id and this Mac's key in its fragment.
+    var qrURL: String { get }
+    var expiresAt: String { get }
+    /// Waits, asking the hub every `pollEvery`, until the request is answered.
+    func collect(pollEvery: Duration) async throws -> LinkApproval
+    /// Ends the request on the hub and stops the polling. Safe to call twice, or after the request ended.
+    func cancel() async
+}
+
 protocol Hub: Sendable {
     /// Reads a view. `path` is relative to the cockpit API ("/brief", "/decisions/d1").
     func get(_ path: String) async throws -> Data
@@ -132,6 +170,9 @@ protocol Hub: Sendable {
     /// Registers a sign-in before its sheet opens (`POST /auth/sheet`, no token): the PKCE challenge, the state, this Mac's
     /// name and install id go in the body, and the answer is the page the sheet opens, which carries only the flow.
     func startSheet(challenge: String, state: String, device: String, install: String) async throws -> URL
+    /// Starts a link sign-in (`POST /auth/link`, no token): a client that carries no token and no pin makes it, and the
+    /// answer is what the sheet shows. A page that is not on the hub's origin is refused.
+    func startLink(device: String, install: String) async throws -> any LinkAttempt
     /// Ends this Mac's session on the hub (`POST /auth/sign-out`).
     func signOut() async throws
     /// Takes this Mac's device token out of the hub object: nothing it makes is sent with it from now on.
@@ -165,6 +206,8 @@ extension Hub {
     var hubPin: HubPin? { nil }
 
     func startSheet(challenge: String, state: String, device: String, install: String) async throws -> URL { throw SignInFailure.unreachable }
+
+    func startLink(device: String, install: String) async throws -> any LinkAttempt { throw SignInFailure.unreachable }
 
     func signOut() async throws { throw HubFailure.unreachable("this hub has no sign-in") }
 

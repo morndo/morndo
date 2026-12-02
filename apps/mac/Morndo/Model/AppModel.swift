@@ -361,7 +361,7 @@ final class AppModel {
         }
     }
 
-    var signingIn: Bool { signInState == .signingIn }
+    var signingIn: Bool { signInState == .signingIn || linkSheet != nil }
 
     /// The Keychain item could not be read: the window offers Try again.
     var keychainUnreadable: Bool { signInState == .signedOut(.keychainUnreadable) }
@@ -407,9 +407,13 @@ final class AppModel {
         return IdentityStop(pinned: pinned.isEmpty ? nil : HubFingerprint.display(pinned), presented: HubFingerprint.display(presented))
     }
 
-    /// What the stop offers. Until S8b (the link sign-in) there is no way to vouch for another key: Try again only.
-    enum StopOffer: Equatable, Sendable { case tryAgain }
-    var identityStopOffers: [StopOffer] { identityStop == nil ? [] : [.tryAgain] }
+    /// What the stop offers: Try again, and Sign in with your phone, the one way to vouch for another key (S8b, H52). It
+    /// never offers to trust the hub anyway, nor a sheet.
+    enum StopOffer: Equatable, Sendable { case tryAgain, phone }
+    var identityStopOffers: [StopOffer] { identityStop == nil ? [] : [.tryAgain, .phone] }
+
+    /// What the sign-in with a phone shows while it waits: the code and the QR address. nil when none is waiting.
+    var linkSheet: PhoneSheet? { currentOrigin.flatMap { auth.phoneSheets[$0] } }
 
     /// The pinned hub key as Settings shows it: the console's form, sixty-four hex digits in groups of four.
     var pinDisplay: String? { currentOrigin.flatMap { auth.pin($0) }.map { HubFingerprint.display($0.fingerprint) } }
@@ -417,6 +421,8 @@ final class AppModel {
     /// The signed-out state's line, when something happened to say.
     var signInWords: String? {
         if let origin = currentOrigin, !origin.isSecure, needsSignIn { return HubAddressWarning.insecure }
+        // Why the last sign-in with a phone did not sign this Mac in is said first; a stop stays a stop under it.
+        if let origin = currentOrigin, needsSignIn, let line = auth.phoneLines[origin] { return line.words(hub: hubName) }
         if let stop = identityStop, let origin = currentOrigin {
             if !auth.holdsToken(origin) { return "\(hubName) could not confirm its identity key. Nothing was sent to it. Try again." }
             if stop.pinned == nil {
@@ -442,6 +448,42 @@ final class AppModel {
         await startSession(self.module)
         await openPending()
     }
+
+    /// Sign in with your phone (S8b): the Mac shows a QR and a code, and a signed-in device of the person approves. The
+    /// request is made on a client that carries no token (H52's recovery), and on approval the new token and the vouched pin
+    /// go to a fresh client together; the old client, with the old pin, is let go. The hub holds the new token pending until its
+    /// first request and lets it lapse after 60 seconds, so the first request is made at once; a 401 to it shows the sign-in
+    /// again with a plain sentence.
+    func signInWithPhone() async {
+        guard let address = url(for: module), let origin = HubOrigin(address) else { return }
+        let asking = makeHub(HubEndpoint(url: address, viewer: options.viewer))
+        defer { asking.close() }
+        guard await auth.signInWithPhone(hub: asking, origin: origin) else { return }
+        // The first request with the new token, from a client made with the token and the vouched pin.
+        if let first = makeTokenHub(address: address, origin: origin, token: auth.token(origin)) {
+            defer { first.close() }
+            do {
+                _ = try await first.get("/workspace")
+            } catch let failure as HubFailure where failure.isSignedOut {
+                auth.lapsed(origin)
+                return
+            } catch {
+                // Any other answer: the window starts and says what it finds.
+            }
+        }
+        guard currentOrigin == origin else { return }
+        await startSession(self.module)
+        await openPending()
+    }
+
+    /// The sheet's close: the request ends on the hub, so no link place stays held.
+    func closeLinkSheet() async {
+        guard let origin = currentOrigin else { return }
+        await auth.closePhoneSheet(origin)
+    }
+
+    /// The app's quit: every request still waiting ends on the hub.
+    func endLinkRequests() async { await auth.endPhoneRequests() }
 
     /// Settings' Sign out: the feed and the relay stop, the hub ends this Mac's session, and the token goes.
     func signOut() async {

@@ -60,6 +60,10 @@ struct MorndoApp: App {
                     .preferredColorScheme(.dark)
                     .motionScope()
                     .onOpenURL { url in Task { await model.open(url: url) } }
+                    // The app's quit ends a sign-in with a phone that still waits, so no link place stays held on the hub.
+                    .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+                        Self.endLinkRequestsBeforeQuit(model)
+                    }
                     .onChange(of: model.waitingLanes, initial: true) { _, _ in attention.update(model) }
                     .task {
                         #if DEBUG
@@ -115,6 +119,18 @@ struct MorndoApp: App {
 }
 
 extension MorndoApp {
+    /// Asks the hub to end a waiting request, and waits a moment for its answer: the process is about to go.
+    @MainActor static func endLinkRequestsBeforeQuit(_ model: AppModel) {
+        guard model.linkSheet != nil else { return }
+        let finished = DispatchSemaphore(value: 0)
+        Task.detached { await model.endLinkRequests(); finished.signal() }
+        // The model is on the main actor, which this thread holds: let it run while waiting, for at most two seconds.
+        let deadline = Date().addingTimeInterval(2)
+        while finished.wait(timeout: .now()) == .timedOut, Date() < deadline {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02))
+        }
+    }
+
     /// The app's own Keychain service; a debug build's UI test names its own (`--keychain-service`).
     static func keychainService(_ options: LaunchOptions) -> String {
         #if DEBUG

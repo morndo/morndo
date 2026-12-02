@@ -30,6 +30,16 @@ enum SignInLine: Equatable, Sendable {
     case keychainUnreadable
     /// The Keychain item could not be deleted: it stays signed out for this run, and the next launch tries again.
     case keychainStuck
+    /// The other device refused the sign-in with a phone, or typed a wrong code.
+    case linkDenied
+    /// The sign-in with a phone ran out before anyone approved it.
+    case linkExpired
+    /// The other device approved without vouching for the hub's identity key.
+    case linkNotVouched
+    /// The hub does not show the key the other device vouched for.
+    case linkNotProven
+    /// The hub forgot the new token before this Mac used it.
+    case linkLapsed
 
     /// The line, with the hub named by its address.
     func words(hub: String) -> String {
@@ -46,6 +56,11 @@ enum SignInLine: Equatable, Sendable {
         case .signedOutUnreached: "Signed out on this Mac. \(hub) has not heard it yet. Morndo tells it when the hub answers."
         case .keychainUnreadable: "Morndo could not read its sign-in from this Mac's Keychain. Try again, or sign in."
         case .keychainStuck: "Morndo could not remove its sign-in from this Mac's Keychain. This window stays signed out, and the next launch tries again."
+        case .linkDenied: "The other device did not approve that sign-in. Start it again."
+        case .linkExpired: "That sign-in ran out before the other device approved it. Start it again."
+        case .linkNotVouched: "The other device did not vouch for \(hub)'s identity key, so this Mac did not sign in. Nothing was kept."
+        case .linkNotProven: "\(hub) did not show the identity key the other device vouched for, so this Mac did not sign in. Nothing was kept."
+        case .linkLapsed: "That sign-in lapsed before this Mac could use it. Sign in again."
         }
     }
 }
@@ -86,10 +101,19 @@ final class SignInModel {
     /// `pending` store (its own Keychain item), so a quit does not lose it; the token in it is used for nothing else.
     @ObservationIgnored private var unheard: [HubOrigin: DeviceToken] = [:]
     @ObservationIgnored private let pending: any TokenStore
+    /// What each hub's sign-in with a phone shows while it waits: the code and the QR address (S8b).
+    private(set) var phoneSheets: [HubOrigin: PhoneSheet] = [:]
+    /// Why the last sign-in with a phone did not sign this Mac in, said over the window's state (a stop stays a stop).
+    private(set) var phoneLines: [HubOrigin: SignInLine] = [:]
+    /// The request each origin is waiting on, and which attempt it is, so an ended one never clears a newer one's sheet.
+    @ObservationIgnored private var phoneRequests: [HubOrigin: (id: UUID, attempt: any LinkAttempt)] = [:]
+    @ObservationIgnored private let phonePoll: Duration
 
     /// `device` and `install` are read when a sign-in starts: the app's are this Mac's name and this install's id.
     init(store: any TokenStore, sheet: any AuthSheet, device: @autoclosure @escaping () -> String, install: @autoclosure @escaping () -> String,
-         notes: any SettingsStore = MemoryStore(), pending: any TokenStore = MemoryTokenStore(), pins: any PinStore = MemoryPinStore()) {
+         notes: any SettingsStore = MemoryStore(), pending: any TokenStore = MemoryTokenStore(), pins: any PinStore = MemoryPinStore(),
+         phonePoll: Duration = .seconds(1)) {
+        self.phonePoll = phonePoll
         self.store = store
         self.pinStore = pins
         self.pending = pending
@@ -213,6 +237,7 @@ final class SignInModel {
     /// is kept. A hub that shows another key than the pin stops it all before anything is sent.
     func signIn(hub: any Hub, address: URL, origin: HubOrigin) async -> Bool {
         guard state(origin) != .signingIn else { return false }
+        phoneLines[origin] = nil
         // No sheet for an origin whose hub did not prove its key, until the stop is lifted.
         if case .identityMismatch = state(origin) { return false }
         // The code, the token and every request would cross the network in clear: no sheet, no exchange.
@@ -341,6 +366,121 @@ final class SignInModel {
         return true
     }
 
+    /// Signs in with a phone (S8b, H23 as H51 amends it): `hub` carries no token and no pin. The request is started, its code
+    /// and QR address are shown (`phoneSheets`), and the core polls until a signed-in device approves. The vouched key
+    /// replaces the pin and is kept with the new token, never alone; the window's state changes only then (a stop ends, a
+    /// signed-out page signs in). Whatever else happens, the old token and the old pin stay as they were. True once signed in.
+    /// A new attempt, the sheet's close and the app's quit end the request on the hub.
+    func signInWithPhone(hub: any Hub, origin: HubOrigin) async -> Bool {
+        // The token and the code would cross the network in clear.
+        guard origin.isSecure else { return false }
+        // One request per hub: a new attempt ends the old one.
+        if let old = phoneRequests[origin] {
+            phoneRequests[origin] = nil
+            await old.attempt.cancel()
+        }
+        phoneLines[origin] = nil
+        let device = deviceName(), install = installID()
+        let attempt: any LinkAttempt
+        do {
+            attempt = try await hub.startLink(device: device, install: install)
+        } catch SignInFailure.unreadable {
+            phoneLines[origin] = .unreadable
+            return false
+        } catch SignInFailure.refused {
+            phoneLines[origin] = .refused
+            return false
+        } catch SignInFailure.offOrigin {
+            phoneLines[origin] = .noSheet
+            return false
+        } catch {
+            phoneLines[origin] = .unreachable
+            return false
+        }
+        let mine = UUID()
+        // Another attempt began while this one was starting: this request ends at once.
+        if let rival = phoneRequests[origin], rival.id != mine {
+            phoneRequests[origin] = nil
+            await rival.attempt.cancel()
+        }
+        phoneRequests[origin] = (mine, attempt)
+        phoneSheets[origin] = PhoneSheet(code: attempt.code, qrURL: attempt.qrURL, expiresAt: attempt.expiresAt)
+        let approval: LinkApproval
+        do {
+            approval = try await attempt.collect(pollEvery: phonePoll)
+        } catch let failure as LinkFailure {
+            guard phoneRequests[origin]?.id == mine else { return false }
+            phoneRequests[origin] = nil
+            phoneSheets[origin] = nil
+            switch failure {
+            case .cancelled: break
+            case .denied: phoneLines[origin] = .linkDenied
+            case .expired, .collected: phoneLines[origin] = .linkExpired
+            case .notVouched: phoneLines[origin] = .linkNotVouched
+            case .identityMismatch: phoneLines[origin] = .linkNotProven
+            case .unavailable: phoneLines[origin] = .unreachable
+            }
+            return false
+        } catch {
+            guard phoneRequests[origin]?.id == mine else { return false }
+            phoneRequests[origin] = nil
+            phoneSheets[origin] = nil
+            phoneLines[origin] = .unreachable
+            return false
+        }
+        guard phoneRequests[origin]?.id == mine else { return false }
+        phoneRequests[origin] = nil
+        phoneSheets[origin] = nil
+        await forgetting?.value
+        await readPin(origin)
+        let stored = pins[origin]
+        // The vouched key replaces the pin, with the token, in one step: if either is not kept, the old state stays.
+        do {
+            try await pinStore.save(approval.pin, for: origin)
+        } catch {
+            phoneLines[origin] = .notKept
+            return false
+        }
+        do {
+            try await store.save(approval.token, for: origin)
+        } catch {
+            if let stored { try? await pinStore.save(stored, for: origin) } else { try? await pinStore.delete(origin) }
+            pins[origin] = stored
+            phoneLines[origin] = .notKept
+            return false
+        }
+        pins[origin] = approval.pin
+        pinUnreadable.remove(origin)
+        pinLost.remove(origin)
+        markPinned(origin)
+        unheard[origin] = nil
+        try? await pending.delete(origin)
+        setOwed(origin, false)
+        tokens[origin] = approval.token
+        states[origin] = .signedIn
+        return true
+    }
+
+    /// Ends the request this hub's sheet waits on, and takes the sheet away: the sheet's close. The core cancels on the hub.
+    func closePhoneSheet(_ origin: HubOrigin) async {
+        guard let request = phoneRequests.removeValue(forKey: origin) else { return }
+        phoneSheets[origin] = nil
+        await request.attempt.cancel()
+    }
+
+    /// Ends every request still waiting (the app's quit).
+    func endPhoneRequests() async {
+        for origin in Array(phoneRequests.keys) { await closePhoneSheet(origin) }
+    }
+
+    /// The hub did not know the new token at its first request: it lapsed before this Mac used it. Signed out, with the
+    /// sentence that says so. The vouched pin stays (it was vouched); the token goes.
+    func lapsed(_ origin: HubOrigin) {
+        tokens.removeValue(forKey: origin)
+        states[origin] = .signedOut(.linkLapsed)
+        forget(origin)
+    }
+
     /// A running window found that the hub does not prove the pinned key (a read, a command, the feed or the relay): it
     /// stops, and the token stays stored and unsent. The pin is not replaced: only a vouched key does that (S8b).
     func stopForIdentity(_ origin: HubOrigin, pinned: String, presented: String) {
@@ -352,6 +492,7 @@ final class SignInModel {
     /// was lost is not mended by a look: it stays a stop. Signed in as before the stop when a token is kept.
     func retryIdentity(hub: any Hub, origin: HubOrigin) async {
         guard case .identityMismatch = state(origin) else { return }
+        phoneLines[origin] = nil
         await readPin(origin)
         if pinUnreadable.contains(origin) {
             tokens[origin] = nil
@@ -492,6 +633,13 @@ final class SignInModel {
             }
         }
     }
+}
+
+/// What the sign-in with a phone shows while it waits for the other device: the six digits to type and the address the QR draws.
+struct PhoneSheet: Equatable, Sendable {
+    let code: String
+    let qrURL: String
+    let expiresAt: String
 }
 
 /// This install's id: random, made once and kept with the app's settings. Not a secret: the hub uses it to replace this

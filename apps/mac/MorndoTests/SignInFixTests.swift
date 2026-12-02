@@ -245,7 +245,7 @@ private func settle(_ condition: () -> Bool, within: Duration = .seconds(2)) asy
         #expect(words.contains("could not confirm"), "\(words)")
         #expect(words.contains("Nothing was sent"))
         #expect(!words.contains("stays signed in"), "this Mac was not signed in")
-        #expect(model.identityStopOffers == [.tryAgain])
+        #expect(model.identityStopOffers == [.tryAgain, .phone])
         #expect(sheet.presented.isEmpty && script.registrations.isEmpty)
     }
 
