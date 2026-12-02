@@ -8,13 +8,15 @@
 //   validation, hold and passkey steps.
 // - The frames a command published are the answer's `events`: the ones its caller may see, with the sequence numbers the
 //   feed gave them (H4).
-// - Rights are the owner's alone until the rights module lands (S9): another person's command is refused here, before
-//   any lookup.
+// - Rights (S9, H21): each command meets the rights table (packages/domain/src/rights.ts) before anything is looked up or done:
+//   a topic or lane the caller has no role on is not found (404), one they may read and not use is forbidden (403). A stored
+//   answer is asked again under the caller's rights of now before it is replayed (H3).
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { Command, CommandResult, ErrorCode, FeedEvent, FieldError, ModuleId, Receipt } from "@morndo/cockpit-api";
+import type { Command, CommandResult, ErrorCode, FeedEvent, FieldError, InvitationLink, ModuleId, Receipt } from "@morndo/cockpit-api";
+import { rightFor, type RightsVerdict, type TopicRole } from "@morndo/domain";
 import { commandErrors, isCommentCommand, type CommentCommand } from "@morndo/cockpit-api";
 import type { Store } from "../adapters/store.ts";
 import type { Authenticated } from "./access-service.ts";
@@ -22,21 +24,28 @@ import { CommandStore, type CommandRow } from "./command-store.ts";
 import type { CockpitComments } from "./cockpit-comments.ts";
 import type { Staged } from "./cockpit-feed.ts";
 import { CockpitPrefs, PREFS_COMMANDS, type PrefsCommand } from "./cockpit-prefs.ts";
+import { CockpitRights } from "./cockpit-rights.ts";
 import { cockpitKey, laneTitle, type Placed, type PlacedState, type SessionCommands } from "./session-commands.ts";
+import type { TopicAccess } from "./topic-access.ts";
+import { memberActor } from "./cockpit-views/actors.ts";
 import { cockpitLaneId, cockpitProblem, leadForEngine, owner, OWNER_ID, timeZoneOf } from "./cockpit.ts";
 import type { CockpitFeed, NewEvent } from "./cockpit-feed.ts";
 import type { LaneIdentity } from "./lane-records.ts";
+import type { RecordInput } from "./record-store.ts";
 import { WorkModel, placementEvents } from "./work-model.ts";
 
 /** Who asks: the device's session, its endpoint, and the person it speaks for (the owner, until members come). */
 export type Caller = Authenticated & { person: string };
 /** What the route writes: a status and a body (a CommandResult, or an ApiError), and any header the answer carries. */
 export type Answer = { status: number; body: unknown; headers?: Record<string, string> };
-type LocalEffect = { ok: true; events: NewEvent[]; laneId?: string } | { ok: false; status: number; code: ErrorCode; detail: string };
+type LocalEffect = { ok: true; events: NewEvent[]; laneId?: string; invitation?: InvitationLink } | { ok: false; status: number; code: ErrorCode; detail: string };
 type Filing = { module: ModuleId; topic: string | null; lead: Receipt["lead"]; asked: string };
 
-// A reader's own view state: a valid session is enough, no fresh passkey (H5).
-const VIEW_STATE = new Set(["prefs.set", "pin.add", "pin.remove", "pin.move", "recent.visit", "topic.seen", "since.edit", "module.switch"]);
+// A reader's own view state: a valid session is enough, no fresh passkey (H5). So is accepting one's own invitation: the passkey
+// that paired the device is the person's, and a pairing carries no step-up credit (AC12) for the invitee to have.
+const VIEW_STATE = new Set(["prefs.set", "pin.add", "pin.remove", "pin.move", "recent.visit", "topic.seen", "since.edit", "module.switch", "access.accept"]);
+// Topic access (S9): the owner's four commands, and the invitee's one.
+const ACCESS_COMMANDS = new Set(["access.set", "access.invite", "access.revoke", "access.accept"]);
 // The commands the hub carries out: lane commands on the fleet, comments, and (PREFS_COMMANDS) a reader's own preferences,
 // pins, recent pages and module. Every other command of the contract is 400 "not yet", and nothing changes.
 const SESSION_COMMANDS = new Set(["lane.file", "lane.act", "lane.undoFile"]);
@@ -112,12 +121,18 @@ export type CockpitCommandsOptions = {
   work?: WorkModel;
   /** A roster lane by its cockpit id, with its normal lead and whether placement is available. */
   lane?: (id: string) => { identity: LaneIdentity; lead: Receipt["lead"]; placeable: boolean } | null;
+  /** Who may do what (S9). Without it, one over this store whose lanes are the ones `lane` finds. */
+  rights?: CockpitRights;
+  /** The effects of the access commands. Without it the hub does not carry them out. */
+  access?: TopicAccess;
 };
 
 export class CockpitCommands {
   readonly #o: CockpitCommandsOptions;
   readonly #commands: CommandStore;
   readonly #work: WorkModel;
+  /** Who may do what, and for whom a frame is (S9). */
+  readonly rights: CockpitRights;
   /** A reader's preferences, pins, recent pages and module (S7). */
   readonly prefs: CockpitPrefs;
   readonly #running = new Map<string, { print: string; answer: Promise<Answer> }>();
@@ -127,6 +142,9 @@ export class CockpitCommands {
     this.#o = o;
     this.#work = o.work ?? new WorkModel(o.store, o.now, () => timeZoneOf(o.store.setting("time_zone")));
     this.#commands = new CommandStore(o.store, person => o.log?.(`a create in doubt for ${person} was dropped after 7 days; its retry is a new command`));
+    this.rights = o.rights ?? new CockpitRights({
+      store: o.store, laneTopic: id => { const lane = o.lane?.(id); return lane ? this.#work.lanes.get(lane.identity)?.topic ?? null : null; },
+    });
     this.prefs = o.prefs ?? new CockpitPrefs({ store: o.store, now: o.now });
   }
 
@@ -147,10 +165,15 @@ export class CockpitCommands {
     if (!VIEW_STATE.has(type) && !this.#o.mayAct(caller)) return problem(403, "step_up_required", "This command needs a fresh passkey.");
     const comment = isCommentCommand(type);
     const own = PREFS_COMMANDS.has(type);
-    if (!comment && !own && type !== "lane.move" && type !== "topic.seen" && !SESSION_COMMANDS.has(type)) return problem(400, "badRequest", `The hub does not carry out ${type} yet.`);
-    const refusal = this.#rights(caller);
-    if (refusal) return refusal;
-    if (comment) return this.#comment(caller, checked.value as CommentCommand, body, key);
+    const access = ACCESS_COMMANDS.has(type) && this.#o.access !== undefined;
+    if (!comment && !own && !access && type !== "lane.move" && type !== "topic.seen" && !SESSION_COMMANDS.has(type)) return problem(400, "badRequest", `The hub does not carry out ${type} yet.`);
+    // Rights come after the key's own lookup, so a stored answer is asked again under the rights of now and says 403 (H3), and a new
+    // command meets them before it looks anything up.
+    if (comment) {
+      const refusal = this.#rights(caller, type, body);
+      return refusal ?? this.#comment(caller, checked.value as CommentCommand, body, key);
+    }
+    if (access) return this.#localEffect(caller, body, key, false, () => this.#access(caller, checked.value));
     if (own) return this.#localEffect(caller, body, key, true, () => this.prefs.apply(caller.person, checked.value as PrefsCommand));
     if (checked.value.type === "topic.seen") {
       const { topicId } = checked.value;
@@ -160,25 +183,62 @@ export class CockpitCommands {
     }
     if (checked.value.type === "lane.move") {
       const { laneId, topicId } = checked.value;
-      return this.#localEffect(caller, body, key, false, () => this.#move(laneId, topicId));
+      return this.#localEffect(caller, body, key, false, () => this.#move(caller, laneId, topicId));
     }
     const given = key === null || key === "" ? null : key;
     const print = this.#commands.fingerprint(body);
-    if (given === null) return this.#effect(caller, body, null, print);
+    if (given === null) return this.#rights(caller, type, body) ?? this.#effect(caller, body, null, print);
     const slot = `${caller.person}\u0000${given}`;
     const seen = this.#seen(caller, given, body);
     if ("answer" in seen) return seen.answer;
     const running = this.#running.get(slot);
     if (running) return running.print === print ? running.answer : reused();
+    const refusal = this.#rights(caller, type, body);
+    if (refusal) return refusal;
     const answer = this.#effect(caller, body, given, print, seen.row);
     this.#running.set(slot, { print, answer });
     try { return await answer; }
     finally { this.#running.delete(slot); }
   }
 
-  // Rights (H21), owner only until S9: nobody else may run a command, and nothing is looked up for them.
-  #rights(caller: Caller): Answer | null {
-    return caller.person === OWNER_ID ? null : problem(403, "forbidden", "This command is the owner's.");
+  // Rights (H21): the table, before any lookup the command would make. A record the caller has no role on is not found, so no id
+  // tells what exists; one they may read but not use is forbidden (H22 c). The owner's own are the pipeline's other steps.
+  #rights(caller: Caller, type: string, body: Record<string, unknown>): Answer | null {
+    const person = caller.person;
+    const reader = this.rights.reader(person);
+    if (!reader) return problem(403, "forbidden", "This person is no longer in the workspace.");
+    const role: TopicRole = reader.kind === "owner" ? "owner" : "none";
+    const answer = (verdict: RightsVerdict, what: "topic" | "lane"): Answer | null => {
+      if (verdict === "full" || verdict === "own") return null;
+      if (verdict === "notFound") return problem(404, "notFound", `No ${what} with that id.`);
+      return problem(403, "forbidden", "This reader may not do that here.");
+    };
+    const topicRole = (topic: string) => this.rights.role(person, topic);
+    const lane = (id: unknown): Answer | null => {
+      const held = typeof id === "string" ? this.rights.lane(person, id) : { topic: null, role };
+      return answer(rightFor(reader, held.role, held.topic === null ? "lane.unplaced" : "lane.command"), "lane");
+    };
+    if (PREFS_COMMANDS.has(type)) return answer(rightFor(reader, role, "state.own"), "topic");
+    if (type === "topic.seen") return answer(rightFor(reader, topicRole(String(body.topicId)), "topic.seen"), "topic");
+    if (type === "lane.file") {
+      const topic = body.toManager !== true && typeof body.topicId === "string" ? body.topicId : null;
+      return topic === null ? answer(rightFor(reader, role, "lane.file.bare"), "topic") : answer(rightFor(reader, topicRole(topic), "lane.command"), "topic");
+    }
+    if (type === "lane.move") return lane(body.laneId) ?? answer(rightFor(reader, topicRole(String(body.topicId)), "lane.command"), "topic");
+    if (type === "lane.act" || type === "lane.undoFile") return lane(body.laneId);
+    if (isCommentCommand(type) || type === "access.set" || type === "access.invite" || type === "access.revoke") return answer(rightFor(reader, role, "access.admin"), "topic");
+    return null;
+  }
+
+  // A stored answer is asked again under the rights of now (H3): the same command must still be the caller's to run, and every frame
+  // the answer lists must still be one they may hear. The owner's own are theirs whatever else changes.
+  #reauthorized(caller: Caller, body: Record<string, unknown>, stored: unknown): Answer | null {
+    if (caller.person === OWNER_ID) return null;
+    const lost = problem(403, "forbidden", "This reader no longer has access to what this command did.");
+    if (this.#rights(caller, String(body.type), body)) return lost;
+    const events = typeof stored === "object" && stored !== null && Array.isArray((stored as { events?: unknown }).events) ? (stored as { events: unknown[] }).events : [];
+    for (const frame of events) if (!this.rights.sees(caller.person, frame as FeedEvent)) return lost;
+    return null;
   }
 
   // The one lookup of a person's key, for every command: a row for another command or body is idempotencyKeyReused, a row sealed
@@ -193,7 +253,7 @@ export class CockpitCommands {
     if (same === "unknown" || (same === "same" && row.unreadable)) return { answer: problem(409, "conflict", "This key's answer was sealed with a key this hub does not have. Use a new key.") };
     if (same === "other") return { answer: reused() };
     // The same command again: what it answered then, to a caller who may still have it (H3). A create in doubt is retried by the caller.
-    if (row.state === "done") return { answer: { status: row.status ?? 200, body: row.answer } };
+    if (row.state === "done") return { answer: this.#reauthorized(caller, body, row.answer) ?? { status: row.status ?? 200, body: row.answer } };
     return { row };
   }
 
@@ -208,15 +268,21 @@ export class CockpitCommands {
       const seen = this.#seen(caller, key, body);
       if ("answer" in seen) return seen.answer;
     }
+    const refusal = this.#rights(caller, String(body.type), body);
+    if (refusal) return refusal;
     // The frames are numbered inside the transaction and sent after it commits: a command that fails (the effect, the
     // sealing of the answer, the commit) sends nothing and uses no sequence number. The answer lists the frames it sent.
     const staged: { frames: Staged | null } = { frames: null };
     const answer = this.#o.store.db.transaction((): Answer => {
       const result = effect();
       if (!result.ok) return problem(result.status, result.code, result.detail);
-      const frames = this.#o.feed.stage(result.events, { actor: caller.person, audience: [caller.person], private: onlyCaller });
-      const answer: Answer = { status: 200, body: { receipt: null, ok: true, events: [...frames.frames], laneId: result.laneId ?? null, message: null } satisfies CommandResult };
-      if (key !== null && key !== "") this.#commands.finish({ person: caller.person, key, body, status: 200, answer: answer.body, at: this.#o.now() });
+      const frames = this.#o.feed.stage(result.events, onlyCaller
+        ? { actor: caller.person, audience: [caller.person], private: true }
+        : { actor: caller.person, audience: event => this.rights.audience(event) });
+      // The answer lists the frames the caller may hear. What it keeps for the key has no invitation link: the hub keeps only hashes of it.
+      const kept = { receipt: null, ok: true, events: frames.entries.filter(entry => entry.to.has(caller.person)).map(entry => entry.frame), laneId: result.laneId ?? null, message: null } satisfies CommandResult;
+      const answer: Answer = { status: 200, body: result.invitation ? { ...kept, invitation: result.invitation } : kept };
+      if (key !== null && key !== "") this.#commands.finish({ person: caller.person, key, body, status: 200, answer: kept, at: this.#o.now() });
       staged.frames = frames;
       return answer;
     }).immediate();
@@ -224,13 +290,31 @@ export class CockpitCommands {
     return answer;
   }
 
-  #move(laneId: string, topicId: string): LocalEffect {
+  #move(caller: Caller, laneId: string, topicId: string): LocalEffect {
     const lane = this.#o.lane?.(laneId);
     if (!lane) return { ok: false, status: 404, code: "notFound", detail: "No lane with that id." };
     if (!lane.placeable) return { ok: false, status: 400, code: "badRequest", detail: "This lane cannot be placed." };
-    const placed = this.#work.place(lane.identity, topicId, owner(this.#o.ownerName()), lane.lead);
+    const placed = this.#work.place(lane.identity, topicId, this.#actor(caller), lane.lead);
     if (!placed.ok) return { ...placed, code: placed.status === 404 ? "notFound" : "badRequest" };
     return { ok: true, laneId, events: placementEvents(laneId, topicId, placed) };
+  }
+
+  // The topic access commands (S9), each in the transaction the caller's key and frames share.
+  #access(caller: Caller, command: Command): LocalEffect {
+    const access = this.#o.access;
+    if (!access) return { ok: false, status: 400, code: "badRequest", detail: `The hub does not carry out ${command.type} yet.` };
+    if (command.type === "access.set") return access.set(command.topicId, command.personId, { kind: String(command.access.kind), ...(command.access.stages ? { stages: command.access.stages } : {}) });
+    if (command.type === "access.invite") return access.invite(command.topicId, command.nameOrEmail, caller.session);
+    if (command.type === "access.revoke") return access.revoke(command.invitationId);
+    if (command.type === "access.accept") return access.accept(command.invitationId, caller.person);
+    return { ok: false, status: 400, code: "badRequest", detail: `The hub does not carry out ${command.type} yet.` };
+  }
+
+  /** Who the caller is in a line of a topic's record and on a receipt. */
+  #actor(caller: Caller) {
+    if (caller.person === OWNER_ID) return owner(this.#o.ownerName());
+    const person = this.#o.store.person(caller.person);
+    return person ? memberActor(person) : { ...owner(this.#o.ownerName()), id: caller.person, shortName: caller.person };
   }
 
   async #comment(caller: Caller, command: CommentCommand, body: Record<string, unknown>, key: string | null): Promise<Answer> {
@@ -272,12 +356,20 @@ export class CockpitCommands {
         filingModule = checked.topic.module;
       }
       const person = owner(this.#o.ownerName());
+      let lead: Receipt["lead"] | null = null;
       if (typeof body.leadId === "string" && body.leadId !== OWNER_ID) {
-        return this.#o.store.person(body.leadId)
-          ? problem(403, "forbidden", "The lead needs full access to the topic.")
-          : problem(404, "notFound", "No person with that id.");
+        // A lead is someone who works the topic: a member who has accepted and holds all of it.
+        const led = this.#o.store.person(body.leadId);
+        if (!led || led.state === "removed") return problem(404, "notFound", "No person with that id.");
+        if (topic === null || led.state !== "active" || this.rights.role(led.id, topic) !== "all") return problem(403, "forbidden", "The lead needs full access to the topic.");
+        lead = memberActor(led, led.id === caller.person);
       }
-      const lead = topic !== null && body.leadId === OWNER_ID ? person : leadForEngine(body.engine === "pty" ? "pty" : "claude", person.name);
+      // A terminal lane is led by whoever filed it: the owner's is the owner's, a member's is theirs (H29).
+      if (lead === null && body.engine === "pty" && body.leadId !== OWNER_ID && caller.person !== OWNER_ID) {
+        const filer = this.#o.store.person(caller.person);
+        if (filer && filer.state !== "removed") lead = memberActor(filer, true);
+      }
+      lead ??= topic !== null && body.leadId === OWNER_ID ? person : leadForEngine(body.engine === "pty" ? "pty" : "claude", person.name);
       filing = { topic, module: filingModule, lead, asked: String(body.text) };
     }
     const sessions = this.#o.sessions;
@@ -300,15 +392,16 @@ export class CockpitCommands {
         ? await sessions.settleTrimmed(prior.node ?? "", fleetKey, id => {
           lane.identity = this.#o.lane?.(cockpitLaneId(id))?.identity ?? { id, name: laneTitle(String(body.text)) };
         })
-        : await sessions.execute(body, fleetKey, print, state, made => { lane.identity = made; });
+        : await sessions.execute(body, fleetKey, print, state, made => { lane.identity = made; }, caller.person);
       if (!outcome.ok) {
         if (key !== null && clearPlaced) this.#commands.clearPlaced(caller.person, key);
         return problem(outcome.status, outcome.code, outcome.detail);
       }
       const result = this.#o.store.db.transaction(() => {
-        const { events, receipt } = this.#laneResult(body, outcome.laneId, lane.identity, filing);
-        const staged = this.#o.feed.stage(events, { actor: caller.person, audience: [OWNER_ID] });
-        const bodyResult = { receipt, ok: true, events: [...staged.frames], laneId: outcome.laneId, message: null } satisfies CommandResult;
+        const { events, receipt } = this.#laneResult(this.#actor(caller), body, outcome.laneId, lane.identity, filing);
+        const staged = this.#o.feed.stage(events, { actor: caller.person, audience: event => this.rights.audience(event) });
+        const heard = staged.entries.filter(entry => entry.to.has(caller.person)).map(entry => entry.frame);
+        const bodyResult = { receipt, ok: true, events: heard, laneId: outcome.laneId, message: null } satisfies CommandResult;
         if (key !== null) this.#commands.finish({ person: caller.person, key, body, status: 200, answer: bodyResult, at: this.#o.now() });
         return { staged, body: bodyResult };
       }).immediate();
@@ -323,11 +416,10 @@ export class CockpitCommands {
     return { get: () => kept, set: placed => { kept = placed; }, clear: () => { kept = undefined; } };
   }
 
-  #laneResult(body: Record<string, unknown>, laneId: string | null, lane: LaneIdentity | null, filing: Filing | null) {
+  #laneResult(actor: RecordInput["actor"], body: Record<string, unknown>, laneId: string | null, lane: LaneIdentity | null, filing: Filing | null) {
     const events: NewEvent[] = [];
     let receipt: Receipt | null = null;
     if (laneId === null) return { events, receipt };
-    const actor = owner(this.#o.ownerName());
     if (filing) {
       const topicId = lane === null ? null : this.#work.file(lane, { ...filing, actor });
       events.push({ type: "lane.filed", laneId, topicId, chain: false, scheduleId: null, groupId: null });

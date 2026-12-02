@@ -7,6 +7,7 @@ import {
   tokenProblem, touchSession, withdrawToken, type Issuer,
   type AccessPolicy, type Endpoint, type LinkRequest, type PairingRefusal, type Person, type Session, type SessionRefusal, type TokenProblem,
 } from "@morndo/domain";
+import { GrantTables } from "../adapters/grant-tables.ts";
 import type { Store } from "../adapters/store.ts";
 import type { Passkeys } from "../adapters/passkeys.ts";
 import type { RemovalJournal } from "../adapters/removal-journal.ts";
@@ -165,12 +166,19 @@ export class AccessService {
     return personId === undefined ? undefined : this.#store.person(personId)?.state;
   }
 
-  invitePerson(input: InvitationRequest): { personId: string; secret: string; code: string } | { refused: "passkey" | "active" } {
+  /**
+   * A person-bound invitation: a link and a six-digit code, once. It needs a fresh passkey of the owner: the caller's own session
+   * when the cockpit asks (`by`), any owner device's when the console does. A person who is active is refused; one still invited
+   * has their token renewed and the old one withdrawn. Naming a topic gives the person `view` of it, unless they hold a row of it.
+   */
+  invitePerson(input: InvitationRequest, by?: Session): { personId: string; secret: string; code: string; invitationId: string; expiresAt: number } | { refused: "passkey" | "active" } {
     return this.#store.transaction(() => {
       const now = this.#now();
       const policy = this.policy();
-      const fresh = this.#store.recentOwnerSessions(Math.max(0, now - POLICY_CHANGE_FRESHNESS_MS), now)
-        .some(session => sessionState(session, now, policy) === "valid");
+      const freshSince = Math.max(0, now - POLICY_CHANGE_FRESHNESS_MS);
+      const fresh = by
+        ? by.verifiedAt > freshSince && by.verifiedAt <= now && sessionState(by, now, policy) === "valid"
+        : this.#store.recentOwnerSessions(freshSince, now).some(session => sessionState(session, now, policy) === "valid");
       if (!fresh) return { refused: "passkey" as const };
       const existing = this.#store.people().find(person => person.state !== "removed" && (input.email
         ? person.email === input.email
@@ -192,9 +200,11 @@ export class AccessService {
       this.#store.savePerson(person);
       this.#store.withdrawInvitations(person.id, now);
       this.#store.saveToken(token);
-      this.#store.saveInvitation({ id: randomUUID(), personId: person.id, tokenId: token.id, codeHash, topicId: input.topicId, invitedAt: now });
+      const invitationId = randomUUID();
+      this.#store.saveInvitation({ id: invitationId, personId: person.id, tokenId: token.id, codeHash, topicId: input.topicId, invitedAt: now });
+      if (input.topicId !== null) new GrantTables(this.#store).viewIfNone(input.topicId, person.id, OWNER_ID, now);
       this.#store.record([...events, { type: "PersonInvited", personId: person.id, at: now }]);
-      return { personId: person.id, secret, code };
+      return { personId: person.id, secret, code, invitationId, expiresAt: token.expiresAt };
     }, "immediate");
   }
 

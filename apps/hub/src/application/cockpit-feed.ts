@@ -18,10 +18,15 @@ const LOG_CAP = 1000;
 // Events that are one reader's own, whoever else could see the page (the stand-in's `privateTo`).
 const PRIVATE = new Set<Event["type"]>(["prefs.changed", "pins.changed", "module.changed", "drafts.changed"]);
 
-/** Who a frame is for: the person who acted, the people it is for, and whether it is the actor's alone whatever its type. */
-export type Audience = { actor: string; audience: readonly string[]; private?: boolean };
 /** An event as a command or the roster makes it, before the feed gives it a sequence number and a time. */
 export type NewEvent = Event;
+/** Who a frame is for: a list of people, or a rule that gives each event its own (the rights module's, S9). */
+export type Recipients = readonly string[] | ((event: NewEvent) => readonly string[]);
+/** Who a frame is for: the person who acted, the people it is for, and whether it is the actor's alone whatever its type. */
+export type Audience = { actor: string; audience: Recipients; private?: boolean };
+
+const toWhom = (who: Audience, event: NewEvent): ReadonlySet<string> =>
+  new Set(who.private === true || PRIVATE.has(event.type) ? [who.actor] : typeof who.audience === "function" ? who.audience(event) : who.audience);
 
 type Entry = { frame: FeedEvent; to: ReadonlySet<string> };
 /** Frames numbered for a change that is not committed yet: nothing has been sent or logged, and no number is used up. */
@@ -99,10 +104,7 @@ export class CockpitFeed {
   /** Events as frames, in order, to their audience. The frames are returned whole, whoever may hear them. */
   publish(events: readonly NewEvent[], who: Audience): FeedEvent[] {
     const published: FeedEvent[] = [];
-    for (const event of events) {
-      const to = new Set(who.private === true || PRIVATE.has(event.type) ? [who.actor] : who.audience);
-      published.push(this.#append(event, to));
-    }
+    for (const event of events) published.push(this.#append(event, toWhom(who, event)));
     return published;
   }
 
@@ -112,10 +114,9 @@ export class CockpitFeed {
    * committed. Nothing may publish between the two (a transaction is synchronous, so nothing does).
    */
   stage(events: readonly NewEvent[], who: Audience): Staged {
-    const entries = events.map((event, index): Entry => {
-      const to = new Set(who.private === true || PRIVATE.has(event.type) ? [who.actor] : who.audience);
-      return { frame: { ...event, seq: this.#seq + 1 + index, at: new Date(this.#now()).toISOString() } as FeedEvent, to };
-    });
+    const entries = events.map((event, index): Entry => (
+      { frame: { ...event, seq: this.#seq + 1 + index, at: new Date(this.#now()).toISOString() } as FeedEvent, to: toWhom(who, event) }
+    ));
     return { frames: entries.map(entry => entry.frame), entries };
   }
 
@@ -128,7 +129,7 @@ export class CockpitFeed {
   }
 
   /** One lane.changed per lane the roster changed, even when the caller repeats a worker id in the same batch. */
-  lanes(workerIds: readonly string[], audience: readonly string[]): FeedEvent[] {
+  lanes(workerIds: readonly string[], audience: Recipients): FeedEvent[] {
     const seen = new Set<string>();
     const events: NewEvent[] = [];
     for (const workerId of workerIds) {

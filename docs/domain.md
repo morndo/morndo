@@ -247,12 +247,19 @@ their identity in history; it is journaled beside the database before it is writ
 restored database cannot invite them again. The cap of six devices counts per person, and the owner's device lists name
 the person on every device that is not the owner's.
 
-## Rights
+## Rights ([ADR-0049](adr/0049-people-in-the-hub.md))
 
-Legacy routes and sockets that expose the owner's workspace require the owner. Members can manage their own devices
-and their own sign-in. While workspace and topic rights are being built, members can read their own workspace identity
-in the cockpit and receive their own private events. The owner can read the Members view.
+| Term | Meaning |
+| --- | --- |
+| Grant | What a member holds of one topic: `all`, `view` or `none`. It is kept per person and topic. The owner holds every topic and has no grant. |
+| Role | What a reader is on a topic: the owner, or what their grant makes of it. An invited person is never more than `view`. |
+| Verdict | What a reader gets of a view or a command: all of it, their own, a cut, nothing, forbidden or not found. |
+| Audience | The people a frame is for, worked out when it is published, and who may still hear it when it is sent. |
 
+Legacy routes and sockets that expose the owner's workspace require the owner. Members can manage their own devices and
+their own sign-in. In the cockpit a record the reader has no role on is not found, one they may read and not use is
+forbidden, and the owner may do everything. A stored answer is asked again under the caller's rights of now before it is
+replayed. Decisions stay the owner's.
 
 ## Observation: what the workers are doing
 

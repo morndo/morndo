@@ -106,12 +106,13 @@ export class SessionCommands {
 
   /**
    * The effect of lane.file, lane.act or lane.undoFile under the fleet key `key` (a command already shown to be new, or
-   * the retry of one whose create is in doubt in `placed`). It remembers nothing else: the caller keeps the answer.
+   * the retry of one whose create is in doubt in `placed`). It remembers nothing else: the caller keeps the answer. The ops go to
+   * the fleet as `person` (default: the owner), so the session runtime names the member who asked (A6).
    */
-  async execute(body: Record<string, unknown>, key: string, print: string, placed: PlacedState, resolved?: ResolvedLane): Promise<CommandOutcome> {
-    if (body.type === "lane.file") return this.#file(body, key, print, placed, resolved);
-    if (body.type === "lane.act") return this.#act(body, key, resolved);
-    if (body.type === "lane.undoFile") return this.#undo(body, key, resolved);
+  async execute(body: Record<string, unknown>, key: string, print: string, placed: PlacedState, resolved?: ResolvedLane, person?: string): Promise<CommandOutcome> {
+    if (body.type === "lane.file") return this.#file(body, key, print, placed, resolved, person);
+    if (body.type === "lane.act") return this.#act(body, key, resolved, person);
+    if (body.type === "lane.undoFile") return this.#undo(body, key, resolved, person);
     return refused(400, "badRequest", "The hub does not carry out that command.");
   }
 
@@ -137,9 +138,9 @@ export class SessionCommands {
     return { ok: true, laneId: cockpitLaneId(laneId) };
   }
 
-  async #file(body: Record<string, unknown>, key: string, print: string, state: PlacedState, resolved?: ResolvedLane): Promise<CommandOutcome> {
+  async #file(body: Record<string, unknown>, key: string, print: string, state: PlacedState, resolved?: ResolvedLane, person?: string): Promise<CommandOutcome> {
     const placed = state.get();
-    if (placed) return this.#again(placed, key, state, resolved);
+    if (placed) return this.#again(placed, key, state, resolved, person);
     // No engine, or the palette's Auto, is Claude Code (N7).
     const engine = body.engine === undefined || body.engine === null || body.engine === "claude" || body.engine === "auto" ? "claude"
       : body.engine === "pty" ? "pty" : null;
@@ -160,7 +161,7 @@ export class SessionCommands {
       tries += 1;
       const args = { title, engine, ...(engine === "claude" ? { prompt: text } : {}) };
       state.set({ at: this.#now(), print, node, args, title, engine });
-      const out = await this.#lanes.op(node, "session.create", args, { key, timeoutMs: CREATE_MS });
+      const out = await this.#lanes.op(node, "session.create", args, { key, timeoutMs: CREATE_MS, ...(person === undefined ? {} : { person }) });
       if (!out.ok && out.code === "name_taken") { taken.add(title); continue; }
       if (!out.ok) {
         if (out.executed === "no") state.clear();
@@ -176,11 +177,11 @@ export class SessionCommands {
   // A retry of a create in doubt (round 08): to the node the first try went to, with its arguments and key, and to no
   // other node. That node's done key settles the first try (apps/node-agent's session.create): the lane it made, or a
   // create now if it made none. Its answer stays in doubt for another retry until one settles it.
-  async #again(placed: Placed, key: string, state: PlacedState, resolved?: ResolvedLane): Promise<CommandOutcome> {
+  async #again(placed: Placed, key: string, state: PlacedState, resolved?: ResolvedLane, person?: string): Promise<CommandOutcome> {
     if (!this.#lanes.isHost(placed.node)) {
       return refused(409, "conflict", `The first try went to ${placed.node}, which is not connected now. Look at the lane list before you try again.`);
     }
-    const out = await this.#lanes.op(placed.node, "session.create", placed.args, { key, timeoutMs: CREATE_MS });
+    const out = await this.#lanes.op(placed.node, "session.create", placed.args, { key, timeoutMs: CREATE_MS, ...(person === undefined ? {} : { person }) });
     if (out.ok) {
       state.clear();
       return this.#opened(placed.node, out.result, placed.title, placed.engine, resolved);
@@ -212,14 +213,14 @@ export class SessionCommands {
     return { ok: true, laneId: laneId === null ? null : cockpitLaneId(laneId) };
   }
 
-  async #act(body: Record<string, unknown>, key: string, resolved?: ResolvedLane): Promise<CommandOutcome> {
+  async #act(body: Record<string, unknown>, key: string, resolved?: ResolvedLane, person?: string): Promise<CommandOutcome> {
     const row = typeof body.laneId === "string" ? this.#lanes.byCockpitId(body.laneId) : null;
     if (!row) return refused(404, "notFound", "No session lane with that id.");
     if (body.act === "release") return refused(400, "badRequest", "Releasing a session is the switch command's, on the manager's own machine.");
     const act = body.act === "stop" ? "session.stop" : body.act === "restart" ? "session.restart" : null;
     if (act === null) return refused(400, "badRequest", "That lane action is not carried out.");
     const args = { sessionId: row.sessionId };
-    const out = await this.#lanes.op(row.node, act, args, { key });
+    const out = await this.#lanes.op(row.node, act, args, { key, ...(person === undefined ? {} : { person }) });
     if (out.ok) {
       resolved?.({ id: row.laneId, name: row.title });
       return { ok: true, laneId: cockpitLaneId(row.laneId) };
@@ -231,16 +232,16 @@ export class SessionCommands {
   }
 
   // R5a: undo stops the session, waits for it to end, then removes it. The folder it ran in stays with the node.
-  async #undo(body: Record<string, unknown>, key: string, resolved?: ResolvedLane): Promise<CommandOutcome> {
+  async #undo(body: Record<string, unknown>, key: string, resolved?: ResolvedLane, person?: string): Promise<CommandOutcome> {
     const row = typeof body.laneId === "string" ? this.#lanes.byCockpitId(body.laneId) : null;
     if (!row) return refused(404, "notFound", "No session lane with that id.");
     const laneId = cockpitLaneId(row.laneId);
     if (!ENDED.has(this.#lanes.stateOf(row.sessionId) ?? "")) {
-      const stopped = await this.#lanes.op(row.node, "session.stop", { sessionId: row.sessionId, force: true }, { key: `${key}:stop` });
+      const stopped = await this.#lanes.op(row.node, "session.stop", { sessionId: row.sessionId, force: true }, { key: `${key}:stop`, ...(person === undefined ? {} : { person }) });
       if (!stopped.ok && stopped.rpcCode !== -32003) return failed(stopped, "stopped the session");
-      if (!(await this.#ended(row.node, row.sessionId))) return refused(409, "conflict", "The session did not stop in time. Undo it again.");
+      if (!(await this.#ended(row.node, row.sessionId, person))) return refused(409, "conflict", "The session did not stop in time. Undo it again.");
     }
-    const removed = await this.#lanes.op(row.node, "session.remove", { sessionId: row.sessionId }, { key });
+    const removed = await this.#lanes.op(row.node, "session.remove", { sessionId: row.sessionId }, { key, ...(person === undefined ? {} : { person }) });
     if (removed.ok || removed.rpcCode === -32001) {
       resolved?.({ id: row.laneId, name: row.title });
       return { ok: true, laneId };
@@ -251,14 +252,14 @@ export class SessionCommands {
 
   // Whether the session ended within the wait: the lane's follow says so as soon as it hears it, and the daemon is
   // asked now and then in case the follow does not.
-  async #ended(node: string, sessionId: string): Promise<boolean> {
+  async #ended(node: string, sessionId: string, person?: string): Promise<boolean> {
     const end = this.#now() + STOP_WAIT_MS;
     let asked = 0;
     while (this.#now() < end) {
       if (ENDED.has(this.#lanes.stateOf(sessionId) ?? "")) return true;
       if (this.#now() - asked >= 500) {
         asked = this.#now();
-        const got = await this.#lanes.op(node, "session.get", { sessionId });
+        const got = await this.#lanes.op(node, "session.get", { sessionId }, person === undefined ? {} : { person });
         if (got.ok && isRecord(got.result) && typeof got.result.state === "string" && ENDED.has(got.result.state)) return true;
         if (!got.ok && got.rpcCode === -32001) return true;
       }

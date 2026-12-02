@@ -3,11 +3,12 @@ import type { SessionLaneListing } from "../ports.ts";
 
 export { OWNER_ID };
 
-export function owner(name: string) {
+/** The owner as a reader sees them: "You" to the owner, and the owner's name to anyone else (`self` false). */
+export function owner(name: string, self = true) {
   return {
     id: OWNER_ID,
     name,
-    shortName: "You",
+    shortName: self ? "You" : name,
     kind: "person" as const,
     avatar: null,
     role: null,
@@ -45,13 +46,13 @@ function claudeAgent() {
   };
 }
 
-export function leadOf(session: SessionLaneListing | null, ownerName: string) {
-  return leadForEngine(session?.engine ?? null, ownerName);
+export function leadOf(session: SessionLaneListing | null, ownerName: string, self = true) {
+  return leadForEngine(session?.engine ?? null, ownerName, self);
 }
 
 /** Who leads a lane that runs on this engine: Claude on a Claude Code lane, the owner on a terminal or a window. */
-export function leadForEngine(engine: "claude" | "pty" | null, ownerName: string) {
-  return engine === "claude" ? claudeAgent() : owner(ownerName);
+export function leadForEngine(engine: "claude" | "pty" | null, ownerName: string, self = true) {
+  return engine === "claude" ? claudeAgent() : owner(ownerName, self);
 }
 
 export function managerActor() {

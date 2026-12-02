@@ -43,6 +43,12 @@ export class LaneRecords {
     return (this.#store.db.prepare("SELECT * FROM lane_records WHERE cockpit_id = ? AND topic = ?").get(id, topic) as Row | undefined) ?? null;
   }
 
+  /** The topic a lane sat in under the cockpit id it was shown by, for a lane that has left the roster. */
+  topicOfCockpitId(id: string): string | null {
+    const row = this.#store.db.prepare("SELECT topic FROM lane_records WHERE cockpit_id = ? AND topic IS NOT NULL ORDER BY filed_at DESC LIMIT 1").get(id) as { topic: string } | undefined;
+    return row?.topic ?? null;
+  }
+
   view(lane: LaneIdentity) {
     const row = this.get(lane);
     return {

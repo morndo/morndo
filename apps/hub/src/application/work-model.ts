@@ -31,6 +31,20 @@ export function placementEvents(laneId: string, topicId: string, placement: Extr
   return events;
 }
 
+/** A line that names another topic keeps which topic, not its name: the reader's own rights decide the name when the line is read. */
+const MARK = String.fromCharCode(31);
+const topicRef = (id: string) => `${MARK}topic:${id}${MARK}`;
+export const TOPIC_UNSEEN = "a topic you do not see";
+/** The words of a line for one reader: the name of each topic it refers to that they may read, and TOPIC_UNSEEN for the others. */
+export function renderTopicRefs(text: string, nameOf: (topic: string) => string | null): string {
+  if (!text.includes(MARK)) return text;
+  // Odd parts sit between two marks: `topic:<id>`.
+  return text.split(MARK).map((part, i) => {
+    if (i % 2 === 0) return part;
+    return part.startsWith("topic:") ? nameOf(part.slice("topic:".length)) ?? TOPIC_UNSEEN : part;
+  }).join("");
+}
+
 const bad = (detail: string): Refusal => ({ ok: false, status: 400, detail });
 const missing = (): Refusal => ({ ok: false, status: 404, detail: "No topic with that id." });
 
@@ -77,6 +91,9 @@ export class WorkModel {
     if (!this.#topics.has(query.topic)) return { ...missing(), status: 404, code: "notFound" };
     return this.#records.history(query);
   }
+
+  /** A line in a topic's record, for a change the topic's own commands made (access, S9). */
+  record(input: RecordInput): { id: string; seq: number } { return this.#records.append(input); }
 
   seen(topic: string, person: string): boolean {
     if (!this.#topics.has(topic)) return false;
@@ -150,7 +167,7 @@ export class WorkModel {
       if (previous === id) return { ok: true, previous, changed: false };
       const at = this.#now();
       this.lanes.place(lane, id, module, lead);
-      const line = { lane: this.lanes.noteHistory(lane), at, actor, kind: "lane.moved" as const, text: `Moved ${lane.name} to ${topic.name}.` };
+      const line = { lane: this.lanes.noteHistory(lane), at, actor, kind: "lane.moved" as const, text: `Moved ${lane.name} to ${topicRef(id)}.` };
       if (previous !== null) this.#records.append({ ...line, topic: previous });
       this.#records.append({ ...line, topic: id });
       return { ok: true, previous, changed: true };

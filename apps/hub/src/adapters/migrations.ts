@@ -605,6 +605,33 @@ export const MIGRATIONS: readonly Migration[] = [
       WHERE key GLOB 'cockpit:placement:session:?*' OR key GLOB 'cockpit:placement:window:?*';
     `),
   },
+  {
+    version: 42,
+    name: "topic access: grants per person and topic",
+    compat: "additive",
+    // What a member may do in each topic (H20): all, view or none. The previous release ignores the table.
+    up: db => db.exec(`
+      CREATE TABLE topic_grants (
+        topic TEXT NOT NULL REFERENCES topics(id),
+        person TEXT NOT NULL REFERENCES people(id),
+        access TEXT NOT NULL CHECK (access IN ('all', 'view', 'none')),
+        granted_by TEXT NOT NULL,
+        granted_at INTEGER NOT NULL,
+        changed_at INTEGER NOT NULL,
+        PRIMARY KEY (topic, person)
+      );
+      CREATE INDEX topic_grants_person ON topic_grants (person);
+
+      -- A person invited to a topic from the console before this migration holds view of it, as an invitation from the
+      -- cockpit gives. A person who was removed, or an invitation that was withdrawn, holds nothing.
+      INSERT OR IGNORE INTO topic_grants (topic, person, access, granted_by, granted_at, changed_at)
+      SELECT i.topic_id, i.person_id, 'view', 'owner', i.invited_at, i.invited_at
+      FROM invitations i
+      JOIN people p ON p.id = i.person_id AND p.state <> 'removed'
+      JOIN topics t ON t.id = i.topic_id
+      WHERE i.withdrawn_at IS NULL;
+    `),
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;
