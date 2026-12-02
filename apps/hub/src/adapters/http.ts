@@ -15,7 +15,7 @@ import { catchUp } from "../application/catchup.ts";
 import { chats, digest } from "../application/chats.ts";
 import { CockpitFeed, COCKPIT_PING_MS, COCKPIT_SOCKETS_PER_DEVICE, offerCockpitFrame, sidebarWorkerIds } from "../application/cockpit-feed.ts";
 import { appSheetFlow, appSheetRequest } from "../application/app-signin.ts";
-import { COCKPIT_CONTRACT_VERSION, OWNER_ID, briefView, cockpitErrorCode, cockpitLaneId, cockpitProblem, decisionsView, laneView, openAskCount, owner, principalName, timeZoneOf } from "../application/cockpit.ts";
+import { COCKPIT_CONTRACT_VERSION, OWNER_ID, briefView, cockpitErrorCode, cockpitLaneId, cockpitProblem, decisionsView, laneView, officeNameOf, openAskCount, owner, principalName, timeZoneOf } from "../application/cockpit.ts";
 import { managerActor, memberActor } from "../application/cockpit-views/actors.ts";
 import { membersView } from "../application/cockpit-views/members.ts";
 import { draftsView } from "../application/cockpit-views/lists.ts";
@@ -900,6 +900,7 @@ export function startHttp(p: {
         timeZone: () => p.store.setting<unknown>("time_zone"),
         now: clock,
         actor: selfActor,
+        invitations: person => topicAccess.pendingFor(person),
         members: () => membersView(principal.name, p.store.people(), p.store.pendingInvitations(clock()), rights.grants.held()),
         rights,
         access: topicId => topicAccess.view(topicId),
@@ -1686,7 +1687,7 @@ export function startHttp(p: {
   // What the owner does with topic access, and what an invitee does to join (S9). The invitation's link is the pairing page with
   // the secret in the fragment, which a browser never sends to the hub, and the hub's fingerprint for the app to check.
   const topicAccess = new TopicAccess({
-    store: p.store, work, door: access, now: clock, ownerName: () => principal.name,
+    store: p.store, work, door: access, now: clock, ownerName: () => principal.name, ownerNameToOthers: () => officeNameOf(config.officeName, "Morndo"),
     link: secret => `${config.origin}/pair#t=${secret}&f=${identity.fingerprint}&i=1`,
   });
   // The cockpit's one command pipeline (ADR-0048): the answers it keeps are swept every hour, and past their day on each command.

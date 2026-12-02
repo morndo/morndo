@@ -446,7 +446,7 @@ export class World {
     switch (definition) {
       case "WorkspaceView": {
         const prefs = this.prefsOf(viewer, query.get("deviceId"));
-        return { ...this.workspace, me: viewer, workspace: { ...this.workspace.workspace, theme: prefs.theme }, chatMode: prefs.chatMode, layout: prefs.layout };
+        return { ...this.workspace, me: this.withInvitations(viewer), workspace: { ...this.workspace.workspace, theme: prefs.theme }, chatMode: prefs.chatMode, layout: prefs.layout };
       }
       case "SidebarView": return this.sidebar(viewer);
       case "UsageView": this.requireOwner(viewer); return this.usage;
@@ -2457,6 +2457,24 @@ export class World {
       expiresAt: new Date(Date.parse(this.now) + 7 * 24 * 3_600_000).toISOString(),
     };
     return { ...done([{ type: "access.changed", topicId: id, personId: person.id }, { type: "topic.changed", topicId: id }, { type: "members.changed", personId: person.id }]), invitation };
+  }
+
+  /** The viewer as the workspace names them: an invited person also lists their own pending invitations, and no one else's. */
+  private withInvitations(viewer: Actor): Actor {
+    if (viewer.membershipState !== "invited") return viewer;
+    const mine = [...this.access.values()].flatMap(record => record.invitations).filter(item => item.personId === viewer.id && item.state === "pending");
+    if (mine.length === 0) return viewer;
+    return {
+      ...viewer,
+      pendingInvitations: mine.map(item => {
+        const topic = item.topicId === null ? null : this.topics.get(item.topicId);
+        const seen = topic !== null && topic !== undefined && this.role(topic.id, viewer) !== "none";
+        return {
+          id: item.id, topicId: seen ? topic.id : null, topicName: seen ? topic.name : null, invitedByName: this.owner.name,
+          invitedAt: item.invitedAt, expiresAt: new Date(Date.parse(item.invitedAt) + 7 * 24 * 3_600_000).toISOString(),
+        };
+      }),
+    } as Actor;
   }
 
   private acceptInvitation(id: string, viewer: Actor): Effect {

@@ -14,13 +14,6 @@ export type AccessKind = "all" | "stages" | "view" | "none";
  */
 export type MembershipState = "active" | "invited";
 /**
- * Lane state for the cockpit.
- *
- * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
- * via the `definition` "LaneState".
- */
-export type LaneState = "new" | "ok" | "warn" | "bad" | "done" | "idle" | "next" | "parked";
-/**
  * A point in time with an RFC 3339 UTC offset.
  *
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
@@ -34,6 +27,13 @@ export type Timestamp = string;
  * via the `definition` "TopicId".
  */
 export type TopicId = string;
+/**
+ * Lane state for the cockpit.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "LaneState".
+ */
+export type LaneState = "new" | "ok" | "warn" | "bad" | "done" | "idle" | "next" | "parked";
 /**
  * Identifier of an action recorded in history.
  *
@@ -2102,6 +2102,12 @@ export interface Actor {
    */
   name: string;
   /**
+   * The reader's own pending invitations, set on `WorkspaceView.me` for an invited person and absent
+   * everywhere else. It never names another person's invitation. An accepted or withdrawn invitation is not listed, nor one
+   * whose link lapsed before it was used. `access.accept` takes the `id` of one of these.
+   */
+  pendingInvitations?: PendingInvitation[];
+  /**
    * Record for this record.
    */
   record: string | null;
@@ -2129,6 +2135,39 @@ export interface Actor {
    * Word for this record.
    */
   word: string | null;
+}
+/**
+ * An invitation the reader holds and has not accepted.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "PendingInvitation".
+ */
+export interface PendingInvitation {
+  /**
+   * Time the invitation's link lapses. Present only while the link is unused: once a device has paired with it, the invitation does
+   * not lapse and this is absent.
+   */
+  expiresAt?: Timestamp | null;
+  /**
+   * The invitation, for `access.accept`.
+   */
+  id: string;
+  /**
+   * A point in time with an RFC 3339 UTC offset.
+   */
+  invitedAt: string;
+  /**
+   * Name of the person who invited the reader.
+   */
+  invitedByName: string;
+  /**
+   * Topic the invitation lets the reader see, or null when it is for the workspace or the reader cannot see the topic.
+   */
+  topicId: TopicId | null;
+  /**
+   * Name of that topic, or null when there is none to show.
+   */
+  topicName: string | null;
 }
 /**
  * Sharing settings for one topic.
@@ -2230,6 +2269,12 @@ export interface Actor1 {
    * Name shown to the reader.
    */
   name: string;
+  /**
+   * The reader's own pending invitations, set on `WorkspaceView.me` for an invited person and absent
+   * everywhere else. It never names another person's invitation. An accepted or withdrawn invitation is not listed, nor one
+   * whose link lapsed before it was used. `access.accept` takes the `id` of one of these.
+   */
+  pendingInvitations?: PendingInvitation[];
   /**
    * Record for this record.
    */
@@ -3770,6 +3815,12 @@ export interface Actor2 {
    */
   name: string;
   /**
+   * The reader's own pending invitations, set on `WorkspaceView.me` for an invited person and absent
+   * everywhere else. It never names another person's invitation. An accepted or withdrawn invitation is not listed, nor one
+   * whose link lapsed before it was used. `access.accept` takes the `id` of one of these.
+   */
+  pendingInvitations?: PendingInvitation[];
+  /**
    * Record for this record.
    */
   record: string | null;
@@ -4180,6 +4231,12 @@ export interface Actor3 {
    */
   name: string;
   /**
+   * The reader's own pending invitations, set on `WorkspaceView.me` for an invited person and absent
+   * everywhere else. It never names another person's invitation. An accepted or withdrawn invitation is not listed, nor one
+   * whose link lapsed before it was used. `access.accept` takes the `id` of one of these.
+   */
+  pendingInvitations?: PendingInvitation[];
+  /**
    * Record for this record.
    */
   record: string | null;
@@ -4439,6 +4496,12 @@ export interface Actor4 {
    * Name shown to the reader.
    */
   name: string;
+  /**
+   * The reader's own pending invitations, set on `WorkspaceView.me` for an invited person and absent
+   * everywhere else. It never names another person's invitation. An accepted or withdrawn invitation is not listed, nor one
+   * whose link lapsed before it was used. `access.accept` takes the `id` of one of these.
+   */
+  pendingInvitations?: PendingInvitation[];
   /**
    * Record for this record.
    */
@@ -6365,6 +6428,12 @@ export interface Actor5 {
    */
   name: string;
   /**
+   * The reader's own pending invitations, set on `WorkspaceView.me` for an invited person and absent
+   * everywhere else. It never names another person's invitation. An accepted or withdrawn invitation is not listed, nor one
+   * whose link lapsed before it was used. `access.accept` takes the `id` of one of these.
+   */
+  pendingInvitations?: PendingInvitation[];
+  /**
    * Record for this record.
    */
   record: string | null;
@@ -6774,6 +6843,12 @@ export interface Actor6 {
    */
   name: string;
   /**
+   * The reader's own pending invitations, set on `WorkspaceView.me` for an invited person and absent
+   * everywhere else. It never names another person's invitation. An accepted or withdrawn invitation is not listed, nor one
+   * whose link lapsed before it was used. `access.accept` takes the `id` of one of these.
+   */
+  pendingInvitations?: PendingInvitation[];
+  /**
    * Record for this record.
    */
   record: string | null;
@@ -7180,6 +7255,12 @@ export interface Actor7 {
    */
   name: string;
   /**
+   * The reader's own pending invitations, set on `WorkspaceView.me` for an invited person and absent
+   * everywhere else. It never names another person's invitation. An accepted or withdrawn invitation is not listed, nor one
+   * whose link lapsed before it was used. `access.accept` takes the `id` of one of these.
+   */
+  pendingInvitations?: PendingInvitation[];
+  /**
    * Record for this record.
    */
   record: string | null;
@@ -7326,6 +7407,12 @@ export interface Actor8 {
    * Name shown to the reader.
    */
   name: string;
+  /**
+   * The reader's own pending invitations, set on `WorkspaceView.me` for an invited person and absent
+   * everywhere else. It never names another person's invitation. An accepted or withdrawn invitation is not listed, nor one
+   * whose link lapsed before it was used. `access.accept` takes the `id` of one of these.
+   */
+  pendingInvitations?: PendingInvitation[];
   /**
    * Record for this record.
    */
@@ -8076,6 +8163,12 @@ export interface Actor9 {
    */
   name: string;
   /**
+   * The reader's own pending invitations, set on `WorkspaceView.me` for an invited person and absent
+   * everywhere else. It never names another person's invitation. An accepted or withdrawn invitation is not listed, nor one
+   * whose link lapsed before it was used. `access.accept` takes the `id` of one of these.
+   */
+  pendingInvitations?: PendingInvitation[];
+  /**
    * Record for this record.
    */
   record: string | null;
@@ -8190,6 +8283,12 @@ export interface Actor10 {
    * Name shown to the reader.
    */
   name: string;
+  /**
+   * The reader's own pending invitations, set on `WorkspaceView.me` for an invited person and absent
+   * everywhere else. It never names another person's invitation. An accepted or withdrawn invitation is not listed, nor one
+   * whose link lapsed before it was used. `access.accept` takes the `id` of one of these.
+   */
+  pendingInvitations?: PendingInvitation[];
   /**
    * Record for this record.
    */
@@ -8773,6 +8872,12 @@ export interface Actor11 {
    * Name shown to the reader.
    */
   name: string;
+  /**
+   * The reader's own pending invitations, set on `WorkspaceView.me` for an invited person and absent
+   * everywhere else. It never names another person's invitation. An accepted or withdrawn invitation is not listed, nor one
+   * whose link lapsed before it was used. `access.accept` takes the `id` of one of these.
+   */
+  pendingInvitations?: PendingInvitation[];
   /**
    * Record for this record.
    */
@@ -9627,6 +9732,12 @@ export interface Actor12 {
    * Name shown to the reader.
    */
   name: string;
+  /**
+   * The reader's own pending invitations, set on `WorkspaceView.me` for an invited person and absent
+   * everywhere else. It never names another person's invitation. An accepted or withdrawn invitation is not listed, nor one
+   * whose link lapsed before it was used. `access.accept` takes the `id` of one of these.
+   */
+  pendingInvitations?: PendingInvitation[];
   /**
    * Record for this record.
    */

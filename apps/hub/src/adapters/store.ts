@@ -682,6 +682,20 @@ CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF bo
       WHERE i.withdrawn_at IS NULL AND p.state = 'invited' AND ((t.expires_at > t.issued_at AND t.expires_at > ?) OR t.redeemed_at IS NOT NULL)
       ORDER BY i.invited_at, i.id`).all(now) as StoredInvitation[];
   }
+  /**
+   * One person's invitations that can still be accepted: not withdrawn, the person still invited. While the link is unused it must
+   * be neither lapsed nor withdrawn, and `expiresAt` is when it lapses. Once the link has paired a device the invitation does not
+   * lapse, and the token row may be gone (retention deletes a used token after 30 days), so the list never reads it then: no `expiresAt`.
+   */
+  pendingInvitationsOf(personId: string, now: number): (Pick<StoredInvitation, "id" | "topicId" | "invitedAt"> & { expiresAt: number | null })[] {
+    const rows = this.db.prepare(`SELECT i.id, i.topic_id AS topicId, i.invited_at AS invitedAt,
+        CASE WHEN t.id IS NOT NULL AND t.redeemed_at IS NULL THEN t.expires_at END AS expiresAt
+      FROM invitations i JOIN people p ON p.id = i.person_id LEFT JOIN pairing_tokens t ON t.id = i.token_id
+      WHERE i.person_id = ? AND i.withdrawn_at IS NULL AND p.state = 'invited'
+        AND (t.id IS NULL OR t.redeemed_at IS NOT NULL OR (t.expires_at > t.issued_at AND t.expires_at > ?))
+      ORDER BY i.invited_at, i.id`).all(personId, now) as (Pick<StoredInvitation, "id" | "topicId" | "invitedAt"> & { expiresAt: number | null })[];
+    return rows;
+  }
   withdrawInvitations(personId: string, now: number): void {
     this.db.prepare(`UPDATE pairing_tokens SET expires_at = issued_at
       WHERE person_id = ? AND redeemed_at IS NULL AND expires_at > issued_at`).run(personId);

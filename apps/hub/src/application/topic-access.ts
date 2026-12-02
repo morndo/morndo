@@ -2,7 +2,7 @@
 // person holds of a topic, invite someone to one (a link and a code, once), end an invitation or the access it gave, accept an
 // invitation. Each effect is one step the command pipeline runs in its own transaction; the line in the topic's record is
 // written with it. The view of a topic's access is built here too.
-import type { AccessView, ErrorCode, InvitationLink } from "@morndo/cockpit-api";
+import type { AccessView, ErrorCode, InvitationLink, PendingInvitation } from "@morndo/cockpit-api";
 import { OWNER_ID, type Person, type Session, type TopicGrant } from "@morndo/domain";
 import { GrantTables, type InvitationRow } from "../adapters/grant-tables.ts";
 import type { Store } from "../adapters/store.ts";
@@ -28,6 +28,8 @@ export type TopicAccessOptions = {
   door: PeopleDoor;
   now: () => number;
   ownerName: () => string;
+  /** The owner's name as anyone else reads it: the office name, or the workspace's own name for a member when none is set, never "You". */
+  ownerNameToOthers: () => string;
   /** The page a person opens to join, from the invitation's secret. */
   link: (secret: string) => string;
 };
@@ -138,6 +140,22 @@ export class TopicAccess {
     }
     events.push({ type: "members.changed", personId: person.id });
     return { ok: true, events };
+  }
+
+  /**
+   * The invitations this person holds and can still accept, for their own workspace (contract 1.10.0). Only theirs: the query is by
+   * person. The topic is named only while they hold something of it, which is what lets them read its name.
+   */
+  pendingFor(person: string): PendingInvitation[] {
+    return this.#o.store.pendingInvitationsOf(person, this.#o.now()).map(invitation => {
+      const topic = invitation.topicId === null ? null : this.#o.work.topic(invitation.topicId);
+      const seen = topic !== null && (this.grants.get(topic.id, person) ?? "none") !== "none";
+      return {
+        id: invitation.id, topicId: seen ? topic.id : null, topicName: seen ? topic.name : null,
+        invitedByName: this.#o.ownerNameToOthers(), invitedAt: stamp(invitation.invitedAt),
+        ...(invitation.expiresAt === null ? {} : { expiresAt: stamp(invitation.expiresAt) }),
+      } as PendingInvitation;
+    });
   }
 
   /** The topic's sharing settings, or null when there is no such topic. */
