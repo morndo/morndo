@@ -61,7 +61,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.morndo.Morndo
         PRODUCT_NAME: Morndo
         ENABLE_APP_SANDBOX: NO
-        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_EMIT_LOC_STRINGS: NO
   MorndoTests:
     type: bundle.unit-test
