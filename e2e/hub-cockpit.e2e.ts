@@ -458,8 +458,12 @@ try {
 
   const MARK_INTRO = "mark-intro-5c1f0a9e";
   const MARK_COMMENT = "mark-comment-8d37b2e4";
+const MARK_OPENED = "mark-opened-3b6e91d7";
   await run.check("E10 a marker in a topic's intro and in a comment is absent from the bytes of morndo.db and its WAL, and present in the views", async () => {
     await manager(`/topics/${TOPIC_A}`, { name: "Sample web app", intro: `Intro ${MARK_INTRO}.` }, 200);
+    // a topic opened with its intro (the route the Manager uses to open one), not only one renamed later
+    const opened = await manager("/topics", { name: "Sample notes", module: "dev", intro: `Opened with ${MARK_OPENED}.` }, 201);
+    assert((ok(await get(owner, `/topics/${opened.id}`), "the new topic").intro as string).includes(MARK_OPENED), "the opening intro is not in the topic view");
     const comment = ok(await act(owner, { type: "comment.create", page: { kind: "topic", id: TOPIC_A }, target: { kind: "item", item: { kind: "lane", id: laneId("builder"), label: "builder" } }, text: `Please look ${MARK_COMMENT}.` }), "comment.create");
     const id = comment.comment?.id as string;
     assert(id, "the comment has no id");
@@ -469,7 +473,7 @@ try {
     assert(files.length >= 1 && files.some(f => f.endsWith("morndo.db")), "the office's database is missing");
     const bytes = files.map(f => readFileSync(f));
     assert(bytes.some(b => b.includes(Buffer.from("Sample web app"))), "the control: a plain topic name is not found in the bytes, so the scan sees nothing");
-    for (const mark of [MARK_INTRO, MARK_COMMENT]) {
+    for (const mark of [MARK_INTRO, MARK_COMMENT, MARK_OPENED]) {
       assert(!bytes.some(b => b.includes(Buffer.from(mark))), `${mark} is in the bytes of ${files.join(" and ")}`);
     }
     const rows = new Database(join(office.home, "morndo.db"), { readonly: true });

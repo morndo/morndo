@@ -65,6 +65,18 @@ it("the Manager renames a topic and sets its icon and intro; the intro is sealed
   expect(JSON.stringify(row)).not.toContain(intro);
 });
 
+it("a topic the Manager opens with an intro keeps it sealed at rest", async () => {
+  const intro = "The introduction a topic is opened with.";
+  const made = await hub.post("/api/agent/topics", { name: "Web app", module: "dev", intro }, { authorization: `Bearer ${manager}` });
+  expect(made.status).toBe(201);
+  const cookie = await signedCookie(hub);
+  const got = await readCockpit(hub, "/api/cockpit/topics/web-app", cookie);
+  expect(got.body).toMatchObject({ intro });
+  const row = hub.store.db.prepare("SELECT intro FROM topics WHERE id = 'web-app'").get();
+  expect(row).toEqual({ intro: expect.stringMatching(/^s1\./) });
+  expect(JSON.stringify(row)).not.toContain(intro);
+});
+
 it("a gtm topic is kind topic and stays out of the dev sidebar", async () => {
   expect((await create("Sample launch", "gtm")).status).toBe(201);
   const cookie = await signedCookie(hub);
