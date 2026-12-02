@@ -57,4 +57,24 @@ import Testing
         for _ in 0..<300 where model.chatDocked { try? await Task.sleep(for: .milliseconds(10)) }
         #expect(!model.chatDocked, "once every change is answered, the panel follows what the hub has: floating")
     }
+
+    @Test func aKeptChoiceStaysWhenTheReadAfterItFails() async {
+        let (model, hub) = await started()
+        let before = workspaceReads(hub)
+        // The hub keeps the choice, but the workspace read that follows fails.
+        hub.fail(Path.workspace, HubFailure.unreachable("offline"))
+        model.setChatDocked(true)
+        for _ in 0..<200 where workspaceReads(hub) == before { try? await Task.sleep(for: .milliseconds(10)) }
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(workspaceReads(hub) > before, "the workspace is read again after the hub's answer")
+        #expect(model.chatDocked, "the choice the hub kept stays while its workspace cannot be read")
+        // The next read that succeeds hands the panel over to what the hub has: floating, as another device set it. An
+        // unreadable frame makes the app read everything again, the workspace too.
+        hub.reply(Path.workspace, "workspace")
+        await Task.detached { hub.emit(.unreadable) }.value
+        for _ in 0..<200 where model.chatDocked { try? await Task.sleep(for: .milliseconds(10)) }
+        #expect(!model.chatDocked, "the next read that succeeds hands over to the hub's mode")
+    }
+
+    private func workspaceReads(_ hub: MockHub) -> Int { hub.reads.filter { $0 == Path.workspace }.count }
 }
