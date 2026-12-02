@@ -685,20 +685,30 @@ async function main(): Promise<number> {
     : null;
   const commentsRead = commenter.ok ? await hubCall({ path: "/api/cockpit/comments?kind=manager", cookie: commenter.value.cookie }) : null;
   const sealedAfterComment = sealedRows(true);
+  // The comment's own rows, not a count across tables: other rows change meanwhile (a settled Manager delivery's text is
+  // blanked), so a total can stand still while this comment's text is sealed. Ids reach SQL only when they look like ids.
+  const rowId = (id: unknown): string | null => typeof id === "string" && /^[A-Za-z0-9_-]{1,100}$/.test(id) ? id : null;
+  const commentId = rowId((commentSent?.json as { comment?: { id?: unknown } } | null)?.comment?.id);
+  const commentText = (sealed: boolean): number => commentId === null ? -1
+    : Number(sqlite(HUB_DB, `SELECT count(*) FROM cockpit_comment_messages WHERE comment_id = '${commentId}' AND json_extract(body, '$.text') ${sealed ? "LIKE" : "NOT LIKE"} 's1.%'`));
+  const commentSealed = commentText(true);
+  const commentPlain = commentText(false);
   const commentHolders = filesHolding([HUB_DB, `${HUB_DB}-wal`], SEAL_MARKER);
   check("1-record-sealed-comment", commenter.ok && commentSent?.status === 200 && (commentSent.json as { ok?: unknown } | null)?.ok === true
-    && commentsRead !== null && commentsShow(commentsRead, SEAL_MARKER) && sealedAfterComment > sealedBefore && sealedRows(false) === plainBefore
+    && commentsRead !== null && commentsShow(commentsRead, SEAL_MARKER) && commentSealed >= 1 && commentPlain === 0 && sealedRows(false) === plainBefore
     && commentHolders.every(h => !h.found) && commentHolders[0]!.bytes > 0,
-    `the owner's comment to the Manager carrying ${SEAL_MARKER}: ${commenter.ok ? `the cockpit command answered ${commentSent?.status} ${(commentSent?.text ?? "").slice(0, 160)}` : `the device could NOT sign in (${commenter.why})`}; the comments view (${commentsRead?.status ?? "-"}) ${commentsRead !== null && commentsShow(commentsRead, SEAL_MARKER) ? "shows" : "does NOT show"} it; sealed text rows ${sealedBefore} -> ${sealedAfterComment}, plain text rows ${plainBefore} -> ${sealedRows(false)}; the marker is ${commentHolders.map(h => `${h.found ? "IN" : "absent from"} ${h.file.split("/").pop()} (${h.bytes} bytes)`).join(", ")}`);
+    `the owner's comment to the Manager carrying ${SEAL_MARKER}: ${commenter.ok ? `the cockpit command answered ${commentSent?.status} ${(commentSent?.text ?? "").slice(0, 160)}` : `the device could NOT sign in (${commenter.why})`}; the comments view (${commentsRead?.status ?? "-"}) ${commentsRead !== null && commentsShow(commentsRead, SEAL_MARKER) ? "shows" : "does NOT show"} it; comment ${commentId ?? "with no id"}: ${commentSealed} message(s) sealed, ${commentPlain} in plain text; sealed text rows in all ${sealedBefore} -> ${sealedAfterComment}, plain text rows ${plainBefore} -> ${sealedRows(false)}; the marker is ${commentHolders.map(h => `${h.found ? "IN" : "absent from"} ${h.file.split("/").pop()} (${h.bytes} bytes)`).join(", ")}`);
 
   const topicOpened = await hubCall({ path: "/api/agent/topics", bearer, body: topicBody("Drill topic", `An intro the Manager wrote after the update: ${TOPIC_MARKER}`) });
   const topicId = topicIdOf(topicOpened);
   const topicRead = topicId !== null && commenter.ok ? await hubCall({ path: `/api/cockpit/topics/${topicId}`, cookie: commenter.value.cookie }) : null;
   const sealedAfterTopic = sealedRows(true);
+  const topicRow = rowId(topicId);
+  const topicSealed = topicRow === null ? -1 : Number(sqlite(HUB_DB, `SELECT count(*) FROM topics WHERE id = '${topicRow}' AND intro LIKE 's1.%'`));
   const topicHolders = filesHolding([HUB_DB, `${HUB_DB}-wal`], TOPIC_MARKER);
-  check("1-record-sealed-topic", topicId !== null && topicRead?.status === 200 && topicRead.text.includes(TOPIC_MARKER) && sealedAfterTopic > sealedAfterComment
+  check("1-record-sealed-topic", topicId !== null && topicRead?.status === 200 && topicRead.text.includes(TOPIC_MARKER) && topicSealed === 1
     && sealedRows(false) === plainBefore && topicHolders.every(h => !h.found) && topicHolders[0]!.bytes > 0,
-    `the Manager's topic with an intro carrying ${TOPIC_MARKER}: the create answered ${topicOpened.status} (id ${topicId ?? "none"}); the topic view (${topicRead?.status ?? "-"}) ${topicRead?.text.includes(TOPIC_MARKER) ? "shows" : "does NOT show"} the intro; sealed text rows ${sealedAfterComment} -> ${sealedAfterTopic}, plain text rows ${sealedRows(false)}; the marker is ${topicHolders.map(h => `${h.found ? "IN" : "absent from"} ${h.file.split("/").pop()} (${h.bytes} bytes)`).join(", ")}. The seeded task's marker ${SEED_MARKER} is a board title, which phase 1 does not seal, so it is not asked to be absent`);
+    `the Manager's topic with an intro carrying ${TOPIC_MARKER}: the create answered ${topicOpened.status} (id ${topicId ?? "none"}); the topic view (${topicRead?.status ?? "-"}) ${topicRead?.text.includes(TOPIC_MARKER) ? "shows" : "does NOT show"} the intro; its row's intro is ${topicSealed === 1 ? "sealed" : "NOT sealed"}; sealed text rows in all ${sealedAfterComment} -> ${sealedAfterTopic}, plain text rows ${sealedRows(false)}; the marker is ${topicHolders.map(h => `${h.found ? "IN" : "absent from"} ${h.file.split("/").pop()} (${h.bytes} bytes)`).join(", ")}. The seeded task's marker ${SEED_MARKER} is a board title, which phase 1 does not seal, so it is not asked to be absent`);
   if (failed) { journals("1-seeded"); return finish(server); }
 
   // ---- 1s: the session story begins (S8). A session through the daemon's socket with the scripted CLI behind it: its
