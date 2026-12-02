@@ -373,6 +373,12 @@ final class AppModel {
         module = next
         store.set(next.rawValue, for: .module)
         palette = PaletteModel(hub: hub, module: next)
+        // Nothing of the other module's pages stays standing: a lane page, the Manager's session, the chat.
+        lane?.close()
+        lane = nil
+        closeManagerLane()
+        chatOpen = false
+        chat = ChatModel(hub: hub)
         topic = nil
         decision = nil
         page = .brief

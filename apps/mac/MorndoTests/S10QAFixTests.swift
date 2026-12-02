@@ -126,6 +126,23 @@ struct PlannedLaneWordsTests {
         #expect(model.page == .brief, "a switch lands on the module's brief")
     }
 
+    /// A lane page of the old module is not left standing under the new module's brief (the walk showed the lane under a
+    /// "Brief" breadcrumb).
+    @Test func switchingLeavesNoLanePageOfTheOldModule() async {
+        let hub = MockHub.gtm()
+        workspace(hub, module: "gtm")
+        hub.reply("/lanes/lane-orchard", fixture: "lane-session") { $0["id"] = "lane-orchard" }
+        let model = oneHub(hub)
+        await model.start()
+        model.navigate(to: .lane(Cockpit.LaneId("lane-orchard")))
+        try? await Task.sleep(for: .milliseconds(300))
+        #expect(model.lane != nil, "the lane page is open")
+        workspace(hub, module: "dev")
+        await model.switchModule(to: .dev)
+        #expect(model.lane == nil)
+        #expect(model.chatOpen == false)
+    }
+
     /// The hub moved the person (another client): the Mac follows, at the first read and at every module.changed.
     @Test func theMacTakesTheModuleTheHubHoldsForThePerson() async {
         let hub = MockHub.gtm()
