@@ -8,6 +8,7 @@ mod backoff;
 mod client;
 mod error;
 mod feed;
+mod link;
 mod pin;
 mod session_relay;
 mod socket;
@@ -21,6 +22,7 @@ pub use backoff::Backoff;
 pub use client::{HubClient, SheetPage};
 pub use error::HubError;
 pub use feed::{ConnectionState, FeedListener};
+pub use link::{LinkError, LinkSignIn, LinkSignedIn};
 pub use pin::HubPin;
 pub use session_relay::{SessionRelay, SessionRelayError, SessionRelayListener};
 

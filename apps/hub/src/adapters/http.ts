@@ -34,7 +34,7 @@ import { CockpitComments } from "../application/cockpit-comments.ts";
 import { SessionCommands } from "../application/session-commands.ts";
 import { SessionLanes } from "../application/session-lanes.ts";
 import { FleetClient } from "@morndo/fleet-client";
-import { commentItemSource, type CommentPage, type CommentPageView, type ErrorCode, type Event } from "@morndo/cockpit-api";
+import { commentItemSource, validate, type AppLinkCollect, type AppLinkRequest, type CommentPage, type CommentPageView, type ErrorCode, type Event } from "@morndo/cockpit-api";
 import { handleCockpit, writeCockpitError } from "./cockpit-routes.ts";
 import { relayCockpitSessions } from "./session-relay.ts";
 import type { PresenceService } from "../application/presence-service.ts";
@@ -81,11 +81,14 @@ import { RateLimiter, takeAll, type BucketConfig, type Taken } from "./rate-limi
 const COOKIE = "__Host-morndo";
 const DEVICE_REVOKE = /^\/api\/devices\/([\w-]{1,64})\/revoke$/;
 
+// A member answers a Mac's link request (S8b) with the same page as the owner; the handler refuses any other kind.
+const LINK_ANSWER = /^\/api\/link\/[0-9a-f-]{36}\/(details|approve|deny)$/;
+
 function memberWebRoute(method: string, path: string): boolean {
   if (method === "GET") return [
     "/api/me", "/api/devices", "/api/pair/app/options", "/api/pair/app/step-up/options",
-  ].includes(path);
-  return method === "POST" && (DEVICE_REVOKE.test(path) || [
+  ].includes(path) || LINK_ANSWER.exec(path)?.[1] === "details";
+  return method === "POST" && (DEVICE_REVOKE.test(path) || LINK_ANSWER.exec(path)?.[1] === "approve" || LINK_ANSWER.exec(path)?.[1] === "deny" || [
     "/api/logout", "/api/stepup/options", "/api/stepup/verify",
     "/api/pair/app/verify", "/api/pair/app/step-up/verify",
   ].includes(path));
@@ -321,11 +324,17 @@ export function startHttp(p: {
     agentCalls: new RateLimiter(limits.agentCalls, clock), agentRefusals: new RateLimiter(limits.agentRefusals, clock),
     transcriptions: new RateLimiter(limits.transcriptions, clock),
   };
-  // Who is asking, for the per-caller buckets: the proxy's identity header (the person on the private network), else the
-  // remote address. Never a header a caller could pick freely when the proxy doesn't set one: only the proxy's own.
-  const callerOf = (req: IncomingMessage) => {
+  const appLinkCancels = new RateLimiter(limits.linkPolls, clock);
+  // The proxy check and its consumers use the same verified login. Direct callers are identified by their address.
+  const proxyLogin = (req: IncomingMessage): string | null => {
+    if (!config.requireProxyIdentity) return null;
     const login = req.headers["tailscale-user-login"];
-    return typeof login === "string" && login ? `login:${login}` : `addr:${req.socket.remoteAddress ?? "?"}`;
+    if (typeof login !== "string" || !login || (config.principalLogin && login !== config.principalLogin)) return null;
+    return login;
+  };
+  const callerOf = (req: IncomingMessage) => {
+    const login = proxyLogin(req);
+    return login ? `login:${login}` : `addr:${req.socket.remoteAddress ?? "?"}`;
   };
   const microphone = () => p.transcription?.allowsMicrophone() ? "microphone=(self)" : "microphone=()";
   const flight = new Flight();
@@ -343,6 +352,7 @@ export function startHttp(p: {
   const refusesWhenHeld = (method: string, path: string) => {
     if (method === "GET" || method === "HEAD" || method === "OPTIONS") return false;
     if (path.endsWith("/revoke") || path.endsWith("/narrow")) return false;
+    if (path.startsWith("/api/cockpit/auth/link/") && path.endsWith("/cancel")) return false;
     // Every cockpit write is held: a command acts on nodes now, and an upload and a sign-in (the sheet's registration,
     // the token exchange, the link routes) create a file or a device. They answer 503 `unavailable` as an ApiError (the
     // catch below), and are counted in flight while they run. A step-up and a sign-out are not held: a sign-out is a
@@ -366,12 +376,7 @@ export function startHttp(p: {
     "Permissions-Policy": `camera=(), ${microphone()}, geolocation=(), payment=()`,
   });
 
-  const proxyOk = (req: IncomingMessage) => {
-    if (!config.requireProxyIdentity) return true;
-    const login = req.headers["tailscale-user-login"];
-    if (typeof login !== "string" || !login) return false;             // absent for tagged devices and Funnel
-    return !config.principalLogin || login === config.principalLogin;
-  };
+  const proxyOk = (req: IncomingMessage) => !config.requireProxyIdentity || proxyLogin(req) !== null;
   const originOk = (req: IncomingMessage) => req.headers.origin === config.origin;
   // A check the app makes on its own (a poll, not the principal acting) says so, and doesn't keep the Session from
   // going idle (AC5; review M3).
@@ -384,9 +389,9 @@ export function startHttp(p: {
     const raw = Array.isArray(header) ? header[0] ?? "" : header;
     return /^Bearer\s+(\S+)\s*$/i.exec(raw)?.[1] ?? "";
   };
-  const cockpitCaller = (req: IncomingMessage, use = req.headers["x-morndo-background"] !== "1") => {
+  const cockpitCaller = (req: IncomingMessage, use = req.headers["x-morndo-background"] !== "1", activateAppLink = true) => {
     const bearer = presentedBearer(req);
-    if (bearer !== undefined) return bearer ? access.authenticate(bearer, use) : null;
+    if (bearer !== undefined) return access.authenticate(bearer, use, activateAppLink);
     return access.authenticate(cookieValue(req, COOKIE), use);
   };
   // A session gets the full check. So does a request that never passed a proxy and whose socket is loopback.
@@ -495,6 +500,69 @@ export function startHttp(p: {
     });
   };
 
+  // The Mac asks to be signed in by a link (S8b, H23): no token, no passkey of its own. The answer is what it shows, a
+  // code and the address a signed-in device opens (the Mac appends `&k=`, its key for the identity proof, to the
+  // fragment). It is limited as a web device's request is, shares its three open places, and a hold holds it.
+  const startAppLink = async (req: IncomingMessage, res: ServerResponse) => {
+    if (new URL(req.url ?? "/", "http://hub").searchParams.has("as")) {
+      req.resume();
+      writeCockpitError(res, secureHeaders(), 400, "badRequest", "The hub does not act as someone else.");
+      return;
+    }
+    limited(takeAll([[buckets.linkRequests, callerOf(req)], [buckets.passkeyGlobal, "all"]]));
+    let body: unknown = null;
+    try { body = await readJson(req); }
+    catch (e) { if (!(e instanceof HttpError) || e.status === 413) throw e; }
+    const asked = validate<AppLinkRequest>("AppLinkRequest", body);
+    const device = asked.ok ? asked.value.deviceName.trim().slice(0, 40) : "";
+    if (!asked.ok || device.length === 0) {
+      writeCockpitError(res, secureHeaders(), 400, "badRequest", "The link sign-in needs the Mac's name.");
+      return;
+    }
+    const installId = (asked.value.installId ?? "").trim();
+    const started = access.requestLink(proxyLogin(req)?.slice(0, 200) ?? null, { device, installId: installId.length > 0 ? installId : null });
+    if ("refused" in started) {
+      writeCockpitError(res, secureHeaders(), 409, "limitReached", "Three sign-ins are waiting already. Finish or wait for one, then try again.");
+      return;
+    }
+    cockpitAnswer(res, {
+      linkId: started.requestId, secret: started.secret, code: started.code,
+      url: `${config.origin}/link#r=${started.requestId}`, expiresAt: new Date(started.expiresAt).toISOString(),
+    });
+  };
+  // The Mac's secret authorizes both collecting its approval and ending its request.
+  const answerAppLink = async (req: IncomingMessage, res: ServerResponse, id: string, cancel: boolean) => {
+    limited((cancel ? appLinkCancels : buckets.linkPolls).take(callerOf(req)));
+    if (new URL(req.url ?? "/", "http://hub").searchParams.has("as")) {
+      req.resume();
+      writeCockpitError(res, secureHeaders(), 400, "badRequest", "The hub does not act as someone else.");
+      return;
+    }
+    let body: unknown = null;
+    try { body = await readJson(req); }
+    catch (e) { if (!(e instanceof HttpError) || e.status === 413) throw e; }
+    const asked = validate<AppLinkCollect>("AppLinkCollect", body);
+    if (!asked.ok) {
+      writeCockpitError(res, secureHeaders(), 400, "badRequest", "Send the secret from the start of the link sign-in.");
+      return;
+    }
+    if (cancel) {
+      const ended = access.cancelLink(id, asked.value.secret, true);
+      if (!ended) writeCockpitError(res, secureHeaders(), 404, "notFound", "No link sign-in with that id and secret.");
+      else if ("refused" in ended) writeCockpitError(res, secureHeaders(), 409, "conflict", "This link sign-in has ended.");
+      else cockpitAnswer(res, { state: "cancelled", token: null });
+      return;
+    }
+    const got = access.collectAppLink(id, asked.value.secret);
+    if (!got) {
+      writeCockpitError(res, secureHeaders(), 404, "notFound", "No link sign-in with that id and secret.");   // unknown and a wrong secret look the same
+      return;
+    }
+    cockpitAnswer(res, got.state === "approved"
+      ? { state: "approved", token: got.token, ...(got.identity ? { identity: got.identity } : {}) }
+      : { state: got.state, token: null });
+  };
+
   // The one-time code is exchanged here and nowhere else. The token is written into this response and into no log.
   // A refusal spends the same bucket a guessed agent token spends. The bucket is looked at before the code is tried.
   const exchangeAppToken = async (req: IncomingMessage, res: ServerResponse) => {
@@ -536,7 +604,7 @@ export function startHttp(p: {
     const header = presentedBearer(req);
     const use = req.headers["x-morndo-background"] !== "1";
     const caller = header !== undefined
-      ? (header ? access.authenticate(header, use) : null)
+      ? access.authenticate(header, use, !requestUrl.searchParams.has("as"))
       : access.authenticate(cookieValue(req, COOKIE), use);
     if (!caller) {
       writeCockpitError(res, secureHeaders(), 401, "unauthorized", "Sign in again to open the cockpit.");
@@ -891,6 +959,9 @@ export function startHttp(p: {
       if (path === "/api/cockpit/identity" && method === "GET") return cockpitIdentity(req, res);
       if (path === "/api/cockpit/auth/sheet" && method === "POST") return registerAppSheet(req, res);
       if (path === "/api/cockpit/auth/token" && method === "POST") return exchangeAppToken(req, res);
+      if (path === "/api/cockpit/auth/link" && method === "POST") return startAppLink(req, res);
+      const appLink = method === "POST" ? /^\/api\/cockpit\/auth\/link\/([^/]{1,100})\/(collect|cancel)$/.exec(path) : null;
+      if (appLink) return answerAppLink(req, res, appLink[1] ?? "", appLink[2] === "cancel");
       if (path === "/api/cockpit/auth/step-up" && method === "POST") return startAppStepUp(req, res);
       if (path === "/api/cockpit/auth/sign-out" && method === "POST") return signOutApp(req, res);
       return handleCockpit(req, res, path, {
@@ -948,8 +1019,7 @@ export function startHttp(p: {
     // Phase E (AC11): a device not yet paired asks to be added, then asks with its own secret whether it was.
     if (path === "/api/link" && method === "POST") {
       limited(takeAll([[buckets.linkRequests, callerOf(req)], [buckets.passkeyGlobal, "all"]]));
-      const login = req.headers["tailscale-user-login"];
-      const r = access.requestLink(typeof login === "string" && login ? login.slice(0, 200) : null);
+      const r = access.requestLink(proxyLogin(req)?.slice(0, 200) ?? null);
       return "refused" in r ? json(res, 409, { error: r.refused }) : json(res, 200, r);
     }
     const link = /^\/api\/link\/([0-9a-f-]{36})(?:\/(details|approve|deny|cancel))?$/.exec(path);
@@ -1073,9 +1143,16 @@ export function startHttp(p: {
       const r = access.withdrawEndpointToken(a, added[1] ?? "");
       return r === "not_yours" ? json(res, 409, { error: r }) : json(res, 200, { withdrawn: r === "withdrawn" });
     }
+    // A member answers only a Mac's request: a web device's approval pairs as the owner (ADR-0049), so for a member any
+    // other request is as good as unknown. The page names the Mac and the person it would sign in, as the Devices list does.
+    if ((link?.[2] === "details" || link?.[2] === "approve" || link?.[2] === "deny") && a && a.person !== OWNER_ID && !access.isAppLink(link[1] ?? "")) {
+      return json(res, 404, { error: "unknown" });
+    }
     if (link?.[2] === "details" && method === "GET") {
       const r = access.linkDetails(link[1] ?? "");
-      return r ? json(res, 200, r) : json(res, 404, { error: "unknown" });
+      if (!r) return json(res, 404, { error: "unknown" });
+      const personName = a?.person === OWNER_ID ? principal.name : (a?.person ? p.store.person(a.person)?.name : undefined) ?? principal.name;
+      return json(res, 200, r.app ? { ...r, app: { ...r.app, personName } } : r);
     }
     if ((link?.[2] === "approve" || link?.[2] === "deny") && method === "POST") {
       const body = await readBody(req, LinkDecisionBody);
@@ -1431,7 +1508,7 @@ export function startHttp(p: {
         const method = req.method ?? "GET";
         const heldWrite = refusesWhenHeld(method, path);
         if (heldWrite && heldNow()) {
-          const caller = path.startsWith("/api/cockpit/") ? cockpitCaller(req, false)
+          const caller = path.startsWith("/api/cockpit/") ? cockpitCaller(req, false, false)
             : access.authenticate(cookieValue(req, COOKIE), false);
           if (caller && caller.person !== OWNER_ID && !path.startsWith("/api/cockpit/") && !memberWebRoute(method, path)) {
             throw new HttpError(403, "forbidden");
@@ -1784,7 +1861,7 @@ export function startHttp(p: {
       const bearer = presentedBearer(req);
       const use = req.headers["x-morndo-background"] !== "1";
       const secret = bearer !== undefined ? bearer : (cookieValue(req, COOKIE) ?? "");
-      const who = bearer !== undefined ? (bearer ? access.authenticate(bearer, use) : null) : access.authenticate(cookieValue(req, COOKIE), use);
+      const who = bearer !== undefined ? access.authenticate(bearer, use, !url.searchParams.has("as")) : access.authenticate(secret, use);
       if (!who) {
         const problem = JSON.stringify(cockpitProblem(401, "unauthorized", "Sign in again to open the cockpit."));
         socket.end(`HTTP/1.1 401 Unauthorized\r\ncontent-type: application/json\r\ncontent-length: ${Buffer.byteLength(problem)}\r\nconnection: close\r\n\r\n${problem}`);
@@ -1831,7 +1908,7 @@ export function startHttp(p: {
       const bearer = presentedBearer(req);
       const use = req.headers["x-morndo-background"] !== "1";
       const secret = bearer !== undefined ? bearer : (cookieValue(req, COOKIE) ?? "");
-      const who = secret ? access.authenticate(secret, use) : null;
+      const who = access.authenticate(secret, use, bearer !== undefined && !url.searchParams.has("as"));
       if (!who) return refuseCockpitUpgrade(socket, 401, "unauthorized", "Sign in again to open the cockpit.");
       if (url.searchParams.has("as")) return refuseCockpitUpgrade(socket, 400, "badRequest", "The hub has one principal and does not act as someone else.");
       if (bearer === undefined && req.headers.origin !== config.origin) return refuseCockpitUpgrade(socket, 403, "forbidden", "This request's Origin is not the hub.");
@@ -2132,6 +2209,8 @@ export function startHttp(p: {
   // socket is pinged, the terminal's and the desktop's too (ADR-0008, phase B): one that didn't answer the previous
   // ping is gone (a phone that slept, a dropped network) and is terminated rather than streamed into.
   const sweep = setInterval(() => {
+    try { p.store.expirePendingAppLinks(clock()); }
+    catch (error) { log.error("could not expire pending Mac links", error); }
     for (const c of conns) {
       if (!access.authenticate(c.cookie, false)) { c.ws.close(4401, "session ended"); continue; }
       if (!c.alive) { c.ws.terminate(); continue; }

@@ -138,6 +138,9 @@ const managerDeliveryRow = (r: ManagerDeliverySql, seals: Sealer): ManagerDelive
 });
 const OPEN_STATES = "('sending', 'queued', 'typed', 'held')";
 
+/** The Mac a link request signs in: its name, and its install id when it sent one. */
+export type LinkApp = { device: string; installId: string | null };
+
 const linkFrom = (r: Row): LinkRequest => ({
   id: r.id as string, secretHash: r.secret_hash as string, tokenSecretHash: r.token_secret_hash as string, code: r.code as string,
   createdAt: r.created_at as number, expiresAt: r.expires_at as number, state: r.state as LinkState,
@@ -740,24 +743,54 @@ CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF bo
 
   // Link requests (ADR-0008 phase E, AC11). `identity`: the hub identity the approving device had pinned, and its
   // proof (an HMAC under a key only the two devices saw), handed to the new device for its fingerprint check.
-  saveLink(r: LinkRequest, identity: { pinned: string; proof: string } | null = null) {
-    this.db.prepare(`INSERT INTO link_requests (id, secret_hash, token_secret_hash, code, created_at, expires_at, state, requester, token_id, decided_by, pinned, proof)
-      VALUES (@id, @secretHash, @tokenSecretHash, @code, @createdAt, @expiresAt, @state, @requester, @tokenId, @decidedBy, @pinned, @proof)
+  // `app`: the Mac that asked, by name and install id (S8b); a request without one is a web device's. It is set when
+  // the request is made and never changed by a later answer.
+  saveLink(r: LinkRequest, identity: { pinned: string; proof: string } | null = null, app: LinkApp | null = null) {
+    this.db.prepare(`INSERT INTO link_requests (id, secret_hash, token_secret_hash, code, created_at, expires_at, state, requester, token_id, decided_by, pinned, proof, app_device, install_id)
+      VALUES (@id, @secretHash, @tokenSecretHash, @code, @createdAt, @expiresAt, @state, @requester, @tokenId, @decidedBy, @pinned, @proof, @appDevice, @installId)
       ON CONFLICT(id) DO UPDATE SET state = excluded.state, token_id = excluded.token_id, decided_by = excluded.decided_by,
         pinned = COALESCE(excluded.pinned, link_requests.pinned), proof = COALESCE(excluded.proof, link_requests.proof)`)
-      .run({ ...r, requester: JSON.stringify(r.requester), pinned: identity?.pinned ?? null, proof: identity?.proof ?? null });
+      .run({
+        ...r, requester: JSON.stringify(r.requester), pinned: identity?.pinned ?? null, proof: identity?.proof ?? null,
+        appDevice: app?.device ?? null, installId: app?.installId ?? null,
+      });
   }
-  link(id: string): { request: LinkRequest; identity: { pinned: string; proof: string } | null } | null {
+  link(id: string): { request: LinkRequest; identity: { pinned: string; proof: string } | null; app: LinkApp | null } | null {
     const r = this.db.prepare("SELECT * FROM link_requests WHERE id = ?").get(id) as Row | undefined;
     if (!r) return null;
     const identity = typeof r.pinned === "string" && typeof r.proof === "string" ? { pinned: r.pinned, proof: r.proof } : null;
-    return { request: linkFrom(r), identity };
+    const app = typeof r.app_device === "string" ? { device: r.app_device, installId: typeof r.install_id === "string" ? r.install_id : null } : null;
+    return { request: linkFrom(r), identity, app };
   }
   openLinks(): LinkRequest[] {
     return (this.db.prepare("SELECT * FROM link_requests WHERE state = 'open'").all() as Row[]).map(linkFrom);
   }
   pruneLinks(before: number): number {
-    return this.db.prepare("DELETE FROM link_requests WHERE expires_at < ?").run(before).changes;
+    return this.transaction(() => {
+      const links = this.db.prepare("DELETE FROM link_requests WHERE expires_at < ?").run(before).changes;
+      this.db.prepare("DELETE FROM app_link_collections WHERE link_id NOT IN (SELECT id FROM link_requests)").run();
+      return links;
+    });
+  }
+
+  hasAppLinkCollection(id: string): boolean {
+    return this.db.prepare("SELECT 1 FROM app_link_collections WHERE link_id = ?").get(id) !== undefined;
+  }
+  saveAppLinkCollection(id: string, tokenHash: string, endpointId: string, until: number) {
+    this.db.prepare("INSERT INTO app_link_collections (link_id, token_hash, endpoint_id, pending_until) VALUES (?, ?, ?, ?)")
+      .run(id, tokenHash, endpointId, until);
+  }
+  pendingAppLink(tokenHash: string, now: number): { id: string; endpointId: string } | null {
+    const row = this.db.prepare("SELECT link_id, endpoint_id FROM app_link_collections WHERE token_hash = ? AND pending_until > ?")
+      .get(tokenHash, now) as Row | undefined;
+    return row ? { id: row.link_id as string, endpointId: row.endpoint_id as string } : null;
+  }
+  // Keep the collection marker so a lost, expired or consumed answer cannot be collected again.
+  clearPendingAppLink(id: string) {
+    this.db.prepare("UPDATE app_link_collections SET endpoint_id = NULL, pending_until = NULL WHERE link_id = ?").run(id);
+  }
+  expirePendingAppLinks(now: number) {
+    this.db.prepare("UPDATE app_link_collections SET endpoint_id = NULL, pending_until = NULL WHERE pending_until <= ?").run(now);
   }
 
   // Push subscriptions (ADR-0008 phase F, N4): at most one per Endpoint, as the browser gave it.

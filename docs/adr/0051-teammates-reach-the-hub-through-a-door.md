@@ -746,3 +746,31 @@ Libraries read on 2026-12-01, in the versions Cargo.lock holds: [D1] reqwest 0.1
 ("There is no semver stability on the internals of this method"); [D3] rustls 0.23.46 `ServerCertVerifier`; tokio-tungstenite
 0.30.0 `Connector::Rustls` and `connect_async_tls_with_config`, https://docs.rs/tokio-tungstenite/0.30.0/tokio_tungstenite/enum.Connector.html;
 rustls-platform-verifier 0.7.1 `Verifier::new`, https://docs.rs/rustls-platform-verifier/0.7.1/rustls_platform_verifier/struct.Verifier.html.
+
+### S8b: how the link sign-in is built (2026-12-02)
+
+The Mac starts a link request with `POST /api/cockpit/auth/link` (its name and install id, no token, limited per caller,
+the three open places shared with web devices, held while an update runs). The answer is a six-digit code and
+`<hub>/link#r=<id>`; the Mac appends `&k=<16 random bytes>` to that fragment for its QR. A signed-in device of the person
+opens the page, types the code and passes a passkey check from the last five minutes; it sends the fingerprint it pinned
+and an HMAC of it under `k`, which the hub stores beside the request (`pinned`, `proof`) and has never seen the key for.
+The page names the person it signs in and labels the name supplied by the Mac beside the code field. A member may
+answer a Mac's request only. Approval of a web device's request pairs it as the owner.
+
+The approval records the vouch. Collect (`POST /api/cockpit/auth/link/{id}/collect` with the request secret) returns an
+`AppToken` with a pending endpoint id, along with `AppLinkState.identity`. Later collections say `collected`. A wrong
+code ends the request and collect answers `denied`. The hub creates the app endpoint and session on the first bearer
+request within 60 seconds. It rechecks the approving device, the person and the six-device cap in the same transaction
+that replaces an earlier endpoint for that person's install id. The session needs its own passkey check for Commands
+(AC12). Migration 44 keeps the one-time collection and pending expiry in an additive table.
+
+The Mac can end its own request by posting its secret to `/api/cockpit/auth/link/{id}/cancel`, which returns the
+`cancelled` link state and immediately frees an open place. Ending a request also discards its pending collection.
+`LinkSignIn.cancel()` stops polling and waits for cancellation, and dropping the handle or the polling future stops
+polling and attempts cancellation in the background.
+
+The recovery flow uses platform TLS from the start and sends only the link credentials until approval. The core
+checks the HMAC under `k` and the hub's signed identity and TLS statement, including the version and key set rules
+when the vouched identity matches its existing pin (H52). A different vouched key replaces an old pin on a tokenless
+client. A client carrying an earlier bearer keeps that bearer's pin. The Mac installs the new pin alongside its new
+token and opens the cockpit with that pair.

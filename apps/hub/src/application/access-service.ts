@@ -8,7 +8,7 @@ import {
   type AccessPolicy, type Endpoint, type LinkRequest, type PairingRefusal, type Person, type Session, type SessionRefusal, type TokenProblem,
 } from "@morndo/domain";
 import { GrantTables } from "../adapters/grant-tables.ts";
-import type { Store } from "../adapters/store.ts";
+import type { LinkApp, Store } from "../adapters/store.ts";
 import type { Passkeys } from "../adapters/passkeys.ts";
 import type { RemovalJournal } from "../adapters/removal-journal.ts";
 import type { RevocationJournal } from "@morndo/service-kit";
@@ -27,7 +27,14 @@ const newCode = () => String(randomInt(0, 1_000_000)).padStart(6, "0");       //
 export const linkTokenSecret = (secret: string) => createHmac("sha256", secret).update("morndo-link-token").digest("base64url");
 
 // What the approving screen sees of a request: not its code, which it must type (amendment 11).
-export type LinkView = { createdAt: number; expiresAt: number; requester: { login: string | null }; state: LinkRequest["state"] };
+export type LinkView = { createdAt: number; expiresAt: number; requester: { login: string | null }; state: LinkRequest["state"]; app?: { deviceName: string } };
+/** What the Mac's collect answers (S8b): the state, and with `approved` the token once and the identity the approver vouched for. */
+export type AppCollected =
+  | { state: "waiting" | "denied" | "expired" | "cancelled" | "collected" }
+  | { state: "approved"; token: { token: string; endpointId: string; policy: AccessPolicy }; identity: { fingerprint: string; proof: string } | null };
+/** An approved link stays collectable this long past its own life, so an approval in its last seconds is not lost (as AC11's token's). */
+const LINK_COLLECT_GRACE_MS = 60_000;
+const APP_LINK_ACTIVATION_MS = 60_000;
 export type Collected = { state: "waiting" | "denied" | "expired" | "cancelled" | "mistyped" } | { state: "approved"; token: string; fingerprint: string | null; proof: string | null };
 // AC13: a device added from another (`by`, that one's name), told to every device until each has seen it.
 export type Linked = { name: string; at: number; by: string | null };
@@ -293,7 +300,7 @@ export class AccessService {
   }
 
   // AC11: a device asks to be added. Its secret goes back to it once and the hub keeps hashes.
-  requestLink(login: string | null): { requestId: string; secret: string; code: string; expiresAt: number } | { refused: "too_many" } {
+  requestLink(login: string | null, app: LinkApp | null = null): { requestId: string; secret: string; code: string; expiresAt: number } | { refused: "too_many" } {
     const secret = newSecret(), now = this.#now();
     return this.#store.transaction(() => {
       this.#expireLinks(now);
@@ -302,7 +309,7 @@ export class AccessService {
         open: this.#store.openLinks(), requester: { login }, now,
       });
       if (!r.ok) return { refused: r.error };
-      this.#store.saveLink(r.value.request);
+      this.#store.saveLink(r.value.request, null, app);
       this.#store.record(r.value.events);
       return { requestId: r.value.request.id, secret, code: r.value.request.code, expiresAt: r.value.request.expiresAt };
     });
@@ -323,7 +330,12 @@ export class AccessService {
     const found = this.#store.transaction(() => { this.#expireLinks(now); return this.#store.link(id); });
     if (!found) return null;
     const r = found.request;
-    return { createdAt: r.createdAt, expiresAt: r.expiresAt, requester: r.requester, state: r.state };
+    return { createdAt: r.createdAt, expiresAt: r.expiresAt, requester: r.requester, state: r.state, ...(found.app ? { app: { deviceName: found.app.device } } : {}) };
+  }
+
+  // Whether this request is a Mac's (S8b): a member may answer only those, since a web device's approval pairs as the owner.
+  isAppLink(id: string): boolean {
+    return this.#store.link(id)?.app != null;
   }
 
   // AC11: approve (with a fresh user verification) or deny, once. Approval issues the requester's pairing token, with
@@ -340,14 +352,19 @@ export class AccessService {
       const session = this.#store.session(a.session.id);
       if (!found) return { refused: "unknown" as const };
       if (!session) return { refused: "ended" as const };
+      // Check whether the person's devices have room for this Mac, allowing it to replace its own install.
+      // A Mac link issues no pairing token a web device could redeem.
+      const approverPerson = this.#store.endpoint(session.endpointId)?.personId ?? null;
+      const replacing = found.app?.installId ? this.#store.appsByInstall(found.app.installId).filter(app => (app.personId ?? null) === approverPerson).length : 0;
       const r = decideLink({
         request: found.request, approver: session, approve, typedCode, tokenId: pairingTokenId(randomUUID()),
-        activeEndpoints: this.#store.activeEndpointCount(), now, policy: this.policy(),
+        activeEndpoints: found.app ? this.#store.activeEndpointCount(approverPerson) - replacing : this.#store.activeEndpointCount(),
+        now, policy: this.policy(),
       });
       if (!r.ok) return { refused: r.error };
       this.#store.saveLink(r.value.request, r.value.outcome === "approved" ? identity : null);
-      if (r.value.token) this.#store.saveToken(r.value.token);
-      this.#store.record(r.value.events);
+      if (r.value.token && !found.app) this.#store.saveToken(r.value.token);
+      this.#store.record(found.app ? r.value.events.filter(event => event.type !== "PairingTokenIssued") : r.value.events);
       return r.value.outcome === "mistyped" ? { refused: "wrong_code" as const } : { ok: true as const };
     });
   }
@@ -365,15 +382,109 @@ export class AccessService {
     return { state: "approved", token: linkTokenSecret(secret), fingerprint: found.identity?.pinned ?? null, proof: found.identity?.proof ?? null };
   }
 
+  // The Mac asks with its secret (S8b). Unknown, a web device's request, or the wrong secret: null, the same answer for all.
+  // Collect issues a token once. Its hashed record reserves an endpoint id until the Mac accepts the identity
+  // and first presents the bearer. Neither the device list nor the previous install changes here.
+  collectAppLink(id: string, secret: string): AppCollected | null {
+    const now = this.#now();
+    return this.#store.transaction((): AppCollected | null => {
+      this.#expireLinks(now);
+      const found = this.#store.link(id);
+      if (!found?.app) return null;
+      const { request } = found;
+      const r = collectLink({ request, secretHash: hashSecret(secret), now });
+      if (!r.ok) {
+        if (r.error === "wrong_secret") return null;
+        return { state: r.error === "mistyped" ? "denied" : r.error };
+      }
+      // A pre-upgrade collection already made a session with this hash.
+      if (this.#store.hasAppLinkCollection(id) || this.#store.session(request.tokenSecretHash)) return { state: "collected" };
+      if (now > request.expiresAt + LINK_COLLECT_GRACE_MS || !this.#appLinkSource(request)) return { state: "expired" };
+      const endpoint = endpointId(randomUUID());
+      this.#store.saveAppLinkCollection(id, request.tokenSecretHash, endpoint, now + APP_LINK_ACTIVATION_MS);
+      return {
+        state: "approved", token: { token: linkTokenSecret(secret), endpointId: endpoint, policy: this.policy() },
+        identity: found.identity ? { fingerprint: found.identity.pinned, proof: found.identity.proof } : null,
+      };
+    }, "immediate");
+  }
+
+  #appLinkSource(request: LinkRequest): Endpoint | null {
+    const source = request.decidedBy ? this.#store.endpoint(request.decidedBy) : null;
+    return source && isActive(source) && source.kind !== "app"
+      && personMaySignIn(source.personId, this.#personState(source.personId)) ? source : null;
+  }
+
+  // Only bearer authentication can activate a Mac link. Recheck the approver and cap inside the same transaction
+  // that installs the session and replaces any earlier endpoint, so two requests cannot claim the last seat.
+  #activateAppLink(hash: string, now: number): PersonSession | null {
+    if (!this.#store.pendingAppLink(hash, now)) return null;
+    const revoked: string[] = [];
+    const done = this.#store.transaction(() => {
+      const pending = this.#store.pendingAppLink(hash, now);
+      if (!pending) return null;
+      this.#store.clearPendingAppLink(pending.id);
+      const found = this.#store.link(pending.id);
+      if (!found?.app || found.request.state !== "approved" || !found.request.tokenId) return null;
+      const { app, request } = found;
+      const source = this.#appLinkSource(request);
+      const tokenId = found.request.tokenId;
+      if (!source) return null;
+      const previous = app.installId ? this.#store.appsByInstall(app.installId).filter(old => old.personId === source.personId) : [];
+      if (this.#store.activeEndpointCount(source.personId) - previous.length >= MAX_ACTIVE_ENDPOINTS) return null;
+      const endpoint = endpointId(pending.endpointId);
+      const name = app.device;
+      const drafted: Endpoint = {
+        id: endpoint, name, kind: "app",
+        ...(source.personId === undefined ? {} : { personId: source.personId }),
+        credential: { ...source.credential },
+        pairedAt: now, pairedWith: tokenId, lastSeenAt: now, revokedAt: null,
+      };
+      const started = startSession({
+        endpoint: drafted, id: sessionId(hash),
+        proof: { kind: "pairing", tokenId, issuedBy: { kind: "endpoint", endpointId: source.id } }, now,
+        personState: this.#personState(source.personId),
+      });
+      if (!started.ok) return null;
+      for (const old of previous) this.#journal?.append({ kind: "endpoint", id: old.id, at: now });
+      for (const old of previous) if (this.#revokeStored(old.id, now)) revoked.push(old.id);
+      this.#store.saveEndpoint(started.value.endpoint);
+      if (app.installId) this.#store.setInstallId(endpoint, app.installId);
+      this.#store.saveSession(started.value.session);
+      this.#store.record(started.value.events);
+      if (source.personId === undefined) {
+        this.#store.record([{ type: "EndpointPaired", endpointId: endpoint, name, tokenId, issuedBy: { kind: "endpoint", endpointId: source.id }, at: now }]);
+      } else {
+        this.#store.record([{ type: "PersonPaired", personId: source.personId, endpointId: endpoint, name, tokenId, at: now }]);
+      }
+      return {
+        linked: source.personId === undefined ? { name, at: now, by: source.name } : null,
+        caller: { endpoint: started.value.endpoint, session: started.value.session, person: source.personId ?? OWNER_ID },
+      };
+    }, "immediate");
+    if (!done) return null;
+    for (const target of revoked) this.#onRevoked(target);
+    if (done.linked) this.#told(done.linked);
+    return done.caller;
+  }
+
   // "Cancel" on the device that asked: its own secret ends the request and frees its place (review L6). Unknown, or
   // the wrong secret: null.
-  cancelLink(id: string, secret: string): { ok: true } | { refused: "ended" } | null {
+  cancelLink(id: string, secret: string, appOnly = false): { ok: true } | { refused: "ended" } | null {
     const now = this.#now();
     return this.#store.transaction(() => {
       const found = this.#store.link(id);
-      if (!found) return null;
+      if (!found || (appOnly && !found.app)) return null;
       const r = cancelLink({ request: found.request, secretHash: hashSecret(secret), now });
-      if (!r.ok) return r.error === "wrong_secret" ? null : { refused: r.error };
+      if (!r.ok) {
+        if (r.error === "wrong_secret") return null;
+        if (appOnly && found.request.state === "cancelled") return { ok: true as const };
+        if (!appOnly || found.request.state !== "approved" || this.#store.session(found.request.tokenSecretHash)) return { refused: r.error };
+        this.#store.clearPendingAppLink(id);
+        this.#store.saveLink({ ...found.request, state: "cancelled" });
+        this.#store.record([{ type: "LinkCancelled", linkId: id, at: now }]);
+        return { ok: true as const };
+      }
       this.#store.saveLink(r.value.request);
       this.#store.record(r.value.events);
       return { ok: true as const };
@@ -522,11 +633,12 @@ export class AccessService {
 
   // Every request: the cookie's secret → a valid Session of an active Endpoint, or nothing. Only use by the principal
   // counts toward the idle limit (AC5); the hub's own periodic checks pass `use = false` and never touch the Session.
-  authenticate(cookieSecret: string | undefined, use = true): PersonSession | null {
-    if (!cookieSecret) return null;
-    const session = this.#store.session(hashSecret(cookieSecret));
-    if (!session) return null;
+  authenticate(secret: string | undefined, use = true, activateAppLink = false): PersonSession | null {
+    if (!secret) return null;
+    const hash = hashSecret(secret);
+    const session = this.#store.session(hash);
     const now = this.#now();
+    if (!session) return activateAppLink ? this.#activateAppLink(hash, now) : null;
     const policy = this.policy();
     if (sessionState(session, now, policy) !== "valid") return null;
     const endpoint = this.#store.endpoint(session.endpointId);

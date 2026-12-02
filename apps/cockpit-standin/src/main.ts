@@ -134,7 +134,7 @@ export async function start(
   let held = false;
   const heldWrite = (method: string, path: string) => method === "POST"
     && (path === `${BASE}/actions` || path === `${BASE}/uploads` || path === `${BASE}/auth/sheet` || path === `${BASE}/auth/token`
-      || path === `${BASE}/auth/link` || path.startsWith(`${BASE}/auth/link/`));
+      || path === `${BASE}/auth/link` || (path.startsWith(`${BASE}/auth/link/`) && !path.endsWith("/cancel")));
   const hubDate = () => new Date(Date.parse(now())).toUTCString();
   const refuseUpgrade = (socket: Duplex, problem: Problem["body"]) => {
     if (!validate("ApiError", problem).ok) { socket.destroy(); return; }

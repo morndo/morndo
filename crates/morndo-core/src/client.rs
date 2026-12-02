@@ -14,6 +14,7 @@ use crate::auth::{Bearer, HubAuthError, TokenExchange, TokenExchangeError};
 use crate::backoff::Backoff;
 use crate::error::HubError;
 use crate::feed::{FeedListener, Outbox, run_feed};
+use crate::link::{self, LinkSignIn};
 use crate::pin::{self, HubPin, IDENTITY_PATH, PinState, PinVerifier, Pinned};
 use crate::unavailable::{self, Attempt};
 use crate::{SessionRelay, SessionRelayListener, runtime};
@@ -29,8 +30,7 @@ pub(crate) struct Config {
     pub http: reqwest::Client,
     /// Everything that carries the token, a registration or a code: no redirect, HTTP/1.1, never retried.
     pub private_http: reqwest::Client,
-    /// The inner certificate check only, never with the token: the fetch of the newest statement after the pin refused
-    /// a TLS key (H52).
+    /// The inner certificate check only, never with a bearer: statement recovery (H52) and vouched link sign-in (H51).
     unpinned_http: reqwest::Client,
     /// The token-less sockets' TLS, with the same pinned check.
     pub socket_tls: Arc<rustls::ClientConfig>,
@@ -225,6 +225,57 @@ impl Config {
             }
             Err(mismatch) => Err(self.stopped(mismatch.pinned, mismatch.presented)),
         }
+    }
+
+    /// After a link sign-in's approval (S8b, H51): the hub proves its key, over the platform's check alone, and that key
+    /// must be the one the approving device vouched for. It then is this client's pin, in place of any other: a vouched
+    /// key is how a Mac recovers from a changed one. Another key stops, naming both.
+    pub(crate) async fn prove_vouched(
+        &self,
+        fingerprint: &str,
+        accept: impl FnOnce() -> bool,
+    ) -> Result<Option<Pinned>, HubError> {
+        let _turn = self.check.lock().await;
+        let (body, nonce) = self.ask_identity(&self.unpinned_http).await?;
+        let current = self.pin.current();
+        let same_identity = current
+            .as_ref()
+            .filter(|pin| pin.fingerprint == fingerprint);
+        match pin::check_answer(&body, &nonce, same_identity, &self.base.origin()) {
+            Ok(next) if next.fingerprint == fingerprint => {
+                if !accept() {
+                    return Ok(None);
+                }
+                // A client still holding a bearer for the previous key stays pinned to it. The caller installs
+                // the new pin alongside the new token on a fresh client.
+                let bearer = self.bearer.lock().expect("device token lock");
+                if current.is_none() || same_identity.is_some() || bearer.is_none() {
+                    self.pin.set(next.clone());
+                    self.verified.store(true, Ordering::Release);
+                } else {
+                    self.verified.store(false, Ordering::Release);
+                }
+                Ok(Some(next))
+            }
+            Ok(next) => Err(self.stopped(fingerprint.to_string(), next.fingerprint)),
+            Err(mismatch) => Err(self.stopped(fingerprint.to_string(), mismatch.presented)),
+        }
+    }
+
+    /// Link requests carry only the fresh link secret. Platform TLS lets a Mac ask for a new vouch even when its
+    /// old pin would refuse the handshake. The received bearer stays in memory until the vouch checks out.
+    pub(crate) async fn send_link(
+        &self,
+        path: &str,
+        body: String,
+        offset: Arc<AtomicI64>,
+    ) -> Result<Vec<u8>, HubError> {
+        let request = self
+            .unpinned_http
+            .post(self.url(path, true)?)
+            .header("content-type", "application/json")
+            .body(body);
+        HubClient::send(request, offset, None).await
     }
 
     fn stopped(&self, pinned: String, presented: String) -> HubError {
@@ -447,7 +498,7 @@ impl HubClient {
         Ok((status, body.to_vec()))
     }
 
-    async fn send(
+    pub(crate) async fn send(
         request: reqwest::RequestBuilder,
         offset: Arc<AtomicI64>,
         bearer: Option<Arc<Bearer>>,
@@ -759,6 +810,68 @@ impl HubClient {
             url: page.into(),
             expires_at: answer.expires_at,
         })
+    }
+
+    /// Starts a link sign-in (S8b): `POST /api/cockpit/auth/link` with the Mac's name and install id, no token. The
+    /// answer is the code to show and the hub's approve page; the QR address adds this request's fresh key (`k=`) to
+    /// its fragment, which no server sees, and a page that is not on the hub's own origin is refused.
+    pub async fn start_link(
+        &self,
+        device_name: String,
+        install_id: Option<String>,
+    ) -> Result<Arc<LinkSignIn>, HubError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Answer {
+            link_id: String,
+            secret: String,
+            code: String,
+            url: String,
+            expires_at: String,
+        }
+        let mut body = json!({ "deviceName": device_name });
+        if let Some(install_id) = install_id {
+            body["installId"] = json!(install_id);
+        }
+        let config = self.config.clone();
+        let offset = self.offset.clone();
+        // Build the handle on the core's runtime, so dropping the caller during start drops the handle
+        // and cancels any request the hub has already opened.
+        runtime()
+            .spawn(async move {
+                let answer = config
+                    .send_link("/api/cockpit/auth/link", body.to_string(), offset.clone())
+                    .await?;
+                let off_origin = || HubError::InvalidUrl {
+                    message: "the approve page is not on the hub's origin".into(),
+                };
+                let answer: Answer = serde_json::from_slice(&answer).map_err(|_| off_origin())?;
+                let mut page = Url::parse(&answer.url).map_err(|_| off_origin())?;
+                let fragment = page.fragment().unwrap_or_default().to_string();
+                if !matches!(page.scheme(), "http" | "https")
+                    || page.origin() != config.base.origin()
+                    || fragment.is_empty()
+                {
+                    return Err(off_origin());
+                }
+                let key = rand::random::<[u8; 16]>();
+                page.set_fragment(Some(&format!(
+                    "{fragment}&k={}",
+                    URL_SAFE_NO_PAD.encode(key)
+                )));
+                Ok(Arc::new(LinkSignIn::new(link::Inner {
+                    config,
+                    offset,
+                    id: answer.link_id,
+                    secret: answer.secret,
+                    key,
+                    code: answer.code,
+                    qr: page.into(),
+                    expires_at: answer.expires_at,
+                })))
+            })
+            .await
+            .map_err(joined)?
     }
 
     /// Installs the pin the app keeps for this hub. One that does not check (its own signature, fingerprint or origin)

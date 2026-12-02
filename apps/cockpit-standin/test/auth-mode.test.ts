@@ -4,7 +4,7 @@
 // and ask for a step-up on the next command, which the step-up page lets through. Since S8 (H50, H53) the Mac registers
 // its sheet first and the pair page takes only the flow; the stand-in proves a test identity, changes it on request,
 // and counts every request that carried a bearer.
-import { createHash, createPublicKey, randomBytes, verify } from "node:crypto";
+import { createHash, createHmac, createPublicKey, randomBytes, verify } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { validate } from "@morndo/cockpit-api";
@@ -304,5 +304,55 @@ describe("the stand-in's auth mode", () => {
       signOuts: 2,
       leaked: false,
     });
+  });
+
+  // S8b: the link sign-in. The approving device (the test control) vouches for the stand-in's identity under the key the
+  // Mac put in its QR's fragment; without that key it vouches for nothing.
+  it("signs in by link request: the address carries the request, approval vouches for the identity under k, the token comes once", async () => {
+    const base = await standin(true);
+    const post = (path: string, body: unknown) => call(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const start = await post("/api/cockpit/auth/link", { deviceName: "Fixture Mac", installId: "fixture-install-1" });
+    const link = start.json as { linkId: string; secret: string; url: string };
+    const key = randomBytes(16).toString("base64url");
+    const collect = () => post(`/api/cockpit/auth/link/${link.linkId}/collect`, { secret: link.secret });
+    const waiting = await collect();
+    const nonce = randomBytes(32).toString("base64url");
+    const proved = (await call(`${base}/api/cockpit/identity?nonce=${nonce}`)).json as { fingerprint: string };
+    const approve = await post("/__auth/link-approve", { k: key });
+    const approved = await collect();
+    const again = await collect();
+    const body = approved.json as { token: { token: string } | null; identity?: { fingerprint: string; proof: string } };
+    const unvouched = await post("/api/cockpit/auth/link", { deviceName: "Fixture Mac" });
+    const other = unvouched.json as { linkId: string; secret: string };
+    await post("/__auth/link-approve", {});
+    const bare = await post(`/api/cockpit/auth/link/${other.linkId}/collect`, { secret: other.secret });
+    expect({
+      url: link.url, contract: [validate("AppLink", start.json).ok, validate("AppLinkState", approved.json).ok],
+      waiting: waiting.json, approve: approve.status,
+      identity: body.identity,
+      works: (await call(`${base}/api/cockpit/brief`, { headers: bearer(body.token?.token ?? "") })).status,
+      again: again.json,
+      bare: (bare.json as { identity?: unknown }).identity ?? null,
+    }, "the approval vouches under k").toEqual({
+      url: `${base}/link#r=${link.linkId}`, contract: [true, true],
+      waiting: { state: "waiting", token: null }, approve: 200,
+      identity: { fingerprint: proved.fingerprint, proof: createHmac("sha256", Buffer.from(key, "base64url")).update(proved.fingerprint).digest("base64url") },
+      works: 200,
+      again: { state: "collected", token: null },
+      bare: null,
+    });
+  });
+
+  it("cancels a Mac link with its own secret, even while held", async () => {
+    const base = await standin(true);
+    const post = (path: string, body: unknown) => call(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const start = await post("/api/cockpit/auth/link", { deviceName: "Fixture Mac" });
+    const link = start.json as { linkId: string; secret: string };
+    const path = `/api/cockpit/auth/link/${link.linkId}`;
+    expect((await post(`${path}/cancel`, { secret: "wrong-secret" })).status).toBe(404);
+    await post("/__hold", {});
+    expect((await post(`${path}/cancel`, { secret: link.secret })).json).toEqual({ state: "cancelled", token: null });
+    await call(`${base}/__hold`, { method: "DELETE" });
+    expect((await post(`${path}/collect`, { secret: link.secret })).json).toEqual({ state: "cancelled", token: null });
   });
 });
