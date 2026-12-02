@@ -818,7 +818,7 @@ export function startHttp(p: {
       const lane = lanes[0];
       if (!lane) throw new HttpError(404, "No lane with that name.");
       if (lanes.length > 1 || observation.conflicted(lane.id)) throw new HttpError(409, "More than one lane has that name.");
-      const result = work.place(lane, topicId, manager, laneLead(observation.sessionOf(lane.id), principal.name));
+      const result = work.place(lane, topicId, manager, laneLead(observation.sessionOf(lane.id), ownerToOthers));
       if (!result.ok) throw new HttpError(result.status, result.detail);
       if (result.changed) cockpitFeed.publish(placementEvents(cockpitLaneId(lane.id), topicId, result), { actor: OWNER_ID, audience: event => rights.audience(event) });
       return json(res, 200, { id: topicId });
@@ -1560,6 +1560,9 @@ export function startHttp(p: {
   type CockpitConn = { ws: WebSocket; endpointId: string; person: string; alive: boolean; stop: () => void };
   const cockpitConns = new Set<CockpitConn>();
   const principal = owner(principalName(config.officeName));
+  // The owner as everyone else reads them: the office name, or "Morndo" when none is set, never "You" (that is only the reader
+  // themself). It is what the views, a lane's lead and the history lines the owner makes carry.
+  const ownerToOthers = officeNameOf(config.officeName, "Morndo");
   const selfActor = (personId: string) => {
     if (personId === OWNER_ID) return principal;
     const person = p.store.person(personId);
@@ -1588,7 +1591,7 @@ export function startHttp(p: {
     store: p.store, now: clock, laneTitle: id => cockpitLaneView(id)?.title ?? null, decisionsOpen: () => decisionsView().open, rights,
   });
   const officeViews = workViews({
-    work, prefs: cockpitPrefs, rights, people: id => p.store.person(id), ownerName: principal.name, managerWindow: config.managerWindow,
+    work, prefs: cockpitPrefs, rights, people: id => p.store.person(id), ownerName: ownerToOthers, managerWindow: config.managerWindow,
     roster: () => observation.snapshot().workers, sessionOf: id => observation.sessionOf(id),
     laneOf: id => cockpitLane(id)?.entry ?? null,
     conflicted: id => observation.conflicted(id),
@@ -1608,7 +1611,7 @@ export function startHttp(p: {
   }, 1000).unref();
   let recordKeyAlerted = false;
   const stopLaneTasks = p.board ? watchLaneTasks({
-    board: p.board.service, work, ownerName: principal.name,
+    board: p.board.service, work, ownerName: ownerToOthers,
     namedLane: name => {
       const lanes = observation.snapshot().workers.filter(lane => lane.name === name);
       const lane = lanes.length === 1 ? lanes[0] : null;
@@ -1628,7 +1631,7 @@ export function startHttp(p: {
     const lane = cockpitLane(id);
     if (!lane) return null;
     const record = officeViews.placeable(lane.entry) ? work.lanes.view(lane.entry) : undefined;
-    return laneView(lane.entry, principal.name, lane.session, {
+    return laneView(lane.entry, ownerToOthers, lane.session, {
       topicId: record?.topicId ?? null, manager: lane.entry.name === config.managerWindow, ...(record && { record }), people: personId => p.store.person(personId), viewer,
     });
   }
@@ -1683,7 +1686,7 @@ export function startHttp(p: {
       if (!lane || observation.conflicted(lane.entry.id)) return;
       if (lane.session?.engine === "pty") return override ? undefined : managerDestination;
       if (lane.entry.name === config.managerWindow) return managerDestination;
-      const lead = laneView(lane.entry, principal.name, lane.session).lead;
+      const lead = laneView(lane.entry, ownerToOthers, lane.session).lead;
       const name = lead.kind === "agent" ? lead.name : lane.entry.name;
       return { actor: { ...lead, id, kind: "agent", name, shortName: name }, worker: { id: lane.entry.id, name: lane.entry.name } };
     },
@@ -1764,7 +1767,7 @@ export function startHttp(p: {
   // What the owner does with topic access, and what an invitee does to join (S9). The invitation's link is the pairing page with
   // the secret in the fragment, which a browser never sends to the hub, and the hub's fingerprint for the app to check.
   const topicAccess = new TopicAccess({
-    store: p.store, work, door: access, now: clock, ownerName: () => principal.name, ownerNameToOthers: () => officeNameOf(config.officeName, "Morndo"),
+    store: p.store, work, door: access, now: clock, ownerName: () => ownerToOthers, ownerNameToOthers: () => ownerToOthers,
     link: secret => `${config.origin}/pair#t=${secret}&f=${identity.fingerprint}&i=1`,
   });
   // The cockpit's one command pipeline (ADR-0048): the answers it keeps are swept every hour, and past their day on each command.
@@ -1772,9 +1775,9 @@ export function startHttp(p: {
     store: p.store, now: clock, sessions: sessionCommands, comments, feed: cockpitFeed, prefs: cockpitPrefs, work, rights, access: topicAccess,
     lane: id => {
       const lane = cockpitLane(id);
-      return lane ? { identity: lane.entry, lead: laneLead(lane.session, principal.name), placeable: officeViews.placeable(lane.entry) } : null;
+      return lane ? { identity: lane.entry, lead: laneLead(lane.session, ownerToOthers), placeable: officeViews.placeable(lane.entry) } : null;
     },
-    held: heldNow, begin: item => flight.begin(item), ownerName: () => principal.name,
+    held: heldNow, begin: item => flight.begin(item), ownerName: () => ownerToOthers,
     mayAct: caller => mayCommand(caller.session, clock(), access.policy()),
     log: line => log.info(line),
     commentsReady: () => {

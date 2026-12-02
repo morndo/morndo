@@ -185,7 +185,9 @@ function one(
   if (head === "brief") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for the brief.");
     // Decisions are the owner's until their own slice (H24): a member's brief has nothing waiting.
-    return send(res, http.headers, 200, briefView(reader.kind === "owner" ? openAskCount(http.asks()) : 0, http.now()));
+    // Nothing waits for a member, and the owner's longer line sends them to the web, which a member's gate refuses.
+    const view = briefView(reader.kind === "owner" ? openAskCount(http.asks()) : 0, http.now());
+    return send(res, http.headers, 200, reader.kind === "owner" ? view : { ...view, lede: "Nothing waits for you." });
   }
   if (head === "decisions") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for decisions.");
