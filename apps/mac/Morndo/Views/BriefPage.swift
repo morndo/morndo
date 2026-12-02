@@ -25,17 +25,27 @@ struct BriefPage: View {
         VStack(spacing: 0) {
             // The picture, between the date and the time set in vertical rails: the picture is 940 points at most and
             // each rail stands in the middle of the room left beside it, 72 points at least (`.sheet`).
-            HStack(alignment: .center, spacing: 0) {
-                Rail(text: (Clock.dayMonthYear(view.at) ?? "").uppercased(), flipped: true)
-                    .frame(minWidth: 72, maxWidth: .infinity)
-                Hero(view: view, model: model)
-                    .frame(maxWidth: 940)
-                    .layoutPriority(1)
-                Rail(text: Clock.twelveHour(view.at) ?? "", flipped: false)
-                    .frame(minWidth: 72, maxWidth: .infinity)
+            if BriefModel.hasPicture(view) {
+                HStack(alignment: .center, spacing: 0) {
+                    Rail(text: (Clock.dayMonthYear(view.at) ?? "").uppercased(), flipped: true)
+                        .frame(minWidth: 72, maxWidth: .infinity)
+                    Hero(view: view, model: model)
+                        .frame(maxWidth: 940)
+                        .layoutPriority(1)
+                    Rail(text: Clock.twelveHour(view.at) ?? "", flipped: false)
+                        .frame(minWidth: 72, maxWidth: .infinity)
+                }
+                .padding(.top, 14)
+                .landmark("brief.masthead", label: "\(view.title), \(Clock.dayMonthYear(view.at) ?? "") \(Clock.twelveHour(view.at) ?? "")\(view.edition.map { ", edition \($0.used) of \($0.of)" } ?? "")")
+            } else {
+                // A hub with no picture for the day (phase 1): the day's name is the head, and no empty frame stands in.
+                column {
+                    PageTitle(text: Clock.longDay(view.at) ?? "Today")
+                        .padding(.top, Tokens.Space.sp8)
+                        .accessibilityIdentifier("brief.day")
+                }
+                .landmark("brief.masthead", label: Clock.longDay(view.at) ?? "Today")
             }
-            .padding(.top, 14)
-            .landmark("brief.masthead", label: "\(view.title), \(Clock.dayMonthYear(view.at) ?? "") \(Clock.twelveHour(view.at) ?? "")\(view.edition.map { ", edition \($0.used) of \($0.of)" } ?? "")")
 
             column {
                 under(view)
@@ -88,27 +98,31 @@ struct BriefPage: View {
                     .frame(maxWidth: 430, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("brief.lede")
-                HStack(spacing: 6) {
-                    IconView(name: "sun", size: 13)
-                    Text("Next brief at \(Clock.hourMinute(view.nextBriefAt) ?? ""). \(view.cadence)")
-                        .font(Fonts.sans(Tokens.FontSize.fsSm))
+                if let next = BriefModel.nextBriefLine(view) {
+                    HStack(spacing: 6) {
+                        IconView(name: "sun", size: 13)
+                        Text(next)
+                            .font(Fonts.sans(Tokens.FontSize.fsSm))
+                    }
+                    .foregroundStyle(Palette.muted)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("brief.next")
                 }
-                .foregroundStyle(Palette.muted)
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("brief.next")
             }
             Spacer(minLength: 12)
             // The caption: the picture's title, then the hub's credit ("Generated for Morndo, in the manner of ..."),
             // which wraps in the 300-point column as the mock-up's does.
-            VStack(alignment: .trailing, spacing: Styles.credit.lineSpacing) {
-                Text(view.artwork.title)
-                Text(view.artwork.credit)
+            if BriefModel.hasPicture(view) {
+                VStack(alignment: .trailing, spacing: Styles.credit.lineSpacing) {
+                    Text(view.artwork.title)
+                    Text(view.artwork.credit)
+                }
+                .style(Styles.credit)
+                .multilineTextAlignment(.trailing)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: 300, alignment: .trailing)
+                .accessibilityHidden(true)
             }
-            .style(Styles.credit)
-            .multilineTextAlignment(.trailing)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: 300, alignment: .trailing)
-            .accessibilityHidden(true)
         }
         .padding(.top, 12)
         .padding(.horizontal, 2)

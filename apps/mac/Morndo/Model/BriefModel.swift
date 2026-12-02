@@ -32,6 +32,16 @@ final class BriefModel {
     }
 
     var lede: String { view?.lede ?? "" }
+
+    /// Whether the hub sent a picture for the day.
+    static func hasPicture(_ view: Cockpit.BriefView) -> Bool { !view.artwork.src.isEmpty }
+
+    /// "Next brief at 06:32. Three a day.", or nil when the hub sent no next time (it has no brief clock in phase 1: its
+    /// next time is this moment and it names no cadence).
+    static func nextBriefLine(_ view: Cockpit.BriefView) -> String? {
+        guard view.nextBriefAt != view.at || !view.cadence.isEmpty else { return nil }
+        return "Next brief at \(Clock.hourMinute(view.nextBriefAt) ?? ""). \(view.cadence)".trimmingCharacters(in: .whitespaces)
+    }
     var openCount: Int { Int(view?.openCount ?? 0) }
 
     /// "4 open · about 10 minutes", or the all-clear.

@@ -43,7 +43,9 @@ enum FeedRouter {
         case .pinsChanged, .membersChanged, .accessChanged, .handoverChanged: .sidebar
         case .skillsChanged: .skills
         case .guardrailBreached: [.topic, .skills]
-        case .moduleChanged, .decisionRightChanged, .decisionRightLimitReached: .settings
+        // A module change is the caller's own: the workspace names the module, and the sidebar, the brief and the pages follow it.
+        case .moduleChanged: .all
+        case .decisionRightChanged, .decisionRightLimitReached: .settings
         case .forecastScored, .reportChanged, .runChanged, .checkRecorded, .resourceChanged, .scheduleChanged: .topic
         case .messagePosted, .threadChanged: .thread
         // A comment's page reads its comments again (the app reads only the page in front's: `AppModel.handle`).

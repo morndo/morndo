@@ -330,7 +330,61 @@ final class AppModel {
     func switchModule(to next: Module) async {
         guard next != module, availableModules.contains(next) else { return }
         dismissLinkNotice()
-        await activateModule(next)
+        if servesBothModules { await switchOnTheHub(to: next) } else { await activateModule(next) }
+    }
+
+    /// One hub serves both modules (the usual setup): the two addresses name the same hub. The module is the caller's own
+    /// at the hub (`module.switch`), so the hub's answer decides it and the Mac follows. A module with an address of its
+    /// own is a hub of its own, and a switch changes hubs.
+    private var servesBothModules: Bool {
+        guard let gtm = url(for: .gtm), let dev = url(for: .dev), let gtmOrigin = HubOrigin(gtm), let devOrigin = HubOrigin(dev) else { return false }
+        // The same origin and the same path: two paths on one origin are two hubs behind one address.
+        func path(_ url: URL) -> String { url.path.split(separator: "/").joined(separator: "/") }
+        return gtmOrigin == devOrigin && path(gtm) == path(dev)
+    }
+
+    private func switchOnTheHub(to next: Module) async {
+        let session = self.session
+        do {
+            try await hub.send(.moduleSwitch(.init(moduleId: next == .dev ? .dev : .gtm)))
+        } catch {
+            return
+        }
+        guard self.session == session else { return }
+        takeModule(next)
+        await refresh(.all)
+    }
+
+    /// The Mac's module becomes the one the hub holds for this person, so the header, the sidebar and Settings agree.
+    private func adoptHubModule() {
+        guard servesBothModules, let id = workspace?.module.id else { return }
+        let held: Module
+        switch id {
+        case .gtm: held = .gtm
+        case .dev: held = .dev
+        case .unknown: return
+        }
+        if held != module { takeModule(held) }
+    }
+
+    /// Moves to another module of the same hub: its brief first, nothing of the other module's pages kept.
+    private func takeModule(_ next: Module) {
+        guard next != module else { return }
+        module = next
+        store.set(next.rawValue, for: .module)
+        palette = PaletteModel(hub: hub, module: next)
+        // Nothing of the other module's pages stays standing: a lane page, the Manager's session, the chat.
+        lane?.close()
+        lane = nil
+        closeManagerLane()
+        chatOpen = false
+        chat = ChatModel(hub: hub)
+        topic = nil
+        decision = nil
+        page = .brief
+        history = [.brief]
+        cursor = 0
+        paletteOpen = false
     }
 
     private func activateModule(_ next: Module) async {
@@ -653,6 +707,7 @@ final class AppModel {
             guard self.session == session else { return }
             workspace = next
             workspaceReadFailure = nil
+            adoptHubModule()
             if themeSends == 0, themeHere != nil { themeHere = nil; showTheme() }
             if chatDocked && !chatOpen {
                 chat.open(page)

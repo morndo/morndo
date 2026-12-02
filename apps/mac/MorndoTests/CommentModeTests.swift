@@ -51,7 +51,9 @@ struct CommentAnchorTests {
         let spots = CommentAnchors.spots(web)
         #expect(spots.map(\.key) == [
             "section.stuck", "item.check.check-1", "item.check.check-2", "item.check.check-3", "item.check.check-4", "item.check.check-5",
-            "section.crew", "section.tasks",
+            "section.crew",
+            "item.lane.red-main", "item.lane.new-sign-in", "item.lane.shipment-filters", "item.lane.upgrade-node-24", "item.lane.dependency-updates",
+            "section.tasks",
             "item.task.red-main", "item.task.new-sign-in", "item.task.shipment-filters", "item.task.upgrade-node-24", "item.task.dependency-updates",
         ])
         #expect(spots.first { $0.key == "section.stuck" }?.name == "Main is red and needs your call")
