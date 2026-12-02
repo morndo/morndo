@@ -336,7 +336,7 @@ export class CockpitComments {
     const row: CommentRow = {
       id: comment.id, body: sealHead(JSON.stringify(comment), comment.id, this.#options.store.seals), resolved: 0, words_changed: 0,
       worker_id: recipient.worker?.id ?? null, worker_name: recipient.worker?.name ?? null,
-      source_hash: source === undefined ? null : hash(source),
+      source_hash: source === undefined ? null : this.#digest(source),
     };
     this.#options.store.db.prepare(`
       INSERT INTO cockpit_comments (id, page_key, body, worker_id, worker_name, source_hash, sealed)
@@ -364,10 +364,27 @@ export class CockpitComments {
     };
   }
 
+  /** The digest kept of the field the words came from: keyed by the record key (a plain hash of short sealed text can be guessed),
+   * tagged `k1:` with the key's id so it still checks after the keyring changes. */
+  #digest(text: string): string {
+    const seals = this.#options.store.seals;
+    const keyId = seals.hmacKeyId;
+    return `k1:${keyId}:${seals.hmacUnder(keyId, text, "comment-source")}`;
+  }
+
+  /** Whether `text` is what `stored` digests. A row from before the keyed digest holds a plain sha256; one whose key this hub
+   * no longer has cannot be told, so it reads as unchanged. */
+  #sameSource(text: string, stored: string): boolean {
+    if (!stored.startsWith("k1:")) return hash(text) === stored;
+    const [, keyId = "", mac = ""] = stored.split(":");
+    try { return sameDigest(this.#options.store.seals.hmacUnder(keyId, text, "comment-source"), mac); }
+    catch { return true; }
+  }
+
   #wordsChanged(comment: StoredComment, sourceHash: string | null): boolean {
     if (comment.target.kind !== "words" || this.#options.anchorsReady?.() === false) return false;
     const source = commentWordsText(this.#options.page(comment.page), comment.target);
-    if (sourceHash !== null) return source === undefined || hash(source) !== sourceHash;
+    if (sourceHash !== null) return source === undefined || !this.#sameSource(source, sourceHash);
     const { start, end, quote } = comment.target.words;
     return source !== undefined && source.slice(start, end) !== quote;
   }

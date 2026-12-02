@@ -679,23 +679,27 @@ CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF bo
     this.db.prepare(`INSERT INTO invitations (id, person_id, token_id, code_hash, topic_id, invited_at)
       VALUES (@id, @personId, @tokenId, @codeHash, @topicId, @invitedAt)`).run(invitation);
   }
+  // A person who has paired a device (the audit's PersonPaired, which retention keeps) needs no link: their invitation never lapses,
+  // whichever invitation it is, and the token row may be gone too (retention deletes a used token after 30 days).
+  static readonly #PAIRED = "EXISTS (SELECT 1 FROM audit a WHERE a.type = 'PersonPaired' AND json_extract(a.body, '$.personId') = i.person_id)";
   pendingInvitations(now: number): Pick<StoredInvitation, "id" | "personId" | "topicId" | "invitedAt">[] {
     return this.db.prepare(`SELECT i.id, i.person_id AS personId, i.topic_id AS topicId, i.invited_at AS invitedAt
       FROM invitations i JOIN people p ON p.id = i.person_id LEFT JOIN pairing_tokens t ON t.id = i.token_id
-      WHERE i.withdrawn_at IS NULL AND p.state = 'invited' AND ((t.expires_at > t.issued_at AND t.expires_at > ?) OR t.redeemed_at IS NOT NULL)
+      WHERE i.withdrawn_at IS NULL AND p.state = 'invited'
+        AND (t.id IS NULL OR t.redeemed_at IS NOT NULL OR ${Store.#PAIRED} OR (t.expires_at > t.issued_at AND t.expires_at > ?))
       ORDER BY i.invited_at, i.id`).all(now) as StoredInvitation[];
   }
   /**
    * One person's invitations that can still be accepted: not withdrawn, the person still invited. While the link is unused it must
-   * be neither lapsed nor withdrawn, and `expiresAt` is when it lapses. Once the link has paired a device the invitation does not
-   * lapse, and the token row may be gone (retention deletes a used token after 30 days), so the list never reads it then: no `expiresAt`.
+   * be neither lapsed nor withdrawn, and `expiresAt` is when it lapses. Once the person has paired a device the invitation does not
+   * lapse, and the token row may be gone, so the list never reads it then: no `expiresAt`. The owner's list (`pendingInvitations`) is the same set.
    */
   pendingInvitationsOf(personId: string, now: number): (Pick<StoredInvitation, "id" | "topicId" | "invitedAt"> & { expiresAt: number | null })[] {
     const rows = this.db.prepare(`SELECT i.id, i.topic_id AS topicId, i.invited_at AS invitedAt,
-        CASE WHEN t.id IS NOT NULL AND t.redeemed_at IS NULL THEN t.expires_at END AS expiresAt
+        CASE WHEN t.id IS NOT NULL AND t.redeemed_at IS NULL AND NOT ${Store.#PAIRED} THEN t.expires_at END AS expiresAt
       FROM invitations i JOIN people p ON p.id = i.person_id LEFT JOIN pairing_tokens t ON t.id = i.token_id
       WHERE i.person_id = ? AND i.withdrawn_at IS NULL AND p.state = 'invited'
-        AND (t.id IS NULL OR t.redeemed_at IS NOT NULL OR (t.expires_at > t.issued_at AND t.expires_at > ?))
+        AND (t.id IS NULL OR t.redeemed_at IS NOT NULL OR ${Store.#PAIRED} OR (t.expires_at > t.issued_at AND t.expires_at > ?))
       ORDER BY i.invited_at, i.id`).all(personId, now) as (Pick<StoredInvitation, "id" | "topicId" | "invitedAt"> & { expiresAt: number | null })[];
     return rows;
   }
