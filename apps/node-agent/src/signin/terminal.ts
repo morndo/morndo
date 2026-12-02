@@ -18,6 +18,7 @@ function execWithInput(file: string, args: readonly string[], input: string, spa
     child.stdout.on("data", (chunk: string) => { stdout += chunk; });
     child.stderr.on("data", (chunk: string) => { stderr += chunk; });
     child.on("error", reject);
+    child.stdin.on("error", reject);
     child.on("close", (code, signal) => {
       if (code === 0) resolve({ stdout, stderr });
       else {
@@ -51,11 +52,19 @@ export function tmuxTerminal(socket: string, run: ExecFn = defaultRun, spawnFn: 
 
   return {
     async open(id, command) {
-      await tmux([
+      const args = [
         "new-session", "-d", "-s", tmuxLiteral(id), "-x", "250", "-y", "50",
         ...command,
         ";", "set-option", "-t", tmuxLiteral(id), "remain-on-exit", "on",
-      ]);
+      ];
+      try {
+        await tmux(args);
+      } catch (error) {
+        const failure = error as { code?: unknown; stderr?: unknown } | null;
+        if (failure?.code !== 1 || typeof failure.stderr !== "string" || failure.stderr.trim() !== "server exited unexpectedly") throw error;
+        // After the last session closes, a new client can connect to the server just as it exits.
+        await tmux(args);
+      }
     },
     async screen(id) {
       const { stdout } = await tmux(["capture-pane", "-p", "-J", "-S", "-200", "-t", pane(id)]);
