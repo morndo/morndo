@@ -5,7 +5,10 @@ import { afterEach, describe, expect, it } from "vitest";
 import { LIMITS } from "@morndo/protocol";
 import type { FakeFleet, Msg } from "./fake-fleet.ts";
 import { wait } from "./helpers.ts";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { restoreSessionEnv, startSessionAgent, type SessionWorld } from "./session-harness.ts";
+import { startFakeSessiond } from "./fake-sessiond.ts";
 
 const ADA = "ada-lane";
 const AS = { personId: ADA };
@@ -95,6 +98,23 @@ describe("the agent and the session daemon", () => {
     if (reply.ok) return;
     const error = reply.error as { code?: string; executed?: string };
     expect(error).toMatchObject({ code: "unavailable", executed: "no" });
+  });
+
+  it("finds a session daemon installed after the agent started, though its socket folder did not exist yet", async () => {
+    const w = await world({ installed: false });
+    expect(sessiondOf(await latestHealth(w.fleet))).toEqual({ state: "absent" });
+    // An update puts the runtime in place after this agent restarted: the binary, then the daemon on the agent's socket,
+    // whose folder the daemon makes.
+    const bin = join(w.home, ".local", "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "morndo-sessiond"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const socket = process.env.MORNDO_SESSIOND_SOCKET ?? "";
+    expect(socket).not.toBe("");
+    const daemon = await startFakeSessiond(socket);
+    stops.push(() => daemon.close());
+    const up = await w.fleet.waitFor(m => m.t === "ev.health" && (sessiondOf(m) as { state?: string } | undefined)?.state === "up", 10_000)
+      .catch(() => undefined);
+    expect(sessiondOf(up), "the agent never dialed the daemon that came after it").toEqual(expect.objectContaining({ state: "up" }));
   });
 
   it("uses one daemon connection named morndo-node for its own inventory", async () => {
