@@ -306,6 +306,28 @@ fn first_engine_status_waits_for_the_startup_login_read() {
 }
 
 #[test]
+fn engine_status_uses_fallback_when_the_login_shell_cannot_be_read() {
+    let root = scratch("broken");
+    let _cleanup = Cleanup(root.clone());
+    let home = root.join("home");
+    signed_out_claude(&home.join(".local/bin/claude"));
+    let shell = root.join("broken-shell");
+    executable(&shell, "#!/bin/sh\nexit 1\n");
+    let daemon = spawn_daemon(&root, &shell, &home);
+    let socket = root.join("r/sessiond.sock");
+    assert!(wait_until(Duration::from_secs(15), || {
+        socket.exists()
+            && fs::read_to_string(&daemon.stderr_log)
+                .is_ok_and(|log| log.contains("the login shell's environment could not be read"))
+    }));
+    let mut client = Client::connect(&socket);
+    assert_eq!(
+        client.call("engine.status", json!({"engine":"claude"})),
+        Ok(json!({"readiness":"missing"}))
+    );
+}
+
+#[test]
 fn engine_status_uses_login_auth_and_bounds_the_cli() {
     let root = scratch("status");
     let _cleanup = Cleanup(root.clone());
