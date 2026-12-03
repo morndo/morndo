@@ -19,7 +19,7 @@ private func refusal(_ status: UInt16, _ code: Cockpit.ErrorCode, _ detail: Stri
         type: "about:blank", code: code, detail: detail, errors: [], signIn: target, status: status, title: "Refused"))
 }
 
-private func settle(_ condition: () -> Bool, within: Duration = .seconds(2)) async -> Bool {
+@MainActor private func settle(_ condition: () -> Bool, within: Duration = .seconds(2)) async -> Bool {
     let deadline = ContinuousClock.now + within
     while ContinuousClock.now < deadline {
         if condition() { return true }
@@ -130,7 +130,8 @@ private func commands(_ hub: MockHub, _ type: String) -> [[String: Any]] { hub.s
         let gated = GatedStart(mock)
         let flow = flow(gated)
         let starting = Task { await flow.start() }
-        #expect(await settle { gated.startEntered })
+        let settled = await settle { gated.startEntered }
+        #expect(settled)
 
         await flow.cancel()
         #expect(flow.finished, "the sheet can close at once")
@@ -232,7 +233,8 @@ private func commands(_ hub: MockHub, _ type: String) -> [[String: Any]] { hub.s
         await flow.start()
         model.endCliSignIn()
         #expect(model.cliSignIn == nil)
-        #expect(await settle { !commands(gtm, "account.signIn.cancel").isEmpty })
+        let settled = await settle { !commands(gtm, "account.signIn.cancel").isEmpty }
+        #expect(settled)
         let sent = try #require(commands(gtm, "account.signIn.cancel").last)
         #expect(sent["signInId"] as? String == theId.rawValue)
     }
@@ -245,11 +247,13 @@ private func commands(_ hub: MockHub, _ type: String) -> [[String: Any]] { hub.s
         let flow = try #require(model.cliSignIn)
         await flow.start()
         let following = Task { await flow.follow() }
-        #expect(await settle { gtm.reads.contains(thePath) })
+        let settled = await settle { gtm.reads.contains(thePath) }
+        #expect(settled)
 
         await model.switchModule(to: .dev)
         #expect(model.cliSignIn == nil)
-        #expect(await settle { !commands(gtm, "account.signIn.cancel").isEmpty }, "the cancel does not wait for anything")
+        let cancelled = await settle { !commands(gtm, "account.signIn.cancel").isEmpty }
+        #expect(cancelled, "the cancel does not wait for anything")
 
         dev.failCommands(refusal(409, .signInNeeded, theWords, target: theTarget))
         model.directionDraft = "Plan the release notes"

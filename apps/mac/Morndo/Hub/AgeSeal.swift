@@ -12,9 +12,14 @@ enum AgeSeal {
         case badRecipient
         /// The code is empty or only whitespace.
         case emptyCode
+        /// The sealed file, as base64, would be longer than the hub takes (4096 characters).
+        case codeTooLong
         /// The system could not give random bytes, or the key agreement gave nothing usable.
         case sealFailed
     }
+
+    /// The longest sealed form the hub takes, in base64 characters (the command's `sealed` field).
+    static let maxSealedCharacters = 4096
 
     /// The three random values a seal draws; fixed in tests, from the system's generator otherwise.
     struct Randomness: Sendable {
@@ -89,7 +94,9 @@ enum AgeSeal {
             file.append(randomness.payloadNonce)
             file.append(chunk.ciphertext)
             file.append(chunk.tag)
-            return file.base64EncodedString()
+            let sealed = file.base64EncodedString()
+            guard sealed.count <= maxSealedCharacters else { throw Failure.codeTooLong }
+            return sealed
         } catch let failure as Failure {
             throw failure
         } catch {

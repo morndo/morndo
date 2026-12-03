@@ -11,7 +11,7 @@ struct CliSignInSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             Text("Sign in").font(Fonts.serif(Tokens.FontSize.fsXl, italic: true)).foregroundStyle(Palette.text)
-            Text("\(flow.target.runtime) on \(flow.target.node)")
+            Text(CliSignInFlow.subtitle(for: flow.target))
                 .font(Fonts.sans(Tokens.FontSize.fsSm)).foregroundStyle(Palette.text2)
                 .accessibilityIdentifier("clisignin.target")
             if !flow.finished {

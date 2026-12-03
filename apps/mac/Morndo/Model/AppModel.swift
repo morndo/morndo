@@ -282,7 +282,7 @@ final class AppModel {
         filingDirection = false
         directionFailure = nil
         directionSignIn = nil
-        cliSignIn = nil
+        dropCliSignIn()
         directionDraft = ""
         directionEngine = .auto
         chatDockedHere = nil
@@ -680,6 +680,7 @@ final class AppModel {
     /// ignored from now on.
     private func stopHub() {
         session = UUID()
+        dropCliSignIn()
         paletteOpen = false
         chatOpen = false
         lane?.close()
@@ -1492,14 +1493,23 @@ final class AppModel {
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
         guard let target = directionSignIn else { return }
+        let current = session
         cliSignIn = CliSignInFlow(hub: hub, target: target, openLink: openLink, sleep: sleep, onSignedIn: { [weak self] in
-            self?.directionSignIn = nil
-            self?.directionFailure = nil
+            // A flow of an old session never touches the new one.
+            guard let self, self.session == current else { return }
+            self.directionSignIn = nil
+            self.directionFailure = nil
         })
     }
 
-    /// Closes the sign-in sheet.
-    func endCliSignIn() { cliSignIn = nil }
+    /// Closes the sign-in sheet; a sign-in still live on the hub is cancelled, without waiting for the answer.
+    func endCliSignIn() { dropCliSignIn() }
+
+    private func dropCliSignIn() {
+        guard let flow = cliSignIn else { return }
+        cliSignIn = nil
+        Task { await flow.cancel() }
+    }
 
     /// The models the brief's composer offers, as the palette does.
     var directionChoices: [PaletteModel.EngineChoice] { PaletteModel.engineChoices(of: chat.engines) }
