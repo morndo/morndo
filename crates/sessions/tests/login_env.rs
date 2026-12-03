@@ -260,6 +260,51 @@ eval "$script"
     );
 }
 
+fn signed_out_claude(path: &Path) {
+    executable(
+        path,
+        "#!/bin/sh\n[ \"$*\" = 'auth status --json' ] || exit 2\nprintf '%s\\n' '{\"loggedIn\":false}'\nexit 1\n",
+    );
+}
+
+#[test]
+fn first_engine_status_waits_for_the_startup_login_read() {
+    let root = scratch("warm");
+    let _cleanup = Cleanup(root.clone());
+    let home = root.join("home");
+    fs::create_dir_all(&home).unwrap();
+    let tools = root.join("tools");
+    signed_out_claude(&tools.join("claude"));
+    let started = root.join("shell-started");
+    let release = root.join("release-shell");
+    let shell = root.join("login-shell");
+    executable(
+        &shell,
+        &format!(
+            "#!/bin/sh\n: > {started}\nwhile [ ! -f {release} ]; do sleep 0.05; done\nexport PATH={tools}:$PATH\neval \"$4\"\n",
+            started = shell_quote(&started),
+            release = shell_quote(&release),
+            tools = shell_quote(&tools),
+        ),
+    );
+    let _daemon = spawn_daemon(&root, &shell, &home);
+    let socket = root.join("r/sessiond.sock");
+    assert!(wait_until(Duration::from_secs(15), || {
+        socket.exists() && started.is_file()
+    }));
+    let mut client = Client::connect(&socket);
+    let (send, receive) = std::sync::mpsc::channel();
+    let ask = std::thread::spawn(move || {
+        send.send(client.call("engine.status", json!({"engine":"claude"})))
+            .unwrap();
+    });
+    let early = receive.recv_timeout(Duration::from_secs(1));
+    fs::write(&release, "").unwrap();
+    ask.join().unwrap();
+    let first = early.unwrap_or_else(|_| receive.recv().unwrap());
+    assert_eq!(first, Ok(json!({"readiness":"missing"})));
+}
+
 #[test]
 fn engine_status_uses_login_auth_and_bounds_the_cli() {
     let root = scratch("status");
