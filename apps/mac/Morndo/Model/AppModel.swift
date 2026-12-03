@@ -88,6 +88,11 @@ final class AppModel {
     var directionEngine: PaletteEngine = .auto
     private(set) var filingDirection = false
     private(set) var directionFailure: String?
+    /// The server's CLI to sign in, kept beside `directionFailure` when the hub refused the lane with `signInNeeded` (a stub
+    /// until the implementation round: never set).
+    private(set) var directionSignIn: Cockpit.SignInTarget?
+    /// The sign-in the sheet runs, from `directionSignIn`.
+    private(set) var cliSignIn: CliSignInFlow?
     private(set) var paletteOpen = false
     private(set) var toast: String?
     /// The lane a receipt toast opens ("Open"), when it is about one.
@@ -1472,6 +1477,12 @@ final class AppModel {
     }
 
     func dismissDirectionFailure() { directionFailure = nil }
+
+    /// Begins the sign-in of `directionSignIn` (a stub until the implementation round: it begins nothing).
+    func beginCliSignIn(
+        openLink: @escaping @MainActor (URL) -> Void,
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    ) {}
 
     /// The models the brief's composer offers, as the palette does.
     var directionChoices: [PaletteModel.EngineChoice] { PaletteModel.engineChoices(of: chat.engines) }

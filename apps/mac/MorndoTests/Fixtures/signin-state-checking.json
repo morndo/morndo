@@ -1,0 +1,13 @@
+{
+ "id": "si-test-1",
+ "node": "node-1",
+ "runtime": "claude",
+ "account": "main",
+ "phase": "checking",
+ "link": null,
+ "userCode": null,
+ "needsCode": true,
+ "recipient": "age1j8uwpqey7v6u54uyrehfkrl5uqd77c75zw74hewsq46tyqzme37qkxuy33",
+ "expiresAt": "2026-12-03T10:05:00.000Z",
+ "problem": null
+}
