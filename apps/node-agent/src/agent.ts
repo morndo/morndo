@@ -195,9 +195,10 @@ export async function startAgent(o: AgentOptions): Promise<RunningAgent> {
       // it is installed and its file says something, rides along (updates §6.3).
       fleetView.refresh(ops.now());
       const update = readUpdateHealth(updateStateFile(config.home));
+      const probe = await healthProbe(config.home, { tmuxSocket: config.policy.tmuxSocket });
       const sessiond = ops.sessiond.health();
       const health = {
-        ...(await healthProbe(config.home, { tmuxSocket: config.policy.tmuxSocket })), wallClock: ops.now(), spoolDepth: spool.depth(), drops: spool.drops,
+        ...probe, wallClock: ops.now(), spoolDepth: spool.depth(), drops: spool.drops,
         tzOffsetMin: utcOffsetMin(),
         ...(update !== null ? { update } : {}),
         ...(config.policy.jobsWarning ? { jobs: jobsConfigProblem(config.policy.jobsWarning) } : {}),
