@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.6.0](https://github.com/morndo/morndo/compare/v0.5.0...v0.6.0) (2026-12-03)
+
+
+### Features
+
+* **mac:** give the app its icon ([#265](https://github.com/morndo/morndo/issues/265)) ([15b35ad](https://github.com/morndo/morndo/commit/15b35ad96c23c86206fc551ecb7b9bbb715ed423))
+* refuse a lane whose agent CLI is signed out on its server ([#271](https://github.com/morndo/morndo/issues/271)) ([c7e99d1](https://github.com/morndo/morndo/commit/c7e99d134b4eb73674cb520ec841a49b34125753))
+* sign a server's agent CLI in from the app ([#272](https://github.com/morndo/morndo/issues/272)) ([f3c2ee3](https://github.com/morndo/morndo/commit/f3c2ee3d42d54c213f410d040e50bde42c5f806f))
+
+
+### Bug Fixes
+
+* **ci:** keep the contract checks working after a squash merge ([#261](https://github.com/morndo/morndo/issues/261)) ([63e67c8](https://github.com/morndo/morndo/commit/63e67c8fd1b7bc764fcbb55e3fc9c3806fb83c0f))
+* **mac:** a step-up cancelled on its page ends as cancelled ([#269](https://github.com/morndo/morndo/issues/269)) ([145c24a](https://github.com/morndo/morndo/commit/145c24aa8dd4b122e4d192a0a84f8957ddf4c71d))
+* **mac:** keep the chat's dock choice until the hub agrees ([#264](https://github.com/morndo/morndo/issues/264)) ([82d3c5a](https://github.com/morndo/morndo/commit/82d3c5a96ec9df6bb74ad9ef79441a9b8a0345d5))
+* **mac:** open the sign-in sheet in the default browser ([#266](https://github.com/morndo/morndo/issues/266)) ([bbe6411](https://github.com/morndo/morndo/commit/bbe6411036254b6e5ccf46453cce585626db36d4))
+* **mac:** take the sign-in sheet's answer off the main actor ([#263](https://github.com/morndo/morndo/issues/263)) ([94ba7cd](https://github.com/morndo/morndo/commit/94ba7cdee45ed37b4ad47e8dba96b273b9483d31))
+* **node-agent:** find a session runtime installed after the agent ([#270](https://github.com/morndo/morndo/issues/270)) ([ab87659](https://github.com/morndo/morndo/commit/ab876593425262f87b9f37622ad070477f3136e0))
+
 ## [0.5.0](https://github.com/morndo/morndo/compare/v0.4.0...v0.5.0) (2026-12-02)
 
 
