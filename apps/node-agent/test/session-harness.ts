@@ -70,7 +70,6 @@ export async function startSessionAgent(o: {
       const bin = join(home, ".local", "bin");
       mkdirSync(bin, { recursive: true });
       writeFileSync(join(bin, "morndo-sessiond"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-      writeFileSync(join(bin, "claude"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
       setEnv("PATH", `${bin}${delimiter}${process.env.PATH ?? ""}`);
       daemon = await startFakeSessiond(join("/tmp", `sd-${randomBytes(3).toString("hex")}`, "s.sock"), {
         refuse: o.refuse === true, ...(o.engineStatus ? { engineStatus: o.engineStatus } : {}),

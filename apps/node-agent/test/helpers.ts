@@ -1,8 +1,8 @@
 // Shared by the agent's tests: a temporary HOME, an isolated tmux server (`tmux -L test-<uuid>`, never the owner's; the
 // helper node-ops' tests share), a logger that keeps its lines, and polling.
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
 import { createLogger, type Logger } from "../src/log.ts";
 
 export { isolatedTmux, type TestTmux } from "../../../packages/node-ops/test/isolated-tmux.ts";
@@ -11,13 +11,6 @@ export { readJsonLines, readSubmitted, wholeLines } from "../../../packages/node
 export function tempHome(prefix = "morndo-node-"): { home: string; cleanup: () => void } {
   const home = realpathSync(mkdtempSync(join(tmpdir(), prefix)));    // realpath: macOS /var is a link to /private/var
   return { home, cleanup: () => rmSync(home, { recursive: true, force: true }) };
-}
-
-// A test daemon can come up on a host with Claude installed. Give its readiness check a local command.
-export function claudeStubPath(bin: string): string {
-  mkdirSync(bin, { recursive: true });
-  writeFileSync(join(bin, "claude"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-  return `${bin}${delimiter}${process.env.PATH ?? ""}`;
 }
 
 export const wait = (ms: number) => new Promise(r => setTimeout(r, ms));

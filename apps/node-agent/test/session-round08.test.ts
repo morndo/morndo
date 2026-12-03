@@ -12,7 +12,7 @@ import { openAgentDb, type AgentDb } from "../src/db/open.ts";
 import { DoneKeys } from "../src/ops/done-keys.ts";
 import { OpExecutor, type OpTable } from "../src/ops/executor.ts";
 import { SessionDaemon } from "../src/sessions/daemon.ts";
-import { captureLog, claudeStubPath, tempHome } from "./helpers.ts";
+import { captureLog, tempHome } from "./helpers.ts";
 
 const SID = "3f1c2d4e-5b6a-4c7d-8e9f-0a1b2c3d4e5f";
 const AS = { personId: "ada-lane" };
@@ -24,7 +24,6 @@ const stops: (() => Promise<void>)[] = [];
 const saved = {
   socket: process.env.MORNDO_SESSIOND_SOCKET,
   shell: process.env.SHELL,
-  path: process.env.PATH,
 };
 afterEach(async () => {
   for (const stop of stops.splice(0).reverse()) await stop().catch(() => {});
@@ -33,8 +32,6 @@ afterEach(async () => {
   else process.env.MORNDO_SESSIOND_SOCKET = saved.socket;
   if (saved.shell === undefined) delete process.env.SHELL;
   else process.env.SHELL = saved.shell;
-  if (saved.path === undefined) delete process.env.PATH;
-  else process.env.PATH = saved.path;
 });
 
 function scratch(): string {
@@ -102,7 +99,6 @@ function scripted(on: (call: Rpc) => void): Promise<{ path: string; named(name: 
 function daemonAt(path: string): SessionDaemon {
   process.env.MORNDO_SESSIOND_SOCKET = path;
   const home = scratch();
-  process.env.PATH = claudeStubPath(join(home, "bin"));
   const daemon = new SessionDaemon({ node: "pc", home, stateDir: join(home, "state"), log: { warn() {} } });
   stops.push(async () => { daemon.stop(); });
   return daemon;

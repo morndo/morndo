@@ -11,7 +11,6 @@ import type { AgentMessage, Health } from "@morndo/protocol";
 import { EventLoops } from "../src/events.ts";
 import type { Inventory } from "../src/ops/inventory.ts";
 import { SessionDaemon, sessionsPermitted } from "../src/sessions/daemon.ts";
-import { claudeStubPath } from "./helpers.ts";
 
 const SID = "3f1c2d4e-5b6a-4c7d-8e9f-0a1b2c3d4e5f";
 const AS = { personId: "ada-lane" };
@@ -22,14 +21,11 @@ type Rpc = { id: number; method: string; params: Record<string, unknown>; socket
 const dirs: string[] = [];
 const stops: (() => Promise<void>)[] = [];
 const saved = process.env.MORNDO_SESSIOND_SOCKET;
-const savedPath = process.env.PATH;
 afterEach(async () => {
   for (const stop of stops.splice(0).reverse()) await stop().catch(() => {});
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   if (saved === undefined) delete process.env.MORNDO_SESSIOND_SOCKET;
   else process.env.MORNDO_SESSIOND_SOCKET = saved;
-  if (savedPath === undefined) delete process.env.PATH;
-  else process.env.PATH = savedPath;
 });
 
 function scratch(): string {
@@ -93,7 +89,6 @@ function scripted(on: (call: Rpc) => void): Promise<{ path: string; named(name: 
 function daemonAt(path: string, extra: { protected?: string[]; reads?: boolean } = {}): SessionDaemon {
   process.env.MORNDO_SESSIOND_SOCKET = path;
   const home = scratch();
-  process.env.PATH = claudeStubPath(join(home, "bin"));
   const daemon = new SessionDaemon({ node: "pc", home, stateDir: join(home, "state"), log: { warn() {} }, ...extra });
   stops.push(async () => { daemon.stop(); });
   return daemon;

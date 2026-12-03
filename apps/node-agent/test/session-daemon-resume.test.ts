@@ -3,10 +3,9 @@
 // subscribe, and the real up is then the same state, so nothing is sent until the health tick.
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { SessionDaemon } from "../src/sessions/daemon.ts";
-import { claudeStubPath } from "./helpers.ts";
 
 const stops: (() => void)[] = [];
 const saved = new Map<string, string | undefined>();
@@ -34,7 +33,7 @@ describe("the session daemon coming back", () => {
     mkdirSync(bin, { recursive: true });
     writeFileSync(join(bin, "morndo-sessiond"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
     const sock = join(dir, "s.sock");
-    setEnv("PATH", claudeStubPath(bin));
+    setEnv("PATH", `${bin}${delimiter}${process.env.PATH ?? ""}`);
     setEnv("MORNDO_SESSIOND_SOCKET", sock);
 
     const seen: string[] = [];
@@ -123,7 +122,7 @@ describe("the session daemon coming back", () => {
     mkdirSync(bin, { recursive: true });
     writeFileSync(join(bin, "morndo-sessiond"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
     const sock = join(dir, "s.sock");
-    setEnv("PATH", claudeStubPath(bin));
+    setEnv("PATH", `${bin}${delimiter}${process.env.PATH ?? ""}`);
     setEnv("MORNDO_SESSIOND_SOCKET", sock);
     const seen: string[] = [];
     const daemon = new SessionDaemon({ node: "pc", home, stateDir: join(dir, "state"), log: { warn() {} } });

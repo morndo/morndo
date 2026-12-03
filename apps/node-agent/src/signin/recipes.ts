@@ -17,9 +17,8 @@ export function sessionCommand(
   bin: string,
   args: readonly string[],
   extra: Record<string, string>,
-  options: { preserveEnv?: boolean } = {},
-): readonly [string, ...string[]] {
-  const out: [string, ...string[]] = ["env", ...(options.preserveEnv ? [] : UNSET.flatMap(u => ["-u", u])), `HOME=${home}`];
+): readonly string[] {
+  const out = ["env", ...UNSET.flatMap(u => ["-u", u]), `HOME=${home}`];
   for (const [k, v] of Object.entries(extra)) out.push(`${k}=${v}`);
   out.push(bin, ...args);
   return out;

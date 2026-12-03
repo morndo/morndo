@@ -3,12 +3,11 @@
 import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { loadConfig } from "../src/config.ts";
 import { joinedConfig, runAgent } from "./agent-harness.ts";
 import { startFakeFleet, type Msg } from "./fake-fleet.ts";
-import { claudeStubPath } from "./helpers.ts";
 
 const AS = { personId: "ada-lane" };
 const CONTENT = "y".repeat(600_000);
@@ -67,7 +66,7 @@ describe("session.item as the node sends it", () => {
     mkdirSync(sock.slice(0, sock.lastIndexOf("/")), { recursive: true });
     writeFileSync(join(home, ".local", "bin", "morndo-sessiond"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
     setEnv("HOME", home);
-    setEnv("PATH", claudeStubPath(join(home, ".local", "bin")));
+    setEnv("PATH", `${join(home, ".local", "bin")}${delimiter}${process.env.PATH ?? ""}`);
     setEnv("MORNDO_SESSIOND_SOCKET", sock);
     const items = new Map<string, unknown>([[TOOL_USE.itemId, TOOL_USE], [TOOL_RESULT.itemId, TOOL_RESULT]]);
     const conns: Socket[] = [];

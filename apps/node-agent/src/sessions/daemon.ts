@@ -1,7 +1,6 @@
 // The node's client of morndo-sessiond (ADR-0046). One JSON-RPC connection per person, plus one named
 // `morndo-node` for the agent's own inventory and subscriptions. The socket is the daemon's own default: never a
 // flag, and this process never binds it.
-import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { accessSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync, statSync, watch, writeFileSync, type FSWatcher } from "node:fs";
 import { createConnection, type Socket } from "node:net";
@@ -11,7 +10,6 @@ import { deniedBy, denyConfigFromEnv, denyRoots, resolvedRoots } from "@morndo/n
 import { formatSessionLaneId, LIMITS, OP_RESULTS, parseBody, SESSION_EVENT_AT, sessionTitle, type AgentMessage, type ClaudeReadiness, type FleetMessage, type Health, type OpArgs, type OpResult, type SessionSummary } from "@morndo/protocol";
 import type { Spool } from "../relay/spool.ts";
 import { effect, fail, ok, read, type EffectContext, type Failure, type OpTable, type Outcome, type Settled } from "../ops/executor.ts";
-import { sessionCommand } from "../signin/recipes.ts";
 
 const PROTOCOL = "1.3.0";
 const NODE_CLIENT = "morndo-node";
@@ -20,7 +18,6 @@ const MAX_LINKS = 32;
 const RETRY_CEILING_MS = 30_000;
 const CLAUDE_CHECK_INTERVAL_MS = 60_000;
 const CLAUDE_CHECK_TIMEOUT_MS = 10_000;
-const CLAUDE_CHECK_MAX_OUTPUT = 64 * 1024;
 // While the socket file is there, a refused dial is the daemon still starting, not a long outage. Try again shortly.
 const PRESENT_RETRY_MS = 200;
 // A daemon that accepted the connection and stopped answering must not hold the inventory. Every call ends on its own:
@@ -102,23 +99,6 @@ export function sessionSocketTrusted(env: NodeJS.ProcessEnv = process.env): bool
 }
 
 export type SessiondHealth = NonNullable<Health["sessiond"]>;
-
-async function checkClaude(home: string, timeout: number, signal: AbortSignal): Promise<ClaudeReadiness> {
-  const [file, ...args] = sessionCommand(home, "claude", ["auth", "status", "--json"], {}, { preserveEnv: true });
-  try {
-    const stdout = await new Promise<string>((resolve, reject) => {
-      execFile(file, args, { encoding: "utf8", timeout, signal, killSignal: "SIGKILL", maxBuffer: CLAUDE_CHECK_MAX_OUTPUT }, (error, output) => {
-        // A signed-out CLI can exit nonzero and still return a valid status.
-        if (error && (error.killed || typeof error.code !== "number")) reject(error);
-        else resolve(output);
-      });
-    });
-    const loggedIn = (JSON.parse(stdout) as { loggedIn?: unknown } | null)?.loggedIn;
-    return loggedIn === true ? "ok" : loggedIn === false ? "missing" : "unknown";
-  } catch {
-    return "unknown";
-  }
-}
 
 type Note = (method: string, params: Record<string, unknown>, by: string) => void;
 
@@ -1279,10 +1259,11 @@ export class SessionDaemon {
   }
 
   #startClaudeChecks(): void {
-    if (!this.#watching || this.#state.state !== "up" || this.#claudeCheck) return;
+    const link = this.#links.get(NODE_CLIENT);
+    if (!this.#watching || this.#state.state !== "up" || this.#claudeCheck || !link?.alive) return;
     const check = new AbortController();
     this.#claudeCheck = check;
-    void this.#pollClaude(check.signal);
+    void this.#pollClaude(link, check.signal);
   }
 
   #stopClaudeChecks(): void {
@@ -1291,11 +1272,13 @@ export class SessionDaemon {
     this.#claudeReadiness = "unknown";
   }
 
-  async #pollClaude(signal: AbortSignal): Promise<void> {
+  async #pollClaude(link: Link, signal: AbortSignal): Promise<void> {
     while (!signal.aborted) {
       const started = performance.now();
-      const readiness = await checkClaude(this.#home, this.#claudeCheckTimeoutMs, signal);
+      const result = await link.call("engine.status", { engine: "claude" }, this.#claudeCheckTimeoutMs).catch(() => null);
       if (signal.aborted) return;
+      const reported = result && typeof result === "object" && "readiness" in result ? result.readiness : undefined;
+      const readiness = reported === "ok" || reported === "missing" ? reported : "unknown";
       if (readiness !== this.#claudeReadiness) {
         this.#claudeReadiness = readiness;
         this.#pulse();
