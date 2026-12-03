@@ -102,6 +102,7 @@ fn spawn_daemon(root: &Path, shell: &Path, home: &Path) -> Daemon {
         .env("LOGNAME", "person")
         .env("MORNDO_LOGIN_SHELL", shell)
         .env("MORNDO_SERVICE_MARK", "from-the-daemon")
+        .env_remove("ANTHROPIC_API_KEY")
         .env_remove("XDG_DATA_HOME")
         .env_remove("MORNDO_SESSIOND_SOCKET")
         .stdin(Stdio::null())
@@ -257,6 +258,82 @@ eval "$script"
             tools = tools.display(),
         ),
     );
+}
+
+#[test]
+fn engine_status_uses_login_auth_and_bounds_the_cli() {
+    let root = scratch("status");
+    let _cleanup = Cleanup(root.clone());
+    let home = root.join("home");
+    fs::create_dir_all(&home).unwrap();
+    let tools = root.join("tools");
+    let shell = root.join("login-shell");
+    rc_shell(
+        &shell,
+        &tools,
+        &root.join("shell-args"),
+        &root.join("shell-tty"),
+    );
+    let profile = root.join("login-profile");
+    executable(
+        &profile,
+        &format!(
+            "#!/bin/sh\nexport ANTHROPIC_API_KEY=fixture-value\nexec {} \"$@\"\n",
+            shell_quote(&shell)
+        ),
+    );
+    let cli = tools.join("claude");
+    executable(
+        &cli,
+        r#"#!/bin/sh
+[ "$#" -eq 3 ] && [ "$1" = auth ] && [ "$2" = status ] && [ "$3" = --json ] || exit 2
+if [ "$ANTHROPIC_API_KEY" = fixture-value ]; then
+  printf '%s\n' '{"loggedIn":true,"email":"ada@example.test"}'
+else
+  printf '%s\n' '{"loggedIn":false}'
+  exit 1
+fi
+"#,
+    );
+    let daemon = spawn_daemon(&root, &profile, &home);
+    let socket = root.join("r/sessiond.sock");
+    assert!(wait_until(Duration::from_secs(5), || socket.exists()));
+    let mut client = Client::connect(&socket);
+    let mut status = |engine| client.call("engine.status", json!({"engine": engine}));
+
+    assert_eq!(status("claude"), Ok(json!({"readiness":"ok"})));
+    assert_eq!(status("pty"), Ok(json!({"readiness":"unknown"})));
+
+    executable(
+        &cli,
+        "#!/bin/sh\nprintf '%s\\n' '{\"loggedIn\":false}'\nexit 1\n",
+    );
+    assert_eq!(status("claude"), Ok(json!({"readiness":"missing"})));
+
+    let pid_path = root.join("cli-pid");
+    executable(
+        &cli,
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$$\" > {}\nprintf '%s\\n' '{{\"loggedIn\":true}}'\nexec sleep 15\n",
+            shell_quote(&pid_path)
+        ),
+    );
+    let started = Instant::now();
+    assert_eq!(status("claude"), Ok(json!({"readiness":"unknown"})));
+    assert!(started.elapsed() < Duration::from_secs(13));
+    let pid: i32 = fs::read_to_string(pid_path)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    // SAFETY: Signal 0 only queries the process the fixture started.
+    assert_eq!(
+        unsafe { libc::kill(pid, 0) },
+        -1,
+        "the timed-out CLI is alive"
+    );
+    let logged = fs::read_to_string(&daemon.stderr_log).unwrap_or_default();
+    assert!(!logged.contains("fixture-value") && !logged.contains("ada@example.test"));
 }
 
 #[test]
