@@ -43,7 +43,10 @@ export function restoreSessionEnv() {
 // `installed`: morndo-sessiond is on PATH and under the node home's .local/bin, which is what "a daemon is installed"
 // means here. Absent is neither, and PATH is the caller's with any directory that already contains the binary removed
 // so a copy elsewhere on the machine is not what this test calls installed.
-export async function startSessionAgent(o: { installed?: boolean; refuse?: boolean; caps?: string[]; ops?: AgentConfig["policy"]["ops"] } = {}): Promise<SessionWorld> {
+export async function startSessionAgent(o: {
+  installed?: boolean; refuse?: boolean; caps?: string[]; ops?: AgentConfig["policy"]["ops"];
+  claude?: string; healthMs?: number;
+} = {}): Promise<SessionWorld> {
   const { home, cleanup } = shortHome();
   const work = join(home, "work");
   mkdirSync(work, { recursive: true });
@@ -66,6 +69,7 @@ export async function startSessionAgent(o: { installed?: boolean; refuse?: boole
       const bin = join(home, ".local", "bin");
       mkdirSync(bin, { recursive: true });
       writeFileSync(join(bin, "morndo-sessiond"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+      writeFileSync(join(bin, "claude"), o.claude ?? "#!/bin/sh\nexit 1\n", { mode: 0o755 });
       setEnv("PATH", `${bin}${delimiter}${process.env.PATH ?? ""}`);
       daemon = await startFakeSessiond(join("/tmp", `sd-${randomBytes(3).toString("hex")}`, "s.sock"), { refuse: o.refuse === true });
       setEnv("MORNDO_SESSIOND_SOCKET", daemon.socketPath);
@@ -79,7 +83,7 @@ export async function startSessionAgent(o: { installed?: boolean; refuse?: boole
       writeFileSync(agentPaths(home).policyFile, JSON.stringify({ tmuxSocket: tmuxName, ops: o.ops }), { mode: 0o600 });
       config = loadConfig(home);
     }
-    running = await runAgent(config, { healthMs: 100, pollMs: 100 });
+    running = await runAgent(config, { healthMs: o.healthMs ?? 100, pollMs: 100 });
     await fleet.waitFor(m => m.t === "ev.health" || m.t === "ev.inventory");
     return { home, work, fleet, daemon, agent: running.agent, stop };
   } catch (e) {
