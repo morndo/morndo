@@ -2,7 +2,7 @@
 // fleet does not know yet are still in `received` before it closes, so a missing field fails the assertion instead
 // of the test's own timeout.
 import { execFileSync } from "node:child_process";
-import { existsSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentFrames, decodeValue, LIMITS, type ClaudeReadiness } from "@morndo/protocol";
@@ -10,6 +10,7 @@ import { Encrypter } from "age-encryption";
 import type { FakeFleet, Msg } from "./fake-fleet.ts";
 import { until, wait } from "./helpers.ts";
 import { restoreSessionEnv, startSessionAgent, type SessionWorld } from "./session-harness.ts";
+import { startFakeSessiond } from "./fake-sessiond.ts";
 
 type ClaudeCheckOptions = { claudeCheckIntervalMs: number; claudeCheckMissingIntervalMs: number; claudeCheckTimeoutMs: number };
 const claudeCheck = vi.hoisted(() => ({ options: undefined as ClaudeCheckOptions | undefined }));
@@ -215,6 +216,23 @@ describe("the agent and the session daemon", () => {
     if (reply.ok) return;
     const error = reply.error as { code?: string; executed?: string };
     expect(error).toMatchObject({ code: "unavailable", executed: "no" });
+  });
+
+  it("finds a session daemon installed after the agent started, though its socket folder did not exist yet", async () => {
+    const w = await world({ installed: false });
+    expect(sessiondOf(await latestHealth(w.fleet))).toEqual({ state: "absent" });
+    // An update puts the runtime in place after this agent restarted: the binary, then the daemon on the agent's socket,
+    // whose folder the daemon makes.
+    const bin = join(w.home, ".local", "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "morndo-sessiond"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const socket = process.env.MORNDO_SESSIOND_SOCKET ?? "";
+    expect(socket).not.toBe("");
+    const daemon = await startFakeSessiond(socket);
+    stops.push(() => daemon.close());
+    const up = await w.fleet.waitFor(m => m.t === "ev.health" && (sessiondOf(m) as { state?: string } | undefined)?.state === "up", 10_000)
+      .catch(() => undefined);
+    expect(sessiondOf(up), "the agent never dialed the daemon that came after it").toEqual(expect.objectContaining({ state: "up" }));
   });
 
   it("uses one daemon connection named morndo-node for its own inventory", async () => {
