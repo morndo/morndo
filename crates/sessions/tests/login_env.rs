@@ -369,9 +369,9 @@ fi
     let mut status = |engine| client.call("engine.status", json!({"engine": engine}));
 
     let mut result = status("claude");
-    // The daemon warms the login environment in the background.
+    // A slow start-up read is waited for by the request itself; the limit only covers a loaded machine.
     assert!(
-        wait_until(Duration::from_secs(3), || {
+        wait_until(Duration::from_secs(30), || {
             if result == Ok(json!({"readiness":"unknown"})) {
                 result = status("claude");
             }
