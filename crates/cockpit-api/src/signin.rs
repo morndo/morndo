@@ -39,7 +39,7 @@ pub struct SignInState {
     pub recipient: Present<String>,
     /// Time the sign-in expires.
     pub expires_at: Timestamp,
-    /// Reason the sign-in failed, when available.
+    /// What went wrong, in words the person can read, when something did.
     pub problem: Present<String>,
 }
 

@@ -4606,7 +4606,7 @@ export interface SignInState {
   node: string;
   phase: SignInPhase;
   /**
-   * Reason the sign-in failed, when available.
+   * What went wrong, in words the person can read, when something did.
    */
   problem: string | null;
   /**

@@ -87,3 +87,37 @@ export function cardTitle(t: SignInTarget, create: boolean): string {
   if (t.runtime === "cursor") return `${word} on ${t.node} is signed out`;
   return t.account === "main" ? `${word} (main login) on ${t.node} is signed out` : `${word} ${t.account} on ${t.node} is signed out`;
 }
+
+const PROBLEM_WORDS: Record<string, string> = {
+  already_signed_in: "Cursor is already signed in on this node. Signing in again would sign it out if it isn't finished, so it isn't started.",
+  node_lost: "The node lost this sign-in (it restarted). Try again.",
+  no_session: "The node lost this sign-in (it restarted). Try again.",
+  node_offline: "The node can't be reached right now.",
+  code_refused: "The sign-in page's code was not accepted.",
+  credentials_mode: "The login file's permissions are wrong on the node.",
+  not_waiting: "This sign-in is not waiting for a code right now.",
+  not_found: "That sign-in is not there any more. Start it again.",
+  bad_node: "That node name is not valid.",
+  bad_runtime: "That agent CLI is not one Morndo can sign in.",
+  bad_account: "That account name is not valid.",
+  cursor_main_only: "Cursor has only its main account.",
+  too_many_cards: "Too many sign-ins are open. Close one first.",
+  timeout: "The node did not answer in time. Check before trying again.",
+  uncertain: "The node did not answer in time. Check before trying again.",
+  internal: "The node ran into a problem. Try again.",
+  updating: "The node is updating. Try again in a moment.",
+  unavailable: "The node can't do that right now.",
+  rejected: "The node refused the request.",
+  denied: "The node did not allow that.",
+};
+
+/** The sentence for a sign-in problem code, or null when the code has none (a node's own message is already words). */
+export function knownProblemWords(problem: string): string | null {
+  return Object.hasOwn(PROBLEM_WORDS, problem) ? PROBLEM_WORDS[problem]! : null;
+}
+
+/** What the sign-in sheet says for a failed or expired sign-in, in the web and on the Mac. */
+export function problemWords(problem: string | null, phase: string): string {
+  if (phase === "expired") return "This sign-in timed out.";
+  return (problem === null ? null : knownProblemWords(problem)) ?? "The sign-in did not finish.";
+}

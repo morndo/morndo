@@ -11670,7 +11670,7 @@
               "type": "null"
             }
           ],
-          "description": "Reason the sign-in failed, when available."
+          "description": "What went wrong, in words the person can read, when something did."
         },
         "recipient": {
           "anyOf": [

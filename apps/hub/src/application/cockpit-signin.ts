@@ -1,5 +1,5 @@
 import type { Command, ErrorCode, SignInState } from "@morndo/cockpit-api";
-import { checkTarget } from "@morndo/domain";
+import { checkTarget, knownProblemWords, problemWords } from "@morndo/domain";
 import { SIGNIN_ID, type SignInView } from "@morndo/protocol";
 import type { Authenticated } from "./access-service.ts";
 import type { SignInService } from "./signin-service.ts";
@@ -15,7 +15,8 @@ function signInState(view: SignInView): SignInState {
   const { id, node, runtime, account, phase, needsCode, recipient, expiresAt, problem } = view;
   const waiting = phase === "waiting";
   return {
-    id, node, runtime, account, phase, needsCode, recipient, expiresAt: new Date(expiresAt).toISOString(), problem,
+    id, node, runtime, account, phase, needsCode, recipient, expiresAt: new Date(expiresAt).toISOString(),
+    problem: problem === null ? null : problemWords(problem, phase),
     link: waiting ? view.link : null, userCode: waiting ? view.userCode : null,
   };
 }
@@ -26,8 +27,14 @@ export async function readSignIn(service: SignInService | null | undefined, id: 
   return result.ok ? signInState(result.view) : null;
 }
 
-function signInProblem(detail: string): SignInProblem {
-  switch (detail) {
+// A node's own refusal is already a sentence; a bare code with no sentence reads as the general one.
+function wordsOf(detail: string): string {
+  return knownProblemWords(detail) ?? (/^[a-z][a-z_]*$/.test(detail) ? problemWords(detail, "failed") : detail);
+}
+
+function signInProblem(problem: string): SignInProblem {
+  const detail = wordsOf(problem);
+  switch (problem) {
     case "not_found":
       return { ok: false, status: 404, code: "notFound", detail };
     case "bad_node":

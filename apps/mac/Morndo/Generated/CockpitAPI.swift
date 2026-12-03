@@ -5856,7 +5856,7 @@ extension Cockpit {
         var needsCode: Bool
         var node: String
         var phase: SignInPhase
-        /// Reason the sign-in failed, when available.
+        /// What went wrong, in words the person can read, when something did.
         @Present var problem: String?
         /// Public age X25519 recipient the client seals the code to.
         @Present var recipient: String?
