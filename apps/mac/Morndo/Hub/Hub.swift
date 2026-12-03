@@ -66,9 +66,11 @@ enum HubFailure: Error, Equatable, Sendable {
         return false
     }
 
-    /// The runtime account to sign in, when this is the hub's 409 `signInNeeded` with its target (a stub until the
-    /// implementation round).
-    var signInTarget: Cockpit.SignInTarget? { nil }
+    /// The runtime account to sign in, when this is the hub's 409 `signInNeeded` with its target.
+    var signInTarget: Cockpit.SignInTarget? {
+        if case .http(status: 409, let problem) = self, problem?.code == .signInNeeded { return problem?.signIn }
+        return nil
+    }
 
     /// What to tell the person, in plain words. `record` names what was asked for ("decision", "page").
     func words(record: String = "page") -> String {

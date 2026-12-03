@@ -240,7 +240,9 @@ struct BriefComposer: View {
     var body: some View {
         VStack(spacing: 8) {
             if let failure = model.directionFailure {
-                FailureLine(words: failure, id: "\(prefix).composer.failure") { model.dismissDirectionFailure() }
+                FailureLine(words: failure, id: "\(prefix).composer.failure",
+                            dismiss: { model.dismissDirectionFailure() },
+                            signIn: model.directionSignIn == nil ? nil : { model.beginCliSignIn() })
                     .clipShape(RoundedRectangle(cornerRadius: Tokens.Radius.rLg))
             }
             ComposerFrame(

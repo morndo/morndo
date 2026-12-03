@@ -62,6 +62,12 @@ struct RootView: View {
         .sheet(isPresented: Binding(get: { model.linkSheet != nil }, set: { open in if !open { Task { await model.closeLinkSheet() } } })) {
             if let shown = model.linkSheet { PhoneSignInSheet(model: model, shown: shown) }
         }
+        // Signing a server's agent CLI in where a lane was refused: closing the sheet ends the sign-in on the hub.
+        .sheet(isPresented: Binding(get: { model.cliSignIn != nil }, set: { open in
+            if !open, let flow = model.cliSignIn { Task { await flow.cancel(); model.endCliSignIn() } }
+        })) {
+            if let flow = model.cliSignIn { CliSignInSheet(model: model, flow: flow) }
+        }
         .onAppear { keys.install(model) }
     }
 }

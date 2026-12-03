@@ -256,6 +256,8 @@ struct FailureLine: View {
     let words: String
     let id: String
     let dismiss: () -> Void
+    /// A "Sign in" button beside Dismiss, when the refusal can be mended by signing a server's agent CLI in.
+    var signIn: (() -> Void)?
 
     var body: some View {
         HStack(spacing: 10) {
@@ -263,6 +265,11 @@ struct FailureLine: View {
             Text(words).font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.text2).fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier(id)
             Spacer(minLength: 8)
+            if let signIn {
+                Button("Sign in", action: signIn)
+                    .buttonStyle(PillButtonStyle(kind: .ink, small: true))
+                    .accessibilityIdentifier("\(id).signin")
+            }
             Button("Dismiss", action: dismiss)
                 .buttonStyle(PillButtonStyle(kind: .quiet, small: true))
                 .accessibilityIdentifier("\(id).dismiss")
