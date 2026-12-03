@@ -2,7 +2,7 @@
 // and refuses what the hub does not do. The cockpit tests check the answer against the contract.
 import { hostname } from "node:os";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { commentPageFromQuery, type AccessView, type ErrorCode, type LaneView, type ManagerView, type MembersView, type SidebarView, type TopicView, type WorkspaceView } from "@morndo/cockpit-api";
+import { commentPageFromQuery, type AccessView, type ErrorCode, type LaneView, type ManagerView, type MembersView, type SidebarView, type SignInState, type TopicView, type WorkspaceView } from "@morndo/cockpit-api";
 import { rightFor, type RightsReader, type RightsVerdict } from "@morndo/domain";
 import type { PersonSession } from "../application/access-service.ts";
 import { validDeviceId, type CockpitPrefs } from "../application/cockpit-prefs.ts";
@@ -44,6 +44,7 @@ export type CockpitHttp = {
   manager: () => ManagerView;
   /** A lane as `person` reads it: their own person is "You". */
   lane: (id: string, person: string) => LaneView | null;
+  signIn: (id: string) => Promise<SignInState | null>;
   asks: () => readonly { status: string }[];
   headers: Record<string, string>;
   /** The command pipeline (application/cockpit-commands.ts): the body as read, the caller, the Idempotency-Key. */
@@ -208,8 +209,16 @@ function one(
   refuse(res, http.headers, 404, "notFound", "No such cockpit route.");
 }
 
-function two(res: ServerResponse, http: CockpitHttp, method: string, head: string, id: string, person: string, reader: RightsReader): void {
+function two(res: ServerResponse, http: CockpitHttp, method: string, head: string, id: string, person: string, reader: RightsReader): void | Promise<void> {
   const read = method === "GET" || method === "HEAD";
+  if (head === "signins") {
+    if (reader.kind !== "owner") return refuse(res, http.headers, 404, "notFound", "No sign-in with that id.");
+    if (!read) return refuse(res, { ...http.headers, Allow: "GET, HEAD" }, 405, "methodNotAllowed", "Use GET for a sign-in.");
+    return http.signIn(id).then(view => {
+      if (view) return send(res, http.headers, 200, view);
+      return refuse(res, http.headers, 404, "notFound", "No sign-in with that id.");
+    });
+  }
   if (head === "lanes") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for a lane.");
     // A lane in a topic is read by who holds all of it; one in none is the owner's. A lane the reader has no role on is not found.

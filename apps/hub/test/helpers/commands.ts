@@ -41,17 +41,21 @@ export const COMMAND_BODIES: Record<string, unknown> = {
   "pull.hold": { type: "pull.hold", pullId: "pull-1" },
   "pull.unhold": { type: "pull.unhold", pullId: "pull-1" },
   "connection.connect": { type: "connection.connect", connectionId: "mail" },
+  "account.signIn.start": { type: "account.signIn.start", node: "sample-node", runtime: "claude", account: "main" },
+  "account.signIn.code": { type: "account.signIn.code", signInId: "si-sample", sealed: "YWdl" },
+  "account.signIn.cancel": { type: "account.signIn.cancel", signInId: "si-sample" },
   "module.switch": { type: "module.switch", moduleId: "dev" },
   "handover.confirm": { type: "handover.confirm", laneId: "lane-1" },
   "recent.visit": { type: "recent.visit", target: { kind: "lane", id: "lane-1" } },
 };
 
 // The commands the hub carries out: session lane commands and the four comment commands (S3), lane placement and seen marks (S6), a reader's own
-// preferences, pins, recent pages and module (S7), and topic access (S9).
+// preferences, pins, recent pages and module (S7), topic access (S9), and CLI sign-in.
 export const CARRIED_OUT = new Set([
   "lane.file", "lane.act", "lane.undoFile", "lane.move", "topic.seen", "comment.create", "comment.reply", "comment.resolve", "comment.reopen",
   "prefs.set", "pin.add", "pin.remove", "pin.move", "recent.visit", "module.switch",
   "access.set", "access.invite", "access.revoke", "access.accept",
+  "account.signIn.start", "account.signIn.code", "account.signIn.cancel",
 ]);
 // A reader's own view state: a valid session is enough for these, no fresh passkey (H5).
 export const VIEW_STATE = ["prefs.set", "pin.add", "pin.remove", "pin.move", "recent.visit", "topic.seen", "since.edit", "module.switch"] as const;

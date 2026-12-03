@@ -36,6 +36,7 @@ import { SessionLanes } from "../application/session-lanes.ts";
 import { FleetClient } from "@morndo/fleet-client";
 import { commentItemSource, validate, type AppLinkCollect, type AppLinkRequest, type CommentPage, type CommentPageView, type ErrorCode, type Event } from "@morndo/cockpit-api";
 import { handleCockpit, writeCockpitError } from "./cockpit-routes.ts";
+import { readSignIn } from "../application/cockpit-signin.ts";
 import { relayCockpitSessions } from "./session-relay.ts";
 import type { PresenceService } from "../application/presence-service.ts";
 import type { Config } from "../config.ts";
@@ -982,6 +983,7 @@ export function startHttp(p: {
         history: officeViews.history,
         manager: officeViews.manager,
         lane: cockpitLaneView,
+        signIn: id => readSignIn(p.signin, id),
         command: (who, body, key) => cockpitCommands.run(who, body, key),
         comments,
         asks: () => escalations.board().items,
@@ -1772,7 +1774,7 @@ export function startHttp(p: {
   });
   // The cockpit's one command pipeline (ADR-0048): the answers it keeps are swept every hour, and past their day on each command.
   const cockpitCommands = new CockpitCommands({
-    store: p.store, now: clock, sessions: sessionCommands, comments, feed: cockpitFeed, prefs: cockpitPrefs, work, rights, access: topicAccess,
+    store: p.store, now: clock, sessions: sessionCommands, signin: p.signin ?? null, comments, feed: cockpitFeed, prefs: cockpitPrefs, work, rights, access: topicAccess,
     lane: id => {
       const lane = cockpitLane(id);
       return lane ? { identity: lane.entry, lead: laneLead(lane.session, ownerToOthers), placeable: officeViews.placeable(lane.entry) } : null;

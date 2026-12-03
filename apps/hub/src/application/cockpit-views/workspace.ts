@@ -2,7 +2,7 @@ import type { ModuleId, WorkspaceView } from "@morndo/cockpit-api";
 import type { Preferences } from "../cockpit-prefs.ts";
 
 // The schema's x-contract-version. The cockpit tests compare an answer with the package. This process does not read the schema file.
-export const COCKPIT_CONTRACT_VERSION = "1.12.0";
+export const COCKPIT_CONTRACT_VERSION = "1.13.0";
 
 export const modules: Record<ModuleId, WorkspaceView["module"]> = {
   gtm: { id: "gtm", name: "Go to market", icon: "gtm", kindWord: "Topic" },
