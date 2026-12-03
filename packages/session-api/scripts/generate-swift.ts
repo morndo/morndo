@@ -211,14 +211,9 @@ const jsonValue = `
 
 function render(name: string, shape: Shape): string {
   if (shape.type === "string" && shape.enum?.length) {
-    const labels = new Set<string>();
-    const cases = shape.enum.map(value => {
-      const label = caseName(value);
-      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(label) || labels.has(label)) throw new Error(`${name}: invalid or duplicate case ${label}`);
-      labels.add(label);
-      return `        case ${escape(label)} = ${literal(value)}`;
-    });
-    return `${declarationDoc(shape.description, "    ")}    enum ${name}: String, Codable, Hashable, Sendable {\n${cases.join("\n")}\n    }\n`;
+    // The fallback preserves both the wire value "unknown" and values from newer servers.
+    const oneOf = shape.enum.filter(value => value !== "unknown").map(value => ({ type: "string", const: value }));
+    return tagged(name, { ...shape, oneOf });
   }
   if (shape.oneOf?.every(branch => branch.type === "string" && branch.const !== undefined)) return tagged(name, shape);
   if (shape.oneOf) {

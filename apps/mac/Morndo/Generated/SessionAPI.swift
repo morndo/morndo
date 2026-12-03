@@ -299,10 +299,30 @@ extension SessionAPI {
     }
 
     /// Whether the engine is ready to start a session.
-    enum EngineReadiness: String, Codable, Hashable, Sendable {
-        case ok = "ok"
-        case missing = "missing"
-        case unknown = "unknown"
+    enum EngineReadiness: Codable, Hashable, Sendable {
+        case ok
+        case missing
+        case unknown(String)
+
+        init(from decoder: any Decoder) throws {
+            let tag = try decoder.singleValueContainer().decode(String.self)
+            switch tag {
+            case "ok": self = .ok
+            case "missing": self = .missing
+            default: self = .unknown(tag)
+            }
+        }
+
+        func encode(to encoder: any Encoder) throws {
+            var container = encoder.singleValueContainer()
+            switch self {
+            case .ok:
+                try container.encode("ok")
+            case .missing:
+                try container.encode("missing")
+            case .unknown(let tag): try container.encode(tag)
+            }
+        }
     }
 
     /// `engine.status` params.
