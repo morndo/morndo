@@ -15,7 +15,7 @@ function signInState(view: SignInView): SignInState {
   const { id, node, runtime, account, phase, needsCode, recipient, expiresAt, problem } = view;
   const waiting = phase === "waiting";
   return {
-    id, node, runtime, account, phase, needsCode, recipient, expiresAt, problem,
+    id, node, runtime, account, phase, needsCode, recipient, expiresAt: new Date(expiresAt).toISOString(), problem,
     link: waiting ? view.link : null, userCode: waiting ? view.userCode : null,
   };
 }

@@ -4591,9 +4591,9 @@ export interface Actor4 {
 export interface SignInState {
   account: string;
   /**
-   * Time the sign-in expires, in whole milliseconds since the Unix epoch.
+   * A point in time with an RFC 3339 UTC offset.
    */
-  expiresAt: number;
+  expiresAt: string;
   id: SignInId;
   /**
    * CLI approval link. Present while waiting, redacted on command replay.

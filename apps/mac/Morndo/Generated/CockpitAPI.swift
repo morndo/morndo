@@ -5848,8 +5848,8 @@ extension Cockpit {
     struct SignInState: Codable, Hashable, Sendable {
         var id: SignInId
         var account: String
-        /// Time the sign-in expires, in whole milliseconds since the Unix epoch.
-        var expiresAt: UInt64
+        /// Time the sign-in expires.
+        var expiresAt: Timestamp
         /// CLI approval link. Present while waiting, redacted on command replay.
         @Present var link: String?
         /// Whether the CLI expects the client to submit a code.

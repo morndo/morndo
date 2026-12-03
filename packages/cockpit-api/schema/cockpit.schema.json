@@ -11634,10 +11634,8 @@
           "type": "string"
         },
         "expiresAt": {
-          "description": "Time the sign-in expires, in whole milliseconds since the Unix epoch.",
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
+          "$ref": "#/$defs/Timestamp",
+          "description": "Time the sign-in expires."
         },
         "id": {
           "$ref": "#/$defs/SignInId"

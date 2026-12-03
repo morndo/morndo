@@ -1,7 +1,7 @@
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Deserializer, Serialize, de};
 
-use crate::{Present, SignInId, SignInTarget};
+use crate::{Present, SignInId, SignInTarget, Timestamp};
 
 /// Phase of a CLI sign-in. Readers keep the state when a newer hub adds a phase.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -37,8 +37,8 @@ pub struct SignInState {
     /// Public age X25519 recipient the client seals the code to.
     #[schemars(schema_with = "recipient_schema")]
     pub recipient: Present<String>,
-    /// Time the sign-in expires, in whole milliseconds since the Unix epoch.
-    pub expires_at: u64,
+    /// Time the sign-in expires.
+    pub expires_at: Timestamp,
     /// Reason the sign-in failed, when available.
     pub problem: Present<String>,
 }
