@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use tokio::io::AsyncReadExt;
 
-/// How long a resolved shell environment may be reused. The next session start after this reads it again.
+/// How long a resolved shell environment may be reused. The next session start or readiness check after this reads it again.
 const FRESH_FOR: Duration = Duration::from_secs(10 * 60);
 /// The shell is killed if it has not finished by then. A hang must not stop the daemon.
 const BOUND: Duration = Duration::from_secs(10);
@@ -34,7 +34,6 @@ const CAPTURE: &str =
 struct Cache {
     at: Instant,
     shell: Option<Arc<BTreeMap<String, String>>>,
-    last_read: Option<Arc<BTreeMap<String, String>>>,
 }
 
 /// Resolves and remembers the login environment.
@@ -96,18 +95,6 @@ impl LoginEnv {
         env
     }
 
-    /// The last successful shell read, even while a session is refreshing the cache.
-    pub(super) fn last_base(&self) -> Option<BTreeMap<String, String>> {
-        let shell = self
-            .cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()?
-            .last_read
-            .clone()?;
-        Some(apply(Some(&shell), &daemon_env()))
-    }
-
     fn cached(&self, daemon: &BTreeMap<String, String>) -> Option<BTreeMap<String, String>> {
         let guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         let cache = guard.as_ref()?;
@@ -119,14 +106,9 @@ impl LoginEnv {
 
     fn store(&self, shell: Option<BTreeMap<String, String>>) {
         let mut guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        let shell = shell.map(Arc::new);
-        let last_read = shell
-            .clone()
-            .or_else(|| guard.as_ref().and_then(|cache| cache.last_read.clone()));
         *guard = Some(Cache {
             at: Instant::now(),
-            shell,
-            last_read,
+            shell: shell.map(Arc::new),
         });
     }
 

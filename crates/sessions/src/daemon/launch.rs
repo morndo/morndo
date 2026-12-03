@@ -40,13 +40,14 @@ pub struct Context {
     pub launch: KeeperLaunch,
 }
 
-/// Checks the default account using the last login read and the same CLI lookup as a launch.
+/// Checks the default account in the environment a session start would get, from `LoginEnv::base`. The check must
+/// not use a private copy of that read: it would answer unknown after every daemon start and for a shell that
+/// cannot be read, and never see auth added to the profile, since the hub refuses lanes on a node that reads missing.
 pub(super) async fn claude_readiness(ctx: &Context) -> EngineReadiness {
     const MAX_OUTPUT: u64 = 64 * 1024;
+    // No deadline here: `base` bounds the shell itself, and the limit below is for the CLI run alone.
+    let env = ctx.login.base().await;
     let deadline = Instant::now() + Duration::from_secs(10);
-    let Some(env) = ctx.login.last_base() else {
-        return EngineReadiness::Unknown;
-    };
     let Ok(claude) = super::login::find_agent(ctx.claude_bin.as_deref(), &env) else {
         return EngineReadiness::Unknown;
     };

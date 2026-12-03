@@ -18,7 +18,8 @@ const MAX_LINKS = 32;
 const RETRY_CEILING_MS = 30_000;
 const CLAUDE_CHECK_INTERVAL_MS = 60_000;
 const CLAUDE_CHECK_MISSING_INTERVAL_MS = 10_000;
-const CLAUDE_CHECK_TIMEOUT_MS = 10_000;
+// The daemon may read the login shell (up to 10 s) before it runs the auth status (up to 10 s).
+const CLAUDE_CHECK_TIMEOUT_MS = 25_000;
 // While the socket file is there, a refused dial is the daemon still starting, not a long outage. Try again shortly.
 const PRESENT_RETRY_MS = 200;
 // A daemon that accepted the connection and stopped answering must not hold the inventory. Every call ends on its own:
