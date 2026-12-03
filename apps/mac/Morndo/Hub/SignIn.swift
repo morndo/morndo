@@ -53,14 +53,21 @@ struct SignInRequest: Sendable {
 
 /// A step-up's callback (`morndo://step-up?state=<ours>`).
 enum StepUpCallback {
+    /// A finished step-up names our state and no error: the page's Cancel carries `error=cancelled`.
     static func accepts(_ callback: URL, state: String) -> Bool {
         guard callback.scheme == AppScheme.name, callback.host() == "step-up" else { return false }
-        return URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "state" }?.value == state
+        let items = URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        guard !items.contains(where: { $0.name == "error" }) else { return false }
+        return items.first { $0.name == "state" }?.value == state
     }
 
     /// Whether a callback is the step-up page saying the person cancelled this step-up
     /// (`morndo://step-up?error=cancelled&state=<ours>`).
-    static func isCancel(_ callback: URL, state: String) -> Bool { false }
+    static func isCancel(_ callback: URL, state: String) -> Bool {
+        guard callback.scheme == AppScheme.name, callback.host() == "step-up" else { return false }
+        let items = URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        return items.first { $0.name == "error" }?.value == "cancelled" && items.first { $0.name == "state" }?.value == state
+    }
 }
 
 /// The app's own URL scheme, declared in its Info (project.yml, CFBundleURLTypes).

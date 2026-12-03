@@ -658,6 +658,8 @@ final class SignInModel {
         } catch {
             throw HubFailure.stepUp(.failed)
         }
+        // The page's Cancel is the person's no, as closing the sheet is: the command stays undone and is not retried.
+        if StepUpCallback.isCancel(callback, state: state) { throw HubFailure.stepUp(.cancelled) }
         guard StepUpCallback.accepts(callback, state: state) else { throw HubFailure.stepUp(.refused) }
     }
 
