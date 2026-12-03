@@ -69,7 +69,7 @@ async function start({ noFleet = false, refusal, holdStart }: { noFleet?: boolea
   const cookie = await signedCookie(hub);
   return {
     hub, cookie, calls, nodes,
-    lapseStepUp: () => { now += STEP_UP_CHOICES["1h"]; },
+    advanceTime: (ms: number) => { now += ms; },
     finishOnNode: () => { phase = "done"; },
   };
 }
@@ -130,8 +130,17 @@ describe("sign-in through the cockpit", () => {
 
   it("S2 requires a fresh passkey before starting a sign-in", async () => {
     const s = await start();
-    s.lapseStepUp();
+    s.advanceTime(STEP_UP_CHOICES["1h"]);
     expectProblem(await post(s.hub, s.cookie, START, "sample-stale"), 403, "step_up_required");
+    expect(s.calls).toEqual([]);
+    expect(s.nodes).not.toHaveBeenCalled();
+  });
+
+  it("uses the service's fresh-passkey rule within the cockpit step-up window", async () => {
+    const s = await start();
+    expect(s.hub.access.policy().stepUp).toBe("1h");
+    s.advanceTime(STEP_UP_CHOICES["10m"]);
+    expectProblem(await post(s.hub, s.cookie, START, "sample-service-stale"), 403, "step_up_required");
     expect(s.calls).toEqual([]);
     expect(s.nodes).not.toHaveBeenCalled();
   });
@@ -196,7 +205,7 @@ describe("sign-in through the cockpit", () => {
 
   it("S6 reads the live sign-in without step-up and returns 404 for an unknown id", async () => {
     const s = await start();
-    s.lapseStepUp();
+    s.advanceTime(STEP_UP_CHOICES["1h"]);
     await seedSignIn(s.hub, await signedCookie(s.hub));
     expectProblem(await readSignIn(s.hub, s.cookie, "si-unknown"), 404, "notFound");
     const waiting = await readSignIn(s.hub, s.cookie);
