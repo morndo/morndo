@@ -10,7 +10,7 @@ const recipient = `age1${"q".repeat(58)}`;
 const sealed = Buffer.from("age-encryption.org/v1\n-> X25519 sample\n--- sample\nfixture").toString("base64");
 const waiting = {
   id: signInId, ...target, phase: "waiting", link: "https://example.com/cli/approve",
-  userCode: "SAMPLE-DEVICE", needsCode: true, recipient, expiresAt: 1_800_000_000_000, problem: null,
+  userCode: "SAMPLE-DEVICE", needsCode: true, recipient, expiresAt: "2026-06-01T12:10:30.000Z", problem: null,
 };
 const redacted = { ...waiting, link: null, userCode: null };
 const badIds = ["sample", "si-", "si-sample/other", `si-${"a".repeat(65)}`];
@@ -76,6 +76,7 @@ it("validates the six sign-in phases and the redacted replay state", () => {
     { ...waiting, link: false },
     { ...waiting, userCode: 123 },
     { ...waiting, needsCode: "yes" },
+    { ...waiting, expiresAt: Date.parse(waiting.expiresAt) },
     { ...waiting, expiresAt: "tomorrow" },
     { ...waiting, problem: undefined },
     { ...waiting, recipient: `key1${"q".repeat(58)}` },
@@ -83,7 +84,7 @@ it("validates the six sign-in phases and the redacted replay state", () => {
     { ...waiting, recipient: `age1${"b".repeat(58)}` },
     { ...waiting, identity: { email: "sample@example.com", plan: null } },
     { ...waiting, create: false },
-    { ...waiting, startedAt: waiting.expiresAt - 600_000 },
+    { ...waiting, startedAt: "2026-06-01T12:00:00.000Z" },
     { ...waiting, sealed },
   ]) {
     expect(validate("SignInState", example).ok, JSON.stringify(example)).toBe(false);

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { CommandResult } from "@morndo/cockpit-api";
+import type { CommandResult, SignInState } from "@morndo/cockpit-api";
 import { OWNER_ID, STEP_UP_CHOICES } from "@morndo/domain";
 import type { OpArgs, OpError, OpResult } from "@morndo/protocol";
 import type { SignInAudit } from "../src/adapters/store.ts";
@@ -10,6 +10,7 @@ import { expectApiError, expectContract, readCockpit, signedCookie } from "./hel
 import { makeFixtureMember } from "./helpers/people.ts";
 
 const NOW = Date.parse("2026-06-01T12:00:00Z");
+const EXPIRES_AT = "2026-06-01T12:10:30.000Z";
 const TARGET = { node: "sample-node", runtime: "claude", account: "main" } as const;
 const ID = "si-sample";
 const LINK = "https://example.com/cli/approve?request=sample";
@@ -93,10 +94,10 @@ async function seedSignIn(h: InProcessHub, cookie: string) {
 }
 
 function signInOf(reply: Reply) {
-  const result = expectContract<CommandResult & { signIn: { id: string; expiresAt: number } }>("CommandResult", reply.status, reply.body);
+  const result = expectContract<CommandResult>("CommandResult", reply.status, reply.body);
   expect(result.ok).toBe(true);
   expect(result.signIn).toBeTruthy();
-  return expectContract<typeof result.signIn>("SignInState", reply.status, result.signIn);
+  return expectContract<SignInState>("SignInState", reply.status, result.signIn);
 }
 
 function expectProblem(reply: Reply, status: number, code: string) {
@@ -119,8 +120,7 @@ describe("sign-in through the cockpit", () => {
   it("S1 starts a Claude sign-in on the requested node after a fresh passkey", async () => {
     const s = await start();
     const state = signInOf(await post(s.hub, s.cookie, START, "sample-start"));
-    expect(state).toEqual({ ...WAITING, expiresAt: expect.any(Number) });
-    expect(state.expiresAt).toBeGreaterThan(NOW);
+    expect(state).toEqual({ ...WAITING, expiresAt: EXPIRES_AT });
     expect(s.calls.filter(call => call.op === "signin.start")).toEqual([
       { node: TARGET.node, op: "signin.start", args: { id: state.id, runtime: TARGET.runtime, account: TARGET.account, create: false } },
     ]);
@@ -174,7 +174,9 @@ describe("sign-in through the cockpit", () => {
     await seedSignIn(s.hub, await signedCookie(s.hub));
     expectProblem(await readSignIn(s.hub, s.cookie, "si-unknown"), 404, "notFound");
     const waiting = await readSignIn(s.hub, s.cookie);
-    expect(expectContract("SignInState", waiting.status, waiting.body)).toEqual({ ...WAITING, expiresAt: expect.any(Number) });
+    expect(expectContract("SignInState", waiting.status, waiting.body)).toEqual({
+      ...WAITING, expiresAt: "2026-06-01T13:10:30.000Z",
+    });
     s.finishOnNode();
     const done = await readSignIn(s.hub, s.cookie);
     expect(expectContract("SignInState", done.status, done.body)).toMatchObject({ id: ID, phase: "done" });
