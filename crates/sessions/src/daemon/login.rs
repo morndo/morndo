@@ -33,7 +33,8 @@ const CAPTURE: &str =
 /// A cached reading of the login shell. `shell` is `None` when the last read failed and the fallback is in use.
 struct Cache {
     at: Instant,
-    shell: Option<BTreeMap<String, String>>,
+    shell: Option<Arc<BTreeMap<String, String>>>,
+    last_read: Option<Arc<BTreeMap<String, String>>>,
 }
 
 /// Resolves and remembers the login environment.
@@ -90,8 +91,21 @@ impl LoginEnv {
                 None
             }
         };
-        self.store(shell.clone());
-        apply(shell.as_ref(), &daemon)
+        let env = apply(shell.as_ref(), &daemon);
+        self.store(shell);
+        env
+    }
+
+    /// The last successful shell read, even while a session is refreshing the cache.
+    pub(super) fn last_base(&self) -> Option<BTreeMap<String, String>> {
+        let shell = self
+            .cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()?
+            .last_read
+            .clone()?;
+        Some(apply(Some(&shell), &daemon_env()))
     }
 
     fn cached(&self, daemon: &BTreeMap<String, String>) -> Option<BTreeMap<String, String>> {
@@ -100,14 +114,19 @@ impl LoginEnv {
         if !still_fresh(cache.at, Instant::now()) {
             return None;
         }
-        Some(apply(cache.shell.as_ref(), daemon))
+        Some(apply(cache.shell.as_deref(), daemon))
     }
 
     fn store(&self, shell: Option<BTreeMap<String, String>>) {
         let mut guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let shell = shell.map(Arc::new);
+        let last_read = shell
+            .clone()
+            .or_else(|| guard.as_ref().and_then(|cache| cache.last_read.clone()));
         *guard = Some(Cache {
             at: Instant::now(),
             shell,
+            last_read,
         });
     }
 

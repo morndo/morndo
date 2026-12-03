@@ -40,11 +40,11 @@ pub struct Context {
     pub launch: KeeperLaunch,
 }
 
-/// Checks the default account using the same login environment and CLI lookup as a launch.
+/// Checks the default account using the last login read and the same CLI lookup as a launch.
 pub(super) async fn claude_readiness(ctx: &Context) -> EngineReadiness {
     const MAX_OUTPUT: u64 = 64 * 1024;
     let deadline = Instant::now() + Duration::from_secs(10);
-    let Ok(env) = timeout_at(deadline, ctx.login.base()).await else {
+    let Some(env) = ctx.login.last_base() else {
         return EngineReadiness::Unknown;
     };
     let Ok(claude) = super::login::find_agent(ctx.claude_bin.as_deref(), &env) else {

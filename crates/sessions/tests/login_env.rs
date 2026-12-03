@@ -301,7 +301,17 @@ fi
     let mut client = Client::connect(&socket);
     let mut status = |engine| client.call("engine.status", json!({"engine": engine}));
 
-    assert_eq!(status("claude"), Ok(json!({"readiness":"ok"})));
+    let mut result = status("claude");
+    // The daemon warms the login environment in the background.
+    assert!(
+        wait_until(Duration::from_secs(3), || {
+            if result == Ok(json!({"readiness":"unknown"})) {
+                result = status("claude");
+            }
+            result == Ok(json!({"readiness":"ok"}))
+        }),
+        "unexpected Claude readiness: {result:?}"
+    );
     assert_eq!(status("pty"), Ok(json!({"readiness":"unknown"})));
 
     executable(
