@@ -1212,7 +1212,7 @@ export class SessionDaemon {
       if (!sessiondInstalled(this.#home, this.#sessiond)) {
         // An update may install the runtime after this agent started: look again, on the missing-socket backoff.
         this.#publish({ state: "absent" });
-        this.#schedule();
+        this.#schedule(true);
         return;
       }
       const reason = e instanceof Error && e.message ? e.message : "the session daemon is not answering";
@@ -1228,13 +1228,14 @@ export class SessionDaemon {
     void this.#ensure();
   }
 
-  #schedule(): void {
+  #schedule(absent = false): void {
     if (!this.#watching) return;
     // The socket's folder may exist only now, made by a daemon that started after this agent: watch it from here on.
     if (!this.#watch) this.#armWatch();
     if (this.#timer) clearTimeout(this.#timer);
-    // The socket is back: the next dial is soon, not after the outage backoff. A missing socket keeps that backoff.
-    const next = retryDelayMs(existsSync(sessionSocketPath()), this.#fails, Math.random());
+    // The socket is back: the next dial is soon, not after the outage backoff. A missing socket keeps that backoff, and
+    // so does a runtime that is not installed, even with a stale socket file left behind.
+    const next = retryDelayMs(!absent && existsSync(sessionSocketPath()), this.#fails, Math.random());
     this.#fails = next.fails;
     const wait = next.wait;
     this.#timer = setTimeout(() => { this.#timer = null; void this.#ensure(); }, wait);
