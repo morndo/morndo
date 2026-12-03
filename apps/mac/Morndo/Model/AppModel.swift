@@ -80,6 +80,8 @@ final class AppModel {
     private(set) var chatOpen = false
     /// The chat kept as a sidebar beside the page, as the workspace's setting says (`chatMode`), until the hub says.
     private var chatDockedHere: Bool?
+    /// The dock changes sent and not yet settled: while one is on its way, the panel keeps the choice made here.
+    private var chatDockSends = 0
     /// The words of the brief's composer, and whether they are on their way to the hub.
     var directionDraft = ""
     /// What runs the lane the brief's composer files: Auto (the hub chooses), or one of the hub's models the lanes can run.
@@ -709,6 +711,7 @@ final class AppModel {
             workspaceReadFailure = nil
             adoptHubModule()
             if themeSends == 0, themeHere != nil { themeHere = nil; showTheme() }
+            if chatDockSends == 0, chatDockedHere != nil { chatDockedHere = nil }
             if chatDocked && !chatOpen {
                 chat.open(page)
                 chatOpen = true
@@ -1200,17 +1203,25 @@ final class AppModel {
             chatOpen = true
             Task { await chat.load() }
         }
+        chatDockSends += 1
         let current = session
         Task {
             do {
                 _ = try await hub.send(.prefsSet(.init(chatMode: docked ? .sidebar : .floating)))
             } catch {
+                chatDockSends -= 1
                 guard current == session else { return }
                 show(toast: (error as? HubFailure)?.words(record: "setting") ?? "The hub cannot be reached.")
+                // Refused: the panel goes back to what the hub has at once, unless a later choice is on its way.
+                if chatDockSends == 0 { chatDockedHere = nil }
+                await refresh(.workspace)
+                return
             }
-            guard current == session else { return }
-            chatDockedHere = nil
-            await refresh(.workspace)
+            // Kept: the choice stays through the read that follows, so the panel never shows the old mode in between.
+            // When that read fails, the next read that succeeds hands over (loadWorkspace).
+            if current == session { await refresh(.workspace) }
+            chatDockSends -= 1
+            if chatDockSends == 0, current == session, workspaceReadFailure == nil { chatDockedHere = nil }
         }
     }
 
