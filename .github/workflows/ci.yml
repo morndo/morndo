@@ -388,7 +388,8 @@ jobs:
     # The Mac app (ADR-0045): the core for Apple silicon, the app with no warnings, the unit tests and the locked UI
     # suite against stand-ins started from the repository. Automation mode is switched on for the UI tests.
     runs-on: macos-26
-    timeout-minutes: 60
+    # The UI suite alone takes about 50 minutes; 60 cancelled a run that ran slow (2026-12-02).
+    timeout-minutes: 90
     defaults:
       run:
         shell: bash
