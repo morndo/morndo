@@ -3,10 +3,11 @@ import type { CommandResult, SignInState } from "@morndo/cockpit-api";
 import { OWNER_ID, STEP_UP_CHOICES } from "@morndo/domain";
 import type { OpArgs, OpError, OpResult } from "@morndo/protocol";
 import type { SignInAudit } from "../src/adapters/store.ts";
+import { CockpitCommands } from "../src/application/cockpit-commands.ts";
 import { CommandStore } from "../src/application/command-store.ts";
 import { SignInService, type SignInFleet } from "../src/application/signin-service.ts";
 import { ORIGIN, startInProcessHub, type InProcessHub } from "./inprocess-hub.ts";
-import { expectApiError, expectContract, readCockpit, signedCookie } from "./helpers/cockpit.ts";
+import { expectApiError, expectContract, readCockpit, signedCookie, waitUntil } from "./helpers/cockpit.ts";
 import { makeFixtureMember } from "./helpers/people.ts";
 
 const NOW = Date.parse("2026-06-01T12:00:00Z");
@@ -34,7 +35,7 @@ afterEach(async () => {
   hub = undefined;
 });
 
-async function start({ noFleet = false, refusal }: { noFleet?: boolean; refusal?: string } = {}) {
+async function start({ noFleet = false, refusal, holdStart }: { noFleet?: boolean; refusal?: string; holdStart?: Promise<void> } = {}) {
   let now = NOW;
   let phase: OpResult["signin.status"]["phase"] = "waiting";
   const calls: Call[] = [];
@@ -43,6 +44,7 @@ async function start({ noFleet = false, refusal }: { noFleet?: boolean; refusal?
     nodes,
     async op<O extends SignInOp>(node: string, op: O, args: OpArgs[O]) {
       calls.push({ node, op, args });
+      if (op === "signin.start" && holdStart) await holdStart;
       if (op === "signin.start" && refusal) {
         const error: OpError = { code: "not_allowed", executed: "no", message: refusal };
         return { ok: false, error };
@@ -143,6 +145,30 @@ describe("sign-in through the cockpit", () => {
     const replay = await post(s.hub, s.cookie, START, key);
     expect(signInOf(replay)).toEqual({ ...first, link: null, userCode: null });
     expect(replay.body).toEqual(stored);
+    expect(s.calls.filter(call => call.op === "signin.start")).toHaveLength(1);
+  });
+
+  it("redacts a same-key retry that arrives while sign-in is in flight", async () => {
+    const release = Promise.withResolvers<void>();
+    const s = await start({ holdStart: release.promise });
+    const run = vi.spyOn(CockpitCommands.prototype, "run");
+    const key = "sample-overlap";
+    const first = post(s.hub, s.cookie, START, key);
+    let second: Promise<Reply> | undefined;
+    try {
+      await waitUntil(() => s.calls.some(call => call.op === "signin.start"), 3_000);
+      second = post(s.hub, s.cookie, START, key);
+      // Wait until both requests enter the pipeline before the fleet answers the first.
+      await waitUntil(() => run.mock.calls.filter(([, , given]) => given === key).length === 2, 3_000);
+    } finally {
+      release.resolve();
+      await Promise.allSettled([first, second]);
+      run.mockRestore();
+    }
+
+    const fresh = signInOf(await first);
+    expect(fresh).toMatchObject({ link: LINK, userCode: USER_CODE, recipient: RECIPIENT });
+    expect(signInOf(await second)).toEqual({ ...fresh, link: null, userCode: null });
     expect(s.calls.filter(call => call.op === "signin.start")).toHaveLength(1);
   });
 
