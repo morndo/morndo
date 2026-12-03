@@ -2,7 +2,7 @@ use std::{fs, path::PathBuf};
 
 use cockpit_api::{
     BriefDecision, Command, CommandResult, DecisionView, ErrorCode, Event, FeedEvent, GoalChange,
-    GoalDecision, ModuleId, QueueItem, WorkspaceView,
+    GoalDecision, ModuleId, QueueItem, SignInState, WorkspaceView,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -29,6 +29,31 @@ fn shared_examples() {
             }
         }
     }
+}
+
+#[test]
+fn shared_sign_in_examples_round_trip() {
+    let root =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packages/cockpit-api/examples");
+    fn check<T: DeserializeOwned + Serialize>(path: PathBuf) {
+        let source =
+            fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        let wire: Value = serde_json::from_str(&source).unwrap();
+        let decoded: T = serde_json::from_value(wire.clone())
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        assert_eq!(
+            serde_json::to_value(decoded).unwrap(),
+            wire,
+            "{}",
+            path.display()
+        );
+    }
+
+    for name in ["sign-in-start", "sign-in-code", "sign-in-cancel"] {
+        check::<Command>(root.join(format!("commands/valid/{name}.json")));
+    }
+    check::<SignInState>(root.join("sign-in-states/valid/waiting.json"));
+    check::<CommandResult>(root.join("command-results/valid/sign-in.json"));
 }
 
 #[test]
