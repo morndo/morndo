@@ -52,6 +52,7 @@ export type OpsDeps = {
   laneWaits?: Partial<LaneWaits>;
   runCommand?: CommandRunner;                              // update.apply's start, faked in tests (update-ops.ts)
   sessiond: SessionDaemon;
+  onClaudeMainSignedIn: () => void;
 };
 
 export function claudeDir(home: string): string { return join(home, ".claude"); }
@@ -71,7 +72,7 @@ const claudePoolPath = (): string | null => onPath("claude-pool");
 // never touches a real node's sign-ins on the same machine).
 const signinSocket = (env: NodeJS.ProcessEnv = process.env): string => env.MORNDO_SIGNIN_SOCKET || "morndo-signin";
 
-function productionSignInRunner(now: () => number, stateDir: string): SignInRunner {
+function productionSignInRunner(now: () => number, stateDir: string, onClaudeMainSignedIn: () => void): SignInRunner {
   const home = homedir();
   const socket = signinSocket();
   reconcileSignInLeftovers({ stateDir, agentHome: home, tmuxSocket: socket });
@@ -82,6 +83,7 @@ function productionSignInRunner(now: () => number, stateDir: string): SignInRunn
     bins,
     now,
     recordCreatedHome: row => recordSignInCreatedHome(stateDir, row),
+    onClaudeMainSignedIn,
   });
   const timer = setInterval(() => { void runner.reap(); }, 60_000);
   timer.unref();
@@ -135,7 +137,7 @@ export function buildOps(d: OpsDeps): OpTable {
     ...deliveryOps({ deliverer: d.deliverer, panes: d.panes, policy }),
     ...memoryOps({ root: paths.memoryDir, skillDirs: skillDirsOf(policy.memory.skillDirs, config.home) }),
     ...updateOps({ home: config.home, ...(d.runCommand ? { run: d.runCommand } : {}) }),
-    ...signinOps(lazySignInRunner(() => productionSignInRunner(d.now, paths.stateDir))),
+    ...signinOps(lazySignInRunner(() => productionSignInRunner(d.now, paths.stateDir, d.onClaudeMainSignedIn))),
     ...d.sessiond.ops(),
   };
 }

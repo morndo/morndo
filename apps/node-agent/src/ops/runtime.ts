@@ -100,6 +100,7 @@ export function createOpsRuntime(o: RuntimeOptions): OpsRuntime {
   });
   const ops = buildOps({
     config, paths, db: o.db, doneKeys, inventory, inbox, registry, now, tmux, panes, sessiond,
+    onClaudeMainSignedIn: () => sessiond.refreshClaudeReadiness(),
     deliverer: () => deliverer, send: req => executor.handle(req),
     ...(guard ? { guard } : {}), ...(o.lock ? { lock: o.lock } : {}), ...(o.laneWaits ? { laneWaits: o.laneWaits } : {}),
     ...(o.runCommand ? { runCommand: o.runCommand } : {}),

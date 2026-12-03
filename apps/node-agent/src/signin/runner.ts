@@ -76,6 +76,7 @@ export class SignInRunner {
   readonly #bins: { claude: string; cursor: string };
   readonly #now: () => number;
   readonly #recordCreatedHome: ((row: { runtime: SignInRuntime; account: string }) => void) | null;
+  readonly #onClaudeMainSignedIn: (() => void) | undefined;
   readonly #sessions = new Map<string, Session>();
   readonly #pendingTargets = new Set<string>();
 
@@ -85,12 +86,14 @@ export class SignInRunner {
     bins: { claude: string; cursor: string };
     now: () => number;
     recordCreatedHome?: (row: { runtime: SignInRuntime; account: string }) => void;
+    onClaudeMainSignedIn?: () => void;
   }) {
     this.#terminal = o.terminal;
     this.#homes = o.homes;
     this.#bins = o.bins;
     this.#now = o.now;
     this.#recordCreatedHome = o.recordCreatedHome ?? null;
+    this.#onClaudeMainSignedIn = o.onClaudeMainSignedIn;
   }
 
   async reap(): Promise<void> {
@@ -280,6 +283,7 @@ export class SignInRunner {
       return;
     }
     const id = await this.#loginIdentity(s);
+    if (this.#isFinal(s.phase)) return;
     if (!id) {
       s.phase = "failed";
       s.problem = s.sentCode ? "code_refused" : "not_signed_in";
@@ -316,6 +320,7 @@ export class SignInRunner {
     s.phase = "done";
     s.identity = id;
     s.problem = null;
+    if (s.runtime === "claude" && s.account === "main") this.#onClaudeMainSignedIn?.();
     try { await this.#terminal.close(s.id); } catch { /* session may be gone */ }
     s.ageIdentity = null;
   }

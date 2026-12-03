@@ -17,6 +17,7 @@ const IDLE_MS = 10 * 60 * 1000;
 const MAX_LINKS = 32;
 const RETRY_CEILING_MS = 30_000;
 const CLAUDE_CHECK_INTERVAL_MS = 60_000;
+const CLAUDE_CHECK_MISSING_INTERVAL_MS = 10_000;
 const CLAUDE_CHECK_TIMEOUT_MS = 10_000;
 // While the socket file is there, a refused dial is the daemon still starting, not a long outage. Try again shortly.
 const PRESENT_RETRY_MS = 200;
@@ -376,6 +377,7 @@ export type SessionDaemonOptions = {
   // Window names listed right now. A protected title is not created while one of them is that name.
   windows?: () => readonly string[];
   claudeCheckIntervalMs?: number;
+  claudeCheckMissingIntervalMs?: number;
   claudeCheckTimeoutMs?: number;
 };
 
@@ -393,7 +395,9 @@ export class SessionDaemon {
   #state: SessiondHealth = { state: "absent" };
   #claudeReadiness: ClaudeReadiness = "unknown";
   #claudeCheck: AbortController | null = null;
+  #claudeWake: AbortController | null = null;
   readonly #claudeCheckIntervalMs: number;
+  readonly #claudeCheckMissingIntervalMs: number;
   readonly #claudeCheckTimeoutMs: number;
   #version = "";
   #known = false;
@@ -435,6 +439,7 @@ export class SessionDaemon {
     this.#windows = o.windows ?? (() => []);
     this.#reads = o.reads ?? true;
     this.#claudeCheckIntervalMs = o.claudeCheckIntervalMs ?? CLAUDE_CHECK_INTERVAL_MS;
+    this.#claudeCheckMissingIntervalMs = o.claudeCheckMissingIntervalMs ?? CLAUDE_CHECK_MISSING_INTERVAL_MS;
     this.#claudeCheckTimeoutMs = o.claudeCheckTimeoutMs ?? CLAUDE_CHECK_TIMEOUT_MS;
   }
 
@@ -444,6 +449,10 @@ export class SessionDaemon {
     if (!this.#known) return undefined;
     const state = this.#state;
     return state.state === "up" ? { ...state, claude: this.#claudeReadiness } : state;
+  }
+
+  refreshClaudeReadiness(): void {
+    this.#claudeWake?.abort();
   }
 
   attach(o: { spool: Pick<Spool, "append">; kick: () => void; emit: (m: AgentMessage) => void; pulse: () => void; now: () => number }): void {
@@ -1269,23 +1278,30 @@ export class SessionDaemon {
   #stopClaudeChecks(): void {
     this.#claudeCheck?.abort();
     this.#claudeCheck = null;
+    this.#claudeWake?.abort();
+    this.#claudeWake = null;
     this.#claudeReadiness = "unknown";
   }
 
   async #pollClaude(link: Link, signal: AbortSignal): Promise<void> {
     while (!signal.aborted) {
+      const wake = new AbortController();
+      this.#claudeWake = wake;
       const started = performance.now();
       const result = await link.call("engine.status", { engine: "claude" }, this.#claudeCheckTimeoutMs).catch(() => null);
       if (signal.aborted) return;
+      // The daemon runs one auth check at a time. If sign-in finished during this call, check again as soon as it settles.
+      if (wake.signal.aborted) continue;
       const reported = result && typeof result === "object" && "readiness" in result ? result.readiness : undefined;
       const readiness = reported === "ok" || reported === "missing" ? reported : "unknown";
       if (readiness !== this.#claudeReadiness) {
         this.#claudeReadiness = readiness;
         this.#pulse();
       }
-      const remaining = this.#claudeCheckIntervalMs - (performance.now() - started);
-      try { await delay(Math.max(0, remaining), undefined, { signal, ref: false }); }
-      catch { return; }
+      const interval = readiness === "missing" ? this.#claudeCheckMissingIntervalMs : this.#claudeCheckIntervalMs;
+      const remaining = interval - (performance.now() - started);
+      try { await delay(Math.max(0, remaining), undefined, { signal: wake.signal, ref: false }); }
+      catch { /* refresh or shutdown ended the wait */ }
     }
   }
 
