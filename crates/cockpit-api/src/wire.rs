@@ -4,12 +4,12 @@ use serde::{Deserialize, Serialize};
 use crate::Present;
 
 /// Current version of the cockpit wire contract.
-pub const CONTRACT_VERSION: &str = "1.12.0";
+pub const CONTRACT_VERSION: &str = "1.13.0";
 /// Schema identifier for this major version.
 pub const CONTRACT_ID: &str = "urn:morndo:cockpit-api:1";
 
 macro_rules! id {
-    ($name:ident, $doc:literal, $pattern:literal) => {
+    ($name:ident, $doc:literal, $pattern:expr) => {
         #[doc = $doc]
         #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
         #[serde(transparent)]
@@ -56,6 +56,12 @@ fn id_pattern_matches(pattern: &str, value: &str) -> bool {
             !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
         }),
         THREAD_PATTERN => parse_thread_id(value).is_some(),
+        SIGN_IN_PATTERN => value.strip_prefix("si-").is_some_and(|suffix| {
+            (1..=64).contains(&suffix.len())
+                && suffix
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        }),
         _ => slug(value),
     }
 }
@@ -63,6 +69,7 @@ fn id_pattern_matches(pattern: &str, value: &str) -> bool {
 const MESSAGE_PATTERN: &str = "^m[0-9]+$";
 const THREAD_PATTERN: &str =
     "^(?:manager|general|(?:topic|lane|decision):[a-z0-9][a-z0-9-]{0,199})$";
+const SIGN_IN_PATTERN: &str = "^si-[A-Za-z0-9_-]{1,64}$";
 macro_rules! slug_ids {
     ($($name:ident => $doc:literal),+ $(,)?) => {
         $(id!($name, $doc, "^[a-z0-9][a-z0-9-]{0,199}$");)+
@@ -90,6 +97,7 @@ slug_ids! {
     CheckId => "Identifier of a spot check.",
 }
 id!(MessageId, "Identifier of a message.", "^m[0-9]+$");
+id!(SignInId, "Identifier of a CLI sign-in.", SIGN_IN_PATTERN);
 id!(
     ThreadId,
     "Identifier of a conversation.",

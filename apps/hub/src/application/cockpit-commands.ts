@@ -25,7 +25,9 @@ import type { CockpitComments } from "./cockpit-comments.ts";
 import type { Staged } from "./cockpit-feed.ts";
 import { CockpitPrefs, PREFS_COMMANDS, type PrefsCommand } from "./cockpit-prefs.ts";
 import { CockpitRights } from "./cockpit-rights.ts";
+import { isSignInCommand, runSignIn, type SignInCommand } from "./cockpit-signin.ts";
 import { cockpitKey, laneTitle, type Placed, type PlacedState, type SessionCommands } from "./session-commands.ts";
+import type { SignInService } from "./signin-service.ts";
 import type { TopicAccess } from "./topic-access.ts";
 import { memberActor } from "./cockpit-views/actors.ts";
 import { cockpitLaneId, cockpitProblem, leadForEngine, owner, OWNER_ID, timeZoneOf } from "./cockpit.ts";
@@ -46,8 +48,7 @@ type Filing = { module: ModuleId; topic: string | null; lead: Receipt["lead"]; a
 const VIEW_STATE = new Set(["prefs.set", "pin.add", "pin.remove", "pin.move", "recent.visit", "topic.seen", "since.edit", "module.switch", "access.accept"]);
 // Topic access (S9): the owner's four commands, and the invitee's one.
 const ACCESS_COMMANDS = new Set(["access.set", "access.invite", "access.revoke", "access.accept"]);
-// The commands the hub carries out: lane commands on the fleet, comments, and (PREFS_COMMANDS) a reader's own preferences,
-// pins, recent pages and module. Every other command of the contract is 400 "not yet", and nothing changes.
+// The fleet's lane commands. Sign-in, comments, topic access and a reader's own state have their own effects below.
 const SESSION_COMMANDS = new Set(["lane.file", "lane.act", "lane.undoFile"]);
 const SWEEP_EVERY_MS = 60_000;
 
@@ -55,6 +56,10 @@ const problem = (status: number, code: ErrorCode, detail: string, errors: FieldE
 // The longest Idempotency-Key the contract allows (the header's maxLength in cockpit.openapi.json).
 const KEY_MAX = 200;
 const reused = () => problem(409, "idempotencyKeyReused", "This Idempotency-Key was used for another command.");
+
+function withoutSignInLink(result: CommandResult): CommandResult {
+  return result.signIn ? { ...result, signIn: { ...result.signIn, link: null, userCode: null } } : result;
+}
 
 // What is allowed in a command, by type: the schema's own list, read once, to name a field the contract does not have.
 let fields: Map<string, Set<string>> | null = null;
@@ -102,6 +107,7 @@ export type CockpitCommandsOptions = {
   now: () => number;
   /** Null when the hub has no fleet: a lane command is then refused as having no session host. */
   sessions: SessionCommands | null;
+  signin?: SignInService | null;
   /** Null when comments are not wired (a test of the pipeline alone). */
   comments: CockpitComments | null;
   feed: CockpitFeed;
@@ -159,14 +165,17 @@ export class CockpitCommands {
     const checked = validateCommand(raw);
     if (!checked.ok) return problem(400, "badRequest", "The command is not valid.", checked.errors);
     if (key !== null && key.length > KEY_MAX) return problem(400, "badRequest", `The Idempotency-Key is longer than ${KEY_MAX} characters.`);
-    const body = checked.value as Record<string, unknown>;
-    const type = checked.value.type;
+    const command = checked.value;
+    const body = command as Record<string, unknown>;
+    const type = command.type;
     if (this.#o.held()) return { ...problem(503, "unavailable", "The hub is updating. Send the same request again in a second."), headers: { "Retry-After": "1" } };
     if (!VIEW_STATE.has(type) && !this.#o.mayAct(caller)) return problem(403, "step_up_required", "This command needs a fresh passkey.");
     const comment = isCommentCommand(type);
     const own = PREFS_COMMANDS.has(type);
     const access = ACCESS_COMMANDS.has(type) && this.#o.access !== undefined;
-    if (!comment && !own && !access && type !== "lane.move" && type !== "topic.seen" && !SESSION_COMMANDS.has(type)) return problem(400, "badRequest", `The hub does not carry out ${type} yet.`);
+    const signIn = isSignInCommand(command);
+    if (signIn && caller.person !== OWNER_ID) return problem(403, "forbidden", "Only the owner can sign in a CLI account.");
+    if (!signIn && !comment && !own && !access && type !== "lane.move" && type !== "topic.seen" && !SESSION_COMMANDS.has(type)) return problem(400, "badRequest", `The hub does not carry out ${type} yet.`);
     // Rights come after the key's own lookup, so a stored answer is asked again under the rights of now and says 403 (H3), and a new
     // command meets them before it looks anything up.
     if (comment) {
@@ -187,15 +196,23 @@ export class CockpitCommands {
     }
     const given = key === null || key === "" ? null : key;
     const print = this.#commands.fingerprint(body);
-    if (given === null) return this.#rights(caller, type, body) ?? this.#effect(caller, body, null, print);
+    const effect = (prior: CommandRow | null = null) => signIn
+      ? this.#signIn(caller, command, body, given)
+      : this.#effect(caller, body, given, print, prior);
+    if (given === null) return this.#rights(caller, type, body) ?? effect();
     const slot = `${caller.person}\u0000${given}`;
     const seen = this.#seen(caller, given, body);
     if ("answer" in seen) return seen.answer;
     const running = this.#running.get(slot);
-    if (running) return running.print === print ? running.answer : reused();
+    if (running) {
+      if (running.print !== print) return reused();
+      const answer = await running.answer;
+      // An overlapping retry also gets the redacted answer, even though the first request is still in flight.
+      return signIn && answer.status === 200 ? { ...answer, body: withoutSignInLink(answer.body as CommandResult) } : answer;
+    }
     const refusal = this.#rights(caller, type, body);
     if (refusal) return refusal;
-    const answer = this.#effect(caller, body, given, print, seen.row);
+    const answer = effect(seen.row);
     this.#running.set(slot, { print, answer });
     try { return await answer; }
     finally { this.#running.delete(slot); }
@@ -339,6 +356,21 @@ export class CockpitCommands {
     const answer: Answer = { status: 200, body: { ok: true, comment: result.comment, events: heard, receipt: null, laneId: null, message: null } };
     if (key !== null && key !== "") this.#commands.finish({ person: caller.person, key, body, status: 200, answer: answer.body, at: this.#o.now() });
     return answer;
+  }
+
+  async #signIn(caller: Caller, command: SignInCommand, body: Record<string, unknown>, key: string | null): Promise<Answer> {
+    const end = this.#o.begin({ kind: "cockpit", id: command.type });
+    try {
+      const result = await runSignIn(this.#o.signin, caller, command);
+      if (!result.ok) return problem(result.status, result.code, result.detail);
+      const answer = {
+        ok: true, signIn: result.state, events: [], receipt: null, laneId: null, message: null,
+      } satisfies CommandResult;
+      if (key !== null) {
+        this.#commands.finish({ person: caller.person, key, body, status: 200, answer: withoutSignInLink(answer), at: this.#o.now() });
+      }
+      return { status: 200, body: answer };
+    } finally { end(); }
   }
 
   // The effect on the fleet's session host, counted in flight while it runs. Its answer is stored under the key once it is

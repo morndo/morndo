@@ -583,6 +583,24 @@ export type Command =
       type: "connection.connect";
     }
   | {
+      account: string;
+      node: string;
+      runtime: string;
+      type: "account.signIn.start";
+    }
+  | {
+      /**
+       * Base64 of the code sealed to the sign-in's age recipient.
+       */
+      sealed: string;
+      signInId: SignInId;
+      type: "account.signIn.code";
+    }
+  | {
+      signInId: SignInId;
+      type: "account.signIn.cancel";
+    }
+  | {
       /**
        * Identifier of the associated module.
        */
@@ -715,6 +733,13 @@ export type KnownThemeId = "ink" | "ember" | "sand" | "moss" | "tide" | "sky" | 
  * via the `definition` "DailyLimit".
  */
 export type DailyLimit = 5 | 20 | 60;
+/**
+ * Identifier of a CLI sign-in.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "SignInId".
+ */
+export type SignInId = string;
 /**
  * Identifier of a message in a comment thread.
  *
@@ -992,6 +1017,13 @@ export type ThreadId = string;
  * via the `definition` "ModuleId".
  */
 export type ModuleId = "gtm" | "dev";
+/**
+ * Phase of a CLI sign-in. Readers keep the state when a newer hub adds a phase.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "SignInPhase".
+ */
+export type SignInPhase = "waiting" | "checking" | "done" | "failed" | "expired" | "cancelled";
 /**
  * What a connection's grant lets agents do. The action gateway refuses a write beyond the scope.
  *
@@ -4075,6 +4107,11 @@ export interface CommandResult {
    * Receipt for this record.
    */
   receipt: Receipt | null;
+  /**
+   * State of a CLI sign-in, present only in answers to account.signIn.start, account.signIn.code and
+   * account.signIn.cancel. A repeat answers with a null link and user code.
+   */
+  signIn?: SignInState | null;
 }
 /**
  * A comment with its complete thread. The first message is the original comment.
@@ -4544,6 +4581,43 @@ export interface Actor4 {
    * Word for this record.
    */
   word: string | null;
+}
+/**
+ * The live or redacted state of a node's CLI sign-in.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "SignInState".
+ */
+export interface SignInState {
+  account: string;
+  /**
+   * A point in time with an RFC 3339 UTC offset.
+   */
+  expiresAt: string;
+  id: SignInId;
+  /**
+   * CLI approval link. Present while waiting, redacted on command replay.
+   */
+  link: string | null;
+  /**
+   * Whether the CLI expects the client to submit a code.
+   */
+  needsCode: boolean;
+  node: string;
+  phase: SignInPhase;
+  /**
+   * What went wrong, in words the person can read, when something did.
+   */
+  problem: string | null;
+  /**
+   * Public age X25519 recipient the client seals the code to.
+   */
+  recipient: string | null;
+  runtime: string;
+  /**
+   * User code displayed by the CLI, if any. Redacted on command replay.
+   */
+  userCode: string | null;
 }
 /**
  * A page's comments, open first and newest first within each state.

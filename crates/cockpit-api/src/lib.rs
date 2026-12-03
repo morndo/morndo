@@ -23,6 +23,7 @@ pub mod route;
 pub mod search;
 pub mod settings;
 pub mod sidebar;
+pub mod signin;
 pub mod skills;
 pub mod thread;
 pub mod topic;
@@ -76,6 +77,7 @@ pub use settings::{
 pub use sidebar::{
     GroupKind, ManagerKind, ManagerRef, Pin, PinKind, SidebarGroup, SidebarLane, SidebarView,
 };
+pub use signin::{SignInPhase, SignInState};
 pub use skills::{
     Connection, ConnectionScope, ConnectionState, GuardrailAction, GuardrailSwitch, Skill,
     SkillsView,

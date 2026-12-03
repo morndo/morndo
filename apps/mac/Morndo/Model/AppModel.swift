@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import MorndoCore
 import Observation
@@ -88,6 +89,10 @@ final class AppModel {
     var directionEngine: PaletteEngine = .auto
     private(set) var filingDirection = false
     private(set) var directionFailure: String?
+    /// The server's CLI to sign in, kept beside `directionFailure` when the hub refused the lane with `signInNeeded`.
+    private(set) var directionSignIn: Cockpit.SignInTarget?
+    /// The sign-in the sheet runs, from `directionSignIn`.
+    private(set) var cliSignIn: CliSignInFlow?
     private(set) var paletteOpen = false
     private(set) var toast: String?
     /// The lane a receipt toast opens ("Open"), when it is about one.
@@ -276,6 +281,8 @@ final class AppModel {
         // The brief's composer starts fresh: a filing running for the old session never touches this one.
         filingDirection = false
         directionFailure = nil
+        directionSignIn = nil
+        dropCliSignIn()
         directionDraft = ""
         directionEngine = .auto
         chatDockedHere = nil
@@ -673,6 +680,7 @@ final class AppModel {
     /// ignored from now on.
     private func stopHub() {
         session = UUID()
+        dropCliSignIn()
         paletteOpen = false
         chatOpen = false
         lane?.close()
@@ -1454,6 +1462,7 @@ final class AppModel {
         let current = session
         filingDirection = true
         directionFailure = nil
+        directionSignIn = nil
         defer { if current == session { filingDirection = false } }
         do {
             guard let command = PaletteModel.laneCommand(engine: directionEngine, text: text, topic: nil) else {
@@ -1467,11 +1476,40 @@ final class AppModel {
             await refresh([.sidebar, .brief])
         } catch {
             guard current == session else { return }
-            directionFailure = (error as? HubFailure)?.words(record: "lane") ?? "The hub cannot be reached."
+            let failure = error as? HubFailure
+            directionFailure = failure?.words(record: "lane") ?? "The hub cannot be reached."
+            directionSignIn = failure?.signInTarget
         }
     }
 
-    func dismissDirectionFailure() { directionFailure = nil }
+    func dismissDirectionFailure() {
+        directionFailure = nil
+        directionSignIn = nil
+    }
+
+    /// Begins the sign-in of `directionSignIn`: the flow the sheet shows. The link opens in the default browser.
+    func beginCliSignIn(
+        openLink: @escaping @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) },
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    ) {
+        guard let target = directionSignIn else { return }
+        let current = session
+        cliSignIn = CliSignInFlow(hub: hub, target: target, openLink: openLink, sleep: sleep, onSignedIn: { [weak self] in
+            // A flow of an old session never touches the new one.
+            guard let self, self.session == current else { return }
+            self.directionSignIn = nil
+            self.directionFailure = nil
+        })
+    }
+
+    /// Closes the sign-in sheet; a sign-in still live on the hub is cancelled, without waiting for the answer.
+    func endCliSignIn() { dropCliSignIn() }
+
+    private func dropCliSignIn() {
+        guard let flow = cliSignIn else { return }
+        cliSignIn = nil
+        Task { await flow.cancel() }
+    }
 
     /// The models the brief's composer offers, as the palette does.
     var directionChoices: [PaletteModel.EngineChoice] { PaletteModel.engineChoices(of: chat.engines) }

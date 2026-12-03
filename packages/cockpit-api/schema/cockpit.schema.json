@@ -2599,6 +2599,74 @@
         },
         {
           "additionalProperties": false,
+          "description": "The runtime account that needs to be signed in before the command can run.",
+          "properties": {
+            "account": {
+              "type": "string"
+            },
+            "node": {
+              "type": "string"
+            },
+            "runtime": {
+              "type": "string"
+            },
+            "type": {
+              "const": "account.signIn.start",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "node",
+            "runtime",
+            "account"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "sealed": {
+              "description": "Base64 of the code sealed to the sign-in's age recipient.",
+              "maxLength": 4096,
+              "minLength": 4,
+              "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$",
+              "type": "string"
+            },
+            "signInId": {
+              "$ref": "#/$defs/SignInId"
+            },
+            "type": {
+              "const": "account.signIn.code",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "signInId",
+            "sealed"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "signInId": {
+              "$ref": "#/$defs/SignInId"
+            },
+            "type": {
+              "const": "account.signIn.cancel",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "signInId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "properties": {
             "moduleId": {
               "$ref": "#/$defs/KnownModuleId",
@@ -2721,6 +2789,17 @@
             }
           ],
           "description": "Receipt for this record."
+        },
+        "signIn": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SignInState"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "State of a CLI sign-in, present only in answers to account.signIn.start, account.signIn.code and\naccount.signIn.cancel. A repeat answers with a null link and user code."
         }
       },
       "required": [
@@ -11529,6 +11608,112 @@
       ],
       "type": "object"
     },
+    "SignInId": {
+      "description": "Identifier of a CLI sign-in.",
+      "pattern": "^si-[A-Za-z0-9_-]{1,64}$",
+      "type": "string"
+    },
+    "SignInPhase": {
+      "$comment": "cockpit-reader:enum",
+      "description": "Phase of a CLI sign-in. Readers keep the state when a newer hub adds a phase.",
+      "enum": [
+        "waiting",
+        "checking",
+        "done",
+        "failed",
+        "expired",
+        "cancelled"
+      ],
+      "type": "string"
+    },
+    "SignInState": {
+      "additionalProperties": false,
+      "description": "The live or redacted state of a node's CLI sign-in.",
+      "properties": {
+        "account": {
+          "type": "string"
+        },
+        "expiresAt": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "Time the sign-in expires."
+        },
+        "id": {
+          "$ref": "#/$defs/SignInId"
+        },
+        "link": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "CLI approval link. Present while waiting, redacted on command replay."
+        },
+        "needsCode": {
+          "description": "Whether the CLI expects the client to submit a code.",
+          "type": "boolean"
+        },
+        "node": {
+          "type": "string"
+        },
+        "phase": {
+          "$ref": "#/$defs/SignInPhase"
+        },
+        "problem": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What went wrong, in words the person can read, when something did."
+        },
+        "recipient": {
+          "anyOf": [
+            {
+              "pattern": "^age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Public age X25519 recipient the client seals the code to."
+        },
+        "runtime": {
+          "type": "string"
+        },
+        "userCode": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "User code displayed by the CLI, if any. Redacted on command replay."
+        }
+      },
+      "required": [
+        "id",
+        "node",
+        "runtime",
+        "account",
+        "phase",
+        "link",
+        "userCode",
+        "needsCode",
+        "recipient",
+        "expiresAt",
+        "problem"
+      ],
+      "type": "object"
+    },
     "SignInTarget": {
       "description": "The runtime account that needs to be signed in before the command can run.",
       "properties": {
@@ -13814,5 +13999,5 @@
   },
   "$id": "urn:morndo:cockpit-api:1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "x-contract-version": "1.12.0"
+  "x-contract-version": "1.13.0"
 }

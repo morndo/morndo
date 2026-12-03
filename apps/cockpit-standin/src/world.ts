@@ -587,6 +587,11 @@ export class World {
       case "pull.hold": return this.hold(command.pullId, viewer);
       case "pull.unhold": return this.unhold(command.pullId, viewer);
       case "connection.connect": return this.connect(command.connectionId, viewer);
+      case "account.signIn.start":
+      case "account.signIn.code":
+      case "account.signIn.cancel":
+        this.requireOwner(viewer);
+        throw new Problem("notFound", "This hub has no sign-in service.");
       case "module.switch": this.requireOwner(viewer); return done([{ type: "module.changed", moduleId: command.moduleId }]);
       case "handover.confirm": return this.confirm(command.laneId, viewer);
     }

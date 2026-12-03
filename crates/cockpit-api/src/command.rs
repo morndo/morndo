@@ -11,9 +11,12 @@ use crate::event::FeedEvent;
 use crate::input::{self, Known};
 use crate::present::Present;
 use crate::settings::{ChatMode, DailyLimit, Decider, DecisionRule, LayoutPatch, ThemePatch};
+use crate::signin::{self, SignInState};
 use crate::thread::{LabelKind, Message};
 use crate::{CommentId, CommentPage, CommentTarget, CommentView};
-use crate::{ConnectionId, InvitationId, ModelId, ModuleId, PullId, Target};
+use crate::{
+    ConnectionId, InvitationId, ModelId, ModuleId, PullId, SignInId, SignInTarget, Target,
+};
 
 /// A file or link dropped onto a topic, or attached to a filed lane.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -365,6 +368,21 @@ pub enum Command {
         /// Identifier of the associated connection.
         connection_id: ConnectionId,
     },
+    #[serde(rename = "account.signIn.start")]
+    AccountSignInStart {
+        #[serde(flatten)]
+        target: SignInTarget,
+    },
+    #[serde(rename = "account.signIn.code")]
+    AccountSignInCode {
+        sign_in_id: SignInId,
+        /// Base64 of the code sealed to the sign-in's age recipient.
+        #[schemars(schema_with = "signin::sealed_code_schema")]
+        #[serde(deserialize_with = "signin::sealed_code")]
+        sealed: String,
+    },
+    #[serde(rename = "account.signIn.cancel")]
+    AccountSignInCancel { sign_in_id: SignInId },
     #[serde(rename = "module.switch")]
     ModuleSwitch {
         /// Identifier of the associated module.
@@ -393,6 +411,10 @@ pub struct CommandResult {
     /// hub shows it once: a repeat of the command answers without it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invitation: Option<InvitationLink>,
+    /// State of a CLI sign-in, present only in answers to account.signIn.start, account.signIn.code and
+    /// account.signIn.cancel. A repeat answers with a null link and user code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_in: Option<SignInState>,
     /// Receipt for this record.
     pub receipt: Present<Receipt>,
     /// Ok for this record.

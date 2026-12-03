@@ -1,0 +1,13 @@
+{
+  "id": "si-Sample_1",
+  "node": "sample-node",
+  "runtime": "claude",
+  "account": "main",
+  "phase": "waiting",
+  "link": "https://example.com/cli/approve?request=sample",
+  "userCode": "SAMPLE-DEVICE",
+  "needsCode": true,
+  "recipient": "age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq",
+  "expiresAt": "2026-06-01T12:10:30.000Z",
+  "problem": null
+}

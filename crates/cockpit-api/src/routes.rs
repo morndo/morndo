@@ -115,6 +115,7 @@ pub const ROUTES: &[Route] = &[
         ..read!("/topics/{id}/history", HistoryPage)
     },
     read!("/lanes/{id}", LaneView, id("LaneId")),
+    read!("/signins/{id}", SignInState, id("SignInId")),
     Route {
         method: "get",
         path: "/sessions",

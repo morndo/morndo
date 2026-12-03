@@ -996,6 +996,20 @@ extension Cockpit {
         /// Identifier of the associated connection.
         var connectionId: ConnectionId
     }
+    /// The runtime account that needs to be signed in before the command can run.
+    struct CommandAccountSignInStart: Codable, Hashable, Sendable {
+        var account: String
+        var node: String
+        var runtime: String
+    }
+    struct CommandAccountSignInCode: Codable, Hashable, Sendable {
+        /// Base64 of the code sealed to the sign-in's age recipient.
+        var sealed: String
+        var signInId: SignInId
+    }
+    struct CommandAccountSignInCancel: Codable, Hashable, Sendable {
+        var signInId: SignInId
+    }
     struct CommandModuleSwitch: Codable, Hashable, Sendable {
         /// Identifier of the associated module.
         var moduleId: KnownModuleId
@@ -1047,6 +1061,9 @@ extension Cockpit {
         case pullHold(CommandPullHold)
         case pullUnhold(CommandPullUnhold)
         case connectionConnect(CommandConnectionConnect)
+        case accountSignInStart(CommandAccountSignInStart)
+        case accountSignInCode(CommandAccountSignInCode)
+        case accountSignInCancel(CommandAccountSignInCancel)
         case moduleSwitch(CommandModuleSwitch)
         case handoverConfirm(CommandHandoverConfirm)
         case recentVisit(CommandRecentVisit)
@@ -1093,6 +1110,9 @@ extension Cockpit {
             case "pull.hold": self = .pullHold(try CommandPullHold(from: decoder))
             case "pull.unhold": self = .pullUnhold(try CommandPullUnhold(from: decoder))
             case "connection.connect": self = .connectionConnect(try CommandConnectionConnect(from: decoder))
+            case "account.signIn.start": self = .accountSignInStart(try CommandAccountSignInStart(from: decoder))
+            case "account.signIn.code": self = .accountSignInCode(try CommandAccountSignInCode(from: decoder))
+            case "account.signIn.cancel": self = .accountSignInCancel(try CommandAccountSignInCancel(from: decoder))
             case "module.switch": self = .moduleSwitch(try CommandModuleSwitch(from: decoder))
             case "handover.confirm": self = .handoverConfirm(try CommandHandoverConfirm(from: decoder))
             case "recent.visit": self = .recentVisit(try CommandRecentVisit(from: decoder))
@@ -1214,6 +1234,15 @@ extension Cockpit {
             case .connectionConnect(let value):
                 try container.encode("connection.connect", forKey: .tag)
                 try value.encode(to: encoder)
+            case .accountSignInStart(let value):
+                try container.encode("account.signIn.start", forKey: .tag)
+                try value.encode(to: encoder)
+            case .accountSignInCode(let value):
+                try container.encode("account.signIn.code", forKey: .tag)
+                try value.encode(to: encoder)
+            case .accountSignInCancel(let value):
+                try container.encode("account.signIn.cancel", forKey: .tag)
+                try value.encode(to: encoder)
             case .moduleSwitch(let value):
                 try container.encode("module.switch", forKey: .tag)
                 try value.encode(to: encoder)
@@ -1244,6 +1273,9 @@ extension Cockpit {
         var ok: Bool
         /// Receipt for this record.
         @Present var receipt: Receipt?
+        /// State of a CLI sign-in, present only in answers to account.signIn.start, account.signIn.code and
+        /// account.signIn.cancel. A repeat answers with a null link and user code.
+        var signIn: SignInState? = nil
     }
 
     /// Identifier of a page comment.
@@ -5760,6 +5792,77 @@ extension Cockpit {
         var pinnable: [Pin]
         /// Pins for this record.
         var pins: [Pin]
+    }
+
+    /// Identifier of a CLI sign-in.
+    struct SignInId: RawRepresentable, Codable, Hashable, Sendable, Comparable, ExpressibleByStringLiteral, CustomStringConvertible {
+        var rawValue: String
+        init(rawValue: String) { self.rawValue = rawValue }
+        init(_ rawValue: String) { self.rawValue = rawValue }
+        init(stringLiteral value: String) { self.rawValue = value }
+        init(from decoder: any Decoder) throws { rawValue = try decoder.singleValueContainer().decode(String.self) }
+        func encode(to encoder: any Encoder) throws { var container = encoder.singleValueContainer(); try container.encode(rawValue) }
+        var description: String { rawValue }
+        static func < (left: SignInId, right: SignInId) -> Bool { left.rawValue < right.rawValue }
+    }
+
+    /// Phase of a CLI sign-in. Readers keep the state when a newer hub adds a phase.
+    enum SignInPhase: Codable, Hashable, Sendable {
+        case waiting
+        case checking
+        case done
+        case failed
+        case expired
+        case cancelled
+        /// A value a newer hub sends that this reader does not know.
+        case unknown(String)
+
+        init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            switch value {
+            case "waiting": self = .waiting
+            case "checking": self = .checking
+            case "done": self = .done
+            case "failed": self = .failed
+            case "expired": self = .expired
+            case "cancelled": self = .cancelled
+            default: self = .unknown(value)
+            }
+        }
+
+        func encode(to encoder: any Encoder) throws {
+            var container = encoder.singleValueContainer()
+            switch self {
+            case .waiting: try container.encode("waiting")
+            case .checking: try container.encode("checking")
+            case .done: try container.encode("done")
+            case .failed: try container.encode("failed")
+            case .expired: try container.encode("expired")
+            case .cancelled: try container.encode("cancelled")
+            case .unknown(let value): try container.encode(value)
+            }
+        }
+    }
+
+    /// The live or redacted state of a node's CLI sign-in.
+    struct SignInState: Codable, Hashable, Sendable {
+        var id: SignInId
+        var account: String
+        /// Time the sign-in expires.
+        var expiresAt: Timestamp
+        /// CLI approval link. Present while waiting, redacted on command replay.
+        @Present var link: String?
+        /// Whether the CLI expects the client to submit a code.
+        var needsCode: Bool
+        var node: String
+        var phase: SignInPhase
+        /// What went wrong, in words the person can read, when something did.
+        @Present var problem: String?
+        /// Public age X25519 recipient the client seals the code to.
+        @Present var recipient: String?
+        var runtime: String
+        /// User code displayed by the CLI, if any. Redacted on command replay.
+        @Present var userCode: String?
     }
 
     /// The runtime account that needs to be signed in before the command can run.
