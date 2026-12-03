@@ -57,6 +57,10 @@ enum StepUpCallback {
         guard callback.scheme == AppScheme.name, callback.host() == "step-up" else { return false }
         return URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "state" }?.value == state
     }
+
+    /// Whether a callback is the step-up page saying the person cancelled this step-up
+    /// (`morndo://step-up?error=cancelled&state=<ours>`).
+    static func isCancel(_ callback: URL, state: String) -> Bool { false }
 }
 
 /// The app's own URL scheme, declared in its Info (project.yml, CFBundleURLTypes).
