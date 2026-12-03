@@ -53,7 +53,7 @@ pub use decision::{
     GuardrailChange, NextStep, PriorityChange, Proof, Provenance, QueueItem, Scenario, Stat,
 };
 pub use drafts::{Draft, DraftsView};
-pub use error::{ApiError, ErrorCode, FieldError};
+pub use error::{ApiError, ErrorCode, FieldError, SignInTarget};
 pub use event::{Event, FeedEvent};
 pub use extras::MadeRecordView;
 pub use lane::{

@@ -16,6 +16,7 @@ const TITLES: Record<ErrorCode, string> = {
   unauthorized: "Unauthorized",
   step_up_required: "Step up required",
   unavailable: "Unavailable",
+  signInNeeded: "Sign-in needed",
 };
 
 export function cockpitErrorCode(status: number): ErrorCode {

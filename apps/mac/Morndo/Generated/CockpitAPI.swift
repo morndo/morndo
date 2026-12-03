@@ -289,6 +289,7 @@ extension Cockpit {
         var detail: String
         /// Field-level validation failures, if any.
         var errors: [FieldError]
+        var signIn: SignInTarget? = nil
         /// HTTP response status.
         var status: UInt16
         /// Short description of the problem type.
@@ -1932,7 +1933,7 @@ extension Cockpit {
         var items: [Draft]
     }
 
-    /// Stable application code for a failed request. 1.4.0 adds unauthorized (signed out, revoked, or the device token expired) and step_up_required (the command needs a fresh passkey). 1.7.0 adds unavailable (the hub cannot take this now, because it is updating). All three are reader-fallback values: a reader that does not know one keeps the response.
+    /// Stable application code for a failed request. 1.4.0 adds unauthorized (signed out, revoked, or the device token expired) and step_up_required (the command needs a fresh passkey). 1.7.0 adds unavailable (the hub cannot take this now, because it is updating). 1.12.0 adds signInNeeded (the selected node's runtime needs a sign-in before it can start a lane). These additions are reader-fallback values: a reader that does not know one keeps the response.
     enum ErrorCode: Codable, Hashable, Sendable {
         case badRequest
         case notFound
@@ -1949,6 +1950,7 @@ extension Cockpit {
         case unauthorized
         case stepUpRequired
         case unavailable
+        case signInNeeded
         /// A value a newer hub sends that this reader does not know.
         case unknown(String)
 
@@ -1970,6 +1972,7 @@ extension Cockpit {
             case "unauthorized": self = .unauthorized
             case "step_up_required": self = .stepUpRequired
             case "unavailable": self = .unavailable
+            case "signInNeeded": self = .signInNeeded
             default: self = .unknown(value)
             }
         }
@@ -1992,6 +1995,7 @@ extension Cockpit {
             case .unauthorized: try container.encode("unauthorized")
             case .stepUpRequired: try container.encode("step_up_required")
             case .unavailable: try container.encode("unavailable")
+            case .signInNeeded: try container.encode("signInNeeded")
             case .unknown(let value): try container.encode(value)
             }
         }
@@ -5756,6 +5760,13 @@ extension Cockpit {
         var pinnable: [Pin]
         /// Pins for this record.
         var pins: [Pin]
+    }
+
+    /// The runtime account that needs to be signed in before the command can run.
+    struct SignInTarget: Codable, Hashable, Sendable {
+        var account: String
+        var node: String
+        var runtime: String
     }
 
     /// Since summary for the cockpit.

@@ -1042,7 +1042,7 @@ export type StepKind = "ok" | "now" | "todo";
  */
 export type DraftId = string;
 /**
- * Stable application code for a failed request. 1.4.0 adds unauthorized (signed out, revoked, or the device token expired) and step_up_required (the command needs a fresh passkey). 1.7.0 adds unavailable (the hub cannot take this now, because it is updating). All three are reader-fallback values: a reader that does not know one keeps the response.
+ * Stable application code for a failed request. 1.4.0 adds unauthorized (signed out, revoked, or the device token expired) and step_up_required (the command needs a fresh passkey). 1.7.0 adds unavailable (the hub cannot take this now, because it is updating). 1.12.0 adds signInNeeded (the selected node's runtime needs a sign-in before it can start a lane). These additions are reader-fallback values: a reader that does not know one keeps the response.
  *
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
  * via the `definition` "ErrorCode".
@@ -1062,7 +1062,8 @@ export type ErrorCode =
   | "rateLimited"
   | "unauthorized"
   | "step_up_required"
-  | "unavailable";
+  | "unavailable"
+  | "signInNeeded";
 /**
  * A change notification delivered to cockpit readers.
  *
@@ -2485,7 +2486,8 @@ export interface ApiError {
     | "rateLimited"
     | "unauthorized"
     | "step_up_required"
-    | "unavailable";
+    | "unavailable"
+    | "signInNeeded";
   /**
    * Explanation specific to this request.
    */
@@ -2494,6 +2496,7 @@ export interface ApiError {
    * Field-level validation failures, if any.
    */
   errors: FieldError[];
+  signIn?: SignInTarget;
   /**
    * HTTP response status.
    */
@@ -2522,6 +2525,17 @@ export interface FieldError {
    * JSON Pointer to the field.
    */
   path: string;
+}
+/**
+ * The runtime account that needs to be signed in before the command can run.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "SignInTarget".
+ */
+export interface SignInTarget {
+  account: string;
+  node: string;
+  runtime: string;
 }
 /**
  * A started link sign-in: what the Mac shows, and the secret it keeps to collect the answer.
