@@ -679,7 +679,9 @@ scenario(["K22", "K23"], "terminal", async () => {
   await sleep(2000);
   await c.request("session.subscribe", { sessionId: tk, fromSeq: 1 });
   const ticks = () => Buffer.concat(c.of(tk).filter(n => n.event.type === "output").map(n => Buffer.from(n.event.data, "base64"))).toString("utf8");
-  await c.waitFor(() => ticks().includes("tick 30"), 6000, "all ticks");
+  // A slow runner takes a while to bring the session back after the restart: wait long, and let the count below say
+  // what arrived.
+  await c.waitFor(() => ticks().includes("tick 30"), 20000, "all ticks").catch(() => undefined);
   const nums = [...ticks().matchAll(/tick (\d+)/g)].map(m => Number(m[1]));
   ok(same(nums, Array.from({ length: 30 }, (_, i) => i + 1)), `K23 output written while the daemon was down is kept, in order (${nums.length} ticks)`);
   await c.request("session.stop", { sessionId: tk, force: true });
@@ -1351,7 +1353,10 @@ scenario(["K52"], "slow replayer", async () => {
   await say(c, sid, "SCENARIO bigresults 200");
   await waitForTurn(seq0, 200, 240000);
   const grew = rss() - before;
-  ok(grew < 48 * 1024 * 1024, `K52 a subscriber that stopped reading during its replay does not make the daemon hold a 200 MB turn for it (grew ${(grew / 1048576).toFixed(1)} MB)`);
+  // The daemon may keep up to 32 MiB of live events behind the paused replay (MAX_BUFFERED_BYTES) and leave a client
+  // 32 MiB unread before it closes the connection (QUEUE_LIMIT), besides its working memory, and macOS keeps freed pages
+  // in the process. Holding the 200 MB turn for the reader would cost about 200 MB.
+  ok(grew < 96 * 1024 * 1024, `K52 a subscriber that stopped reading during its replay does not make the daemon hold a 200 MB turn for it (grew ${(grew / 1048576).toFixed(1)} MB)`);
   slow.resume();
   await slow.waitFor(() => slow.raw.some(m => m.method === "session.resync" && m.params?.sessionId === sid) || slow.closed, 30000, "resync or close").catch(() => undefined);
   ok(slow.raw.some(m => m.method === "session.resync" && m.params?.sessionId === sid) || slow.closed, "K52 instead it is told to resync, or its connection ends");
