@@ -301,6 +301,12 @@ async fn dispatch(
                 engines: vec!["claude".into(), "pty".into()],
             }))
         }
+        "engine.status" => {
+            let p: EngineStatusParams = params(value)?;
+            ok(to_value(&EngineStatusResult {
+                readiness: daemon.engine_status(&p.engine).await,
+            }))
+        }
         "session.list" => ok(to_value(&ListResult {
             sessions: daemon.list().await,
         })),

@@ -298,6 +298,25 @@ extension SessionAPI {
         }
     }
 
+    /// Whether the engine is ready to start a session.
+    enum EngineReadiness: String, Codable, Hashable, Sendable {
+        case ok = "ok"
+        case missing = "missing"
+        case unknown = "unknown"
+    }
+
+    /// `engine.status` params.
+    struct EngineStatusParams: Codable, Hashable, Sendable {
+        /// The engine to check. Engines without a readiness check answer unknown.
+        var engine: String
+    }
+
+    /// `engine.status` result.
+    struct EngineStatusResult: Codable, Hashable, Sendable {
+        /// Readiness in the daemon's session launch environment.
+        var readiness: EngineReadiness
+    }
+
     /// An error object inside a response.
     struct ErrorObject: Codable, Hashable, Sendable {
         /// One of the codes in [`ErrorCode`].

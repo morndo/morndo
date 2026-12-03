@@ -28,6 +28,8 @@ pub fn document() -> Value {
         ErrorObject,
         InitializeParams,
         InitializeResult,
+        EngineStatusParams,
+        EngineStatusResult,
         ListResult,
         SessionParams,
         SessionResult,

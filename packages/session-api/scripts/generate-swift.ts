@@ -12,6 +12,7 @@ interface Shape {
   type?: string | string[];
   format?: string;
   const?: string;
+  enum?: string[];
   properties?: Record<string, Shape>;
   additionalProperties?: Shape;
   required?: string[];
@@ -209,6 +210,16 @@ const jsonValue = `
 `;
 
 function render(name: string, shape: Shape): string {
+  if (shape.type === "string" && shape.enum?.length) {
+    const labels = new Set<string>();
+    const cases = shape.enum.map(value => {
+      const label = caseName(value);
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(label) || labels.has(label)) throw new Error(`${name}: invalid or duplicate case ${label}`);
+      labels.add(label);
+      return `        case ${escape(label)} = ${literal(value)}`;
+    });
+    return `${declarationDoc(shape.description, "    ")}    enum ${name}: String, Codable, Hashable, Sendable {\n${cases.join("\n")}\n    }\n`;
+  }
   if (shape.oneOf?.every(branch => branch.type === "string" && branch.const !== undefined)) return tagged(name, shape);
   if (shape.oneOf) {
     const tag = ["type", "kind"].find(key => shape.oneOf!.every(branch => branch.properties?.[key]?.const !== undefined));
