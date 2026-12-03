@@ -16,13 +16,17 @@
 //   retry answers in doubt. The fleet refuses the title once the first try's lane holds it (name_taken): that lane,
 //   on that node, is the answer.
 import { createHash, randomUUID } from "node:crypto";
-import type { ErrorCode, ModuleId } from "@morndo/cockpit-api";
+import type { ErrorCode, ModuleId, SignInTarget } from "@morndo/cockpit-api";
 import { parseSessionLaneId } from "@morndo/protocol";
 import { cockpitLaneId, OWNER_ID } from "./cockpit.ts";
 import type { LaneIdentity } from "./lane-records.ts";
 import type { OpOutcome, SessionLanes } from "./session-lanes.ts";
+import type { SignInService } from "./signin-service.ts";
 
-export type CommandOutcome = { ok: true; laneId: string | null } | { ok: false; status: number; code: ErrorCode; detail: string };
+export type CommandOutcome =
+  | { ok: true; laneId: string | null }
+  | { ok: false; status: number; code: ErrorCode; detail: string; signIn?: SignInTarget };
+type SignInLookup = Pick<SignInService, "accounts">;
 
 // The fleet's key rule (apps/fleet/src/adapters/op-body.ts): a client's namespace, a colon, printable ASCII.
 const FLEET_KEY = /^[a-z]{1,16}:[\x21-\x7e]{1,239}$/;
@@ -30,6 +34,7 @@ const TITLE_CHARS = 80;
 const TITLE_TRIES = 20;
 const STOP_WAIT_MS = 20_000;
 const CREATE_MS = 30_000;
+const SIGN_IN_CACHE_MS = 60_000;
 // How long a retry waits for the node's inventory to list the lane whose title the fleet holds: the fleet reserves a
 // title after an answer for that inventory (apps/fleet router.ts), which a node sends every 2 s.
 const INVENTORY_WAIT_MS = 4_000;
@@ -97,11 +102,15 @@ export type PlacedState = { get(): Placed | undefined; set(placed: Placed): void
 export class SessionCommands {
   #lanes: SessionLanes;
   #now: () => number;
+  readonly #signin: SignInLookup | undefined;
+  readonly #signedInUntil = new Map<string, number>();
+  readonly #signInChecks = new Map<string, Promise<boolean>>();
   #filed = new Map<string, number>();                 // titles this hub filed lately, until the fleet lists them
 
-  constructor(lanes: SessionLanes, now: () => number = Date.now) {
+  constructor(lanes: SessionLanes, now: () => number = Date.now, options: { signin?: SignInLookup } = {}) {
     this.#lanes = lanes;
     this.#now = now;
+    this.#signin = options.signin;
   }
 
   /**
@@ -149,6 +158,12 @@ export class SessionCommands {
     if (text.trim().length === 0) return refused(400, "badRequest", "A new lane needs some text.");
     const node = this.#lanes.nodeForCreate();
     if (node === null) return refused(409, "conflict", "No session host is connected.");
+    if (engine === "claude" && this.#signin && await this.#claudeNeedsSignIn(node, this.#signin)) {
+      return {
+        ok: false, status: 409, code: "signInNeeded", detail: `Claude isn't signed in on ${node}.`,
+        signIn: { node, runtime: "claude", account: "main" },
+      };
+    }
     const base = laneTitle(text);
     const now = this.#now();
     for (const [title, at] of this.#filed) if (now - at > 60_000) this.#filed.delete(title);
@@ -172,6 +187,29 @@ export class SessionCommands {
     }
     state.clear();
     return refused(409, "conflict", "Every title for this lane is taken. Name it differently.");
+  }
+
+  #claudeNeedsSignIn(node: string, signin: SignInLookup): boolean | Promise<boolean> {
+    const now = this.#now();
+    for (const [cachedNode, until] of this.#signedInUntil) if (until <= now) this.#signedInUntil.delete(cachedNode);
+    if (this.#signedInUntil.has(node)) return false;
+    const pending = this.#signInChecks.get(node);
+    if (pending) return pending;
+
+    // Share an active lookup and cache a successful sign-in. A refusal can be tried again as soon as the lookup ends.
+    const check = (async () => {
+      try {
+        const accounts = await signin.accounts(node, "claude");
+        if (!accounts.ok) return false;
+        const main = accounts.view.accounts.find(row => row.name === "main");
+        if (main?.signedIn === "ok") this.#signedInUntil.set(node, this.#now() + SIGN_IN_CACHE_MS);
+        return main?.signedIn === "missing";
+      } catch {
+        return false;
+      }
+    })().finally(() => { this.#signInChecks.delete(node); });
+    this.#signInChecks.set(node, check);
+    return check;
   }
 
   // A retry of a create in doubt (round 08): to the node the first try went to, with its arguments and key, and to no

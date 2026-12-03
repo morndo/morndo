@@ -294,7 +294,7 @@ export function startHttp(p: {
       if (line.role === "agent") ingestCommentText(lane.laneId, lane.title, line.text, line.at, line.id);
     },
   }) : null;
-  const sessionCommands = sessionLanes ? new SessionCommands(sessionLanes, clock) : null;
+  const sessionCommands = sessionLanes ? new SessionCommands(sessionLanes, clock, p.signin ? { signin: p.signin } : undefined) : null;
   const sessionsReady = sessionLanes ? sessionLanes.start() : Promise.resolve();
   if (sessionLanes) {
     observation.attachSessionLanes(sessionLanes);
