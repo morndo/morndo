@@ -314,6 +314,8 @@ export type NodeUpdateHealth = {
   // by its Version, so a second real rollback of the same Version after a resume halts again (review of #107).
   attempt?: string;
 };
+const CLAUDE_READINESS_STATES = ["ok", "missing", "unknown"] as const;
+export type ClaudeReadiness = (typeof CLAUDE_READINESS_STATES)[number];
 export type Health = { memTotal: number; memAvailable: number; psiSome10: number | null; psiFull10: number | null;
   diskFreeHome: number; load1: number; tmuxOk: boolean; wallClock: number; spoolDepth: number; drops: number;
   jobs?: string;
@@ -324,8 +326,9 @@ export type Health = { memTotal: number; memAvailable: number; psiSome10: number
   // reads as null, never as a malformed health.
   update?: NodeUpdateHealth;
   // The session daemon on this node: up with the version it answered, down when it is installed and not answering,
-  // stuck when it accepted the connection and stopped answering, absent when it is not installed. Older nodes omit it.
-  sessiond?: { state: "up"; version: string } | { state: "down"; reason: string } | { state: "stuck"; reason: string } | { state: "absent" };
+  // stuck when it accepted the connection and stopped answering, absent when it is not installed. Older nodes omit it
+  // or report up without Claude readiness.
+  sessiond?: { state: "up"; version: string; claude?: ClaudeReadiness } | { state: "down"; reason: string } | { state: "stuck"; reason: string } | { state: "absent" };
 };
 
 // The status word the fleet gives a node (fleet clients §2.3): online, its agent connected; stale, its health went
@@ -758,7 +761,7 @@ const HealthSchema = z.object({
   jobs: z.exactOptional(z.string()), tzOffsetMin: z.exactOptional(z.int().check(z.gte(-840), z.lte(840))),
   update: z.exactOptional(UpdateHealthSchema),
   sessiond: z.exactOptional(z.discriminatedUnion("state", [
-    z.object({ state: z.literal("up"), version: label() }),
+    z.object({ state: z.literal("up"), version: label(), claude: z.exactOptional(z.enum(CLAUDE_READINESS_STATES)) }),
     z.object({ state: z.literal("down"), reason: z.string().check(z.minLength(1), z.maxLength(500)) }),
     z.object({ state: z.literal("stuck"), reason: z.string().check(z.minLength(1), z.maxLength(500)) }),
     z.object({ state: z.literal("absent") }),
