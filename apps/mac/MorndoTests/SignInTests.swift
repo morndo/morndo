@@ -260,7 +260,7 @@ final class ScriptedLink: LinkAttempt, @unchecked Sendable {
 /// The system sheet as a test plays it: it records each page and answers what the test says.
 @MainActor
 final class ScriptedSheet: AuthSheet {
-    enum Reply { case callback, cancel, fail, otherState, otherHost, pageCancelNoState, pageCancelOurState, pageCancelOtherState }
+    enum Reply { case callback, cancel, fail, otherState, otherHost, pageCancelNoState, pageCancelOurState, pageCancelOtherState, stepUpPageCancel }
     var reply: Reply = .callback
     private(set) var presented: [URL] = []
 
@@ -278,6 +278,7 @@ final class ScriptedSheet: AuthSheet {
         case .pageCancelNoState: return URL(string: "morndo://auth?error=cancelled")!
         case .pageCancelOurState: return URL(string: "morndo://auth?error=cancelled&state=\(state)")!
         case .pageCancelOtherState: return URL(string: "morndo://auth?error=cancelled&state=fixture-other")!
+        case .stepUpPageCancel: return URL(string: "morndo://step-up?error=cancelled&state=\(state)")!
         case .otherHost: return URL(string: "morndo://decision/d1?code=fixture-code&state=\(state)")!
         case .callback:
             return URL(string: stepUp ? "morndo://step-up?state=\(state)" : "morndo://auth?code=fixture-code&state=\(state)")!
@@ -430,6 +431,11 @@ enum KeychainProbe {
         #expect(request.code(from: URL(string: "other://auth?code=fixture-code&state=\(request.state)")!) == nil, "another scheme")
         #expect(StepUpCallback.accepts(URL(string: "morndo://step-up?state=fixture-state")!, state: "fixture-state"))
         #expect(!StepUpCallback.accepts(URL(string: "morndo://step-up?state=fixture-other")!, state: "fixture-state"))
+        #expect(!StepUpCallback.accepts(URL(string: "morndo://step-up?error=cancelled&state=fixture-state")!, state: "fixture-state"),
+                "the page's Cancel is not a finished step-up")
+        #expect(StepUpCallback.isCancel(URL(string: "morndo://step-up?error=cancelled&state=fixture-state")!, state: "fixture-state"))
+        #expect(!StepUpCallback.isCancel(URL(string: "morndo://step-up?error=cancelled&state=fixture-other")!, state: "fixture-state"))
+        #expect(!StepUpCallback.isCancel(URL(string: "morndo://step-up?state=fixture-state")!, state: "fixture-state"))
         #expect(!StepUpCallback.accepts(URL(string: "morndo://auth?state=fixture-state")!, state: "fixture-state"))
     }
 
@@ -601,6 +607,23 @@ enum KeychainProbe {
         } catch let failure as HubFailure {
             #expect(failure == .stepUp(.cancelled))
             #expect(failure.words() == "Not done: the passkey check was cancelled.")
+        } catch {
+            Issue.record("unexpected \(error)")
+        }
+        #expect(script.keys.count == 1, "not retried")
+        #expect(!model.needsSignIn, "still signed in")
+    }
+
+    @Test func cancelOnTheStepUpPageLeavesTheCommandUndoneAsCancelled() async {
+        let (model, script, _, sheet, _) = await signInApp(token: "fixture-token-page-cancel")
+        await model.start()
+        script.actFailures = [SignInFixtures.stepUpRequired]
+        sheet.reply = .stepUpPageCancel
+        do {
+            try await model.hub.send(.prefsSet(.init(chatMode: .sidebar)))
+            Issue.record("the command went through")
+        } catch let failure as HubFailure {
+            #expect(failure == .stepUp(.cancelled), "the page's Cancel is a cancel, not a finished step-up")
         } catch {
             Issue.record("unexpected \(error)")
         }
