@@ -50,7 +50,7 @@ function bech32(hrp: string, data: Buffer): string {
     while (bits >= 5) { bits -= 5; words.push((acc >>> bits) & 31); }
   }
   if (bits > 0) words.push((acc << (5 - bits)) & 31);
-  const hrpValues = [...hrp].map((c) => c.charCodeAt(0));
+  const hrpValues = Array.from(hrp, (c) => c.charCodeAt(0));
   const expanded = [...hrpValues.map((c) => c >>> 5), 0, ...hrpValues.map((c) => c & 31)];
   const mod = polymod([...expanded, ...words, 0, 0, 0, 0, 0, 0]) ^ 1;
   const checksum = Array.from({ length: 6 }, (_, i) => (mod >>> (5 * (5 - i))) & 31);
