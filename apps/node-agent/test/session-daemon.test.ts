@@ -96,6 +96,7 @@ describe("the agent and the session daemon", () => {
     const from = w.fleet.received.length;
     readiness = "ok";
     const signedIn = await claudeHealth(w.fleet, "ok", from);
+    const daemonDials = w.daemon?.dials;
     const afterSignIn = w.fleet.received.length;
     w.daemon?.stallNext("engine.status");
     const timedOut = await claudeHealth(w.fleet, "unknown", afterSignIn);
@@ -108,6 +109,11 @@ describe("the agent and the session daemon", () => {
     expect(w.daemon?.calls.filter(call => call.method === "engine.status")).toContainEqual(
       expect.objectContaining({ by: "morndo-node", params: { engine: "claude" } }),
     );
+    expect(w.daemon?.dials).toBe(daemonDials);
+    expect(w.daemon?.openNames()).toContain("morndo-node");
+    const listed = await ask(w.fleet, "session.list", { as: AS });
+    expect(listed).toMatchObject({ ok: true, result: { sessions: [] } });
+    expect(w.daemon?.openNames()).toContain("morndo-node");
   });
 
   it("reports unknown and keeps the link up when an older daemon has no engine status method", async () => {
