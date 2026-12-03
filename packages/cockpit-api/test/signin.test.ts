@@ -6,10 +6,11 @@ import { commandErrors, contractVersion, validate } from "../src/index.ts";
 
 const target = { node: "sample-node", runtime: "claude", account: "main" };
 const signInId = "si-Sample_1";
-const code = "c2FtcGxlLWNvZGU=";
+const recipient = `age1${"q".repeat(58)}`;
+const sealed = Buffer.from("age-encryption.org/v1\n-> X25519 sample\n--- sample\nfixture").toString("base64");
 const waiting = {
   id: signInId, ...target, phase: "waiting", link: "https://example.com/cli/approve",
-  userCode: "SAMPLE-DEVICE", needsCode: true, expiresAt: 1_800_000_000_000, problem: null,
+  userCode: "SAMPLE-DEVICE", needsCode: true, recipient, expiresAt: 1_800_000_000_000, problem: null,
 };
 const redacted = { ...waiting, link: null, userCode: null };
 const badIds = ["sample", "si-", "si-sample/other", `si-${"a".repeat(65)}`];
@@ -26,19 +27,24 @@ it.each([
     ],
   },
   {
-    body: { type: "account.signIn.code", signInId, code },
+    body: { type: "account.signIn.code", signInId, sealed },
     invalid: [
-      { id: signInId, code },
+      { id: signInId, sealed },
       { signInId },
-      { signInId, code: 123 },
-      ...badIds.map(id => ({ signInId: id, code })),
+      { signInId, code: "sample-code" },
+      { signInId, sealed: 123 },
+      { signInId, sealed: "not-base64!" },
+      { signInId, sealed: "YQ" },
+      { signInId, sealed: "YQ===" },
+      { signInId, sealed: "YWFh".repeat(1025) },
+      ...badIds.map(id => ({ signInId: id, sealed })),
     ],
   },
   {
     body: { type: "account.signIn.cancel", signInId },
     invalid: [
       { id: signInId },
-      { signInId, code },
+      { signInId, sealed },
       ...badIds.map(id => ({ signInId: id })),
     ],
   },
@@ -57,7 +63,7 @@ it("validates the six sign-in phases and the redacted replay state", () => {
     waiting,
     redacted,
     { ...redacted, phase: "checking" },
-    { ...redacted, phase: "done" },
+    { ...redacted, phase: "done", recipient: null },
     { ...redacted, phase: "failed", problem: "The sample sign-in expired." },
     { ...redacted, phase: "expired" },
     { ...redacted, phase: "cancelled" },
@@ -72,11 +78,13 @@ it("validates the six sign-in phases and the redacted replay state", () => {
     { ...waiting, needsCode: "yes" },
     { ...waiting, expiresAt: "tomorrow" },
     { ...waiting, problem: undefined },
-    { ...waiting, recipient: "age1samplerecipient" },
+    { ...waiting, recipient: `key1${"q".repeat(58)}` },
+    { ...waiting, recipient: `age1${"q".repeat(57)}` },
+    { ...waiting, recipient: `age1${"b".repeat(58)}` },
     { ...waiting, identity: { email: "sample@example.com", plan: null } },
     { ...waiting, create: false },
     { ...waiting, startedAt: waiting.expiresAt - 600_000 },
-    { ...waiting, code },
+    { ...waiting, sealed },
   ]) {
     expect(validate("SignInState", example).ok, JSON.stringify(example)).toBe(false);
   }

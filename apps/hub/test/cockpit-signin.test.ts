@@ -14,11 +14,13 @@ const TARGET = { node: "sample-node", runtime: "claude", account: "main" } as co
 const ID = "si-sample";
 const LINK = "https://example.com/cli/approve?request=sample";
 const USER_CODE = "SAMPLE-DEVICE";
-// Opaque fixture for the sealed value carried by the fleet's signin.code operation.
-const CODE = Buffer.from("sample-submitted-code").toString("base64");
-const WAITING = { ...TARGET, id: ID, phase: "waiting", link: LINK, userCode: USER_CODE, needsCode: true, problem: null };
+const RECIPIENT = `age1${"q".repeat(58)}`;
+const SEALED = Buffer.from("age-encryption.org/v1\n-> X25519 sample\n--- sample\nfixture").toString("base64");
+const WAITING = {
+  ...TARGET, id: ID, phase: "waiting", link: LINK, userCode: USER_CODE, needsCode: true, recipient: RECIPIENT, problem: null,
+};
 const START = { type: "account.signIn.start", ...TARGET };
-const SEND_CODE = { type: "account.signIn.code", signInId: ID, code: CODE };
+const SEND_CODE = { type: "account.signIn.code", signInId: ID, sealed: SEALED };
 const CANCEL = { type: "account.signIn.cancel", signInId: ID };
 
 type SignInOp = Parameters<SignInFleet["op"]>[1];
@@ -47,7 +49,7 @@ async function start({ noFleet = false, refusal }: { noFleet?: boolean; refusal?
       if (op === "signin.code") phase = "checking";
       if (op === "signin.cancel") phase = "cancelled";
       const answers: { [O in SignInOp]: OpResult[O] } = {
-        "signin.start": { link: LINK, userCode: USER_CODE, needsCode: true, recipient: "age1samplerecipient", expiresAt: now + 600_000 },
+        "signin.start": { link: LINK, userCode: USER_CODE, needsCode: true, recipient: RECIPIENT, expiresAt: now + 600_000 },
         "signin.code": { accepted: true },
         "signin.status": { phase, problem: null, identity: phase === "done" ? { email: "sample@example.com", plan: null } : null },
         "signin.cancel": { cancelled: true },
@@ -109,7 +111,7 @@ function expectStoredAnswer(h: InProcessHub, key: string) {
   expect(row).toMatchObject({ state: "done", status: 200, unreadable: false });
   expect(row?.answer).toMatchObject({ ok: true, signIn: { id: ID } });
   const recorded = JSON.stringify(row);
-  for (const value of [LINK, USER_CODE, CODE]) expect(recorded).not.toContain(value);
+  for (const value of [LINK, USER_CODE, SEALED]) expect(recorded).not.toContain(value);
   return row!.answer;
 }
 
@@ -136,7 +138,7 @@ describe("sign-in through the cockpit", () => {
     const s = await start();
     const key = "sample-replay";
     const first = signInOf(await post(s.hub, s.cookie, START, key));
-    expect(first).toMatchObject({ link: LINK, userCode: USER_CODE });
+    expect(first).toMatchObject({ link: LINK, userCode: USER_CODE, recipient: RECIPIENT });
     const stored = expectStoredAnswer(s.hub, key);
     const replay = await post(s.hub, s.cookie, START, key);
     expect(signInOf(replay)).toEqual({ ...first, link: null, userCode: null });
@@ -144,16 +146,16 @@ describe("sign-in through the cockpit", () => {
     expect(s.calls.filter(call => call.op === "signin.start")).toHaveLength(1);
   });
 
-  it("S4 relays the code and reports checking while keeping the code out of the audit and stored answer", async () => {
+  it("S4 relays the sealed code and reports checking while keeping it out of the audit and stored answer", async () => {
     const s = await start();
     await seedSignIn(s.hub, s.cookie);
     const key = "sample-code";
     expect(signInOf(await post(s.hub, s.cookie, SEND_CODE, key))).toMatchObject({ id: ID, phase: "checking" });
     expect(s.calls.filter(call => call.op === "signin.code")).toEqual([
-      { node: TARGET.node, op: "signin.code", args: { id: ID, sealed: CODE } },
+      { node: TARGET.node, op: "signin.code", args: { id: ID, sealed: SEALED } },
     ]);
     expect(s.hub.store.auditOf("SignIn", 0)).toContainEqual(expect.objectContaining({ kind: "signin.code", id: ID }));
-    expect(JSON.stringify(s.hub.store.db.prepare("SELECT * FROM audit").all())).not.toContain(CODE);
+    expect(JSON.stringify(s.hub.store.db.prepare("SELECT * FROM audit").all())).not.toContain(SEALED);
     expectStoredAnswer(s.hub, key);
   });
 
