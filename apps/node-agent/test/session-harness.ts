@@ -3,6 +3,7 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
+import type { ClaudeReadiness } from "@morndo/protocol";
 import { loadConfig, type AgentConfig } from "../src/config.ts";
 import { agentPaths } from "../src/paths.ts";
 import { runAgent, joinedConfig } from "./agent-harness.ts";
@@ -45,7 +46,7 @@ export function restoreSessionEnv() {
 // so a copy elsewhere on the machine is not what this test calls installed.
 export async function startSessionAgent(o: {
   installed?: boolean; refuse?: boolean; caps?: string[]; ops?: AgentConfig["policy"]["ops"];
-  claude?: string; healthMs?: number;
+  engineStatus?: () => ClaudeReadiness; healthMs?: number;
 } = {}): Promise<SessionWorld> {
   const { home, cleanup } = shortHome();
   const work = join(home, "work");
@@ -69,9 +70,11 @@ export async function startSessionAgent(o: {
       const bin = join(home, ".local", "bin");
       mkdirSync(bin, { recursive: true });
       writeFileSync(join(bin, "morndo-sessiond"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-      writeFileSync(join(bin, "claude"), o.claude ?? "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+      writeFileSync(join(bin, "claude"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
       setEnv("PATH", `${bin}${delimiter}${process.env.PATH ?? ""}`);
-      daemon = await startFakeSessiond(join("/tmp", `sd-${randomBytes(3).toString("hex")}`, "s.sock"), { refuse: o.refuse === true });
+      daemon = await startFakeSessiond(join("/tmp", `sd-${randomBytes(3).toString("hex")}`, "s.sock"), {
+        refuse: o.refuse === true, ...(o.engineStatus ? { engineStatus: o.engineStatus } : {}),
+      });
       setEnv("MORNDO_SESSIOND_SOCKET", daemon.socketPath);
     }
     fleet = await startFakeFleet();

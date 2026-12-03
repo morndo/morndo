@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, rmSync } from "node:fs";
 import { createServer, createConnection, type Server, type Socket } from "node:net";
 import { dirname } from "node:path";
+import type { ClaudeReadiness } from "@morndo/protocol";
 
 export type DaemonCall = { method: string; params: Record<string, unknown>; id: number | null; by: string };
 
@@ -66,7 +67,9 @@ function info(s: Session) {
   };
 }
 
-export async function startFakeSessiond(socketPath: string, o: { refuse?: boolean; version?: string; protocol?: string } = {}): Promise<FakeSessiond> {
+export async function startFakeSessiond(socketPath: string, o: {
+  refuse?: boolean; version?: string; protocol?: string; engineStatus?: () => ClaudeReadiness;
+} = {}): Promise<FakeSessiond> {
   mkdirSync(dirname(socketPath), { recursive: true, mode: 0o700 });
   rmSync(socketPath, { force: true });
   const version = o.version ?? "9.9.9-test";
@@ -176,6 +179,10 @@ export async function startFakeSessiond(socketPath: string, o: { refuse?: boolea
     if (dropAfter.delete(method)) { carry(conn, call, keyName); conn.socket.destroy(); return; }
     const error = fail.get(method);
     if (error) { fail.delete(method); write(conn.socket, { jsonrpc: "2.0", id, error }); return; }
+    if (method === "engine.status" && !o.engineStatus) {
+      write(conn.socket, { jsonrpc: "2.0", id, error: { code: -32601, message: "there is no method engine.status" } });
+      return;
+    }
     afterReply = null;
     const result = carry(conn, call, keyName);
     if (swallow.delete(method)) return;
@@ -209,6 +216,7 @@ export async function startFakeSessiond(socketPath: string, o: { refuse?: boolea
     if (method === "initialize") {
       return { protocolVersion: protocol, engines: ["claude", "pty"], server: { name: "morndo-sessiond", version } };
     }
+    if (method === "engine.status") return { readiness: params.engine === "claude" ? o.engineStatus?.() : "unknown" };
     if (method === "session.list") return { sessions: [...sessions.values()].map(info) };
     if (method === "session.create") {
       const session: Session = {
