@@ -473,7 +473,9 @@ mod tests {
         let shell = root.0.join("login-shell");
         std::fs::write(
             &shell,
-            format!("#!/bin/sh\n[ -f '{quoted_profile}' ] && export SAMPLE_LOGIN=ready\neval \"$4\"\n"),
+            format!(
+                "#!/bin/sh\n[ -f '{quoted_profile}' ] && export SAMPLE_LOGIN=ready\neval \"$4\"\n"
+            ),
         )
         .unwrap();
         std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
