@@ -3,8 +3,8 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { CommandResult, FeedEvent } from "@morndo/cockpit-api";
 import { STEP_UP_CHOICES } from "@morndo/domain";
+import type { ClaudeReadiness } from "@morndo/protocol";
 import { ObservationService } from "../src/application/observation-service.ts";
-import { SignInService, type SignInFleet } from "../src/application/signin-service.ts";
 import { ORIGIN, startInProcessHub, type InProcessHub } from "./inprocess-hub.ts";
 import { expectApiError, expectContract, openFeed, readCockpit, rowsIn, signedCookie, waitUntil, type OpenFeed } from "./helpers/cockpit.ts";
 import { CARRIED_OUT, COMMAND_BODIES, VIEW_STATE } from "./helpers/commands.ts";
@@ -22,12 +22,11 @@ afterEach(async () => {
   fleet = null;
 });
 
-async function start(o: { now?: () => number; signin?: SignInService } = {}) {
-  fleet = fakeSessionFleet();
+async function start({ now, ...fleetOptions }: { now?: () => number; claude?: ClaudeReadiness } = {}) {
+  fleet = fakeSessionFleet(fleetOptions);
   const observation = new ObservationService({ listWorkers: async () => [], captureMany: async () => new Map() }, 1000);
   hub = await startInProcessHub({
-    observation, fleetSocket: "/sample/fleet.sock", officeName: "North Annex", signin: o.signin ?? null,
-    ...(o.now ? { now: o.now } : {}),
+    observation, fleetSocket: "/sample/fleet.sock", officeName: "North Annex", ...(now ? { now } : {}),
   });
   const cookie = await signedCookie(hub);
   return { hub, fleet, cookie };
@@ -56,19 +55,7 @@ function footprint(s: { hub: InProcessHub; fleet: SessionFleet }) {
 describe("the command pipeline answers what it did", () => {
   it("lane.file returns the sign-in target when the selected node is signed out of Claude", async () => {
     const node = "sample-node";
-    const looks: { target: string; op: string; args: unknown }[] = [];
-    const signin = new SignInService({
-      fleet: {
-        nodes: async () => [node],
-        op: (async (target, op, args) => {
-          looks.push({ target, op, args });
-          return { ok: true, result: { accounts: [{ name: "main", signedIn: "missing", email: null, plan: null, retired: false }] } };
-        }) as SignInFleet["op"],
-      },
-      now: Date.now,
-      audit: () => {},
-    });
-    const s = await start({ signin });
+    const s = await start({ claude: "missing" });
     const got = await post(s.hub, s.cookie, { type: "lane.file", engine: "claude", text: "Check the queue." }, "pipe-signin-1");
 
     expect(got.status).toBe(409);
@@ -78,8 +65,7 @@ describe("the command pipeline answers what it did", () => {
       detail: "Claude isn't signed in on sample-node.",
       signIn: { node, runtime: "claude", account: "main" },
     });
-    expect(looks).toEqual([{ target: node, op: "signin.accounts", args: { runtime: "claude" } }]);
-    expect(s.fleet.creates()).toEqual([]);
+    expect(s.fleet.calls).toEqual([]);
   });
 
   it("lane.file answers a receipt and the lane.filed frame it published", async () => {

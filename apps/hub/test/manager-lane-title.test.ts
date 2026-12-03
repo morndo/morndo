@@ -12,6 +12,7 @@ describe("a cockpit lane and the Manager's title", () => {
     const titles: string[] = [];
     const lanes = {
       nodeForCreate: () => "pc",
+      claudeReadiness: () => "unknown",
       isHost: () => true,
       titles: () => [],
       registeredNames: async () => [],
