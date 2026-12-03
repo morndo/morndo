@@ -1,14 +1,31 @@
 // The running agent, a scripted fleet and an in-process session daemon (ADR-0046, D1, D2, D5–D7, D9). Frames the
 // fleet does not know yet are still in `received` before it closes, so a missing field fails the assertion instead
 // of the test's own timeout.
-import { afterEach, describe, expect, it } from "vitest";
-import { LIMITS } from "@morndo/protocol";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { AgentFrames, decodeValue, LIMITS, type ClaudeReadiness } from "@morndo/protocol";
+import { Encrypter } from "age-encryption";
 import type { FakeFleet, Msg } from "./fake-fleet.ts";
-import { wait } from "./helpers.ts";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { until, wait } from "./helpers.ts";
 import { restoreSessionEnv, startSessionAgent, type SessionWorld } from "./session-harness.ts";
 import { startFakeSessiond } from "./fake-sessiond.ts";
+
+type ClaudeCheckOptions = { claudeCheckIntervalMs: number; claudeCheckMissingIntervalMs: number; claudeCheckTimeoutMs: number };
+const claudeCheck = vi.hoisted(() => ({ options: undefined as ClaudeCheckOptions | undefined }));
+// SessionDaemon's timing seam for the readiness tests. The running agent constructs and uses the real daemon class.
+vi.mock(import("../src/sessions/daemon.ts"), async importOriginal => {
+  const daemon = await importOriginal();
+  return {
+    ...daemon,
+    SessionDaemon: class extends daemon.SessionDaemon {
+      constructor(options: ConstructorParameters<typeof daemon.SessionDaemon>[0]) {
+        super({ ...options, ...claudeCheck.options });
+      }
+    },
+  };
+});
 
 const ADA = "ada-lane";
 const AS = { personId: ADA };
@@ -18,6 +35,8 @@ const stops: (() => Promise<void>)[] = [];
 afterEach(async () => {
   for (const stop of stops.splice(0).reverse()) await stop().catch(() => {});
   restoreSessionEnv();
+  vi.unstubAllEnvs();
+  claudeCheck.options = undefined;
 });
 
 async function world(o: Parameters<typeof startSessionAgent>[0] = {}): Promise<SessionWorld> {
@@ -45,6 +64,26 @@ async function latestHealth(fleet: FakeFleet, ms = 800): Promise<Msg> {
   return last;
 }
 
+function claudeWorld(
+  claudeCheckIntervalMs: number,
+  engineStatus?: () => ClaudeReadiness,
+  claudeCheckMissingIntervalMs = claudeCheckIntervalMs,
+): Promise<SessionWorld> {
+  claudeCheck.options = { claudeCheckIntervalMs, claudeCheckMissingIntervalMs, claudeCheckTimeoutMs: 300 };
+  // A readiness change must send a health frame before the next regular health tick.
+  return world({ healthMs: 10_000, ...(engineStatus ? { engineStatus } : {}) });
+}
+
+async function claudeHealth(fleet: FakeFleet, readiness: "missing" | "ok" | "unknown", from = 0) {
+  const frame = await fleet.waitFor(msg => {
+    if (msg.t !== "ev.health") return false;
+    const sessiond = sessiondOf(msg) as { state?: string; claude?: unknown } | undefined;
+    return sessiond?.state === "up" && sessiond.claude === readiness;
+  }, 1_500, from).catch(() => fleet.received.findLast(({ msg }) => msg.t === "ev.health")?.msg);
+  const decoded = decodeValue(AgentFrames, frame);
+  return decoded.kind === "ok" && decoded.frame.t === "ev.health" ? decoded.frame.health.sessiond : undefined;
+}
+
 let reqN = 0;
 function ask(fleet: FakeFleet, op: string, args: unknown, key?: string): Promise<Msg> {
   const id = `r${++reqN}`;
@@ -57,7 +96,86 @@ describe("the agent and the session daemon", () => {
   it("reports the daemon up with its version", async () => {
     const w = await world();
     const health = await latestHealth(w.fleet);
-    expect(sessiondOf(health), `sessiond ${JSON.stringify(sessiondOf(health))}`).toEqual({ state: "up", version: "9.9.9-test" });
+    expect(sessiondOf(health), `sessiond ${JSON.stringify(sessiondOf(health))}`).toMatchObject({ state: "up", version: "9.9.9-test" });
+  });
+
+  it("publishes the daemon's Claude readiness and reads unknown when its answer times out", async () => {
+    let readiness: ClaudeReadiness = "missing";
+    const w = await claudeWorld(200, () => readiness);
+    const initial = await claudeHealth(w.fleet, "missing");
+    const from = w.fleet.received.length;
+    readiness = "ok";
+    const signedIn = await claudeHealth(w.fleet, "ok", from);
+    const daemonDials = w.daemon?.dials;
+    const afterSignIn = w.fleet.received.length;
+    w.daemon?.stallNext("engine.status");
+    const timedOut = await claudeHealth(w.fleet, "unknown", afterSignIn);
+
+    expect({ initial, signedIn, timedOut }).toMatchObject({
+      initial: { state: "up", claude: "missing" },
+      signedIn: { state: "up", claude: "ok" },
+      timedOut: { state: "up", claude: "unknown" },
+    });
+    expect(w.daemon?.calls.filter(call => call.method === "engine.status")).toContainEqual(
+      expect.objectContaining({ by: "morndo-node", params: { engine: "claude" } }),
+    );
+    expect(w.daemon?.dials).toBe(daemonDials);
+    expect(w.daemon?.openNames()).toContain("morndo-node");
+    const listed = await ask(w.fleet, "session.list", { as: AS });
+    expect(listed).toMatchObject({ ok: true, result: { sessions: [] } });
+    expect(w.daemon?.openNames()).toContain("morndo-node");
+  });
+
+  it("reports unknown and keeps the link up when an older daemon has no engine status method", async () => {
+    const w = await claudeWorld(5_000);
+
+    expect(await until(() => w.daemon?.calls.some(call => call.method === "engine.status") ?? false, 1_500),
+      "the agent asked the daemon for engine.status").toBe(true);
+    expect(await claudeHealth(w.fleet, "unknown")).toMatchObject({ state: "up", claude: "unknown" });
+    expect(w.daemon?.openNames()).toContain("morndo-node");
+  });
+
+  it("uses the shorter readiness interval while Claude is signed out", async () => {
+    let readiness: ClaudeReadiness = "missing";
+    const w = await claudeWorld(5_000, () => readiness, 200);
+    expect(await claudeHealth(w.fleet, "missing")).toMatchObject({ state: "up", claude: "missing" });
+    const from = w.fleet.received.length;
+    readiness = "ok";
+
+    expect(await claudeHealth(w.fleet, "ok", from)).toMatchObject({ state: "up", claude: "ok" });
+  });
+
+  it("checks readiness as soon as the agent finishes signing Claude main in", async () => {
+    let credentials: string | undefined;
+    const w = await claudeWorld(20_000, () => credentials && existsSync(credentials) ? "ok" : "missing");
+    credentials = join(w.home, ".claude", ".credentials.json");
+    const socket = `readiness-${basename(w.home)}`;
+    vi.stubEnv("MORNDO_SIGNIN_SOCKET", socket);
+    stops.push(async () => {
+      try { execFileSync("tmux", ["-L", socket, "kill-server"], { stdio: "ignore" }); } catch { /* already closed */ }
+    });
+    const fake = join(import.meta.dirname, "../../../test/fixtures/fake-signin-cli.mjs");
+    symlinkSync(fake, join(w.home, ".local", "bin", "claude"));
+    expect(await claudeHealth(w.fleet, "missing")).toMatchObject({ state: "up", claude: "missing" });
+
+    const id = "si-readiness";
+    const started = await ask(w.fleet, "signin.start", { id, runtime: "claude", account: "main", create: false }, "hub:signin-one");
+    expect(started.ok).toBe(true);
+    const recipient = (started.result as { recipient?: string } | undefined)?.recipient;
+    if (!recipient) throw new Error("the sign-in did not provide a recipient");
+    const encrypter = new Encrypter();
+    encrypter.addRecipient(recipient);
+    const sealed = Buffer.from(await encrypter.encrypt("good-code")).toString("base64");
+    const from = w.fleet.received.length;
+    const sent = await ask(w.fleet, "signin.code", { id, sealed });
+    expect(sent).toMatchObject({ ok: true, result: { accepted: true } });
+    const done = await until(async () => {
+      const status = await ask(w.fleet, "signin.status", { id });
+      expect(status.ok).toBe(true);
+      return (status.result as { phase?: string } | undefined)?.phase === "done";
+    }, 3_000, 75);
+    expect(done, "the fake Claude sign-in reached done").toBe(true);
+    expect(await claudeHealth(w.fleet, "ok", from)).toMatchObject({ state: "up", claude: "ok" });
   });
 
   it("reports the daemon down, with a reason, when it is installed and not answering", async () => {

@@ -435,6 +435,41 @@
         }
       ]
     },
+    "EngineReadiness": {
+      "description": "Whether the engine is ready to start a session.",
+      "enum": [
+        "ok",
+        "missing",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "EngineStatusParams": {
+      "description": "`engine.status` params.",
+      "properties": {
+        "engine": {
+          "description": "The engine to check. Engines without a readiness check answer unknown.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "engine"
+      ],
+      "type": "object"
+    },
+    "EngineStatusResult": {
+      "description": "`engine.status` result.",
+      "properties": {
+        "readiness": {
+          "$ref": "#/$defs/EngineReadiness",
+          "description": "Readiness in the daemon's session launch environment."
+        }
+      },
+      "required": [
+        "readiness"
+      ],
+      "type": "object"
+    },
     "ErrorObject": {
       "description": "An error object inside a response.",
       "properties": {
@@ -2583,5 +2618,5 @@
   },
   "$id": "https://morndo.com/schema/session.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "x-protocol-version": "1.5.0"
+  "x-protocol-version": "1.6.0"
 }

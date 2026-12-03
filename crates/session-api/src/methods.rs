@@ -49,6 +49,29 @@ pub struct InitializeResult {
     pub engines: Vec<String>,
 }
 
+/// `engine.status` params.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct EngineStatusParams {
+    /// The engine to check. Engines without a readiness check answer unknown.
+    pub engine: String,
+}
+
+/// Whether the engine is ready to start a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum EngineReadiness {
+    Ok,
+    Missing,
+    Unknown,
+}
+
+/// `engine.status` result.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct EngineStatusResult {
+    /// Readiness in the daemon's session launch environment.
+    pub readiness: EngineReadiness,
+}
+
 /// `session.list` result.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]

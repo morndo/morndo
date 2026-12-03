@@ -75,7 +75,8 @@ export function pathWithSessiond(home: string): string {
   return `${installSessiondLink(home)}${delimiter}${process.env.PATH ?? ""}`;
 }
 
-// Only the account home the scripted CLI recorded. The rest of a run line stays in the file.
+// Only the account home the scripted CLI recorded for a session run. The rest of a run line stays in the file. The
+// daemon's readiness check (`claude auth status`) runs the same CLI as soon as the agent asks, and is not a session.
 export function claudeConfigDirs(logDir: string): (string | null)[] {
   const dirs: (string | null)[] = [];
   if (!existsSync(logDir)) return dirs;
@@ -83,7 +84,8 @@ export function claudeConfigDirs(logDir: string): (string | null)[] {
     if (!name.endsWith(".runs.jsonl")) continue;
     for (const line of readFileSync(join(logDir, name), "utf8").split("\n")) {
       if (!line) continue;
-      const row = JSON.parse(line) as { claudeConfigDir?: string | null };
+      const row = JSON.parse(line) as { argv?: string[]; claudeConfigDir?: string | null };
+      if (row.argv?.[0] === "auth") continue;
       dirs.push(row.claudeConfigDir ?? null);
     }
   }

@@ -16,13 +16,15 @@
 //   retry answers in doubt. The fleet refuses the title once the first try's lane holds it (name_taken): that lane,
 //   on that node, is the answer.
 import { createHash, randomUUID } from "node:crypto";
-import type { ErrorCode, ModuleId } from "@morndo/cockpit-api";
+import type { ErrorCode, ModuleId, SignInTarget } from "@morndo/cockpit-api";
 import { parseSessionLaneId } from "@morndo/protocol";
 import { cockpitLaneId, OWNER_ID } from "./cockpit.ts";
 import type { LaneIdentity } from "./lane-records.ts";
 import type { OpOutcome, SessionLanes } from "./session-lanes.ts";
 
-export type CommandOutcome = { ok: true; laneId: string | null } | { ok: false; status: number; code: ErrorCode; detail: string };
+export type CommandOutcome =
+  | { ok: true; laneId: string | null }
+  | { ok: false; status: number; code: ErrorCode; detail: string; signIn?: SignInTarget };
 
 // The fleet's key rule (apps/fleet/src/adapters/op-body.ts): a client's namespace, a colon, printable ASCII.
 const FLEET_KEY = /^[a-z]{1,16}:[\x21-\x7e]{1,239}$/;
@@ -149,6 +151,12 @@ export class SessionCommands {
     if (text.trim().length === 0) return refused(400, "badRequest", "A new lane needs some text.");
     const node = this.#lanes.nodeForCreate();
     if (node === null) return refused(409, "conflict", "No session host is connected.");
+    if (engine === "claude" && this.#lanes.claudeReadiness(node) === "missing") {
+      return {
+        ok: false, status: 409, code: "signInNeeded", detail: `Claude isn't signed in on ${node}.`,
+        signIn: { node, runtime: "claude", account: "main" },
+      };
+    }
     const base = laneTitle(text);
     const now = this.#now();
     for (const [title, at] of this.#filed) if (now - at > 60_000) this.#filed.delete(title);

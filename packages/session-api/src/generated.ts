@@ -75,6 +75,13 @@ export type AnswerValue = string | string[];
  */
 export type Engine = "claude" | "pty";
 /**
+ * Whether the engine is ready to start a session.
+ *
+ * This interface was referenced by `SessionSchemaRoot`'s JSON-Schema
+ * via the `definition` "EngineReadiness".
+ */
+export type EngineReadiness = "ok" | "missing" | "unknown";
+/**
  * Something that happened in a session.
  *
  * This interface was referenced by `SessionSchemaRoot`'s JSON-Schema
@@ -1135,6 +1142,30 @@ export interface Cursor {
    * Zero-based row.
    */
   row: number;
+}
+/**
+ * `engine.status` params.
+ *
+ * This interface was referenced by `SessionSchemaRoot`'s JSON-Schema
+ * via the `definition` "EngineStatusParams".
+ */
+export interface EngineStatusParams {
+  /**
+   * The engine to check. Engines without a readiness check answer unknown.
+   */
+  engine: string;
+}
+/**
+ * `engine.status` result.
+ *
+ * This interface was referenced by `SessionSchemaRoot`'s JSON-Schema
+ * via the `definition` "EngineStatusResult".
+ */
+export interface EngineStatusResult {
+  /**
+   * Readiness in the daemon's session launch environment.
+   */
+  readiness: "ok" | "missing" | "unknown";
 }
 /**
  * An error object inside a response.

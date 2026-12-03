@@ -408,6 +408,9 @@
           },
           "type": "array"
         },
+        "signIn": {
+          "$ref": "#/$defs/SignInTarget"
+        },
         "status": {
           "description": "HTTP response status.",
           "format": "uint16",
@@ -3950,7 +3953,7 @@
     },
     "ErrorCode": {
       "$comment": "cockpit-reader:enum",
-      "description": "Stable application code for a failed request. 1.4.0 adds unauthorized (signed out, revoked, or the device token expired) and step_up_required (the command needs a fresh passkey). 1.7.0 adds unavailable (the hub cannot take this now, because it is updating). All three are reader-fallback values: a reader that does not know one keeps the response.",
+      "description": "Stable application code for a failed request. 1.4.0 adds unauthorized (signed out, revoked, or the device token expired) and step_up_required (the command needs a fresh passkey). 1.7.0 adds unavailable (the hub cannot take this now, because it is updating). 1.12.0 adds signInNeeded (the selected node's runtime needs a sign-in before it can start a lane). These additions are reader-fallback values: a reader that does not know one keeps the response.",
       "enum": [
         "badRequest",
         "notFound",
@@ -3966,7 +3969,8 @@
         "rateLimited",
         "unauthorized",
         "step_up_required",
-        "unavailable"
+        "unavailable",
+        "signInNeeded"
       ],
       "type": "string"
     },
@@ -11525,6 +11529,26 @@
       ],
       "type": "object"
     },
+    "SignInTarget": {
+      "description": "The runtime account that needs to be signed in before the command can run.",
+      "properties": {
+        "account": {
+          "type": "string"
+        },
+        "node": {
+          "type": "string"
+        },
+        "runtime": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "node",
+        "runtime",
+        "account"
+      ],
+      "type": "object"
+    },
     "SinceSummary": {
       "description": "Since summary for the cockpit.",
       "properties": {
@@ -13790,5 +13814,5 @@
   },
   "$id": "urn:morndo:cockpit-api:1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "x-contract-version": "1.11.0"
+  "x-contract-version": "1.12.0"
 }

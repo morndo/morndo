@@ -19,6 +19,23 @@ void test("the committed session Swift types pass --check", () => {
   assert.equal(result.status, 0, result.stderr);
 });
 
+void test("the session Swift generator preserves newer engine readiness values", () => {
+  const dir = mkdtempSync(join(tmpdir(), "session-readiness-"));
+  try {
+    const output = join(dir, "Types.swift");
+    const generation = run("--out", output);
+    assert.equal(generation.status, 0, generation.stderr);
+    const readiness = readFileSync(output, "utf8").match(/    enum EngineReadiness: [^\n]+\n([\s\S]*?)\n    }/)?.[1] ?? "";
+    assert.match(readiness, /case unknown\(String\)/);
+    assert.match(readiness, /case "ok": self = \.ok/);
+    assert.match(readiness, /case "missing": self = \.missing/);
+    assert.match(readiness, /default: self = \.unknown\(tag\)/);
+    assert.match(readiness, /case \.unknown\(let tag\): try container\.encode\(tag\)/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 void test("the session Swift generator detects a stale file without overwriting it", () => {
   const dir = mkdtempSync(join(tmpdir(), "session-swift-"));
   try {

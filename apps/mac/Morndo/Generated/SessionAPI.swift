@@ -298,6 +298,45 @@ extension SessionAPI {
         }
     }
 
+    /// Whether the engine is ready to start a session.
+    enum EngineReadiness: Codable, Hashable, Sendable {
+        case ok
+        case missing
+        case unknown(String)
+
+        init(from decoder: any Decoder) throws {
+            let tag = try decoder.singleValueContainer().decode(String.self)
+            switch tag {
+            case "ok": self = .ok
+            case "missing": self = .missing
+            default: self = .unknown(tag)
+            }
+        }
+
+        func encode(to encoder: any Encoder) throws {
+            var container = encoder.singleValueContainer()
+            switch self {
+            case .ok:
+                try container.encode("ok")
+            case .missing:
+                try container.encode("missing")
+            case .unknown(let tag): try container.encode(tag)
+            }
+        }
+    }
+
+    /// `engine.status` params.
+    struct EngineStatusParams: Codable, Hashable, Sendable {
+        /// The engine to check. Engines without a readiness check answer unknown.
+        var engine: String
+    }
+
+    /// `engine.status` result.
+    struct EngineStatusResult: Codable, Hashable, Sendable {
+        /// Readiness in the daemon's session launch environment.
+        var readiness: EngineReadiness
+    }
+
     /// An error object inside a response.
     struct ErrorObject: Codable, Hashable, Sendable {
         /// One of the codes in [`ErrorCode`].

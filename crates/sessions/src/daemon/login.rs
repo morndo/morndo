@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use tokio::io::AsyncReadExt;
 
-/// How long a resolved shell environment may be reused. The next session start after this reads it again.
+/// How long a resolved shell environment may be reused. The next session start or readiness check after this reads it again.
 const FRESH_FOR: Duration = Duration::from_secs(10 * 60);
 /// The shell is killed if it has not finished by then. A hang must not stop the daemon.
 const BOUND: Duration = Duration::from_secs(10);
@@ -33,7 +33,7 @@ const CAPTURE: &str =
 /// A cached reading of the login shell. `shell` is `None` when the last read failed and the fallback is in use.
 struct Cache {
     at: Instant,
-    shell: Option<BTreeMap<String, String>>,
+    shell: Option<Arc<BTreeMap<String, String>>>,
 }
 
 /// Resolves and remembers the login environment.
@@ -90,8 +90,9 @@ impl LoginEnv {
                 None
             }
         };
-        self.store(shell.clone());
-        apply(shell.as_ref(), &daemon)
+        let env = apply(shell.as_ref(), &daemon);
+        self.store(shell);
+        env
     }
 
     fn cached(&self, daemon: &BTreeMap<String, String>) -> Option<BTreeMap<String, String>> {
@@ -100,14 +101,14 @@ impl LoginEnv {
         if !still_fresh(cache.at, Instant::now()) {
             return None;
         }
-        Some(apply(cache.shell.as_ref(), daemon))
+        Some(apply(cache.shell.as_deref(), daemon))
     }
 
     fn store(&self, shell: Option<BTreeMap<String, String>>) {
         let mut guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         *guard = Some(Cache {
             at: Instant::now(),
-            shell,
+            shell: shell.map(Arc::new),
         });
     }
 
@@ -454,6 +455,60 @@ fn find(buf: &[u8], needle: &[u8]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::daemon::launch::{Context, KeeperLaunch, claude_readiness};
+    use session_api::EngineReadiness;
+
+    #[tokio::test]
+    async fn readiness_sees_a_profile_change_once_the_cached_read_has_expired() {
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = Scratch(std::env::temp_dir().join(format!("mread-{}", uuid::Uuid::new_v4())));
+        std::fs::create_dir(&root.0).unwrap();
+        let profile = root.0.join("profile-added-later");
+        let quoted_profile = profile.display().to_string().replace('\'', "'\\''");
+        let shell = root.0.join("login-shell");
+        std::fs::write(
+            &shell,
+            format!(
+                "#!/bin/sh\n[ -f '{quoted_profile}' ] && export SAMPLE_LOGIN=ready\neval \"$4\"\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cli = root.0.join("claude");
+        std::fs::write(
+            &cli,
+            r#"#!/bin/sh
+if [ "$SAMPLE_LOGIN" = ready ]; then
+  printf '%s\n' '{"loggedIn":true}'
+else
+  printf '%s\n' '{"loggedIn":false}'
+fi
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let ctx = Context {
+            data_dir: root.0.clone(),
+            run_dir: root.0.clone(),
+            claude_bin: Some(cli),
+            keeper_bin: root.0.join("keeper"),
+            launch: KeeperLaunch::Setsid,
+            login: LoginEnv::new(Some(shell)),
+        };
+        ctx.login.base().await;
+        assert_eq!(claude_readiness(&ctx).await, EngineReadiness::Missing);
+
+        // Auth added to the profile after that read is only seen once the reading is older than its lifetime.
+        std::fs::write(&profile, "").unwrap();
+        assert_eq!(claude_readiness(&ctx).await, EngineReadiness::Missing);
+        ctx.login.cache.lock().unwrap().as_mut().unwrap().at = Instant::now() - FRESH_FOR;
+        assert_eq!(claude_readiness(&ctx).await, EngineReadiness::Ok);
+    }
 
     #[test]
     fn markers_keep_noise_out_and_a_missing_pair_is_not_an_environment() {

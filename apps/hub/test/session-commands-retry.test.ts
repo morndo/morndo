@@ -25,6 +25,7 @@ function lanesWith(o: { hosts: () => string[]; answer: (call: Call, n: number) =
   const calls: Call[] = [];
   const lanes = {
     nodeForCreate: () => o.hosts()[0] ?? null,
+    claudeReadiness: () => "unknown",
     isHost: (node: string) => o.hosts().includes(node),
     titles: () => [],
     registeredNames: async () => [],

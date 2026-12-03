@@ -3,6 +3,7 @@
 // cockpit-comments.test.ts does it), so no socket is opened. `restore()` ends it. Synthetic data only.
 import { vi, type MockInstance } from "vitest";
 import { FleetClient } from "@morndo/fleet-client";
+import type { ClaudeReadiness } from "@morndo/protocol";
 
 // `person` is the client the op was sent as: the owner's id for the owner, a member's person id for a member (A6).
 export type FleetCall = { node: string; op: string; args: Record<string, unknown>; key: string | undefined; person?: string };
@@ -24,8 +25,9 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "obj
 /** What a node answers when it did not hear a create reach it: the fleet's own word that the op may have run. */
 export const IN_DOUBT = { ok: false, error: { code: "internal", executed: "maybe", message: "the session daemon connection dropped" } };
 
-export function fakeSessionFleet(o: { node?: string; sessions?: { sessionId: string; title: string }[] } = {}): SessionFleet {
+export function fakeSessionFleet(o: { node?: string; sessions?: { sessionId: string; title: string }[]; claude?: ClaudeReadiness } = {}): SessionFleet {
   const node = o.node ?? "sample-node";
+  const health = { sessiond: { state: "up", version: "9.9.9-test", ...(o.claude === undefined ? {} : { claude: o.claude }) } };
   const calls: FleetCall[] = [];
   const streams: Stream[] = [];
   const made = new Map<string, { sessionId: string; title: string }>();       // by the create's key: the node's done keys
@@ -51,13 +53,13 @@ export function fakeSessionFleet(o: { node?: string; sessions?: { sessionId: str
   spies.push(vi.spyOn(FleetClient.prototype, "events").mockImplementation((on, opts) => {
     queueMicrotask(() => {
       on({ t: "status", node, body: { status: "online" } });
-      on({ t: "health", node, body: { sessiond: { state: "up" } } });
+      on({ t: "health", node, body: health });
       on({ t: "inventory", node, body: { sessions: [...made.values()].map(m => row(m.sessionId, m.title)) } });
       void opts?.onOpen?.();
     });
     return () => {};
   }));
-  spies.push(vi.spyOn(FleetClient.prototype, "nodes").mockImplementation(async () => [{ name: node, status: "online", health: { sessiond: { state: "up" } } }] as never));
+  spies.push(vi.spyOn(FleetClient.prototype, "nodes").mockImplementation(async () => [{ name: node, status: "online", health }] as never));
   spies.push(vi.spyOn(FleetClient.prototype, "lanes").mockImplementation(async () => []));
   spies.push(vi.spyOn(FleetClient.prototype, "sessions").mockImplementation(stream => {
     streams.push(stream);

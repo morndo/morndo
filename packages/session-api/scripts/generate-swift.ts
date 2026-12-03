@@ -12,6 +12,7 @@ interface Shape {
   type?: string | string[];
   format?: string;
   const?: string;
+  enum?: string[];
   properties?: Record<string, Shape>;
   additionalProperties?: Shape;
   required?: string[];
@@ -209,6 +210,11 @@ const jsonValue = `
 `;
 
 function render(name: string, shape: Shape): string {
+  if (shape.type === "string" && shape.enum?.length) {
+    // The fallback preserves both the wire value "unknown" and values from newer servers.
+    const oneOf = shape.enum.filter(value => value !== "unknown").map(value => ({ type: "string", const: value }));
+    return tagged(name, { ...shape, oneOf });
+  }
   if (shape.oneOf?.every(branch => branch.type === "string" && branch.const !== undefined)) return tagged(name, shape);
   if (shape.oneOf) {
     const tag = ["type", "kind"].find(key => shape.oneOf!.every(branch => branch.properties?.[key]?.const !== undefined));

@@ -56,6 +56,7 @@ pub struct Daemon {
     sessions: tokio::sync::RwLock<BTreeMap<String, SessionHandle>>,
     shorts: std::sync::Mutex<HashSet<String>>,
     create_lock: tokio::sync::Mutex<()>,
+    claude_check: tokio::sync::Mutex<()>,
     last_created: std::sync::Mutex<i64>,
     next_connection: AtomicU64,
     /// The session each create key made. The key is kept in that session's `meta.json`, so a daemon restart finds it.
@@ -178,6 +179,19 @@ impl Daemon {
             .collect();
         all.sort_by(|a, b| (&a.created_at, &a.session_id).cmp(&(&b.created_at, &b.session_id)));
         all
+    }
+
+    async fn engine_status(&self, engine: &str) -> session_api::EngineReadiness {
+        use session_api::EngineReadiness;
+
+        if engine != "claude" {
+            return EngineReadiness::Unknown;
+        }
+        // A single auth command is enough even if multiple clients ask at once.
+        let Ok(_check) = self.claude_check.try_lock() else {
+            return EngineReadiness::Unknown;
+        };
+        launch::claude_readiness(&self.ctx).await
     }
 
     /// The session a create key made, while it exists.
@@ -542,6 +556,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         sessions: tokio::sync::RwLock::new(BTreeMap::new()),
         shorts: std::sync::Mutex::new(HashSet::new()),
         create_lock: tokio::sync::Mutex::new(()),
+        claude_check: tokio::sync::Mutex::new(()),
         last_created: std::sync::Mutex::new(0),
         next_connection: AtomicU64::new(1),
         created: std::sync::Mutex::new(std::collections::HashMap::new()),

@@ -6,10 +6,13 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use session_api::{ClaudeOptions, CreateParams, Engine};
+use session_api::{ClaudeOptions, CreateParams, Engine, EngineReadiness};
+use tokio::io::AsyncReadExt;
 use tokio::net::UnixStream;
+use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::keeper::proto::{ScrubRule, SpawnKind, SpawnSpec, ToKeeper};
+use crate::keeper::signals::kill_group;
 
 /// How a keeper is detached from the daemon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +38,64 @@ pub struct Context {
     pub keeper_bin: PathBuf,
     /// How keepers are detached.
     pub launch: KeeperLaunch,
+}
+
+/// Checks the default account in the environment a session start would get, from `LoginEnv::base`. The check must
+/// not use a private copy of that read: it would answer unknown after every daemon start and for a shell that
+/// cannot be read, and never see auth added to the profile, since the hub refuses lanes on a node that reads missing.
+pub(super) async fn claude_readiness(ctx: &Context) -> EngineReadiness {
+    const MAX_OUTPUT: u64 = 64 * 1024;
+    // No deadline here: `base` bounds the shell itself, and the limit below is for the CLI run alone.
+    let env = ctx.login.base().await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let Ok(claude) = super::login::find_agent(ctx.claude_bin.as_deref(), &env) else {
+        return EngineReadiness::Unknown;
+    };
+    let Ok(mut child) = tokio::process::Command::new(claude)
+        .args(["auth", "status", "--json"])
+        .env_clear()
+        .envs(env)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .process_group(0)
+        .spawn()
+    else {
+        return EngineReadiness::Unknown;
+    };
+    let Some(stdout) = child.stdout.take() else {
+        return EngineReadiness::Unknown;
+    };
+    let mut output = Vec::new();
+    let status = timeout_at(deadline, async {
+        if stdout.take(MAX_OUTPUT + 1).read_to_end(&mut output).await? as u64 > MAX_OUTPUT {
+            return Err(io::Error::other("auth status output exceeded the limit"));
+        }
+        child.wait().await
+    })
+    .await;
+    match status {
+        // The signed-out CLI can exit nonzero and still return a valid status.
+        Ok(Ok(status)) if status.code().is_some() => {
+            let logged_in = serde_json::from_slice::<serde_json::Value>(&output)
+                .ok()
+                .and_then(|answer| answer["loggedIn"].as_bool());
+            match logged_in {
+                Some(true) => EngineReadiness::Ok,
+                Some(false) => EngineReadiness::Missing,
+                None => EngineReadiness::Unknown,
+            }
+        }
+        Ok(Ok(_)) => EngineReadiness::Unknown,
+        _ => {
+            if let Some(pid) = child.id() {
+                kill_group(pid, libc::SIGKILL);
+            }
+            let _ = timeout(Duration::from_secs(1), child.kill()).await;
+            EngineReadiness::Unknown
+        }
+    }
 }
 
 /// The longest keeper socket name: `k-<12 hex>-<4 digits>.sock`.

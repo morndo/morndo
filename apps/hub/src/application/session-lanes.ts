@@ -16,7 +16,7 @@
 import { basename } from "node:path";
 import type { Message } from "@morndo/domain";
 import { FleetUnavailable, type FleetClient, type FleetEvent } from "@morndo/fleet-client";
-import { parseSessionLaneId, sessionTitle } from "@morndo/protocol";
+import { parseSessionLaneId, sessionTitle, type ClaudeReadiness } from "@morndo/protocol";
 import { cockpitLaneId } from "./cockpit.ts";
 import type { SessionLaneListing } from "./ports.ts";
 import { sessionAskOf, type SessionAnswer, type SessionAsk } from "./session-asks.ts";
@@ -95,7 +95,7 @@ export class SessionLanes {
   #visible = new Set<string>();                       // session ids the roster shows now
   #removed = new Map<string, string>();               // session id → node: the fleet said removed; its node may still list it
   #filed = new Map<string, number>();                 // session id → when this hub filed it, for FILED_KEEP_MS
-  #sessiond = new Map<string, string>();              // node → its session daemon's state
+  #sessiond = new Map<string, { state: string; claude: ClaudeReadiness }>();
   #status = new Map<string, string>();                // node → online, stale or offline
   #conflicted = new Set<string>();                    // lane names the registry has in conflict
   #follows = new Map<string, SessionFollow>();
@@ -217,6 +217,10 @@ export class SessionLanes {
     return null;
   }
 
+  claudeReadiness(node: string): ClaudeReadiness {
+    return this.#sessiond.get(node)?.claude ?? "unknown";
+  }
+
   /** Whether some node is a session host now (R4). Asks the fleet when nothing is known of any node yet. */
   async hostUp(): Promise<boolean> {
     if (this.#sessiond.size === 0) await this.#readNodes();
@@ -243,7 +247,7 @@ export class SessionLanes {
 
   // Connected to the fleet now, and its daemon answers: an offline node's last health still says up.
   #hostNow(node: string): boolean {
-    return this.#status.get(node) === "online" && this.#sessiond.get(node) === "up";
+    return this.#status.get(node) === "online" && this.#sessiond.get(node)?.state === "up";
   }
 
   /** The roster's session lanes. A lane followed only a moment ago gets that moment for its first snapshot. */
@@ -369,11 +373,13 @@ export class SessionLanes {
 
   async #readNodes(): Promise<void> {
     try {
+      const before = new Map(this.#sessiond);
       const nodes = await this.#client.nodes();
       const names = new Set(nodes.map(n => n.name));
       for (const n of nodes) {
         this.#status.set(n.name, n.status);
-        this.#noteHealth(n.name, n.health);
+        // A health event that arrived during the snapshot read takes precedence.
+        if (this.#sessiond.get(n.name) === before.get(n.name)) this.#noteHealth(n.name, n.health);
       }
       // A node the fleet no longer has (revoked) lists nothing, and keeps no lane filed there either.
       for (const row of [...this.#lanes.values()]) if (!names.has(row.node)) this.#setRows(row.node, [], false);
@@ -407,18 +413,23 @@ export class SessionLanes {
   }
 
   #noteHealth(node: string, health: unknown): void {
-    const state = isRecord(health) && isRecord(health.sessiond) && typeof health.sessiond.state === "string" ? health.sessiond.state : null;
-    if (state === null) return;
+    const sessiond = isRecord(health) && isRecord(health.sessiond) ? health.sessiond : null;
     const prev = this.#sessiond.get(node);
-    this.#sessiond.set(node, state);
+    const state = sessiond?.state;
+    if (typeof state !== "string") {
+      if (prev) this.#sessiond.set(node, { state: prev.state, claude: "unknown" });
+      return;
+    }
+    const claude = state === "up" ? sessiond?.claude : undefined;
+    this.#sessiond.set(node, { state, claude: claude === "ok" || claude === "missing" ? claude : "unknown" });
     // R4: the relay closes 1012 when the node's daemon leaves up, so the app takes a fresh snapshot.
-    if (prev === "up" && (state === "down" || state === "stuck")) for (const listener of [...this.#hostDown]) safely(() => listener(node));
+    if (prev?.state === "up" && (state === "down" || state === "stuck")) for (const listener of [...this.#hostDown]) safely(() => listener(node));
     this.#sync();
   }
 
   #offered(node: string): boolean {
-    const state = this.#sessiond.get(node);
-    return state !== undefined && offersStructuredLanes({ sessiond: { state } });
+    const sessiond = this.#sessiond.get(node);
+    return sessiond !== undefined && offersStructuredLanes({ sessiond });
   }
 
   // The roster as the inventory, the health and the fleet's word on removals make it now: a lane that left is told to

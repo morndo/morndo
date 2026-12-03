@@ -395,7 +395,8 @@ export class CockpitCommands {
         : await sessions.execute(body, fleetKey, print, state, made => { lane.identity = made; }, caller.person);
       if (!outcome.ok) {
         if (key !== null && clearPlaced) this.#commands.clearPlaced(caller.person, key);
-        return problem(outcome.status, outcome.code, outcome.detail);
+        const { status, code, detail, signIn } = outcome;
+        return { status, body: { ...cockpitProblem(status, code, detail), ...(signIn ? { signIn } : {}) } };
       }
       const result = this.#o.store.db.transaction(() => {
         const { events, receipt } = this.#laneResult(this.#actor(caller), body, outcome.laneId, lane.identity, filing);

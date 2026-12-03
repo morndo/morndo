@@ -102,6 +102,7 @@ fn spawn_daemon(root: &Path, shell: &Path, home: &Path) -> Daemon {
         .env("LOGNAME", "person")
         .env("MORNDO_LOGIN_SHELL", shell)
         .env("MORNDO_SERVICE_MARK", "from-the-daemon")
+        .env_remove("ANTHROPIC_API_KEY")
         .env_remove("XDG_DATA_HOME")
         .env_remove("MORNDO_SESSIOND_SOCKET")
         .stdin(Stdio::null())
@@ -257,6 +258,159 @@ eval "$script"
             tools = tools.display(),
         ),
     );
+}
+
+fn signed_out_claude(path: &Path) {
+    executable(
+        path,
+        "#!/bin/sh\n[ \"$*\" = 'auth status --json' ] || exit 2\nprintf '%s\\n' '{\"loggedIn\":false}'\nexit 1\n",
+    );
+}
+
+#[test]
+fn first_engine_status_waits_for_the_startup_login_read() {
+    let root = scratch("warm");
+    let _cleanup = Cleanup(root.clone());
+    let home = root.join("home");
+    fs::create_dir_all(&home).unwrap();
+    let tools = root.join("tools");
+    signed_out_claude(&tools.join("claude"));
+    let started = root.join("shell-started");
+    let release = root.join("release-shell");
+    let shell = root.join("login-shell");
+    executable(
+        &shell,
+        &format!(
+            "#!/bin/sh\n: > {started}\nwhile [ ! -f {release} ]; do sleep 0.05; done\nexport PATH={tools}:$PATH\neval \"$4\"\n",
+            started = shell_quote(&started),
+            release = shell_quote(&release),
+            tools = shell_quote(&tools),
+        ),
+    );
+    let _daemon = spawn_daemon(&root, &shell, &home);
+    let socket = root.join("r/sessiond.sock");
+    assert!(wait_until(Duration::from_secs(15), || {
+        socket.exists() && started.is_file()
+    }));
+    let mut client = Client::connect(&socket);
+    let (send, receive) = std::sync::mpsc::channel();
+    let ask = std::thread::spawn(move || {
+        send.send(client.call("engine.status", json!({"engine":"claude"})))
+            .unwrap();
+    });
+    let early = receive.recv_timeout(Duration::from_secs(1));
+    fs::write(&release, "").unwrap();
+    ask.join().unwrap();
+    let first = early.unwrap_or_else(|_| receive.recv().unwrap());
+    assert_eq!(first, Ok(json!({"readiness":"missing"})));
+}
+
+#[test]
+fn engine_status_uses_fallback_when_the_login_shell_cannot_be_read() {
+    let root = scratch("broken");
+    let _cleanup = Cleanup(root.clone());
+    let home = root.join("home");
+    signed_out_claude(&home.join(".local/bin/claude"));
+    let shell = root.join("broken-shell");
+    executable(&shell, "#!/bin/sh\nexit 1\n");
+    let daemon = spawn_daemon(&root, &shell, &home);
+    let socket = root.join("r/sessiond.sock");
+    assert!(wait_until(Duration::from_secs(15), || {
+        socket.exists()
+            && fs::read_to_string(&daemon.stderr_log)
+                .is_ok_and(|log| log.contains("the login shell's environment could not be read"))
+    }));
+    let mut client = Client::connect(&socket);
+    assert_eq!(
+        client.call("engine.status", json!({"engine":"claude"})),
+        Ok(json!({"readiness":"missing"}))
+    );
+}
+
+#[test]
+fn engine_status_uses_login_auth_and_bounds_the_cli() {
+    let root = scratch("status");
+    let _cleanup = Cleanup(root.clone());
+    let home = root.join("home");
+    fs::create_dir_all(&home).unwrap();
+    let tools = root.join("tools");
+    let shell = root.join("login-shell");
+    rc_shell(
+        &shell,
+        &tools,
+        &root.join("shell-args"),
+        &root.join("shell-tty"),
+    );
+    let profile = root.join("login-profile");
+    executable(
+        &profile,
+        &format!(
+            "#!/bin/sh\nexport ANTHROPIC_API_KEY=fixture-value\nexec {} \"$@\"\n",
+            shell_quote(&shell)
+        ),
+    );
+    let cli = tools.join("claude");
+    executable(
+        &cli,
+        r#"#!/bin/sh
+[ "$#" -eq 3 ] && [ "$1" = auth ] && [ "$2" = status ] && [ "$3" = --json ] || exit 2
+if [ "$ANTHROPIC_API_KEY" = fixture-value ]; then
+  printf '%s\n' '{"loggedIn":true,"email":"ada@example.test"}'
+else
+  printf '%s\n' '{"loggedIn":false}'
+  exit 1
+fi
+"#,
+    );
+    let daemon = spawn_daemon(&root, &profile, &home);
+    let socket = root.join("r/sessiond.sock");
+    assert!(wait_until(Duration::from_secs(5), || socket.exists()));
+    let mut client = Client::connect(&socket);
+    let mut status = |engine| client.call("engine.status", json!({"engine": engine}));
+
+    let mut result = status("claude");
+    // A slow start-up read is waited for by the request itself; the limit only covers a loaded machine.
+    assert!(
+        wait_until(Duration::from_secs(30), || {
+            if result == Ok(json!({"readiness":"unknown"})) {
+                result = status("claude");
+            }
+            result == Ok(json!({"readiness":"ok"}))
+        }),
+        "unexpected Claude readiness: {result:?}"
+    );
+    assert_eq!(status("pty"), Ok(json!({"readiness":"unknown"})));
+
+    executable(
+        &cli,
+        "#!/bin/sh\nprintf '%s\\n' '{\"loggedIn\":false}'\nexit 1\n",
+    );
+    assert_eq!(status("claude"), Ok(json!({"readiness":"missing"})));
+
+    let pid_path = root.join("cli-pid");
+    executable(
+        &cli,
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$$\" > {}\nprintf '%s\\n' '{{\"loggedIn\":true}}'\nexec sleep 15\n",
+            shell_quote(&pid_path)
+        ),
+    );
+    let started = Instant::now();
+    assert_eq!(status("claude"), Ok(json!({"readiness":"unknown"})));
+    assert!(started.elapsed() < Duration::from_secs(13));
+    let pid: i32 = fs::read_to_string(pid_path)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    // SAFETY: Signal 0 only queries the process the fixture started.
+    assert_eq!(
+        unsafe { libc::kill(pid, 0) },
+        -1,
+        "the timed-out CLI is alive"
+    );
+    let logged = fs::read_to_string(&daemon.stderr_log).unwrap_or_default();
+    assert!(!logged.contains("fixture-value") && !logged.contains("ada@example.test"));
 }
 
 #[test]

@@ -1,7 +1,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// Stable application code for a failed request. 1.4.0 adds unauthorized (signed out, revoked, or the device token expired) and step_up_required (the command needs a fresh passkey). 1.7.0 adds unavailable (the hub cannot take this now, because it is updating). All three are reader-fallback values: a reader that does not know one keeps the response.
+/// Stable application code for a failed request. 1.4.0 adds unauthorized (signed out, revoked, or the device token expired) and step_up_required (the command needs a fresh passkey). 1.7.0 adds unavailable (the hub cannot take this now, because it is updating). 1.12.0 adds signInNeeded (the selected node's runtime needs a sign-in before it can start a lane). These additions are reader-fallback values: a reader that does not know one keeps the response.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(extend("$comment" = "cockpit-reader:enum"))]
@@ -22,6 +22,7 @@ pub enum ErrorCode {
     #[serde(rename = "step_up_required")]
     StepUpRequired,
     Unavailable,
+    SignInNeeded,
     #[serde(other)]
     #[schemars(skip)]
     Unknown,
@@ -34,6 +35,14 @@ pub struct FieldError {
     pub path: String,
     /// Explanation of the validation failure.
     pub message: String,
+}
+
+/// The runtime account that needs to be signed in before the command can run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SignInTarget {
+    pub node: String,
+    pub runtime: String,
+    pub account: String,
 }
 
 /// An RFC 9457 problem details response.
@@ -53,4 +62,7 @@ pub struct ApiError {
     pub code: ErrorCode,
     /// Field-level validation failures, if any.
     pub errors: Vec<FieldError>,
+    #[serde(default, rename = "signIn", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "SignInTarget")]
+    pub sign_in: Option<SignInTarget>,
 }
