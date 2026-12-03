@@ -454,6 +454,80 @@ fn find(buf: &[u8], needle: &[u8]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::daemon::launch::{Context, KeeperLaunch, claude_readiness};
+    use session_api::EngineReadiness;
+
+    #[tokio::test]
+    async fn readiness_reuses_an_expired_login_environment_without_running_the_shell() {
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = Scratch(std::env::temp_dir().join(format!("mread-{}", uuid::Uuid::new_v4())));
+        std::fs::create_dir(&root.0).unwrap();
+        let runs = root.0.join("shell-runs");
+        let shell = root.0.join("login-shell");
+        let quoted_runs = runs.display().to_string().replace('\'', "'\\''");
+        std::fs::write(
+            &shell,
+            format!("#!/bin/sh\nprintf 'read\\n' >> '{quoted_runs}'\nexport SAMPLE_LOGIN=ready\neval \"$4\"\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cli = root.0.join("claude");
+        std::fs::write(
+            &cli,
+            r#"#!/bin/sh
+if [ "$SAMPLE_LOGIN" = ready ]; then
+  printf '%s\n' '{"loggedIn":true}'
+else
+  printf '%s\n' '{"loggedIn":false}'
+fi
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let login = LoginEnv::new(Some(shell));
+        let ctx = Context {
+            data_dir: root.0.clone(),
+            run_dir: root.0.clone(),
+            claude_bin: Some(cli),
+            keeper_bin: root.0.join("keeper"),
+            launch: KeeperLaunch::Setsid,
+            login: login.clone(),
+        };
+        assert_eq!(
+            login.base().await.get("SAMPLE_LOGIN").map(String::as_str),
+            Some("ready")
+        );
+        login.cache.lock().unwrap().as_mut().unwrap().at = Instant::now() - FRESH_FOR;
+
+        assert_eq!(claude_readiness(&ctx).await, EngineReadiness::Ok);
+        assert_eq!(claude_readiness(&ctx).await, EngineReadiness::Ok);
+        assert_eq!(
+            std::fs::read_to_string(&runs).unwrap(),
+            "read\n",
+            "readiness ran the shell"
+        );
+
+        let _read_in_progress = login.flight.lock().await;
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), claude_readiness(&ctx))
+                .await
+                .unwrap(),
+            EngineReadiness::Ok
+        );
+        login.cache.lock().unwrap().take();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), claude_readiness(&ctx))
+                .await
+                .unwrap(),
+            EngineReadiness::Unknown
+        );
+        assert_eq!(std::fs::read_to_string(runs).unwrap(), "read\n");
+    }
 
     #[test]
     fn markers_keep_noise_out_and_a_missing_pair_is_not_an_environment() {
