@@ -1,0 +1,10 @@
+{
+  "note": "Made-up known-answer vector for sealing a sign-in code to one age X25519 recipient. Each secret is the SHA-256 of its seed (cut to 16 bytes for the file key and the payload nonce). The identity string is derived from its seed at test time and never stored.",
+  "identitySeed": "morndo test vector identity seed 1",
+  "ephemeralSeed": "morndo test vector ephemeral seed 1",
+  "fileKeySeed": "morndo test vector file key seed 1",
+  "payloadNonceSeed": "morndo test vector payload nonce seed 1",
+  "code": "Zq7x-Kd29-test-code",
+  "recipient": "age1j8uwpqey7v6u54uyrehfkrl5uqd77c75zw74hewsq46tyqzme37qkxuy33",
+  "sealed": "YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSBzb0llM3FOVmNRQUJ0a3lKT1FCSkhCMnYrTDFwaTZSSEo2YXR2bUkzaVNRClg0SGlGYzVvenlzTERmM2J4VDFLMWp0czFZQjF0WHhwMTJwaHF1TVBWaVkKLS0tIEZjcFdHaW01bGl2M01BKzNCWksyb3dQYnA2aE54M05CWE1nN2hoUkUrL3MKKPEcql1NHKhmpIx5KaC/vCWh8t6SKDtnWAZ40LNInaZyAF3bD1GNMqgmzQTAndjfIk9M"
+}
