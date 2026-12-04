@@ -93,8 +93,11 @@ private struct DecideItem: View {
                     Text("\u{B7}").foregroundStyle(Palette.muted)
                     DueWords(brief: model.brief, due: card.dueAt)
                 }
-                Text("\u{B7}").foregroundStyle(Palette.muted)
-                Text(DueWords.why(card))
+                let why = DueWords.why(card)
+                if !why.isEmpty {
+                    Text("\u{B7}").foregroundStyle(Palette.muted)
+                    Text(why)
+                }
             } else if let proposer = item.proposer {
                 Text("\u{B7}").foregroundStyle(Palette.muted)
                 Text(proposer.name)
@@ -115,8 +118,12 @@ private struct DecideItem: View {
                 Button("Open brief") { model.navigate(to: Page(target: item.target)) }
                     .buttonStyle(PillButtonStyle(kind: .quiet))
                     .accessibilityIdentifier("decide.item.\(item.id).open")
-                if item.canDecide {
-                    Button("Approve") { Task { await model.approveFromQueue(item.id) } }
+                if let target = DecisionModel.laneTarget(canDecide: item.canDecide, laneId: card?.laneId) {
+                    Button("Open the lane") { model.navigate(to: target) }
+                        .buttonStyle(PillButtonStyle(kind: .quiet))
+                        .accessibilityIdentifier("decide.item.\(item.id).lane")
+                } else if item.canDecide, !model.queue.approveLabel(for: item.id).isEmpty {
+                    Button(model.queue.approveLabel(for: item.id)) { Task { await model.approveFromQueue(item.id) } }
                         .buttonStyle(PillButtonStyle(kind: .ink))
                         .disabled(model.brief.acting)
                         .accessibilityIdentifier("decide.item.\(item.id).approve")
@@ -140,6 +147,7 @@ private struct DecideItem: View {
     private var stateWord: String {
         switch item.state {
         case .open: "Open"
+        case .answered: "Answered"
         case .approved: "Approved"
         case .declined: "Declined"
         case .expired: "Expired"
@@ -197,10 +205,14 @@ struct DecisionPage: View {
                     .font(Fonts.sans(Tokens.FontSize.fsXs, weight: 500)).foregroundStyle(Palette.text)
                     .padding(.horizontal, 9).frame(height: 22).background(Capsule().fill(Palette.fill))
                 DecisionStanding(decision: decision, view: view)
-                Text("\u{B7}")
-                Text("\(view.minutes) min to read")
-                Text("\u{B7}")
-                Text("\(view.position.index) of \(view.position.of)")
+                if view.minutes > 0 {
+                    Text("\u{B7}")
+                    Text("\(view.minutes) min to read")
+                }
+                if view.state != .answered {
+                    Text("\u{B7}")
+                    Text("\(view.position.index) of \(view.position.of)")
+                }
             }
             .font(Fonts.sans(Tokens.FontSize.fsXs)).foregroundStyle(Palette.muted)
             PageTitle(text: view.title)
@@ -376,7 +388,7 @@ private struct DecisionStanding: View {
             case .open:
                 Dot(color: Palette.warn)
                 Text(due)
-            case .approved:
+            case .approved, .answered:
                 IconView(name: "check", size: 13).foregroundStyle(Palette.ok)
                 Text(decision.stateWord)
             default:
@@ -609,7 +621,7 @@ struct DecisionBar: View {
     let placement: DecisionLayout.BarPlacement
 
     var body: some View {
-        if let view = decision.view {
+        if let view = decision.view, view.state != .answered {
             VStack(spacing: 8) {
                 // A command the hub refused or that failed: said at the bar, and the page is what the hub holds.
                 if let failure = decision.actionFailure {
@@ -634,24 +646,15 @@ struct DecisionBar: View {
     @ViewBuilder private func bar(_ view: Cockpit.DecisionView) -> some View {
         let words = note(view)
         Group {
-            switch placement.layout {
-            case .oneRow:
-                // `.decidebar p{flex:1 1 220px}` in a row that wraps: the buttons go under the sentence only when it
-                // cannot keep 220 points beside them.
-                ViewThatFits(in: .horizontal) {
-                    oneRow(words)
-                    twoRows(words)
+            if let target = decision.openLaneTarget {
+                HStack(spacing: 16) {
+                    sentence(words).frame(maxWidth: .infinity, alignment: .leading)
+                    Button("Open the lane") { model.navigate(to: target) }
+                        .buttonStyle(PillButtonStyle(kind: .quiet, height: Tokens.Size.hCtlL))
+                        .accessibilityIdentifier("decision.lane")
                 }
-            case .twoRows:
-                twoRows(words)
-            case .threeRows:
-                VStack(alignment: .leading, spacing: 10) {
-                    if !words.isEmpty { sentence(words).padding(.horizontal, 10).padding(.top, 4) }
-                    if actions.contains(.approve) { button(.approve, fill: true) }
-                    HStack(spacing: 8) {
-                        ForEach(actions.filter { $0 != .approve }, id: \.self) { button($0, fill: true) }
-                    }
-                }
+            } else {
+                actionRows(words)
             }
         }
         .disabled(decision.acting)
@@ -662,6 +665,28 @@ struct DecisionBar: View {
         .overlay(RoundedRectangle(cornerRadius: Self.radius).stroke(Palette.rim, lineWidth: 1).allowsHitTesting(false))
         .shadow(color: .black.opacity(0.5), radius: 22, y: 14)
         .landmark("decision.bar")
+    }
+
+    @ViewBuilder private func actionRows(_ words: String) -> some View {
+        switch placement.layout {
+        case .oneRow:
+            // `.decidebar p{flex:1 1 220px}` in a row that wraps: the buttons go under the sentence only when it
+            // cannot keep 220 points beside them.
+            ViewThatFits(in: .horizontal) {
+                oneRow(words)
+                twoRows(words)
+            }
+        case .twoRows:
+            twoRows(words)
+        case .threeRows:
+            VStack(alignment: .leading, spacing: 10) {
+                if !words.isEmpty { sentence(words).padding(.horizontal, 10).padding(.top, 4) }
+                if actions.contains(.approve) { button(.approve, fill: true) }
+                HStack(spacing: 8) {
+                    ForEach(actions.filter { $0 != .approve }, id: \.self) { button($0, fill: true) }
+                }
+            }
+        }
     }
 
     /// `border-radius: 29px`: half the one-row bar's height (38 and 10 at each side, and its border).

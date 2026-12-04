@@ -27,7 +27,8 @@ export function workViews(input: {
   managerWindow: string;
   ownerName: string;
 }) {
-  const { work, prefs, rights, people, roster, sessionOf, conflicted, managerWindow, ownerName } = input;
+  const { work, prefs, rights, people, sessionOf, conflicted, managerWindow, ownerName } = input;
+  const roster = () => input.roster().filter(lane => !work.lanes.closed(cockpitLaneId(lane.id)));
   const placeable = (lane: LaneIdentity) => lane.name !== managerWindow && !conflicted(lane.id);
   const recordOf = (lane: LaneIdentity) => placeable(lane) ? work.lanes.get(lane) : null;
   const toLane = (lane: RosterEntry, record = recordOf(lane), viewer: string = OWNER_ID) => {
@@ -53,7 +54,7 @@ export function workViews(input: {
     }
     const result = work.history({ ...query, topic, viewer: { id: person, access: person === OWNER_ID ? "owner" : "all" }, laneId: historyId });
     if (!result.ok) return result;
-    const liveIds = new Map(roster().filter(placeable).map(lane => [laneHistoryId(lane), cockpitLaneId(lane.id)]));
+    const liveIds = new Map(input.roster().filter(placeable).map(lane => [laneHistoryId(lane), cockpitLaneId(lane.id)]));
     if (laneId != null && historyId !== null) liveIds.set(historyId, laneId);
     // A line that names another topic names it to a reader of that topic only.
     const named = (id: string) => {

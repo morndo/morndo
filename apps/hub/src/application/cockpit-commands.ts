@@ -16,7 +16,7 @@ import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Command, CommandResult, ErrorCode, FeedEvent, FieldError, InvitationLink, ModuleId, Receipt } from "@morndo/cockpit-api";
-import { rightFor, type RightsVerdict, type TopicRole } from "@morndo/domain";
+import { rightFor, type Choice, type RightsVerdict, type TopicRole } from "@morndo/domain";
 import { commandErrors, isCommentCommand, type CommentCommand } from "@morndo/cockpit-api";
 import type { Store } from "../adapters/store.ts";
 import type { Authenticated } from "./access-service.ts";
@@ -29,7 +29,9 @@ import { isSignInCommand, runSignIn, type SignInCommand } from "./cockpit-signin
 import { cockpitKey, laneTitle, type Placed, type PlacedState, type SessionCommands } from "./session-commands.ts";
 import type { SignInService } from "./signin-service.ts";
 import type { TopicAccess } from "./topic-access.ts";
+import type { EscalationService } from "./escalation-service.ts";
 import { memberActor } from "./cockpit-views/actors.ts";
+import { askForDecision, recommendedOption } from "./cockpit-views/decisions.ts";
 import { cockpitLaneId, cockpitProblem, leadForEngine, owner, OWNER_ID, timeZoneOf } from "./cockpit.ts";
 import type { CockpitFeed, NewEvent } from "./cockpit-feed.ts";
 import type { LaneIdentity } from "./lane-records.ts";
@@ -43,6 +45,11 @@ export type Answer = { status: number; body: unknown; headers?: Record<string, s
 type LocalEffect = { ok: true; events: NewEvent[]; laneId?: string; invitation?: InvitationLink } | { ok: false; status: number; code: ErrorCode; detail: string };
 type Filing = { module: ModuleId; topic: string | null; lead: Receipt["lead"]; asked: string };
 
+const updateHold = (): Answer => ({
+  ...problem(503, "unavailable", "The hub is updating. Send the same request again in a second."),
+  headers: { "Retry-After": "1" },
+});
+
 // A reader's own view state: a valid session is enough, no fresh passkey (H5). So is accepting one's own invitation: the passkey
 // that paired the device is the person's, and a pairing carries no step-up credit (AC12) for the invitee to have.
 const VIEW_STATE = new Set(["prefs.set", "pin.add", "pin.remove", "pin.move", "recent.visit", "topic.seen", "since.edit", "module.switch", "access.accept"]);
@@ -50,6 +57,9 @@ const VIEW_STATE = new Set(["prefs.set", "pin.add", "pin.remove", "pin.move", "r
 const ACCESS_COMMANDS = new Set(["access.set", "access.invite", "access.revoke", "access.accept"]);
 // The fleet's lane commands. Sign-in, comments, topic access and a reader's own state have their own effects below.
 const SESSION_COMMANDS = new Set(["lane.file", "lane.act", "lane.undoFile"]);
+const DECISION_COMMANDS = new Set(["decision.approve", "decision.decline", "decision.change", "decision.undo"]);
+type DecisionCommand = Extract<Command, { type: "decision.approve" | "decision.decline" | "decision.change" | "decision.undo" }>;
+const isDecisionCommand = (command: Command): command is DecisionCommand => DECISION_COMMANDS.has(command.type);
 const SWEEP_EVERY_MS = 60_000;
 
 const problem = (status: number, code: ErrorCode, detail: string, errors: FieldError[] = []): Answer => ({ status, body: { ...cockpitProblem(status, code, detail), errors } });
@@ -107,6 +117,7 @@ export type CockpitCommandsOptions = {
   now: () => number;
   /** Null when the hub has no fleet: a lane command is then refused as having no session host. */
   sessions: SessionCommands | null;
+  escalations?: Pick<EscalationService, "board" | "answer">;
   signin?: SignInService | null;
   /** Null when comments are not wired (a test of the pipeline alone). */
   comments: CockpitComments | null;
@@ -126,7 +137,7 @@ export type CockpitCommandsOptions = {
   prefs?: CockpitPrefs;
   work?: WorkModel;
   /** A roster lane by its cockpit id, with its normal lead and whether placement is available. */
-  lane?: (id: string) => { identity: LaneIdentity; lead: Receipt["lead"]; placeable: boolean } | null;
+  lane?: (id: string) => { identity: LaneIdentity; lead: Receipt["lead"]; placeable: boolean; node?: string } | null;
   /** Who may do what (S9). Without it, one over this store whose lanes are the ones `lane` finds. */
   rights?: CockpitRights;
   /** The effects of the access commands. Without it the hub does not carry them out. */
@@ -142,6 +153,7 @@ export class CockpitCommands {
   /** A reader's preferences, pins, recent pages and module (S7). */
   readonly prefs: CockpitPrefs;
   readonly #running = new Map<string, { print: string; answer: Promise<Answer> }>();
+  readonly #laneOperations = new Map<string, Promise<Answer>>();
   #swept = 0;
 
   constructor(o: CockpitCommandsOptions) {
@@ -149,7 +161,12 @@ export class CockpitCommands {
     this.#work = o.work ?? new WorkModel(o.store, o.now, () => timeZoneOf(o.store.setting("time_zone")));
     this.#commands = new CommandStore(o.store, person => o.log?.(`a create in doubt for ${person} was dropped after 7 days; its retry is a new command`));
     this.rights = o.rights ?? new CockpitRights({
-      store: o.store, laneTopic: id => { const lane = o.lane?.(id); return lane ? this.#work.lanes.get(lane.identity)?.topic ?? null : null; },
+      store: o.store, laneTopic: id => {
+        const closed = this.#work.lanes.closed(id);
+        if (closed) return closed.topic;
+        const lane = o.lane?.(id);
+        return lane ? this.#work.lanes.get(lane.identity)?.topic ?? null : null;
+      },
     });
     this.prefs = o.prefs ?? new CockpitPrefs({ store: o.store, now: o.now });
   }
@@ -168,14 +185,16 @@ export class CockpitCommands {
     const command = checked.value;
     const body = command as Record<string, unknown>;
     const type = command.type;
-    if (this.#o.held()) return { ...problem(503, "unavailable", "The hub is updating. Send the same request again in a second."), headers: { "Retry-After": "1" } };
+    if (this.#o.held()) return updateHold();
     if (!VIEW_STATE.has(type) && !this.#o.mayAct(caller)) return problem(403, "step_up_required", "This command needs a fresh passkey.");
     const comment = isCommentCommand(type);
     const own = PREFS_COMMANDS.has(type);
     const access = ACCESS_COMMANDS.has(type) && this.#o.access !== undefined;
     const signIn = isSignInCommand(command);
+    const decision = isDecisionCommand(command);
+    const escalations = this.#o.escalations;
     if (signIn && caller.person !== OWNER_ID) return problem(403, "forbidden", "Only the owner can sign in a CLI account.");
-    if (!signIn && !comment && !own && !access && type !== "lane.move" && type !== "topic.seen" && !SESSION_COMMANDS.has(type)) return problem(400, "badRequest", `The hub does not carry out ${type} yet.`);
+    if (!signIn && !(decision && escalations) && !comment && !own && !access && type !== "lane.move" && type !== "topic.seen" && !SESSION_COMMANDS.has(type)) return problem(400, "badRequest", `The hub does not carry out ${type} yet.`);
     // Rights come after the key's own lookup, so a stored answer is asked again under the rights of now and says 403 (H3), and a new
     // command meets them before it looks anything up.
     if (comment) {
@@ -196,9 +215,17 @@ export class CockpitCommands {
     }
     const given = key === null || key === "" ? null : key;
     const print = this.#commands.fingerprint(body);
-    const effect = (prior: CommandRow | null = null) => signIn
-      ? this.#signIn(caller, command, body, given)
-      : this.#effect(caller, body, given, print, prior);
+    const effect = (prior: CommandRow | null = null) => {
+      if (signIn) return this.#signIn(caller, command, body, given);
+      if (decision && escalations) return this.#decide(caller, escalations, command, body, given);
+      if (command.type === "lane.act" || command.type === "lane.undoFile") {
+        return this.#runLaneOperation(command.laneId, () => {
+          if (this.#o.held()) return updateHold();
+          return this.#rights(caller, type, body) ?? this.#effect(caller, body, given, print, prior);
+        });
+      }
+      return this.#effect(caller, body, given, print, prior);
+    };
     if (given === null) return this.#rights(caller, type, body) ?? effect();
     const slot = `${caller.person}\u0000${given}`;
     const seen = this.#seen(caller, given, body);
@@ -224,6 +251,7 @@ export class CockpitCommands {
     const person = caller.person;
     const reader = this.rights.reader(person);
     if (!reader) return problem(403, "forbidden", "This person is no longer in the workspace.");
+    if (DECISION_COMMANDS.has(type) && reader.kind !== "owner") return problem(404, "notFound", "No decision with that id.");
     const role: TopicRole = reader.kind === "owner" ? "owner" : "none";
     const answer = (verdict: RightsVerdict, what: "topic" | "lane"): Answer | null => {
       if (verdict === "full" || verdict === "own") return null;
@@ -242,9 +270,26 @@ export class CockpitCommands {
       return topic === null ? answer(rightFor(reader, role, "lane.file.bare"), "topic") : answer(rightFor(reader, topicRole(topic), "lane.command"), "topic");
     }
     if (type === "lane.move") return lane(body.laneId) ?? answer(rightFor(reader, topicRole(String(body.topicId)), "lane.command"), "topic");
-    if (type === "lane.act" || type === "lane.undoFile") return lane(body.laneId);
+    if (type === "lane.act" || type === "lane.undoFile") {
+      const refusal = lane(body.laneId);
+      if (refusal || body.act !== "close" || reader.kind === "owner" || typeof body.laneId !== "string") return refusal;
+      const closed = this.#work.lanes.closed(body.laneId);
+      const live = closed ? null : this.#o.lane?.(body.laneId);
+      const record = live?.placeable ? this.#work.lanes.get(live.identity) : null;
+      const leadId = closed?.lead_id ?? (record?.lead_kind === "person" ? record.lead_id : null);
+      return leadId === person ? null : problem(403, "forbidden", "Only the lane's lead or the owner can close it.");
+    }
     if (isCommentCommand(type) || type === "access.set" || type === "access.invite" || type === "access.revoke") return answer(rightFor(reader, role, "access.admin"), "topic");
     return null;
+  }
+
+  // A close and a later lifecycle command must see the same order at the node and in the hub's lane records.
+  async #runLaneOperation(id: string, run: () => Answer | Promise<Answer>): Promise<Answer> {
+    const prior = this.#laneOperations.get(id);
+    const pending = prior ? prior.then(run, run) : Promise.resolve(run());
+    this.#laneOperations.set(id, pending);
+    try { return await pending; }
+    finally { if (this.#laneOperations.get(id) === pending) this.#laneOperations.delete(id); }
   }
 
   // A stored answer is asked again under the rights of now (H3): the same command must still be the caller's to run, and every frame
@@ -373,10 +418,56 @@ export class CockpitCommands {
     } finally { end(); }
   }
 
+  async #decide(caller: Caller, escalations: NonNullable<CockpitCommandsOptions["escalations"]>, command: DecisionCommand, body: Record<string, unknown>, key: string | null): Promise<Answer> {
+    const found = askForDecision(escalations.board().items, command.decisionId);
+    if (!found) return problem(404, "notFound", "No decision with that id.");
+    const { ask, seen } = found;
+    if (command.type === "decision.undo") return problem(409, "conflict", "An answer can't be taken back once it is sent.");
+    const changed = () => problem(409, "conflict", "That question changed. Read it again.");
+    if (seen !== ask.version) return changed();
+    if (command.type === "decision.decline") return problem(409, "conflict", "Answer it with Approve or in your own words.");
+    if (ask.answerBy === "screen") return problem(409, "conflict", "Answer this on the asker's screen.");
+
+    let choice: Choice;
+    if (command.type === "decision.change") {
+      choice = { kind: "words", text: command.text };
+    } else {
+      const option = recommendedOption(ask);
+      if (!option) return problem(409, "conflict", "This question is answered in your own words.");
+      choice = { kind: "option", key: option.key };
+    }
+
+    const end = this.#o.begin({ kind: "cockpit", id: command.type });
+    // Board notifications also cover answers from other surfaces. Take only the transition for this decision and its brief.
+    const events: FeedEvent[] = [];
+    const stop = this.#o.feed.listen(caller.person, frame => {
+      if (frame.type === "decision.changed" && frame.decisionId === command.decisionId && frame.state !== "open") events.push(frame);
+      if (frame.type === "brief.changed" && events.at(-1)?.type === "decision.changed") events.push(frame);
+    });
+    try {
+      const result = await escalations.answer(caller, ask.id, choice, cockpitKey(key, caller.person), seen);
+      if (!result.ok) {
+        if (result.problem === "step_up") return problem(403, "step_up_required", "This command needs a fresh passkey.");
+        if (result.problem === "changed" || (result.item && result.item.version !== seen)) return changed();
+        if (result.problem === "unknown" || result.problem === "no_pane") return problem(404, "notFound", result.message ?? "This decision is no longer available.");
+        if (result.problem === "uncertain" || result.problem === "answer_in_doubt") {
+          return problem(409, "conflict", result.message ?? "An answer may already be on its way. Check the asker's screen before answering again.");
+        }
+        return problem(409, "conflict", result.message ?? "The hub did not accept the answer.");
+      }
+      const answer = { ok: true, events, receipt: null, laneId: null, message: null } satisfies CommandResult;
+      if (key !== null) this.#commands.finish({ person: caller.person, key, body, status: 200, answer, at: this.#o.now() });
+      return { status: 200, body: answer };
+    } finally { stop(); end(); }
+  }
+
   // The effect on the fleet's session host, counted in flight while it runs. Its answer is stored under the key once it is
   // carried out; one refused (or in doubt) is not, so the key can be tried again.
   async #effect(caller: Caller, body: Record<string, unknown>, key: string | null, print: string, prior: CommandRow | null = null): Promise<Answer> {
     const type = String(body.type);
+    const closeId = type === "lane.act" && body.act === "close" && typeof body.laneId === "string" ? body.laneId : null;
+    const closed = typeof body.laneId === "string" && this.#work.lanes.closed(body.laneId);
+    if (closed && closeId === null) return problem(404, "notFound", "No lane with that id.");
     const module = prior?.placed?.module ?? this.prefs.moduleOf(caller.person);
     let filing: Filing | null = null;
     if (type === "lane.file") {
@@ -417,21 +508,32 @@ export class CockpitCommands {
       clear: () => { clearPlaced = true; },
     };
     const lane: { identity: LaneIdentity | null } = { identity: null };
+    const closing = closeId === null || closed ? null : this.#o.lane?.(closeId);
     try {
       const fleetKey = cockpitKey(key, caller.person);
-      // Past a day the node keeps the answer, and the hub asks for it without sending a fresh create.
-      const outcome = prior?.trimmed
-        ? await sessions.settleTrimmed(prior.node ?? "", fleetKey, id => {
+      let outcome: Awaited<ReturnType<SessionCommands["execute"]>>;
+      if (closeId !== null) {
+        if (closed) outcome = { ok: true, laneId: closeId };
+        else if (closing?.node) outcome = await sessions.closeLane({ ...closing.identity, node: closing.node }, fleetKey, caller.person);
+        else return problem(404, "notFound", "No lane with that id.");
+      } else if (prior?.trimmed) {
+        // Past a day the node keeps the answer, and the hub asks for it without sending a fresh create.
+        outcome = await sessions.settleTrimmed(prior.node ?? "", fleetKey, id => {
           lane.identity = this.#o.lane?.(cockpitLaneId(id))?.identity ?? { id, name: laneTitle(String(body.text)) };
-        })
-        : await sessions.execute(body, fleetKey, print, state, made => { lane.identity = made; }, caller.person);
+        });
+      } else {
+        outcome = await sessions.execute(body, fleetKey, print, state, made => { lane.identity = made; }, caller.person);
+      }
       if (!outcome.ok) {
         if (key !== null && clearPlaced) this.#commands.clearPlaced(caller.person, key);
         const { status, code, detail, signIn } = outcome;
         return { status, body: { ...cockpitProblem(status, code, detail), ...(signIn ? { signIn } : {}) } };
       }
       const result = this.#o.store.db.transaction(() => {
-        const { events, receipt } = this.#laneResult(this.#actor(caller), body, outcome.laneId, lane.identity, filing);
+        const actor = this.#actor(caller);
+        const { events, receipt } = closeId !== null
+          ? this.#closeResult(closeId, closing, actor)
+          : this.#laneResult(actor, body, outcome.laneId, lane.identity, filing);
         const staged = this.#o.feed.stage(events, { actor: caller.person, audience: event => this.rights.audience(event) });
         const heard = staged.entries.filter(entry => entry.to.has(caller.person)).map(entry => entry.frame);
         const bodyResult = { receipt, ok: true, events: heard, laneId: outcome.laneId, message: null } satisfies CommandResult;
@@ -441,6 +543,16 @@ export class CockpitCommands {
       this.#o.feed.release(result.staged);
       return { status: 200, body: result.body };
     } finally { end(); }
+  }
+
+  #closeResult(id: string, lane: { identity: LaneIdentity; placeable: boolean } | null | undefined, actor: RecordInput["actor"]) {
+    const events: NewEvent[] = [];
+    if (lane) {
+      const topicId = this.#work.closeLane(lane.identity, lane.placeable, actor);
+      events.push({ type: "lane.removed", laneId: id });
+      if (topicId !== null) events.push({ type: "topic.changed", topicId });
+    }
+    return { events, receipt: null };
   }
 
   /** A create in doubt, for a command with no key: kept for this one call, since a retry with no key is a new command. */

@@ -32,7 +32,8 @@ export function searchResults(query: string, scope: string, topics: Topic[], lan
   }
   for (const decision of decisions) {
     if (!inScope(decision.topicId) || !has(decision.title)) continue;
-    results.push({ kind: "decision", id: decision.id, title: decision.title, sub: decision.topicName, target: { kind: "decision", id: decision.id }, state: decision.state, lead: decision.lead, topics: [decision.topicId] });
+    const state = decision.state === "answered" ? null : decision.state;
+    results.push({ kind: "decision", id: decision.id, title: decision.title, sub: decision.topicName, target: { kind: "decision", id: decision.id }, state, lead: decision.lead, topics: [decision.topicId] });
   }
   if (!scope) {
     for (const skill of skills) {

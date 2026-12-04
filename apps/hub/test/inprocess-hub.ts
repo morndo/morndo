@@ -22,7 +22,7 @@ import { AccessService } from "../src/application/access-service.ts";
 import { ObservationService } from "../src/application/observation-service.ts";
 import { SteeringService } from "../src/application/steering-service.ts";
 import type { AlertsService } from "../src/application/alerts-service.ts";
-import { EscalationService, type Watch } from "../src/application/escalation-service.ts";
+import { EscalationService, type SignInAsks, type Watch } from "../src/application/escalation-service.ts";
 import { BriefService } from "../src/application/brief-service.ts";
 import { RemoteService } from "../src/application/remote-service.ts";
 import { ReadingService } from "../src/application/reading-service.ts";
@@ -122,6 +122,7 @@ export async function startInProcessHub(o: {
   identity?: HubIdentity;
   updates?: { fleet: FleetForUpdates; cli: UpdaterCli };
   signin?: SignInService | null;
+  signInAsks?: SignInAsks;
 } = {}): Promise<InProcessHub> {
   const dir = mkdtempSync(join(tmpdir(), "morndo-inproc-"));
   const web = join(dir, "web");
@@ -164,6 +165,7 @@ export async function startInProcessHub(o: {
     send: o.send ?? (async () => ({ problem: null, typedAt: 0 })),
     ...(o.now ? { now: o.now } : {}),
     briefs: () => filed.briefs?.sightings() ?? [],
+    signin: () => o.signInAsks ?? null,
   });
   const briefs = new BriefService({
     store, escalations, managerName: "manager", hasLedger: o.ledger != null, ...(o.now ? { now: o.now } : {}),

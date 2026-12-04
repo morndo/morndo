@@ -659,6 +659,19 @@ export const MIGRATIONS: readonly Migration[] = [
         WHERE pending_until IS NOT NULL;
     `),
   },
+  {
+    version: 45,
+    name: "closed cockpit lanes by roster id",
+    compat: "additive",
+    up: db => db.exec(`
+      CREATE TABLE closed_lanes (
+        cockpit_id TEXT PRIMARY KEY NOT NULL,
+        topic TEXT REFERENCES topics(id),
+        lead_id TEXT,
+        closed_at INTEGER NOT NULL
+      );
+    `),
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

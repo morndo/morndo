@@ -1,6 +1,5 @@
-// The cockpit commands the hub carries out on session lanes (hub relay R7, R7a): lane.file is session.create on a node
-// that offers session lanes, lane.act stop and restart are session.stop and session.restart, and lane.undoFile stops
-// the session and then removes it. Every other command stays refused by the router.
+// The cockpit commands the hub carries out on lanes. Close stops a session or kills a terminal window.
+// Undoing a filed lane also removes its session.
 // - Each op the fleet keys carries `cockpit:<the client's Idempotency-Key>` (R1a); a person other than the owner has
 //   `cockpit:<person>/<key>`. An op that is a step of a command
 //   gets its own key under that one, so two ops never share a key the node would read as one op asked twice.
@@ -104,6 +103,24 @@ export class SessionCommands {
   constructor(lanes: SessionLanes, now: () => number = Date.now) {
     this.#lanes = lanes;
     this.#now = now;
+  }
+
+  async closeLane(lane: LaneIdentity & { node: string }, key: string, person: string): Promise<CommandOutcome> {
+    const protectedLane = () => refused(409, "conflict", "This lane can't be closed from here.");
+    if (lane.name === this.#lanes.protectedTitle()) return protectedLane();
+
+    const success = { ok: true, laneId: cockpitLaneId(lane.id) } as const;
+    const session = parseSessionLaneId(lane.id);
+    if (session && ENDED.has(this.#lanes.stateOf(session.sessionId) ?? "")) return success;
+    const out = session
+      ? await this.#lanes.op(session.node, "session.stop", { sessionId: session.sessionId, force: true }, { key, person })
+      : await this.#lanes.stopWindow(lane.node, lane.name, key);
+    if (out.ok) return success;
+    if (session ? out.rpcCode === -32001 || out.rpcCode === -32003 : out.code === "no_pane") return success;
+    if (out.code === "node_offline") return refused(409, "conflict", `${lane.node} is offline, so the lane can't be closed now.`);
+    if (out.code === "denied" || out.code === "not_allowed") return protectedLane();
+    if (out.executed === "maybe") return refused(409, "conflict", "The lane may have closed. Try again to check.");
+    return refused(409, "conflict", out.message);
   }
 
   /**

@@ -6,12 +6,13 @@ import SwiftUI
 struct TerminalLanePage: View {
     let lane: LaneModel
     let topic: String?
+    let closeLane: () -> Void
     @State private var width: CGFloat = 0
 
     var body: some View {
         let metrics = OverviewMetrics(width: width)
         VStack(alignment: .leading, spacing: 28) {
-            LaneHeader(lane: lane, topic: topic, narrow: metrics.narrow)
+            LaneHeader(lane: lane, topic: topic, narrow: metrics.narrow, closeLane: closeLane)
             TerminalBox(lane: lane)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }

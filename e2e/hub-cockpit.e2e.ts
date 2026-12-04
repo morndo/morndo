@@ -162,7 +162,7 @@ try {
   await run.check("E1 the owner pairs; /workspace names the owner and the contract version", async () => {
     const view = ok(await get(owner, "/workspace"), "/workspace");
     assert(view.me.id === "owner" && view.me.name === "Demo office", `me is ${JSON.stringify(view.me)}`);
-    assert(view.contractVersion === contractVersion && contractVersion === "1.13.0", `contract ${view.contractVersion} / ${contractVersion}`);
+    assert(view.contractVersion === contractVersion && contractVersion === "1.14.0", `contract ${view.contractVersion} / ${contractVersion}`);
     assert(view.workspace.id === "office" && view.module.id === "dev", "the workspace or module is not the office's development module");
     assert(ownerPage.errors.length === 0, `the owner's page logged errors: ${ownerPage.errors.join(" | ")}`);
     await ownerPage.page.screenshot({ path: join(out, "e1-owner.png") });

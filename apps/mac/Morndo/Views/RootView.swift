@@ -58,6 +58,24 @@ struct RootView: View {
         // A key's move snaps, a click's eases (LD7): the model notes which started it as it makes the move.
         .motionAnimation(.sidebar, value: model.sidebarVisible, by: model.panelTrigger)
         .sheet(isPresented: $model.addressSheetOpen) { AddressSheet(model: model) }
+        .sheet(isPresented: Binding(get: { model.laneCloseConfirmation != nil }, set: { open in
+            if !open { model.cancelLaneClose() }
+        })) {
+            if let words = model.laneCloseConfirmation {
+                VStack(alignment: .leading, spacing: 18) {
+                    Text(words).fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Spacer()
+                        Button("Cancel") { model.cancelLaneClose() }
+                            .keyboardShortcut(.cancelAction)
+                        Button("Close", role: .destructive) { Task { await model.confirmLaneClose() } }
+                            .accessibilityIdentifier("lane.close.confirm")
+                    }
+                }
+                .frame(width: 320)
+                .padding(24)
+            }
+        }
         // The sign-in with a phone: closing the sheet, by its button or by Escape, ends the request on the hub.
         .sheet(isPresented: Binding(get: { model.linkSheet != nil }, set: { open in if !open { Task { await model.closeLinkSheet() } } })) {
             if let shown = model.linkSheet { PhoneSignInSheet(model: model, shown: shown) }
@@ -260,10 +278,14 @@ struct PagePane: View {
                     NoticeBar(words: words, tone: Palette.warn, action: ("Dismiss", { model.dismissLinkNotice() }),
                               id: "shell.link-check", actionID: "notice.link-check.dismiss")
                 }
+                if let words = model.laneCloseFailure(at: .page) {
+                    FailureLine(words: words, id: "page.lane-close.failure") { model.dismissLaneCloseFailure() }
+                }
                 if let lane = model.lane {
                     LanePage(lane: lane, topic: model.laneTopic(lane.id), me: model.workspace?.me, people: model.people,
                              chatShowsLane: model.chatOpen && model.conversationLane === lane,
-                             answer: { model.answerInChat() })
+                             answer: { model.answerInChat() },
+                             closeLane: { Task { await model.requestLaneClose(lane) } })
                         .id(lane.id)
                 } else {
                     otherPage

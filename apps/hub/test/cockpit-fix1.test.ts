@@ -114,5 +114,5 @@ it("a member's brief says Nothing waits for you. (the plan's words), the owner's
   const r = rig = await startRights({ now: () => clock, lanes: false });
   const read = async (who: Name) => (await r.get(who, "/brief")).body as { lede: string };
   expect((await read("ada")).lede).toBe("Nothing waits for you.");
-  expect((await read("owner")).lede).toBe("Nothing waits for you in Morndo on the web.");
+  expect((await read("owner")).lede).toBe("Nothing waits for you.");
 });

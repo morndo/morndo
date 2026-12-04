@@ -432,11 +432,15 @@ struct DueWords: View {
     let due: Cockpit.Timestamp
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 30)) { context in
-            let now = brief.hubTime(at: context.date) ?? context.date
-            HStack(spacing: 6) {
-                if Clock.daysAhead(due, now: now) == 0 { Dot(color: Palette.warn) }
-                Text(Clock.due(due, nowDate: now))
+        if due.rawValue == "1970-01-01T00:00:00.000Z" {
+            Text("No deadline")
+        } else {
+            TimelineView(.periodic(from: .now, by: 30)) { context in
+                let now = brief.hubTime(at: context.date) ?? context.date
+                HStack(spacing: 6) {
+                    if Clock.daysAhead(due, now: now) == 0 { Dot(color: Palette.warn) }
+                    Text(Clock.due(due, nowDate: now))
+                }
             }
         }
     }
@@ -444,7 +448,8 @@ struct DueWords: View {
     /// Why the decision is the reader's ("Yours: over €500"); where the hub gives no reason, its reading time ("3 min"),
     /// as the development mock-up's cards say.
     nonisolated static func why(_ decision: Cockpit.BriefDecision) -> String {
-        decision.whyYours.isEmpty ? "\(decision.minutes) min" : decision.whyYours
+        if !decision.whyYours.isEmpty { return decision.whyYours }
+        return decision.minutes > 0 ? "\(decision.minutes) min" : ""
     }
 }
 
@@ -464,8 +469,11 @@ private struct DecisionCard: View {
                     Text(decision.topicName).style(Styles.source)
                     Text("\u{B7}").foregroundStyle(Palette.muted)
                     DueWords(brief: model.brief, due: decision.dueAt)
-                    Text("\u{B7}").foregroundStyle(Palette.muted)
-                    Text(DueWords.why(decision))
+                    let why = DueWords.why(decision)
+                    if !why.isEmpty {
+                        Text("\u{B7}").foregroundStyle(Palette.muted)
+                        Text(why)
+                    }
                 }
                 .style(Styles.meta)
                 .lineBox(size: Tokens.FontSize.fsSm, multiple: Tokens.LineHeight.lhUi)
@@ -488,7 +496,7 @@ private struct DecisionCard: View {
                     Text("Expired. It was due \(Clock.hourMinute(decision.dueAt) ?? "") and nobody decided.")
                         .font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.text2)
                         .accessibilityIdentifier("brief.decision.\(decision.id).expired")
-                    Button("Open brief") { model.navigate(to: .decision(decision.id)) }
+                    Button("Open") { model.navigate(to: .decision(decision.id)) }
                         .buttonStyle(PillButtonStyle(kind: .quiet, small: true))
                         .accessibilityIdentifier("brief.decision.\(decision.id).open")
                 }
@@ -509,11 +517,15 @@ private struct DecisionCard: View {
             } else {
                 // `.item > .acts`: 2 points further down.
                 HStack(spacing: 8) {
-                    Button("Open brief") { model.navigate(to: .decision(decision.id)) }
+                    Button("Open") { model.navigate(to: .decision(decision.id)) }
                         .buttonStyle(PillButtonStyle(kind: .quiet))
                         .accessibilityIdentifier("brief.decision.\(decision.id).open")
-                    if decision.canDecide {
-                        Button("Approve") { Task { await model.brief.approve(decision.id) } }
+                    if let target = DecisionModel.laneTarget(canDecide: decision.canDecide, laneId: decision.laneId) {
+                        Button("Open the lane") { model.navigate(to: target) }
+                            .buttonStyle(PillButtonStyle(kind: .quiet))
+                            .accessibilityIdentifier("brief.decision.\(decision.id).lane")
+                    } else if decision.canDecide, !model.brief.approveLabel(for: decision.id).isEmpty {
+                        Button(model.brief.approveLabel(for: decision.id)) { Task { await model.brief.approve(decision.id) } }
                             .buttonStyle(PillButtonStyle(kind: .ink))
                             .accessibilityIdentifier("brief.decision.\(decision.id).approve")
                             .disabled(model.brief.acting)

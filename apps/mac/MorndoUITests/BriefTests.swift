@@ -46,6 +46,14 @@ final class BriefTests: XCTestCase {
         XCTAssertEqual(undone["state"] as? String, "open", "Undo reopens it at the hub")
     }
 
+    @MainActor func testBriefDecisionUsesOpenForItsDetailButton() async throws {
+        let gtm = try await Pool.fresh("gtm")
+        let app = launchApp(gtm: gtm)
+        let open = app.el("brief.decision.d1.open")
+        waitExists(open)
+        XCTAssertEqual(open.label, "Open")
+    }
+
     /// When everything is decided, the card says so.
     @MainActor func testAllDecided() async throws {
         let gtm = try await Pool.fresh("gtm")

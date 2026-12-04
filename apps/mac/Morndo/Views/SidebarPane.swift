@@ -51,6 +51,9 @@ struct SidebarPane: View {
             WorkspaceMenu(model: model)
             if model.sidebar.view != nil {
                 pinGrid
+                if let failure = model.laneCloseFailure(at: .sidebar) {
+                    FailureLine(words: failure, id: "sidebar.lane-close.failure") { model.dismissLaneCloseFailure() }
+                }
                 if let failure = model.sidebar.actionFailure {
                     // A command that failed (unpin): said here, and the tree is what the hub holds.
                     Button { model.sidebar.dismissFailure() } label: {
@@ -163,6 +166,7 @@ struct SidebarPane: View {
         return LaneRow(lane: lane, mark: mark, current: model.page == .lane(lane.id)) {
             model.navigate(to: .lane(lane.id))
         }
+        .laneCloseMenu(model, id: lane.id, title: lane.title, state: lane.state, source: .sidebar)
     }
 }
 

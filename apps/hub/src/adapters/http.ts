@@ -15,8 +15,9 @@ import { catchUp } from "../application/catchup.ts";
 import { chats, digest } from "../application/chats.ts";
 import { CockpitFeed, COCKPIT_PING_MS, COCKPIT_SOCKETS_PER_DEVICE, offerCockpitFrame, sidebarWorkerIds } from "../application/cockpit-feed.ts";
 import { appSheetFlow, appSheetRequest } from "../application/app-signin.ts";
-import { COCKPIT_CONTRACT_VERSION, OWNER_ID, briefView, cockpitErrorCode, cockpitLaneId, cockpitProblem, decisionsView, laneView, officeNameOf, openAskCount, owner, principalName, timeZoneOf } from "../application/cockpit.ts";
+import { COCKPIT_CONTRACT_VERSION, OWNER_ID, briefView, cockpitErrorCode, cockpitLaneId, cockpitProblem, decisionsView, laneView, officeNameOf, owner, principalName, timeZoneOf } from "../application/cockpit.ts";
 import { managerActor, memberActor } from "../application/cockpit-views/actors.ts";
+import { openAskCount, watchDecisions } from "../application/cockpit-views/decisions.ts";
 import { membersView } from "../application/cockpit-views/members.ts";
 import { draftsView } from "../application/cockpit-views/lists.ts";
 import { laneLead } from "../application/cockpit-views/lane.ts";
@@ -296,6 +297,7 @@ export function startHttp(p: {
     },
   }) : null;
   const sessionCommands = sessionLanes ? new SessionCommands(sessionLanes, clock) : null;
+  const work = new WorkModel(p.store, clock, () => timeZoneOf(p.store.setting("time_zone")));
   const sessionsReady = sessionLanes ? sessionLanes.start() : Promise.resolve();
   if (sessionLanes) {
     observation.attachSessionLanes(sessionLanes);
@@ -314,6 +316,7 @@ export function startHttp(p: {
     };
   };
   const cockpitLane = (id: string) => {
+    if (work.lanes.closed(id)) return null;
     const entry = observation.snapshot().workers.find(entry => cockpitLaneId(entry.id) === id);
     return entry ? { entry, session: observation.sessionOf(entry.id) } : filedLane(id);
   };
@@ -987,6 +990,7 @@ export function startHttp(p: {
         command: (who, body, key) => cockpitCommands.run(who, body, key),
         comments,
         asks: () => escalations.board().items,
+        decision: cockpitDecisions.read,
         headers: secureHeaders(),
       });
     }
@@ -1551,6 +1555,8 @@ export function startHttp(p: {
   // Who may read what, and so for whom a frame is and whom it still reaches (S9). A lane's topic is the roster's record of it, or
   // the one a lane that has left it kept.
   const laneTopicOf = (id: string): string | null => {
+    const closed = work.lanes.closed(id);
+    if (closed) return closed.topic;
     const lane = cockpitLane(id);
     if (lane && officeViews.placeable(lane.entry)) return work.lanes.get(lane.entry)?.topic ?? null;
     return work.lanes.topicOfCockpitId(id);
@@ -1558,6 +1564,9 @@ export function startHttp(p: {
   const rights = new CockpitRights({ store: p.store, laneTopic: laneTopicOf });
   const forWhom = (event: Event) => rights.audience(event);
   const cockpitFeed = new CockpitFeed(clock, undefined, undefined, (person, frame) => rights.sees(person, frame));
+  const cockpitDecisions = watchDecisions(escalations, clock, events => {
+    cockpitFeed.publish(events, { actor: OWNER_ID, audience: [OWNER_ID] });
+  });
   const cockpitPingMs = p.cockpitPingMs ?? COCKPIT_PING_MS;
   type CockpitConn = { ws: WebSocket; endpointId: string; person: string; alive: boolean; stop: () => void };
   const cockpitConns = new Set<CockpitConn>();
@@ -1586,11 +1595,11 @@ export function startHttp(p: {
     } catch (error) { log.error("could not read people changes", error); }
   }, 1000).unref();
   const manager = managerActor();
-  const work = new WorkModel(p.store, clock, () => timeZoneOf(p.store.setting("time_zone")));
   // A reader's own preferences, pins, recent pages and module: by the person each command and view is for, the caller's own.
   const cockpitPersonOf = (who: PersonSession): string => who.person;
   const cockpitPrefs = new CockpitPrefs({
-    store: p.store, now: clock, laneTitle: id => cockpitLaneView(id)?.title ?? null, decisionsOpen: () => decisionsView().open, rights,
+    store: p.store, now: clock, laneTitle: id => cockpitLaneView(id)?.title ?? null, rights,
+    decisionsOpen: person => person === OWNER_ID ? openAskCount(escalations.board().items) : 0,
   });
   const officeViews = workViews({
     work, prefs: cockpitPrefs, rights, people: id => p.store.person(id), ownerName: ownerToOthers, managerWindow: config.managerWindow,
@@ -1667,8 +1676,8 @@ export function startHttp(p: {
     for (const reply of heldReplies.splice(0)) ingestReply(reply);
   }
   function commentPage(page: CommentPage): CommentPageView | undefined {
-    if (page.kind === "brief") return briefView(openAskCount(escalations.board().items), clock());
-    if (page.kind === "decisions") return decisionsView();
+    if (page.kind === "brief") return briefView(escalations.board().items, clock());
+    if (page.kind === "decisions") return decisionsView(escalations.board().items);
     if (page.kind === "topic") return officeViews.topic(page.id, OWNER_ID) ?? undefined;
     if (page.kind === "manager") return officeViews.manager();
     if (page.kind === "drafts") return draftsView();
@@ -1775,9 +1784,10 @@ export function startHttp(p: {
   // The cockpit's one command pipeline (ADR-0048): the answers it keeps are swept every hour, and past their day on each command.
   const cockpitCommands = new CockpitCommands({
     store: p.store, now: clock, sessions: sessionCommands, signin: p.signin ?? null, comments, feed: cockpitFeed, prefs: cockpitPrefs, work, rights, access: topicAccess,
+    escalations,
     lane: id => {
       const lane = cockpitLane(id);
-      return lane ? { identity: lane.entry, lead: laneLead(lane.session, ownerToOthers), placeable: officeViews.placeable(lane.entry) } : null;
+      return lane ? { identity: lane.entry, lead: laneLead(lane.session, ownerToOthers), placeable: officeViews.placeable(lane.entry), node: lane.entry.node } : null;
     },
     held: heldNow, begin: item => flight.begin(item), ownerName: () => ownerToOthers,
     mayAct: caller => mayCommand(caller.session, clock(), access.policy()),
@@ -1822,7 +1832,10 @@ export function startHttp(p: {
   const stopCockpitRoster = observation.subscribe({
     events: (events) => {
       try {
-        const ids = sidebarWorkerIds(events);
+        for (const { body } of events) {
+          if (body.type === "WorkerAppeared") work.lanes.paneAppeared(body.worker.id);
+        }
+        const ids = sidebarWorkerIds(events).filter(id => !work.lanes.closed(cockpitLaneId(id)));
         if (ids.length === 0) return;
         cockpitFeed.lanes(ids, forWhom);
         // A lane's state is part of its topic's health: a reader who sees the topic and not its lanes hears the topic change.
@@ -1925,7 +1938,10 @@ export function startHttp(p: {
           caller: {
             check: touch => access.authenticate(secret, touch),
             // S9: a member reaches the sessions of the lanes of the topics they hold all of, and no others.
-            mayUse: (a, laneId) => rights.mayWorkLane(a.person ?? OWNER_ID, cockpitLaneId(laneId)),
+            mayUse: (a, laneId) => {
+              const id = cockpitLaneId(laneId);
+              return !work.lanes.closed(id) && rights.mayWorkLane(a.person ?? OWNER_ID, id);
+            },
             // R1c: the step-up rule POST /actions applies; terminal input also needs a passkey within the terminal's
             // window (AC9).
             mayAct: (a, terminal) => mayCommand(a.session, clock(), access.policy()) && (!terminal || clock() - a.session.verifiedAt < CONTROL_FRESHNESS_MS),
@@ -2251,6 +2267,7 @@ export function startHttp(p: {
     close: () => new Promise<void>(resolve => {
       watch.stop();
       stopCockpitRoster();
+      cockpitDecisions.stop();
       stopLaneTasks?.();
       clearInterval(commentRetry);
       clearInterval(topicSweep);

@@ -247,6 +247,7 @@ export class World {
   private readonly topics = new Map<string, TopicView>();
   private readonly lanes = new Map<string, LaneView>();
   private readonly removed = new Set<string>();
+  private readonly closedLanes = new Set<string>();
   private readonly filed = new Map<string, Receipt>();
   private readonly filedEngines = new Map<string, SessionEngine>();
   private readonly decisions = new Map<string, DecisionView>();
@@ -1678,7 +1679,7 @@ export class World {
     else if (id === "manager" && this.module === "gtm") view.since = { seen: view.since?.seen ?? { at: null }, lines: this.sinceLines() };
     const pin = view.pinned;
     const decision = pin?.decisionId ? this.decisions.get(pin.decisionId) : undefined;
-    if (pin && decision && decision.state !== "open") {
+    if (pin && decision && decision.state !== "open" && decision.state !== "answered") {
       pin.state = decision.state;
       if (decision.state === "approved") {
         const lane = pin.laneId ? this.lane(pin.laneId) : undefined;
@@ -2585,7 +2586,7 @@ export class World {
       const events: Event[] = [{ type: "brief.changed" }];
       for (const id of lanes) {
         if (remove && undone) this.removed.add(id);
-        else if (remove) this.removed.delete(id);
+        else if (remove && !this.closedLanes.has(id)) this.removed.delete(id);
         events.push({ type: remove && undone ? "lane.removed" : "lane.changed", laneId: id });
       }
       if (row.topicId) events.push({ type: "topic.changed", topicId: row.topicId });
@@ -2691,8 +2692,8 @@ export class World {
     this.remember(topicId, id, receipt.text, viewer, undone => {
       const busyBefore = this.busyValue();
       if (undone) this.removed.add(id);
-      else this.removed.delete(id);
-      const events: Event[] = [undone ? { type: "lane.removed", laneId: id } : { ...filed, topicId: lane.topicId }];
+      else if (!this.closedLanes.has(id)) this.removed.delete(id);
+      const events: Event[] = this.closedLanes.has(id) ? [] : [undone ? { type: "lane.removed", laneId: id } : { ...filed, topicId: lane.topicId }];
       if (lane.topicId) events.push({ type: "topic.changed", topicId: lane.topicId });
       if (this.draftsFor(viewer).items.some(draft => draft.laneId === id)) events.push({ type: "drafts.changed" });
       const busyAfter = this.busyValue();
@@ -2782,6 +2783,7 @@ export class World {
   }
 
   private laneAct(id: string, actionId: string, viewer: Actor): Effect {
+    if (actionId === "close") return this.closeLane(id, viewer);
     const lane = this.visibleLane(id, viewer);
     if (lane.topicId) this.writableTopic(lane.topicId, viewer, lane);
     if (lane.session && (actionId === "stop" || actionId === "restart")) {
@@ -2855,6 +2857,24 @@ export class World {
     };
     const record = this.remember(base.topicId, id, status, viewer, apply, id);
     return done([...apply(false), { type: "agentAction.changed", actionId: record.row.id }]);
+  }
+
+  private closeLane(id: string, viewer: Actor): Effect {
+    const closed = this.closedLanes.has(id);
+    const lane = closed ? requireRecord(this.lanes.get(id), "lane") : this.visibleLane(id, viewer);
+    if (viewer.id !== this.owner.id &&
+      (!lane.topicId || !this.fullTopic(lane.topicId, viewer) || lane.lead.kind !== "person" || lane.lead.id !== viewer.id)) {
+      throw new Problem("forbidden", "Only the lane's lead or the owner can close it.");
+    }
+    if (id === this.managerSessionLane || lane.title === "manager") {
+      throw new Problem("conflict", "This lane can't be closed from here.");
+    }
+    if (closed) return done([], id);
+    this.closedLanes.add(id);
+    this.removed.add(id);
+    const events: Event[] = [{ type: "lane.removed", laneId: id }];
+    if (lane.topicId) events.push({ type: "topic.changed", topicId: lane.topicId });
+    return done(events, id);
   }
 
   private settleWebinar(lane: LaneView, choice: keyof typeof WEBINAR_SETTLEMENTS, viewer: Actor): Effect {

@@ -1,4 +1,4 @@
-// The brief and the decide queue (H4.5, H4.6). Asks are counted in the lede. They are not decisions.
+// The brief and the Decide queue (H4.5, H4.6).
 import { afterEach, describe, expect, it } from "vitest";
 import type { Message } from "@morndo/domain";
 import type { BriefView, DecisionQueueView } from "@morndo/cockpit-api";
@@ -8,7 +8,7 @@ import { startInProcessHub, type InProcessHub } from "./inprocess-hub.ts";
 let close: (() => Promise<void>) | null = null;
 afterEach(async () => { await close?.(); close = null; });
 
-const LEDE_NONE = "Nothing waits for you in Morndo on the web.";
+const LEDE_NONE = "Nothing waits for you.";
 const EMPTY_ART = { src: "", glass: "", position: "", index: 0, total: 0, title: "", manner: "", alt: "", credit: "" };
 
 function question(n: number): Message {
@@ -47,7 +47,7 @@ function expectEmptyBrief(view: BriefView, lede: string): void {
 }
 
 describe("cockpit brief", () => {
-  it("says how many questions wait and lists no decisions", async () => {
+  it("lists the open decisions and says how many questions wait", async () => {
     const questions = [question(1), question(2), question(3)];
     const started = await startInProcessHub({
       watch: {
@@ -61,7 +61,10 @@ describe("cockpit brief", () => {
     started.escalations.poll();
     const open = started.escalations.board().items.filter(item => item.status === "open");
     expect(open).toHaveLength(3);
-    expectEmptyBrief(await briefOf(started), "3 questions wait for you in Morndo on the web.");
+    const brief = await briefOf(started);
+    expect(brief.decisions.map(item => item.title).sort()).toEqual(["Question 1?", "Question 2?", "Question 3?"]);
+    expect(brief.openCount).toBe(3);
+    expectEmptyBrief({ ...brief, decisions: [], openCount: 0 }, "3 questions wait for you.");
   });
 
   it("says nothing waits when no ask is open", async () => {

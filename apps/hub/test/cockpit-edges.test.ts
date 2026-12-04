@@ -87,7 +87,7 @@ describe("cockpit edges", () => {
     const cookie = await signedCookie(started);
     const got = await readCockpit(started, "/api/cockpit/brief", cookie);
     const view = expectContract<{ lede: string }>("BriefView", got.status, got.body);
-    expect(view.lede).toBe("1 question waits for you in Morndo on the web.");
+    expect(view.lede).toBe("1 question waits for you.");
   });
 
   it("answers 404 for a second missing decision and for the general thread", async () => {

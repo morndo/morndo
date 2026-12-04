@@ -84,8 +84,9 @@ final class ChatModel {
         if engines.isEmpty, let models = try? await hub.read(Cockpit.ModelsView.self, "/models") { engines = models.items }
     }
 
-    func load() async {
+    func load(allowMissingDecisionThread: Bool = false) async {
         guard let place else { return }
+        let isAnswering = changing != nil || allowMissingDecisionThread
         await loadEngines()
         do {
             let loaded = try await hub.read(Cockpit.ThreadView.self, "/threads/\(place.threadId)")
@@ -99,7 +100,11 @@ final class ChatModel {
                 let failure = error as? HubFailure
                 // The Manager has no conversation to read while it is not running (the hub answers 404): say what is true.
                 // A conversation that ended keeps its own words.
-                if place.page.kind == .manager, case .http(let status, _)? = failure, status == 404 {
+                if place.page.kind == .decision, failure?.isNotFound == true, isAnswering {
+                    // Standalone asks accept written answers even if the hub has no thread for them.
+                    thread = nil
+                    readFailure = nil
+                } else if place.page.kind == .manager, failure?.isNotFound == true {
                     readFailure = "The Manager is not running."
                 } else {
                     readFailure = failure?.words(record: "conversation") ?? "The hub cannot be reached."
@@ -162,7 +167,7 @@ final class ChatModel {
             drafts[key] = String(now.dropFirst(wentOut.count)).trimmingCharacters(in: .whitespacesAndNewlines)
         }
         if self.place == place, changing == decision, decision != nil { changing = nil }
-        if self.place == place { await load() }
+        if self.place == place { await load(allowMissingDecisionThread: decision != nil) }
         return true
     }
 }

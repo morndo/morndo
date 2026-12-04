@@ -329,6 +329,15 @@ export class SessionLanes {
     }
   }
 
+  async stopWindow(node: string, name: string, key: string): Promise<OpOutcome> {
+    try {
+      return opOutcome(await this.#client.op({ node }, "lane.stop", { name, mode: "kill" }, { key }));
+    } catch (e) {
+      const reached = !(e instanceof FleetUnavailable) || e.reached;
+      return { ok: false, code: "unavailable", executed: reached ? "maybe" : "no", message: "The fleet did not answer.", rpcCode: null };
+    }
+  }
+
   // A tmux window of the manager's name, or that name in conflict. A session lane of the name is not this window.
   async #managerWindowListed(args: Record<string, unknown>): Promise<boolean> {
     if (typeof args.title !== "string" || sessionTitle(args.title) !== this.#manager) return false;

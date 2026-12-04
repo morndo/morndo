@@ -65,8 +65,8 @@ export type CockpitPrefsOptions = {
   now: () => number;
   /** The title of a lane by its cockpit id, or null when the roster has none (a lane page can then not be opened). */
   laneTitle?: (id: string) => string | null;
-  /** The open decisions, for the Decide pin's badge. */
-  decisionsOpen?: () => number;
+  /** The open decisions visible to this person, for the Decide pin's badge. */
+  decisionsOpen?: (person: string) => number;
   /** Who may open what. Without it every person is taken for the owner, as before members had rights. */
   rights?: CockpitRights;
 };
@@ -77,7 +77,7 @@ export class CockpitPrefs {
   readonly #topics: WorkTables;
   readonly #now: () => number;
   readonly #laneTitle: (id: string) => string | null;
-  readonly #decisionsOpen: () => number;
+  readonly #decisionsOpen: (person: string) => number;
   readonly #rights: CockpitRights | null;
 
   constructor(o: CockpitPrefsOptions) {
@@ -128,7 +128,7 @@ export class CockpitPrefs {
   /** Every page and topic of the module the person can pin, with whether they have it pinned (H41). */
   pinnable(person: string, module: ModuleId = this.moduleOf(person)): Pin[] {
     const chosen = new Set(this.#pinIds(person, module));
-    const open = this.#decisionsOpen();
+    const open = this.#decisionsOpen(person);
     const pages = this.#pagesOf(person, module).map((page): Pin => ({
       id: page.id, kind: "page", label: page.label, name: page.name, note: null, icon: page.icon, run: null, target: page.target,
       badge: page.id === "t-decide" && open > 0, badgeCount: page.id === "t-decide" ? open : null, pinned: false,
