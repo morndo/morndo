@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/morndo/morndo/compare/v0.6.0...v0.7.0) (2026-12-04)
+
+
+### Features
+
+* close lanes and answer your asks from the Mac ([#273](https://github.com/morndo/morndo/issues/273)) ([8b824c5](https://github.com/morndo/morndo/commit/8b824c51041d11acddb50babc86d8abbda5bbf75))
+
 ## [0.6.0](https://github.com/morndo/morndo/compare/v0.5.0...v0.6.0) (2026-12-03)
 
 
