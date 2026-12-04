@@ -1,10 +1,11 @@
 import type { ModuleId } from "@morndo/cockpit-api";
-import { parseSessionLaneId } from "@morndo/protocol";
+import { LEGACY_PANE_ID, parseSessionLaneId } from "@morndo/protocol";
 import type { Store } from "../adapters/store.ts";
 import { cockpitLaneId } from "./cockpit-views/common.ts";
 
 export type LaneIdentity = { id: string; name: string };
 export type LaneLead = { kind: "person" | "agent"; id: string };
+type ClosedLane = { topic: string | null; lead_id: string | null };
 
 type Row = {
   identity: string;
@@ -33,6 +34,28 @@ export class LaneRecords {
 
   get(lane: LaneIdentity): Row | null {
     return (this.#store.db.prepare("SELECT * FROM lane_records WHERE identity = ?").get(identityOf(lane)) as Row | undefined) ?? null;
+  }
+
+  closed(id: string): ClosedLane | undefined {
+    return this.#store.db.prepare("SELECT topic, lead_id FROM closed_lanes WHERE cockpit_id = ?").get(id) as ClosedLane | undefined;
+  }
+
+  paneAppeared(id: string): void {
+    // Raw tmux pane IDs can be handed out again. Fleet pane IDs carry the server generation and
+    // session IDs belong to the daemon session, so reappearance of either still respects the close.
+    if (LEGACY_PANE_ID.test(id)) {
+      this.#store.db.prepare("DELETE FROM closed_lanes WHERE cockpit_id = ?").run(cockpitLaneId(id));
+    }
+  }
+
+  close(lane: LaneIdentity, at: number, placeable: boolean): string | null {
+    const record = placeable ? this.get(lane) : null;
+    const topic = record?.topic ?? null;
+    // A window's name is shared by its placement history, even when a new window takes that name.
+    // Keep the closure against the roster id of the window or session that was actually closed.
+    this.#store.db.prepare("INSERT INTO closed_lanes (cockpit_id, topic, lead_id, closed_at) VALUES (?, ?, ?, ?)")
+      .run(cockpitLaneId(lane.id), topic, record?.lead_kind === "person" ? record.lead_id : null, at);
+    return topic;
   }
 
   byHistoryId(id: string): Row | null {

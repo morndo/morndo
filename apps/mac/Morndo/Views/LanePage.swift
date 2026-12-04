@@ -18,6 +18,7 @@ struct LanePage: View {
     var chatShowsLane = false
     /// "Answer in the chat": the chat opens at the open ask.
     var answer: () -> Void = {}
+    var closeLane: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
@@ -27,15 +28,15 @@ struct LanePage: View {
             if lane.stepUpWaiting, !chatShowsLane { StepUpLine(lane: lane) }
             if let view = lane.view, view.session == nil {
                 OverviewScroll { metrics in
-                    LaneHeader(lane: lane, topic: topic, narrow: metrics.narrow)
+                    LaneHeader(lane: lane, topic: topic, narrow: metrics.narrow, closeLane: closeLane)
                     PlannedLane(view: view, metrics: metrics)
                 }
             } else if lane.view != nil, lane.terminal {
-                TerminalLanePage(lane: lane, topic: topic)
+                TerminalLanePage(lane: lane, topic: topic, closeLane: closeLane)
             } else if lane.view != nil {
                 let overview = lane.overview(me: me, people: people)
                 OverviewScroll { metrics in
-                    LaneHeader(lane: lane, topic: topic, overview: overview, narrow: metrics.narrow)
+                    LaneHeader(lane: lane, topic: topic, overview: overview, narrow: metrics.narrow, closeLane: closeLane)
                     SessionOverview(overview: overview, metrics: metrics, answer: answer)
                 }
             } else {
@@ -55,7 +56,7 @@ struct LanePage: View {
     }
 
     private var header: some View {
-        LaneHeader(lane: lane, topic: topic)
+        LaneHeader(lane: lane, topic: topic, closeLane: closeLane)
     }
 
     private var connecting: some View {
@@ -114,13 +115,14 @@ private struct OverviewScroll<Content: View>: View {
 }
 
 /// The mock-up's lane header (`drawLane`): the topic chip, the state with its mark, who leads, when it opened, the quiet
-/// "…" menu with Stop and Restart, then the title in serif.
+/// Close button and lane actions, then the title in serif.
 struct LaneHeader: View {
     let lane: LaneModel
     let topic: String?
     /// A coding-agent lane's overview: its state word and mark come from the session.
     var overview: LaneOverview?
     var narrow = false
+    let closeLane: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
@@ -141,7 +143,14 @@ struct LaneHeader: View {
                     }
                 }
                 Spacer(minLength: 0)
-                if lane.attached { menu.frame(height: 22) }
+                if lane.view != nil {
+                    Button(action: closeLane) { Label("Close lane", systemImage: "xmark") }
+                        .buttonStyle(PillButtonStyle(kind: .quiet, small: true))
+                        .fixedSize()
+                        .accessibilityLabel("Close lane")
+                        .accessibilityIdentifier("lane.close")
+                    menu.frame(height: 22)
+                }
             }
             .font(Fonts.sans(Tokens.FontSize.fsXs)).foregroundStyle(Palette.muted)
             PageTitle(text: lane.title, narrow: narrow)
@@ -229,8 +238,13 @@ struct LaneHeader: View {
 
     private var menu: some View {
         Menu {
-            Button("Stop lane") { Task { await lane.changeLife("stop") } }.disabled(lane.ending)
-            Button("Restart") { Task { await lane.changeLife("restart") } }.disabled(!lane.ending)
+            Button("Close lane", action: closeLane)
+            if lane.attached {
+                Button("Stop lane") { Task { await lane.changeLife("stop") } }
+                    .disabled(lane.ending || lane.lifecyclePending || lane.isOffline)
+                Button("Restart") { Task { await lane.changeLife("restart") } }
+                    .disabled(!lane.ending || lane.lifecyclePending || lane.isOffline)
+            }
         } label: {
             Image(systemName: "ellipsis").font(.system(size: 13, weight: .medium)).foregroundStyle(Palette.muted)
                 .frame(width: 26, height: 22)
@@ -241,9 +255,23 @@ struct LaneHeader: View {
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
-        .disabled(lane.lifecyclePending || lane.isOffline)
-        .help("Stop or restart the lane")
+        .help("Lane actions")
         .accessibilityIdentifier("lane.menu")
+    }
+}
+
+extension View {
+    @MainActor
+    func laneCloseMenu(_ model: AppModel, id: Cockpit.LaneId, title: String, state: Cockpit.LaneState,
+                       source: AppModel.LaneCloseSource = .page) -> some View {
+        contentShape(Rectangle())
+            .contextMenu {
+                Button("Close lane") {
+                    Task { await model.requestLaneClose(id: id, title: title, state: state, source: source) }
+                }
+                .accessibilityLabel("Close lane")
+                .accessibilityIdentifier("lane.row.close")
+            }
     }
 }
 

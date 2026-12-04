@@ -54,7 +54,8 @@ command in half and answer an update with `internal`.
    the sequence numbers the feed gave them (a comment command's answer lists its `comment.changed`). `lane.file` answers a receipt: the ask as text, filed under the Manager, the
    lane's lead (Claude on a Claude Code lane, the owner on a terminal), `chain` false, the lane, no action id (nothing is
    undone by an id until agents' actions are records) and no message (until messaging). `lane.file` publishes `lane.filed`,
-   `lane.act` stop and restart publish `lane.changed`, `lane.undoFile` publishes `lane.removed`.
+   `lane.act` stop and restart publish `lane.changed`. Close (`lane.act` with `act: "close"`) and
+   `lane.undoFile` publish `lane.removed`. Close hides the lane from the roster and preserves its history and session files.
 5. **The passkey window covers what acts on work, people or an outside system.** A reader's own view state (`prefs.set`,
    `pin.add`, `pin.remove`, `pin.move`, `recent.visit`, `topic.seen`, `since.edit`, `module.switch`) needs a valid session
    only: `recent.visit` fires on every page, and a passkey for a sidebar width would be absurd.

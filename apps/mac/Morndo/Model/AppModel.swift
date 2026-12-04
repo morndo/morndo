@@ -60,6 +60,20 @@ final class AppModel {
     private(set) var comments: CommentModel
     private(set) var decision: DecisionModel?
     private(set) var lane: LaneModel?
+    enum LaneCloseSource: Equatable { case page, sidebar, palette }
+    private struct LaneCloseRequest {
+        let id: Cockpit.LaneId
+        let title: String
+        let source: LaneCloseSource
+        let page: Page
+    }
+    private var pendingLaneClose: LaneCloseRequest?
+    private var laneCloseError: (request: LaneCloseRequest, words: String)?
+    private var closingLanes: Set<Cockpit.LaneId> = []
+    private var laneCloseKeys: [Cockpit.LaneId: String] = [:]
+    var laneCloseConfirmation: String? {
+        pendingLaneClose.map { "\($0.title) is still working. Close it? The agent stops." }
+    }
     /// The Manager's session lane while the Manager page is open and the hub's roster says the Manager is a session (M6).
     private(set) var managerLane: LaneModel?
     private var managerMonitor: Task<Void, Never>?
@@ -221,6 +235,7 @@ final class AppModel {
     }
 
     private func connect(_ module: Module) {
+        resetLaneClose()
         lane?.close()
         lane = nil
         closeManagerLane()
@@ -379,6 +394,8 @@ final class AppModel {
     /// Moves to another module of the same hub: its brief first, nothing of the other module's pages kept.
     private func takeModule(_ next: Module) {
         guard next != module else { return }
+        cancelLaneClose()
+        dismissLaneCloseFailure()
         module = next
         store.set(next.rawValue, for: .module)
         palette = PaletteModel(hub: hub, module: next)
@@ -680,6 +697,7 @@ final class AppModel {
     /// ignored from now on.
     private func stopHub() {
         session = UUID()
+        resetLaneClose()
         dropCliSignIn()
         paletteOpen = false
         chatOpen = false
@@ -755,6 +773,9 @@ final class AppModel {
     func handle(_ signal: FeedSignal) async {
         switch signal {
         case .frame(let frame):
+            if case .event(let event) = frame, case .laneRemoved(let change) = event.body {
+                leaveClosedLane(change.laneId)
+            }
             // A comment's change: the page in front reads its comments again when it is that comment's page.
             if case .event(let event) = frame, case .commentChanged(let change) = event.body {
                 await comments.changed(page: change.page)
@@ -1117,6 +1138,99 @@ final class AppModel {
         Task { await refresh(.sidebar) }
     }
 
+    func requestLaneClose(_ lane: LaneModel) async {
+        await requestLaneClose(lane, source: .page)
+    }
+
+    private func requestLaneClose(_ lane: LaneModel, source: LaneCloseSource) async {
+        let current = session
+        let origin = page
+        if lane.view == nil { await lane.load() }
+        guard current == session, page == origin, lane.view != nil else { return }
+        let request = LaneCloseRequest(id: lane.id, title: lane.title, source: source, page: page)
+        await requestLaneClose(request, working: lane.closeNeedsConfirmation)
+    }
+
+    func requestLaneClose(id: Cockpit.LaneId, title: String, state: Cockpit.LaneState, source: LaneCloseSource) async {
+        let request = LaneCloseRequest(id: id, title: LaneTitle.short(title), source: source, page: page)
+        let working = lane?.id == id ? lane?.closeNeedsConfirmation == true : state == .ok || state == .warn
+        await requestLaneClose(request, working: working)
+    }
+
+    private func requestLaneClose(_ request: LaneCloseRequest, working: Bool) async {
+        guard !needsSignIn, pendingLaneClose == nil, !closingLanes.contains(request.id) else { return }
+        laneCloseError = nil
+        if working { pendingLaneClose = request }
+        else { await performLaneClose(request) }
+    }
+
+    func confirmLaneClose() async {
+        guard let request = pendingLaneClose else { return }
+        pendingLaneClose = nil
+        await performLaneClose(request)
+    }
+
+    func cancelLaneClose() { pendingLaneClose = nil }
+
+    func laneCloseFailure(at source: LaneCloseSource) -> String? {
+        guard let failure = laneCloseError, failure.request.source == source,
+              source == .sidebar || failure.request.page == page else { return nil }
+        return failure.words
+    }
+
+    func dismissLaneCloseFailure() { laneCloseError = nil }
+
+    private func resetLaneClose() {
+        cancelLaneClose()
+        dismissLaneCloseFailure()
+        closingLanes.removeAll()
+        laneCloseKeys.removeAll()
+    }
+
+    private func performLaneClose(_ request: LaneCloseRequest) async {
+        let current = session
+        let id = request.id
+        guard closingLanes.insert(id).inserted else { return }
+        defer { if current == session { closingLanes.remove(id) } }
+        let key = laneCloseKeys[id] ?? hub.actionKeys.fresh()
+        laneCloseKeys[id] = key
+        do {
+            try await hub.send(.laneAct(.init(act: "close", laneId: id)), key: key)
+            guard current == session else { return }
+            laneCloseKeys[id] = nil
+            if request.source == .palette, page == request.page { closePalette() }
+            leaveClosedLane(id)
+            show(toast: "Closed \(request.title)")
+            await refresh([.sidebar, .brief, .manager, .topic])
+        } catch {
+            guard current == session else { return }
+            let words: String
+            if case HubFailure.http(_, let problem) = error, let detail = problem?.detail, !detail.isEmpty {
+                words = detail
+            } else {
+                words = (error as? HubFailure)?.words(record: "lane") ?? "The lane could not be closed."
+            }
+            laneCloseError = (request, words)
+        }
+    }
+
+    private func leaveClosedLane(_ id: Cockpit.LaneId) {
+        if pendingLaneClose?.id == id { cancelLaneClose() }
+        let closed = Page.lane(id)
+        if page == closed {
+            let previous = history[..<cursor].filter { $0 != closed }
+            let upcoming = history.dropFirst(cursor + 1).filter { $0 != closed }
+            history = (previous.isEmpty ? [.manager] : previous) + upcoming
+            cursor = max(0, previous.count - 1)
+            show(history[cursor])
+        } else if history.contains(closed) {
+            cursor -= history[..<cursor].filter { $0 == closed }.count
+            history.removeAll { $0 == closed }
+        }
+        keptDrafts[id] = nil
+        if toastLane == id { dismissToast() }
+    }
+
     private func rememberDraft() {
         guard let lane else { return }
         if lane.draft.failed { keptDrafts[lane.id] = lane.draft }
@@ -1368,7 +1482,7 @@ final class AppModel {
         guard !needsSignIn else { return }
         workspaceMenuOpen = false
         let topic: Cockpit.TopicId? = if case .topic(let id) = page { id } else { nil }
-        palette.open(query: query, topic: topic, groups: sidebar.view?.groups ?? [])
+        palette.open(query: query, topic: topic, groups: sidebar.view?.groups ?? [], canCloseLane: lane != nil)
         paletteOpen = true
         Task { await palette.load() }
     }
@@ -1383,6 +1497,7 @@ final class AppModel {
     /// chat). False when there was nothing to close.
     @discardableResult
     func escape() -> Bool {
+        if pendingLaneClose != nil { cancelLaneClose(); return true }
         if workspaceMenuOpen { workspaceMenuOpen = false; return true }
         if paletteOpen { paletteOpen = false; return true }
         if comments.box != nil || comments.selection != nil || comments.on {
@@ -1447,6 +1562,8 @@ final class AppModel {
         let outcome = if let row { await palette.run(row: row) } else { await palette.run() }
         guard current == session else { return }
         switch outcome {
+        case .closeLane:
+            if let lane { await requestLaneClose(lane, source: .palette) }
         case .filed, .ranSkill:
             show(toast: palette.receipt.map(receiptWords) ?? "Filed as its own lane. It shows in the sidebar.", lane: palette.filedLane)
             await refresh([.sidebar, .brief])

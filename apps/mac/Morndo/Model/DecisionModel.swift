@@ -6,6 +6,7 @@ final class QueueModel {
     private let hub: any Hub
     private(set) var view: Cockpit.DecisionQueueView?
     private(set) var failure: String?
+    private var approveLabels: [Cockpit.DecisionId: String] = [:]
 
     init(hub: any Hub) {
         self.hub = hub
@@ -13,7 +14,11 @@ final class QueueModel {
 
     func load() async {
         do {
-            view = try await hub.read(Cockpit.DecisionQueueView.self, "/decisions")
+            let loaded = try await hub.read(Cockpit.DecisionQueueView.self, "/decisions")
+            approveLabels = await DecisionModel.approvalLabels(
+                for: loaded.items.filter { $0.state == .open && $0.canDecide }.map(\.id), hub: hub
+            )
+            view = loaded
             failure = nil
         } catch {
             failure = (error as? HubFailure)?.words() ?? "The hub cannot be reached."
@@ -22,6 +27,7 @@ final class QueueModel {
 
     var items: [Cockpit.QueueItem] { view?.items ?? [] }
     var openCount: Int { Int(view?.open ?? 0) }
+    func approveLabel(for id: Cockpit.DecisionId) -> String { approveLabels[id] ?? "Approve" }
 }
 
 @MainActor @Observable
@@ -49,6 +55,7 @@ final class DecisionModel {
             view = try await hub.read(Cockpit.DecisionView.self, "/decisions/\(id)")
             readFailure = nil
         } catch {
+            if (error as? HubFailure)?.isNotFound == true { view = nil }
             readFailure = (error as? HubFailure)?.words(record: "decision") ?? "The hub cannot be reached."
         }
     }
@@ -69,18 +76,42 @@ final class DecisionModel {
     var title: String { view?.title ?? "" }
     var approveLabel: String { view?.approveLabel ?? "Approve" }
     var canDecide: Bool { view?.canDecide ?? false }
+    var openLaneTarget: Page? {
+        guard let view, view.state == .open else { return nil }
+        return Self.laneTarget(canDecide: view.canDecide, laneId: view.laneId)
+    }
+
+    static func laneTarget(canDecide: Bool, laneId: Cockpit.LaneId?) -> Page? {
+        guard !canDecide else { return nil }
+        return laneId.map(Page.lane)
+    }
+
+    static func approvalLabels(for ids: [Cockpit.DecisionId], hub: any Hub) async -> [Cockpit.DecisionId: String] {
+        await withTaskGroup(of: (Cockpit.DecisionId, String?).self) { group in
+            for id in ids {
+                group.addTask {
+                    let decision = try? await hub.read(Cockpit.DecisionView.self, "/decisions/\(id)")
+                    return (id, decision?.approveLabel)
+                }
+            }
+            var labels: [Cockpit.DecisionId: String] = [:]
+            for await (id, label) in group { labels[id] = label }
+            return labels
+        }
+    }
     /// Where a reader who may not decide is told who does: the hub's own sentence.
     var whoDecides: String { view?.whyYours ?? "Someone else decides this." }
     var breadcrumb: [String] { ["Decide", view?.shortTitle ?? "Decision"] }
 
     var stateWord: String {
-        switch view?.state {
+        guard let view else { return "" }
+        return switch view.state {
         case .open: "Open"
+        case .answered: view.doneNote.isEmpty ? "Answered" : view.doneNote
         case .approved: "Approved"
         case .declined: "Declined"
         case .expired: "Expired"
         case .unknown(let value): value.capitalized
-        case nil: ""
         }
     }
 
@@ -109,7 +140,9 @@ final class DecisionModel {
     var actions: [Action] {
         guard let view, view.canDecide else { return [] }
         switch view.state {
-        case .open: return [.approve, .decline, .change]
+        case .open:
+            if approveLabel.isEmpty { return [.change] }
+            return view.topicId == "owner-asks" ? [.approve, .change] : [.approve, .decline, .change]
         case .approved, .declined: return [.undo]
         default: return []
         }

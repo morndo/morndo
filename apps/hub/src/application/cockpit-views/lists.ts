@@ -1,8 +1,4 @@
-import type { DecisionQueueView, DraftsView, ModelsView, SkillsView } from "@morndo/cockpit-api";
-
-export function decisionsView(): DecisionQueueView {
-  return { items: [], open: 0, total: 0 };
-}
+import type { DraftsView, ModelsView, SkillsView } from "@morndo/cockpit-api";
 
 export function modelsView(): ModelsView {
   return { items: [] };

@@ -1816,6 +1816,7 @@ extension Cockpit {
     /// Decision state for the cockpit.
     enum DecisionState: Codable, Hashable, Sendable {
         case open
+        case answered
         case approved
         case declined
         case expired
@@ -1826,6 +1827,7 @@ extension Cockpit {
             let value = try decoder.singleValueContainer().decode(String.self)
             switch value {
             case "open": self = .open
+            case "answered": self = .answered
             case "approved": self = .approved
             case "declined": self = .declined
             case "expired": self = .expired
@@ -1837,6 +1839,7 @@ extension Cockpit {
             var container = encoder.singleValueContainer()
             switch self {
             case .open: try container.encode("open")
+            case .answered: try container.encode("answered")
             case .approved: try container.encode("approved")
             case .declined: try container.encode("declined")
             case .expired: try container.encode("expired")

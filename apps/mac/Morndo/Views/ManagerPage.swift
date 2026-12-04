@@ -161,6 +161,7 @@ private struct LanesTable: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("manager.lane.\(lane.id)")
+                .laneCloseMenu(model, id: lane.id, title: lane.title, state: lane.state)
                 if index < lanes.count - 1 {
                     Rectangle().fill(Palette.lineSoft).frame(height: 1)
                 }
@@ -202,6 +203,7 @@ private struct LanesTable: View {
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("manager.lane.\(lane.id)")
+                .laneCloseMenu(model, id: lane.id, title: lane.title, state: lane.state)
                 if index < lanes.count - 1 {
                     Rectangle().fill(Palette.lineSoft).frame(height: 1).gridCellUnsizedAxes(.horizontal)
                 }

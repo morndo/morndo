@@ -130,6 +130,12 @@ final class LaneModel {
     var ending: Bool { state == .exited || state == .failed }
     var canInterrupt: Bool { attached && !terminal && (state == .running || state == .waiting) }
 
+    var closeNeedsConfirmation: Bool {
+        if let state { return state == .running || state == .waiting }
+        if let session = view?.session { return session.state == .running || session.state == .waiting }
+        return view?.state == .ok || view?.state == .warn
+    }
+
     var stateWord: String {
         guard let state, let view else { return view?.stateWord ?? "Connecting" }
         if state == .waiting && actions.isEmpty { return "Working" }
@@ -647,7 +653,7 @@ final class LaneModel {
     }
 
     func changeLife(_ act: String) async {
-        guard attached, !isOffline, !lifecyclePending else { return }
+        guard act == "stop" || act == "restart", attached, !isOffline, !lifecyclePending else { return }
         lifecyclePending = true
         defer { lifecyclePending = false }
         do {

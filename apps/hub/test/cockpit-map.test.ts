@@ -46,9 +46,9 @@ describe("cockpit state words", () => {
 
 describe("cockpit lede", () => {
   it("counts one question in the singular and none as nothing waiting", () => {
-    expect(lede(0)).toBe("Nothing waits for you in Morndo on the web.");
-    expect(lede(1)).toBe("1 question waits for you in Morndo on the web.");
-    expect(lede(3)).toBe("3 questions wait for you in Morndo on the web.");
+    expect(lede(0)).toBe("Nothing waits for you.");
+    expect(lede(1)).toBe("1 question waits for you.");
+    expect(lede(3)).toBe("3 questions wait for you.");
   });
 });
 

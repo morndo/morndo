@@ -784,7 +784,7 @@ export type FeedEvent1 =
       /**
        * Current state of the record.
        */
-      state: "open" | "approved" | "declined" | "expired";
+      state: "open" | "answered" | "approved" | "declined" | "expired";
       type: "decision.changed";
     }
   | {
@@ -1058,7 +1058,7 @@ export type Decider = "you" | "agent";
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
  * via the `definition` "DecisionState".
  */
-export type DecisionState = "open" | "approved" | "declined" | "expired";
+export type DecisionState = "open" | "answered" | "approved" | "declined" | "expired";
 /**
  * Step kind for the cockpit.
  *
@@ -1116,7 +1116,7 @@ export type Event =
       /**
        * Current state of the record.
        */
-      state: "open" | "approved" | "declined" | "expired";
+      state: "open" | "answered" | "approved" | "declined" | "expired";
       type: "decision.changed";
     }
   | {
@@ -1365,7 +1365,7 @@ export type FeedEvent2 = {
       /**
        * Current state of the record.
        */
-      state: "open" | "approved" | "declined" | "expired";
+      state: "open" | "answered" | "approved" | "declined" | "expired";
       type: "decision.changed";
     }
   | {
@@ -3066,7 +3066,7 @@ export interface BriefDecision {
   /**
    * Current state of the record.
    */
-  state: "open" | "approved" | "declined" | "expired";
+  state: "open" | "answered" | "approved" | "declined" | "expired";
   /**
    * Title displayed above the record.
    */
@@ -4841,7 +4841,7 @@ export interface QueueItem {
   /**
    * Current state of the record.
    */
-  state: "open" | "approved" | "declined" | "expired";
+  state: "open" | "answered" | "approved" | "declined" | "expired";
   target: Target7;
   /**
    * Title displayed above the record.
@@ -5230,7 +5230,7 @@ export interface DecisionView {
   /**
    * Current state of the record.
    */
-  state: "open" | "approved" | "declined" | "expired";
+  state: "open" | "answered" | "approved" | "declined" | "expired";
   /**
    * Suggestion for this record.
    */

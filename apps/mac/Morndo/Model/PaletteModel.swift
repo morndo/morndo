@@ -5,7 +5,7 @@ import Observation
 /// topics (projects in development) with their agents, and the skills. Return files what was typed as its own lane with
 /// the chosen engine and topic, and the palette stays open for the next one; Escape closes it.
 enum PaletteSection: Int, Sendable, CaseIterable {
-    case engines, topics, skills
+    case engines, topics, skills, lane
 
     var order: Int { rawValue }
 }
@@ -26,6 +26,7 @@ enum PaletteAction: Equatable, Sendable {
     /// Talk to one topic only: the lanes that follow are filed under it.
     case chooseTopic(Cockpit.TopicId)
     case runSkill(Cockpit.SkillId)
+    case closeLane
 }
 
 /// What an engine row says about its account, in the hub's own words (`Model.state`).
@@ -83,12 +84,13 @@ struct PaletteWords: Equatable, Sendable {
         case .engines: engines
         case .topics: topics
         case .skills: "Skills"
+        case .lane: "Current lane"
         }
     }
 }
 
 enum PaletteOutcome: Equatable, Sendable {
-    case filed, ranSkill, choseEngine, choseTopic, needsWords, failed
+    case filed, ranSkill, choseEngine, choseTopic, closeLane, needsWords, failed
     /// A second Return while the first is still with the hub.
     case busy
     /// A row that cannot be chosen (an engine the lanes cannot run): nothing happened.
@@ -127,6 +129,7 @@ final class PaletteModel {
     private var models: [Cockpit.Model] = []
     private var skills: [Cockpit.Skill] = []
     private var groups: [Cockpit.SidebarGroup] = []
+    private var canCloseLane = false
     /// Each topic's agents, as its page lists them (`TopicView.crew`); a topic the hub did not answer for has none.
     private var agents: [Cockpit.TopicId: [String]] = [:]
     private var running = false
@@ -139,8 +142,9 @@ final class PaletteModel {
 
     /// The palette opens with an empty field (or a skill's command, from its pin), the topic of the page it was opened
     /// on, and the engine chosen last.
-    func open(query text: String = "", topic page: Cockpit.TopicId? = nil, groups: [Cockpit.SidebarGroup]) {
+    func open(query text: String = "", topic page: Cockpit.TopicId? = nil, groups: [Cockpit.SidebarGroup], canCloseLane: Bool = false) {
         self.groups = groups
+        self.canCloseLane = canCloseLane
         failure = nil
         topic = page.flatMap { id in groups.contains { $0.id == id } ? id : nil }
         rebuild()
@@ -214,8 +218,13 @@ final class PaletteModel {
             built.append(PaletteRow(id: "skill-\(skill.id)", section: .skills, title: command, detail: Self.oneLine(skill.summary),
                                     action: .runSkill(skill.id)))
         }
+        if canCloseLane {
+            built.append(PaletteRow(id: "close-lane", section: .lane, title: Self.closeLaneWords, action: .closeLane))
+        }
         rows = built
     }
+
+    private static let closeLaneWords = "Close this lane"
 
     /// The hub's own Auto entry is Auto's row, drawn once and first.
     private static func isAuto(_ model: Cockpit.Model) -> Bool {
@@ -259,7 +268,13 @@ final class PaletteModel {
 
     /// Whether Return files the words: there are words, they are not a "/" command, and no arrow key picked a row since
     /// they changed.
-    var returnFiles: Bool { !typedWords.isEmpty && !isCommand && !picked }
+    var returnFiles: Bool {
+        !typedWords.isEmpty && !isCommand && !picked && !typedClose
+    }
+
+    private var typedClose: Bool {
+        canCloseLane && typedWords.caseInsensitiveCompare(Self.closeLaneWords) == .orderedSame
+    }
 
     /// Whether a row carries the selection and the return key: not while Return files the words.
     var showsSelection: Bool { !returnFiles }
@@ -269,6 +284,7 @@ final class PaletteModel {
     var visibleRows: [PaletteRow] {
         let text = query.trimmingCharacters(in: .whitespaces).lowercased()
         guard !text.isEmpty else { return rows }
+        if typedClose { return rows.filter { $0.action == .closeLane } }
         if text.hasPrefix("/") {
             let command = String(text.split(separator: " ").first ?? "")
             return rows.filter { $0.section == .skills && $0.title.lowercased().contains(command) }
@@ -405,6 +421,8 @@ final class PaletteModel {
             return .choseTopic
         case .runSkill(let id):
             return await runSkill(id)
+        case .closeLane:
+            return .closeLane
         }
     }
 

@@ -16,6 +16,7 @@ final class BriefModel {
     var failure: String? { actionFailure?.words ?? readFailure?.words(record: "brief") }
     /// When this device's clock read when the brief was read, to carry the hub's `at` forward as time passes.
     private var readAt = Date()
+    private var approveLabels: [Cockpit.DecisionId: String] = [:]
 
     init(hub: any Hub) {
         self.hub = hub
@@ -23,8 +24,13 @@ final class BriefModel {
 
     func load() async {
         do {
-            view = try await hub.read(Cockpit.BriefView.self, "/brief")
-            readAt = Date()
+            let loaded = try await hub.read(Cockpit.BriefView.self, "/brief")
+            let receivedAt = Date()
+            approveLabels = await DecisionModel.approvalLabels(
+                for: loaded.decisions.filter { $0.state == .open && $0.canDecide && $0.rule == nil }.map(\.id), hub: hub
+            )
+            view = loaded
+            readAt = receivedAt
             readFailure = nil
         } catch {
             readFailure = (error as? HubFailure) ?? .unreachable("brief read failed")
@@ -32,6 +38,7 @@ final class BriefModel {
     }
 
     var lede: String { view?.lede ?? "" }
+    func approveLabel(for id: Cockpit.DecisionId) -> String { approveLabels[id] ?? "Approve" }
 
     /// Whether the hub sent a picture for the day.
     static func hasPicture(_ view: Cockpit.BriefView) -> Bool { !view.artwork.src.isEmpty }
@@ -52,11 +59,14 @@ final class BriefModel {
 
     static func headline(open: Int, minutes: Int) -> String {
         guard open > 0 else { return "All decided. Nothing waits for you." }
+        guard minutes > 0 else { return "\(open) open" }
         return "\(open) open \u{B7} about \(minutes) minute\(minutes == 1 ? "" : "s")"
     }
 
     /// Approved or declined: the card shows the hub's done note and Undo.
-    func isSettled(_ decision: Cockpit.BriefDecision) -> Bool { decision.state == .approved || decision.state == .declined }
+    func isSettled(_ decision: Cockpit.BriefDecision) -> Bool {
+        decision.state == .answered || decision.state == .approved || decision.state == .declined
+    }
 
     /// Past its due time with no answer: the card says it expired and offers nothing.
     func isExpired(_ decision: Cockpit.BriefDecision) -> Bool { decision.state == .expired }

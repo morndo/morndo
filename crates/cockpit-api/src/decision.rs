@@ -11,6 +11,7 @@ use crate::present::Present;
 #[schemars(extend("$comment" = "cockpit-reader:enum"))]
 pub enum DecisionState {
     Open,
+    Answered,
     Approved,
     Declined,
     Expired,

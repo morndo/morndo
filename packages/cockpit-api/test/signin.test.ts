@@ -115,10 +115,9 @@ it("describes the sign-in read and its not-found response in OpenAPI", () => {
   });
 });
 
-it("releases sign-in in cockpit contract 1.13.0, compatible with 1.0.0", () => {
+it("keeps the cockpit contract compatible with 1.0.0", () => {
   const compat = fileURLToPath(new URL("../scripts/compat.ts", import.meta.url));
   const run = spawnSync(process.execPath, [compat], { encoding: "utf8" });
   expect(run.status, run.stderr).toBe(0);
-  expect(run.stdout.trim()).toBe("Cockpit schema 1.13.0 is compatible with 1.0.0.");
-  expect(contractVersion).toBe("1.13.0");
+  expect(run.stdout.trim()).toBe(`Cockpit schema ${contractVersion} is compatible with 1.0.0.`);
 });

@@ -69,6 +69,14 @@ it("keeps a brief selection when the lede changes and reads an unwatched lane's 
   let open = false;
   const hub = await startInProcessHub({
     observation,
+    watch: {
+      workers: () => [{ id: "%7", name: "manager" }],
+      history: () => open ? [{
+        id: "sample-review-message", at: Date.now(), author: { kind: "agent", name: "manager" }, kind: "text",
+        text: "Review the sample proof?\n\n[buttons sample-review] review=Review now | wait=Wait",
+      }] : [],
+      openQuestions: () => [], screen: () => undefined,
+    },
     steering: store => new SteeringService(store, { send: async (_id, text) => {
       typed.push(text);
       return { problem: null, typedAt: now };
@@ -82,11 +90,6 @@ it("keeps a brief selection when the lede changes and reads an unwatched lane's 
       method: "POST", headers: { origin: ORIGIN, "content-type": "application/json", "idempotency-key": key },
       body: JSON.stringify(body),
     });
-    const board = hub.escalations.board.bind(hub.escalations);
-    hub.escalations.board = () => {
-      const current = board();
-      return open ? { ...current, items: [{ status: "open" } as (typeof current.items)[number]] } : current;
-    };
     const quote = "Nothing";
     const anchor = {
       type: "comment.create", page: { kind: "brief" },
@@ -121,6 +124,7 @@ it("keeps a brief selection when the lede changes and reads an unwatched lane's 
     const feed = await openFeed(hub, "/api/cockpit/feed", cookie);
     try {
       open = true;
+      hub.escalations.poll();
       expect((await read(`/comments/${id}`)).body).toMatchObject({
         wordsChanged: true, target: anchor.target, messages: [{ text: anchor.text }, { text: "I checked it." }],
       });

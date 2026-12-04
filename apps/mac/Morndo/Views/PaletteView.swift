@@ -67,7 +67,9 @@ private struct PaletteCard: View {
                 .padding(.horizontal, 18).padding(.top, 10)
                 .accessibilityIdentifier("palette.hint")
             rows
-            if let words = palette.failure {
+            if let words = model.laneCloseFailure(at: .palette) {
+                FailureLine(words: words, id: "palette.lane-close.failure") { model.dismissLaneCloseFailure() }
+            } else if let words = palette.failure {
                 FailureLine(words: words, id: "palette.failure") { palette.dismissFailure() }
             }
             footer
@@ -325,7 +327,7 @@ private struct PaletteRowView: View {
     private var titleFont: Font {
         switch row.section {
         case .skills: .system(size: Tokens.FontSize.fsMd, weight: .semibold, design: .monospaced)
-        case .engines, .topics: Fonts.sans(Tokens.FontSize.fsMd, weight: isAuto ? 600 : 500)
+        case .engines, .topics, .lane: Fonts.sans(Tokens.FontSize.fsMd, weight: isAuto ? 600 : 500)
         }
     }
 
@@ -346,6 +348,8 @@ private struct PaletteRowView: View {
         case .topics:
             IconView(name: row.icon ?? "target", size: 16).foregroundStyle(Palette.text)
                 .padding(.horizontal, 3)
+        case .lane:
+            Image(systemName: "xmark").frame(width: 22)
         case .skills:
             EmptyView()
         }
@@ -382,7 +386,7 @@ private struct PaletteRowView: View {
         let what: String = switch row.section {
         case .engines: row.enabled ? "New lane with \(row.title)" : row.title
         case .topics: "New lane in \(row.title)"
-        case .skills: row.title
+        case .skills, .lane: row.title
         }
         return [what, row.detail, state].compactMap { $0 }.joined(separator: ", ")
     }

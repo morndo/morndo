@@ -174,6 +174,15 @@ export class WorkModel {
     }).immediate();
   }
 
+  closeLane(lane: LaneIdentity, placeable: boolean, actor: Actor): string | null {
+    const at = this.#now();
+    const topic = this.lanes.close(lane, at, placeable);
+    if (topic !== null) {
+      this.#records.append({ topic, lane: this.lanes.noteHistory(lane), at, actor, kind: "lane.removed", text: `Closed ${lane.name}.` });
+    }
+    return topic;
+  }
+
   laneAct(lane: LaneIdentity, act: "stop" | "restart" | "remove", actor: Actor): string | null {
     const topic = this.lanes.get(lane)?.topic ?? null;
     const at = this.#now();

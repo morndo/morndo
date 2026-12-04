@@ -1052,6 +1052,7 @@ struct TopicDetails: View {
                             }
                             .padding(.horizontal, 15)
                             .frame(minHeight: 52)
+                            .laneCloseMenu(model, id: lane.id, title: lane.title, state: lane.state)
                         }
                     }
                     .padding(.vertical, 5)
