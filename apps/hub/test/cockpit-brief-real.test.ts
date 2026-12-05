@@ -9,6 +9,7 @@ import { fakeSessionFleet } from "./helpers/session-fleet.ts";
 import { startInProcessHub } from "./inprocess-hub.ts";
 
 const START = Date.parse("2026-10-01T07:00:00Z");
+const BERLIN_CUT = Date.parse("2026-10-01T16:00:00Z");
 const MINUTE = 60_000;
 const LAUNCH = "sample-launch";
 const DOCS = "sample-docs";
@@ -26,8 +27,8 @@ function coverAsk(at: number) {
   };
 }
 
-async function start() {
-  let time = START;
+async function start(at = START) {
+  let time = at;
   const now = () => time;
   const fleet = fakeSessionFleet();
   cleanup.push(() => fleet.restore());
@@ -126,18 +127,20 @@ it("a failed lane and a lane waiting long for an answer burn, with words and the
   expect(Date.parse(burns.find(burn => burn.laneId === failed.laneId)!.stuckAt)).toBe(s.now());
 });
 
-it("overnight lists what happened since the last read, newest first", async () => {
-  const s = await start();
+it("overnight lists what happened since 18:00 in the office's zone, newest first", async () => {
+  const s = await start(BERLIN_CUT - MINUTE);
+  s.owner.hub.store.saveSetting("time_zone", "Europe/Berlin");
   await openTopic(s.owner, "Sample launch", "dev");
   const { laneId: closing } = await s.file(LAUNCH, "Check the old sample proof", "waiting", [coverAsk(s.now())]);
   s.owner.hub.escalations.poll();
+
+  s.advance(2 * MINUTE);
+  const filedAt = s.now();
+  const finished = await s.file(LAUNCH, "Print the sample proofs", "running");
   s.advance(MINUTE);
   const previous = await brief(s.owner);
   expect(previous.decisions).toEqual([expect.objectContaining({ title: COVER_QUESTION, laneId: closing })]);
 
-  s.advance(MINUTE);
-  const filedAt = s.now();
-  const finished = await s.file(LAUNCH, "Print the sample proofs", "running");
   s.advance(MINUTE);
   const finishedAt = s.now();
   finished.stream.onEvent({ seq: 2, at: new Date(finishedAt).toISOString(), event: { type: "state", state: "exited" } });
@@ -161,22 +164,30 @@ it("overnight lists what happened since the last read, newest first", async () =
   );
 
   const view = await brief(s.owner);
-  expect(view.overnight, "brief overnight rows after the previous read").toMatchObject([
+  expect(view.overnight, "brief overnight rows since 18:00 in Berlin").toMatchObject([
     { laneId: closing, text: expect.stringMatching(/closed/i), undoable: false },
     { laneId: closing, text: expect.stringMatching(/answer|use blue/i), undoable: false },
     { laneId: finished.laneId, text: expect.stringMatching(/finished|completed/i), undoable: false },
     { laneId: finished.laneId, text: expect.stringMatching(/filed/i), undoable: false },
   ]);
   expect(view.overnight.map(row => Date.parse(row.at))).toEqual([closedAt, answeredAt, finishedAt, filedAt]);
-  expect(Date.parse(view.overnightSinceAt)).toBe(Date.parse(previous.at));
+  expect(Date.parse(view.overnightSinceAt)).toBe(BERLIN_CUT);
+  expect(Date.parse(previous.overnightSinceAt)).toBe(BERLIN_CUT);
 });
 
 it("a quiet office has no burns and nothing overnight", async () => {
-  const s = await start();
+  const s = await start(BERLIN_CUT - 15 * MINUTE);
+  s.owner.hub.store.saveSetting("time_zone", "Europe/Berlin");
   await openTopic(s.owner, "Sample docs", "dev");
+  await s.file(DOCS, "Set the sample pages", "running");
+  await s.file(DOCS, "Check the sample margins", "idle");
+  await s.file(DOCS, "Print the sample cover", "waiting", [coverAsk(s.now())]);
+  s.advance(20 * MINUTE);
+  s.owner.hub.escalations.poll();
   const view = await brief(s.owner);
   expect(view.burns).toEqual([]);
   expect(view.overnight).toEqual([]);
+  expect(view.topics, "the quiet topic is still listed").toMatchObject([{ id: DOCS, name: "Sample docs" }]);
 });
 
 it("a member's brief shows only the topics they can see", async () => {
