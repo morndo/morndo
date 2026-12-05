@@ -17,6 +17,7 @@ import { CockpitFeed, COCKPIT_PING_MS, COCKPIT_SOCKETS_PER_DEVICE, offerCockpitF
 import { appSheetFlow, appSheetRequest } from "../application/app-signin.ts";
 import { COCKPIT_CONTRACT_VERSION, OWNER_ID, briefView, cockpitErrorCode, cockpitLaneId, cockpitProblem, decisionsView, laneView, officeNameOf, owner, principalName, timeZoneOf } from "../application/cockpit.ts";
 import { managerActor, memberActor } from "../application/cockpit-views/actors.ts";
+import { noteLaneStates } from "../application/cockpit-views/brief-moments.ts";
 import { openAskCount, watchDecisions } from "../application/cockpit-views/decisions.ts";
 import { membersView } from "../application/cockpit-views/members.ts";
 import { draftsView } from "../application/cockpit-views/lists.ts";
@@ -990,6 +991,7 @@ export function startHttp(p: {
         command: (who, body, key) => cockpitCommands.run(who, body, key),
         comments,
         asks: () => escalations.board().items,
+        briefFacts: officeViews.briefFacts,
         decision: cockpitDecisions.read,
         headers: secureHeaders(),
       });
@@ -1676,7 +1678,12 @@ export function startHttp(p: {
     for (const reply of heldReplies.splice(0)) ingestReply(reply);
   }
   function commentPage(page: CommentPage): CommentPageView | undefined {
-    if (page.kind === "brief") return briefView(escalations.board().items, clock());
+    if (page.kind === "brief") {
+      const now = clock();
+      return briefView(escalations.board().items, now, {
+        ...officeViews.briefFacts(OWNER_ID, now), zone: timeZoneOf(p.store.setting<unknown>("time_zone")),
+      });
+    }
     if (page.kind === "decisions") return decisionsView(escalations.board().items);
     if (page.kind === "topic") return officeViews.topic(page.id, OWNER_ID) ?? undefined;
     if (page.kind === "manager") return officeViews.manager();
@@ -1832,6 +1839,10 @@ export function startHttp(p: {
   const stopCockpitRoster = observation.subscribe({
     events: (events) => {
       try {
+        noteLaneStates(observation.snapshot().workers.flatMap(worker => {
+          const session = observation.sessionOf(worker.id);
+          return session ? [{ id: cockpitLaneId(worker.id), state: session.state }] : [];
+        }), clock());
         for (const { body } of events) {
           if (body.type === "WorkerAppeared") work.lanes.paneAppeared(body.worker.id);
         }

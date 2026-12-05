@@ -6,6 +6,8 @@ import { laneHistoryId, type LaneIdentity } from "../lane-records.ts";
 import { renderTopicRefs, type WorkModel } from "../work-model.ts";
 import type { SessionLaneListing } from "../ports.ts";
 import { owner } from "./actors.ts";
+import type { BriefFacts, BriefLineFact } from "./brief.ts";
+import { noteLaneStates } from "./brief-moments.ts";
 import { cockpitLaneId } from "./common.ts";
 import { laneLead } from "./lane.ts";
 import { managerView, topicLane } from "./manager.ts";
@@ -63,6 +65,29 @@ export function workViews(input: {
     };
     return { ok: true as const, page: topicHistory(result.page, id => liveIds.get(id) ?? work.lanes.byHistoryId(id)?.cockpit_id ?? id, text => renderTopicRefs(text, named)) };
   };
+  const topic = (id: string, person: string) => {
+    const found = work.topic(id);
+    const reader = rights.reader(person);
+    if (!found || !reader) return null;
+    const role = rights.role(person, id);
+    const verdict = rightFor(reader, role, "topic");
+    if (verdict === "notFound") return null;
+    // The topic's health is the real lanes' (a view reader's page cuts them after it is worked out, topicView).
+    const lanes = roster().flatMap(lane => {
+      const record = recordOf(lane);
+      return record?.topic === id ? [toLane(lane, record, person)] : [];
+    });
+    const result = verdict === "full" ? history(id, person) : null;
+    const faces: SeenByFace[] = rights.grants.holders(id).flatMap(holder => {
+      const held = people(holder.person);
+      if (!held || holder.access === "none") return [];
+      const pending = holder.state === "invited";
+      return [{ pending, id: held.id, name: held.name, avatar: null, access: !pending && holder.access === "all" ? "work" as const : "view" as const }];
+    });
+    return topicView(found, lanes, result?.ok ? result.page : null, verdict === "full" && lanes.length ? input.tasks() : [], {
+      role: role === "owner" ? "owner" : role === "all" ? "all" : "view", sharedBy: reader.kind === "owner" ? null : owner(ownerName, false), faces,
+    });
+  };
   return {
     placeable,
     // The reader's own sidebar: their module, the topics they can read in it (the lanes of the ones they hold all of), and the pins
@@ -84,28 +109,51 @@ export function workViews(input: {
       });
     },
     history,
-    topic: (id: string, person: string) => {
-      const topic = work.topic(id);
-      const reader = rights.reader(person);
-      if (!topic || !reader) return null;
-      const role = rights.role(person, id);
-      const verdict = rightFor(reader, role, "topic");
-      if (verdict === "notFound") return null;
-      // The topic's health is the real lanes' (a view reader's page cuts them after it is worked out, topicView).
-      const lanes = roster().flatMap(lane => {
-        const record = recordOf(lane);
-        return record?.topic === id ? [toLane(lane, record, person)] : [];
+    topic,
+    // The topics, lanes and history lines the reader may see. Visibility is `topic`'s, the topic page's own rule.
+    briefFacts: (person: string, now: number): BriefFacts => {
+      const live = roster();
+      noteLaneStates(live.flatMap(lane => {
+        const session = sessionOf(lane.id);
+        return session ? [{ id: cockpitLaneId(lane.id), state: session.state }] : [];
+      }), now);
+      const byLane = new Map(live.map(lane => [cockpitLaneId(lane.id), lane]));
+      const topics = work.list().flatMap(row => {
+        const view = topic(row.id, person);
+        if (!view) return [];
+        const lines: BriefLineFact[] = [];
+        for (const day of view.history?.days ?? []) {
+          for (const entry of day.entries) {
+            if (entry.kind !== "event") continue;
+            const at = Date.parse(entry.at);
+            if (!Number.isFinite(at)) continue;
+            lines.push({ id: entry.id, at, text: entry.text, laneId: entry.laneId });
+          }
+        }
+        const lanes = view.lanes.flatMap(lane => {
+          const listed = byLane.get(lane.id);
+          if (!listed) return [];
+          return [{
+            id: lane.id, title: lane.title, state: lane.state,
+            session: sessionOf(listed.id)?.state ?? null, changedAt: listed.changedAt,
+          }];
+        });
+        let activityAt = lines[0]?.at ?? 0;
+        for (const lane of lanes) if (lane.changedAt > activityAt) activityAt = lane.changedAt;
+        return [{
+          id: view.id, name: view.name, state: view.health?.state ?? "idle", verdict: lines[0]?.text ?? "", activityAt, lanes, lines,
+        }];
       });
-      const result = verdict === "full" ? history(id, person) : null;
-      const faces: SeenByFace[] = rights.grants.holders(id).flatMap(holder => {
-        const held = people(holder.person);
-        if (!held || holder.access === "none") return [];
-        const pending = holder.state === "invited";
-        return [{ pending, id: held.id, name: held.name, avatar: null, access: !pending && holder.access === "all" ? "work" as const : "view" as const }];
-      });
-      return topicView(topic, lanes, result?.ok ? result.page : null, verdict === "full" && lanes.length ? input.tasks() : [], {
-        role: role === "owner" ? "owner" : role === "all" ? "all" : "view", sharedBy: reader.kind === "owner" ? null : owner(ownerName, false), faces,
-      });
+      const visible = new Set(topics.map(item => item.id));
+      return {
+        topics,
+        laneTopic: laneId => {
+          const id = work.lanes.closed(laneId)?.topic ?? work.lanes.topicOfCockpitId(laneId);
+          if (!id || !visible.has(id)) return null;
+          const named = work.topic(id);
+          return named ? { id: named.id, name: named.name } : null;
+        },
+      };
     },
     manager: () => {
       return managerView(roster()
