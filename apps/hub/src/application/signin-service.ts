@@ -3,7 +3,7 @@
 import { randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
-  ACCOUNT_RUNTIMES, SIGNIN_FRESH_MS, SIGNIN_TTL_MS, acceptsCode, checkTarget, settle, targetKey, type SignIn, type SignInPhase, type SignInTarget,
+  ACCOUNT_RUNTIMES, SIGNIN_FRESH_MS, SIGNIN_TTL_MS, acceptsCode, checkTarget, settle, targetKey, type AccountRuntime, type SignIn, type SignInPhase, type SignInTarget,
   LIVE_PHASES,
 } from "@morndo/domain";
 import type {
@@ -39,6 +39,13 @@ function fresh(who: Authenticated, now: number): boolean {
 function opProblem(error: OpError): string {
   if (error.code === "not_allowed" || error.code === "busy" || error.code === "bad_args") return error.message;
   return error.code;
+}
+
+// A sentence the owner can read. A code stays a code so the cockpit can give it its sentence.
+function spoken(node: string, runtime: string, error: OpError): string {
+  if (error.message === "codex_missing") return `Codex is not installed on ${node}.`;
+  if (runtime === "codex" && error.code === "bad_args" && error.message === "arguments that don't fit signin.start") return "codex_version";
+  return opProblem(error);
 }
 
 function refusesCreateMain(body: { create: boolean; account: string }): boolean {
@@ -149,25 +156,27 @@ export class SignInService {
     return { ok: true, view: { node, runtime, accounts: r.result.accounts } };
   }
 
-  async start(who: Authenticated, body: { node: string; runtime: string; account: string; create: boolean }): Promise<{ ok: true; view: SignInView } | { ok: false; problem: string }> {
+  async start(who: Authenticated, body: { node: string; runtime: string; account: string; create: boolean | "unreported" }): Promise<{ ok: true; view: SignInView } | { ok: false; problem: string }> {
     if (!fresh(who, this.#now())) return { ok: false, problem: "step_up" };
-    if (refusesCreateMain(body)) return { ok: false, problem: "bad_account" };
+    if (body.create === true && body.account === "main") return { ok: false, problem: "bad_account" };
     const checked = body.runtime === "codex" ? deviceLoginTarget(body) : checkTarget(body);
     if (!checked.ok) return { ok: false, problem: checked.problem };
     const key = targetKey(checked.target);
     const live = this.#liveFor(key);
     if (live) return { ok: true, view: this.#viewOf(live) };
+    const creating = await this.#createFlag(checked.target, body.create);
+    if (!creating.ok) return creating;
     const id = this.#newId();
-    const r = await this.#fleet.op(checked.target.node, "signin.start", { id, runtime: checked.target.runtime, account: checked.target.account, create: body.create }, { key: id });
+    const r = await this.#fleet.op(checked.target.node, "signin.start", { id, runtime: checked.target.runtime, account: checked.target.account, create: creating.create }, { key: id });
     if (!r.ok) {
       if (startMayHaveRun(r.error)) void this.#fleet.op(checked.target.node, "signin.cancel", { id });
-      return { ok: false, problem: opProblem(r.error) };
+      return { ok: false, problem: spoken(checked.target.node, checked.target.runtime, r.error) };
     }
     const now = this.#now();
     const signin: SignIn = {
       id,
       target: { node: checked.target.node, runtime: checked.target.runtime as SignInTarget["runtime"], account: checked.target.account },
-      create: body.create, phase: "waiting",
+      create: creating.create, phase: "waiting",
       link: r.result.link, userCode: r.result.userCode, needsCode: r.result.needsCode, recipient: r.result.recipient,
       startedAt: now, expiresAt: hubExpiresAt(now), identity: null, problem: null,
     };
@@ -301,8 +310,38 @@ export class SignInService {
         node: s.target.node, runtime: s.target.runtime, account: s.target.account, id: s.id, phase: s.phase, by: "hub",
       });
     }
-    if (s.phase === "done") this.#settleCard(signinCardId(s.target));
+    if (s.phase === "done") {
+      await this.#readAccounts(s.target.node, s.target.runtime);
+      this.#settleCard(signinCardId(s.target));
+    }
     return s;
+  }
+
+  // A finished sign-in is on the accounts list at once. The ten-minute sweep is what would notice it otherwise.
+  async #readAccounts(node: string, runtime: string): Promise<void> {
+    if (!(ACCOUNT_RUNTIMES as readonly string[]).includes(runtime)) return;
+    const kind = runtime as AccountRuntime;
+    const r = await this.#fleet.op(node, "signin.accounts", { runtime: kind });
+    if (!r.ok) return;
+    const polls = new Map(this.#accountPolls);
+    const key = `${node}/${kind}`;
+    if (r.result.accounts.length > 0) polls.set(key, { node, runtime: kind, accounts: r.result.accounts });
+    else polls.delete(key);
+    if (isDeepStrictEqual(this.#accountPolls, polls)) return;
+    this.#accountPolls = polls;
+    for (const listener of this.#accountListeners) listener();
+  }
+
+  // "unreported" creates a home only when the node does not already list the name. Main is never created.
+  async #createFlag(
+    target: { node: string; runtime: string; account: string }, create: boolean | "unreported",
+  ): Promise<{ ok: true; create: boolean } | { ok: false; problem: string }> {
+    if (create !== "unreported") return { ok: true, create };
+    if (target.account === "main") return { ok: true, create: false };
+    if (!(ACCOUNT_RUNTIMES as readonly string[]).includes(target.runtime)) return { ok: false, problem: "bad_runtime" };
+    const r = await this.#fleet.op(target.node, "signin.accounts", { runtime: target.runtime as AccountRuntime });
+    if (!r.ok) return { ok: false, problem: opProblem(r.error) };
+    return { ok: true, create: !r.result.accounts.some(row => row.name === target.account) };
   }
 
   #viewOf(s: SignIn): SignInView {
