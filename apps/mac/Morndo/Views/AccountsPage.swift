@@ -1,15 +1,25 @@
 import SwiftUI
 
 /// Accounts (accounts-usage, D1 and D6): the logins grouped by kind. A signed-out Claude or Cursor row opens the
-/// CLI sign-in sheet for that login on that node. Everything else is the hub's `/accounts` view.
+/// CLI sign-in sheet for that login on that node. Add account starts a new login in that same sheet.
+/// Everything else is the hub's `/accounts` view.
 struct AccountsPage: View {
     let model: AppModel
+    @State private var adding = false
+    @State private var pending: Cockpit.SignInTarget?
 
     private var accounts: AccountsModel { model.accounts }
 
     var body: some View {
         PageColumn(width: DecisionLayout.column, spacing: 26, id: "accounts.page", label: "Accounts") {
-            PageHead(title: "Accounts", intro: accounts.view.map(AccountWords.intro) ?? accounts.failure, titleID: "accounts.title")
+            HStack(alignment: .top, spacing: 16) {
+                PageHead(title: "Accounts", intro: accounts.view.map(AccountWords.intro) ?? accounts.failure, titleID: "accounts.title")
+                Spacer(minLength: 12)
+                Button("Add account") { adding = true }
+                    .buttonStyle(PillButtonStyle(kind: .ink, small: true))
+                    .accessibilityIdentifier("accounts.add")
+                    .padding(.top, 4)
+            }
             if let view = accounts.view {
                 let groups = AccountWords.groups(view.accounts)
                 if groups.isEmpty {
@@ -22,6 +32,19 @@ struct AccountsPage: View {
                 }
             }
         }
+        .sheet(isPresented: $adding, onDismiss: beginPending) {
+            AddAccountSheet(accounts: accounts.view?.accounts ?? [], onStart: { target in
+                pending = target
+                adding = false
+            }, onCancel: { adding = false })
+        }
+    }
+
+    /// The add sheet and the CLI sheet cannot show at once. The sign-in starts once the add sheet has gone.
+    private func beginPending() {
+        guard let target = pending else { return }
+        pending = nil
+        model.beginCliSignIn(target: target)
     }
 }
 

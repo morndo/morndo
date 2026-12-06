@@ -61,6 +61,7 @@ final class CliSignInFlow {
         switch target.runtime {
         case "claude": return target.account == "main" ? "Claude (main) on \(target.node)" : "Claude \(target.account) on \(target.node)"
         case "cursor": return "Cursor on \(target.node)"
+        case "codex": return "ChatGPT Codex \(target.account) on \(target.node)"
         default: return "\(target.runtime) on \(target.node)"
         }
     }
