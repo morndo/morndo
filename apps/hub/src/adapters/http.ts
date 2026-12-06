@@ -9,13 +9,14 @@ import { extname, join, normalize, sep } from "node:path";
 import { hostname } from "node:os";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, type WebSocket } from "ws";
-import { CONTROL_FRESHNESS_MS, CONVERSATION_CAP, LONGEST_SESSION_MS, STAY_CHOICES, STEP_UP_CHOICES, formatFingerprint, mayCommand, type BoardActor, type FeedEvent, type Transcription } from "@morndo/domain";
+import { CONTROL_FRESHNESS_MS, CONVERSATION_CAP, LONGEST_SESSION_MS, STAY_CHOICES, STEP_UP_CHOICES, formatFingerprint, mayCommand, type AccountUsage, type BoardActor, type FeedEvent, type Transcription } from "@morndo/domain";
 import { Flight, HoldWatch, productStamp } from "@morndo/service-kit";
 import { catchUp } from "../application/catchup.ts";
 import { chats, digest } from "../application/chats.ts";
 import { CockpitFeed, COCKPIT_PING_MS, COCKPIT_SOCKETS_PER_DEVICE, offerCockpitFrame, sidebarWorkerIds } from "../application/cockpit-feed.ts";
 import { appSheetFlow, appSheetRequest } from "../application/app-signin.ts";
 import { COCKPIT_CONTRACT_VERSION, OWNER_ID, briefView, cockpitErrorCode, cockpitLaneId, cockpitProblem, decisionsView, laneView, officeNameOf, owner, principalName, timeZoneOf } from "../application/cockpit.ts";
+import { accountViews, watchAccountViews } from "../application/cockpit-views/accounts.ts";
 import { managerActor, memberActor } from "../application/cockpit-views/actors.ts";
 import { eveningCut } from "../application/cockpit-views/brief.ts";
 import { openAskCount, watchDecisions } from "../application/cockpit-views/decisions.ts";
@@ -988,6 +989,8 @@ export function startHttp(p: {
         actor: selfActor,
         invitations: person => topicAccess.pendingFor(person),
         members: () => membersView(principal.name, p.store.people(), p.store.pendingInvitations(clock()), rights.grants.held()),
+        accounts: () => readAccountViews().accounts,
+        usage: () => readAccountViews().usage,
         rights,
         access: topicId => topicAccess.view(topicId),
         person: who => cockpitPersonOf(who),
@@ -1579,6 +1582,25 @@ export function startHttp(p: {
   const cockpitDecisions = watchDecisions(escalations, clock, events => {
     cockpitFeed.publish(events, { actor: OWNER_ID, audience: [OWNER_ID] });
   });
+  const readAccountViews = (usage?: readonly AccountUsage[]) => accountViews({
+    now: clock(), nodes: p.signin?.latestAccounts() ?? [], usage: usage ?? p.usage?.view().accounts ?? [],
+    laneRecords: p.store.laneAccounts(),
+    lanes: observation.snapshot().workers
+      .filter(worker => !worker.offline && !observation.conflicted(worker.id) && !work.lanes.closed(cockpitLaneId(worker.id)))
+      .map(worker => ({
+        node: worker.node, name: worker.name,
+        engine: observation.sessionOf(worker.id)?.engine ?? observation.session(worker.id)?.engine,
+      })),
+  });
+  const cockpitAccounts = p.signin ? watchAccountViews(readAccountViews, () => {
+    cockpitFeed.publish([{ type: "usage.changed" }], { actor: OWNER_ID, audience: [OWNER_ID] });
+  }) : null;
+  const accountsChanged = (usage?: readonly AccountUsage[]) => {
+    try { cockpitAccounts?.changed(usage); }
+    catch (error) { log.error("cockpit usage feed failed", error); }
+  };
+  const stopAccountPolls = p.signin?.subscribeAccounts(accountsChanged);
+  const stopAccountUsage = cockpitAccounts && p.usage?.subscribe(view => accountsChanged(view.accounts));
   const cockpitPingMs = p.cockpitPingMs ?? COCKPIT_PING_MS;
   type CockpitConn = { ws: WebSocket; endpointId: string; person: string; alive: boolean; stop: () => void };
   const cockpitConns = new Set<CockpitConn>();
@@ -2284,6 +2306,9 @@ export function startHttp(p: {
       watch.stop();
       stopCockpitRoster();
       cockpitDecisions.stop();
+      stopAccountPolls?.();
+      stopAccountUsage?.();
+      cockpitAccounts?.stop();
       stopLaneTasks?.();
       clearInterval(commentRetry);
       clearInterval(topicSweep);

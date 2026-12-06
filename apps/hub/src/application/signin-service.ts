@@ -1,6 +1,7 @@
 // Sign-in from the app (ADR-0039): the hub relays start, code and status to one node, holds sign-in cards as Asks, and
 // keeps no link, recipient, sealed value or token in what it records.
 import { randomBytes } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import {
   SIGNIN_FRESH_MS, SIGNIN_RUNTIMES, SIGNIN_TTL_MS, acceptsCode, checkTarget, settle, targetKey, type SignIn, type SignInPhase, type SignInTarget,
   LIVE_PHASES,
@@ -67,6 +68,9 @@ export class SignInService {
   #newId: () => string;
   #signins = new Map<string, SignIn>();
   #cards = new Map<string, SignInCard>();
+  #accountPolls = new Map<string, AccountsView>();
+  #accountListeners = new Set<() => void>();
+  #sweeping: Promise<void> | null = null;
   // Cards whose account works again: offered as settled for SETTLED_SHOW_MS, so the Decisions board moves them to
   // Decided (a hub-held Ask that merely vanishes stays open until its TTL, domain E14).
   #settled = new Map<string, { card: SignInCard; at: number }>();
@@ -80,6 +84,15 @@ export class SignInService {
 
   nodes(): Promise<string[]> {
     return this.#fleet.nodes();
+  }
+
+  latestAccounts(): readonly AccountsView[] {
+    return [...this.#accountPolls.values()];
+  }
+
+  subscribeAccounts(listener: () => void): () => void {
+    this.#accountListeners.add(listener);
+    return () => { this.#accountListeners.delete(listener); };
   }
 
   cards(): { id: string; node: string; runtime: SignInTarget["runtime"]; account: string; create: boolean }[] {
@@ -206,13 +219,22 @@ export class SignInService {
     return { ok: true, view: this.#viewOf(s) };
   }
 
-  async sweep(): Promise<void> {
+  sweep(): Promise<void> {
+    this.#sweeping ??= this.#pollAccounts().finally(() => { this.#sweeping = null; });
+    return this.#sweeping;
+  }
+
+  async #pollAccounts(): Promise<void> {
+    const polls = new Map(this.#accountPolls);
     try {
       const nodes = await this.#fleet.nodes();
       for (const node of nodes) {
         for (const runtime of SIGNIN_RUNTIMES) {
           const r = await this.#fleet.op(node, "signin.accounts", { runtime });
           if (!r.ok) continue;
+          const key = `${node}/${runtime}`;
+          if (r.result.accounts.length > 0) polls.set(key, { node, runtime, accounts: r.result.accounts });
+          else polls.delete(key);
           for (const row of r.result.accounts) {
             const target: SignInTarget = { node, runtime, account: row.name };
             const id = signinCardId(target);
@@ -228,6 +250,10 @@ export class SignInService {
         }
       }
     } catch { /* fleet adapter turns throws into answers; nothing here should reject */ }
+    if (!isDeepStrictEqual(this.#accountPolls, polls)) {
+      this.#accountPolls = polls;
+      for (const listener of this.#accountListeners) listener();
+    }
   }
 
   #liveFor(key: string): SignIn | null {

@@ -2,7 +2,7 @@
 // and refuses what the hub does not do. The cockpit tests check the answer against the contract.
 import { hostname } from "node:os";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { commentPageFromQuery, type AccessView, type DecisionView, type ErrorCode, type LaneView, type ManagerView, type MembersView, type SidebarView, type SignInState, type TopicView, type WorkspaceView } from "@morndo/cockpit-api";
+import { commentPageFromQuery, type AccessView, type AccountsView, type DecisionView, type ErrorCode, type LaneView, type ManagerView, type MembersView, type SidebarView, type SignInState, type TopicView, type UsageView, type WorkspaceView } from "@morndo/cockpit-api";
 import { rightFor, type RightsReader, type RightsVerdict } from "@morndo/domain";
 import type { PersonSession } from "../application/access-service.ts";
 import { validDeviceId, type CockpitPrefs } from "../application/cockpit-prefs.ts";
@@ -32,6 +32,8 @@ export type CockpitHttp = {
   /** The invitations this person holds and has not accepted: their own, and no one else's. */
   invitations: (personId: string) => NonNullable<WorkspaceView["me"]["pendingInvitations"]>;
   members: () => MembersView;
+  accounts: () => AccountsView;
+  usage: () => UsageView;
   /** Who may read what (S9): the table's verdict for each view, from the caller's own grants. */
   rights: CockpitRights;
   /** A topic's sharing settings, for the owner. */
@@ -144,9 +146,8 @@ function serve(req: IncomingMessage, res: ServerResponse, path: string, http: Co
   refuse(res, http.headers, 404, "notFound", "No such cockpit route.");
 }
 
-// The views only the owner reads. A member is refused at the top of `serve`, and the owner meets the routes below (usage and pulls
-// are not routed by this hub yet: 404).
-const OWNER_VIEWS: ReadonlySet<string> = new Set(["members", "manager", "skills", "usage", "pulls"]);
+// The views only the owner reads. A member is refused before the view is built.
+const OWNER_VIEWS: ReadonlySet<string> = new Set(["members", "manager", "skills", "accounts", "usage", "pulls"]);
 
 function one(
   req: IncomingMessage, res: ServerResponse, http: CockpitHttp, method: string, head: string, place: string, zone: string,
@@ -171,6 +172,10 @@ function one(
   if (head === "members") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for members.");
     return send(res, http.headers, 200, http.members());
+  }
+  if (head === "accounts" || head === "usage") {
+    if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", `Use GET for ${head}.`);
+    return send(res, http.headers, 200, http[head]());
   }
   if (head === "recent") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for recent pages.");
