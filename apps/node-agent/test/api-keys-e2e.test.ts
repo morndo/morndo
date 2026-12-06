@@ -239,7 +239,7 @@ function anthropicTransfer(mac: MacKeys, node: { fingerprint: string; publicKey:
   });
 }
 
-function wordsOf(result: Accepted | Refused | { ok: true } | Refused): string {
+function wordsOf(result: Accepted | Refused | { ok: true }): string {
   expect(result.ok).toBe(false);
   if (result.ok) return "";
   expect(result.words).not.toContain(SAMPLE_KEY);
@@ -367,6 +367,7 @@ function watchZeros(run: () => Promise<void>): Promise<boolean> {
   const note = (view: ArrayBufferView): void => {
     if (Buffer.from(view.buffer, view.byteOffset, view.byteLength).includes(needle)) saw = true;
   };
+  // oxlint-disable-next-line typescript/unbound-method -- saved to be put back, called with its own receiver
   const origUint = Uint8Array.prototype.fill;
   const origBuffer = Buffer.prototype.fill;
   Uint8Array.prototype.fill = function (this: Uint8Array, value: number, start?: number, end?: number): Uint8Array {
@@ -391,6 +392,7 @@ function watchZeros(run: () => Promise<void>): Promise<boolean> {
 
 async function captureChannels(run: () => Promise<void>): Promise<string> {
   const chunks: string[] = [];
+  // oxlint-disable-next-line typescript/unbound-method -- saved to be put back, called with their own receivers
   const saved = { log: console.log, error: console.error, warn: console.warn, out: process.stdout.write, err: process.stderr.write };
   const take = (...args: unknown[]): void => { chunks.push(args.map(part => String(part)).join(" ")); };
   console.log = take;
