@@ -86,6 +86,33 @@ final class ApiKeySheetUITests: XCTestCase {
         XCTAssertFalse(app.secureTextFields.matching(leaks).firstMatch.exists)
     }
 
+    /// A first add asks the node to trust this Mac, then the owner confirms the node's fingerprint, then sends.
+    @MainActor func testAFirstAddAsksTheNodeToTrustThisMacThenTheOwnerConfirmsTheNodesFingerprintThenSends() async throws {
+        let (app, standin) = try await launch()
+        let opened = try await openApiKey(in: app, standin: standin)
+        let key = app.secureTextFields["accounts.add.key"]
+        XCTAssertFalse(key.exists)
+        waitShown(app.el("accounts.add.trustCommand"), contains: "morndo-node keys trust-mac \(opened.mac)")
+        try await standin.trustMac()
+        click(app.buttons["accounts.add.askAgain"], in: app)
+        waitExists(key)
+        waitShown(app.el("accounts.add.fingerprintCommand"), contains: "morndo-node keys fingerprint")
+        waitShown(app.el("accounts.add.nodeFingerprint"), contains: opened.node)
+        click(app.buttons["accounts.add.match"], in: app)
+        click(key, in: app)
+        key.typeText(sampleKey)
+        let cap = app.textFields["accounts.add.cap"]
+        click(cap, in: app)
+        cap.typeText("12")
+        click(app.el("accounts.add.termsAck"), in: app)
+        click(app.el("accounts.add.ownAccount"), in: app)
+        let send = app.buttons["accounts.add.send"]
+        waitEnabled(send, true)
+        click(send, in: app)
+        waitShown(app.el("accounts.add.failure"), contains: "This Mac is not trusted on this machine.")
+        XCTAssertFalse(((key.value as? String) ?? "").contains(sampleKey))
+    }
+
     @MainActor private func launch() async throws -> (XCUIApplication, Standin) {
         let dev = try await Pool.fresh("dev")
         let app = XCUIApplication()
