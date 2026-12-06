@@ -138,7 +138,8 @@ final class AccountsUsageTests: XCTestCase {
     }
 
     @MainActor private func text(_ words: String, in element: XCUIElement) -> XCUIElement {
-        element.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", words)).firstMatch
+        // A SwiftUI text on macOS carries its words in `value`, and a static text has no children to contain them.
+        element.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", words, words)).firstMatch
     }
 
     @MainActor private func click(_ button: XCUIElement, in app: XCUIApplication) {
