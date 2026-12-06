@@ -42,12 +42,12 @@ export type LaneState = "new" | "ok" | "warn" | "bad" | "done" | "idle" | "next"
  */
 export type AccountKind = "claude" | "codex" | "cursor" | "mistral" | "apiKey";
 /**
- * Whether a login can be used.
+ * Whether a login can be used. Unknown means the node could not determine the sign-in state.
  *
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
  * via the `definition` "AccountState".
  */
-export type AccountState = "signedIn" | "signedOut" | "retired" | "limit";
+export type AccountState = "signedIn" | "signedOut" | "retired" | "limit" | "unknown";
 /**
  * Identifier of an action recorded in history.
  *
@@ -2415,13 +2415,13 @@ export interface AccountItem {
    */
   provider: string;
   /**
-   * Other login IDs with the same known email and organization.
+   * Other login IDs with the same kind, known email and organization.
    */
   sameAs: string[];
   /**
    * Current availability of the login.
    */
-  state: "signedIn" | "signedOut" | "retired" | "limit";
+  state: "signedIn" | "signedOut" | "retired" | "limit" | "unknown";
 }
 /**
  * Meter for the cockpit.

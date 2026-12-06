@@ -25,7 +25,7 @@ pub struct AccountItem {
     pub plan: Present<String>,
     /// Current availability of the login.
     pub state: AccountState,
-    /// Other login IDs with the same known email and organization.
+    /// Other login IDs with the same kind, known email and organization.
     pub same_as: Vec<String>,
     /// Count of lanes using this login now.
     pub lanes: i64,
@@ -58,7 +58,7 @@ pub enum AccountKind {
     Unknown,
 }
 
-/// Whether a login can be used.
+/// Whether a login can be used. Unknown means the node could not determine the sign-in state.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(extend("$comment" = "cockpit-reader:enum"))]
@@ -68,6 +68,5 @@ pub enum AccountState {
     Retired,
     Limit,
     #[serde(other)]
-    #[schemars(skip)]
     Unknown,
 }

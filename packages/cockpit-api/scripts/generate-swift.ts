@@ -9,7 +9,7 @@
 //     allows null is a double Optional, `T??`: nil leaves the field alone, `.some(nil)` writes null to clear it;
 //   - a boolean property marked `cockpit-reader:default` that is not required and defaults to true (a field a later minor added) is a plain Bool,
 //     `@DefaultTrue var x: Bool`: it reads as true when an older writer sent none, and is always written;
-//   - every enum the schema marks `cockpit-reader:enum` decodes a value it does not know to `.unknown(String)`;
+//   - every enum the schema marks `cockpit-reader:enum` preserves values it does not know in a fallback case;
 //   - every union tagged by `type` or `kind` decodes by its tag; a reader union keeps `.unknown(String)` for a tag it
 //     does not know, with its envelope intact.
 
@@ -155,20 +155,21 @@ function readerEnum(name: string, shape: Shape): string {
   const cases = values.map(value => ({ value, name: escape(camel(value)) }));
   const names = new Set(cases.map(item => item.name));
   if (names.size !== cases.length) throw new Error(`${name}: two values share a Swift name`);
-  if (names.has("unknown")) throw new Error(`${name}: a value is called unknown`);
+  const fallback = names.has("unknown") ? "unrecognized" : "unknown";
+  if (names.has(fallback)) throw new Error(`${name}: a value shares the Swift fallback name`);
   const lines = [`${doc(shape.description, "    ")}    enum ${name}: Codable, Hashable, Sendable {`];
   for (const item of cases) lines.push(`        case ${item.name}`);
-  lines.push("        /// A value a newer hub sends that this reader does not know.", "        case unknown(String)", "");
+  lines.push("        /// A value a newer hub sends that this reader does not know.", `        case ${fallback}(String)`, "");
   lines.push("        init(from decoder: any Decoder) throws {");
   lines.push("            let value = try decoder.singleValueContainer().decode(String.self)");
   lines.push("            switch value {");
   for (const item of cases) lines.push(`            case ${JSON.stringify(item.value)}: self = .${item.name}`);
-  lines.push("            default: self = .unknown(value)", "            }", "        }", "");
+  lines.push(`            default: self = .${fallback}(value)`, "            }", "        }", "");
   lines.push("        func encode(to encoder: any Encoder) throws {");
   lines.push("            var container = encoder.singleValueContainer()");
   lines.push("            switch self {");
   for (const item of cases) lines.push(`            case .${item.name}: try container.encode(${JSON.stringify(item.value)})`);
-  lines.push("            case .unknown(let value): try container.encode(value)", "            }", "        }", "    }", "");
+  lines.push(`            case .${fallback}(let value): try container.encode(value)`, "            }", "        }", "    }", "");
   return lines.join("\n");
 }
 

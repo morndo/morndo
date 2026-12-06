@@ -214,7 +214,7 @@
           "type": "string"
         },
         "sameAs": {
-          "description": "Other login IDs with the same known email and organization.",
+          "description": "Other login IDs with the same kind, known email and organization.",
           "items": {
             "type": "string"
           },
@@ -255,12 +255,13 @@
     },
     "AccountState": {
       "$comment": "cockpit-reader:enum",
-      "description": "Whether a login can be used.",
+      "description": "Whether a login can be used. Unknown means the node could not determine the sign-in state.",
       "enum": [
         "signedIn",
         "signedOut",
         "retired",
-        "limit"
+        "limit",
+        "unknown"
       ],
       "type": "string"
     },

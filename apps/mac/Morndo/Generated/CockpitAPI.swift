@@ -172,7 +172,7 @@ extension Cockpit {
         @Present var plan: String?
         /// Provider name shown to the reader.
         var provider: String
-        /// Other login IDs with the same known email and organization.
+        /// Other login IDs with the same kind, known email and organization.
         var sameAs: [String]
         /// Current availability of the login.
         var state: AccountState
@@ -213,14 +213,15 @@ extension Cockpit {
         }
     }
 
-    /// Whether a login can be used.
+    /// Whether a login can be used. Unknown means the node could not determine the sign-in state.
     enum AccountState: Codable, Hashable, Sendable {
         case signedIn
         case signedOut
         case retired
         case limit
+        case unknown
         /// A value a newer hub sends that this reader does not know.
-        case unknown(String)
+        case unrecognized(String)
 
         init(from decoder: any Decoder) throws {
             let value = try decoder.singleValueContainer().decode(String.self)
@@ -229,7 +230,8 @@ extension Cockpit {
             case "signedOut": self = .signedOut
             case "retired": self = .retired
             case "limit": self = .limit
-            default: self = .unknown(value)
+            case "unknown": self = .unknown
+            default: self = .unrecognized(value)
             }
         }
 
@@ -240,7 +242,8 @@ extension Cockpit {
             case .signedOut: try container.encode("signedOut")
             case .retired: try container.encode("retired")
             case .limit: try container.encode("limit")
-            case .unknown(let value): try container.encode(value)
+            case .unknown: try container.encode("unknown")
+            case .unrecognized(let value): try container.encode(value)
             }
         }
     }
