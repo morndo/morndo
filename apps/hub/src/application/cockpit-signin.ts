@@ -56,6 +56,15 @@ export async function runSignIn(
   let result: Awaited<ReturnType<SignInService["start"]>>;
   switch (command.type) {
     case "account.signIn.start": {
+      // Codex is not a card runtime, so checkTarget refuses it. The passkey check stays inside start, ahead of the node.
+      // The command has no create field. Claude and Codex ask the node which names it reports and create a home only
+      // for a name that is not among them. Cursor keeps its one login, so it never creates a home.
+      if (command.runtime === "codex" || command.runtime === "claude") {
+        result = await service.start(who, {
+          node: command.node, runtime: command.runtime, account: command.account, create: "unreported",
+        });
+        break;
+      }
       const target = checkTarget(command);
       if (!target.ok) return signInProblem(target.problem);
       result = await service.start(who, { ...target.target, create: false });

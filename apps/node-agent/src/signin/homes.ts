@@ -2,7 +2,8 @@ import { execFile } from "node:child_process";
 import { chmodSync, lstatSync, mkdirSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { SIGNIN_ACCOUNT, type SignInRuntime } from "@morndo/domain";
+import { SIGNIN_ACCOUNT } from "@morndo/domain";
+import type { LoginRuntime } from "./recipes.ts";
 
 const exec = promisify(execFile);
 
@@ -20,11 +21,20 @@ export class AccountHomes {
     this.claudePool = o.claudePool;
   }
 
-  resolve(runtime: SignInRuntime, account: string, create: boolean): ResolveOk | ResolveErr {
+  resolve(runtime: LoginRuntime, account: string, create: boolean): ResolveOk | ResolveErr {
     if (account === "main" && create) return { code: "bad_args", message: "bad_account" };
     if (runtime === "cursor") {
       if (account !== "main") return { code: "not_allowed", message: "cursor_main_only" };
       return { claudeConfigDir: null, accountHome: this.home, createdHome: false };
+    }
+    if (runtime === "codex") {
+      if (account === "main") return { claudeConfigDir: null, accountHome: join(this.home, ".codex"), createdHome: false };
+      const dir = join(this.home, ".codex-accounts", account);
+      if (existsLink(dir)) return { code: "not_allowed", message: "bad_home" };
+      const there = dirExists(dir);
+      if (!there && !create) return { code: "not_allowed", message: "no_account" };
+      if (there && create) return { code: "not_allowed", message: "exists" };
+      return { claudeConfigDir: null, accountHome: dir, createdHome: false };
     }
     if (account === "main") return { claudeConfigDir: null, accountHome: join(this.home, ".claude"), createdHome: false };
     const dir = join(this.home, ".claude-accounts", account);
@@ -35,7 +45,7 @@ export class AccountHomes {
     return { claudeConfigDir: dir, accountHome: dir, createdHome: false };
   }
 
-  async ensure(runtime: SignInRuntime, account: string, create: boolean): Promise<ResolveOk | ResolveErr> {
+  async ensure(runtime: LoginRuntime, account: string, create: boolean): Promise<ResolveOk | ResolveErr> {
     const r = this.resolve(runtime, account, create);
     if ("code" in r) return r;
     let createdHome = false;
@@ -47,7 +57,12 @@ export class AccountHomes {
         createdHome = true;
       }
     }
+    if (create && account !== "main" && runtime === "codex" && !dirExists(r.accountHome)) {
+      mkdirSync(r.accountHome, { recursive: true });
+      createdHome = true;
+    }
     if (runtime === "claude" && account !== "main" && r.claudeConfigDir) chmodSync(r.claudeConfigDir, 0o700);
+    if (runtime === "codex" && account !== "main") chmodSync(r.accountHome, 0o700);
     return { ...r, createdHome };
   }
 

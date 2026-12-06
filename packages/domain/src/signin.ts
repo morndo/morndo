@@ -4,7 +4,8 @@
 //
 // Terms
 // - Target: one account of one runtime on one node.
-// - Account: "main" is the CLI's default home; any other name is a home of its own (Claude: ~/.claude-accounts/<name>).
+// - Account: "main" is the CLI's default home; any other name is a home of its own
+//   (Claude: ~/.claude-accounts/<name>, Codex: ~/.codex-accounts/<name>, Codex main: ~/.codex).
 // - Sign-in: one attempt to sign a Target in. The node's runner owns its real state; the hub keeps a copy.
 //
 // Invariants
@@ -31,7 +32,7 @@ const NODE = /^[a-z0-9-]{1,32}$/;    // the fleet's node names (protocol NODE_NA
 export type SignInTarget = { node: string; runtime: SignInRuntime; account: string };
 export type SignInPhase = "waiting" | "checking" | "done" | "failed" | "expired" | "cancelled";
 export const LIVE_PHASES: ReadonlySet<SignInPhase> = new Set<SignInPhase>(["waiting", "checking"]);
-export type SignInIdentity = { email: string; plan: string | null };
+export type SignInIdentity = { email: string | null; plan: string | null };
 
 export type SignIn = {
   id: string;
@@ -72,9 +73,13 @@ const HOSTS: Record<SignInRuntime, (host: string) => boolean> = {
 
 // https, a host of letters, digits, dots and dashes (so no user info, no other scheme), an optional port, then the path.
 const HTTPS = /^https:\/\/([A-Za-z0-9.-]{1,253})(?::\d{1,5})?(?:[/?#]|$)/;
-export function linkAllowed(runtime: SignInRuntime, link: string): boolean {
+export function linkAllowed(runtime: SignInRuntime | "codex", link: string): boolean {
   const m = HTTPS.exec(link);
-  return m !== null && !/\s/.test(link) && HOSTS[runtime](m[1]!.toLowerCase());
+  if (m === null || /\s/.test(link)) return false;
+  const host = m[1]!.toLowerCase();
+  // The device login's own page (`codex login --device-auth` prints https://auth.openai.com/codex/device).
+  if (runtime === "codex") return host === "auth.openai.com";
+  return HOSTS[runtime](host);
 }
 
 export const acceptsCode = (s: SignIn, now: number): boolean =>
@@ -94,6 +99,11 @@ export function cardTitle(t: SignInTarget, create: boolean): string {
 
 const PROBLEM_WORDS: Record<string, string> = {
   already_signed_in: "Cursor is already signed in on this node. Signing in again would sign it out if it isn't finished, so it isn't started.",
+  codex_already_signed_in: "Codex is already signed in on this node. Signing in again would replace its login, so it isn't started.",
+  codex_version: "This node is on an older version and cannot sign Codex in.",
+  exists: "That name is already a login on this node.",
+  no_account: "That node does not have a login by that name.",
+  bad_home: "That login's home cannot be used.",
   node_lost: "The node lost this sign-in (it restarted). Try again.",
   no_session: "The node lost this sign-in (it restarted). Try again.",
   node_offline: "The node can't be reached right now.",

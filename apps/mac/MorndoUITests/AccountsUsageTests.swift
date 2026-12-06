@@ -84,6 +84,29 @@ final class AccountsUsageTests: XCTestCase {
         waitText(app.el("clisignin.target"), contains: "Claude field-kit on kite-bay")
     }
 
+    /// Add account picks a kind and a node and starts that login's sign-in.
+    @MainActor func testAddAccountPicksAKindAndANodeAndStartsThatLoginsSignIn() async throws {
+        let app = try await launch()
+        addNorthWind(in: app)
+        let target = app.el("clisignin.target")
+        for value in ["Codex", "north-wind", "finch-bay"] {
+            waitText(target, contains: value)
+        }
+    }
+
+    /// A login added from the Mac shows on the Accounts page once it is signed in.
+    @MainActor func testALoginAddedFromTheMacShowsOnTheAccountsPageOnceItIsSignedIn() async throws {
+        let app = try await launch()
+        addNorthWind(in: app)
+        waitText(app.el("clisignin.words"), contains: "Signed in", timeout: 15)
+        click(app.el("clisignin.close"), in: app)
+        waitGone(app.el("clisignin.sheet"))
+        let added = row("finch-bay/codex/north-wind", in: app.el("accounts.group.codex"))
+        for value in ["north-wind", "finch-bay", "north-wind@example.com", "Plus", "Signed in"] {
+            waitExists(text(value, in: added), timeout: 15)
+        }
+    }
+
     @MainActor func testBothLoginsNameTheOtherLoginOfTheirSubscription() async throws {
         let app = try await launch()
         openAccountsFromSettings(app)
@@ -116,6 +139,29 @@ final class AccountsUsageTests: XCTestCase {
         let usage = app.buttons["sidebar.usage"]
         waitExists(usage, timeout: 20)
         usage.click()
+    }
+
+    /// Opens Add account, picks ChatGPT Codex on finch-bay, names it north-wind, and starts that sign-in.
+    /// Labels and values are both read: a SwiftUI text on macOS carries its words in `value`.
+    @MainActor private func addNorthWind(in app: XCUIApplication) {
+        openAccountsFromSettings(app)
+        let add = app.buttons["accounts.add"]
+        waitText(add, contains: "Add account")
+        click(add, in: app)
+        waitExists(app.el("accounts.add.sheet"))
+        for kind in [("claude", "Claude plan"), ("codex", "ChatGPT Codex"), ("cursor", "Cursor")] {
+            waitText(app.el("accounts.add.kind.\(kind.0)"), contains: kind.1)
+        }
+        click(app.el("accounts.add.kind.codex"), in: app)
+        let node = app.el("accounts.add.node.finch-bay")
+        waitText(node, contains: "finch-bay")
+        click(node, in: app)
+        let name = app.textFields["accounts.add.name"]
+        waitExists(name)
+        name.click()
+        name.typeText("north-wind")
+        click(app.buttons["accounts.add.start"], in: app)
+        waitExists(app.el("clisignin.sheet"))
     }
 
     @MainActor private func openAccountsFromSettings(_ app: XCUIApplication) {

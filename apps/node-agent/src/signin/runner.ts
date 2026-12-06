@@ -3,7 +3,7 @@ import { chmodSync, existsSync, lstatSync, readFileSync, rmSync, statSync } from
 import { join } from "node:path";
 import { promisify } from "node:util";
 import {
-  SIGNIN_ACCOUNT, SIGNIN_TTL_MS, linkAllowed, type SignInIdentity, type SignInPhase, type SignInRuntime,
+  SIGNIN_ACCOUNT, SIGNIN_TTL_MS, linkAllowed, type SignInIdentity, type SignInPhase,
 } from "@morndo/domain";
 import { Decrypter, generateX25519Identity, identityToRecipient } from "age-encryption";
 import { SIGNIN_ACCOUNTS_MAX, type OpArgs, type OpResult } from "@morndo/protocol";
@@ -11,7 +11,7 @@ import { fail, ok, type Outcome } from "../ops/executor.ts";
 import { codexAccounts, mistralAccounts } from "./account-probes.ts";
 import type { AccountHomes } from "./homes.ts";
 import { keyPoolAccounts } from "./key-pool-accounts.ts";
-import { RECIPES, sessionCommand } from "./recipes.ts";
+import { RECIPES, recipeFor, sessionCommand, type LoginRuntime } from "./recipes.ts";
 import type { SignInTerminal } from "./terminal.ts";
 
 const run = promisify(execFile);
@@ -29,7 +29,7 @@ type Bins = { claude: string; cursor: string; codex?: string | null; vibe?: stri
 
 type Session = {
   id: string;
-  runtime: SignInRuntime;
+  runtime: LoginRuntime;
   account: string;
   create: boolean;
   createdHome: boolean;
@@ -37,6 +37,7 @@ type Session = {
   credentialsPath: string;
   phase: SignInPhase;
   link: string;
+  userCode: string | null;
   needsCode: boolean;
   recipient: string | null;
   expiresAt: number;
@@ -46,7 +47,20 @@ type Session = {
   sentCode: boolean;
 };
 
-const targetSlotKey = (runtime: SignInRuntime, account: string): string => `${runtime}\0${account}`;
+const targetSlotKey = (runtime: LoginRuntime, account: string): string => `${runtime}\0${account}`;
+
+// The device login colours its link and its code. A function, not a regular expression with control characters.
+function visible(screen: string): string {
+  let out = "";
+  for (let i = 0; i < screen.length; i++) {
+    if (screen.charCodeAt(i) === 0x1b && screen[i + 1] === "[") {
+      const end = screen.indexOf("m", i + 2);
+      if (end !== -1) { i = end; continue; }
+    }
+    out += screen[i];
+  }
+  return out;
+}
 
 const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
 
@@ -78,7 +92,7 @@ export class SignInRunner {
   readonly #homes: AccountHomes;
   readonly #bins: Bins;
   readonly #now: () => number;
-  readonly #recordCreatedHome: ((row: { runtime: SignInRuntime; account: string }) => void) | null;
+  readonly #recordCreatedHome: ((row: { runtime: "claude" | "codex"; account: string }) => void) | null;
   readonly #onClaudeMainSignedIn: (() => void) | undefined;
   readonly #sessions = new Map<string, Session>();
   readonly #pendingTargets = new Set<string>();
@@ -88,7 +102,7 @@ export class SignInRunner {
     homes: AccountHomes;
     bins: Bins;
     now: () => number;
-    recordCreatedHome?: (row: { runtime: SignInRuntime; account: string }) => void;
+    recordCreatedHome?: (row: { runtime: "claude" | "codex"; account: string }) => void;
     onClaudeMainSignedIn?: () => void;
   }) {
     this.#terminal = o.terminal;
@@ -135,6 +149,15 @@ export class SignInRunner {
         if (signedIn === "ok") return fail("not_allowed", "already_signed_in");
         if (signedIn !== "missing") return fail("not_allowed", "cursor_status_unknown");
       }
+      if (a.runtime === "codex" && !this.#bins.codex) return fail("not_allowed", "codex_missing");
+      if (a.runtime === "codex" && a.account === "main") {
+        const rows = await codexAccounts(this.#bins.codex, this.#homes);
+        const main = rows.find(row => row.name === "main");
+        if (main?.signedIn === "ok") return fail("not_allowed", "codex_already_signed_in");
+      }
+
+      const recipe = recipeFor(a.runtime);
+      if (!recipe) return fail("not_allowed", "bad_runtime");
 
       const resolved = await this.#homes.ensure(a.runtime, a.account, a.create);
       if ("code" in resolved) return fail(resolved.code, resolved.message);
@@ -143,9 +166,13 @@ export class SignInRunner {
         try { statSync(resolved.claudeConfigDir); } catch { return fail("not_allowed", "no_account"); }
       }
 
-      const recipe = RECIPES[a.runtime];
       const argv = recipe.argv(this.#bins);
-      const cmd = sessionCommand(this.#homes.home, argv[0]!, argv.slice(1), recipe.extraEnv(this.#homes.home, resolved.claudeConfigDir));
+      if (!argv[0]) {
+        await this.#abortStart(a.id, a.runtime, a.account, resolved);
+        return fail("internal", "could not start sign-in terminal");
+      }
+      const accountDir = a.runtime === "codex" ? resolved.accountHome : resolved.claudeConfigDir;
+      const cmd = sessionCommand(this.#homes.home, argv[0], argv.slice(1), recipe.extraEnv(this.#homes.home, accountDir));
 
       try { await this.#terminal.open(a.id, cmd); }
       catch {
@@ -164,9 +191,12 @@ export class SignInRunner {
         return fail(linkOut.code, linkOut.message);
       }
 
-      if (resolved.createdHome && this.#recordCreatedHome) this.#recordCreatedHome({ runtime: a.runtime, account: a.account });
+      if (resolved.createdHome && this.#recordCreatedHome && (a.runtime === "claude" || a.runtime === "codex")) {
+        this.#recordCreatedHome({ runtime: a.runtime, account: a.account });
+      }
 
       const needsCode = recipe.codePrompt !== null && recipe.codePrompt.test(linkOut.screen);
+      const userCode = recipe.userCode?.exec(linkOut.screen)?.[1] ?? null;
       let recipient: string | null = null;
       let ageIdentity: AgeIdentity | null = null;
       if (needsCode) {
@@ -176,7 +206,9 @@ export class SignInRunner {
 
       const credentialsPath = a.runtime === "claude"
         ? join(resolved.accountHome, ".credentials.json")
-        : join(this.#homes.home, ".config", "cursor", "auth.json");
+        : a.runtime === "codex"
+          ? join(resolved.accountHome, "auth.json")
+          : join(this.#homes.home, ".config", "cursor", "auth.json");
 
       const session: Session = {
         id: a.id,
@@ -188,6 +220,7 @@ export class SignInRunner {
         credentialsPath,
         phase: "waiting",
         link: linkOut.link,
+        userCode,
         needsCode,
         recipient,
         expiresAt: this.#now() + SIGNIN_TTL_MS,
@@ -301,7 +334,7 @@ export class SignInRunner {
       this.#maybeRemoveCreatedHome(s.runtime, s.account, s.createdHome, "failed");
       return;
     }
-    if (s.runtime === "claude") {
+    if (s.runtime === "claude" || s.runtime === "codex") {
       try {
         let mode = statSync(s.credentialsPath).mode & 0o777;
         if (mode !== 0o600) {
@@ -347,16 +380,17 @@ export class SignInRunner {
     }
   }
 
-  #maybeRemoveCreatedHome(runtime: SignInRuntime, account: string, createdHome: boolean, phase: SignInPhase): void {
-    if (!createdHome || runtime !== "claude" || account === "main") return;
-    if (phase === "done") return;
+  #maybeRemoveCreatedHome(runtime: LoginRuntime, account: string, createdHome: boolean, phase: SignInPhase): void {
+    if (!createdHome || account === "main" || phase === "done") return;
+    if (runtime !== "claude" && runtime !== "codex") return;
     if (!SIGNIN_ACCOUNT.test(account)) return;
-    const root = join(this.#homes.home, ".claude-accounts");
-    const dir = join(root, account);
+    const root = runtime === "codex" ? ".codex-accounts" : ".claude-accounts";
+    const kept = runtime === "codex" ? "auth.json" : ".credentials.json";
+    const dir = join(this.#homes.home, root, account);
     try {
       const st = lstatSync(dir);
       if (st.isSymbolicLink() || !st.isDirectory()) return;
-      if (existsSync(join(dir, ".credentials.json"))) return;
+      if (existsSync(join(dir, kept))) return;
       rmSync(dir, { recursive: true, force: true });
     } catch { /* leave anything else alone */ }
   }
@@ -388,7 +422,7 @@ export class SignInRunner {
     return n;
   }
 
-  #busyTarget(runtime: SignInRuntime, account: string): boolean {
+  #busyTarget(runtime: LoginRuntime, account: string): boolean {
     if (this.#pendingTargets.has(targetSlotKey(runtime, account))) return true;
     for (const s of this.#sessions.values()) {
       if (this.#isLive(s) && s.runtime === runtime && s.account === account) return true;
@@ -397,19 +431,19 @@ export class SignInRunner {
   }
 
   #startView(s: Session): OpResult["signin.start"] {
-    return { link: s.link, userCode: null, needsCode: s.needsCode, recipient: s.recipient, expiresAt: s.expiresAt };
+    return { link: s.link, userCode: s.userCode, needsCode: s.needsCode, recipient: s.recipient, expiresAt: s.expiresAt };
   }
 
   #statusView(s: Session): OpResult["signin.status"] {
     return { phase: s.phase, identity: s.identity, problem: s.problem };
   }
 
-  async #abortStart(id: string, runtime: SignInRuntime, account: string, resolved: { createdHome: boolean }): Promise<void> {
+  async #abortStart(id: string, runtime: LoginRuntime, account: string, resolved: { createdHome: boolean }): Promise<void> {
     try { await this.#terminal.close(id); } catch { /* session may be gone */ }
     this.#maybeRemoveCreatedHome(runtime, account, resolved.createdHome, "failed");
   }
 
-  async #waitForLink(id: string, runtime: SignInRuntime, pattern: RegExp):
+  async #waitForLink(id: string, runtime: LoginRuntime, pattern: RegExp):
     Promise<{ ok: true; link: string; screen: string } | { ok: false; code: "timeout" | "internal"; message: string }> {
     const end = this.#now() + LINK_WAIT_MS;
     while (this.#now() < end) {
@@ -417,7 +451,7 @@ export class SignInRunner {
       try { ex = await this.#terminal.exit(id); }
       catch { await sleep(POLL_MS); continue; }
       if (ex.dead) return { ok: false, code: "timeout", message: "no_link" };
-      const screen = await this.#terminal.screen(id);
+      const screen = visible(await this.#terminal.screen(id));
       const m = pattern.exec(screen);
       if (m) {
         const link = m[0]!;
@@ -430,7 +464,16 @@ export class SignInRunner {
   }
 
   async #loginIdentity(s: Session): Promise<SignInIdentity | null> {
-    return s.runtime === "claude" ? this.#claudeIdentity(s.claudeConfigDir) : this.#cursorIdentity();
+    if (s.runtime === "claude") return this.#claudeIdentity(s.claudeConfigDir);
+    if (s.runtime === "codex") return this.#codexIdentity(s.account);
+    return this.#cursorIdentity();
+  }
+
+  async #codexIdentity(account: string): Promise<SignInIdentity | null> {
+    const rows = await codexAccounts(this.#bins.codex, this.#homes);
+    const row = rows.find(r => r.name === account && !("kind" in r));
+    if (!row || row.signedIn !== "ok") return null;
+    return { email: row.email, plan: row.plan };
   }
 
   async #claudeIdentity(claudeConfigDir: string | null): Promise<SignInIdentity | null> {

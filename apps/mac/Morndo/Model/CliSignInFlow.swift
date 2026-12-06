@@ -13,10 +13,12 @@ final class CliSignInFlow {
     @ObservationIgnored private let sleep: @Sendable (Duration) async throws -> Void
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private let onSignedIn: @MainActor () -> Void
+    /// What the sheet says once the hub reports the sign-in done. Adding a login says "Signed in."; a direction keeps the longer line.
+    @ObservationIgnored private let signedInWords: String
 
     /// The latest state the hub gave.
     private(set) var state: Cockpit.SignInState?
-    /// What the sheet says besides the link: a refusal, a problem, or "Signed in. Send it again.".
+    /// What the sheet says besides the link: a refusal, a problem, or that the login is signed in.
     private(set) var words: String?
     /// Whether the flow has ended (signed in, cancelled, failed, expired, or refused to start).
     private(set) var finished = false
@@ -40,6 +42,7 @@ final class CliSignInFlow {
         openLink: @escaping @MainActor (URL) -> Void,
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         now: @escaping () -> Date = { Date() },
+        signedInWords: String = "Signed in. Send it again.",
         onSignedIn: @escaping @MainActor () -> Void = {}
     ) {
         self.hub = hub
@@ -47,6 +50,7 @@ final class CliSignInFlow {
         self.openLink = openLink
         self.sleep = sleep
         self.now = now
+        self.signedInWords = signedInWords
         self.onSignedIn = onSignedIn
     }
 
@@ -61,6 +65,7 @@ final class CliSignInFlow {
         switch target.runtime {
         case "claude": return target.account == "main" ? "Claude (main) on \(target.node)" : "Claude \(target.account) on \(target.node)"
         case "cursor": return "Cursor on \(target.node)"
+        case "codex": return "ChatGPT Codex \(target.account) on \(target.node)"
         default: return "\(target.runtime) on \(target.node)"
         }
     }
@@ -227,7 +232,7 @@ final class CliSignInFlow {
         }
         switch next.phase {
         case .done:
-            words = "Signed in. Send it again."
+            words = signedInWords
             finished = true
             onSignedIn()
         case .failed, .expired:

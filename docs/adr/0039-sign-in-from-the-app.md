@@ -33,7 +33,11 @@ Facts that shape the decision, each checked on 2026-11-02 against the CLIs in us
    code) from the screen. No command line crosses the fleet (FL14): each runtime's command is fixed in the node's recipe.
 2. **Accounts.** "main" is the CLI's default home. Any other name is a home of its own: for Claude
    `~/.claude-accounts/<name>`, the folder the pool already uses, created with `claude-pool add` when that tool is there.
-   Cursor signs in its main login only. Codex is left for a later change (no node runs it yet).
+   Cursor signs in its main login only. Codex signs in with `codex login --device-auth` into `CODEX_HOME`: `~/.codex`
+   for main, `~/.codex-accounts/<name>` for any other name. The CLI prints the verification page and a one-time code;
+   the person enters the code on that page, so nothing is sealed back. A named home is created only when the node does
+   not already report that name, so an expired login can be signed in again. While Codex main reads signed in, the node
+   refuses another sign-in of it. (Codex amended 2026-12-06.)
 3. **Logins stay the CLI's own** (ADR-0001, 0018, 0029). Morndo never reads, copies or stores a token; the CLI writes its
    login into the account's home. Before a sign-in the runner sets a named home to 0700; after it, the login file must be
    0600, or the sign-in ends failed. API keys keep using the vault (ADR-0018); a subscription login is never put there,
