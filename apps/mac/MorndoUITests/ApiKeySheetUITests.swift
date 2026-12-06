@@ -6,13 +6,11 @@ final class ApiKeySheetUITests: XCTestCase {
     private let sampleKey = "sk-sample-0000aaaa1111"
     /// Each launch keeps its pins and keys in a defaults suite of its own: `--reset-state` keeps a node's pin, as it
     /// keeps every other trust the app has recorded, so one test's confirmed node would skip the next test's first add.
+    /// The runner cannot remove the app's defaults; apps/mac/scripts/ui-test.sh removes these suites after the run.
     private var suite = ""
 
     override func setUp() { continueAfterFailure = false }
-    override func tearDown() async throws {
-        await MainActor.run { quitTheApp() }
-        if !suite.isEmpty { UserDefaults.standard.removePersistentDomain(forName: suite) }
-    }
+    override func tearDown() async throws { await MainActor.run { quitTheApp() } }
 
     /// Add account shows both fingerprints and the trust-mac command, and sends only after terms, own account and a cap.
     @MainActor func testAddAccountShowsBothFingerprintsAndTheTrustMacCommandAndSendsOnlyAfterTermsOwnAccountAndACap() async throws {
