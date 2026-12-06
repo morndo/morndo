@@ -1,6 +1,6 @@
 import Foundation
 
-/// Where the window is. Pages the Mac app does not draw yet are named all the same, so a link to one is not lost.
+/// Where the window is. A target kind this app does not draw yet is `elsewhere`, so a link to it is not lost.
 enum Page: Hashable, Sendable {
     case brief
     case decide
@@ -9,6 +9,10 @@ enum Page: Hashable, Sendable {
     case skills
     case manager
     case settings
+    /// Subscriptions and API keys (`/usage`).
+    case usage
+    /// The logins on each node (`/accounts`).
+    case accounts
     case topic(Cockpit.TopicId)
     case lane(Cockpit.LaneId)
     /// A target kind this app does not open yet: its kind and id, for the "open in the web app" note.
@@ -26,6 +30,9 @@ enum Page: Hashable, Sendable {
         case .skills: self = .skills
         case .manager: self = .manager
         case .settings: self = .settings
+        // The contract's target list does not name these pages yet, so a link arrives as a kind this reader does not know.
+        case .unknown("usage"): self = .usage
+        case .unknown("accounts"): self = .accounts
         default: self = .elsewhere(kind: target.kind.name, id: id)
         }
     }
@@ -45,7 +52,8 @@ enum Page: Hashable, Sendable {
         case .settings: return place("general", .settings)
         case .topic(let id): return place("topic:\(id)", .topic, id.rawValue)
         case .lane(let id): return place("lane:\(id)", .lane, id.rawValue)
-        case .elsewhere: return place("general", .brief)
+        // No target kind for these pages yet, so the chat stays on the general thread.
+        case .usage, .accounts, .elsewhere: return place("general", .brief)
         }
     }
 
@@ -59,6 +67,8 @@ enum Page: Hashable, Sendable {
         case .skills: "Skills"
         case .manager: "Manager"
         case .settings: "Settings"
+        case .usage: "Usage"
+        case .accounts: "Accounts"
         case .topic(let id): id.rawValue
         case .lane(let id): id.rawValue
         case .elsewhere(let kind, _): kind.capitalized
