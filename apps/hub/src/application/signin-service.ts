@@ -55,7 +55,10 @@ function hubExpiresAt(startedAt: number): number {
   return startedAt + SIGNIN_TTL_MS + SIGNIN_HUB_GRACE_MS;
 }
 
-const sweepWants = (row: AccountRow): boolean => row.signedIn === "missing" && !row.retired && row.name !== "main";
+function sweepWants(runtime: SignInTarget["runtime"], row: AccountRow): boolean {
+  if (row.signedIn !== "missing" || row.retired) return false;
+  return runtime === "cursor" ? row.name === "main" : row.name !== "main";
+}
 const UNSUPPORTED_ACCOUNT_READ = new Set<OpError["code"]>(["bad_args", "unknown_op", "not_allowed", "unavailable", "rejected"]);
 
 export class SignInService {
@@ -249,7 +252,7 @@ export class SignInService {
               this.#settleCard(id);
               continue;
             }
-            if (runtime === "claude" && sweepWants(row) && !this.#cards.has(id)) {
+            if (sweepWants(runtime, row) && !this.#cards.has(id)) {
               this.#settled.delete(id);
               this.#cards.set(id, { id, target, create: false, why: null, askedAt: this.#now() });
             }
