@@ -5,10 +5,10 @@ import {
   loadFixtures, validCommentSelection, type CommentCommand, type CommentPageView,
 } from "@morndo/cockpit-api";
 import type {
-  AccessView, Actor, ApiError, Ask, Attachment, BriefView, Command, CommandResult, CommentPage, CommentView, CommentsView, DailyLimit,
+  AccessView, AccountItem, Actor, ApiError, Ask, Attachment, BriefView, Command, CommandResult, CommentPage, CommentView, CommentsView, DailyLimit,
   DecisionQueueView, DecisionView, DraftsView, Event, Forecast, GoalChange, GuardrailChange, HistoryEntry, HistoryPage, LabelKind, LaneAct,
   LaneSession, LaneView, MadeRecordView, ManagerView, MeasuredValue, MembersView, Message, MessageAudience, ModelId, ModelsView, OvernightAction, PullsView, Receipt,
-  RecentView, Report, SearchView, SessionEngine, SessionState, SettingsView, SidebarView, SkillsView, SpotCheck, Target, Theme, ThemePatch, ThreadView,
+  RecentView, Report, SearchView, SessionEngine, SessionState, SettingsView, SignInState, SidebarView, SkillsView, SpotCheck, Target, Theme, ThemePatch, ThreadView,
   InvitationLink, TopicView, UsageView, WorkspaceView,
 } from "@morndo/cockpit-api";
 import { artwork } from "./artwork.ts";
@@ -278,6 +278,10 @@ export class World {
   private readonly reportRules = new Map<string, { weeks: number; rrule: string; text: string; time: string }>();
   private readonly memberDates = new Map<string, { invitedAt: string; joinedAt: string | null }>();
   private approvalSerial = 0;
+  private readonly cliSignIns = new Map<string, SignInState>();
+  private readonly addedAccounts: AccountItem[] = [];
+  private readonly signedInIds = new Set<string>();
+  private signInSerial = 0;
   private serial = 0;
   private messageSerial = 0;
   private now = DEMO_AT;
@@ -451,7 +455,8 @@ export class World {
         return { ...this.workspace, me: this.withInvitations(viewer), workspace: { ...this.workspace.workspace, theme: prefs.theme }, chatMode: prefs.chatMode, layout: prefs.layout };
       }
       case "SidebarView": return this.sidebar(viewer);
-      case "AccountsView": this.requireOwner(viewer); return accountFixture(this.usage);
+      case "AccountsView": this.requireOwner(viewer); return this.accountsView();
+      case "SignInState": return this.signInState(key, viewer);
       case "UsageView": this.requireOwner(viewer); return this.usage;
       case "BriefView": return this.brief(viewer);
       case "Artwork": return artwork(Number(query.get("index") ?? this.briefBase.artwork.index));
@@ -590,11 +595,9 @@ export class World {
       case "pull.hold": return this.hold(command.pullId, viewer);
       case "pull.unhold": return this.unhold(command.pullId, viewer);
       case "connection.connect": return this.connect(command.connectionId, viewer);
-      case "account.signIn.start":
-      case "account.signIn.code":
-      case "account.signIn.cancel":
-        this.requireOwner(viewer);
-        throw new Problem("notFound", "This hub has no sign-in service.");
+      case "account.signIn.start": return this.startCliSignIn(command, viewer);
+      case "account.signIn.code": return this.codeCliSignIn(command, viewer);
+      case "account.signIn.cancel": return this.cancelCliSignIn(command, viewer);
       case "module.switch": this.requireOwner(viewer); return done([{ type: "module.changed", moduleId: command.moduleId }]);
       case "handover.confirm": return this.confirm(command.laneId, viewer);
     }
@@ -790,6 +793,96 @@ export class World {
 
   private requireOwner(viewer: Actor): void {
     if (viewer.id !== this.owner.id) throw new Problem("forbidden", "Only the workspace owner can do that.");
+  }
+
+  private accountsView() {
+    const view = accountFixture(this.usage);
+    for (const account of view.accounts) {
+      if (this.signedInIds.has(account.id)) account.state = "signedIn";
+    }
+    const known = new Set(view.accounts.map(account => account.id));
+    for (const account of this.addedAccounts) {
+      if (!known.has(account.id)) view.accounts.push(account);
+    }
+    return view;
+  }
+
+  private signInState(id: string, viewer: Actor): SignInState {
+    this.requireOwner(viewer);
+    const state = this.cliSignIns.get(id);
+    if (!state) throw missing("sign-in");
+    if (state.phase === "waiting" || state.phase === "checking") this.finishCliSignIn(state);
+    return this.signInView(state);
+  }
+
+  private startCliSignIn(command: Extract<Command, { type: "account.signIn.start" }>, viewer: Actor): Effect {
+    this.requireOwner(viewer);
+    const id = `si-standin-${++this.signInSerial}`;
+    const codex = command.runtime === "codex";
+    const cursor = command.runtime === "cursor";
+    const state: SignInState = {
+      id,
+      account: command.account,
+      node: command.node,
+      runtime: command.runtime,
+      phase: "waiting",
+      link: codex
+        ? "https://auth.openai.com/codex/device"
+        : cursor
+          ? "https://cursor.com/loginDeepControl?challenge=sample"
+          : "https://claude.com/cai/oauth/authorize?code=true&state=sample",
+      userCode: codex ? "WIND-4CODE" : null,
+      needsCode: !codex && !cursor,
+      recipient: !codex && !cursor ? `age1${"q".repeat(58)}` : null,
+      problem: null,
+      expiresAt: "2026-11-16T18:00:00.000Z",
+    };
+    this.cliSignIns.set(id, state);
+    return { ...done(), signIn: this.signInView(state) };
+  }
+
+  private codeCliSignIn(command: Extract<Command, { type: "account.signIn.code" }>, viewer: Actor): Effect {
+    this.requireOwner(viewer);
+    const state = this.cliSignIns.get(command.signInId);
+    if (!state) throw missing("sign-in");
+    if (state.phase === "waiting") state.phase = "checking";
+    return { ...done(), signIn: this.signInView(state) };
+  }
+
+  private cancelCliSignIn(command: Extract<Command, { type: "account.signIn.cancel" }>, viewer: Actor): Effect {
+    this.requireOwner(viewer);
+    const state = this.cliSignIns.get(command.signInId);
+    if (!state) throw missing("sign-in");
+    if (state.phase === "waiting" || state.phase === "checking") state.phase = "cancelled";
+    return { ...done(), signIn: this.signInView(state) };
+  }
+
+  private finishCliSignIn(state: SignInState): void {
+    state.phase = "done";
+    const runtime = state.runtime;
+    if (runtime !== "claude" && runtime !== "codex" && runtime !== "cursor") return;
+    const id = `${state.node}/${runtime}/${state.account}`;
+    this.signedInIds.add(id);
+    if (this.addedAccounts.some(account => account.id === id)) return;
+    this.addedAccounts.push({
+      id,
+      kind: runtime,
+      provider: runtime === "claude" ? "Anthropic" : runtime === "codex" ? "OpenAI" : "Cursor",
+      name: state.account,
+      node: state.node,
+      email: `${state.account}@example.com`,
+      org: null,
+      plan: runtime === "codex" ? "Plus" : "Pro",
+      sameAs: [],
+      lanes: 0,
+      meters: [],
+      state: "signedIn",
+    });
+  }
+
+  private signInView(state: SignInState): SignInState {
+    if (state.phase === "waiting") return { ...state };
+    return { ...state, link: null, userCode: null };
   }
 
   private accessEntry(id: string, viewer: Actor) {
