@@ -9,6 +9,7 @@ import { openAgentDb, type AgentDb } from "../src/db/open.ts";
 import type { Reply } from "../src/ops/executor.ts";
 import type { LaneWaits } from "../src/ops/lane-ops.ts";
 import type { GuardInput } from "../src/ops/pane-ops.ts";
+import type { Logger } from "../src/log.ts";
 import { createOpsRuntime, type OpsRuntime } from "../src/ops/runtime.ts";
 import { agentPaths, type AgentPaths } from "../src/paths.ts";
 import type { TestHooks } from "../src/test-hooks.ts";
@@ -23,7 +24,7 @@ export type Harness = OpsRuntime & {
 };
 
 export function opsHarness(o: { home: string; socket: string; node?: string; policy?: Partial<Policy>; guard?: (g: GuardInput) => boolean; hooks?: TestHooks;
-  lock?: (path: string, waitS: number) => PaneLock; room?: () => number; emitDelivery?: (d: Delivery) => void; laneWaits?: Partial<LaneWaits> }): Harness {
+  lock?: (path: string, waitS: number) => PaneLock; room?: () => number; emitDelivery?: (d: Delivery) => void; laneWaits?: Partial<LaneWaits>; log?: Logger }): Harness {
   const paths = agentPaths(o.home);
   const config: AgentConfig = {
     node: o.node ?? "pc", fleetUrl: "ws://127.0.0.1:9/agent", fleetKey: "AA==", keyPath: paths.keyPath, dbPath: paths.dbPath,
@@ -31,7 +32,7 @@ export function opsHarness(o: { home: string; socket: string; node?: string; pol
   };
   const adb = openAgentDb(paths.dbPath);
   const runtime = createOpsRuntime({
-    config, db: adb.db, log: captureLog().log, ...(o.guard ? { guard: o.guard } : {}), ...(o.hooks ? { hooks: o.hooks } : {}),
+    config, db: adb.db, log: o.log ?? captureLog().log, ...(o.guard ? { guard: o.guard } : {}), ...(o.hooks ? { hooks: o.hooks } : {}),
     ...(o.lock ? { lock: o.lock } : {}), ...(o.room ? { room: o.room } : {}), ...(o.emitDelivery ? { emitDelivery: o.emitDelivery } : {}),
     ...(o.laneWaits ? { laneWaits: o.laneWaits } : {}),
   });
