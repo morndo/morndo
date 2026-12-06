@@ -33,14 +33,6 @@ export type SealedTransfer = {
   p256Signature: string;
 };
 
-export type MacRemoval = {
-  fingerprint: string;
-  mldsaPublic: string;
-  p256Public: string;
-  mldsaSignature: string;
-  p256Signature: string;
-};
-
 export type MacKeys = {
   fingerprint: string;
   mldsaPublic: Buffer;
@@ -192,12 +184,15 @@ export function groupedFingerprint(bytes: Uint8Array): string {
   return groups.join(" ");
 }
 
-function u16(text: string): Buffer {
-  const body = Buffer.from(text, "utf8");
+function u16Bytes(body: Uint8Array): Buffer {
   if (body.length > 0xffff) throw new Error("field too long");
   const len = Buffer.alloc(2);
   len.writeUInt16BE(body.length);
-  return Buffer.concat([len, body]);
+  return Buffer.concat([len, Buffer.from(body)]);
+}
+
+function u16(text: string): Buffer {
+  return u16Bytes(Buffer.from(text, "utf8"));
 }
 
 function u32(body: Buffer): Buffer {
@@ -345,14 +340,31 @@ export function resign(mac: MacKeys, transfer: SealedTransfer, patch: { cipherte
   };
 }
 
-// "morndo-remove-mac/v1\0" || the fingerprint to drop, signed by a Mac the node already trusts.
-export function macRemoval(signer: MacKeys, fingerprint: string): MacRemoval {
-  const message = Buffer.concat([Buffer.from("morndo-remove-mac/v1\0", "utf8"), Buffer.from(fingerprint, "utf8")]);
-  const signatures = signer.sign(message);
+// "morndo-mac-intro/v1\0" || u16(node id) || u16(ML-DSA raw public key) || u16(P-256 raw public key).
+// The same length prefix the transfer context uses. Both signatures cover these bytes. The node rebuilds them
+// from its own node id and the public keys, and computes the fingerprint itself.
+export function macIntroduction(nodeId: string, mldsa: Uint8Array, p256: Uint8Array): Buffer {
+  return Buffer.concat([
+    Buffer.from("morndo-mac-intro/v1\0", "utf8"),
+    u16(nodeId),
+    u16Bytes(mldsa),
+    u16Bytes(p256),
+  ]);
+}
+
+export type MacIntroduction = {
+  mldsaPublic: string;
+  p256Public: string;
+  mldsaSignature: string;
+  p256Signature: string;
+};
+
+export function introduceMac(mac: MacKeys, nodeId: string): MacIntroduction {
+  const body = macIntroduction(nodeId, mac.mldsaPublic, mac.p256Public);
+  const signatures = mac.sign(body);
   return {
-    fingerprint,
-    mldsaPublic: b64(signer.mldsaPublic),
-    p256Public: b64(signer.p256Public),
+    mldsaPublic: b64(mac.mldsaPublic),
+    p256Public: b64(mac.p256Public),
     mldsaSignature: b64(signatures.mldsa),
     p256Signature: b64(signatures.p256),
   };

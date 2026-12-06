@@ -1330,11 +1330,11 @@ and `e2e/signin.e2e.ts` cover them.
 ```
 
 **API keys** (ADR-0052). The hub carries a sealed key to one node. Neither op is keyed, so the fleet's record never holds the transfer. Both need the hub's signed assertion (`x-morndo-principal`) for that node, and `keys.accept` also for that transfer id. They are shown but not run here.
-- `keys.transport` `{}`: the node's key-transport public key and fingerprint.
+- `keys.transport` `{ mldsaPublic, p256Public, mldsaSignature, p256Signature }`: the Mac's introduction. The node answers its key-transport public key, its fingerprint, and whether it already trusts this Mac (`macTrusted`).
 - `keys.accept` `{ id, enc, ciphertext, context, mldsaPublic, p256Public, mldsaSignature, p256Signature }`: the sealed transfer. `id` is `kt-` plus the transfer's name, in the clear, so the approval can name it. The other fields are the seal.
 
 ```json
-{ "node": "n1", "op": "keys.transport", "args": {} }
+{ "node": "n1", "op": "keys.transport", "args": { "mldsaPublic": "YWdl", "p256Public": "YWdl", "mldsaSignature": "YWdl", "p256Signature": "YWdl" } }
 { "node": "n1", "op": "keys.accept", "args": { "id": "kt-1", "enc": "YWdl", "ciphertext": "YWdl", "context": "YWdl", "mldsaPublic": "YWdl", "p256Public": "YWdl", "mldsaSignature": "YWdl", "p256Signature": "YWdl" } }
 ```
 

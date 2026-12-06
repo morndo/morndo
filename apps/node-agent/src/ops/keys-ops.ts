@@ -23,17 +23,20 @@ function sealed(a: OpArgs["keys.accept"]): SealedTransfer {
 export function keysOps(io: { home: string; now: () => number }): OpTable {
   const at = (): KeysIo => ({ home: io.home, now: io.now() });
   return {
-    "keys.transport": read(async () => {
-      const material = transportKey(at());
+    "keys.transport": read(async (a) => {
+      const material = await transportKey(at(), {
+        mldsaPublic: a.mldsaPublic, p256Public: a.p256Public,
+        mldsaSignature: a.mldsaSignature, p256Signature: a.p256Signature,
+      });
       if (!material.ok) return fail("rejected", material.words);
-      return ok<"keys.transport">({ publicKey: material.publicKey, fingerprint: material.fingerprint });
+      return ok<"keys.transport">({ publicKey: material.publicKey, fingerprint: material.fingerprint, macTrusted: material.macTrusted });
     }),
     "keys.accept": effect(
       () => "api-keys",
       async (a, ctx) => {
         const refused = step(ctx);
         if (refused) return refused;
-        const outcome = await acceptApiKey(at(), sealed(a));
+        const outcome = await acceptApiKey(at(), sealed(a), a.id);
         if (!outcome.ok) return fail("rejected", outcome.words);
         return ok<"keys.accept">({ lastFour: outcome.lastFour });
       },

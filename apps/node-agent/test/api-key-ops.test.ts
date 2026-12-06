@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { SqliteStore } from "../../connections/src/adapters/store-sqlite.ts";
 import { acceptApiKey, runKeys } from "../src/keys/api-keys.ts";
 import { agentPaths } from "../src/paths.ts";
-import { groupedFingerprint, makeMac, sealTransfer, xwingPublic, type MacKeys, type SealedTransfer } from "./api-key-mac.ts";
+import { groupedFingerprint, introduceMac, makeMac, sealTransfer, xwingPublic, type MacKeys, type SealedTransfer } from "./api-key-mac.ts";
 import { captureLog, tempHome } from "./helpers.ts";
 import { opsHarness, type Harness } from "./ops-harness.ts";
 
@@ -89,6 +89,12 @@ function seal(mac: MacKeys, node: { fingerprint: string; publicKey: Buffer }): S
   });
 }
 
+function clearTransferId(transfer: SealedTransfer): string {
+  const context = Buffer.from(transfer.context, "base64");
+  const prefix = Buffer.from("morndo-api-key/v1\0", "utf8");
+  return `kt-${context.subarray(prefix.length, prefix.length + 16).toString("hex")}`;
+}
+
 function connectionsDb(home: string): string {
   return join(home, ".config", "morndo-connections", "connections.db");
 }
@@ -118,7 +124,8 @@ function logged(lines: string[], transfer: SealedTransfer): void {
 describe("key operations on the node", () => {
   it("a node answers its key-transport key and fingerprint through the fleet operation", async () => {
     const { home, h } = world();
-    const reply = await h.call("keys.transport", {});
+    const mac = makeMac();
+    const reply = await h.call("keys.transport", introduceMac(mac, NODE));
     expect(reply.ok, JSON.stringify(reply)).toBe(true);
     if (!reply.ok) return;
     const seed = readFileSync(join(agentPaths(home).stateDir, "xwing.key"));
@@ -127,6 +134,7 @@ describe("key operations on the node", () => {
       expect(reply.result).toEqual({
         publicKey: publicKey.toString("base64"),
         fingerprint: groupedFingerprint(publicKey),
+        macTrusted: false,
       });
     } finally {
       seed.fill(0);
@@ -142,7 +150,7 @@ describe("key operations on the node", () => {
     const trusted = await runKeys(["trust-mac", mac.fingerprint], { home, now: Date.now() });
     expect(trusted.code).toBe(0);
     const transfer = seal(mac, node);
-    const reply = await h.call("keys.accept", { id: "kt-sample", ...transfer });
+    const reply = await h.call("keys.accept", { id: clearTransferId(transfer), ...transfer });
     expect(reply, JSON.stringify(reply)).toMatchObject({ ok: true, result: { lastFour: LAST_FOUR } });
     expect(JSON.stringify(reply)).not.toContain(KEY);
     expect(vaultFiles(home)).toHaveLength(1);

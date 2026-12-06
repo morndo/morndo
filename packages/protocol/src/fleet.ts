@@ -205,9 +205,10 @@ export type OpArgs = {
   "signin.code": z.output<typeof SignInCodeArgs>;
   "signin.status": z.output<typeof SignInIdArgs>;
   "signin.cancel": z.output<typeof SignInIdArgs>;
-  // A sealed API key from the Mac (ADR-0052). keys.transport reads the node's key-transport key. keys.accept carries
-  // the sealed transfer; its id is in the clear so the fleet can bind the hub's approval, and the seal is not opened here.
-  "keys.transport": Record<string, never>;
+  // A sealed API key from the Mac (ADR-0052). keys.transport carries the Mac's introduction and reads the node's
+  // key-transport key. keys.accept carries the sealed transfer; its id is in the clear so the fleet can bind the hub's
+  // approval, and the seal is not opened here.
+  "keys.transport": { mldsaPublic: string; p256Public: string; mldsaSignature: string; p256Signature: string };
   "keys.accept": {
     id: string; enc: string; ciphertext: string; context: string;
     mldsaPublic: string; p256Public: string; mldsaSignature: string; p256Signature: string;
@@ -267,8 +268,8 @@ export type OpResult = {
   "signin.code": z.output<typeof SignInCodeResult>;
   "signin.status": z.output<typeof SignInStatusResult>;
   "signin.cancel": z.output<typeof SignInCancelResult>;
-  // The node's key-transport public key and its fingerprint, or the last four of a key the node accepted. Never the key.
-  "keys.transport": { publicKey: string; fingerprint: string };
+  // The node's key-transport public key, its fingerprint, and whether this Mac is already trusted. Never the key.
+  "keys.transport": { publicKey: string; fingerprint: string; macTrusted: boolean };
   "keys.accept": { lastFour: string };
   "session.create": { sessionId: string; laneId: string };
   "session.list": { sessions: SessionSummary[] };
@@ -626,7 +627,9 @@ export const OP_ARGS = {
   "signin.code": SignInCodeArgs,
   "signin.status": SignInIdArgs,
   "signin.cancel": SignInIdArgs,
-  "keys.transport": z.record(z.string(), z.never()),
+  "keys.transport": z.object({
+    mldsaPublic: sealedField(), p256Public: sealedField(), mldsaSignature: sealedField(), p256Signature: sealedField(),
+  }),
   "keys.accept": z.object({
     id: transferId(), enc: sealedField(), ciphertext: sealedField(), context: sealedField(),
     mldsaPublic: sealedField(), p256Public: sealedField(), mldsaSignature: sealedField(), p256Signature: sealedField(),
@@ -726,7 +729,7 @@ export const OP_RESULTS = {
   "signin.code": SignInCodeResult,
   "signin.status": SignInStatusResult,
   "signin.cancel": SignInCancelResult,
-  "keys.transport": z.object({ publicKey: sealedField(), fingerprint: keyFingerprint() }),
+  "keys.transport": z.object({ publicKey: sealedField(), fingerprint: keyFingerprint(), macTrusted: z.boolean() }),
   "keys.accept": z.object({ lastFour: lastFour() }),
   "session.create": z.object({ sessionId: sessionId(), laneId: sessionLaneId() }),
   "session.list": z.object({ sessions: z.array(SessionSummarySchema) }),

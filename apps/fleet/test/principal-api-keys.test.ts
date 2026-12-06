@@ -40,7 +40,13 @@ describe("a key transfer's proof at the fleet", () => {
       ["nonce", JSON.stringify(nonce())],
     ]));
     const post = (body: unknown, headers: Record<string, string> = {}) => client(fleet.config.socketPath, headers).post("/v1/op", body);
-    const transportBody = { node: "n1", op: "keys.transport", args: {} };
+    const transportBody = {
+      node: "n1", op: "keys.transport",
+      args: {
+        mldsaPublic: b64("sample-mldsa-public"), p256Public: b64("sample-p256-public"),
+        mldsaSignature: b64("sample-mldsa-signature"), p256Signature: b64("sample-p256-signature"),
+      },
+    };
     const acceptBody = {
       node: "n1", op: "keys.accept",
       args: {

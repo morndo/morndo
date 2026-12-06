@@ -246,7 +246,7 @@ describe("op results (what a node reports: shape)", () => {
       "signin.start": { link: "https://claude.com/cai/oauth/authorize?x=1", userCode: null, needsCode: true, recipient: "age1example", expiresAt: 2 },
       "signin.code": { accepted: true }, "signin.status": { phase: "done", identity: { email: "person@example.com", plan: "max" }, problem: null },
       "signin.cancel": { cancelled: true },
-      "keys.transport": { publicKey: Buffer.from("public-sample-key").toString("base64"), fingerprint: "01234567 89abcdef 01234567 89abcdef 01234567" },
+      "keys.transport": { publicKey: Buffer.from("public-sample-key").toString("base64"), fingerprint: "01234567 89abcdef 01234567 89abcdef 01234567", macTrusted: false },
       "keys.accept": { lastFour: "rker" },
       "session.create": { sessionId: "3f1c2d4e-5b6a-4c7d-8e9f-0a1b2c3d4e5f", laneId: "pc.session.3f1c2d4e-5b6a-4c7d-8e9f-0a1b2c3d4e5f" },
       "session.list": { sessions: [] },

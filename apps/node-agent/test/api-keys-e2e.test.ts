@@ -300,11 +300,17 @@ function expectPaused(directory: Directory, name: string, revision: string, dial
 
 async function expectSealed(home: string, count: number, plains: readonly string[] = Array.from({ length: count }, () => SAMPLE_KEY)): Promise<void> {
   const dir = connectionsHome(home);
-  const identityPath = join(dir, "identity");
+  const identityPath = join(dir, "identity-pq");
   expect(modeOf(identityPath)).toBe(0o600);
   const identity = readFileSync(identityPath, "utf8").trim();
   expect(identity.startsWith("AGE-SECRET-KEY-PQ-1")).toBe(true);
   expect((await identityToRecipient(identity)).startsWith("age1pq1")).toBe(true);
+  const x25519 = join(dir, "identity");
+  if (existsSync(x25519)) {
+    const text = readFileSync(x25519, "utf8").trim();
+    expect(text.startsWith("AGE-SECRET-KEY-1")).toBe(true);
+    expect(text.startsWith("AGE-SECRET-KEY-PQ-1")).toBe(false);
+  }
   expect(modeOf(join(dir, "connections.db"))).toBe(0o600);
   expect(modeOf(dir) & 0o077).toBe(0);
   expect(modeOf(join(dir, "vault")) & 0o077).toBe(0);
