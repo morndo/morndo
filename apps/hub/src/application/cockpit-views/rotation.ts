@@ -1,7 +1,10 @@
 // Which login a new lane on a node would get. The accounts view marks that login, and lane filing uses the same order.
 import type { AccountItem, Meter } from "@morndo/cockpit-api";
+import { SESSION_ACCOUNT } from "@morndo/protocol";
 
 const HOUR_MS = 60 * 60_000;
+const FIVE_MS = 5 * HOUR_MS;
+const WEEK_MS = 7 * 24 * HOUR_MS;
 const FIVE = "5 hours";
 const WEEK = "Week";
 // Room is both windows under the line: the 5-hour window under 90 percent and the week under 95.
@@ -22,17 +25,27 @@ function instant(iso: string | null | undefined): number {
   return Number.isFinite(ms) ? ms : Number.POSITIVE_INFINITY;
 }
 
-// Room first, then no reading yet, then a reading that is outside the line. Pressure is the week's room left,
-// in percent, per hour until that reset. The same ratio stays equal without dividing.
+// A window whose reset has passed is fresh: 0 percent used, until a new reading, and it resets again one window on.
+function opened(meter: Meter | undefined, length: number, now: number): { used: number; reset: number } | undefined {
+  if (!meter) return undefined;
+  const at = instant(meter.resetsAt);
+  if (at === Number.POSITIVE_INFINITY || at > now) return { used: percent(meter.used), reset: at };
+  const steps = Math.floor((now - at) / length) + 1;
+  return { used: 0, reset: at + steps * length };
+}
+
+// Room first: both windows under the line. One window known ranks with no reading. Both windows outside the line
+// rank last. Pressure is the week's room left, in percent, per hour until that reset. The same ratio stays equal
+// without dividing.
 function rankOf(account: AccountItem, now: number): Rank {
-  const five = windowOf(account.meters, FIVE);
-  const week = windowOf(account.meters, WEEK);
-  const weekAt = instant(week?.resetsAt);
+  const five = opened(windowOf(account.meters, FIVE), FIVE_MS, now);
+  const week = opened(windowOf(account.meters, WEEK), WEEK_MS, now);
+  const both = five !== undefined && week !== undefined;
+  const room = five !== undefined && week !== undefined && five.used < FIVE_UNDER && week.used < WEEK_UNDER;
+  const weekAt = week?.reset ?? Number.POSITIVE_INFINITY;
   const hours = weekAt === Number.POSITIVE_INFINITY ? 0 : (weekAt - now) / HOUR_MS;
-  const left = week ? 100 - percent(week.used) : 0;
-  const known = five !== undefined || week !== undefined;
-  const room = five !== undefined && week !== undefined && percent(five.used) < FIVE_UNDER && percent(week.used) < WEEK_UNDER;
-  return { band: room ? 0 : known ? 2 : 1, left, hours, reset: instant(five?.resetsAt), name: account.name };
+  const left = week ? 100 - week.used : 0;
+  return { band: room ? 0 : both ? 2 : 1, left, hours, reset: five?.reset ?? Number.POSITIVE_INFINITY, name: account.name };
 }
 
 function byPressure(a: Rank, b: Rank): number {
@@ -45,7 +58,7 @@ function byPressure(a: Rank, b: Rank): number {
 /** The login on `node` a new lane would get, or null when none there can work. */
 export function nextLaneAccount(accounts: readonly AccountItem[], node: string, now: number): string | null {
   const ranked = accounts
-    .filter(account => account.node === node && account.kind === "claude" && account.state === "signedIn")
+    .filter(account => account.node === node && account.kind === "claude" && account.state === "signedIn" && SESSION_ACCOUNT.test(account.name))
     .map(account => rankOf(account, now));
   ranked.sort((a, b) => a.band - b.band || byPressure(a, b) || a.reset - b.reset || a.name.localeCompare(b.name));
   return ranked[0]?.name ?? null;

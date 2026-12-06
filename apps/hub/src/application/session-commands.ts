@@ -11,6 +11,9 @@
 // - lane.file starts a lane only on a session host: a node the fleet has online now, whose session daemon answers.
 // - A lane filed with no account named is given the login on its node with the most room. A named account is kept.
 //   With no login that can work, the create names none, as it did before.
+// - When the node refuses the login that choice made (it is gone, or signed out, since the last sweep), the lane is
+//   filed once more with no account, under its own key. That refusal does not fail the owner's filing. A name the
+//   owner gave is not filed again.
 // - A lane.file whose create is in doubt keeps the node it went to and what it asked, for as long as a key's outcome
 //   is kept (round 08, R7a). A retry with the same key asks that node again, with the same arguments, so the node
 //   answers what became of the first try (its done key settles it), and never another node. With that node gone, the
@@ -88,6 +91,11 @@ function failed(out: Extract<OpOutcome, { ok: false }>, what: string): CommandOu
   if (out.code === "denied") return refused(403, "forbidden", "This node's policy protects that lane.");
   if (out.code === "bad_args") return refused(400, "badRequest", out.message);
   return refused(409, "conflict", out.message);
+}
+
+// The node says this of a login it will not start: the name is not one it accepts, or the login is gone.
+function accountRefused(out: Extract<OpOutcome, { ok: false }>): boolean {
+  return out.executed === "no" && out.code === "bad_args" && out.message === "no such account on this node";
 }
 
 // A create in doubt: where it went and what it asked.
@@ -181,6 +189,7 @@ export class SessionCommands {
     }
     const base = laneTitle(text);
     const now = this.#now();
+    const ownerNamed = typeof body.account === "string" && body.account.length > 0;
     const account = this.#laneAccount(body, engine, node, now);
     for (const [title, at] of this.#filed) if (now - at > 60_000) this.#filed.delete(title);
     const reserved = this.#lanes.protectedTitle?.() ?? "manager";
@@ -196,6 +205,20 @@ export class SessionCommands {
       state.set({ at: this.#now(), print, node, args, title, engine });
       const out = await this.#lanes.op(node, "session.create", args, { key, timeoutMs: CREATE_MS, ...(person === undefined ? {} : { person }) });
       if (!out.ok && out.code === "name_taken") { taken.add(title); continue; }
+      if (!out.ok && account !== null && !ownerNamed && accountRefused(out)) {
+        state.clear();
+        const plain = { title, engine, ...(engine === "claude" ? { prompt: text } : {}) };
+        state.set({ at: this.#now(), print, node, args: plain, title, engine });
+        const again = await this.#lanes.op(node, "session.create", plain, {
+          key: cockpitKey(null, person), timeoutMs: CREATE_MS, ...(person === undefined ? {} : { person }),
+        });
+        if (!again.ok) {
+          if (again.executed === "no") state.clear();
+          return failed(again, "opened the lane");
+        }
+        state.clear();
+        return this.#opened(node, again.result, title, engine, resolved);
+      }
       if (!out.ok) {
         if (out.executed === "no") state.clear();
         return failed(out, "opened the lane");

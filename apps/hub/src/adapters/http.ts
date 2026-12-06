@@ -1593,8 +1593,9 @@ export function startHttp(p: {
         node: worker.node, name: worker.name,
         engine: observation.sessionOf(worker.id)?.engine ?? observation.session(worker.id)?.engine,
       })),
+    passedWindows: account => p.usage?.passedWindows(account) ?? { fiveHour: null, sevenDay: null },
   });
-  laneAccounts = () => readAccountViews().accounts.accounts;
+  laneAccounts = () => readAccountViews().laneAccounts;
   const cockpitAccounts = watchAccountViews(readAccountViews, () => {
     cockpitFeed.publish([{ type: "usage.changed" }], { actor: OWNER_ID, audience: [OWNER_ID] });
   });
