@@ -1,34 +1,59 @@
-// One age file per secret, encrypted to the X25519 identity at identityPath (design section 5).
-// age-encryption 0.3.1 exposes only promises: generateX25519Identity, identityToRecipient,
-// Encrypter.encrypt and Decrypter.decrypt. The readme's example awaits every one of them.
-// https://www.npmjs.com/package/age-encryption and https://github.com/FiloSottile/typage#readme
+// One age file per secret (design section 5). Ordinary secrets are encrypted to the X25519 identity
+// at identityPath. An API key is encrypted only to the hybrid post-quantum identity in the sibling
+// file, so a node rolled back to a version that reads the X25519 identity still opens every other
+// secret. A file opens with whichever of those identities fits.
+// age-encryption 0.3.1 exposes only promises: generateX25519Identity, generateHybridIdentity,
+// identityToRecipient, Encrypter.encrypt and Decrypter.decrypt. The readme's example awaits every
+// one of them. https://www.npmjs.com/package/age-encryption and https://github.com/FiloSottile/typage#readme
 // checked 2026-10-10. There is no synchronous call, so this awaits the library. Each call is
 // its own promise: a failure cannot wake or stall the next one, and no worker is left behind.
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, statSync } from "node:fs";
-import { dirname } from "node:path";
-import { Decrypter, Encrypter, generateX25519Identity, identityToRecipient } from "age-encryption";
+import { dirname, join } from "node:path";
+import { Decrypter, Encrypter, generateHybridIdentity, generateX25519Identity, identityToRecipient } from "age-encryption";
 import { VALUE_MAX_BYTES } from "@morndo/node-ops";
 import { assertPrivate, readPrivate, refuseBareHome, writeNew, writePrivate, writePrivatePair } from "./file-mode.ts";
-import { NodeKeys } from "./node-keys.ts";
+import { NodeKeys, ONLY_EXISTING_KEYS } from "./node-keys.ts";
 import { MARK_SUFFIX, SEALED_SUFFIX, fingerprintOf, refsIn, removeRef, secretPath } from "./secret-ref.ts";
 import { SecretMaterial } from "./secret-material.ts";
 import type { SealedProblem, SealedStore } from "../application/ports.ts";
 import type { Vault } from "./vault.ts";
 
+// Beside `identity`. API keys are sealed only to this one. Nothing else writes either identity file.
+export const HYBRID_IDENTITY_FILE = "identity-pq";
+const HYBRID_PREFIX = "AGE-SECRET-KEY-PQ-1";
+const X25519_PREFIX = "AGE-SECRET-KEY-1";
+
+// The node's path for an API key: the connections vault, and only its hybrid recipient.
+export async function sealApiKey(dir: string, ref: string, key: Uint8Array, uid?: number): Promise<void> {
+  const vault = new AgeVault(join(dir, "vault"), join(dir, "identity"), new NodeKeys(dir, ONLY_EXISTING_KEYS), uid);
+  await vault.sealHybrid(ref, new SecretMaterial(key));
+}
+
+// Drops a sealed API key when the store that was meant to record it did not. A ref that was never sealed is already gone.
+export function discardApiKey(dir: string, ref: string, uid?: number): void {
+  const vault = new AgeVault(join(dir, "vault"), join(dir, "identity"), new NodeKeys(dir, ONLY_EXISTING_KEYS), uid);
+  try { vault.remove(ref); } catch { /* the seal was not written */ }
+}
+
 export class AgeVault implements Vault, SealedStore {
   readonly #dir: string;
   readonly #identityPath: string;
+  readonly #hybridPath: string;
   readonly #uid: number;
   #cached: { secret: string; ino: bigint; mtimeNs: bigint; mode: number; uid: number } | null = null;
+  #hybridCached: { secret: string; ino: bigint; mtimeNs: bigint; mode: number; uid: number } | null = null;
   #recipient: string | null = null;
   #recipientFor: string | null = null;
+  #hybridRecipient: string | null = null;
+  #hybridRecipientFor: string | null = null;
   readonly #keys: NodeKeys;
   // The node keys are the root's, built with its records (round 3, points 2 and 9).
   constructor(dir: string, identityPath: string, keys: NodeKeys, uid?: number) {
     if (!(keys instanceof NodeKeys)) throw new TypeError("AgeVault needs the node keys its root built");
     this.#dir = dir;
     this.#identityPath = identityPath;
+    this.#hybridPath = join(dirname(identityPath), HYBRID_IDENTITY_FILE);
     this.#keys = keys;
     this.#uid = uid ?? process.getuid?.() ?? -1;
   }
@@ -41,10 +66,17 @@ export class AgeVault implements Vault, SealedStore {
     writePrivatePair(this.#file(ref), cipher, this.#mark(ref), markOf(plain, cipher), this.#uid);
   }
 
+  // An API key, sealed only to the hybrid identity. The X25519 identity is not created and not written.
+  async sealHybrid(ref: string, material: SecretMaterial): Promise<void> {
+    const encrypter = new Encrypter();
+    encrypter.addRecipient(await this.#hybridRecipientOf());
+    const plain = material.bytes();
+    const cipher = await encrypter.encrypt(plain);
+    writePrivatePair(this.#file(ref), cipher, this.#mark(ref), markOf(plain, cipher), this.#uid);
+  }
+
   async open(ref: string): Promise<SecretMaterial> {
-    const decrypter = new Decrypter();
-    decrypter.addIdentity(await this.#identity());
-    const plain = await decrypter.decrypt(readPrivate(this.#file(ref), this.#uid), "uint8array");
+    const plain = await this.#decrypt(readPrivate(this.#file(ref), this.#uid));
     // The library's output is zeroed once copied: the caller zeroes the copy it gets (round 2, point 4).
     try { return new SecretMaterial(new Uint8Array(plain)); } finally { plain.fill(0); }
   }
@@ -86,10 +118,8 @@ export class AgeVault implements Vault, SealedStore {
     const stanzas = recipientStanzas(sealed);
     if (stanzas === null) return { ok: false, problem: "not_age" };
     if (stanzas !== 1) return { ok: false, problem: "stanzas" };
-    const decrypter = new Decrypter();
-    decrypter.addIdentity(await this.#identity());
     let plain: Uint8Array;
-    try { plain = await decrypter.decrypt(sealed, "uint8array"); } catch { return { ok: false, problem: "foreign" }; }
+    try { plain = await this.#decrypt(sealed); } catch { return { ok: false, problem: "foreign" }; }
     try {
       // The index couldn't hold every form of a larger value, so it is refused before anything is written (review 2).
       if (plain.length > VALUE_MAX_BYTES) return { ok: false, problem: "too_large" };
@@ -114,6 +144,35 @@ export class AgeVault implements Vault, SealedStore {
     try { return this.#keys.fingerprint(plain); } finally { plain.fill(0); }
   }
 
+  async #decrypt(bytes: Uint8Array): Promise<Uint8Array> {
+    const decrypter = new Decrypter();
+    for (const identity of await this.#identities()) decrypter.addIdentity(identity);
+    return decrypter.decrypt(bytes, "uint8array");
+  }
+
+  // The identities that already exist. When neither file is there, the X25519 identity is made, which is what
+  // opening or sealing an ordinary secret has always done. The hybrid identity is made only by sealHybrid.
+  async #identities(): Promise<string[]> {
+    const found: string[] = [];
+    if (existsSync(this.#identityPath)) found.push(await this.#identity());
+    if (existsSync(this.#hybridPath)) found.push(await this.#hybridIdentity());
+    if (found.length === 0) found.push(await this.#identity());
+    return found;
+  }
+
+  async #hybridRecipientOf(): Promise<string> {
+    const identity = await this.#hybridIdentity();
+    if (this.#hybridRecipientFor !== identity || !this.#hybridRecipient) {
+      this.#hybridRecipient = await identityToRecipient(identity);
+      this.#hybridRecipientFor = identity;
+    }
+    return this.#hybridRecipient;
+  }
+
+  async #hybridIdentity(): Promise<string> {
+    return this.#readIdentity(this.#hybridPath, HYBRID_PREFIX, () => generateHybridIdentity(), "hybrid");
+  }
+
   async #recipientOf(): Promise<string> {
     const identity = await this.#identity();
     if (this.#recipientFor !== identity || !this.#recipient) {
@@ -124,24 +183,33 @@ export class AgeVault implements Vault, SealedStore {
   }
 
   async #identity(): Promise<string> {
-    refuseBareHome(this.#identityPath);
-    if (!existsSync(this.#identityPath)) {
-      const created = await generateX25519Identity();
-      if (!created.startsWith("AGE-SECRET-KEY-1")) throw new Error("age failed");
+    return this.#readIdentity(this.#identityPath, X25519_PREFIX, () => generateX25519Identity(), "x25519");
+  }
+
+  // `which` keeps the two caches apart: a hybrid identity does not start with the X25519 prefix, so it can never
+  // be read as the other file, and a rolled-back node still opens every secret sealed to the X25519 one.
+  async #readIdentity(path: string, prefix: string, generate: () => Promise<string>, which: "x25519" | "hybrid"): Promise<string> {
+    refuseBareHome(path);
+    if (!existsSync(path)) {
+      const created = await generate();
+      if (!created.startsWith(prefix)) throw new Error("age failed");
       const text = created.endsWith("\n") ? created : `${created}\n`;
-      writeNew(this.#identityPath, new TextEncoder().encode(text), this.#uid);
+      writeNew(path, new TextEncoder().encode(text), this.#uid);
     }
-    assertPrivate(dirname(this.#identityPath), "dir", this.#uid);
-    assertPrivate(this.#identityPath, "file", this.#uid);
-    const st = statSync(this.#identityPath, { bigint: true });
+    assertPrivate(dirname(path), "dir", this.#uid);
+    assertPrivate(path, "file", this.#uid);
+    const st = statSync(path, { bigint: true });
     const mode = Number(st.mode & 0o777n);
     const owner = Number(st.uid);
-    if (this.#cached && this.#cached.ino === st.ino && this.#cached.mtimeNs === st.mtimeNs && this.#cached.mode === mode && this.#cached.uid === owner) {
-      return this.#cached.secret;
+    const cached = which === "hybrid" ? this.#hybridCached : this.#cached;
+    if (cached && cached.ino === st.ino && cached.mtimeNs === st.mtimeNs && cached.mode === mode && cached.uid === owner) {
+      return cached.secret;
     }
-    const text = new TextDecoder().decode(readPrivate(this.#identityPath, this.#uid)).trim();
-    if (!text.startsWith("AGE-SECRET-KEY-1")) throw new Error("age failed");
-    this.#cached = { secret: text, ino: st.ino, mtimeNs: st.mtimeNs, mode, uid: owner };
+    const text = new TextDecoder().decode(readPrivate(path, this.#uid)).trim();
+    if (!text.startsWith(prefix)) throw new Error("age failed");
+    const next = { secret: text, ino: st.ino, mtimeNs: st.mtimeNs, mode, uid: owner };
+    if (which === "hybrid") this.#hybridCached = next;
+    else this.#cached = next;
     return text;
   }
 
