@@ -216,7 +216,7 @@ it("the cockpit lists Codex logins and keys with their providers and stops calli
     "OpenAI · main (north)", "OpenAI · studio (north)",
   ]));
   expect.soft(usage.keys.map(({ name }) => name).sort()).toEqual(["Mistral · birch (south)", "OpenAI · cedar (north)"]);
-  expect(usage.missing).toEqual(["mistral"]);
+  expect(usage.missing).toEqual([]);
 });
 
 it("only the owner reads accounts and usage", async () => {
