@@ -35,6 +35,20 @@ export type TopicId = string;
  */
 export type LaneState = "new" | "ok" | "warn" | "bad" | "done" | "idle" | "next" | "parked";
 /**
+ * Kind of login or credential reported by a node.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "AccountKind".
+ */
+export type AccountKind = "claude" | "codex" | "cursor" | "mistral" | "apiKey";
+/**
+ * Whether a login can be used.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "AccountState".
+ */
+export type AccountState = "signedIn" | "signedOut" | "retired" | "limit";
+/**
  * Identifier of an action recorded in history.
  *
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
@@ -141,7 +155,7 @@ export type MeasuredValue =
       /**
        * Budget cap, when applicable.
        */
-      cap: Money8 | null;
+      cap: Money | null;
       kind: "money";
       money: Money9;
     }
@@ -2354,17 +2368,102 @@ export interface StatusLink {
   url: string;
 }
 /**
- * Agent spend for the cockpit.
+ * A login on one node, with its usage and the lanes using it.
  *
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
- * via the `definition` "AgentSpend".
+ * via the `definition` "AccountItem".
  */
-export interface AgentSpend {
-  cap: Money;
-  spent: Money1;
+export interface AccountItem {
+  /**
+   * Login email, when known.
+   */
+  email: string | null;
+  /**
+   * Stable identifier for this node, account kind and login name.
+   */
+  id: string;
+  /**
+   * Kind of account the node found.
+   */
+  kind: "claude" | "codex" | "cursor" | "mistral" | "apiKey";
+  /**
+   * Count of lanes using this login now.
+   */
+  lanes: number;
+  /**
+   * Usage windows and their resets.
+   */
+  meters: Meter[];
+  /**
+   * Name of the login on its node.
+   */
+  name: string;
+  /**
+   * Node which reported the login.
+   */
+  node: string;
+  /**
+   * Login organization, when known.
+   */
+  org: string | null;
+  /**
+   * Plan attached to the login, when known.
+   */
+  plan: string | null;
+  /**
+   * Provider name shown to the reader.
+   */
+  provider: string;
+  /**
+   * Other login IDs with the same known email and organization.
+   */
+  sameAs: string[];
+  /**
+   * Current availability of the login.
+   */
+  state: "signedIn" | "signedOut" | "retired" | "limit";
 }
 /**
- * Cap for this record.
+ * Meter for the cockpit.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "Meter".
+ */
+export interface Meter {
+  /**
+   * Cap for this record.
+   */
+  cap: Money | null;
+  /**
+   * Exact counts for meters measured in requests.
+   */
+  count: MeterCount | null;
+  /**
+   * Note for this record.
+   */
+  note: string | null;
+  /**
+   * Time associated with resets.
+   */
+  resetsAt: Timestamp | null;
+  /**
+   * Spend for this record.
+   */
+  spend: Money | null;
+  /**
+   * Used for this record.
+   */
+  used: number;
+  /**
+   * What for this record.
+   */
+  what: string;
+}
+/**
+ * A currency amount in the currency's minor units.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "Money".
  */
 export interface Money {
   /**
@@ -2377,9 +2476,64 @@ export interface Money {
   currency: string;
 }
 /**
- * Spent for this record.
+ * Used and allowed requests in the current window.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "MeterCount".
+ */
+export interface MeterCount {
+  /**
+   * Request allowance.
+   */
+  of: number;
+  /**
+   * Requests used.
+   */
+  used: number;
+}
+/**
+ * Accounts reported by the workspace's nodes and visible to its owner.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "AccountsView".
+ */
+export interface AccountsView {
+  /**
+   * Logins ordered by kind, node and name.
+   */
+  accounts: AccountItem[];
+  /**
+   * A point in time with an RFC 3339 UTC offset.
+   */
+  at: string;
+}
+/**
+ * Agent spend for the cockpit.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "AgentSpend".
+ */
+export interface AgentSpend {
+  cap: Money1;
+  spent: Money2;
+}
+/**
+ * A currency amount in the currency's minor units.
  */
 export interface Money1 {
+  /**
+   * Amount in cents for currencies with two fractional digits.
+   */
+  amountMinor: number;
+  /**
+   * ISO 4217 alphabetic currency code.
+   */
+  currency: string;
+}
+/**
+ * A currency amount in the currency's minor units.
+ */
+export interface Money2 {
   /**
    * Amount in cents for currencies with two fractional digits.
    */
@@ -3103,7 +3257,7 @@ export interface BriefTopic {
    * Progress for this record.
    */
   progress: string;
-  spend: Money2;
+  spend: Money3;
   /**
    * Current state of the record.
    */
@@ -3114,9 +3268,9 @@ export interface BriefTopic {
   verdict: string;
 }
 /**
- * Spend for this record.
+ * A currency amount in the currency's minor units.
  */
-export interface Money2 {
+export interface Money3 {
   /**
    * Amount in cents for currencies with two fractional digits.
    */
@@ -3337,22 +3491,6 @@ export interface DraftsSummary {
    * Text shown to the reader.
    */
   text: string;
-}
-/**
- * Used and allowed requests in the current window.
- *
- * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
- * via the `definition` "MeterCount".
- */
-export interface MeterCount {
-  /**
-   * Request allowance.
-   */
-  of: number;
-  /**
-   * Requests used.
-   */
-  used: number;
 }
 /**
  * Pull requests still in progress, grouped by what happens next.
@@ -3651,25 +3789,12 @@ export interface Health {
  * via the `definition` "SpendLine".
  */
 export interface SpendLine {
-  cap: Money3;
-  overnight: Money4;
-  week: Money5;
+  cap: Money4;
+  overnight: Money5;
+  week: Money6;
 }
 /**
- * Cap for this record.
- */
-export interface Money3 {
-  /**
-   * Amount in cents for currencies with two fractional digits.
-   */
-  amountMinor: number;
-  /**
-   * ISO 4217 alphabetic currency code.
-   */
-  currency: string;
-}
-/**
- * Overnight for this record.
+ * A currency amount in the currency's minor units.
  */
 export interface Money4 {
   /**
@@ -3682,9 +3807,22 @@ export interface Money4 {
   currency: string;
 }
 /**
- * Week for this record.
+ * A currency amount in the currency's minor units.
  */
 export interface Money5 {
+  /**
+   * Amount in cents for currencies with two fractional digits.
+   */
+  amountMinor: number;
+  /**
+   * ISO 4217 alphabetic currency code.
+   */
+  currency: string;
+}
+/**
+ * A currency amount in the currency's minor units.
+ */
+export interface Money6 {
   /**
    * Amount in cents for currencies with two fractional digits.
    */
@@ -3701,17 +3839,17 @@ export interface Money5 {
  * via the `definition` "BudgetChange".
  */
 export interface BudgetChange {
-  from: Money6;
+  from: Money7;
   /**
    * Period the cap covers, for example "week", or null when it has none.
    */
   period: string | null;
-  to: Money7;
+  to: Money8;
 }
 /**
- * Cap before the change.
+ * A currency amount in the currency's minor units.
  */
-export interface Money6 {
+export interface Money7 {
   /**
    * Amount in cents for currencies with two fractional digits.
    */
@@ -3722,9 +3860,9 @@ export interface Money6 {
   currency: string;
 }
 /**
- * Cap the proposal asks for.
+ * A currency amount in the currency's minor units.
  */
-export interface Money7 {
+export interface Money8 {
   /**
    * Amount in cents for currencies with two fractional digits.
    */
@@ -3894,22 +4032,6 @@ export interface Actor2 {
    * Word for this record.
    */
   word: string | null;
-}
-/**
- * A currency amount in the currency's minor units.
- *
- * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
- * via the `definition` "Money".
- */
-export interface Money8 {
-  /**
-   * Amount in cents for currencies with two fractional digits.
-   */
-  amountMinor: number;
-  /**
-   * ISO 4217 alphabetic currency code.
-   */
-  currency: string;
 }
 /**
  * A currency amount in the currency's minor units.
@@ -4687,7 +4809,7 @@ export interface Deal {
   /**
    * Unit cost when the cohort is measured by cost per lead.
    */
-  costPerLead: Money8 | null;
+  costPerLead: Money | null;
   /**
    * Evidence for this record.
    */
@@ -4951,7 +5073,7 @@ export interface GuardrailChange {
         /**
          * Budget cap, when applicable.
          */
-        cap: Money8 | null;
+        cap: Money | null;
         kind: "money";
         money: Money9;
       }
@@ -5011,7 +5133,7 @@ export interface GuardrailChange {
         /**
          * Budget cap, when applicable.
          */
-        cap: Money8 | null;
+        cap: Money | null;
         kind: "money";
         money: Money9;
       }
@@ -5302,7 +5424,7 @@ export interface Stat {
   /**
    * Money for this record.
    */
-  money: Money8 | null;
+  money: Money | null;
   /**
    * Sub for this record.
    */
@@ -5672,7 +5794,7 @@ export interface Fact {
         /**
          * Budget cap, when applicable.
          */
-        cap: Money8 | null;
+        cap: Money | null;
         kind: "money";
         money: Money9;
       }
@@ -6149,7 +6271,7 @@ export interface GuardrailItem {
         /**
          * Budget cap, when applicable.
          */
-        cap: Money8 | null;
+        cap: Money | null;
         kind: "money";
         money: Money9;
       }
@@ -6213,7 +6335,7 @@ export interface GuardrailItem {
         /**
          * Budget cap, when applicable.
          */
-        cap: Money8 | null;
+        cap: Money | null;
         kind: "money";
         money: Money9;
       }
@@ -7547,42 +7669,6 @@ export interface MembersView {
   items: Member[];
 }
 /**
- * Meter for the cockpit.
- *
- * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
- * via the `definition` "Meter".
- */
-export interface Meter {
-  /**
-   * Cap for this record.
-   */
-  cap: Money8 | null;
-  /**
-   * Exact counts for meters measured in requests.
-   */
-  count: MeterCount | null;
-  /**
-   * Note for this record.
-   */
-  note: string | null;
-  /**
-   * Time associated with resets.
-   */
-  resetsAt: Timestamp | null;
-  /**
-   * Spend for this record.
-   */
-  spend: Money8 | null;
-  /**
-   * Used for this record.
-   */
-  used: number;
-  /**
-   * What for this record.
-   */
-  what: string;
-}
-/**
  * Model offered by the cockpit.
  *
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
@@ -7711,7 +7797,7 @@ export interface NightStat {
         /**
          * Budget cap, when applicable.
          */
-        cap: Money8 | null;
+        cap: Money | null;
         kind: "money";
         money: Money9;
       }
@@ -7959,7 +8045,7 @@ export interface StageRow {
         /**
          * Budget cap, when applicable.
          */
-        cap: Money8 | null;
+        cap: Money | null;
         kind: "money";
         money: Money9;
       }

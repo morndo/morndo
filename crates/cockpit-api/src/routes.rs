@@ -69,6 +69,7 @@ macro_rules! read {
 pub const ROUTES: &[Route] = &[
     read!("/workspace", WorkspaceView, device_id()),
     read!("/sidebar", SidebarView),
+    read!("/accounts", AccountsView),
     read!("/usage", UsageView),
     read!("/brief", BriefView),
     read!(

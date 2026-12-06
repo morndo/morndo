@@ -5,6 +5,7 @@
 //! with `#[serde(default)]`.
 
 pub mod access;
+pub mod accounts;
 pub mod actor;
 pub mod auth;
 pub mod brief;
@@ -34,6 +35,7 @@ pub use access::{
     AccessGrant, AccessKind, AccessPerson, AccessView, Invitation, Member, MembersView,
     OtherTopicAccess,
 };
+pub use accounts::{AccountItem, AccountKind, AccountState, AccountsView};
 pub use actor::{Actor, ActorKind, PendingInvitation};
 pub use auth::{
     AppLink, AppLinkCollect, AppLinkIdentity, AppLinkRequest, AppLinkState, AppLinkStatus,

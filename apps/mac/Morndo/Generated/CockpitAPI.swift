@@ -150,6 +150,109 @@ extension Cockpit {
         var topicName: String
     }
 
+    /// A login on one node, with its usage and the lanes using it.
+    struct AccountItem: Codable, Hashable, Sendable {
+        /// Kind of account the node found.
+        var kind: AccountKind
+        /// Stable identifier for this node, account kind and login name.
+        var id: String
+        /// Login email, when known.
+        @Present var email: String?
+        /// Count of lanes using this login now.
+        var lanes: Int64
+        /// Usage windows and their resets.
+        var meters: [Meter]
+        /// Name of the login on its node.
+        var name: String
+        /// Node which reported the login.
+        var node: String
+        /// Login organization, when known.
+        @Present var org: String?
+        /// Plan attached to the login, when known.
+        @Present var plan: String?
+        /// Provider name shown to the reader.
+        var provider: String
+        /// Other login IDs with the same known email and organization.
+        var sameAs: [String]
+        /// Current availability of the login.
+        var state: AccountState
+    }
+
+    /// Kind of login or credential reported by a node.
+    enum AccountKind: Codable, Hashable, Sendable {
+        case claude
+        case codex
+        case cursor
+        case mistral
+        case apiKey
+        /// A value a newer hub sends that this reader does not know.
+        case unknown(String)
+
+        init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            switch value {
+            case "claude": self = .claude
+            case "codex": self = .codex
+            case "cursor": self = .cursor
+            case "mistral": self = .mistral
+            case "apiKey": self = .apiKey
+            default: self = .unknown(value)
+            }
+        }
+
+        func encode(to encoder: any Encoder) throws {
+            var container = encoder.singleValueContainer()
+            switch self {
+            case .claude: try container.encode("claude")
+            case .codex: try container.encode("codex")
+            case .cursor: try container.encode("cursor")
+            case .mistral: try container.encode("mistral")
+            case .apiKey: try container.encode("apiKey")
+            case .unknown(let value): try container.encode(value)
+            }
+        }
+    }
+
+    /// Whether a login can be used.
+    enum AccountState: Codable, Hashable, Sendable {
+        case signedIn
+        case signedOut
+        case retired
+        case limit
+        /// A value a newer hub sends that this reader does not know.
+        case unknown(String)
+
+        init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            switch value {
+            case "signedIn": self = .signedIn
+            case "signedOut": self = .signedOut
+            case "retired": self = .retired
+            case "limit": self = .limit
+            default: self = .unknown(value)
+            }
+        }
+
+        func encode(to encoder: any Encoder) throws {
+            var container = encoder.singleValueContainer()
+            switch self {
+            case .signedIn: try container.encode("signedIn")
+            case .signedOut: try container.encode("signedOut")
+            case .retired: try container.encode("retired")
+            case .limit: try container.encode("limit")
+            case .unknown(let value): try container.encode(value)
+            }
+        }
+    }
+
+    /// Accounts reported by the workspace's nodes and visible to its owner.
+    struct AccountsView: Codable, Hashable, Sendable {
+        /// Logins ordered by kind, node and name.
+        var accounts: [AccountItem]
+        /// Time of this account view.
+        var at: Timestamp
+    }
+
     /// Identifier of an action recorded in history.
     struct ActionId: RawRepresentable, Codable, Hashable, Sendable, Comparable, ExpressibleByStringLiteral, CustomStringConvertible {
         var rawValue: String
