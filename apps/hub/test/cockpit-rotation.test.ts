@@ -33,11 +33,14 @@ const HOUR = 60 * 60_000;
 // 5-hour used percent, hours until that reset, then the week the same way. Week resets are at least 2 hours out,
 // so a floor of one hour cannot reorder pressure. Room is the 5-hour window under 90 and the week under 95.
 type Windows = readonly [number, number, number, number];
+type OneWindow = { id: "five_hour" | "seven_day"; used: number; hours: number };
 type ClaudeLogin = {
   name: string;
   signedIn?: "ok" | "missing";
   retired?: boolean;
   usage?: Windows;
+  // One window only. A negative hour count is a reset that has already passed.
+  windows?: readonly OneWindow[];
   limit?: boolean;
 };
 type NodeSpec = { claude?: ClaudeLogin[]; cursor?: boolean };
@@ -113,12 +116,19 @@ function accountsFleet(nodes: Record<string, NodeSpec>): SignInFleet {
 
 async function reading(rig: Rig, secret: string, account: string, windows: Windows, node: string) {
   const [fiveUsed, fiveHours, weekUsed, weekHours] = windows;
+  await postReading(rig, secret, account, node, [
+    { id: "five_hour", used: fiveUsed, hours: fiveHours },
+    { id: "seven_day", used: weekUsed, hours: weekHours },
+  ]);
+}
+
+async function postReading(rig: Rig, secret: string, account: string, node: string, windows: readonly OneWindow[]) {
   const body: UsageReadingsBody = {
     source: "claude-usage", node, captured_at: now / 1000,
-    windows: [
-      { id: "five_hour", used_percent: fiveUsed, resets_at: (START + fiveHours * HOUR) / 1000, length_mins: 300 },
-      { id: "seven_day", used_percent: weekUsed, resets_at: (START + weekHours * HOUR) / 1000, length_mins: 10080 },
-    ],
+    windows: windows.map(window => ({
+      id: window.id, used_percent: window.used, resets_at: (START + window.hours * HOUR) / 1000,
+      length_mins: window.id === "five_hour" ? 300 : 10080,
+    })),
   };
   const response = await rig.hub.post("/api/agent/usage/readings", body, {
     authorization: `Bearer ${secret}`, "x-morndo-lane": "collector", "x-morndo-account": account,
@@ -151,8 +161,8 @@ async function start(nodes: Record<string, NodeSpec>, host = "harbor"): Promise<
   const manager = running.agents.issue("sample-manager", "manager").secret;
   for (const [node, spec] of Object.entries(nodes)) {
     for (const login of spec.claude ?? []) {
-      if (!login.usage) continue;
-      await reading(rig, collector, login.name, login.usage, node);
+      if (login.windows) await postReading(rig, collector, login.name, node, login.windows);
+      else if (login.usage) await reading(rig, collector, login.name, login.usage, node);
       if (login.limit === true) await markLimit(rig, manager, login.name);
     }
   }
@@ -287,5 +297,62 @@ describe("choosing an account for a new lane", () => {
     expect(nextOn(view, "harbor"), "Usage names none").toEqual([usageName("harbor", "spruce")]);
     expect(nextOn(view, "inlet"), "Usage names none").toEqual([usageName("inlet", "quiet")]);
     expect(nextOn(view, "ridge")).toEqual([]);
+  });
+
+  it("a login whose name the node would refuse is never chosen", async () => {
+    // work_2 is a listed login and has more room than spruce. The session start only accepts a short name of
+    // lower-case letters, digits and "-".
+    const rig = await start({ harbor: { claude: [
+      { name: "work_2", usage: [4, 1, 4, 24] },
+      { name: "spruce", usage: [40, 4, 50, 48] },
+    ] } });
+    const view = await accountsOf(rig);
+    expect(claude(view, "harbor", "work_2").state).toBe("signedIn");
+    expect(meterPairs(claude(view, "harbor", "work_2").meters)).toEqual([["5 hours", 0.04], ["Week", 0.04]]);
+    expect(meterPairs(claude(view, "harbor", "spruce").meters)).toEqual([["5 hours", 0.4], ["Week", 0.5]]);
+    expect(await filedAccount(rig, "Check the named login."), "the hub passes no account").toBe("spruce");
+  });
+
+  it("when the node refuses the chosen login, the lane is filed with no account, as before", async () => {
+    const rig = await start({ harbor: { claude: [{ name: "spruce", usage: [20, 4, 40, 48] }] } });
+    rig.fleet.onCreate(() => ({
+      ok: false,
+      error: { code: "bad_args", executed: "no", message: "no such account on this node" },
+    }));
+    seq += 1;
+    const got = await readCockpit(rig.hub, "/api/cockpit/actions", rig.cookie, {
+      method: "POST",
+      headers: { origin: ORIGIN, "content-type": "application/json", "idempotency-key": `rotate-${seq}` },
+      body: JSON.stringify({ type: "lane.file", engine: "claude", text: "Check the missing login." }),
+    });
+    expect(got.status, JSON.stringify(got.body)).toBe(200);
+    const calls = rig.fleet.creates();
+    expect(calls.map(call => call.args.account)).toEqual(["spruce", undefined]);
+    expect(calls[1]?.args).not.toHaveProperty("account");
+    expect(calls[0]?.key).not.toBe(calls[1]?.key);
+  });
+
+  it("a window whose reset has passed counts as fresh", async () => {
+    // stale's week reset an hour ago. The usage view drops that window. Until a new reading, it is 0 percent
+    // used, so stale has more week left per hour than spruce.
+    const rig = await start({ harbor: { claude: [
+      { name: "stale", usage: [10, 4, 96, -1] },
+      { name: "spruce", usage: [40, 4, 80, 120] },
+    ] } });
+    const view = await accountsOf(rig);
+    expect(meterPairs(claude(view, "harbor", "stale").meters)).toEqual([["5 hours", 0.1]]);
+    expect(meterPairs(claude(view, "harbor", "spruce").meters)).toEqual([["5 hours", 0.4], ["Week", 0.8]]);
+    expect(await filedAccount(rig, "Check the fresh window."), "the hub passes no account").toBe("stale");
+  });
+
+  it("a login with one window known ranks with those that have no reading", async () => {
+    const rig = await start({ harbor: { claude: [
+      { name: "half", windows: [{ id: "five_hour", used: 10, hours: 2 }] },
+      { name: "quiet" },
+    ] } });
+    const view = await accountsOf(rig);
+    expect(meterPairs(claude(view, "harbor", "half").meters)).toEqual([["5 hours", 0.1]]);
+    expect(meterPairs(claude(view, "harbor", "quiet").meters)).toEqual([]);
+    expect(await filedAccount(rig, "Check the single window."), "the hub passes no account").toBe("half");
   });
 });
