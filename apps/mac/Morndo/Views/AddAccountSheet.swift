@@ -111,9 +111,10 @@ struct AddAccountSheet: View {
                 Text("Reading the rules\u{2026}").font(Fonts.sans(Tokens.FontSize.fsSm)).foregroundStyle(Palette.muted)
             } else {
                 HStack(spacing: 8) {
-                    ForEach(model.rules?.providers ?? []) { provider in
-                        Button(provider.label) { select(provider, on: model) }
+                    ForEach(model.rules?.providers ?? [], id: \.id) { provider in
+                        Button(provider.label) { model.select(provider) }
                             .buttonStyle(PillButtonStyle(kind: model.providerId == provider.id ? .ink : .quiet, small: true))
+                            .disabled(ApiKeySealing.revision(provider.termsRevision) == nil)
                             .accessibilityIdentifier("accounts.add.provider.\(provider.id)")
                     }
                 }
@@ -140,19 +141,11 @@ struct AddAccountSheet: View {
         Task { await apiKeys.loadTransport(node: item) }
     }
 
-    private func select(_ provider: ApiKeyRules.Provider, on model: ApiKeySheetModel) {
-        model.providerId = provider.id
-        model.providerUsesPool = provider.pool
-        model.termsText = provider.terms
-        model.termsRevisionName = provider.termsRevision
-        if !provider.pool { model.poolText = "" }
-    }
-
     private func prepareApiKey() async {
         guard kind == .apiKey, ApiKeyMac.allows() else { return }
         if apiKeys == nil { apiKeys = makeApiKeys() }
         apiKeyReady = true
-        await apiKeys?.loadRules()
+        await apiKeys?.prepare(node: node)
     }
 }
 
@@ -175,8 +168,27 @@ private struct ApiKeyAddForm: View {
                         .accessibilityIdentifier("accounts.add.pool")
                 }
             }
-            if !chooseNode, model.showsSeal {
+            if !chooseNode, model.offeredFingerprint != nil {
                 comparison
+                if !model.macTrusted {
+                    Button("Ask again") { Task { await model.askAgain() } }
+                        .buttonStyle(PillButtonStyle(kind: .ink, small: true))
+                        .accessibilityIdentifier("accounts.add.askAgain")
+                }
+                if model.awaitingOwner {
+                    Text("Run this on that machine.")
+                        .font(Fonts.sans(Tokens.FontSize.fsXs)).foregroundStyle(Palette.muted)
+                    Text(model.fingerprintCommand)
+                        .font(Fonts.mono(Tokens.FontSize.fsXs)).foregroundStyle(Palette.text)
+                        .textSelection(.enabled)
+                        .accessibilityIdentifier("accounts.add.fingerprintCommand")
+                        .accessibilityLabel(model.fingerprintCommand)
+                    Button("They match") { model.confirmNodeKey() }
+                        .buttonStyle(PillButtonStyle(kind: .ink, small: true))
+                        .accessibilityIdentifier("accounts.add.match")
+                }
+            }
+            if !chooseNode, model.showsSeal {
                 if !model.termsText.isEmpty {
                     Text(model.termsText)
                         .font(Fonts.sans(Tokens.FontSize.fsSm)).foregroundStyle(Palette.text2)
@@ -202,14 +214,16 @@ private struct ApiKeyAddForm: View {
                         .background(RoundedRectangle(cornerRadius: Tokens.Radius.rMd).fill(Palette.field))
                         .accessibilityIdentifier("accounts.add.cap")
                 }
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("API key").font(Fonts.sans(Tokens.FontSize.fsSm)).foregroundStyle(Palette.text2)
-                    SecureField("API key", text: $model.keyField)
-                        .textFieldStyle(.plain)
-                        .font(Fonts.mono(Tokens.FontSize.fsMd)).foregroundStyle(Palette.text)
-                        .padding(.horizontal, 12).frame(height: 38)
-                        .background(RoundedRectangle(cornerRadius: Tokens.Radius.rMd).fill(Palette.field))
-                        .accessibilityIdentifier("accounts.add.key")
+                if !model.holdsKeyField {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("API key").font(Fonts.sans(Tokens.FontSize.fsSm)).foregroundStyle(Palette.text2)
+                        SecureField("API key", text: $model.keyField)
+                            .textFieldStyle(.plain)
+                            .font(Fonts.mono(Tokens.FontSize.fsMd)).foregroundStyle(Palette.text)
+                            .padding(.horizontal, 12).frame(height: 38)
+                            .background(RoundedRectangle(cornerRadius: Tokens.Radius.rMd).fill(Palette.field))
+                            .accessibilityIdentifier("accounts.add.key")
+                    }
                 }
                 if model.needsConfirmation {
                     Text(model.notice)
@@ -232,6 +246,12 @@ private struct ApiKeyAddForm: View {
                         .disabled(!model.canPressSend)
                         .accessibilityIdentifier("accounts.add.send")
                 }
+            } else if !chooseNode, let failure = model.failure, !failure.isEmpty {
+                Text(failure)
+                    .font(Fonts.sans(Tokens.FontSize.fsSm)).foregroundStyle(Palette.text2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("accounts.add.failure")
+                    .accessibilityLabel(failure)
             }
         }
     }
@@ -242,12 +262,14 @@ private struct ApiKeyAddForm: View {
                 fingerprint("This node", model.offeredFingerprint ?? "", id: "accounts.add.nodeFingerprint")
                 fingerprint("This Mac", model.macFingerprint, id: "accounts.add.macFingerprint")
             }
-            Text(model.trustCommand)
-                .font(Fonts.mono(Tokens.FontSize.fsXs)).foregroundStyle(Palette.text)
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
-                .accessibilityIdentifier("accounts.add.trustCommand")
-                .accessibilityLabel(model.trustCommand)
+            if !model.macTrusted {
+                Text(model.trustCommand)
+                    .font(Fonts.mono(Tokens.FontSize.fsXs)).foregroundStyle(Palette.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier("accounts.add.trustCommand")
+                    .accessibilityLabel(model.trustCommand)
+            }
         }
     }
 

@@ -12,16 +12,22 @@ enum ApiKeySealing {
     /// Five minutes, the lifetime the node accepts (ADR-0052 decision 6).
     static let lifetimeMs: UInt64 = 300_000
 
-    /// The catalog revision when the rules name one. They do not, today, so a seal otherwise carries a short hash of
-    /// the terms line the owner acknowledged. "unknown" is the revision the node refuses.
-    static func revision(named: String?, terms: String) -> String {
-        if let named {
-            let trimmed = named.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty, trimmed != "unknown", trimmed.count <= 64, !trimmed.contains("\n") { return trimmed }
-        }
-        let digest = SHA256.hash(data: Data(terms.utf8))
-        let hex = digest.prefix(8).map { String(format: "%02x", $0) }.joined()
-        return "terms-\(hex)"
+    /// The rules' revision for the provider. A provider with none, or with "unknown", cannot be sealed.
+    static func revision(_ named: String) -> String? {
+        let trimmed = named.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != "unknown", trimmed.count <= 64, !trimmed.contains("\n") else { return nil }
+        return trimmed
+    }
+
+    /// The bytes both of this Mac's keys sign when the sheet asks a node for its key.
+    /// `morndo-mac-intro/v1\0`, then the node id, the ML-DSA-65 public key and the P-256 public key,
+    /// each with a 2-byte big-endian length.
+    nonisolated static func introduction(nodeId: String, mldsaPublic: Data, p256Public: Data) -> Data {
+        var bytes = Data("morndo-mac-intro/v1\0".utf8)
+        bytes.append(lengthPrefixed(Data(nodeId.utf8)))
+        bytes.append(lengthPrefixed(mldsaPublic))
+        bytes.append(lengthPrefixed(p256Public))
+        return bytes
     }
 
     static func seal(
@@ -111,12 +117,15 @@ enum ApiKeySealing {
         data.map { String(format: "%02x", $0) }.joined()
     }
 
-    private static func u16(_ text: String) -> Data {
-        let body = Data(text.utf8)
-        return be16(UInt16(body.count)) + body
+    nonisolated private static func lengthPrefixed(_ body: Data) -> Data {
+        be16(UInt16(body.count)) + body
     }
 
-    private static func be16(_ value: UInt16) -> Data {
+    private static func u16(_ text: String) -> Data {
+        lengthPrefixed(Data(text.utf8))
+    }
+
+    nonisolated private static func be16(_ value: UInt16) -> Data {
         var be = value.bigEndian
         return withUnsafeBytes(of: &be) { Data($0) }
     }
