@@ -445,6 +445,24 @@ async function acceptPrepared(io: KeysIo, transfer: SealedTransfer, now: number)
   }
 }
 
+// The public key a Mac encapsulates to, and its fingerprint. This is the same seed `keys fingerprint` creates.
+// The seed is wiped before this returns. A failure is a fixed sentence.
+export function transportKey(io: KeysIo): { ok: true; publicKey: string; fingerprint: string } | Refused {
+  const allowed = cryptoAllowsApiKeys(versionsOf(io));
+  if (!allowed.ok) return told(io, allowed.words);
+  try {
+    const seed = loadOrCreateSeed(io.home);
+    try {
+      const publicKey = xwingPublic(seed);
+      return { ok: true, publicKey: b64(publicKey), fingerprint: groupedFingerprint(publicKey) };
+    } finally {
+      seed.fill(0);
+    }
+  } catch {
+    return told(io, "The node's key could not be read.");
+  }
+}
+
 export async function acceptApiKey(io: KeysIo, transfer: SealedTransfer): Promise<{ ok: true; lastFour: string } | Refused> {
   const allowed = cryptoAllowsApiKeys(versionsOf(io));
   if (!allowed.ok) return told(io, allowed.words);

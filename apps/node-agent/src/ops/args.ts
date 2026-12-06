@@ -74,7 +74,7 @@ export const CHECK: Checkers = {
   "signin.code": decoded("signin.code"),
   "signin.status": decoded("signin.status"),
   "signin.cancel": decoded("signin.cancel"),
-  // API keys from the Mac (ADR-0052): the protocol's schemas are the check. This node has no handler for them yet.
+  // API keys from the Mac (ADR-0052): the protocol's schemas are the check. The handlers are keys-ops.ts.
   "keys.transport": decoded("keys.transport"),
   "keys.accept": decoded("keys.accept"),
   // Updates §5.4: the arguments as the fleet checked them (a Version). The node's handler starts the updater's
