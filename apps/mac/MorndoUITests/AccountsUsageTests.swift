@@ -33,7 +33,7 @@ final class AccountsUsageTests: XCTestCase {
         waitExists(text("This month", in: spend))
         let budget = text("96", in: spend)
         waitText(budget, contains: "150")
-        XCTAssertTrue(budget.label.contains("€") || budget.label.contains("EUR"), "the budget shows its currency")
+        XCTAssertTrue(shown(budget).contains("€") || shown(budget).contains("EUR"), "the budget shows its currency")
         XCTAssertFalse(child("usage.account.Anthropic API", in: subscriptions).exists)
         XCTAssertFalse(child("usage.account.Claude Max", in: keys).exists)
 
@@ -41,7 +41,7 @@ final class AccountsUsageTests: XCTestCase {
         waitText(missing, contains: "ChatGPT Codex")
         waitText(missing, contains: "Mistral")
         for name in ["ChatGPT Codex", "Mistral"] {
-            XCTAssertEqual(missing.label.components(separatedBy: name).count, 2, "\(name) is named once")
+            XCTAssertEqual(shown(missing).components(separatedBy: name).count, 2, "\(name) is named once")
         }
     }
 
@@ -137,6 +137,11 @@ final class AccountsUsageTests: XCTestCase {
         child("accounts.row.\(id)", in: group)
     }
 
+    /// What an element shows: a SwiftUI text on macOS carries its words in `value`, a container in its label.
+    @MainActor private func shown(_ element: XCUIElement) -> String {
+        [element.label, element.value as? String ?? ""].joined(separator: " ")
+    }
+
     @MainActor private func text(_ words: String, in element: XCUIElement) -> XCUIElement {
         // A SwiftUI text on macOS carries its words in `value`, and a static text has no children to contain them.
         element.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", words, words)).firstMatch
@@ -174,8 +179,7 @@ final class AccountsUsageTests: XCTestCase {
                 return clock.string(from: date)
             }
         }
-        // As text(): a SwiftUI text on macOS carries its words in `value`.
-        let shown = [reset.label, reset.value as? String ?? ""].joined(separator: " ")
-        XCTAssertTrue(times.contains { shown.contains($0) }, "expected \(what) to show its reset time, got \(shown)")
+        let words = shown(reset)
+        XCTAssertTrue(times.contains { words.contains($0) }, "expected \(what) to show its reset time, got \(words)")
     }
 }
