@@ -685,7 +685,8 @@ export const MIGRATIONS: readonly Migration[] = [
         exit_at TEXT,
         exit_code INTEGER,
         exit_signal TEXT,
-        owner_stopped INTEGER NOT NULL DEFAULT 0
+        stop_requested_at INTEGER,
+        exit_requested INTEGER NOT NULL DEFAULT 0
       );
     `),
   },

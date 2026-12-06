@@ -511,6 +511,8 @@ export class CockpitCommands {
     const closing = closeId === null || closed ? null : this.#o.lane?.(closeId);
     try {
       const fleetKey = cockpitKey(key, caller.person);
+      const previousExitAt = type === "lane.act" && typeof body.laneId === "string" && (body.act === "stop" || body.act === "restart")
+        ? this.#work.lanes.sessionStateMark(body.laneId, "exited")?.exitAt ?? null : null;
       let outcome: Awaited<ReturnType<SessionCommands["execute"]>>;
       if (closeId !== null) {
         if (closed) outcome = { ok: true, laneId: closeId };
@@ -531,7 +533,9 @@ export class CockpitCommands {
       }
       const result = this.#o.store.db.transaction(() => {
         const actor = this.#actor(caller);
-        if (lane.identity && caller.person === OWNER_ID && outcome.stopsProcess) this.#work.lanes.noteOwnerStop(lane.identity);
+        if (lane.identity && outcome.stopRequestedAt !== undefined) {
+          this.#work.lanes.noteStopRequest(lane.identity, outcome.stopRequestedAt, previousExitAt);
+        }
         const { events, receipt } = closeId !== null
           ? this.#closeResult(closeId, closing, actor)
           : this.#laneResult(actor, body, outcome.laneId, lane.identity, filing);

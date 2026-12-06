@@ -9,12 +9,14 @@ import { CONVERSATION_CAP } from "@morndo/domain";
 import type { SessionExit } from "./ports.ts";
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const SIGNAL_WORD = /^SIG[A-Z0-9]{1,16}$/u;
 
 function exitOf(value: Record<string, unknown>, at: string): SessionExit {
+  const signal = value.signal;
   return {
     at,
     code: typeof value.code === "number" && Number.isSafeInteger(value.code) ? value.code : null,
-    signal: typeof value.signal === "string" && value.signal !== "" ? value.signal : null,
+    signal: signal == null ? null : typeof signal === "string" && SIGNAL_WORD.test(signal) ? signal : "a signal",
   };
 }
 

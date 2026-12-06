@@ -10,9 +10,10 @@ type ClosedLane = { topic: string | null; lead_id: string | null };
 type SessionState = SessionLaneListing["state"];
 type StateMark = {
   cockpit_id: string; node: string; state: SessionState | null; observed_at: number | null;
-  exit_at: string | null; exit_code: number | null; exit_signal: string | null; owner_stopped: number;
+  exit_at: string | null; exit_code: number | null; exit_signal: string | null;
+  stop_requested_at: number | null; exit_requested: number;
 };
-export type LaneStateMark = { at: number | null; code: number | null; signal: string | null; ownerStopped: boolean };
+export type LaneStateMark = { at: number | null; exitAt: string | null; code: number | null; signal: string | null; requestedExit: boolean };
 
 type Row = {
   identity: string;
@@ -33,6 +34,12 @@ export const laneHistoryId = (lane: LaneIdentity) =>
   parseSessionLaneId(lane.id) ? cockpitLaneId(lane.id) : cockpitLaneId(identityOf(lane));
 const askedContext = (identity: string) => ({ table: "lane_records", row: identity, column: "asked" });
 
+function matchesStopRequest(exitAt: string, requestedAt: number | null): boolean {
+  if (requestedAt === null) return false;
+  const elapsed = Date.parse(exitAt) - requestedAt;
+  return elapsed >= -30_000 && elapsed <= 120_000;
+}
+
 /** A session keeps its worker id, a tmux lane its fleet-wide name. History uses the stable identity for tmux
  * and remembers the cockpit id to show when the lane is absent from the roster. */
 export class LaneRecords {
@@ -49,7 +56,7 @@ export class LaneRecords {
     return this.#store.db.prepare("SELECT topic, lead_id FROM closed_lanes WHERE cockpit_id = ?").get(id) as ClosedLane | undefined;
   }
 
-  /** A finished lane gets a time only when this hub process observed its previous state. */
+  /** Times transitions the hub observes, including a new exit on a lane already marked exited. */
   observeSessionStates(
     rows: readonly { id: string; node: string; session: SessionLaneListing }[],
     now: number,
@@ -62,10 +69,11 @@ export class LaneRecords {
       const marks = db.prepare("SELECT * FROM lane_state_marks").all() as StateMark[];
       const unlisted = new Map(marks.map(mark => [mark.cockpit_id, mark]));
       const remember = db.prepare(`INSERT INTO lane_state_marks
-        (cockpit_id, node, state, observed_at, exit_at, exit_code, exit_signal, owner_stopped)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        (cockpit_id, node, state, observed_at, exit_at, exit_code, exit_signal, stop_requested_at, exit_requested)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(cockpit_id) DO UPDATE SET node = excluded.node, state = excluded.state, observed_at = excluded.observed_at,
-          exit_at = excluded.exit_at, exit_code = excluded.exit_code, exit_signal = excluded.exit_signal, owner_stopped = excluded.owner_stopped`);
+          exit_at = excluded.exit_at, exit_code = excluded.exit_code, exit_signal = excluded.exit_signal,
+          stop_requested_at = excluded.stop_requested_at, exit_requested = excluded.exit_requested`);
       const forget = db.prepare("DELETE FROM lane_state_marks WHERE cockpit_id = ?");
       for (const { id, node, session: { state, exit } } of rows) {
         const lane = cockpitLaneId(id);
@@ -78,17 +86,19 @@ export class LaneRecords {
         const exitChanged = nextExit !== undefined &&
           (nextExit.at !== prior?.exit_at || nextExit.code !== prior.exit_code || nextExit.signal !== prior.exit_signal);
         if (changed || exitChanged || prior.node !== node) {
-          const observedChange = stateChanged && prior?.state != null && this.#seenInProcess.has(lane);
+          const observedChange = anotherExit || (prior?.state != null && this.#seenInProcess.has(lane));
           const at = changed ? (state === "failed" || observedChange ? now : null) : prior.observed_at;
-          // A stopped process's mark stays through its exit and is cleared by the next run.
-          const runningAgain = changed && ((state === "starting" && prior?.state != null) ||
-            ((prior?.state === "exited" || prior?.state === "failed") && state !== "exited" && state !== "failed"));
-          const ownerStopped = anotherExit || runningAgain ? 0 : prior?.owner_stopped ?? 0;
+          const ranAgain = (prior?.state === "exited" || prior?.state === "failed") && state !== "exited" && state !== "failed";
+          const requestedAt = prior?.stop_requested_at ?? null;
+          const matched = nextExit !== undefined && (changed || prior?.exit_at == null) && matchesStopRequest(nextExit.at, requestedAt);
+          // Keep the result with this exit after spending the request, including while its follow is gone.
+          const requestedExit = matched || (!changed && prior.exit_requested === 1);
           // Ended lanes are eventually listed without a follow, so keep their last known exit on the mark.
           const previousExit = changed ? null : prior;
           remember.run(lane, node, state, at, nextExit?.at ?? previousExit?.exit_at ?? null,
             nextExit ? nextExit.code : previousExit?.exit_code ?? null,
-            nextExit ? nextExit.signal : previousExit?.exit_signal ?? null, ownerStopped);
+            nextExit ? nextExit.signal : previousExit?.exit_signal ?? null,
+            matched || ranAgain ? null : requestedAt, Number(requestedExit));
         }
         seen.add(lane);
         unlisted.delete(lane);
@@ -109,17 +119,24 @@ export class LaneRecords {
   }
 
   sessionStateMark(id: string, state: SessionState): LaneStateMark | null {
-    const mark = this.#store.db.prepare("SELECT observed_at, exit_code, exit_signal, owner_stopped FROM lane_state_marks WHERE cockpit_id = ? AND state = ?")
-      .get(id, state) as Pick<StateMark, "observed_at" | "exit_code" | "exit_signal" | "owner_stopped"> | undefined;
-    return mark ? { at: mark.observed_at, code: mark.exit_code, signal: mark.exit_signal, ownerStopped: mark.owner_stopped === 1 } : null;
+    const mark = this.#store.db.prepare("SELECT observed_at, exit_at, exit_code, exit_signal, exit_requested FROM lane_state_marks WHERE cockpit_id = ? AND state = ?")
+      .get(id, state) as Pick<StateMark, "observed_at" | "exit_at" | "exit_code" | "exit_signal" | "exit_requested"> | undefined;
+    return mark ? {
+      at: mark.observed_at, exitAt: mark.exit_at, code: mark.exit_code, signal: mark.exit_signal, requestedExit: mark.exit_requested === 1,
+    } : null;
   }
 
-  noteOwnerStop(lane: LaneIdentity): void {
+  noteStopRequest(lane: LaneIdentity, at: number, previousExitAt: string | null): void {
     const session = parseSessionLaneId(lane.id);
     if (!session) return;
-    // The owner can stop a newly filed lane before the first roster poll has any state for it.
-    this.#store.db.prepare(`INSERT INTO lane_state_marks (cockpit_id, node, owner_stopped) VALUES (?, ?, 1)
-      ON CONFLICT(cockpit_id) DO UPDATE SET node = excluded.node, owner_stopped = 1`).run(cockpitLaneId(lane.id), session.node);
+    const id = cockpitLaneId(lane.id);
+    // The roster can see the exit while the stop is still waiting for its reply from the node.
+    const exit = this.sessionStateMark(id, "exited");
+    const matched = exit?.exitAt != null && exit.exitAt !== previousExitAt && !exit.requestedExit && matchesStopRequest(exit.exitAt, at);
+    this.#store.db.prepare(`INSERT INTO lane_state_marks (cockpit_id, node, stop_requested_at, exit_requested) VALUES (?, ?, ?, ?)
+      ON CONFLICT(cockpit_id) DO UPDATE SET node = excluded.node, stop_requested_at = excluded.stop_requested_at,
+        exit_requested = MAX(lane_state_marks.exit_requested, excluded.exit_requested)`)
+      .run(id, session.node, matched ? null : at, Number(matched));
   }
 
   paneAppeared(id: string): void {

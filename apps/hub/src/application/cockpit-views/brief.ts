@@ -131,7 +131,7 @@ function burnOf(topic: BriefTopicFact, lane: BriefLaneFact, asks: readonly Escal
   };
   if (lane.session === "failed" || lane.session === "exited") {
     const mark = lane.stateMark;
-    if (mark?.at == null || (lane.session === "exited" && mark.ownerStopped)) return null;
+    if (mark?.at == null || (lane.session === "exited" && mark.requestedExit)) return null;
     const detail = lane.session === "failed" ? "Failed" : exitProblem(mark);
     return detail === null ? null : { ...base, detail, dueAt: null, stuckAt: stamp(mark.at) };
   }
@@ -171,7 +171,7 @@ function overnightOf(office: BriefFacts, asks: readonly EscalationView[], cut: n
     for (const lane of topic.lanes) {
       if (lane.session !== "exited") continue;
       const mark = lane.stateMark;
-      if (mark?.at == null || mark.at < cut || mark.ownerStopped || exitProblem(mark) !== null) continue;
+      if (mark?.at == null || mark.at < cut || mark.requestedExit || exitProblem(mark) !== null) continue;
       rows.push({ at: mark.at, row: overnightRow(rowId("finished", lane.id, mark.at), mark.at, `Finished ${lane.title}.`, lane.id, topic.id, topic.name) });
     }
   }
