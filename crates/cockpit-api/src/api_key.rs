@@ -55,7 +55,9 @@ pub(crate) fn node_name_schema(_: &mut SchemaGenerator) -> Schema {
 pub(crate) fn node_name<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
     let value = String::deserialize(deserializer)?;
     if (1..=32).contains(&value.len())
-        && value.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
     {
         Ok(value)
     } else {
@@ -78,7 +80,9 @@ fn transfer_id<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::
         return Err(de::Error::custom("expected a transfer id"));
     };
     if (1..=64).contains(&rest.len())
-        && rest.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        && rest
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
     {
         Ok(value)
     } else {
@@ -101,7 +105,9 @@ pub(crate) fn sealed_field<'de, D: Deserializer<'de>>(deserializer: D) -> Result
     if (SEALED_MIN..=SEALED_MAX).contains(&value.len())
         && value.len().is_multiple_of(4)
         && value.len() - unpadded.len() <= 2
-        && unpadded.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/'))
+        && unpadded
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/'))
     {
         Ok(value)
     } else {
@@ -219,7 +225,10 @@ fn fingerprint<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::
     let groups: Vec<&str> = value.split(' ').collect();
     if groups.len() == 5
         && groups.iter().all(|group| {
-            group.len() == 8 && group.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+            group.len() == 8
+                && group
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
         })
     {
         Ok(value)

@@ -4,10 +4,10 @@
 //! sees the same keys. Commands are the exception: a field the caller may leave out is an `Option`
 //! with `#[serde(default)]`.
 
-mod api_key;
 pub mod access;
 pub mod accounts;
 pub mod actor;
+mod api_key;
 pub mod auth;
 pub mod brief;
 pub mod command;
@@ -37,11 +37,11 @@ pub use access::{
     OtherTopicAccess,
 };
 pub use accounts::{AccountItem, AccountKind, AccountState, AccountsView};
-pub use api_key::{
-    ApiKeyAnswer, ApiKeyAnswerAccepted, ApiKeyAnswerTransport, ApiKeyCap, ApiKeyProvider, ApiKeyRules,
-    ApiKeyStored,
-};
 pub use actor::{Actor, ActorKind, PendingInvitation};
+pub use api_key::{
+    ApiKeyAnswer, ApiKeyAnswerAccepted, ApiKeyAnswerTransport, ApiKeyCap, ApiKeyProvider,
+    ApiKeyRules, ApiKeyStored,
+};
 pub use auth::{
     AppLink, AppLinkCollect, AppLinkIdentity, AppLinkRequest, AppLinkState, AppLinkStatus,
     AppSheet, AppSheetRequest, AppSignOut, AppStepUp, AppStepUpRequest, AppToken, AppTokenRequest,
