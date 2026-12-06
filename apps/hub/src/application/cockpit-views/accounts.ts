@@ -5,7 +5,7 @@ import { DEFAULT_ACCOUNT, targetKey } from "@morndo/domain";
 import { stamp } from "./common.ts";
 
 const KINDS: readonly AccountKind[] = ["claude", "codex", "cursor", "mistral", "apiKey"];
-const PROVIDERS = { claude: "Anthropic", codex: "OpenAI", cursor: "Cursor" } as const;
+const PROVIDERS = { claude: "Anthropic", codex: "OpenAI", cursor: "Cursor", mistral: "Mistral" } as const;
 const SOURCE_KINDS = {
   "claude-usage": "claude", "app-server": "codex", "cli-screen": "cursor", "vendor-api": null,
 } as const satisfies Record<Exclude<UsageSource, "status-line">, AccountKind | null>;
@@ -76,6 +76,7 @@ export function accountViews(input: {
   }
   const logins = new Map<string, AccountItem[]>();
   const groups = new Map<string, AccountItem[]>();
+  const keyCounts = new Map<string, number>();
   const accounts: AccountItem[] = [];
 
   // A name alone cannot identify unprofiled usage when the nodes report different emails for it.
@@ -92,19 +93,32 @@ export function accountViews(input: {
     }
   }
   for (const { node, runtime, accounts: rows } of input.nodes) {
-    const byName = usageByKind.get(runtime);
     for (const row of rows) {
+      const keyRow = "kind" in row ? row : null;
+      const kind = keyRow?.kind ?? runtime;
+      const provider = kind === "apiKey" ? keyRow?.provider : PROVIDERS[kind];
+      if (!provider) continue;
       if (runtime === "cursor" && row.name === "main" && row.signedIn === "unknown" && !row.email) continue;
       const email = row.email?.toLowerCase();
-      const usage = usageNames(runtime, row.name).map(name => byName?.get(name)).find(candidate =>
+      const byName = usageByKind.get(kind);
+      const usage = usageNames(kind, row.name).map(name => byName?.get(name)).find(candidate =>
         candidate && (candidate.profile?.email ? candidate.profile.email.toLowerCase() === email
-          : emailByUsageName.get(accountKey(runtime, candidate.account)) !== null));
+          : emailByUsageName.get(accountKey(kind, candidate.account)) !== null));
       const meters = usageMeters(usage);
-      const id = targetKey({ node, runtime, account: row.name });
+      let id = targetKey({ node, runtime: kind, account: row.name });
+      const hint = keyRow?.hint;
+      if (keyRow) {
+        // A pool can report several keys with the same label, even with identical last four characters.
+        const key = `${id}/${encodeURIComponent(provider)}/${encodeURIComponent(hint ?? "")}`;
+        const occurrence = (keyCounts.get(key) ?? 0) + 1;
+        keyCounts.set(key, occurrence);
+        id = `${key}/${occurrence}`;
+      }
       const profile = usage?.profile;
       const account: AccountItem = {
-        id, node, kind: runtime, provider: PROVIDERS[runtime], name: row.name,
+        id, node, kind, provider, name: row.name,
         email: row.email ?? null, org: profile?.org ?? null, plan: row.plan ?? profile?.plan ?? null,
+        ...(hint === undefined ? {} : { hint }),
         state: row.retired ? "retired" : row.signedIn === "unknown" ? "unknown" : row.signedIn === "missing" ? "signedOut"
           : atLimit(usage, meters) ? "limit" : "signedIn",
         meters, lanes: 0, sameAs: [],

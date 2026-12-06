@@ -160,8 +160,15 @@
             ],
             "description": "Login email, when known."
           },
+          "hint": {
+            "description": "Last four characters of an API key, when available.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "id": {
-            "description": "Stable identifier for this node, account kind and login name.",
+            "description": "Stable identifier for this login on its node.",
             "type": "string"
           },
           "kind": {
