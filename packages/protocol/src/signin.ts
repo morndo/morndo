@@ -2,7 +2,7 @@
 // fleet operations (fleet.ts). What crosses: a target, the CLI's own sign-in link, a device code, the sign-in's own age
 // recipient, and the one-time code sealed to that recipient (FL14: a value sealed to one node's recipient may cross).
 // Never a plain code, a token or a credential file. Every schema is strict, so a key it doesn't name is refused whole.
-import { SIGNIN_ACCOUNT, SIGNIN_RUNTIMES } from "@morndo/domain";
+import { ACCOUNT_RUNTIMES, API_KEY_PROVIDERS, CONNECTION_NAME, SIGNIN_ACCOUNT, SIGNIN_RUNTIMES } from "@morndo/domain";
 import { NODE_NAME } from "./worker-id.ts";
 import * as z from "./z.ts";
 
@@ -15,7 +15,8 @@ const account = () => z.string().check(z.regex(SIGNIN_ACCOUNT));
 const signinId = () => z.string().check(z.regex(SIGNIN_ID));
 const when = () => z.number().check(z.refine(Number.isFinite, "a time"));
 const words = (max: number) => z.string().check(z.minLength(1), z.maxLength(max));
-export const SignInRuntimeSchema = z.enum(SIGNIN_RUNTIMES as unknown as ["claude", "cursor"]);
+export const SignInRuntimeSchema = z.enum(SIGNIN_RUNTIMES);
+const AccountRuntimeSchema = z.enum(ACCOUNT_RUNTIMES);
 export const SealedCode = z.string().check(
   z.minLength(4), z.maxLength(SEALED_MAX), z.regex(/^[A-Za-z0-9+/]+={0,2}$/), z.refine(s => s.length % 4 === 0, "base64"),
 );
@@ -41,17 +42,28 @@ export type SignInView = z.output<typeof SignInViewSchema>;
 export const ACCOUNT_STATES = ["ok", "missing", "unknown"] as const;
 // email: the signed-in email, or the last one the account's settings named; shown to the principal, never stored (ADR-0039).
 // A node on an agent from before emails leaves it out; that answer still passes, with no email, while nodes update.
-export const AccountRowSchema = z.strictObject({
+const LoginAccountRow = z.strictObject({
   name: account(), signedIn: z.enum(ACCOUNT_STATES), retired: z.boolean(), plan: z.nullable(words(80)),
   email: z._default(z.nullable(words(320)), null),
 });
+const ApiKeyAccountShape = z.strictObject({
+  name: z.union([account(), z.string().check(z.regex(CONNECTION_NAME))]),
+  signedIn: z.enum(ACCOUNT_STATES), retired: z.boolean(), plan: z.null(), email: z._default(z.null(), null),
+  kind: z.literal("apiKey"), provider: z.enum(API_KEY_PROVIDERS),
+  hint: z.optional(z.string().check(z.regex(/^[!-~]{4}$/))),
+});
+export type ApiKeyAccount = Omit<z.output<typeof ApiKeyAccountShape>, "hint"> & { hint?: string };
+const ApiKeyAccountRow = z.pipe(ApiKeyAccountShape, z.transform(({ hint, ...row }): ApiKeyAccount =>
+  hint === undefined ? row : { ...row, hint },
+));
+export const AccountRowSchema = z.union([LoginAccountRow, ApiKeyAccountRow]);
 export type AccountRow = z.output<typeof AccountRowSchema>;
-export const AccountsViewSchema = z.strictObject({ node: node(), runtime: SignInRuntimeSchema, accounts: z.array(AccountRowSchema).check(z.maxLength(64)) });
+export const AccountsViewSchema = z.strictObject({ node: node(), runtime: AccountRuntimeSchema, accounts: z.array(AccountRowSchema) });
 export type AccountsView = z.output<typeof AccountsViewSchema>;
 
 // The fleet operations' arguments and results (registered in fleet.ts).
-export const SignInAccountsArgs = z.strictObject({ runtime: SignInRuntimeSchema });
-export const SignInAccountsResult = z.strictObject({ accounts: z.array(AccountRowSchema).check(z.maxLength(64)) });
+export const SignInAccountsArgs = z.strictObject({ runtime: AccountRuntimeSchema });
+export const SignInAccountsResult = z.strictObject({ accounts: z.array(AccountRowSchema) });
 export const SignInStartArgs = z.strictObject({ id: signinId(), runtime: SignInRuntimeSchema, account: account(), create: z.boolean() });
 export const SignInStartResult = z.strictObject({
   link: words(2048), userCode: z.nullable(words(64)), needsCode: z.boolean(), recipient: z.nullable(words(200)), expiresAt: when(),
