@@ -37,6 +37,10 @@ pub use access::{
     OtherTopicAccess,
 };
 pub use accounts::{AccountItem, AccountKind, AccountState, AccountsView};
+pub use api_key::{
+    ApiKeyAnswer, ApiKeyAnswerAccepted, ApiKeyAnswerTransport, ApiKeyCap, ApiKeyProvider, ApiKeyRules,
+    ApiKeyStored,
+};
 pub use actor::{Actor, ActorKind, PendingInvitation};
 pub use auth::{
     AppLink, AppLinkCollect, AppLinkIdentity, AppLinkRequest, AppLinkState, AppLinkStatus,

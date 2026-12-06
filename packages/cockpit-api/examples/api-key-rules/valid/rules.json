@@ -1,0 +1,20 @@
+{
+  "providers": [
+    {
+      "id": "anthropic",
+      "label": "Anthropic",
+      "pool": true,
+      "terms": "A key pool rotates between your own API keys.",
+      "termsRevision": "2026-10-25"
+    },
+    {
+      "id": "openai",
+      "label": "OpenAI",
+      "pool": false,
+      "terms": "Use a key from your own account.",
+      "termsRevision": "2023-03-01"
+    }
+  ],
+  "poolName": "^[a-z][a-z0-9-]{0,62}$",
+  "cap": { "greaterThan": 0, "finite": true }
+}

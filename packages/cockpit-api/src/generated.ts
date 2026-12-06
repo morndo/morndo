@@ -70,6 +70,20 @@ export type ActionTone = "ink" | "quiet";
  */
 export type ActorKind = "person" | "agent";
 /**
+ * The node's answer. Transport is tried first: it carries the key, and an accepted key carries the last four.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "ApiKeyAnswer".
+ */
+export type ApiKeyAnswer = ApiKeyAnswerTransport | ApiKeyAnswerAccepted;
+/**
+ * The only outcome an accepted transfer answers with.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "ApiKeyStored".
+ */
+export type ApiKeyStored = "accepted";
+/**
  * Where a link sign-in stands. A reader that does not know a state keeps the response.
  *
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
@@ -616,9 +630,25 @@ export type Command =
     }
   | {
       /**
+       * Base64 of the Mac's ML-DSA public key.
+       */
+      mldsaPublic: string;
+      /**
+       * Base64 of the ML-DSA signature over the introduction.
+       */
+      mldsaSignature: string;
+      /**
        * The node whose key-transport key is read.
        */
       node: string;
+      /**
+       * Base64 of the Mac's P-256 public key.
+       */
+      p256Public: string;
+      /**
+       * Base64 of the P-256 signature over the introduction.
+       */
+      p256Signature: string;
       type: "account.apiKey.transport";
     }
   | {
@@ -2743,6 +2773,162 @@ export interface SignInTarget {
   runtime: string;
 }
 /**
+ * The node's key-transport key, and whether this Mac is already trusted.
+ */
+export interface ApiKeyAnswerTransport {
+  /**
+   * The node's fingerprint, computed from that key.
+   */
+  fingerprint: string;
+  /**
+   * Whether this Mac is already trusted on that node.
+   */
+  macTrusted: boolean;
+  /**
+   * The node that answered.
+   */
+  node: string;
+  /**
+   * Base64 of the node's key-transport public key.
+   */
+  publicKey: string;
+}
+/**
+ * The last four of a key the node stored.
+ */
+export interface ApiKeyAnswerAccepted {
+  /**
+   * The last four characters of the key.
+   */
+  lastFour: string;
+  /**
+   * The node that stored the key.
+   */
+  node: string;
+  /**
+   * The node stored the key.
+   */
+  outcome: "accepted";
+}
+/**
+ * A key the node stored. The key text is not in the answer.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "ApiKeyAnswerAccepted".
+ */
+export interface ApiKeyAnswerAccepted1 {
+  /**
+   * The last four characters of the key.
+   */
+  lastFour: string;
+  /**
+   * The node that stored the key.
+   */
+  node: string;
+  /**
+   * The node stored the key.
+   */
+  outcome: "accepted";
+}
+/**
+ * The node's key-transport public key, its fingerprint, and whether this Mac is already trusted.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "ApiKeyAnswerTransport".
+ */
+export interface ApiKeyAnswerTransport1 {
+  /**
+   * The node's fingerprint, computed from that key.
+   */
+  fingerprint: string;
+  /**
+   * Whether this Mac is already trusted on that node.
+   */
+  macTrusted: boolean;
+  /**
+   * The node that answered.
+   */
+  node: string;
+  /**
+   * Base64 of the node's key-transport public key.
+   */
+  publicKey: string;
+}
+/**
+ * The spending cap's bounds. The amount the owner types has to be greater than `greaterThan` and finite.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "ApiKeyCap".
+ */
+export interface ApiKeyCap {
+  /**
+   * The cap must be finite.
+   */
+  finite: boolean;
+  /**
+   * The cap must be greater than this.
+   */
+  greaterThan: number;
+}
+/**
+ * One provider the sheet can add a key for.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "ApiKeyProvider".
+ */
+export interface ApiKeyProvider {
+  /**
+   * Catalog id.
+   */
+  id: string;
+  /**
+   * Name shown on the sheet.
+   */
+  label: string;
+  /**
+   * This provider is added to a key pool.
+   */
+  pool: boolean;
+  /**
+   * The terms line the sheet shows.
+   */
+  terms: string;
+  /**
+   * The catalog's current terms revision for this provider.
+   */
+  termsRevision: string;
+}
+/**
+ * What the sheet may offer: the providers, the pool-name rule, the cap, and each provider's terms revision.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "ApiKeyRules".
+ */
+export interface ApiKeyRules {
+  cap: ApiKeyCap1;
+  /**
+   * The pattern a pool name has to match.
+   */
+  poolName: string;
+  /**
+   * Providers that can be added, in id order.
+   */
+  providers: ApiKeyProvider[];
+}
+/**
+ * The cap is a positive finite amount.
+ */
+export interface ApiKeyCap1 {
+  /**
+   * The cap must be finite.
+   */
+  finite: boolean;
+  /**
+   * The cap must be greater than this.
+   */
+  greaterThan: number;
+}
+/**
  * The seal, plus the transfer id in the clear so the fleet can bind its approval to this transfer.
  *
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
@@ -4296,6 +4482,10 @@ export interface TargetInput1 {
  * via the `definition` "CommandResult".
  */
 export interface CommandResult {
+  /**
+   * The node's answer to an API-key command: its key and whether the Mac is trusted, or the last four of a stored key.
+   */
+  apiKey?: ApiKeyAnswer | null;
   /**
    * Updated thread, present for a comment command.
    */

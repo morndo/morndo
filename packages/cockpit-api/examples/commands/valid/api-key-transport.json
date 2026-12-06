@@ -1,1 +1,1 @@
-{"type":"account.apiKey.transport","node":"sample-node"}
+{"type":"account.apiKey.transport","node":"sample-node","mldsaPublic":"YWdl","p256Public":"YWdl","mldsaSignature":"YWdl","p256Signature":"YWdl"}

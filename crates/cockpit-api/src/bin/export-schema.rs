@@ -85,6 +85,7 @@ fn export() -> Value {
         WorkspaceView,
         SidebarView,
         AccountsView,
+        ApiKeyRules,
         UsageView,
         BriefView,
         DecisionQueueView,
