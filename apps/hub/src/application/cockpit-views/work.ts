@@ -7,7 +7,6 @@ import { renderTopicRefs, type WorkModel } from "../work-model.ts";
 import type { SessionLaneListing } from "../ports.ts";
 import { owner } from "./actors.ts";
 import type { BriefFacts, BriefLineFact } from "./brief.ts";
-import { noteLaneStates } from "./brief-moments.ts";
 import { cockpitLaneId } from "./common.ts";
 import { laneLead } from "./lane.ts";
 import { managerView, topicLane } from "./manager.ts";
@@ -111,12 +110,8 @@ export function workViews(input: {
     history,
     topic,
     // The topics, lanes and history lines the reader may see. Visibility is `topic`'s, the topic page's own rule.
-    briefFacts: (person: string, now: number): BriefFacts => {
+    briefFacts: (person: string): BriefFacts => {
       const live = roster();
-      noteLaneStates(live.flatMap(lane => {
-        const session = sessionOf(lane.id);
-        return session ? [{ id: cockpitLaneId(lane.id), state: session.state }] : [];
-      }), now);
       const byLane = new Map(live.map(lane => [cockpitLaneId(lane.id), lane]));
       const topics = work.list().flatMap(row => {
         const view = topic(row.id, person);
@@ -133,9 +128,10 @@ export function workViews(input: {
         const lanes = view.lanes.flatMap(lane => {
           const listed = byLane.get(lane.id);
           if (!listed) return [];
+          const session = sessionOf(listed.id)?.state ?? null;
+          const stateAt = session === "exited" || session === "failed" ? work.lanes.sessionStateAt(lane.id, session) : null;
           return [{
-            id: lane.id, title: lane.title, state: lane.state,
-            session: sessionOf(listed.id)?.state ?? null, changedAt: listed.changedAt,
+            id: lane.id, title: lane.title, state: lane.state, session, stateAt, changedAt: listed.changedAt,
           }];
         });
         let activityAt = lines[0]?.at ?? 0;

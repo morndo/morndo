@@ -4,7 +4,6 @@ import type { EscalationView } from "../escalation-service.ts";
 import type { SessionLaneListing } from "../ports.ts";
 import { cockpitLaneId, stamp } from "./common.ts";
 import { briefDecisions } from "./decisions.ts";
-import { laneStateAt } from "./brief-moments.ts";
 
 export function lede(openAsks: number): string {
   if (!Number.isInteger(openAsks) || openAsks <= 0) return "Nothing waits for you.";
@@ -26,6 +25,8 @@ export type BriefLaneFact = {
   /** The lane state the topic page already shows. */
   state: LaneState;
   session: SessionLaneListing["state"] | null;
+  /** When the hub observed this session state take effect, or first saw a failure. */
+  stateAt: number | null;
   /** When the roster last recorded this lane. */
   changedAt: number;
 };
@@ -129,8 +130,8 @@ function burnOf(topic: BriefTopicFact, lane: BriefLaneFact, asks: readonly Escal
     laneId: lane.id, topicId: topic.id, topicName: topic.name, title: lane.title,
     target: { kind: "lane" as const, id: lane.id }, blocks: null,
   };
-  if (lane.session === "failed" || lane.state === "bad") {
-    return { ...base, detail: "Failed", dueAt: null, stuckAt: stamp(laneStateAt(lane.id, "failed") ?? lane.changedAt) };
+  if (lane.session === "failed") {
+    return lane.stateAt === null ? null : { ...base, detail: "Failed", dueAt: null, stuckAt: stamp(lane.stateAt) };
   }
   const oldest = openAsks(asks, lane.id)[0];
   if (!oldest || now - oldest.askedAt <= WAIT_MS) return null;
@@ -161,8 +162,8 @@ function overnightOf(office: BriefOffice, asks: readonly EscalationView[], cut: 
     }
     for (const lane of topic.lanes) {
       if (lane.session !== "exited") continue;
-      const at = laneStateAt(lane.id, "exited") ?? lane.changedAt;
-      if (at < cut) continue;
+      const at = lane.stateAt;
+      if (at === null || at < cut) continue;
       rows.push({ at, row: overnightRow(rowId("finished", lane.id, at), at, `Finished ${lane.title}.`, lane.id, topic.id, topic.name) });
     }
   }

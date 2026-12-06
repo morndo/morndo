@@ -2,10 +2,13 @@ import type { ModuleId } from "@morndo/cockpit-api";
 import { LEGACY_PANE_ID, parseSessionLaneId } from "@morndo/protocol";
 import type { Store } from "../adapters/store.ts";
 import { cockpitLaneId } from "./cockpit-views/common.ts";
+import type { SessionLaneListing } from "./ports.ts";
 
 export type LaneIdentity = { id: string; name: string };
 export type LaneLead = { kind: "person" | "agent"; id: string };
 type ClosedLane = { topic: string | null; lead_id: string | null };
+type SessionState = SessionLaneListing["state"];
+type StateMark = { cockpit_id: string; node: string; state: SessionState };
 
 type Row = {
   identity: string;
@@ -30,6 +33,8 @@ const askedContext = (identity: string) => ({ table: "lane_records", row: identi
  * and remembers the cockpit id to show when the lane is absent from the roster. */
 export class LaneRecords {
   readonly #store: Store;
+  #seenInProcess = new Set<string>();
+  #missingLastPoll = new Set<string>();
   constructor(store: Store) { this.#store = store; }
 
   get(lane: LaneIdentity): Row | null {
@@ -38,6 +43,53 @@ export class LaneRecords {
 
   closed(id: string): ClosedLane | undefined {
     return this.#store.db.prepare("SELECT topic, lead_id FROM closed_lanes WHERE cockpit_id = ?").get(id) as ClosedLane | undefined;
+  }
+
+  /** A finished lane gets a time only when this hub process observed its previous state. */
+  observeSessionStates(
+    rows: readonly { id: string; node: string; session: SessionLaneListing }[],
+    now: number,
+    hostUp: (node: string) => boolean,
+  ): void {
+    const { db } = this.#store;
+    const seen = new Set<string>();
+    const missing = new Set<string>();
+    this.#store.transaction(() => {
+      const marks = db.prepare("SELECT cockpit_id, node, state FROM lane_state_marks").all() as StateMark[];
+      const unlisted = new Map(marks.map(mark => [mark.cockpit_id, mark]));
+      const remember = db.prepare(`INSERT INTO lane_state_marks (cockpit_id, node, state, observed_at) VALUES (?, ?, ?, ?)
+        ON CONFLICT(cockpit_id) DO UPDATE SET state = excluded.state, observed_at = excluded.observed_at`);
+      const forget = db.prepare("DELETE FROM lane_state_marks WHERE cockpit_id = ?");
+      for (const { id, node, session: { state } } of rows) {
+        const lane = cockpitLaneId(id);
+        if (this.closed(lane)) continue;
+        const prior = unlisted.get(lane);
+        if (prior?.state !== state) {
+          const at = state === "failed" || (prior && this.#seenInProcess.has(lane)) ? now : null;
+          remember.run(lane, node, state, at);
+        }
+        seen.add(lane);
+        unlisted.delete(lane);
+      }
+      for (const { cockpit_id: id, node } of unlisted.values()) {
+        // Require two consecutive misses while the session host is up. An unavailable host gives no evidence of removal.
+        const confirmedHost = hostUp(node);
+        if (this.closed(id) || (confirmedHost && this.#missingLastPoll.has(id))) {
+          forget.run(id);
+          continue;
+        }
+        if (confirmedHost) missing.add(id);
+        if (this.#seenInProcess.has(id)) seen.add(id);
+      }
+    }, "immediate");
+    this.#seenInProcess = seen;
+    this.#missingLastPoll = missing;
+  }
+
+  sessionStateAt(id: string, state: SessionState): number | null {
+    const mark = this.#store.db.prepare("SELECT observed_at FROM lane_state_marks WHERE cockpit_id = ? AND state = ?")
+      .get(id, state) as { observed_at: number | null } | undefined;
+    return mark?.observed_at ?? null;
   }
 
   paneAppeared(id: string): void {
@@ -53,8 +105,12 @@ export class LaneRecords {
     const topic = record?.topic ?? null;
     // A window's name is shared by its placement history, even when a new window takes that name.
     // Keep the closure against the roster id of the window or session that was actually closed.
-    this.#store.db.prepare("INSERT INTO closed_lanes (cockpit_id, topic, lead_id, closed_at) VALUES (?, ?, ?, ?)")
-      .run(cockpitLaneId(lane.id), topic, record?.lead_kind === "person" ? record.lead_id : null, at);
+    this.#store.transaction(() => {
+      const id = cockpitLaneId(lane.id);
+      this.#store.db.prepare("INSERT INTO closed_lanes (cockpit_id, topic, lead_id, closed_at) VALUES (?, ?, ?, ?)")
+        .run(id, topic, record?.lead_kind === "person" ? record.lead_id : null, at);
+      this.#store.db.prepare("DELETE FROM lane_state_marks WHERE cockpit_id = ?").run(id);
+    });
     return topic;
   }
 

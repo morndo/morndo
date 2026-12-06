@@ -672,6 +672,19 @@ export const MIGRATIONS: readonly Migration[] = [
       );
     `),
   },
+  {
+    version: 46,
+    name: "session lane states observed by the hub",
+    compat: "additive",
+    up: db => db.exec(`
+      CREATE TABLE lane_state_marks (
+        cockpit_id TEXT PRIMARY KEY NOT NULL,
+        node TEXT NOT NULL,
+        state TEXT NOT NULL,
+        observed_at INTEGER
+      );
+    `),
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;
