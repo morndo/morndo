@@ -69,8 +69,9 @@ async function fixture(lanes: SampleLane[]) {
       },
       finish(lane: SampleLane, exit: Omit<ExitInfo, "at">) {
         const stream = streamFor(lane);
-        stream.onEvent({ seq: 2, at: EXIT_TIME, event: { type: "exited", ...exit } });
-        stream.onEvent({ seq: 3, at: EXIT_TIME, event: { type: "state", state: "exited" } });
+        const at = new Date(now()).toISOString();
+        stream.onEvent({ seq: 2, at, event: { type: "exited", ...exit } });
+        stream.onEvent({ seq: 3, at, event: { type: "state", state: "exited" } });
       },
       async restart() {
         const database = join(dir, "saved.db");
@@ -92,10 +93,10 @@ async function fixture(lanes: SampleLane[]) {
   return { first, now, setTime: (value: number) => { time = value; } };
 }
 
-function exitBurn(lane: SampleLane, detail: string) {
+function exitBurn(lane: SampleLane, detail: string, stuckAt = EXIT_TIME) {
   return {
     laneId: lane.laneId, target: { kind: "lane", id: lane.laneId }, topicId: TOPIC, topicName: TOPIC_NAME,
-    title: lane.title, detail, stuckAt: EXIT_TIME,
+    title: lane.title, detail, stuckAt,
   };
 }
 
@@ -161,6 +162,23 @@ it("keeps an exit after an owner stop out of both lists across a restart", async
   reopened.snapshot(labels, "exited");
   await reopened.poll();
   expect(await brief(reopened.owner)).toMatchObject({ overnight: [], burns: [] });
+
+  const { access } = reopened.owner.hub;
+  const session = access.authenticate(reopened.owner.cookie, false);
+  if (!session) throw new Error("The reopened hub did not accept the owner session");
+  const { flowId } = await access.stepUpOptions(session);
+  expect(await access.stepUpVerify(session, flowId, { id: session.endpoint.credential.id } as never)).toEqual({ ok: true });
+  const restarted = await send(reopened.owner, { type: "lane.act", act: "restart", laneId: labels.laneId });
+  expect(expectContract<CommandResult>("CommandResult", restarted.status, restarted.body).ok).toBe(true);
+  reopened.snapshot(labels, "running");
+  await reopened.poll();
+  const failedAgainAt = RESTARTED + 60_000;
+  setTime(failedAgainAt);
+  reopened.finish(labels, { code: 3, signal: null });
+  await reopened.poll();
+  expect(await brief(reopened.owner)).toMatchObject({
+    overnight: [], burns: [exitBurn(labels, "Ended with exit code 3", new Date(failedAgainAt).toISOString())],
+  });
 });
 
 it("only reports the crash the hub observed when another lane first appeared already exited", async () => {

@@ -680,8 +680,12 @@ export const MIGRATIONS: readonly Migration[] = [
       CREATE TABLE lane_state_marks (
         cockpit_id TEXT PRIMARY KEY NOT NULL,
         node TEXT NOT NULL,
-        state TEXT NOT NULL,
-        observed_at INTEGER
+        state TEXT,
+        observed_at INTEGER,
+        exit_at TEXT,
+        exit_code INTEGER,
+        exit_signal TEXT,
+        owner_stopped INTEGER NOT NULL DEFAULT 0
       );
     `),
   },

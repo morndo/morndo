@@ -531,6 +531,7 @@ export class CockpitCommands {
       }
       const result = this.#o.store.db.transaction(() => {
         const actor = this.#actor(caller);
+        if (lane.identity && caller.person === OWNER_ID && outcome.stopsProcess) this.#work.lanes.noteOwnerStop(lane.identity);
         const { events, receipt } = closeId !== null
           ? this.#closeResult(closeId, closing, actor)
           : this.#laneResult(actor, body, outcome.laneId, lane.identity, filing);

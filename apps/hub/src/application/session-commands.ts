@@ -22,7 +22,7 @@ import type { LaneIdentity } from "./lane-records.ts";
 import type { OpOutcome, SessionLanes } from "./session-lanes.ts";
 
 export type CommandOutcome =
-  | { ok: true; laneId: string | null }
+  | { ok: true; laneId: string | null; stopsProcess?: boolean }
   | { ok: false; status: number; code: ErrorCode; detail: string; signIn?: SignInTarget };
 
 // The fleet's key rule (apps/fleet/src/adapters/op-body.ts): a client's namespace, a colon, printable ASCII.
@@ -244,11 +244,14 @@ export class SessionCommands {
     if (body.act === "release") return refused(400, "badRequest", "Releasing a session is the switch command's, on the manager's own machine.");
     const act = body.act === "stop" ? "session.stop" : body.act === "restart" ? "session.restart" : null;
     if (act === null) return refused(400, "badRequest", "That lane action is not carried out.");
+    // A restart of an ended session starts a new process. It cannot account for the previous exit.
+    const before = act === "session.restart" ? this.#lanes.stateOf(row.sessionId) : null;
+    const stopsProcess = act === "session.stop" || (before !== null && !ENDED.has(before));
     const args = { sessionId: row.sessionId };
     const out = await this.#lanes.op(row.node, act, args, { key, ...(person === undefined ? {} : { person }) });
     if (out.ok) {
       resolved?.({ id: row.laneId, name: row.title });
-      return { ok: true, laneId: cockpitLaneId(row.laneId) };
+      return { ok: true, laneId: cockpitLaneId(row.laneId), stopsProcess };
     }
     if (out.rpcCode === -32003) return refused(409, "conflict", "The session is not running.");
     if (out.rpcCode === -32004) return refused(409, "conflict", "The session is running.");

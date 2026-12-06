@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { BriefTopic, BriefView, Burn, LaneState, OvernightAction } from "@morndo/cockpit-api";
 import type { EscalationView } from "../escalation-service.ts";
+import type { LaneStateMark } from "../lane-records.ts";
 import type { SessionLaneListing } from "../ports.ts";
 import { cockpitLaneId, stamp } from "./common.ts";
 import { briefDecisions } from "./decisions.ts";
@@ -25,8 +26,7 @@ export type BriefLaneFact = {
   /** The lane state the topic page already shows. */
   state: LaneState;
   session: SessionLaneListing["state"] | null;
-  /** When the hub observed this session state take effect, or first saw a failure. */
-  stateAt: number | null;
+  stateMark: LaneStateMark | null;
   /** When the roster last recorded this lane. */
   changedAt: number;
 };
@@ -52,18 +52,17 @@ export type BriefTopicFact = {
 
 /** What the brief can say about the office. `laneTopic` resolves a lane the reader may see, including one that has closed. */
 export type BriefFacts = {
+  overnightSinceAt: number;
   topics: BriefTopicFact[];
   laneTopic: (laneId: string) => { id: string; name: string } | null;
 };
 
-export type BriefOffice = BriefFacts & { zone: string };
-
 // The hub has no brief clock and no catalogue. `at` and `nextBriefAt` are this moment. With an office, the lists are
 // what the hub already records, and `overnightSinceAt` is the office's most recent 18:00, worked out on each read.
-export function briefView(asks: readonly EscalationView[], now: number, office?: BriefOffice): BriefView {
+export function briefView(asks: readonly EscalationView[], now: number, office?: BriefFacts): BriefView {
   const at = stamp(now);
   const decisions = briefDecisions(asks);
-  const cut = office ? eveningCut(now, office.zone) : now;
+  const cut = office?.overnightSinceAt ?? now;
   return {
     lede: lede(decisions.length),
     decisions,
@@ -130,8 +129,11 @@ function burnOf(topic: BriefTopicFact, lane: BriefLaneFact, asks: readonly Escal
     laneId: lane.id, topicId: topic.id, topicName: topic.name, title: lane.title,
     target: { kind: "lane" as const, id: lane.id }, blocks: null,
   };
-  if (lane.session === "failed") {
-    return lane.stateAt === null ? null : { ...base, detail: "Failed", dueAt: null, stuckAt: stamp(lane.stateAt) };
+  if (lane.session === "failed" || lane.session === "exited") {
+    const mark = lane.stateMark;
+    if (mark?.at == null || (lane.session === "exited" && mark.ownerStopped)) return null;
+    const detail = lane.session === "failed" ? "Failed" : exitProblem(mark);
+    return detail === null ? null : { ...base, detail, dueAt: null, stuckAt: stamp(mark.at) };
   }
   const oldest = openAsks(asks, lane.id)[0];
   if (!oldest || now - oldest.askedAt <= WAIT_MS) return null;
@@ -143,6 +145,12 @@ function burnOf(topic: BriefTopicFact, lane: BriefLaneFact, asks: readonly Escal
   };
 }
 
+function exitProblem(mark: LaneStateMark): string | null {
+  if (mark.signal !== null) return `Ended by ${mark.signal}`;
+  if (mark.code === null) return "Ended without an exit code";
+  return mark.code === 0 ? null : `Ended with exit code ${mark.code}`;
+}
+
 function openAsks(asks: readonly EscalationView[], laneId: string): EscalationView[] {
   return asks.filter(ask => ask.status === "open" && laneOf(ask) === laneId).sort((a, b) => a.askedAt - b.askedAt);
 }
@@ -152,7 +160,7 @@ function laneOf(ask: EscalationView): string | null {
   return ask.asker.workerId ? cockpitLaneId(ask.asker.workerId) : null;
 }
 
-function overnightOf(office: BriefOffice, asks: readonly EscalationView[], cut: number): OvernightAction[] {
+function overnightOf(office: BriefFacts, asks: readonly EscalationView[], cut: number): OvernightAction[] {
   const rows: { at: number; row: OvernightAction }[] = [];
   for (const topic of office.topics) {
     for (const line of topic.lines) {
@@ -162,9 +170,9 @@ function overnightOf(office: BriefOffice, asks: readonly EscalationView[], cut: 
     }
     for (const lane of topic.lanes) {
       if (lane.session !== "exited") continue;
-      const at = lane.stateAt;
-      if (at === null || at < cut) continue;
-      rows.push({ at, row: overnightRow(rowId("finished", lane.id, at), at, `Finished ${lane.title}.`, lane.id, topic.id, topic.name) });
+      const mark = lane.stateMark;
+      if (mark?.at == null || mark.at < cut || mark.ownerStopped || exitProblem(mark) !== null) continue;
+      rows.push({ at: mark.at, row: overnightRow(rowId("finished", lane.id, mark.at), mark.at, `Finished ${lane.title}.`, lane.id, topic.id, topic.name) });
     }
   }
   for (const ask of asks) {
@@ -199,7 +207,7 @@ function rowId(kind: string, key: string, at: number): string {
 }
 
 /** The most recent 18:00 at or before `now` in `zone`. An unusable zone is UTC. A read only calculates it. */
-function eveningCut(now: number, zone: string): number {
+export function eveningCut(now: number, zone: string): number {
   const timeZone = safeZone(zone);
   const today = zonedClock(now, timeZone);
   const atToday = utcAtLocal(today.year, today.month, today.day, EVENING_HOUR, timeZone);

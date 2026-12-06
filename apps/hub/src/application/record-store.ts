@@ -67,6 +67,15 @@ export class RecordStore {
       .run(o.person, `topic:${o.topic}`, o.at);
   }
 
+  /** Filing and removal lines in the brief's time window. The caller checks the topic's history rights. */
+  overnightLaneLines(topic: string, since: number) {
+    const { db, seals } = this.#store;
+    const rows = db.prepare(`SELECT id, at, lane, text FROM record_entries
+      WHERE topic = ? AND at >= ? AND lane IS NOT NULL AND kind IN ('lane.filed', 'lane.removed')
+      ORDER BY seq DESC`).all(topic, since) as { id: string; at: number; lane: string; text: string }[];
+    return rows.map(({ id, at, lane, text }) => ({ id, at, laneId: lane, text: seals.reveal(text, ctx(id, "text")) }));
+  }
+
   history(q: HistoryQuery): HistoryResult {
     const bad = (detail: string): HistoryResult => ({ ok: false, status: 400, code: "badRequest", detail });
     // Owners and full readers (H33). `view` readers get none, and nor do stage-only readers until access by stage is decided (C23).

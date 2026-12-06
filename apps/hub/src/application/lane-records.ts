@@ -8,7 +8,11 @@ export type LaneIdentity = { id: string; name: string };
 export type LaneLead = { kind: "person" | "agent"; id: string };
 type ClosedLane = { topic: string | null; lead_id: string | null };
 type SessionState = SessionLaneListing["state"];
-type StateMark = { cockpit_id: string; node: string; state: SessionState };
+type StateMark = {
+  cockpit_id: string; node: string; state: SessionState | null; observed_at: number | null;
+  exit_at: string | null; exit_code: number | null; exit_signal: string | null; owner_stopped: number;
+};
+export type LaneStateMark = { at: number | null; code: number | null; signal: string | null; ownerStopped: boolean };
 
 type Row = {
   identity: string;
@@ -55,18 +59,36 @@ export class LaneRecords {
     const seen = new Set<string>();
     const missing = new Set<string>();
     this.#store.transaction(() => {
-      const marks = db.prepare("SELECT cockpit_id, node, state FROM lane_state_marks").all() as StateMark[];
+      const marks = db.prepare("SELECT * FROM lane_state_marks").all() as StateMark[];
       const unlisted = new Map(marks.map(mark => [mark.cockpit_id, mark]));
-      const remember = db.prepare(`INSERT INTO lane_state_marks (cockpit_id, node, state, observed_at) VALUES (?, ?, ?, ?)
-        ON CONFLICT(cockpit_id) DO UPDATE SET state = excluded.state, observed_at = excluded.observed_at`);
+      const remember = db.prepare(`INSERT INTO lane_state_marks
+        (cockpit_id, node, state, observed_at, exit_at, exit_code, exit_signal, owner_stopped)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(cockpit_id) DO UPDATE SET node = excluded.node, state = excluded.state, observed_at = excluded.observed_at,
+          exit_at = excluded.exit_at, exit_code = excluded.exit_code, exit_signal = excluded.exit_signal, owner_stopped = excluded.owner_stopped`);
       const forget = db.prepare("DELETE FROM lane_state_marks WHERE cockpit_id = ?");
-      for (const { id, node, session: { state } } of rows) {
+      for (const { id, node, session: { state, exit } } of rows) {
         const lane = cockpitLaneId(id);
         if (this.closed(lane)) continue;
         const prior = unlisted.get(lane);
-        if (prior?.state !== state) {
-          const at = state === "failed" || (prior && this.#seenInProcess.has(lane)) ? now : null;
-          remember.run(lane, node, state, at);
+        const nextExit = state === "exited" ? exit : undefined;
+        const anotherExit = nextExit !== undefined && prior?.state === "exited" && prior.exit_at !== null && prior.exit_at !== nextExit.at;
+        const stateChanged = prior?.state !== state;
+        const changed = stateChanged || anotherExit;
+        const exitChanged = nextExit !== undefined &&
+          (nextExit.at !== prior?.exit_at || nextExit.code !== prior.exit_code || nextExit.signal !== prior.exit_signal);
+        if (changed || exitChanged || prior.node !== node) {
+          const observedChange = stateChanged && prior?.state != null && this.#seenInProcess.has(lane);
+          const at = changed ? (state === "failed" || observedChange ? now : null) : prior.observed_at;
+          // A stopped process's mark stays through its exit and is cleared by the next run.
+          const runningAgain = changed && ((state === "starting" && prior?.state != null) ||
+            ((prior?.state === "exited" || prior?.state === "failed") && state !== "exited" && state !== "failed"));
+          const ownerStopped = anotherExit || runningAgain ? 0 : prior?.owner_stopped ?? 0;
+          // Ended lanes are eventually listed without a follow, so keep their last known exit on the mark.
+          const previousExit = changed ? null : prior;
+          remember.run(lane, node, state, at, nextExit?.at ?? previousExit?.exit_at ?? null,
+            nextExit ? nextExit.code : previousExit?.exit_code ?? null,
+            nextExit ? nextExit.signal : previousExit?.exit_signal ?? null, ownerStopped);
         }
         seen.add(lane);
         unlisted.delete(lane);
@@ -86,10 +108,18 @@ export class LaneRecords {
     this.#missingLastPoll = missing;
   }
 
-  sessionStateAt(id: string, state: SessionState): number | null {
-    const mark = this.#store.db.prepare("SELECT observed_at FROM lane_state_marks WHERE cockpit_id = ? AND state = ?")
-      .get(id, state) as { observed_at: number | null } | undefined;
-    return mark?.observed_at ?? null;
+  sessionStateMark(id: string, state: SessionState): LaneStateMark | null {
+    const mark = this.#store.db.prepare("SELECT observed_at, exit_code, exit_signal, owner_stopped FROM lane_state_marks WHERE cockpit_id = ? AND state = ?")
+      .get(id, state) as Pick<StateMark, "observed_at" | "exit_code" | "exit_signal" | "owner_stopped"> | undefined;
+    return mark ? { at: mark.observed_at, code: mark.exit_code, signal: mark.exit_signal, ownerStopped: mark.owner_stopped === 1 } : null;
+  }
+
+  noteOwnerStop(lane: LaneIdentity): void {
+    const session = parseSessionLaneId(lane.id);
+    if (!session) return;
+    // The owner can stop a newly filed lane before the first roster poll has any state for it.
+    this.#store.db.prepare(`INSERT INTO lane_state_marks (cockpit_id, node, owner_stopped) VALUES (?, ?, 1)
+      ON CONFLICT(cockpit_id) DO UPDATE SET node = excluded.node, owner_stopped = 1`).run(cockpitLaneId(lane.id), session.node);
   }
 
   paneAppeared(id: string): void {

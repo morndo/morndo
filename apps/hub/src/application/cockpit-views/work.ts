@@ -1,12 +1,12 @@
 import type { SeenByFace } from "@morndo/cockpit-api";
-import { OWNER_ID, rightFor, type Person, type RosterEntry, type Task } from "@morndo/domain";
+import { OWNER_ID, rightFor, type Person, type RightsReader, type RosterEntry, type Task } from "@morndo/domain";
 import type { CockpitPrefs } from "../cockpit-prefs.ts";
 import type { CockpitRights } from "../cockpit-rights.ts";
 import { laneHistoryId, type LaneIdentity } from "../lane-records.ts";
 import { renderTopicRefs, type WorkModel } from "../work-model.ts";
 import type { SessionLaneListing } from "../ports.ts";
 import { owner } from "./actors.ts";
-import type { BriefFacts, BriefLineFact } from "./brief.ts";
+import type { BriefFacts } from "./brief.ts";
 import { cockpitLaneId } from "./common.ts";
 import { laneLead } from "./lane.ts";
 import { managerView, topicLane } from "./manager.ts";
@@ -31,6 +31,14 @@ export function workViews(input: {
   const { work, prefs, rights, people, sessionOf, conflicted, managerWindow, ownerName } = input;
   const roster = () => input.roster().filter(lane => !work.lanes.closed(cockpitLaneId(lane.id)));
   const placeable = (lane: LaneIdentity) => lane.name !== managerWindow && !conflicted(lane.id);
+  const historyIds = (lanes: readonly RosterEntry[]) =>
+    new Map(lanes.filter(placeable).map(lane => [laneHistoryId(lane), cockpitLaneId(lane.id)]));
+  const historyLaneId = (id: string, liveIds: ReadonlyMap<string, string>) =>
+    liveIds.get(id) ?? work.lanes.byHistoryId(id)?.cockpit_id ?? id;
+  const historyWords = (reader: RightsReader, person: string) => (text: string) => renderTopicRefs(text, id => {
+    const topic = work.topic(id);
+    return topic && rightFor(reader, rights.role(person, id), "topic") !== "notFound" ? topic.name : null;
+  });
   const recordOf = (lane: LaneIdentity) => placeable(lane) ? work.lanes.get(lane) : null;
   const toLane = (lane: RosterEntry, record = recordOf(lane), viewer: string = OWNER_ID) => {
     const session = sessionOf(lane.id);
@@ -55,14 +63,10 @@ export function workViews(input: {
     }
     const result = work.history({ ...query, topic, viewer: { id: person, access: person === OWNER_ID ? "owner" : "all" }, laneId: historyId });
     if (!result.ok) return result;
-    const liveIds = new Map(input.roster().filter(placeable).map(lane => [laneHistoryId(lane), cockpitLaneId(lane.id)]));
+    const liveIds = historyIds(input.roster());
     if (laneId != null && historyId !== null) liveIds.set(historyId, laneId);
     // A line that names another topic names it to a reader of that topic only.
-    const named = (id: string) => {
-      const topic = work.topic(id);
-      return topic && rightFor(reader!, rights.role(person, id), "topic") !== "notFound" ? topic.name : null;
-    };
-    return { ok: true as const, page: topicHistory(result.page, id => liveIds.get(id) ?? work.lanes.byHistoryId(id)?.cockpit_id ?? id, text => renderTopicRefs(text, named)) };
+    return { ok: true as const, page: topicHistory(result.page, id => historyLaneId(id, liveIds), historyWords(reader!, person)) };
   };
   const topic = (id: string, person: string) => {
     const found = work.topic(id);
@@ -110,38 +114,37 @@ export function workViews(input: {
     history,
     topic,
     // The topics, lanes and history lines the reader may see. Visibility is `topic`'s, the topic page's own rule.
-    briefFacts: (person: string): BriefFacts => {
+    briefFacts: (person: string, overnightSinceAt: number): BriefFacts => {
       const live = roster();
       const byLane = new Map(live.map(lane => [cockpitLaneId(lane.id), lane]));
+      const liveIds = historyIds(live);
+      const reader = rights.reader(person);
+      const words = reader ? historyWords(reader, person) : null;
       const topics = work.list().flatMap(row => {
         const view = topic(row.id, person);
         if (!view) return [];
-        const lines: BriefLineFact[] = [];
-        for (const day of view.history?.days ?? []) {
-          for (const entry of day.entries) {
-            if (entry.kind !== "event") continue;
-            const at = Date.parse(entry.at);
-            if (!Number.isFinite(at)) continue;
-            lines.push({ id: entry.id, at, text: entry.text, laneId: entry.laneId });
-          }
-        }
+        const latest = view.history?.days.flatMap(day => day.entries).find(entry => entry.kind === "event");
+        const lines = view.history && words ? work.overnightLaneLines(row.id, overnightSinceAt).map(line => ({
+          ...line, text: words(line.text), laneId: historyLaneId(line.laneId, liveIds),
+        })) : [];
         const lanes = view.lanes.flatMap(lane => {
           const listed = byLane.get(lane.id);
           if (!listed) return [];
           const session = sessionOf(listed.id)?.state ?? null;
-          const stateAt = session === "exited" || session === "failed" ? work.lanes.sessionStateAt(lane.id, session) : null;
+          const stateMark = session === "exited" || session === "failed" ? work.lanes.sessionStateMark(lane.id, session) : null;
           return [{
-            id: lane.id, title: lane.title, state: lane.state, session, stateAt, changedAt: listed.changedAt,
+            id: lane.id, title: lane.title, state: lane.state, session, stateMark, changedAt: listed.changedAt,
           }];
         });
-        let activityAt = lines[0]?.at ?? 0;
+        let activityAt = latest ? Date.parse(latest.at) : 0;
         for (const lane of lanes) if (lane.changedAt > activityAt) activityAt = lane.changedAt;
         return [{
-          id: view.id, name: view.name, state: view.health?.state ?? "idle", verdict: lines[0]?.text ?? "", activityAt, lanes, lines,
+          id: view.id, name: view.name, state: view.health?.state ?? "idle", verdict: latest?.text ?? "", activityAt, lanes, lines,
         }];
       });
       const visible = new Set(topics.map(item => item.id));
       return {
+        overnightSinceAt,
         topics,
         laneTopic: laneId => {
           const id = work.lanes.closed(laneId)?.topic ?? work.lanes.topicOfCockpitId(laneId);
