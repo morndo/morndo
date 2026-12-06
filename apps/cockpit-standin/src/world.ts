@@ -16,6 +16,7 @@ import { accountFixture } from "./account-fixtures.ts";
 import { measuredNumber, readGoalRequest, type GoalAsk, type TopicFact } from "./goal-ask.ts";
 import { done, type Effect, type Outcome } from "./model.ts";
 import { beforeOvernight, overnightHistory } from "./overnight.ts";
+import { apiKeyTransport, refuseUntrustedMac } from "./api-keys.ts";
 import { BASE, definitionFor, matchRoute, missing, page, Problem, threadScope } from "./protocol.ts";
 import { DEV_ROUTES, GTM_ROUTES, leadFor } from "./routes.ts";
 import { answerTo, isQuestion, routePreview, searchResults } from "./search.ts";
@@ -599,8 +600,11 @@ export class World {
       case "account.signIn.code": return this.codeCliSignIn(command, viewer);
       case "account.signIn.cancel": return this.cancelCliSignIn(command, viewer);
       case "account.apiKey.transport":
+        this.requireOwner(viewer);
+        return apiKeyTransport(command.node);
       case "account.apiKey.transfer":
-        throw new Problem("badRequest", "The stand-in does not carry an API key.");
+        this.requireOwner(viewer);
+        return refuseUntrustedMac(command.transfer);
       case "module.switch": this.requireOwner(viewer); return done([{ type: "module.changed", moduleId: command.moduleId }]);
       case "handover.confirm": return this.confirm(command.laneId, viewer);
     }

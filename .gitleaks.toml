@@ -54,3 +54,21 @@ description = "The pre-push allowlist quotes the synthetic key headers it ignore
 condition = "AND"
 targetRules = ["private-key"]
 paths = ['''(?:^|/)scripts/git-hooks/leak-allowlist$''']
+
+[[allowlists]]
+description = "Synthetic sample API key sealed by the Mac unit test"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''(?:^|/)apps/mac/MorndoTests/ApiKeySealTests\.swift$''']
+
+[[allowlists]]
+description = "Synthetic sample API key in the Mac sheet unit tests"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''(?:^|/)apps/mac/MorndoTests/ApiKeySheetTests\.swift$''']
+
+[[allowlists]]
+description = "Synthetic sample API key typed in the Mac sheet UI tests"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''(?:^|/)apps/mac/MorndoUITests/ApiKeySheetUITests\.swift$''']

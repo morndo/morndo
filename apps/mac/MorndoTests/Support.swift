@@ -60,6 +60,13 @@ final class MockHub: Hub, @unchecked Sendable {
         lock.withLock { actReplies = fixtures.map { .success(Fixture.data($0)) } }
     }
 
+    /// Replies to commands, in order, from JSON a test builds. A command result may carry `apiKey`, which the
+    /// generated result type does not decode, so the sheet reads the raw body.
+    func scriptCommands(_ bodies: [[String: Any]]) {
+        let encoded = bodies.map { body in Result<Data, Error>.success(try! JSONSerialization.data(withJSONObject: body)) }
+        lock.withLock { actReplies = encoded }
+    }
+
     func failCommands(_ error: Error) {
         lock.withLock { actReplies = [.failure(error)] }
     }

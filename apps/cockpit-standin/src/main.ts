@@ -13,6 +13,7 @@ import { LaneSessions, type SessionHost } from "./lane-sessions.ts";
 import { relaySessions } from "./session-relay.ts";
 import { SESSION_REQUEST_LIMIT } from "./session-rpc.ts";
 import { Uploads } from "./uploads.ts";
+import { apiKeyRules } from "./api-keys.ts";
 import { BASE, definitionFor, matchRoute, missing, Problem } from "./protocol.ts";
 import { DEMO_AT, World, type Module } from "./world.ts";
 
@@ -189,6 +190,24 @@ export async function start(
       }
       if (auth && await auth.serve(req, res, url)) return;
       const session = auth && (url.pathname === BASE || url.pathname.startsWith(`${BASE}/`)) ? auth.require(req) : undefined;
+      // The rules are not a schema route: the OpenAPI document does not list them, and the Mac still reads them.
+      if (url.pathname === `${BASE}/api-keys`) {
+        if (req.method !== "GET" && req.method !== "HEAD") {
+          res.setHeader("allow", "GET, HEAD");
+          throw new Problem("methodNotAllowed", "Use GET for API key rules.");
+        }
+        const world = worldOf();
+        const viewer = world.viewer(url.searchParams.get("as"));
+        if (viewer.id !== world.owner.id) throw new Problem("forbidden", "Only the workspace owner can do that.");
+        const body = JSON.stringify(apiKeyRules());
+        res.writeHead(200, {
+          "content-type": "application/json; charset=utf-8",
+          "cockpit-contract": contractVersion,
+          "content-length": Buffer.byteLength(body),
+        });
+        res.end(req.method === "HEAD" ? undefined : body);
+        return;
+      }
       const route = matchRoute(url.pathname);
       if (!route) throw missing("route");
       const method = req.method?.toLowerCase() ?? "";
