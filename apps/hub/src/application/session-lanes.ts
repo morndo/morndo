@@ -360,9 +360,10 @@ export class SessionLanes {
     const follow = this.#follows.get(row.sessionId);
     const actions = follow?.ready ? this.asks(row.laneId) : [];
     const pending = follow?.ready ? follow.pending().length : row.pending;
-    const state = (follow?.ready ? follow.state : null) ?? row.state;
+    const state = lifeOf((follow?.ready ? follow.state : null) ?? row.state, pending);
+    const exit = state === "exited" ? follow?.exit : null;
     return {
-      engine: row.engine, host: row.node, sessionId: row.sessionId, state: lifeOf(state, pending), pending,
+      engine: row.engine, host: row.node, sessionId: row.sessionId, state, pending, ...(exit ? { exit } : {}),
       asks: actions.map(ask => ({ actionId: ask.actionId, title: ask.title, at: ask.requestedAt })),
     };
   }

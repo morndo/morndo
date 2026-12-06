@@ -17,6 +17,7 @@ import { CockpitFeed, COCKPIT_PING_MS, COCKPIT_SOCKETS_PER_DEVICE, offerCockpitF
 import { appSheetFlow, appSheetRequest } from "../application/app-signin.ts";
 import { COCKPIT_CONTRACT_VERSION, OWNER_ID, briefView, cockpitErrorCode, cockpitLaneId, cockpitProblem, decisionsView, laneView, officeNameOf, owner, principalName, timeZoneOf } from "../application/cockpit.ts";
 import { managerActor, memberActor } from "../application/cockpit-views/actors.ts";
+import { eveningCut } from "../application/cockpit-views/brief.ts";
 import { openAskCount, watchDecisions } from "../application/cockpit-views/decisions.ts";
 import { membersView } from "../application/cockpit-views/members.ts";
 import { draftsView } from "../application/cockpit-views/lists.ts";
@@ -300,7 +301,17 @@ export function startHttp(p: {
   const work = new WorkModel(p.store, clock, () => timeZoneOf(p.store.setting("time_zone")));
   const sessionsReady = sessionLanes ? sessionLanes.start() : Promise.resolve();
   if (sessionLanes) {
-    observation.attachSessionLanes(sessionLanes);
+    observation.attachSessionLanes({
+      rows: async () => {
+        const rows = await sessionLanes.rows();
+        try {
+          work.lanes.observeSessionStates(rows, clock(), node => sessionLanes.isHost(node));
+        } catch (error) {
+          log.error("could not keep session lane states", error);
+        }
+        return rows;
+      },
+    });
     escalations.bindSessions(sessionLanes);
   }
   // A lane lane.file opened a moment ago, before the next poll puts it on the roster (round 07).
@@ -990,6 +1001,7 @@ export function startHttp(p: {
         command: (who, body, key) => cockpitCommands.run(who, body, key),
         comments,
         asks: () => escalations.board().items,
+        briefFacts: officeViews.briefFacts,
         decision: cockpitDecisions.read,
         headers: secureHeaders(),
       });
@@ -1676,7 +1688,11 @@ export function startHttp(p: {
     for (const reply of heldReplies.splice(0)) ingestReply(reply);
   }
   function commentPage(page: CommentPage): CommentPageView | undefined {
-    if (page.kind === "brief") return briefView(escalations.board().items, clock());
+    if (page.kind === "brief") {
+      const now = clock();
+      const zone = timeZoneOf(p.store.setting<unknown>("time_zone"));
+      return briefView(escalations.board().items, now, officeViews.briefFacts(OWNER_ID, eveningCut(now, zone)));
+    }
     if (page.kind === "decisions") return decisionsView(escalations.board().items);
     if (page.kind === "topic") return officeViews.topic(page.id, OWNER_ID) ?? undefined;
     if (page.kind === "manager") return officeViews.manager();

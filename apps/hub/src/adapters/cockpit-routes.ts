@@ -14,6 +14,7 @@ import {
   COCKPIT_CONTRACT_VERSION, briefView, cockpitProblem, decisionsView, modelsView, officeNameOf, skillsView,
   timeZoneOf, workspaceView,
 } from "../application/cockpit.ts";
+import { eveningCut, type BriefFacts } from "../application/cockpit-views/brief.ts";
 import type { workViews } from "../application/cockpit-views/work.ts";
 import { OWNER_ID } from "../application/cockpit-views/actors.ts";
 import { draftsView } from "../application/cockpit-views/lists.ts";
@@ -47,6 +48,8 @@ export type CockpitHttp = {
   lane: (id: string, person: string) => LaneView | null;
   signIn: (id: string) => Promise<SignInState | null>;
   asks: () => readonly EscalationView[];
+  /** The topics, lanes and history the reader may see, by the topic page's own rule. */
+  briefFacts: (person: string, since: number) => BriefFacts;
   decision: (id: string) => DecisionView | null;
   headers: Record<string, string>;
   /** The command pipeline (application/cockpit-commands.ts): the body as read, the caller, the Idempotency-Key. */
@@ -187,7 +190,9 @@ function one(
   }
   if (head === "brief") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for the brief.");
-    const view = briefView(reader.kind === "owner" ? http.asks() : [], http.now());
+    const now = http.now();
+    const asks = reader.kind === "owner" ? http.asks() : [];
+    const view = briefView(asks, now, http.briefFacts(http.person(who), eveningCut(now, zone)));
     return send(res, http.headers, 200, reader.kind === "owner" ? view : { ...view, lede: "Nothing waits for you." });
   }
   if (head === "decisions") {

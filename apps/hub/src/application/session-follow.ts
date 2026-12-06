@@ -6,8 +6,19 @@
 // answers from its own ring, or refreshes from the node.
 
 import { CONVERSATION_CAP } from "@morndo/domain";
+import type { SessionExit } from "./ports.ts";
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const SIGNAL_WORD = /^SIG[A-Z0-9]{1,16}$/u;
+
+function exitOf(value: Record<string, unknown>, at: string): SessionExit {
+  const signal = value.signal;
+  return {
+    at,
+    code: typeof value.code === "number" && Number.isSafeInteger(value.code) ? value.code : null,
+    signal: signal == null ? null : typeof signal === "string" && SIGNAL_WORD.test(signal) ? signal : "a signal",
+  };
+}
 
 // Above the fleet's own ring (2000 events, LIMITS.eventsBufferBytes): whatever the fleet replays to a joiner fits here,
 // so a fresh subscription never comes back already out of reach.
@@ -70,6 +81,7 @@ export class SessionFollow {
   #lines = new Map<string, SpokenLine & { n: number }>();
   #lineN = 0;
   #state: string | null = null;
+  #exit: SessionExit | null = null;
   #sinks = new Set<Sink>();
   #ready: (() => void)[] = [];
   #refreshing = false;
@@ -93,6 +105,7 @@ export class SessionFollow {
   get ready(): boolean { return this.#snapshot !== null; }
   /** The session's state as of the last snapshot and the events since, or null before the first snapshot. */
   get state(): string | null { return this.#state; }
+  get exit(): SessionExit | null { return this.#exit; }
   get lastSeq(): number { return this.#lastSeq; }
   get sinks(): number { return this.#sinks.size; }
   get closed(): boolean { return this.#closed; }
@@ -220,7 +233,8 @@ export class SessionFollow {
     this.#lineN = 0;
     for (const item of Array.isArray(raw.items) ? raw.items : []) this.#keepLine(item, this.#now(), before);
     this.#state = typeof session.state === "string" ? session.state : null;
-    for (const h of this.#ring) this.#apply(h.env.event);
+    this.#exit = isRecord(session.exit) && typeof session.exit.at === "string" ? exitOf(session.exit, session.exit.at) : null;
+    for (const h of this.#ring) this.#apply(h.env);
     // A client that misses events this snapshot now stands for subscribes again; the others carry on.
     for (const s of [...this.#sinks]) {
       if (!s.live || s.done) continue;
@@ -258,7 +272,7 @@ export class SessionFollow {
       this.#ringBytes -= dropped.bytes;
     }
     this.#lastSeq = seq;
-    if (this.#snapshot !== null) this.#apply(env.event, !gap && !this.#refreshing);
+    if (this.#snapshot !== null) this.#apply(env, !gap && !this.#refreshing);
     for (const s of [...this.#sinks]) {
       if (!s.live || s.done) continue;
       if (s.next === seq) { s.next = seq + 1; safely(() => s.sink.event(env)); }
@@ -273,13 +287,18 @@ export class SessionFollow {
   }
 
   // What an event changes in the open actions, the state, and the conversation.
-  #apply(event: Record<string, unknown>, notify = true): void {
+  #apply({ event, at }: Envelope, notify = true): void {
     if (event.type === "action.requested" && isRecord(event.action) && typeof event.action.actionId === "string") {
       this.#pending.set(event.action.actionId, event.action as PendingAction);
     } else if (event.type === "action.resolved" && typeof event.actionId === "string") {
       this.#pending.delete(event.actionId);
     } else if (event.type === "state" && typeof event.state === "string") {
       this.#state = event.state;
+      if (event.state === "starting") this.#exit = null;
+    } else if (event.type === "started") {
+      this.#exit = null;
+    } else if (event.type === "exited") {
+      this.#exit = exitOf(event, at);
     } else if (event.type === "item.completed") {
       this.#keepLine(event.item, this.#now(), undefined, notify);
     }
