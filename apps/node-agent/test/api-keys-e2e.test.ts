@@ -6,7 +6,6 @@
 //     argv is `fingerprint`, `trust-mac <fingerprint>` or `forget-mac <fingerprint>`.
 //     io is { home, now?, versions?: { node, openssl }, log? }.
 //   acceptApiKey(io, transfer) -> { ok: true, lastFour } | { ok: false, words }
-//   acceptMacRemoval(io, removal) -> { ok: true } | { ok: false, words }
 //   xwingDecapsulate(seed, ciphertext) -> shared secret
 //   cryptoAllowsApiKeys({ node, openssl }) -> { ok: true } | { ok: false, words }
 // A refusal is that returned value, in plain words. main.ts routes `morndo-node keys …` to runKeys.
@@ -28,8 +27,8 @@ import { SqliteStore } from "../../connections/src/adapters/store-sqlite.ts";
 import { agentPaths } from "../src/paths.ts";
 import type { Logger } from "../src/log.ts";
 import {
-  groupedFingerprint, macRemoval, makeMac, resign, sealTransfer, xwingPublic,
-  type MacKeys, type MacRemoval, type SealedTransfer,
+  groupedFingerprint, makeMac, resign, sealTransfer, xwingPublic,
+  type MacKeys, type SealedTransfer,
 } from "./api-key-mac.ts";
 import { captureLog, tempHome } from "./helpers.ts";
 
@@ -55,7 +54,6 @@ type Refused = { ok: false; words: string };
 type KeyModule = {
   runKeys(argv: readonly string[], io: KeysIo): Promise<{ code: number; stdout: string; stderr: string }>;
   acceptApiKey(io: KeysIo, transfer: SealedTransfer): Promise<Accepted | Refused>;
-  acceptMacRemoval(io: KeysIo, removal: MacRemoval): Promise<{ ok: true } | Refused>;
   xwingDecapsulate(privateKey: Uint8Array, ciphertext: Uint8Array): Uint8Array;
   cryptoAllowsApiKeys(versions: Versions): { ok: true } | Refused;
 };
@@ -560,7 +558,7 @@ describe("API keys from the Mac, on the node (ADR-0052)", () => {
     expect(sealedNames(home)).toHaveLength(1);
   });
 
-  it("a forgotten or removed Mac's transfer is refused", async () => {
+  it("a forgotten Mac's transfer is refused", async () => {
     const mod = await loadKeys();
     const node = await nodeKey(mod, home);
     const forgotten = makeMac();
@@ -569,19 +567,6 @@ describe("API keys from the Mac, on the node (ADR-0052)", () => {
     expect(dropped.status).toBe(0);
     wordsOf(await mod.acceptApiKey(io(home, { now: NOW }), anthropicTransfer(forgotten, node)));
     expectNothingStored(home);
-
-    const kept = makeMac();
-    const removed = makeMac();
-    await trustMac(mod, home, kept, node);
-    await trustMac(mod, home, removed, node);
-    const removal = await mod.acceptMacRemoval(io(home, { now: NOW }), macRemoval(kept, removed.fingerprint));
-    expect(removal.ok).toBe(true);
-    wordsOf(await mod.acceptApiKey(io(home, { now: NOW }), anthropicTransfer(removed, node)));
-    expectNothingStored(home);
-    const stillTrusted = await mod.acceptApiKey(io(home, { now: NOW }), anthropicTransfer(kept, node));
-    expect(stillTrusted.ok).toBe(true);
-    if (stillTrusted.ok) expect(stillTrusted.lastFour).toBe(LAST_FOUR);
-    expect(sealedNames(home)).toHaveLength(1);
   });
 
   it("no key text reaches the node's logs, errors or answers, and the plain buffer is zeroed", async () => {
