@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0](https://github.com/morndo/morndo/compare/v0.7.0...v0.8.0) (2026-12-06)
+
+
+### Features
+
+* fill the brief with topics, burns and the night's work ([#276](https://github.com/morndo/morndo/issues/276)) ([4192a25](https://github.com/morndo/morndo/commit/4192a253b584350e64de1386f431ae6d4257d285))
+
 ## [0.7.0](https://github.com/morndo/morndo/compare/v0.6.0...v0.7.0) (2026-12-04)
 
 
