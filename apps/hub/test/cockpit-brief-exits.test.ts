@@ -10,6 +10,7 @@ import { RecordStore } from "../src/application/record-store.ts";
 import { expectContract, signedCookie } from "./helpers/cockpit.ts";
 import { fileLane, history } from "./helpers/lane-records.ts";
 import { get, openTopic, send, type Owner } from "./helpers/prefs.ts";
+import { addPerson } from "./helpers/rights.ts";
 import { fakeSessionFleet } from "./helpers/session-fleet.ts";
 import { startInProcessHub } from "./inprocess-hub.ts";
 
@@ -62,9 +63,9 @@ async function fixture(lanes: SampleLane[]) {
     };
     return {
       owner, poll: () => observation.poll(),
-      snapshot(lane: SampleLane, state: SessionState, exit?: ExitInfo) {
+      snapshot(lane: SampleLane, state: SessionState, exit?: ExitInfo, lastSeq = 1) {
         streamFor(lane).onSnapshot({
-          session: { sessionId: lane.sessionId, lastSeq: 1, state, exit }, items: [], pendingActions: [],
+          session: { sessionId: lane.sessionId, lastSeq, state, exit }, items: [], pendingActions: [],
         });
       },
       finish(lane: SampleLane, exit: Omit<ExitInfo, "at">) {
@@ -216,4 +217,84 @@ it("finds an early filed lane beyond the topic history's 50 newest lines", async
   expect(overnight).toMatchObject([{
     laneId: filed.receipt.laneId, text: `Filed ${labels.title}.`, at: new Date(EVENING).toISOString(),
   }]);
+});
+
+it("updates the burn when a restarted lane crashes again between polls", async () => {
+  const { first, setTime } = await fixture([labels]);
+  first.snapshot(labels, "running");
+  await first.poll();
+  const crashedAt = EVENING + 1_000;
+  setTime(crashedAt);
+  first.finish(labels, { code: 3, signal: null });
+  await first.poll();
+  expect((await brief(first.owner)).burns).toMatchObject([
+    exitBurn(labels, "Ended with exit code 3", new Date(crashedAt).toISOString()),
+  ]);
+  const restarted = await send(first.owner, { type: "lane.act", act: "restart", laneId: labels.laneId });
+  expect(expectContract<CommandResult>("CommandResult", restarted.status, restarted.body).ok).toBe(true);
+
+  first.snapshot(labels, "exited", { at: new Date(crashedAt + 500).toISOString(), code: 1, signal: null }, 6);
+  const observedAt = crashedAt + 1_000;
+  setTime(observedAt);
+  await first.poll();
+
+  expect(await brief(first.owner)).toMatchObject({
+    overnight: [], burns: [exitBurn(labels, "Ended with exit code 1", new Date(observedAt).toISOString())],
+  });
+});
+
+it("reports a later crash when the polls missed the stop and start of a restart", async () => {
+  const { first, setTime } = await fixture([labels]);
+  first.snapshot(labels, "running");
+  await first.poll();
+  const restarted = await send(first.owner, { type: "lane.act", act: "restart", laneId: labels.laneId });
+  expect(expectContract<CommandResult>("CommandResult", restarted.status, restarted.body).ok).toBe(true);
+
+  setTime(EVENING + 5_000);
+  first.finish(labels, { code: null, signal: "SIGTERM" });
+  first.snapshot(labels, "starting", undefined, 4);
+  first.snapshot(labels, "running", undefined, 5);
+  await first.poll();
+
+  const crashedAt = EVENING + 3 * 60 * 60_000;
+  setTime(crashedAt);
+  first.snapshot(labels, "exited", { at: new Date(crashedAt).toISOString(), code: 1, signal: null }, 7);
+  await first.poll();
+
+  expect(await brief(first.owner)).toMatchObject({
+    overnight: [], burns: [exitBurn(labels, "Ended with exit code 1", new Date(crashedAt).toISOString())],
+  });
+});
+
+it("keeps a member's deliberate stop out of both readers' briefs", async () => {
+  const { first, setTime } = await fixture([labels]);
+  const { hub } = first.owner;
+  const cookie = await addPerson(hub, {
+    id: "p-202020202020", name: "Rin Sample", email: "rin@example.test", state: "active", grants: { [TOPIC]: "all" },
+  });
+  const member = { hub, cookie };
+  first.snapshot(labels, "running");
+  await first.poll();
+  const stopped = await send(member, { type: "lane.act", act: "stop", laneId: labels.laneId });
+  expect(expectContract<CommandResult>("CommandResult", stopped.status, stopped.body).ok).toBe(true);
+
+  setTime(EVENING + 5_000);
+  first.finish(labels, { code: null, signal: "SIGTERM" });
+  await first.poll();
+
+  expect(await brief(first.owner)).toMatchObject({ overnight: [], burns: [] });
+  expect(await brief(member)).toMatchObject({ overnight: [], burns: [] });
+});
+
+it("uses a generic burn detail for a signal outside the allowed format", async () => {
+  const { first, setTime } = await fixture([labels]);
+  first.snapshot(labels, "running");
+  await first.poll();
+  setTime(EXITED);
+  first.finish(labels, { code: null, signal: "SIGTERM\nSample line" });
+  await first.poll();
+
+  expect(await brief(first.owner)).toMatchObject({
+    overnight: [], burns: [exitBurn(labels, "Ended by a signal")],
+  });
 });
