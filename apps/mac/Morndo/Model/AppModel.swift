@@ -1626,7 +1626,10 @@ final class AppModel {
         guard let chosen = target ?? directionSignIn else { return }
         let current = session
         let fromDirection = target == nil
-        cliSignIn = CliSignInFlow(hub: hub, target: chosen, openLink: openLink, sleep: sleep, onSignedIn: { [weak self] in
+        cliSignIn = CliSignInFlow(
+            hub: hub, target: chosen, openLink: openLink, sleep: sleep,
+            signedInWords: fromDirection ? "Signed in. Send it again." : "Signed in.",
+            onSignedIn: { [weak self] in
             // A flow of an old session never touches the new one.
             guard let self, self.session == current else { return }
             if fromDirection {
