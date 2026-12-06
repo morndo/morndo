@@ -10,15 +10,17 @@
 4. The node takes the key only when both signatures come from a Mac it trusts, the transfer names that node, and it is
    new and not expired. It keeps the key encrypted to its own post-quantum key, never logs it, and answers with the
    key's last four characters.
-5. The first time you add a key to a node, the sheet shows that node's key fingerprint, which you can compare with what
-   the node prints. A changed node key is refused until you confirm the new fingerprint.
+5. The first time you add a key to a node, the sheet shows that node's key fingerprint and your Mac's, and you trust
+   your Mac on the node once with one command that shows the same fingerprint. A changed node key, or a Mac the node
+   has not been told to trust, is refused until you confirm it.
 6. Someone who takes over the hub can drop or delay a key. They cannot read it, and they cannot slip in a key of their
    own.
 
 ## Status and scope
 
-- **Status:** Proposed, 2026-12-06, for the owner's review before anything is built. The owner chose to add API keys
-  from the Mac through the hub and asked for it to be "as secure as possible and post quantum proof" (2026-12-06).
+- **Status:** Accepted, 2026-12-06. The owner chose to add API keys from the Mac through the hub and asked for it to be
+  "as secure as possible and post quantum proof", then accepted this design with one change to decision 5: a node
+  trusts a Mac only after a confirmation on the machine itself.
 - **Supersedes** ADR-0018 §8 for API keys only. ADR-0018 §8 kept every key on its machine, with only metadata on the
   fleet. Under this ADR an API key may cross the fleet, sealed end to end as below. Logins still sign in on their own
   machine (ADR-0039), and every other part of ADR-0018 stands.
@@ -59,12 +61,14 @@ key cannot.
    ciphertext and the associated data. The node checks both with `node:crypto`. Two independent signatures are used
    because the composite ML-DSA standard (LAMPS) is defined for X.509, not for plain messages. A forger has to break
    both.
-5. **The node trusts a Mac's signing keys the first time, then only through a trusted Mac.** The first add to a node
-   carries the Mac's two public signing keys, and the owner's confirmation of the node fingerprint (decision 2) is when
-   the node pins them. After that, the node accepts a new Mac's signing keys only when a Mac it already trusts signs
-   them. A Mac is dropped by a removal that a trusted Mac signs, or by `morndo-node keys forget-mac` on the machine. A
-   taken-over hub can therefore neither swap the node key (the Mac pins it) nor slip in a signing key (the node pins
-   the Macs).
+5. **The node trusts a Mac only after a confirmation on the machine.** The sheet shows the Mac's signing-key
+   fingerprint next to the node's (same form as decision 2). The owner runs `morndo-node keys trust-mac <fingerprint>`
+   on the node once, which prints the fingerprint of the Mac keys it is about to trust; only then does the node pin that
+   Mac's two public signing keys. A transfer from a Mac the node does not trust is refused, in plain words that show
+   the command to run. After that, a new Mac is trusted the same way, on the machine, or when a Mac the node already
+   trusts signs it in. A Mac is dropped by a removal that a trusted Mac signs, or by `morndo-node keys forget-mac` on
+   the machine. A taken-over hub can therefore neither swap the node key (the Mac pins it) nor get a Mac of its own
+   trusted, not even before the owner's first add (the node pins only what was confirmed on the machine).
 6. **Fresh and once.** A transfer expires 5 minutes after it is sealed, with 2 minutes allowed for clock skew. The node
    keeps the ids it accepted, on disk, until they expire, and refuses a repeat.
 7. **On the node, the key stays sealed at rest.** It goes into the key pool's vault encrypted with age to a hybrid
@@ -87,6 +91,7 @@ key cannot.
     - a replayed transfer is refused;
     - a transfer for another node is refused;
     - a revoked Mac's signature is refused;
+    - a first transfer from a Mac the node was never told to trust on the machine is refused;
     - a changed node key is refused until it is confirmed;
     - the X-Wing vectors and a CryptoKit-sealed transfer open on the node.
 
@@ -100,6 +105,8 @@ key cannot.
   node's own combiner is the fallback.
 - Adding keys this way needs macOS 26 on the Mac and a recent Node on every node.
 - There are more moving parts: a node key, two Mac keys, pinning, a replay store, and a confirmation step in the sheet.
+- Adding the first key from a Mac to a node takes one command on that node (decision 5). Every later key from that Mac
+  needs none.
 - A lost Mac can add keys until a trusted Mac removes it. It can never read a key back.
 
 ## Alternatives
