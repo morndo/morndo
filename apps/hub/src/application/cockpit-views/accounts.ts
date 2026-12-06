@@ -3,6 +3,7 @@ import type { AccountUsage, LaneRecord, UsageSource, UsageWindow } from "@morndo
 import type { AccountsView as NodeAccounts } from "@morndo/protocol";
 import { DEFAULT_ACCOUNT, targetKey } from "@morndo/domain";
 import { stamp } from "./common.ts";
+import { nextLaneAccount, nextLaneNote } from "./rotation.ts";
 
 const KINDS: readonly AccountKind[] = ["claude", "codex", "cursor", "mistral", "apiKey"];
 const PROVIDERS = { claude: "Anthropic", codex: "OpenAI", cursor: "Cursor", mistral: "Mistral" } as const;
@@ -170,6 +171,11 @@ export function accountViews(input: {
 
   const subscriptions: UsageAccount[] = [];
   const keys: UsageAccount[] = [];
+  const nextByNode = new Map<string, string | null>();
+  for (const account of accounts) {
+    if (account.kind !== "claude" || nextByNode.has(account.node)) continue;
+    nextByNode.set(account.node, nextLaneAccount(accounts, account.node, input.now));
+  }
   const available = accounts.filter(account => account.state === "signedIn" || account.state === "limit");
   const keyLabels = new Map<string, number>();
   for (const account of available) {
@@ -187,7 +193,13 @@ export function accountViews(input: {
         else item.note = suffix;
       }
       keys.push(item);
-    } else subscriptions.push(item);
+    } else {
+      // The login a new lane on this node would get. Its own note, when it has one, stays after that sentence.
+      if (account.kind === "claude" && nextByNode.get(account.node) === account.name) {
+        item.note = nextLaneNote(account.node, item.note);
+      }
+      subscriptions.push(item);
+    }
   }
   const codexLogins = new Set(accounts.filter(account => account.kind === "codex").map(account => account.name));
   for (const [name, usage] of usageByKind.get("codex") ?? []) {
