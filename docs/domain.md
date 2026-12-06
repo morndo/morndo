@@ -736,8 +736,10 @@ Aggregate **Pool**, one per runtime. The clock is the `now` argument; whether a 
 The principal signs one account of an agent CLI in again, or adds one, from the app. The node runs the CLI's own sign-in
 for that account in a hidden terminal; the app shows its link; Claude's one-time code goes back sealed.
 
-- **Target**: one account of one runtime (`claude`, `cursor`) on one node. **Account**: `main` is the CLI's default home;
-  any other name (the pool's rule, `SIGNIN_ACCOUNT`) is a home of its own (Claude: `~/.claude-accounts/<name>`).
+- **Target**: one account of one runtime (`claude`, `cursor`, `codex`) on one node. **Account**: `main` is the CLI's default home;
+  any other name (the pool's rule, `SIGNIN_ACCOUNT`) is a home of its own (Claude: `~/.claude-accounts/<name>`,
+  Codex: `~/.codex-accounts/<name>`, with Codex main in `~/.codex`). Codex signs in with its device code. The hub asks
+  the node to create a home only for a name the node does not already report, so an expired login can be signed in again.
 - **Sign-in**: one attempt for one Target, with a Phase (`waiting`, `checking`, `done`, `failed`, `expired`,
   `cancelled`), the CLI's link, an optional device code, and, when the CLI waits for a code, its own age recipient. The
   node's runner owns its real state; the hub keeps a copy in memory (`packages/domain/src/signin.ts`).
