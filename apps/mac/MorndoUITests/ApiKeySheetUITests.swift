@@ -67,8 +67,11 @@ final class ApiKeySheetUITests: XCTestCase {
             XCTAssertFalse(value.contains(sampleKey))
             XCTAssertFalse(value.contains("1111"))
         }
-        let leaked = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", sampleKey, sampleKey)).firstMatch
-        XCTAssertFalse(leaked.exists)
+        // Typed queries over the whole app: a scan of every element's value times out on a page this size.
+        let leaks = NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", sampleKey, sampleKey)
+        XCTAssertFalse(app.staticTexts.matching(leaks).firstMatch.exists)
+        XCTAssertFalse(app.textFields.matching(leaks).firstMatch.exists)
+        XCTAssertFalse(app.secureTextFields.matching(leaks).firstMatch.exists)
     }
 
     @MainActor private func launch() async throws -> (XCUIApplication, Standin) {
