@@ -13,7 +13,6 @@ import { LaneSessions, type SessionHost } from "./lane-sessions.ts";
 import { relaySessions } from "./session-relay.ts";
 import { SESSION_REQUEST_LIMIT } from "./session-rpc.ts";
 import { Uploads } from "./uploads.ts";
-import { apiKeyRules } from "./api-keys.ts";
 import { BASE, definitionFor, matchRoute, missing, Problem } from "./protocol.ts";
 import { DEMO_AT, World, type Module } from "./world.ts";
 
@@ -122,8 +121,11 @@ export async function start(
     return `http://127.0.0.1:${typeof address === "object" && address ? address.port : port}`;
   };
   let active = module;
+  // `/__trust-mac` is read on the next command and on any world created after it.
+  let macTrusted = false;
   const worldOf = (): World => {
     const world = worlds.get(active) ?? new World(active, origin, host ? () => `new-${randomUUID()}` : undefined);
+    world.setMacTrusted(macTrusted);
     worlds.set(active, world);
     return world;
   };
@@ -183,6 +185,16 @@ export async function start(
         res.end("{}");
         return;
       }
+      // The test control `/__trust-mac`: the node trusts the Mac the sheet introduced. DELETE clears it.
+      // Until it is used, account.apiKey.transport answers macTrusted false. It does not accept a transfer.
+      if (url.pathname === "/__trust-mac" && (req.method === "POST" || req.method === "DELETE")) {
+        macTrusted = req.method === "POST";
+        for (const world of worlds.values()) world.setMacTrusted(macTrusted);
+        req.resume();
+        res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+        res.end("{}");
+        return;
+      }
       if (held && heldWrite(req.method ?? "", url.pathname)) {
         req.resume();
         res.setHeader("retry-after", "1");
@@ -190,24 +202,6 @@ export async function start(
       }
       if (auth && await auth.serve(req, res, url)) return;
       const session = auth && (url.pathname === BASE || url.pathname.startsWith(`${BASE}/`)) ? auth.require(req) : undefined;
-      // The rules are not a schema route: the OpenAPI document does not list them, and the Mac still reads them.
-      if (url.pathname === `${BASE}/api-keys`) {
-        if (req.method !== "GET" && req.method !== "HEAD") {
-          res.setHeader("allow", "GET, HEAD");
-          throw new Problem("methodNotAllowed", "Use GET for API key rules.");
-        }
-        const world = worldOf();
-        const viewer = world.viewer(url.searchParams.get("as"));
-        if (viewer.id !== world.owner.id) throw new Problem("forbidden", "Only the workspace owner can do that.");
-        const body = JSON.stringify(apiKeyRules());
-        res.writeHead(200, {
-          "content-type": "application/json; charset=utf-8",
-          "cockpit-contract": contractVersion,
-          "content-length": Buffer.byteLength(body),
-        });
-        res.end(req.method === "HEAD" ? undefined : body);
-        return;
-      }
       const route = matchRoute(url.pathname);
       if (!route) throw missing("route");
       const method = req.method?.toLowerCase() ?? "";

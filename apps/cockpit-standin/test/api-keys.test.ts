@@ -60,10 +60,13 @@ it("serves the API key rules and a made-up transport key, and refuses an untrust
     const other = await fetch(url + "/api-keys", { method: "POST" });
     expect(other.status).toBe(405);
 
-    const transport = await post(url, { type: "account.apiKey.transport", node: "finch-bay" });
+    const transport = await post(url, {
+      type: "account.apiKey.transport", node: "finch-bay",
+      mldsaPublic: "YWdl", p256Public: "YWdl", mldsaSignature: "YWdl", p256Signature: "YWdl",
+    });
     expect(transport.status).toBe(200);
-    const answered = await transport.json() as { apiKey?: { node?: string; publicKey?: string; fingerprint?: string } };
-    expect(answered.apiKey).toEqual({ node: "finch-bay", ...standInTransportKey });
+    const answered = await transport.json() as { apiKey?: { node?: string; publicKey?: string; fingerprint?: string; macTrusted?: boolean } };
+    expect(answered.apiKey).toEqual({ node: "finch-bay", ...standInTransportKey, macTrusted: false });
     expect(Buffer.from(standInTransportKey.publicKey, "base64")).toHaveLength(1216);
 
     const mldsa = Buffer.alloc(1952, 7);
@@ -82,5 +85,38 @@ it("serves the API key rules and a made-up transport key, and refuses an untrust
     const unread = await post(url, transfer(Buffer.alloc(3), p256));
     expect(unread.status).toBe(400);
     expect(await unread.json()).toMatchObject({ detail: "The transfer could not be read." });
+  });
+});
+
+it("the rules carry each provider's terms revision from the catalog", async () => {
+  await withCockpit("dev", async url => {
+    const rules = await (await fetch(url + "/api-keys")).json() as { providers: { id: string; termsRevision?: string }[] };
+    expect(rules.providers.find(provider => provider.id === "anthropic")?.termsRevision).toBe("2026-10-25");
+    expect(rules.providers.find(provider => provider.id === "openai")?.termsRevision).toBe("2023-03-01");
+  });
+});
+
+it("trust-mac makes transport answer that the Mac is trusted, and deleting it clears that", async () => {
+  await withCockpit("dev", async url => {
+    const origin = url.slice(0, url.indexOf("/api/cockpit"));
+    const command = {
+      type: "account.apiKey.transport" as const, node: "finch-bay",
+      mldsaPublic: "YWdl", p256Public: "YWdl", mldsaSignature: "YWdl", p256Signature: "YWdl",
+    };
+    const before = await post(url, command);
+    expect(before.status).toBe(200);
+    const first = await before.json() as { apiKey?: { macTrusted?: boolean } };
+    expect(first.apiKey?.macTrusted).toBe(false);
+    const trusted = await fetch(origin + "/__trust-mac", { method: "POST" });
+    expect(trusted.status).toBe(200);
+    expect(await trusted.json()).toEqual({});
+    const after = await post(url, command);
+    const second = await after.json() as { apiKey?: { macTrusted?: boolean } };
+    expect(second.apiKey?.macTrusted).toBe(true);
+    const cleared = await fetch(origin + "/__trust-mac", { method: "DELETE" });
+    expect(cleared.status).toBe(200);
+    const again = await post(url, command);
+    const third = await again.json() as { apiKey?: { macTrusted?: boolean } };
+    expect(third.apiKey?.macTrusted).toBe(false);
   });
 });

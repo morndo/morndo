@@ -16,7 +16,7 @@ import { accountFixture } from "./account-fixtures.ts";
 import { measuredNumber, readGoalRequest, type GoalAsk, type TopicFact } from "./goal-ask.ts";
 import { done, type Effect, type Outcome } from "./model.ts";
 import { beforeOvernight, overnightHistory } from "./overnight.ts";
-import { apiKeyTransport, refuseUntrustedMac } from "./api-keys.ts";
+import { apiKeyRules, apiKeyTransport, refuseUntrustedMac } from "./api-keys.ts";
 import { BASE, definitionFor, matchRoute, missing, page, Problem, threadScope } from "./protocol.ts";
 import { DEV_ROUTES, GTM_ROUTES, leadFor } from "./routes.ts";
 import { answerTo, isQuestion, routePreview, searchResults } from "./search.ts";
@@ -229,6 +229,13 @@ function workspaceOutcome(definition: string, body: unknown): Outcome {
 }
 
 export class World {
+  // `/__trust-mac` sets this. A world created afterwards is given the same value.
+  #macTrusted = false;
+
+  setMacTrusted(trusted: boolean): void {
+    this.#macTrusted = trusted;
+  }
+
   readonly module: Module;
   readonly owner: Actor;
   private readonly routes;
@@ -457,6 +464,7 @@ export class World {
       }
       case "SidebarView": return this.sidebar(viewer);
       case "AccountsView": this.requireOwner(viewer); return this.accountsView();
+      case "ApiKeyRules": this.requireOwner(viewer); return apiKeyRules();
       case "SignInState": return this.signInState(key, viewer);
       case "UsageView": this.requireOwner(viewer); return this.usage;
       case "BriefView": return this.brief(viewer);
@@ -601,7 +609,7 @@ export class World {
       case "account.signIn.cancel": return this.cancelCliSignIn(command, viewer);
       case "account.apiKey.transport":
         this.requireOwner(viewer);
-        return apiKeyTransport(command.node);
+        return apiKeyTransport(command.node, this.#macTrusted);
       case "account.apiKey.transfer":
         this.requireOwner(viewer);
         return refuseUntrustedMac(command.transfer);

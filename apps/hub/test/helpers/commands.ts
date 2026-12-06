@@ -44,7 +44,10 @@ export const COMMAND_BODIES: Record<string, unknown> = {
   "account.signIn.start": { type: "account.signIn.start", node: "sample-node", runtime: "claude", account: "main" },
   "account.signIn.code": { type: "account.signIn.code", signInId: "si-sample", sealed: "YWdl" },
   "account.signIn.cancel": { type: "account.signIn.cancel", signInId: "si-sample" },
-  "account.apiKey.transport": { type: "account.apiKey.transport", node: "sample-node" },
+  "account.apiKey.transport": {
+    type: "account.apiKey.transport", node: "sample-node",
+    mldsaPublic: "YWdl", p256Public: "YWdl", mldsaSignature: "YWdl", p256Signature: "YWdl",
+  },
   "account.apiKey.transfer": {
     type: "account.apiKey.transfer", node: "sample-node",
     transfer: {

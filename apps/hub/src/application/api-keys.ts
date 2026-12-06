@@ -5,11 +5,12 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { CONNECTION_NAME, SIGNIN_FRESH_MS } from "@morndo/domain";
 import { parseKeyPoolCatalog, parseVendorCatalog } from "@morndo/protocol";
-import type { Command } from "@morndo/cockpit-api";
+import type { ApiKeyAnswer, ApiKeyRules, Command } from "@morndo/cockpit-api";
 
 export const API_KEY_OWNER = "Only the owner can add an API key.";
 export const API_KEY_FRESH = "This command needs a fresh passkey.";
 export const API_KEY_LOST = "This transfer did not reach the node, so it was not sent again.";
+const MAYBE_STORED = "The node may have stored this key, but its answer was lost. Check the node's accounts before sending it again.";
 
 const LOST_CODES = new Set(["timeout", "uncertain", "node_offline", "internal", "unavailable"]);
 const FINGERPRINT = /^[0-9a-f]{8}( [0-9a-f]{8}){4}$/;
@@ -17,7 +18,9 @@ const PUBLIC_KEY = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}
 const LAST_FOUR = /^[!-~]{4}$/;
 
 export type ApiKeyCommand = Extract<Command, { type: "account.apiKey.transport" | "account.apiKey.transfer" }>;
+type TransportCommand = Extract<ApiKeyCommand, { type: "account.apiKey.transport" }>;
 type Transfer = Extract<ApiKeyCommand, { type: "account.apiKey.transfer" }>["transfer"];
+type Introduction = Pick<TransportCommand, "mldsaPublic" | "p256Public" | "mldsaSignature" | "p256Signature">;
 
 export function isApiKeyCommand(command: { type: string }): command is ApiKeyCommand {
   return command.type === "account.apiKey.transport" || command.type === "account.apiKey.transfer";
@@ -32,63 +35,65 @@ type KeyError = { code: string; executed: string; message: string };
 type KeyReply = { ok: true; result: unknown } | { ok: false; error: KeyError };
 
 export type ApiKeyFleet = {
-  transport(node: string): Promise<KeyReply>;
+  transport(node: string, introduction: Introduction): Promise<KeyReply>;
   accept(node: string, transfer: Transfer): Promise<KeyReply>;
 };
 
 export type ApiKeyOutcome =
-  | { ok: true; apiKey: { node: string; publicKey: string; fingerprint: string } | { node: string; outcome: "accepted"; lastFour: string } }
+  | { ok: true; apiKey: ApiKeyAnswer }
   | { ok: false; detail: string };
 
-export type ApiKeyRules = {
-  providers: { id: string; label: string; pool: boolean; terms: string }[];
-  poolName: string;
-  cap: { greaterThan: 0; finite: true };
-};
-
-/** Providers that can be added, the pool-name rule, the cap's bounds, and each provider's terms line (ADR-0037). */
+/** Providers that can be added, the pool-name rule, the cap's bounds, and each provider's terms revision. */
 export function apiKeyRules(): ApiKeyRules {
   const dir = join(import.meta.dirname, "../../../../packages/protocol/catalog");
   const vendors = parseVendorCatalog(JSON.parse(readFileSync(join(dir, "vendors.json"), "utf8")));
   const pools = parseKeyPoolCatalog(JSON.parse(readFileSync(join(dir, "key-pools.json"), "utf8")));
   if (!vendors || !pools) throw new Error("the provider catalog could not be read");
-  const termsLine = new Map(pools.map(pool => [pool.vendor, pool.termsLine]));
+  const byVendor = new Map(pools.map(pool => [pool.vendor, pool]));
   const providers = vendors
     .filter(vendor => vendor.kinds.includes("api-key") && vendor.terms.revision !== "unknown")
-    .map(vendor => ({
-      id: vendor.id,
-      label: vendor.label,
-      pool: termsLine.has(vendor.id),
-      terms: termsLine.get(vendor.id) ?? vendor.terms.summary,
-    }))
+    .map(vendor => {
+      const pool = byVendor.get(vendor.id);
+      return {
+        id: vendor.id,
+        label: vendor.label,
+        pool: pool !== undefined,
+        terms: pool?.termsLine ?? vendor.terms.summary,
+        termsRevision: pool?.termsRevision ?? vendor.terms.revision,
+      };
+    })
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   return { providers, poolName: CONNECTION_NAME.source, cap: { greaterThan: 0, finite: true } };
 }
 
 export async function runApiKey(fleet: ApiKeyFleet | null, command: ApiKeyCommand): Promise<ApiKeyOutcome> {
-  if (command.type === "account.apiKey.transport") return transport(fleet, command.node);
+  if (command.type === "account.apiKey.transport") return transport(fleet, command);
   return accept(fleet, command.node, command.transfer);
 }
 
-async function transport(fleet: ApiKeyFleet | null, node: string): Promise<ApiKeyOutcome> {
+async function transport(fleet: ApiKeyFleet | null, command: TransportCommand): Promise<ApiKeyOutcome> {
   if (!fleet) return { ok: false, detail: "This node could not be asked." };
-  const answer = await fleet.transport(node);
-  if (!answer.ok) return { ok: false, detail: wordsOf(answer.error, "This node could not be asked.") };
+  const answer = await fleet.transport(command.node, {
+    mldsaPublic: command.mldsaPublic, p256Public: command.p256Public,
+    mldsaSignature: command.mldsaSignature, p256Signature: command.p256Signature,
+  });
+  if (!answer.ok) return { ok: false, detail: wordsOf(answer.error, "This node could not be asked.", null) };
   const read = readTransport(answer.result);
   if (!read) return { ok: false, detail: "This node did not answer with a key." };
-  return { ok: true, apiKey: { node, publicKey: read.publicKey, fingerprint: read.fingerprint } };
+  return { ok: true, apiKey: { node: command.node, ...read } };
 }
 
 async function accept(fleet: ApiKeyFleet | null, node: string, transfer: Transfer): Promise<ApiKeyOutcome> {
   if (!fleet) return { ok: false, detail: API_KEY_LOST };
   const answer = await fleet.accept(node, transfer);
-  if (!answer.ok) return { ok: false, detail: wordsOf(answer.error, API_KEY_LOST) };
+  if (!answer.ok) return { ok: false, detail: wordsOf(answer.error, API_KEY_LOST, MAYBE_STORED) };
   const lastFour = readLastFour(answer.result);
   if (!lastFour) return { ok: false, detail: API_KEY_LOST };
   return { ok: true, apiKey: { node, outcome: "accepted", lastFour } };
 }
 
-function wordsOf(error: KeyError, lost: string): string {
+function wordsOf(error: KeyError, lost: string, maybe: string | null): string {
+  if (maybe !== null && (error.executed === "maybe" || error.code === "uncertain")) return maybe;
   if (error.executed === "maybe" || LOST_CODES.has(error.code)) return lost;
   if (error.message.length > 0 && error.message.length <= 500 && !error.message.includes("\n") && !/^[a-z][a-z0-9_]*$/.test(error.message)) {
     return error.message;
@@ -96,10 +101,10 @@ function wordsOf(error: KeyError, lost: string): string {
   return lost;
 }
 
-function readTransport(result: unknown): { publicKey: string; fingerprint: string } | null {
-  if (!isRecord(result) || typeof result.publicKey !== "string" || typeof result.fingerprint !== "string") return null;
+function readTransport(result: unknown): { publicKey: string; fingerprint: string; macTrusted: boolean } | null {
+  if (!isRecord(result) || typeof result.publicKey !== "string" || typeof result.fingerprint !== "string" || typeof result.macTrusted !== "boolean") return null;
   if (result.publicKey.length > 8192 || !PUBLIC_KEY.test(result.publicKey) || !FINGERPRINT.test(result.fingerprint)) return null;
-  return { publicKey: result.publicKey, fingerprint: result.fingerprint };
+  return { publicKey: result.publicKey, fingerprint: result.fingerprint, macTrusted: result.macTrusted };
 }
 
 function readLastFour(result: unknown): string | null {

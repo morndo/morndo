@@ -44,7 +44,11 @@ const TRANSFER_BODY = {
   mldsaSignature: b64("sample-mldsa-signature"),
   p256Signature: b64("sample-p256-signature"),
 };
-const TRANSPORT = { type: "account.apiKey.transport", node: NODE };
+const INTRO = {
+  mldsaPublic: b64("sample-mldsa-public"), p256Public: b64("sample-p256-public"),
+  mldsaSignature: b64("sample-mldsa-signature"), p256Signature: b64("sample-p256-signature"),
+};
+const TRANSPORT = { type: "account.apiKey.transport", node: NODE, ...INTRO };
 const TRANSFER = { type: "account.apiKey.transfer", node: NODE, transfer: TRANSFER_BODY };
 const ENVELOPE = { ok: true, events: [], receipt: null, laneId: null, message: null };
 
@@ -135,7 +139,7 @@ async function start(): Promise<Started> {
   const opened = await fleetRig([localNode(NODE, "b1c2d3e4", memoryBackend({}))]);
   rig = opened;
   const fleet = opened.fleet;
-  fleet.intercept("keys.transport", async () => ({ ok: true, result: { publicKey: PUBLIC_KEY, fingerprint: FINGERPRINT } }));
+  fleet.intercept("keys.transport", async () => ({ ok: true, result: { publicKey: PUBLIC_KEY, fingerprint: FINGERPRINT, macTrusted: false } }));
   fleet.intercept("keys.accept", async () => ({ ok: true, result: { lastFour: LAST_FOUR } }));
   logs = spyLogs();
   hub = await startInProcessHub({ now: () => now, officeName: "Sample Annex", fleetSocket: fleet.socketPath });
@@ -167,21 +171,26 @@ function expectRefusal(reply: Http, status: number, code: string, detail: string
 
 // Which providers can be added, the pool-name rule and the cap's bounds (ADR-0045 §3, ADR-0037). A provider can be
 // added when its catalog kind includes an API key and its terms revision is known. A pool's terms line is the one the
-// sheet shows; every other provider uses its catalog summary. The cap is a positive finite amount.
+// sheet shows; every other provider uses its catalog summary. The revision is the pool's, or the vendor's when the
+// provider has no pool. The cap is a positive finite amount.
 function sheetRules() {
   const dir = join(import.meta.dirname, "../../../packages/protocol/catalog");
   const vendors = parseVendorCatalog(JSON.parse(readFileSync(join(dir, "vendors.json"), "utf8")));
   const pools = parseKeyPoolCatalog(JSON.parse(readFileSync(join(dir, "key-pools.json"), "utf8")));
   if (!vendors || !pools) throw new Error("the provider catalog could not be read");
-  const termsLine = new Map(pools.map(pool => [pool.vendor, pool.termsLine]));
+  const byVendor = new Map(pools.map(pool => [pool.vendor, pool]));
   const providers = vendors
     .filter(vendor => vendor.kinds.includes("api-key") && vendor.terms.revision !== "unknown")
-    .map(vendor => ({
-      id: vendor.id,
-      label: vendor.label,
-      pool: termsLine.has(vendor.id),
-      terms: termsLine.get(vendor.id) ?? vendor.terms.summary,
-    }))
+    .map(vendor => {
+      const pool = byVendor.get(vendor.id);
+      return {
+        id: vendor.id,
+        label: vendor.label,
+        pool: pool !== undefined,
+        terms: pool?.termsLine ?? vendor.terms.summary,
+        termsRevision: pool?.termsRevision ?? vendor.terms.revision,
+      };
+    })
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   return { providers, poolName: CONNECTION_NAME.source, cap: { greaterThan: 0, finite: true } };
 }
@@ -208,8 +217,8 @@ describe("a sealed API key through the cockpit", () => {
     const s = await start();
     const reply = await post(s.hub, s.cookie, TRANSPORT, "sample-transport");
     expect(reply.status, JSON.stringify(reply.body)).toBe(200);
-    expect(reply.body).toEqual({ ...ENVELOPE, apiKey: { node: NODE, publicKey: PUBLIC_KEY, fingerprint: FINGERPRINT } });
-    expect(s.calls().map(asked)).toEqual([{ op: "keys.transport", node: NODE, args: {} }]);
+    expect(reply.body).toEqual({ ...ENVELOPE, apiKey: { node: NODE, publicKey: PUBLIC_KEY, fingerprint: FINGERPRINT, macTrusted: false } });
+    expect(s.calls().map(asked)).toEqual([{ op: "keys.transport", node: NODE, args: INTRO }]);
   });
 
   it("the owner's sealed transfer reaches the node and the answer comes back with the last four", async () => {
@@ -287,5 +296,16 @@ describe("a sealed API key through the cockpit", () => {
     expect(again.status, JSON.stringify(again.body)).toBe(409);
     expect(again.body).toMatchObject({ code: "conflict", detail: LOST });
     expect(accepts()).toHaveLength(2);
+  });
+
+  it("a transfer the fleet answered maybe, or as uncertain, says the key may already be stored", async () => {
+    const s = await start();
+    const maybeWords = "The node may have stored this key, but its answer was lost. Check the node's accounts before sending it again.";
+    s.intercept("keys.accept", { ok: false, error: { code: "timeout", executed: "maybe", message: "lost" } });
+    const maybe = await post(s.hub, s.cookie, TRANSFER, "sample-maybe");
+    expectRefusal(maybe, 409, "conflict", maybeWords);
+    s.intercept("keys.accept", { ok: false, error: { code: "uncertain", executed: "no", message: "lost" } });
+    const uncertain = await post(s.hub, s.cookie, TRANSFER, "sample-uncertain");
+    expectRefusal(uncertain, 409, "conflict", maybeWords);
   });
 });

@@ -8,9 +8,9 @@ const OFFLINE = { ok: false as const, error: { code: "node_offline", executed: "
 
 export function apiKeyFleet(client: FleetClient, sign: (ask: PrincipalAsk) => string): ApiKeyFleet {
   return {
-    async transport(node) {
+    async transport(node, introduction) {
       try {
-        const answer = await client.op({ node }, "keys.transport", {}, { principal: sign({ op: "keys.transport", node }) });
+        const answer = await client.op({ node }, "keys.transport", introduction, { principal: sign({ op: "keys.transport", node }) });
         return answer.ok ? { ok: true, result: answer.result } : { ok: false, error: answer.error };
       } catch {
         return OFFLINE;
