@@ -10,11 +10,10 @@ import type {
   AccountRow, AccountsView, OpArgs, OpError, OpResult, SignInView,
 } from "@morndo/protocol";
 import {
-  RequestSignInBody as RequestSignInSchema, SignInCodeBody as SignInCodeSchema, StartSignInBody as StartSignInSchema,
+  RequestSignInBody as RequestSignInSchema, SignInCodeBody as SignInCodeSchema,
 } from "@morndo/protocol";
 import type * as z from "zod/mini";
 
-type StartSignInBody = z.output<typeof StartSignInSchema>;
 type SignInCodeBody = z.output<typeof SignInCodeSchema>;
 type RequestSignInBody = z.output<typeof RequestSignInSchema>;
 import type { Authenticated } from "./access-service.ts";
@@ -44,6 +43,15 @@ function opProblem(error: OpError): string {
 
 function refusesCreateMain(body: { create: boolean; account: string }): boolean {
   return body.create && body.account === "main";
+}
+
+// Codex is a device login, not a sign-in card, so checkTarget still refuses it. The node and account use the same
+// rules as a card runtime; the runtime on the way to the node is Codex.
+function deviceLoginTarget(body: { node: string; account: string }):
+  { ok: true; target: { node: string; runtime: "codex"; account: string } } | { ok: false; problem: string } {
+  const named = checkTarget({ node: body.node, runtime: "claude", account: body.account });
+  if (!named.ok) return named;
+  return { ok: true, target: { node: named.target.node, runtime: "codex", account: named.target.account } };
 }
 
 function startMayHaveRun(error: OpError): boolean {
@@ -141,10 +149,10 @@ export class SignInService {
     return { ok: true, view: { node, runtime, accounts: r.result.accounts } };
   }
 
-  async start(who: Authenticated, body: StartSignInBody): Promise<{ ok: true; view: SignInView } | { ok: false; problem: string }> {
+  async start(who: Authenticated, body: { node: string; runtime: string; account: string; create: boolean }): Promise<{ ok: true; view: SignInView } | { ok: false; problem: string }> {
     if (!fresh(who, this.#now())) return { ok: false, problem: "step_up" };
     if (refusesCreateMain(body)) return { ok: false, problem: "bad_account" };
-    const checked = checkTarget(body);
+    const checked = body.runtime === "codex" ? deviceLoginTarget(body) : checkTarget(body);
     if (!checked.ok) return { ok: false, problem: checked.problem };
     const key = targetKey(checked.target);
     const live = this.#liveFor(key);
@@ -157,7 +165,9 @@ export class SignInService {
     }
     const now = this.#now();
     const signin: SignIn = {
-      id, target: checked.target, create: body.create, phase: "waiting",
+      id,
+      target: { node: checked.target.node, runtime: checked.target.runtime as SignInTarget["runtime"], account: checked.target.account },
+      create: body.create, phase: "waiting",
       link: r.result.link, userCode: r.result.userCode, needsCode: r.result.needsCode, recipient: r.result.recipient,
       startedAt: now, expiresAt: hubExpiresAt(now), identity: null, problem: null,
     };
