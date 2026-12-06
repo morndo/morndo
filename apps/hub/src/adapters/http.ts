@@ -1565,8 +1565,7 @@ export function startHttp(p: {
   };
   const rights = new CockpitRights({ store: p.store, laneTopic: laneTopicOf });
   const forWhom = (event: Event) => rights.audience(event);
-  // The owner is told brief.changed when a lane or topic frame is theirs, at most once a second.
-  const cockpitFeed = new CockpitFeed(clock, undefined, undefined, (person, frame) => rights.sees(person, frame), OWNER_ID);
+  const cockpitFeed = new CockpitFeed(clock, undefined, undefined, (person, frame) => rights.sees(person, frame));
   const cockpitDecisions = watchDecisions(escalations, clock, events => {
     cockpitFeed.publish(events, { actor: OWNER_ID, audience: [OWNER_ID] });
   });

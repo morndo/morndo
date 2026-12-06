@@ -1,9 +1,9 @@
 import type { BriefView, CommandResult, LaneView, SessionState, TopicView } from "@morndo/cockpit-api";
 import { afterEach, expect, it } from "vitest";
 import { ObservationService } from "../src/application/observation-service.ts";
-import { expectContract, openFeed, signedCookie } from "./helpers/cockpit.ts";
+import { expectContract, signedCookie } from "./helpers/cockpit.ts";
 import { fileLane, history } from "./helpers/lane-records.ts";
-import { frames, get, openTopic, send, type Owner } from "./helpers/prefs.ts";
+import { get, openTopic, send, type Owner } from "./helpers/prefs.ts";
 import { addPerson } from "./helpers/rights.ts";
 import { fakeSessionFleet } from "./helpers/session-fleet.ts";
 import { startInProcessHub } from "./inprocess-hub.ts";
@@ -204,24 +204,4 @@ it("a member's brief shows only the topics they can see", async () => {
   expect((await brief(member)).topics.map(({ id, name }) => ({ id, name })), "member's visible brief topics").toEqual([
     { id: DOCS, name: "Sample docs" },
   ]);
-});
-
-it("a lane change sends brief.changed to the owner", async () => {
-  const s = await start();
-  await openTopic(s.owner, "Sample launch", "dev");
-  const { laneId } = await s.file(LAUNCH, "Run the sample build", "running");
-  const feed = await openFeed(s.owner.hub, "/api/cockpit/feed?after=999999", s.owner.cookie);
-  cleanup.push(() => feed.ws.terminate());
-  await expect.poll(() => feed.messages.map(raw => JSON.parse(raw))).toEqual([{ type: "feed.reset" }]);
-
-  s.advance(MINUTE);
-  const stopped = await send(s.owner, { type: "lane.act", act: "stop", laneId });
-  const result = expectContract<CommandResult>("CommandResult", stopped.status, stopped.body);
-  const laneChange = result.events.find(event => event.type === "lane.changed");
-  expect(laneChange).toMatchObject({ laneId });
-  await expect.poll(() => frames(feed)).toContainEqual(laneChange);
-  await expect.poll(() => frames(feed).filter(frame => frame.type === "brief.changed"), {
-    message: "owner feed receives brief.changed after the lane change", timeout: 2_000,
-  }).toHaveLength(1);
-  expect(feed.invalid).toEqual([]);
 });

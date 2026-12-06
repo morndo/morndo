@@ -14,10 +14,6 @@ export const COCKPIT_SOCKETS_PER_DEVICE = 4;
 export const COCKPIT_BUFFER_BYTES = 1024 * 1024;
 
 const LOG_CAP = 1000;
-// A lane or topic frame is also a change to the brief. The owner hears brief.changed on the first of a run,
-// and not again while those frames keep arriving less than a second apart.
-const BRIEF_ON = new Set(["lane.changed", "lane.filed", "lane.removed", "topic.changed"]);
-const BRIEF_GAP_MS = 1_000;
 
 // Events that are one reader's own, whoever else could see the page (the stand-in's `privateTo`).
 const PRIVATE = new Set<Event["type"]>(["prefs.changed", "pins.changed", "module.changed", "drafts.changed"]);
@@ -77,21 +73,13 @@ export class CockpitFeed {
   readonly #now: () => number;
   readonly #cap: number;
   readonly #sees: (person: string, frame: FeedEvent) => boolean;
-  readonly #briefOwner: string | null;
-  /** When the owner was last told of a lane, a topic, or the brief. A run of those frames stays one brief.changed. */
-  #briefAt = new Map<string, number>();
 
-  /** `sees` is the rights check for a frame (a person who lost sight of a topic hears nothing more of it); every person sees every frame they are in the audience of until it says otherwise.
-   * `briefOwner`, when set, is told `brief.changed` when a lane or topic frame is for them. */
-  constructor(
-    now: () => number, epoch: string = randomUUID(), cap = LOG_CAP,
-    sees: (person: string, frame: FeedEvent) => boolean = () => true, briefOwner: string | null = null,
-  ) {
+  /** `sees` is the rights check for a frame (a person who lost sight of a topic hears nothing more of it); every person sees every frame they are in the audience of until it says otherwise. */
+  constructor(now: () => number, epoch: string = randomUUID(), cap = LOG_CAP, sees: (person: string, frame: FeedEvent) => boolean = () => true) {
     this.#now = now;
     this.epoch = epoch;
     this.#cap = cap;
     this.#sees = sees;
-    this.#briefOwner = briefOwner;
   }
 
   /** Hears every frame this person is in the audience of, from now on. Returns the end of it. */
@@ -115,12 +103,8 @@ export class CockpitFeed {
 
   /** Events as frames, in order, to their audience. The frames are returned whole, whoever may hear them. */
   publish(events: readonly NewEvent[], who: Audience): FeedEvent[] {
-    const planned = events.map(event => ({ event, to: toWhom(who, event) }));
     const published: FeedEvent[] = [];
-    // Ahead of the batch, so a roster publish's last frame stays the lane change.
-    const brief = this.#briefAudience(planned);
-    if (brief) published.push(this.#append({ type: "brief.changed" }, brief));
-    for (const row of planned) published.push(this.#append(row.event, row.to));
+    for (const event of events) published.push(this.#append(event, toWhom(who, event)));
     return published;
   }
 
@@ -138,14 +122,10 @@ export class CockpitFeed {
 
   /** Sends and logs staged frames, in order. They keep the numbers `stage` gave them. */
   release(staged: Staged): void {
-    const planned = staged.entries.map(entry => ({ event: entry.frame, to: entry.to }));
     for (const entry of staged.entries) {
       if (entry.frame.seq !== this.#seq + 1) throw new Error("the feed published between a frame's staging and its release");
       this.#append(entry.frame, entry.to);
     }
-    // After the staged numbers, so a command's own event list is unchanged.
-    const brief = this.#briefAudience(planned);
-    if (brief) this.#append({ type: "brief.changed" }, brief);
   }
 
   /** One lane.changed per lane the roster changed, even when the caller repeats a worker id in the same batch. */
@@ -161,24 +141,8 @@ export class CockpitFeed {
     return this.publish(events, { actor: "", audience });
   }
 
-  /** The owner, when this batch changes a lane or topic they are told about and the previous such frame was a second or more ago. */
-  #briefAudience(rows: readonly { event: { type: string }; to: ReadonlySet<string> }[]): ReadonlySet<string> | null {
-    const owner = this.#briefOwner;
-    if (owner === null) return null;
-    const tells = rows.some(row => BRIEF_ON.has(row.event.type) && row.to.has(owner));
-    const already = rows.some(row => row.event.type === "brief.changed" && row.to.has(owner));
-    if (!tells && !already) return null;
-    const now = this.#now();
-    const last = this.#briefAt.get(owner);
-    // The frame they just heard moves the window, so frames under a second apart stay one brief.changed.
-    this.#briefAt.set(owner, now);
-    if (already || (last !== undefined && now - last < BRIEF_GAP_MS)) return null;
-    return new Set([owner]);
-  }
-
   #append(event: NewEvent | FeedEvent, to: ReadonlySet<string>): FeedEvent {
     const frame = "seq" in event ? event : { ...event, seq: this.#seq + 1, at: new Date(this.#now()).toISOString() } as FeedEvent;
-    if (this.#briefOwner !== null && frame.type === "brief.changed" && to.has(this.#briefOwner)) this.#briefAt.set(this.#briefOwner, this.#now());
     this.#seq = frame.seq;
     this.#log.push({ frame, to });
     if (this.#log.length > this.#cap) { const gone = this.#log.shift(); if (gone) this.#dropped = gone.frame.seq; }
