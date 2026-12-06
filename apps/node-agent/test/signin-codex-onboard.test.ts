@@ -1,7 +1,8 @@
 // Codex sign-in rules the device-code recipe does not cover: a login file that is not private, and a login
 // the app server reports with no email. Neither runs a real `codex login`.
 import { execFile } from "node:child_process";
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { existsSync, statSync } from "node:fs";
+import { chmod, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -26,14 +27,15 @@ test("a Codex login file that is not private does not count as signed in", async
     await writeFile(path.join(home, ".codex-accounts", "north-wind", "account.json"), JSON.stringify({
       account: { type: "chatgpt", email: "north-wind@example.com", planType: "plus" },
     }));
-    await writeFile(auth, "{}\n");
-    await chmod(auth, 0o644);
-    await exec("chflags", ["uchg", auth]);
-    const status = await one.status({ id: "si-mode" });
-    expect(status.ok && status.result.phase).not.toBe("done");
-    expect(status.ok && status.result.identity).toBeNull();
+    const unlock = await keepUnprivate(auth);
+    try {
+      const status = await one.status({ id: "si-mode" });
+      expect(status.ok && status.result.phase).not.toBe("done");
+      expect(status.ok && status.result.identity).toBeNull();
+    } finally {
+      await unlock();
+    }
   } finally {
-    await exec("chflags", ["nouchg", auth]).catch(() => undefined);
     await rm(root, { recursive: true, force: true });
   }
 });
@@ -58,6 +60,25 @@ test("a Codex login with no email still counts as signed in", async () => {
     await rm(root, { recursive: true, force: true });
   }
 });
+
+// A login file this process cannot make private: not root, so a symlink to a system file whose mode is not 0600
+// (chmod fails and the target is left alone); root, an immutable file of our own.
+async function keepUnprivate(auth: string): Promise<() => Promise<void>> {
+  if (process.getuid?.() === 0) {
+    await writeFile(auth, "{}\n");
+    await chmod(auth, 0o644);
+    if (process.platform === "darwin") await exec("chflags", ["uchg", auth]);
+    else await exec("chattr", ["+i", auth]);
+    return async () => {
+      if (process.platform === "darwin") await exec("chflags", ["nouchg", auth]).catch(() => undefined);
+      else await exec("chattr", ["-i", auth]).catch(() => undefined);
+    };
+  }
+  const target = ["/bin/ls", "/usr/bin/ls"].find(file => existsSync(file));
+  if (!target || (statSync(target).mode & 0o777) === 0o600) throw new Error("no unprivate file this process cannot change");
+  await symlink(target, auth);
+  return async () => {};
+}
 
 function runner(home: string): SignInRunner {
   const bins = { claude: FAKE, cursor: FAKE, codex: FAKE };
