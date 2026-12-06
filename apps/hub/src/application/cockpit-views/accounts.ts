@@ -11,6 +11,7 @@ const SOURCE_KINDS = {
 } as const satisfies Record<Exclude<UsageSource, "status-line">, AccountKind | null>;
 const accountKey = (node: string, name: string) => `${node}/${name}`;
 const usageNames = (kind: AccountKind, name: string) => kind === "claude" && name === "main" ? [name, DEFAULT_ACCOUNT] : [name];
+const usageLabel = (account: AccountItem) => `${account.provider} · ${account.name} (${account.node})`;
 
 type LiveLane = { node: string; name: string; engine: string | undefined };
 type StatusLineUsage = Readonly<Pick<AccountUsage, "fiveHour" | "sevenDay" | "limits">>;
@@ -78,6 +79,7 @@ export function accountViews(input: {
   const groups = new Map<string, AccountItem[]>();
   const keyCounts = new Map<string, number>();
   const accounts: AccountItem[] = [];
+  const added = new Set<AccountKind>();
 
   // A name alone cannot identify unprofiled usage when the nodes report different emails for it.
   const emailByUsageName = new Map<string, string | null>();
@@ -108,6 +110,8 @@ export function accountViews(input: {
       let id = targetKey({ node, runtime: kind, account: row.name });
       const hint = keyRow?.hint;
       if (keyRow) {
+        // Earlier reports carried only the provider label.
+        if (keyRow.vendor === undefined ? provider === PROVIDERS.mistral : keyRow.vendor === "mistral") added.add("mistral");
         // A pool can report several keys with the same label, even with identical last four characters.
         const key = `${id}/${encodeURIComponent(provider)}/${encodeURIComponent(hint ?? "")}`;
         const occurrence = (keyCounts.get(key) ?? 0) + 1;
@@ -124,6 +128,7 @@ export function accountViews(input: {
         meters, lanes: 0, sameAs: [],
       };
       accounts.push(account);
+      added.add(kind);
       const key = accountKey(node, row.name);
       const matches = logins.get(key) ?? [];
       matches.push(account);
@@ -165,12 +170,24 @@ export function accountViews(input: {
 
   const subscriptions: UsageAccount[] = [];
   const keys: UsageAccount[] = [];
-  const added = new Set<AccountKind>(accounts.map(account => account.kind));
-  for (const account of accounts) {
-    if (account.state !== "signedIn" && account.state !== "limit") continue;
-    const item = subscription(`${account.provider} · ${account.name} (${account.node})`, account.lanes, account.meters, account.state === "limit");
-    if (account.kind === "apiKey") keys.push(item);
-    else subscriptions.push(item);
+  const available = accounts.filter(account => account.state === "signedIn" || account.state === "limit");
+  const keyLabels = new Map<string, number>();
+  for (const account of available) {
+    if (account.kind !== "apiKey") continue;
+    const label = usageLabel(account);
+    keyLabels.set(label, (keyLabels.get(label) ?? 0) + 1);
+  }
+  for (const account of available) {
+    const label = usageLabel(account);
+    const item = subscription(label, account.lanes, account.meters, account.state === "limit");
+    if (account.kind === "apiKey") {
+      if (account.hint) {
+        const suffix = `…${account.hint}`;
+        if ((keyLabels.get(label) ?? 0) > 1) item.name = `${label} · ${suffix}`;
+        else item.note = suffix;
+      }
+      keys.push(item);
+    } else subscriptions.push(item);
   }
   const codexLogins = new Set(accounts.filter(account => account.kind === "codex").map(account => account.name));
   for (const [name, usage] of usageByKind.get("codex") ?? []) {
