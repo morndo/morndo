@@ -227,11 +227,16 @@ export class SignInService {
   async #pollAccounts(): Promise<void> {
     const polls = new Map(this.#accountPolls);
     try {
-      const nodes = await this.#fleet.nodes();
+      const nodes = new Set(await this.#fleet.nodes());
+      for (const [key, view] of polls) if (!nodes.has(view.node)) polls.delete(key);
       for (const node of nodes) {
         for (const runtime of SIGNIN_RUNTIMES) {
           const r = await this.#fleet.op(node, "signin.accounts", { runtime });
-          if (!r.ok) continue;
+          if (!r.ok) {
+            if (r.error.code !== "node_offline") continue;
+            for (const kind of SIGNIN_RUNTIMES) polls.delete(`${node}/${kind}`);
+            break;
+          }
           const key = `${node}/${runtime}`;
           if (r.result.accounts.length > 0) polls.set(key, { node, runtime, accounts: r.result.accounts });
           else polls.delete(key);
