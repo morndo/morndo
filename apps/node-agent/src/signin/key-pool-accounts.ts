@@ -2,17 +2,18 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, rea
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { Decrypter } from "age-encryption";
-import { API_KEY_PROVIDERS, CONNECTION_NAME, isKey, type Directory, type KeyPool } from "@morndo/domain";
+import { CONNECTION_NAME, isKey, type Directory, type KeyPool } from "@morndo/domain";
 import { VALUE_MAX_BYTES } from "@morndo/node-ops";
-import type { ApiKeyAccount } from "@morndo/protocol";
+import { parseVendorCatalog, SIGNIN_ACCOUNTS_MAX, type ApiKeyAccount, type VendorPreset } from "@morndo/protocol";
 import { schemaFloor } from "@morndo/service-kit";
 
 const KEY_POOL_SCHEMA = 4;
 const REF = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const HINT = /^[!-~]{4}$/;
+const VENDOR_CATALOG = join(import.meta.dirname, "../../../../packages/protocol/catalog/vendors.json");
 const uid = process.getuid?.();
 const decoder = new TextDecoder();
-type Member = Pick<ApiKeyAccount, "provider" | "name" | "retired"> & { ref: string };
+type Member = Pick<ApiKeyAccount, "provider" | "name" | "retired"> & { ref: string; vendor: string };
 
 function privateMode(stat: Stats, mask: number): boolean {
   return stat.uid === uid && (stat.mode & 0o777 & ~mask) === 0;
@@ -35,7 +36,7 @@ function privateFile(path: string, maximum: number): Buffer {
 }
 
 // Read the ADR-0037 pool and directory from one snapshot. Polling should never open a lease or migrate the store.
-function poolMembers(path: string): Member[] {
+function poolMembers(path: string, catalog: readonly VendorPreset[]): Member[] {
   const stat = lstatSync(path);
   if (!stat.isFile() || !privateMode(stat, 0o600)) return [];
   const db = new Database(path, { readonly: true, fileMustExist: true, timeout: 100 });
@@ -53,12 +54,14 @@ function poolMembers(path: string): Member[] {
         try {
           const pool = JSON.parse(body) as KeyPool & { deleted?: boolean };
           if (pool.deleted || typeof pool.name !== "string" || !CONNECTION_NAME.test(pool.name) || !Array.isArray(pool.members)) continue;
-          if (!Object.hasOwn(API_KEY_PROVIDERS, pool.vendor)) continue;
-          const provider = API_KEY_PROVIDERS[pool.vendor as keyof typeof API_KEY_PROVIDERS];
+          const provider = catalog.find(preset => preset.id === pool.vendor)?.label;
+          if (!provider) continue;
           for (const member of pool.members) {
             const key = keys.get(member?.credential);
             if (!key || key.status === "revoked" || key.vendor !== pool.vendor || key.runtime !== pool.runtime) continue;
-            if (typeof key.ref === "string" && REF.test(key.ref)) members.push({ provider, name: pool.name, retired: key.status === "off", ref: key.ref });
+            if (typeof key.ref === "string" && REF.test(key.ref)) {
+              members.push({ vendor: pool.vendor, provider, name: pool.name, retired: key.status === "off", ref: key.ref });
+            }
           }
         } catch { /* an unreadable pool does not hide others */ }
       }
@@ -79,7 +82,9 @@ async function decrypterAt(dir: string): Promise<Decrypter> {
 export async function keyPoolAccounts(home: string): Promise<ApiKeyAccount[]> {
   try {
     const dir = privateDirectory(process.env.MORNDO_CONNECTIONS_HOME ?? join(home, ".config", "morndo-connections"));
-    const members = poolMembers(join(dir, "connections.db"));
+    const catalog = parseVendorCatalog(JSON.parse(readFileSync(process.env.MORNDO_CATALOG ?? VENDOR_CATALOG, "utf8")));
+    if (!catalog) return [];
+    const members = poolMembers(join(dir, "connections.db"), catalog);
     if (members.length === 0) return [];
     const vault = privateDirectory(join(dir, "vault"));
     const decrypter = process.env.MORNDO_VAULT === "file" ? null : await decrypterAt(dir);
@@ -97,6 +102,7 @@ export async function keyPoolAccounts(home: string): Promise<ApiKeyAccount[]> {
           rows.push({ ...member, kind: "apiKey", signedIn: "ok", plan: null, email: null, ...hint });
         } finally { key.fill(0); }
       } catch { /* the member vanished, cannot be opened, or is unreadable */ }
+      if (rows.length === SIGNIN_ACCOUNTS_MAX) break;
     }
     return rows;
   } catch { return []; }

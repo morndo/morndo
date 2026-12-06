@@ -220,6 +220,6 @@ it("a key pool of a vendor the catalog names reports the catalog's provider name
 
   const { result } = await report("apiKey");
   expect(OP_RESULTS["signin.accounts"].parse(result).accounts).toEqual([
-    { kind: "apiKey", provider: "Sample Compute", name: "spruce", hint: "7890", ...connected, email: null, plan: null },
+    { kind: "apiKey", vendor: vendor.id, provider: "Sample Compute", name: "spruce", hint: "7890", ...connected, email: null, plan: null },
   ]);
 });

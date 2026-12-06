@@ -2,7 +2,7 @@ import { execFile, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import { mapLimit } from "@morndo/service-kit";
-import type { AccountRow, ApiKeyAccount } from "@morndo/protocol";
+import { SIGNIN_ACCOUNTS_MAX, type AccountRow, type ApiKeyAccount } from "@morndo/protocol";
 import type { AccountHomes } from "./homes.ts";
 
 const run = promisify(execFile);
@@ -89,12 +89,13 @@ export async function codexAccounts(bin: string | null | undefined, homes: Accou
   if (!bin) return [];
   const deadline = performance.now() + DISCOVERY_MS;
   const remaining = () => Math.min(MAX_CODEX_READ_MS, Math.floor(deadline - performance.now()));
-  const rows = await mapLimit(homes.listCodexHomes(), 4, async ({ name, dir }): Promise<AccountRow | null> => {
+  const rows = await mapLimit(homes.listCodexHomes().slice(0, SIGNIN_ACCOUNTS_MAX), 4, async ({ name, dir }): Promise<AccountRow | null> => {
     const timeout = remaining();
     if (timeout <= 0) return null;
     const env = { ...cliEnv(homes.home), CODEX_HOME: dir };
     const reply = await ask({ bin, args: ["app-server", "--listen", "stdio://"], cwd: dir, env, timeout,
       method: "account/read", params: { refreshToken: false } });
+    if (reply?.account === null) return { name, signedIn: "missing", retired: false, email: null, plan: null };
     const account = record(reply?.account);
     if (account?.type === "apiKey") {
       const hint = await codexKeyHint(bin, dir, env, remaining());

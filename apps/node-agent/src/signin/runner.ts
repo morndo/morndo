@@ -6,7 +6,7 @@ import {
   SIGNIN_ACCOUNT, SIGNIN_TTL_MS, linkAllowed, type SignInIdentity, type SignInPhase, type SignInRuntime,
 } from "@morndo/domain";
 import { Decrypter, generateX25519Identity, identityToRecipient } from "age-encryption";
-import type { OpArgs, OpResult } from "@morndo/protocol";
+import { SIGNIN_ACCOUNTS_MAX, type OpArgs, type OpResult } from "@morndo/protocol";
 import { fail, ok, type Outcome } from "../ops/executor.ts";
 import { codexAccounts, mistralAccounts } from "./account-probes.ts";
 import type { AccountHomes } from "./homes.ts";
@@ -459,7 +459,7 @@ export class SignInRunner {
 
   async #claudeAccounts(): Promise<Outcome<"signin.accounts">> {
     const retired = await this.#poolRetired();
-    const names = ["main", ...this.#homes.listClaudeAccountNames()];
+    const names = ["main", ...this.#homes.listClaudeAccountNames().slice(0, SIGNIN_ACCOUNTS_MAX - 1)];
     const rows = await Promise.all(names.map(async name => {
       const dir = name === "main" ? null : join(this.#homes.home, ".claude-accounts", name);
       const signedIn = await this.#claudeSignedIn(dir);

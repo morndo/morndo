@@ -23,7 +23,6 @@ export type SignInRuntime = (typeof SIGNIN_RUNTIMES)[number];
 // Account discovery includes providers that have no interactive sign-in recipe.
 export const ACCOUNT_RUNTIMES = [...SIGNIN_RUNTIMES, "codex", "apiKey", "mistral"] as const;
 export type AccountRuntime = (typeof ACCOUNT_RUNTIMES)[number];
-export const API_KEY_PROVIDERS = { anthropic: "Anthropic", openai: "OpenAI", mistral: "Mistral", zai: "Z.ai" } as const;
 
 // The pool's own rule for an account name (claude-pool add), plus "main" for the CLI's default home.
 export const SIGNIN_ACCOUNT = /^(main|[a-z0-9][a-z0-9_-]{0,30})$/;
