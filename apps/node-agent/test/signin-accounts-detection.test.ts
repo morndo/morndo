@@ -1,8 +1,9 @@
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { OP_RESULTS, parseVendorCatalog } from "@morndo/protocol";
 import { run as keysCli } from "../../connections/src/cli.ts";
 import { AccountHomes } from "../src/signin/homes.ts";
 import { SignInRunner } from "../src/signin/runner.ts";
@@ -179,4 +180,46 @@ it("a node with no Codex, no key pools and no Vibe sign-in reports none, and not
   for (const kind of ["codex", "apiKey", "mistral"] as const) {
     expect.soft(await accountRows(kind), `${kind} accounts on the node`).toEqual([]);
   }
+});
+
+it("a signed-out Codex home is reported as signed out", async () => {
+  const dir = join(home, ".codex-accounts", "lapsed");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "account.json"), JSON.stringify({ account: null, requiresOpenaiAuth: true }));
+  mkdirSync(join(home, ".codex-accounts", "unreadable"));
+  writeFileSync(join(home, ".codex-accounts", "unreadable", "account.json"), "not an app-server response");
+
+  expect(await accountRows("codex")).toEqual([
+    { name: "lapsed", signedIn: "missing", retired: false, email: null, plan: null },
+  ]);
+});
+
+it("a key pool of a vendor the catalog names reports the catalog's provider name", async () => {
+  const vendor = parseVendorCatalog(JSON.parse(readFileSync(vendorCatalog, "utf8")))?.find(preset => preset.id === "deepseek");
+  if (!vendor) throw new Error("fixture catalog lacks the expected preset");
+  const catalogDir = join(home, "sample-catalog");
+  mkdirSync(catalogDir);
+  const catalog = join(catalogDir, "vendors.json");
+  writeFileSync(catalog, JSON.stringify([{ ...vendor, label: "Sample Compute" }]));
+  writeFileSync(join(catalogDir, "key-pools.json"), JSON.stringify([
+    { vendor: vendor.id, errorDialect: "anthropic", termsRevision: "sample", termsLine: "Sample key pool terms." },
+  ]));
+  vi.stubEnv("MORNDO_CATALOG", catalog);
+  const env = { HOME: home, MORNDO_CATALOG: catalog, MORNDO_VAULT: "file" };
+  const vendorOptions = ["--vendor", vendor.id, "--runtime", "claude"];
+  const commands = [
+    ["add", "spruce-key", ...vendorOptions, "--billing", "metered", "--budget", "10"],
+    ["keypool", "create", "spruce", ...vendorOptions, "--by", "owner", "--confirm-own-account", "spruce-key"],
+  ];
+  for (const [index, args] of commands.entries()) {
+    let error = "";
+    expect(await keysCli(args, env, {
+      ...(index === 0 ? { stdin: "sk-sample-0000aaaa7890" } : {}), stdout: () => {}, stderr: text => { error += text; },
+    }), `${args[0]} fixture: ${error}`).toBe(0);
+  }
+
+  const { result } = await report("apiKey");
+  expect(OP_RESULTS["signin.accounts"].parse(result).accounts).toEqual([
+    { kind: "apiKey", provider: "Sample Compute", name: "spruce", hint: "7890", ...connected, email: null, plan: null },
+  ]);
 });

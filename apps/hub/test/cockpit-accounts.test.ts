@@ -219,6 +219,17 @@ it("the cockpit lists Codex logins and keys with their providers and stops calli
   expect(usage.missing).toEqual([]);
 });
 
+it("two keys in one pool are told apart on Usage by their last four", async () => {
+  const key = { kind: "apiKey", provider: "Anthropic", name: "cedar", signedIn: "ok", retired: false, email: null, plan: null } as const;
+  const rig = await start({ north: { apiKey: [{ ...key, hint: "1111" }, { ...key, hint: "2222" }] } });
+
+  const { status, body } = await rig.get("usage");
+  const usage = expectContract<UsageView>("UsageView", status, body);
+  expect(usage.keys.map(({ name }) => name).sort()).toEqual([
+    "Anthropic · cedar (north) · …1111", "Anthropic · cedar (north) · …2222",
+  ]);
+});
+
 it("only the owner reads accounts and usage", async () => {
   const rig = await start();
   const member = await makeFixtureMember(rig.hub, "active");
