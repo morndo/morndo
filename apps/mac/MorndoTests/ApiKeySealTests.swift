@@ -1,11 +1,13 @@
 import CryptoKit
 import Foundation
 import Testing
+@testable import Morndo
 
-/// Seals the sample key with CryptoKit, the way the node opens a transfer, and writes
-/// `apps/node-agent/test/fixtures/cryptokit-transfer.json` when this test runs. The node test reads that file.
-/// This round does not run the test, so the file is not written here. The app will hold the signing keys in the
-/// Secure Enclave; this test uses software keys of the same algorithms and never touches the enclave.
+/// Seals the sample key with CryptoKit, the way the node opens a transfer. It writes
+/// `apps/node-agent/test/fixtures/cryptokit-transfer.json`, including this Mac's introduction, only when
+/// `MORNDO_WRITE_CRYPTOKIT_FIXTURE=1`. Without that, it seals and checks and leaves the fixture alone.
+/// The app will hold the signing keys in the Secure Enclave; this test uses software keys of the same algorithms
+/// and never touches the enclave.
 struct ApiKeySealTests {
     private static let sampleKey = "sk-sample-0000aaaa1111"
     private static let nodeSeed = "morndo-sample-xwing-seed-0000001"
@@ -80,6 +82,14 @@ struct ApiKeySealTests {
         try #require(mldsa.publicKey.isValidSignature(mldsaSignature, for: signed))
         try #require(p256.publicKey.isValidSignature(p256Raw, for: signed))
 
+        let introduction = ApiKeySealing.introduction(nodeId: "sample-node", mldsaPublic: mldsaPublic, p256Public: p256Public)
+        let introMldsa = try mldsa.signature(for: introduction)
+        let introP256 = try p256.signature(for: introduction).rawRepresentation
+        try #require(mldsa.publicKey.isValidSignature(introMldsa, for: introduction))
+        try #require(p256.publicKey.isValidSignature(try P256.Signing.ECDSASignature(rawRepresentation: introP256), for: introduction))
+
+        guard ProcessInfo.processInfo.environment["MORNDO_WRITE_CRYPTOKIT_FIXTURE"] == "1" else { return }
+
         let fixture = repositoryRoot()
             .appending(path: "apps")
             .appending(path: "node-agent")
@@ -95,6 +105,12 @@ struct ApiKeySealTests {
             "macFingerprint": macFingerprint,
             "mldsaPublic": b64(mldsaPublic),
             "p256Public": b64(p256Public),
+            "introduction": [
+                "mldsaPublic": b64(mldsaPublic),
+                "p256Public": b64(p256Public),
+                "mldsaSignature": b64(introMldsa),
+                "p256Signature": b64(introP256),
+            ],
             "transfer": [
                 "enc": b64(enc),
                 "ciphertext": b64(ciphertext),

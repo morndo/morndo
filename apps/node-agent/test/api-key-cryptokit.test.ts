@@ -5,7 +5,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "n
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { writePrivate } from "../../connections/src/adapters/file-mode.ts";
-import { acceptApiKey, runKeys, type SealedTransfer } from "../src/keys/api-keys.ts";
+import { acceptApiKey, runKeys, transportKey, type MacIntroduction, type SealedTransfer } from "../src/keys/api-keys.ts";
 import { groupedFingerprint, xwingPublic } from "../src/keys/xwing.ts";
 import { agentPaths } from "../src/paths.ts";
 import { tempHome } from "./helpers.ts";
@@ -23,6 +23,7 @@ type Fixture = {
   macFingerprint: string;
   mldsaPublic: string;
   p256Public: string;
+  introduction?: MacIntroduction;
   transfer: SealedTransfer;
 };
 
@@ -48,9 +49,12 @@ function fromHex(hex: string): Buffer {
 
 it("N-interop: a transfer sealed and signed on the Mac opens on the node", async (ctx) => {
   if (!existsSync(FIXTURE)) {
-    ctx.skip("CryptoKit has not written apps/node-agent/test/fixtures/cryptokit-transfer.json yet. The Mac unit test \"a transfer sealed and signed on the Mac opens on the node\" writes it when it runs, and this round does not run that test.");
+    ctx.skip("CryptoKit has not written apps/node-agent/test/fixtures/cryptokit-transfer.json yet. The Mac unit test \"a transfer sealed and signed on the Mac opens on the node\" writes it when MORNDO_WRITE_CRYPTOKIT_FIXTURE=1.");
   }
   const fixture = readFixture();
+  if (!fixture.introduction) {
+    ctx.skip("CryptoKit has not written this Mac's introduction into cryptokit-transfer.json yet. The same test writes it when MORNDO_WRITE_CRYPTOKIT_FIXTURE=1.");
+  }
   const seed = fromHex(fixture.seed);
   expectSeed(seed, fixture);
   const made = tempHome("morndo-cryptokit-");
@@ -72,6 +76,9 @@ it("N-interop: a transfer sealed and signed on the Mac opens on the node", async
     expect((lstatSync(seedPath).mode & 0o777)).toBe(0o600);
     const now = fixture.expiry - 60_000;
     const io = { home: made.home, now };
+    const introduced = await transportKey(io, fixture.introduction as MacIntroduction);
+    expect(introduced.ok, JSON.stringify(introduced)).toBe(true);
+    if (introduced.ok) expect(introduced.fingerprint).toBe(fixture.nodeFingerprint);
     const first = await acceptApiKey(io, fixture.transfer);
     expect(first).toEqual({
       ok: false,
