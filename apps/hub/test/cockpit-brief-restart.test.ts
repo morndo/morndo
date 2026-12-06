@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import type { BriefView, LaneView, SessionState } from "@morndo/cockpit-api";
+import type { ExitInfo } from "@morndo/session-api";
 import { afterEach, expect, it } from "vitest";
 import { MIGRATIONS, migrate } from "../src/adapters/migrations.ts";
 import { cockpitLaneId } from "../src/application/cockpit-views/common.ts";
@@ -60,8 +61,8 @@ async function fixture(at = EVENING) {
     expect((await brief(owner)).overnight).toEqual([]);
     const stream = fleet.streams.at(-1)!;
     expect(stream.sessionId).toBe(SESSION_ID);
-    async function observe(state: SessionState) {
-      stream.onSnapshot({ session: { sessionId: SESSION_ID, lastSeq: 1, state }, items: [], pendingActions: [] });
+    async function observe(state: SessionState, exit?: ExitInfo) {
+      stream.onSnapshot({ session: { sessionId: SESSION_ID, lastSeq: 1, state, exit }, items: [], pendingActions: [] });
       await observation.poll();
       const { status, body } = await get(owner, `/lanes/${LANE_ID}`);
       expect(expectContract<LaneView>("LaneView", status, body).session?.state).toBe(state);
@@ -87,12 +88,13 @@ it("keeps the original finish time and overnight row after a hub restart", async
   const { first, setTime } = await fixture();
   await first.observe("running");
   setTime(FINISHED);
-  await first.observe("exited");
+  const exit = { at: new Date(FINISHED).toISOString(), code: 0, signal: null };
+  await first.observe("exited", exit);
   const { overnight } = await brief(first.owner);
   expect(overnight).toMatchObject([{ laneId: LANE_ID, text: `Finished ${TITLE}.`, at: new Date(FINISHED).toISOString() }]);
 
   const reopened = await first.restart();
-  await reopened.observe("exited");
+  await reopened.observe("exited", exit);
   expect((await brief(reopened.owner)).overnight).toEqual(overnight);
 });
 

@@ -143,7 +143,10 @@ it("overnight lists what happened since 18:00 in the office's zone, newest first
 
   s.advance(MINUTE);
   const finishedAt = s.now();
-  finished.stream.onEvent({ seq: 2, at: new Date(finishedAt).toISOString(), event: { type: "state", state: "exited" } });
+  finished.stream.onSnapshot({
+    session: { sessionId: finished.stream.sessionId, lastSeq: 2, state: "exited", exit: { at: new Date(finishedAt).toISOString(), code: 0, signal: null } },
+    items: [], pendingActions: [],
+  });
   await s.observation.poll();
   const lane = await get(s.owner, `/lanes/${finished.laneId}`);
   expect(expectContract<LaneView>("LaneView", lane.status, lane.body).session?.state).toBe("exited");
