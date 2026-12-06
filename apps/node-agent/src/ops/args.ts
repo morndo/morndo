@@ -7,7 +7,7 @@
 // exactly one of them; pane.capture at most LIMITS.captureMaxLines lines; a delivery as RECONCILIATION.md ruling 7 has it:
 // its id at most LIMITS.maxDeliveryId characters, no control character, no trailing `#<digits>`; its ttlMs at most 7 days;
 // exactly one target.
-import { KEY_NAMES, LIMITS, OP_ARGS, parseBody, type OpArgs, type OpName } from "@morndo/protocol";
+import { KEY_NAMES, LIMITS, OP_ARGS, parseBody, SESSION_ACCOUNT, type OpArgs, type OpName } from "@morndo/protocol";
 
 // C0 control characters and DEL (a function, not a regular expression with control characters: the lint rule).
 export function hasControl(s: string): boolean {
@@ -21,7 +21,7 @@ export function hasControl(s: string): boolean {
 export const RELAY_REF = /^[0-9a-f]{32}$/;
 // lane.start's account and resume id become arguments of the launcher's command (`{account}`, `--resume <id>`): checked
 // once more here, as OP_ARGS has them, right before they reach a command line, so neither can ever pass as a flag.
-export const ACCOUNT = /^[a-z0-9][a-z0-9-]{0,31}$/;
+export const ACCOUNT = SESSION_ACCOUNT;
 export const RESUME_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const validKey = (v: unknown): v is string => typeof v === "string" && v.length > 0 && v.length <= 512 && !hasControl(v);
 

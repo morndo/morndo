@@ -454,8 +454,10 @@ const absolutePath = () => z.string().check(z.maxLength(4096), z.refine(p => p.s
 const token = () => z.string().check(z.regex(/^[A-Za-z0-9_-]{1,64}$/));
 // lane.start's typed fields become arguments of `claude-as <account> --resume <id>` on the node: neither may start with
 // "-", so no value can pass as a flag (--dangerously-skip-permissions, --fork-session). An account is a short name of
-// lower-case letters, digits and "-"; a resume id is a Claude Code session ID, a UUID.
-const account = () => z.string().check(z.regex(/^[a-z0-9][a-z0-9-]{0,31}$/));
+// lower-case letters, digits and "-"; a resume id is a Claude Code session ID, a UUID. The node checks the same rule
+// before it starts a session, and the hub uses it when it chooses a login.
+export const SESSION_ACCOUNT = /^[a-z0-9][a-z0-9-]{0,31}$/;
+const account = () => z.string().check(z.regex(SESSION_ACCOUNT));
 // A Role (ADR-0013) is a word of the engine layer's settings; an engine is its entry text, provider:model[@effort]. The node
 // passes them to the engine layer's CLI as single arguments (execFile, no shell), and neither may start with "-".
 const roleName = () => z.string().check(z.regex(ROLE_NAME));

@@ -44,7 +44,7 @@ import { createHash } from "node:crypto";
 import { realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { LIMITS, formatWorkerId, parseWorkerId, type OpArgs, type OpError, type OpResult } from "@morndo/protocol";
+import { LIMITS, SESSION_ACCOUNT, formatWorkerId, parseWorkerId, type OpArgs, type OpError, type OpResult } from "@morndo/protocol";
 import { deniedBy, denyConfigFromEnv, denyRoots, engineLaneBoxOnScreen, exactSession, hostTmuxServer, inputBoxOnScreen, menuOnScreen, resolvedRoots, tmuxFailure, tmuxLiteral, type PanePids, type SessionInfo, type Tmux } from "@morndo/node-ops";
 import type { Policy } from "../config.ts";
 import { engineLayer, laneLaunch, type EngineLayer } from "./lane-engine.ts";
@@ -234,7 +234,7 @@ export function laneOps(d: LaneDeps): Pick<OpTable, "lane.start" | "lane.stop"> 
       let configDir: string | null = null;
       let asked: OpArgs["lane.start"] = a;
       if (plain && a.account !== undefined && a.account !== "main" && !templated) {
-        if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(a.account)) return fail("bad_args", "no such account on this node");
+        if (!SESSION_ACCOUNT.test(a.account)) return fail("bad_args", "no such account on this node");
         const dir = realDir(join(d.home, ".claude-accounts", a.account));
         if (!dir) return fail("bad_args", "no such account on this node");
         configDir = dir;
