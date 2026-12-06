@@ -130,7 +130,13 @@ final class ApiKeySheetUITests: XCTestCase {
         let providers = rules["providers"] as? [[String: Any]] ?? []
         let terms = providers.first { $0["id"] as? String == "anthropic" }?["terms"] as? String ?? ""
         XCTAssertFalse(terms.isEmpty, "the stand-in did not serve Anthropic's terms")
-        let transport = try await standin.act(["type": "account.apiKey.transport", "node": "finch-bay"])
+        // The contract requires the Mac's introduction on every transport command. The stand-in does not check it,
+        // so made-up bytes stand in for it in this helper's own read of the node's fingerprint.
+        let transport = try await standin.act([
+            "type": "account.apiKey.transport", "node": "finch-bay",
+            "mldsaPublic": "c2FtcGxlLW1sZHNh", "p256Public": "c2FtcGxlLXAyNTY=",
+            "mldsaSignature": "c2FtcGxlLXNpZw==", "p256Signature": "c2FtcGxlLXNpZw==",
+        ])
         let apiKey = transport["apiKey"] as? [String: Any]
         let node = apiKey?["fingerprint"] as? String ?? ""
         XCTAssertFalse(node.isEmpty, "the stand-in did not serve a node fingerprint")
