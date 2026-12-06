@@ -48,6 +48,8 @@ export const validResult = (op: string, node: string): unknown => {
     "update.apply": { accepted: true },
     "signin.accounts": { accounts: [] }, "signin.start": { link: "https://claude.com/cai/oauth/authorize?x=1", userCode: null, needsCode: false, recipient: null, expiresAt: 0 },
     "signin.code": { accepted: true }, "signin.status": { phase: "waiting", identity: null, problem: null }, "signin.cancel": { cancelled: true },
+    "keys.transport": { publicKey: Buffer.from("public-sample-key").toString("base64"), fingerprint: "01234567 89abcdef 01234567 89abcdef 01234567" },
+    "keys.accept": { lastFour: "rker" },
     "session.create": { sessionId: "3f1c2d4e-5b6a-4c7d-8e9f-0a1b2c3d4e5f", laneId: `${node || "node"}.session.3f1c2d4e-5b6a-4c7d-8e9f-0a1b2c3d4e5f` },
     "session.list": { sessions: [] },
     "session.get": {

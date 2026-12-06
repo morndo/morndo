@@ -65,7 +65,7 @@ describe("errors and keys", () => {
     ]);
     expect(KEYED_OPS.has("pane.keys")).toBe(false);
     expect(KEYED_OPS.has("job.cancel")).toBe(false);
-    expect(OP_NAMES).toHaveLength(49);
+    expect(OP_NAMES).toHaveLength(51);
     expect(Object.keys(OP_ARGS).sort()).toEqual([...OP_NAMES].sort());
     expect(Object.keys(OP_RESULTS).sort()).toEqual([...OP_NAMES].sort());
   });
@@ -246,6 +246,8 @@ describe("op results (what a node reports: shape)", () => {
       "signin.start": { link: "https://claude.com/cai/oauth/authorize?x=1", userCode: null, needsCode: true, recipient: "age1example", expiresAt: 2 },
       "signin.code": { accepted: true }, "signin.status": { phase: "done", identity: { email: "person@example.com", plan: "max" }, problem: null },
       "signin.cancel": { cancelled: true },
+      "keys.transport": { publicKey: Buffer.from("public-sample-key").toString("base64"), fingerprint: "01234567 89abcdef 01234567 89abcdef 01234567" },
+      "keys.accept": { lastFour: "rker" },
       "session.create": { sessionId: "3f1c2d4e-5b6a-4c7d-8e9f-0a1b2c3d4e5f", laneId: "pc.session.3f1c2d4e-5b6a-4c7d-8e9f-0a1b2c3d4e5f" },
       "session.list": { sessions: [] },
       "session.get": {

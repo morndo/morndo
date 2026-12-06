@@ -21,24 +21,32 @@ export const PRINCIPAL_MAX_AHEAD_MS = 60_000;
 // 16 random bytes as base64url (22 characters, unpadded): the one-use word that makes a replayed proof worthless.
 export const PRINCIPAL_NONCE = /^[A-Za-z0-9_-]{22}$/;
 
-export type PrincipalOp = "rollout.resume" | "update.apply" | "signin.start" | "signin.code";
+export type PrincipalOp = "rollout.resume" | "update.apply" | "signin.start" | "signin.code" | "keys.transport" | "keys.accept";
 // What the proof is for: exactly one request. `node` only with update.apply — a resume is the fleet's, not a
 // machine's, and a proof for one machine must not open another's door.
 // A sign-in's proof (ADR-0039) names its node and its sign-in id instead of a Version.
-export type PrincipalAsk = { op: PrincipalOp; version?: string; signin?: string; node?: string };
+// A key transfer's proof (ADR-0052) names its node, and keys.accept also the transfer id, instead of a Version.
+export type PrincipalAsk = { op: PrincipalOp; version?: string; signin?: string; transfer?: string; node?: string };
 export type PrincipalAssertion = PrincipalAsk & { exp: number; nonce: string };
 
+const TRANSFER_ID = /^kt-[A-Za-z0-9_-]{1,64}$/;
+
 export const PrincipalAssertionSchema = z.strictObject({
-  op: z.enum(["rollout.resume", "update.apply", "signin.start", "signin.code"]),
+  op: z.enum(["rollout.resume", "update.apply", "signin.start", "signin.code", "keys.transport", "keys.accept"]),
   version: z.exactOptional(z.string().check(z.regex(SEMVER), z.refine(v => !v.includes("+"), "a Release's Version carries no build metadata"))),
   signin: z.exactOptional(z.string().check(z.regex(SIGNIN_ID))),
+  transfer: z.exactOptional(z.string().check(z.regex(TRANSFER_ID))),
   node: z.exactOptional(z.string().check(z.regex(NODE_NAME), z.refine(n => n !== "control-plane", "the control plane is the hub's own updater's, not a proof's"))),
   exp: z.int().check(z.gte(0)),
   nonce: z.string().check(z.regex(PRINCIPAL_NONCE)),
-}).check(z.refine(a => a.op === "signin.start" || a.op === "signin.code"
-  ? a.node !== undefined && a.signin !== undefined && a.version === undefined
-  : a.version !== undefined && a.signin === undefined && (a.op === "update.apply") === (a.node !== undefined),
-  "update.apply names a Version and a node; a resume a Version and no node; a sign-in its node and id, no Version"));
+}).check(z.refine(a => {
+  if (a.op === "signin.start" || a.op === "signin.code") {
+    return a.node !== undefined && a.signin !== undefined && a.version === undefined && a.transfer === undefined;
+  }
+  if (a.op === "keys.transport") return a.node !== undefined && a.version === undefined && a.signin === undefined && a.transfer === undefined;
+  if (a.op === "keys.accept") return a.node !== undefined && a.transfer !== undefined && a.version === undefined && a.signin === undefined;
+  return a.version !== undefined && a.signin === undefined && a.transfer === undefined && (a.op === "update.apply") === (a.node !== undefined);
+}, "update.apply names a Version and a node; a resume a Version and no node; a sign-in its node and id, no Version; a key transfer its node, and keys.accept its transfer id"));
 
 // ---- base64url (RFC 4648 §5), unpadded, over Uint8Array
 
@@ -78,14 +86,15 @@ const fromBase64url = (text: string): Uint8Array | null => {
   return bytes;
 };
 
-// The assertion as the signer writes it and the verifier reads it: one canonical spelling (op, version, node only
-// with update.apply, exp, nonce), so the bytes the hub signed are the bytes the fleet checks — a payload re-encoded
-// differently, however equivalently, would not verify.
+// The assertion as the signer writes it and the verifier reads it: one canonical spelling (op, then a version or
+// the sign-in or transfer id, then the node, exp, nonce), so the bytes the hub signed are the bytes the fleet
+// checks — a payload re-encoded differently, however equivalently, would not verify.
 export function principalPayloadText(a: PrincipalAssertion): string {
   const fields: [string, string][] = [
     ["op", JSON.stringify(a.op)],
     ...(a.version === undefined ? [] : [["version", JSON.stringify(a.version)]] as [string, string][]),
     ...(a.signin === undefined ? [] : [["signin", JSON.stringify(a.signin)]] as [string, string][]),
+    ...(a.transfer === undefined ? [] : [["transfer", JSON.stringify(a.transfer)]] as [string, string][]),
     ...(a.node === undefined ? [] : [["node", JSON.stringify(a.node)]] as [string, string][]),
     ["exp", String(a.exp)],
     ["nonce", JSON.stringify(a.nonce)],

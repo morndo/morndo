@@ -151,6 +151,7 @@ export type OpName = "inventory.get" | "pane.captureMany" | "pane.frame" | "pane
   | "job.cancel" | "job.notice" | "job.noticeResult"
   | "connections.priority" | "connections.role" | "connections.revoke" | "connections.narrow" | "update.apply"
   | "signin.accounts" | "signin.start" | "signin.code" | "signin.status" | "signin.cancel"
+  | "keys.transport" | "keys.accept"
   | "session.create" | "session.list" | "session.get" | "session.send" | "session.answer" | "session.interrupt"
   | "session.stop" | "session.restart" | "session.remove" | "session.setModel" | "session.setPermissionMode"
   | "session.history" | "session.item" | "session.action" | "session.input" | "session.resize";
@@ -204,6 +205,13 @@ export type OpArgs = {
   "signin.code": z.output<typeof SignInCodeArgs>;
   "signin.status": z.output<typeof SignInIdArgs>;
   "signin.cancel": z.output<typeof SignInIdArgs>;
+  // A sealed API key from the Mac (ADR-0052). keys.transport reads the node's key-transport key. keys.accept carries
+  // the sealed transfer; its id is in the clear so the fleet can bind the hub's approval, and the seal is not opened here.
+  "keys.transport": Record<string, never>;
+  "keys.accept": {
+    id: string; enc: string; ciphertext: string; context: string;
+    mldsaPublic: string; p256Public: string; mldsaSignature: string; p256Signature: string;
+  };
   "session.create": { as: { personId: string }; title: string; cwd?: string; engine: "claude" | "pty"; account?: string; model?: string; effort?: string; permissionMode?: string; prompt?: string; cols?: number; rows?: number; resume?: string };
   "session.list": { as: { personId: string } };
   "session.get": { as: { personId: string }; sessionId: string };
@@ -259,6 +267,9 @@ export type OpResult = {
   "signin.code": z.output<typeof SignInCodeResult>;
   "signin.status": z.output<typeof SignInStatusResult>;
   "signin.cancel": z.output<typeof SignInCancelResult>;
+  // The node's key-transport public key and its fingerprint, or the last four of a key the node accepted. Never the key.
+  "keys.transport": { publicKey: string; fingerprint: string };
+  "keys.accept": { lastFour: string };
   "session.create": { sessionId: string; laneId: string };
   "session.list": { sessions: SessionSummary[] };
   // `session`: the daemon's own SessionInfo, whole, as the session protocol's session.get answers it (hub relay round 07).
@@ -291,6 +302,7 @@ export const KEYED_OPS: ReadonlySet<OpName> = new Set<OpName>([
   // signin.start's key is its id, so a retried start finds the sign-in it began. signin.code is not keyed: FL7's record
   // must never hold its ciphertext (ADR-0039).
   "signin.start",
+  // keys.accept is not keyed: the fleet's record must not hold the sealed transfer (ADR-0052). keys.transport is a read.
   // Session lanes (ADR-0046). input and resize are unkeyed, like keystrokes: a retry would write twice.
   // session.action is a read: a retry asks again and gets the whole action, input included.
   "session.create", "session.send", "session.answer", "session.interrupt", "session.stop", "session.restart",
@@ -299,8 +311,10 @@ export const KEYED_OPS: ReadonlySet<OpName> = new Set<OpName>([
 // A fresh passkey. Narrowing (off, a lower budget, a deny) is not in this set. update.apply moves a whole node to
 // another Version, so it takes one too (updates §5.4).
 // Starting a sign-in and sending its code take one too (ADR-0039 SI7; the hub checks a passkey from the last 5 minutes).
+// Reading a key-transport key and accepting a sealed transfer take one too (ADR-0052; the same five minutes, at the hub).
 export const STEP_UP_OPS: ReadonlySet<OpName> = new Set<OpName>([
   "connections.priority", "connections.role", "connections.revoke", "update.apply", "signin.start", "signin.code",
+  "keys.transport", "keys.accept",
 ]);
 
 // A node's updater as its health reports it (updates §6.3, §7): the state of the domain's own state machine (§5.4),
@@ -513,6 +527,7 @@ export const OP_NAMES = [
   "job.cancel", "job.notice", "job.noticeResult",
   "connections.priority", "connections.role", "connections.revoke", "connections.narrow", "update.apply",
   "signin.accounts", "signin.start", "signin.code", "signin.status", "signin.cancel",
+  "keys.transport", "keys.accept",
   "session.create", "session.list", "session.get", "session.send", "session.answer", "session.interrupt",
   "session.stop", "session.restart", "session.remove", "session.setModel", "session.setPermissionMode",
   "session.history", "session.item", "session.action", "session.input", "session.resize",
@@ -538,6 +553,15 @@ const SessionSummarySchema = z.object({
   waitingSince: z.exactOptional(label()), model: z.exactOptional(sessionWord()), account: z.exactOptional(account()),
 });
 const sessionOk = z.object({ ok: z.literal(true) });
+// A sealed transfer's fields are standard base64, padding included. The hub forwards them and does not open the seal.
+const sealedField = () => z.string().check(
+  z.regex(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/),
+  z.minLength(4),
+  z.maxLength(16_384),
+);
+const transferId = () => z.string().check(z.regex(/^kt-[A-Za-z0-9_-]{1,64}$/));
+const keyFingerprint = () => z.string().check(z.regex(/^[0-9a-f]{8}( [0-9a-f]{8}){4}$/));
+const lastFour = () => z.string().check(z.regex(/^[!-~]{4}$/));
 
 // Each op's arguments, as the agent accepts them (fleet → agent: strict).
 export const OP_ARGS = {
@@ -602,6 +626,11 @@ export const OP_ARGS = {
   "signin.code": SignInCodeArgs,
   "signin.status": SignInIdArgs,
   "signin.cancel": SignInIdArgs,
+  "keys.transport": z.record(z.string(), z.never()),
+  "keys.accept": z.object({
+    id: transferId(), enc: sealedField(), ciphertext: sealedField(), context: sealedField(),
+    mldsaPublic: sealedField(), p256Public: sealedField(), mldsaSignature: sealedField(), p256Signature: sealedField(),
+  }),
   // A caller that names no folder omits cwd. The node makes the lane's directory; a named folder must be a real one.
   "session.create": z.object({
     as: person(), title: windowName(), cwd: z.exactOptional(absolutePath()), engine: sessionEngine(),
@@ -697,6 +726,8 @@ export const OP_RESULTS = {
   "signin.code": SignInCodeResult,
   "signin.status": SignInStatusResult,
   "signin.cancel": SignInCancelResult,
+  "keys.transport": z.object({ publicKey: sealedField(), fingerprint: keyFingerprint() }),
+  "keys.accept": z.object({ lastFour: lastFour() }),
   "session.create": z.object({ sessionId: sessionId(), laneId: sessionLaneId() }),
   "session.list": z.object({ sessions: z.array(SessionSummarySchema) }),
   "session.get": z.extend(SessionSummarySchema, {
