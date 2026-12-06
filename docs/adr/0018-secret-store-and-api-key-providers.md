@@ -66,7 +66,9 @@
 8. **Keys stay on their node and reach a runtime only through a helper.**
    - The default store is age files with a machine identity: one file per Secret under `~/.local/share/morndo-connections/vault/`, encrypted to `~/.config/morndo-connections/identity` (0600), using `age-encryption` 0.3.1, BSD-3-Clause [S11]. Plain 0600 files remain an adapter for migration.
    - Claude Code gets `apiKeyHelper` through `--settings`, and Codex gets `auth.command`. Both call `morndo-connections helper --lease <id>`, which serves only an ancestor Holder of an open Lease. Both refresh every 60 s. The number of calls allowed per interval is measured in PR 4, since Claude Code retries a failing helper up to three times [S1]; a call past it ends the Lease.
-   - Only metadata crosses the fleet. A key is added on the machine, from stdin.
+   - Only metadata crosses the fleet. A key is added on the machine, from stdin. (Superseded for API keys by
+     [ADR-0052](0052-api-keys-from-the-mac-end-to-end.md), 2026-12-06: an API key may also arrive from the owner's Mac,
+     sealed end to end to this node and signed by a Mac the node was told to trust on the machine.)
 9. **If Q2 is yes, subscriptions run through the same gate** (PR 6, one provider at a time, with the old command as rollback).
    - The launcher strips every inherited API-key variable, points the CLI at its own config directory or the command used before (`claude-as` on this box), and checks the CLI's auth method at start. A subscription run therefore never bills a key.
    - Usage windows (ADR-0016) are shown beside it and decide nothing. ADR-0020 amends this sentence: under Auto a window may rank, fence or exclude a candidate, and it still grants nothing.
