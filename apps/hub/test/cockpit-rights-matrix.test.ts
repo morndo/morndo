@@ -32,7 +32,7 @@ it("each reader gets exactly the views the table allows, cut as it says", async 
     [`/topics/${T1}/history`, "HistoryPage", [200, 200, 403, 404, 403]],
     [`/topics/${T1}/access`, "AccessView", OWNERS],
     ["/members", "MembersView", OWNERS], ["/manager", "ManagerView", OWNERS], ["/skills", "SkillsView", OWNERS],
-    ["/usage", null, MISSING], ["/pulls", null, MISSING], ["/comments/some-thread", null, MISSING],
+    ["/usage", "UsageView", OWNERS], ["/pulls", null, MISSING], ["/comments/some-thread", null, MISSING],
     [`/lanes/${build}`, "LaneView", [200, 200, 403, 404, 403]],
     [`/lanes/${bare}`, "LaneView", [200, 404, 404, 404, 404]],
     ["/brief", "BriefView", ALL], ["/decisions", "DecisionQueueView", ALL], ["/drafts", "DraftsView", ALL], ["/models", "ModelsView", ALL],
