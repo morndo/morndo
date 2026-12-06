@@ -76,7 +76,10 @@ function productionSignInRunner(now: () => number, stateDir: string, onClaudeMai
   const home = homedir();
   const socket = signinSocket();
   reconcileSignInLeftovers({ stateDir, agentHome: home, tmuxSocket: socket });
-  const bins = { claude: binOnPath("claude"), cursor: binOnPath("agent") };
+  const bins = {
+    claude: binOnPath("claude"), cursor: binOnPath("agent"),
+    codex: process.env.MORNDO_CODEX_BIN || onPath("codex"), vibe: onPath("vibe-app-server"),
+  };
   const runner = new SignInRunner({
     terminal: tmuxTerminal(socket),
     homes: new AccountHomes({ home, bins, claudePool: claudePoolPath() }),

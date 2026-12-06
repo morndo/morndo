@@ -52,16 +52,26 @@ export class AccountHomes {
   }
 
   listClaudeAccountNames(): string[] {
-    const root = join(this.home, ".claude-accounts");
-    let names: string[] = [];
-    try {
-      names = readdirSync(root, { withFileTypes: true })
-        .filter(d => d.isDirectory() && SIGNIN_ACCOUNT.test(d.name) && d.name !== "main")
-        .map(d => d.name)
-        .sort();
-    } catch { /* no pool dir yet */ }
-    return names;
+    return accountNames(join(this.home, ".claude-accounts"));
   }
+
+  listCodexHomes(): { name: string; dir: string }[] {
+    const root = join(this.home, ".codex-accounts");
+    const main = join(this.home, ".codex");
+    return [
+      ...(dirExists(main) ? [{ name: "main", dir: main }] : []),
+      ...accountNames(root).map(name => ({ name, dir: join(root, name) })),
+    ];
+  }
+}
+
+function accountNames(root: string): string[] {
+  try {
+    return readdirSync(root, { withFileTypes: true })
+      .filter(d => d.isDirectory() && SIGNIN_ACCOUNT.test(d.name) && d.name !== "main")
+      .map(d => d.name)
+      .sort();
+  } catch { return []; }
 }
 
 function dirExists(p: string): boolean {
