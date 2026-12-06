@@ -37,7 +37,7 @@ const POOLS = fileURLToPath(new URL("../../../packages/protocol/catalog/key-pool
 const OVERRIDES = ["MORNDO_CONNECTIONS_HOME", "MORNDO_VAULT", "MORNDO_CATALOG", "MORNDO_NODE_LOG_LEVEL", "MORNDO_NODE_TEST_HOOKS"];
 
 type Versions = { node: string; openssl: string };
-type KeysIo = { home: string; now?: number; versions?: Versions; failStore?: boolean };
+type KeysIo = { home: string; now?: number; versions?: Versions };
 type Accepted = { ok: true; lastFour: string };
 type Refused = { ok: false; words: string };
 type TransportAnswer = { ok: true; publicKey: string; fingerprint: string; macTrusted: boolean } | Refused;
@@ -358,7 +358,9 @@ describe("writes that can be refused", () => {
     const mac = makeMac();
     await trust(mod, home, mac, node);
     const transfer = seal(mac, node);
-    const failed = await mod.acceptApiKey({ home, now: NOW, failStore: true }, transfer);
+    // The seal writes the hybrid identity after the id is recorded. A directory there makes that write fail.
+    mkdirSync(join(connectionsDir(home), "identity-pq"), { recursive: true, mode: 0o700 });
+    const failed = await mod.acceptApiKey({ home, now: NOW }, transfer);
     expect(failed.ok).toBe(false);
     if (!failed.ok) expect(failed.words).toContain("Nothing was kept");
     expect(keyRows(home)).toEqual([]);
@@ -433,7 +435,13 @@ describe("Macs waiting to be trusted", () => {
     const mac = makeMac();
     const refused = await mod.acceptApiKey({ home, now: NOW }, seal(mac, node));
     expect(refused.ok).toBe(false);
-    const late = await mod.runKeys(["trust-mac", mac.fingerprint], { home, now: NOW + DAY });
+    const path = join(agentPaths(home).stateDir, "macs.json");
+    const stored = JSON.parse(readFileSync(path, "utf8")) as { pending: Record<string, { arrived?: number }> };
+    const waiting = stored.pending[mac.fingerprint];
+    if (!waiting) throw new Error("the pending Mac was not recorded");
+    waiting.arrived = Date.now() - DAY - 1;
+    writeFileSync(path, JSON.stringify(stored), { mode: 0o600 });
+    const late = await mod.runKeys(["trust-mac", mac.fingerprint], { home, now: NOW });
     expect(late.code).not.toBe(0);
     expect(late.stderr).toMatch(/open the sheet/i);
   });

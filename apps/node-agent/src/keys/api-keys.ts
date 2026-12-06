@@ -36,7 +36,7 @@ const SPKI_P256 = Buffer.from("3059301306072a8648ce3d020106082a8648ce3d030107034
 const ACTOR: Actor = { kind: "principal", command: "morndo-node keys" };
 
 export type Versions = { node: string; openssl: string };
-export type KeysIo = { home: string; now?: number; versions?: Versions; log?: Logger; failStore?: boolean };
+export type KeysIo = { home: string; now?: number; versions?: Versions; log?: Logger };
 export type SealedTransfer = {
   enc: string; ciphertext: string; context: string;
   mldsaPublic: string; p256Public: string; mldsaSignature: string; p256Signature: string;
@@ -46,9 +46,8 @@ export type MacIntroduction = {
 };
 type Refused = { ok: false; words: string };
 type MacRecord = { mldsa: string; p256: string };
-// `arrived` is the node's clock. `wall` is the machine clock at the same moment, so
-// `keys trust-mac` (which has no injected clock) still sees a Mac that arrived on a frozen test clock.
-type PendingMac = MacRecord & { arrived: number; wall: number };
+// `arrived` is the machine clock, the clock `keys trust-mac` runs on. A transfer's expiry uses the module clock.
+type PendingMac = MacRecord & { arrived: number };
 type Book = { pending: Record<string, PendingMac>; trusted: Record<string, MacRecord> };
 type Seen = { id: string; expiry: number };
 type Context = {
@@ -141,28 +140,23 @@ function withBook<T>(home: string, body: () => T): Promise<T> {
   return run;
 }
 
-function pendingLive(mac: PendingMac, now: number): boolean {
+function pendingLive(mac: PendingMac): boolean {
   if (typeof mac.arrived !== "number" || !Number.isFinite(mac.arrived)) return false;
-  if (now < mac.arrived + PENDING_TTL_MS) return true;
-  const wall = mac.wall;
-  if (typeof wall !== "number" || !Number.isFinite(wall)) return false;
-  // The node's clock and the machine clock disagree (a test freezes one of them).
-  // A command running on the machine clock still has the day the file was written.
-  return Math.abs(mac.arrived - wall) > PENDING_TTL_MS && Math.abs(now - wall) < PENDING_TTL_MS;
+  return Date.now() < mac.arrived + PENDING_TTL_MS;
 }
 
-function livePending(pending: Record<string, PendingMac>, now: number): Record<string, PendingMac> {
+function livePending(pending: Record<string, PendingMac>): Record<string, PendingMac> {
   const live: Record<string, PendingMac> = {};
   for (const [fingerprint, mac] of Object.entries(pending)) {
     if (!mac || typeof mac.mldsa !== "string" || typeof mac.p256 !== "string") continue;
-    if (!pendingLive(mac, now)) continue;
+    if (!pendingLive(mac)) continue;
     live[fingerprint] = mac;
   }
   return live;
 }
 
-function rememberPending(book: Book, fingerprint: string, mac: MacRecord, now: number): Book {
-  const pending = livePending(book.pending, now);
+function rememberPending(book: Book, fingerprint: string, mac: MacRecord): Book {
+  const pending = livePending(book.pending);
   if (book.trusted[fingerprint] || pending[fingerprint]) return { pending, trusted: book.trusted };
   const entries = Object.entries(pending).sort((a, b) => a[1].arrived - b[1].arrived);
   while (entries.length >= PENDING_CAP) {
@@ -170,7 +164,7 @@ function rememberPending(book: Book, fingerprint: string, mac: MacRecord, now: n
     if (!oldest) break;
     delete pending[oldest[0]];
   }
-  pending[fingerprint] = { mldsa: mac.mldsa, p256: mac.p256, arrived: now, wall: Date.now() };
+  pending[fingerprint] = { mldsa: mac.mldsa, p256: mac.p256, arrived: Date.now() };
   return { pending, trusted: book.trusted };
 }
 
@@ -528,7 +522,7 @@ async function acceptPrepared(io: KeysIo, transfer: SealedTransfer, now: number,
     const current = readBook(io.home);
     const record = current.trusted[macFingerprint];
     if (record && sameRecord(record, mldsaRaw, p256Raw)) return true;
-    writeBook(io.home, rememberPending(current, macFingerprint, { mldsa: b64(mldsaRaw), p256: b64(p256Raw) }, now));
+    writeBook(io.home, rememberPending(current, macFingerprint, { mldsa: b64(mldsaRaw), p256: b64(p256Raw) }));
     return false;
   });
   if (!trustedMac) return told(io, untrusted(macFingerprint));
@@ -568,7 +562,6 @@ async function acceptPrepared(io: KeysIo, transfer: SealedTransfer, now: number,
       const prepared = prepareStore(io.home, opened, now, revision);
       if (isRefused(prepared)) return told(io, prepared.words);
       remember(io.home, seen.rows, transferId, context.expiry);
-      if (io.failStore) return told(io, KEPT);
       const stored = await commitKey(io.home, opened, prepared);
       if (!stored.ok) return told(io, stored.words);
       io.log?.info(`stored an API key for ${context.provider}`);
@@ -600,15 +593,14 @@ export async function transportKey(io: KeysIo, intro: MacIntroduction): Promise<
   }
   const fingerprint = groupedFingerprint(Buffer.concat([mldsa, p256]));
   if (!FINGERPRINT.test(fingerprint)) return told(io, "The introduction could not be read.");
-  const now = clock(io);
   const macTrusted = await withBook(io.home, () => {
     const book = readBook(io.home);
     const trusted = book.trusted[fingerprint];
     if (trusted && sameRecord(trusted, mldsa, p256)) {
-      writeBook(io.home, { pending: livePending(book.pending, now), trusted: book.trusted });
+      writeBook(io.home, { pending: livePending(book.pending), trusted: book.trusted });
       return true;
     }
-    writeBook(io.home, rememberPending(book, fingerprint, { mldsa: b64(mldsa), p256: b64(p256) }, now));
+    writeBook(io.home, rememberPending(book, fingerprint, { mldsa: b64(mldsa), p256: b64(p256) }));
     return false;
   });
   try {
@@ -651,11 +643,10 @@ export async function runKeys(argv: readonly string[], io: KeysIo): Promise<{ co
   }
   if ((command === "trust-mac" || command === "forget-mac") && fingerprint !== undefined && extra === undefined) {
     if (!FINGERPRINT.test(fingerprint)) return { code: 1, stdout: "", stderr: "The fingerprint should be five groups of eight hex digits.\n" };
-    const now = clock(io);
     if (command === "forget-mac") {
       await withBook(io.home, () => {
         const book = readBook(io.home);
-        const pending = livePending(book.pending, now);
+        const pending = livePending(book.pending);
         delete pending[fingerprint];
         delete book.trusted[fingerprint];
         writeBook(io.home, { pending, trusted: book.trusted });
@@ -664,7 +655,7 @@ export async function runKeys(argv: readonly string[], io: KeysIo): Promise<{ co
     }
     const outcome = await withBook(io.home, () => {
       const book = readBook(io.home);
-      const pending = livePending(book.pending, now);
+      const pending = livePending(book.pending);
       const waiting = pending[fingerprint];
       const already = book.trusted[fingerprint];
       if (!waiting && !already) {
