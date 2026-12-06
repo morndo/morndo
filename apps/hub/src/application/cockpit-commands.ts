@@ -26,6 +26,7 @@ import type { Staged } from "./cockpit-feed.ts";
 import { CockpitPrefs, PREFS_COMMANDS, type PrefsCommand } from "./cockpit-prefs.ts";
 import { CockpitRights } from "./cockpit-rights.ts";
 import { isSignInCommand, runSignIn, type SignInCommand } from "./cockpit-signin.ts";
+import { API_KEY_FRESH, API_KEY_OWNER, apiKeyPasskeyFresh, isApiKeyCommand, runApiKey, type ApiKeyCommand, type ApiKeyFleet } from "./api-keys.ts";
 import { cockpitKey, laneTitle, type Placed, type PlacedState, type SessionCommands } from "./session-commands.ts";
 import type { SignInService } from "./signin-service.ts";
 import type { TopicAccess } from "./topic-access.ts";
@@ -119,6 +120,8 @@ export type CockpitCommandsOptions = {
   sessions: SessionCommands | null;
   escalations?: Pick<EscalationService, "board" | "answer">;
   signin?: SignInService | null;
+  /** Null when the hub has no fleet: an API-key command is then reported as not having reached a node. */
+  apiKeys?: ApiKeyFleet | null;
   laneAvailabilityChanged?: () => void;
   /** Null when comments are not wired (a test of the pipeline alone). */
   comments: CockpitComments | null;
@@ -192,10 +195,12 @@ export class CockpitCommands {
     const own = PREFS_COMMANDS.has(type);
     const access = ACCESS_COMMANDS.has(type) && this.#o.access !== undefined;
     const signIn = isSignInCommand(command);
+    const apiKey = isApiKeyCommand(command);
     const decision = isDecisionCommand(command);
     const escalations = this.#o.escalations;
     if (signIn && caller.person !== OWNER_ID) return problem(403, "forbidden", "Only the owner can sign in a CLI account.");
-    if (!signIn && !(decision && escalations) && !comment && !own && !access && type !== "lane.move" && type !== "topic.seen" && !SESSION_COMMANDS.has(type)) return problem(400, "badRequest", `The hub does not carry out ${type} yet.`);
+    if (apiKey && caller.person !== OWNER_ID) return problem(403, "forbidden", API_KEY_OWNER);
+    if (!signIn && !apiKey && !(decision && escalations) && !comment && !own && !access && type !== "lane.move" && type !== "topic.seen" && !SESSION_COMMANDS.has(type)) return problem(400, "badRequest", `The hub does not carry out ${type} yet.`);
     // Rights come after the key's own lookup, so a stored answer is asked again under the rights of now and says 403 (H3), and a new
     // command meets them before it looks anything up.
     if (comment) {
@@ -218,6 +223,7 @@ export class CockpitCommands {
     const print = this.#commands.fingerprint(body);
     const effect = (prior: CommandRow | null = null) => {
       if (signIn) return this.#signIn(caller, command, body, given);
+      if (apiKey) return this.#apiKey(caller, command, body, given);
       if (decision && escalations) return this.#decide(caller, escalations, command, body, given);
       if (command.type === "lane.act" || command.type === "lane.undoFile") {
         return this.#runLaneOperation(command.laneId, () => {
@@ -402,6 +408,21 @@ export class CockpitCommands {
     const answer: Answer = { status: 200, body: { ok: true, comment: result.comment, events: heard, receipt: null, laneId: null, message: null } };
     if (key !== null && key !== "") this.#commands.finish({ person: caller.person, key, body, status: 200, answer: answer.body, at: this.#o.now() });
     return answer;
+  }
+
+  async #apiKey(caller: Caller, command: ApiKeyCommand, body: Record<string, unknown>, key: string | null): Promise<Answer> {
+    if (!apiKeyPasskeyFresh(caller.session.verifiedAt, this.#o.now())) return problem(403, "step_up_required", API_KEY_FRESH);
+    const end = this.#o.begin({ kind: "cockpit", id: command.type });
+    try {
+      const outcome = await runApiKey(this.#o.apiKeys ?? null, command);
+      const answer: Answer = outcome.ok
+        ? { status: 200, body: { ok: true, events: [], receipt: null, laneId: null, message: null, apiKey: outcome.apiKey } }
+        : problem(409, "conflict", outcome.detail);
+      // The stored answer is the outcome (and the last four), never the transfer. A refusal or a lost transfer is stored
+      // too, so the same Idempotency-Key does not send the bytes again.
+      if (key !== null && key !== "") this.#commands.finish({ person: caller.person, key, body, status: answer.status, answer: answer.body, at: this.#o.now() });
+      return answer;
+    } finally { end(); }
   }
 
   async #signIn(caller: Caller, command: SignInCommand, body: Record<string, unknown>, key: string | null): Promise<Answer> {

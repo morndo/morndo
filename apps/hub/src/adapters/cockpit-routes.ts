@@ -17,6 +17,7 @@ import {
 import { eveningCut, type BriefFacts } from "../application/cockpit-views/brief.ts";
 import type { workViews } from "../application/cockpit-views/work.ts";
 import { OWNER_ID } from "../application/cockpit-views/actors.ts";
+import { apiKeyRules } from "../application/api-keys.ts";
 import { draftsView } from "../application/cockpit-views/lists.ts";
 import { settingsView } from "../application/cockpit-views/settings.ts";
 import { log } from "./log.ts";
@@ -147,7 +148,7 @@ function serve(req: IncomingMessage, res: ServerResponse, path: string, http: Co
 }
 
 // The views only the owner reads. A member is refused before the view is built.
-const OWNER_VIEWS: ReadonlySet<string> = new Set(["members", "manager", "skills", "accounts", "usage", "pulls"]);
+const OWNER_VIEWS: ReadonlySet<string> = new Set(["members", "manager", "skills", "accounts", "usage", "pulls", "api-keys"]);
 
 function one(
   req: IncomingMessage, res: ServerResponse, http: CockpitHttp, method: string, head: string, place: string, zone: string,
@@ -211,6 +212,10 @@ function one(
   if (head === "skills") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for skills.");
     return send(res, http.headers, 200, skillsView());
+  }
+  if (head === "api-keys") {
+    if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for API key rules.");
+    return send(res, http.headers, 200, apiKeyRules());
   }
   if (head === "actions") {
     if (method !== "POST") return refuse(res, http.headers, 405, "methodNotAllowed", "Use POST for a command.");
