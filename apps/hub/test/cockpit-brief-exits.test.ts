@@ -153,7 +153,7 @@ it("keeps an exit after an owner stop out of both lists across a restart", async
   const stopped = await send(first.owner, { type: "lane.act", act: "stop", laneId: labels.laneId });
   expect(expectContract<CommandResult>("CommandResult", stopped.status, stopped.body).ok).toBe(true);
 
-  setTime(EXITED);
+  setTime(EVENING + 5_000);
   first.finish(labels, { code: null, signal: "SIGTERM" });
   await first.poll();
   expect(await brief(first.owner)).toMatchObject({ overnight: [], burns: [] });
