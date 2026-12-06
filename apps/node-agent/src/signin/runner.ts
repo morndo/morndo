@@ -149,6 +149,12 @@ export class SignInRunner {
         if (signedIn === "ok") return fail("not_allowed", "already_signed_in");
         if (signedIn !== "missing") return fail("not_allowed", "cursor_status_unknown");
       }
+      if (a.runtime === "codex" && !this.#bins.codex) return fail("not_allowed", "codex_missing");
+      if (a.runtime === "codex" && a.account === "main") {
+        const rows = await codexAccounts(this.#bins.codex, this.#homes);
+        const main = rows.find(row => row.name === "main");
+        if (main?.signedIn === "ok") return fail("not_allowed", "codex_already_signed_in");
+      }
 
       const recipe = recipeFor(a.runtime);
       if (!recipe) return fail("not_allowed", "bad_runtime");
@@ -328,7 +334,7 @@ export class SignInRunner {
       this.#maybeRemoveCreatedHome(s.runtime, s.account, s.createdHome, "failed");
       return;
     }
-    if (s.runtime === "claude") {
+    if (s.runtime === "claude" || s.runtime === "codex") {
       try {
         let mode = statSync(s.credentialsPath).mode & 0o777;
         if (mode !== 0o600) {
@@ -466,7 +472,7 @@ export class SignInRunner {
   async #codexIdentity(account: string): Promise<SignInIdentity | null> {
     const rows = await codexAccounts(this.#bins.codex, this.#homes);
     const row = rows.find(r => r.name === account && !("kind" in r));
-    if (!row || row.signedIn !== "ok" || row.email === null) return null;
+    if (!row || row.signedIn !== "ok") return null;
     return { email: row.email, plan: row.plan };
   }
 

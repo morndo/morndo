@@ -4,7 +4,8 @@
 //
 // Terms
 // - Target: one account of one runtime on one node.
-// - Account: "main" is the CLI's default home; any other name is a home of its own (Claude: ~/.claude-accounts/<name>).
+// - Account: "main" is the CLI's default home; any other name is a home of its own
+//   (Claude: ~/.claude-accounts/<name>, Codex: ~/.codex-accounts/<name>, Codex main: ~/.codex).
 // - Sign-in: one attempt to sign a Target in. The node's runner owns its real state; the hub keeps a copy.
 //
 // Invariants
@@ -31,7 +32,7 @@ const NODE = /^[a-z0-9-]{1,32}$/;    // the fleet's node names (protocol NODE_NA
 export type SignInTarget = { node: string; runtime: SignInRuntime; account: string };
 export type SignInPhase = "waiting" | "checking" | "done" | "failed" | "expired" | "cancelled";
 export const LIVE_PHASES: ReadonlySet<SignInPhase> = new Set<SignInPhase>(["waiting", "checking"]);
-export type SignInIdentity = { email: string; plan: string | null };
+export type SignInIdentity = { email: string | null; plan: string | null };
 
 export type SignIn = {
   id: string;
@@ -98,6 +99,11 @@ export function cardTitle(t: SignInTarget, create: boolean): string {
 
 const PROBLEM_WORDS: Record<string, string> = {
   already_signed_in: "Cursor is already signed in on this node. Signing in again would sign it out if it isn't finished, so it isn't started.",
+  codex_already_signed_in: "Codex is already signed in on this node. Signing in again would replace its login, so it isn't started.",
+  codex_version: "This node is on an older version and cannot sign Codex in.",
+  exists: "That name is already a login on this node.",
+  no_account: "That node does not have a login by that name.",
+  bad_home: "That login's home cannot be used.",
   node_lost: "The node lost this sign-in (it restarted). Try again.",
   no_session: "The node lost this sign-in (it restarted). Try again.",
   node_offline: "The node can't be reached right now.",

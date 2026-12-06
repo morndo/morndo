@@ -21,7 +21,7 @@ export const SealedCode = z.string().check(
   z.minLength(4), z.maxLength(SEALED_MAX), z.regex(/^[A-Za-z0-9+/]+={0,2}$/), z.refine(s => s.length % 4 === 0, "base64"),
 );
 export const SIGNIN_PHASES = ["waiting", "checking", "done", "failed", "expired", "cancelled"] as const;
-const identity = () => z.nullable(z.strictObject({ email: words(320), plan: z.nullable(words(80)) }));
+const identity = () => z.nullable(z.strictObject({ email: z.nullable(words(320)), plan: z.nullable(words(80)) }));
 
 // The app → the hub.
 export const StartSignInBody = z.strictObject({ node: node(), runtime: SignInRuntimeSchema, account: account(), create: z._default(z.boolean(), false) });
@@ -68,7 +68,8 @@ export type AccountsView = z.output<typeof AccountsViewSchema>;
 export const SignInAccountsArgs = z.strictObject({ runtime: AccountRuntimeSchema });
 export const SignInAccountsResult = z.strictObject({ accounts: accountRows });
 // The node's start op also runs the ChatGPT device login. The app's start body stays on SIGNIN_RUNTIMES, so that login
-// is never a sign-in card and a cockpit command cannot ask the node to create a home by itself.
+// is never a sign-in card. A cockpit command asks which names the node already reports and sends create only for a
+// name that is not among them.
 const DeviceLoginRuntime = z.enum(["claude", "cursor", "codex"]);
 export const SignInStartArgs = z.strictObject({ id: signinId(), runtime: DeviceLoginRuntime, account: account(), create: z.boolean() });
 export const SignInStartResult = z.strictObject({
