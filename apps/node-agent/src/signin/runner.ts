@@ -6,9 +6,11 @@ import {
   SIGNIN_ACCOUNT, SIGNIN_TTL_MS, linkAllowed, type SignInIdentity, type SignInPhase, type SignInRuntime,
 } from "@morndo/domain";
 import { Decrypter, generateX25519Identity, identityToRecipient } from "age-encryption";
-import type { OpArgs, OpResult } from "@morndo/protocol";
+import { SIGNIN_ACCOUNTS_MAX, type OpArgs, type OpResult } from "@morndo/protocol";
 import { fail, ok, type Outcome } from "../ops/executor.ts";
+import { codexAccounts, mistralAccounts } from "./account-probes.ts";
 import type { AccountHomes } from "./homes.ts";
+import { keyPoolAccounts } from "./key-pool-accounts.ts";
 import { RECIPES, sessionCommand } from "./recipes.ts";
 import type { SignInTerminal } from "./terminal.ts";
 
@@ -23,6 +25,7 @@ const STATUS_RETRY_MS = 300;
 const PATH_ENV = { PATH: process.env.PATH ?? "" };
 
 type AgeIdentity = Awaited<ReturnType<typeof generateX25519Identity>>;
+type Bins = { claude: string; cursor: string; codex?: string | null; vibe?: string | null };
 
 type Session = {
   id: string;
@@ -73,7 +76,7 @@ function lastEmail(settingsFile: string): string | null {
 export class SignInRunner {
   readonly #terminal: SignInTerminal;
   readonly #homes: AccountHomes;
-  readonly #bins: { claude: string; cursor: string };
+  readonly #bins: Bins;
   readonly #now: () => number;
   readonly #recordCreatedHome: ((row: { runtime: SignInRuntime; account: string }) => void) | null;
   readonly #onClaudeMainSignedIn: (() => void) | undefined;
@@ -83,7 +86,7 @@ export class SignInRunner {
   constructor(o: {
     terminal: SignInTerminal;
     homes: AccountHomes;
-    bins: { claude: string; cursor: string };
+    bins: Bins;
     now: () => number;
     recordCreatedHome?: (row: { runtime: SignInRuntime; account: string }) => void;
     onClaudeMainSignedIn?: () => void;
@@ -103,7 +106,13 @@ export class SignInRunner {
 
   async accounts(a: OpArgs["signin.accounts"]): Promise<Outcome<"signin.accounts">> {
     await this.#reapExpired();
-    return a.runtime === "claude" ? this.#claudeAccounts() : this.#cursorAccounts();
+    switch (a.runtime) {
+      case "claude": return this.#claudeAccounts();
+      case "cursor": return this.#cursorAccounts();
+      case "codex": return ok<"signin.accounts">({ accounts: await codexAccounts(this.#bins.codex, this.#homes) });
+      case "apiKey": return ok<"signin.accounts">({ accounts: await keyPoolAccounts(this.#homes.home) });
+      case "mistral": return ok<"signin.accounts">({ accounts: await mistralAccounts(this.#bins.vibe, this.#homes.home) });
+    }
   }
 
   async start(a: OpArgs["signin.start"]): Promise<Outcome<"signin.start">> {
@@ -450,7 +459,7 @@ export class SignInRunner {
 
   async #claudeAccounts(): Promise<Outcome<"signin.accounts">> {
     const retired = await this.#poolRetired();
-    const names = ["main", ...this.#homes.listClaudeAccountNames()];
+    const names = ["main", ...this.#homes.listClaudeAccountNames().slice(0, SIGNIN_ACCOUNTS_MAX - 1)];
     const rows = await Promise.all(names.map(async name => {
       const dir = name === "main" ? null : join(this.#homes.home, ".claude-accounts", name);
       const signedIn = await this.#claudeSignedIn(dir);

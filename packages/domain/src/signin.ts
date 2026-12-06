@@ -17,8 +17,12 @@
 // - SI7 Starting and sending a code need a passkey check from the last SIGNIN_FRESH_MS, whatever the step-up policy.
 // - SI8 Agents may ask for a card; they never start a sign-in, read its link or send a code.
 
-export type SignInRuntime = "claude" | "cursor";
-export const SIGNIN_RUNTIMES: readonly SignInRuntime[] = ["claude", "cursor"];
+export const SIGNIN_RUNTIMES = ["claude", "cursor"] as const;
+export type SignInRuntime = (typeof SIGNIN_RUNTIMES)[number];
+
+// Account discovery includes providers that have no interactive sign-in recipe.
+export const ACCOUNT_RUNTIMES = [...SIGNIN_RUNTIMES, "codex", "apiKey", "mistral"] as const;
+export type AccountRuntime = (typeof ACCOUNT_RUNTIMES)[number];
 
 // The pool's own rule for an account name (claude-pool add), plus "main" for the CLI's default home.
 export const SIGNIN_ACCOUNT = /^(main|[a-z0-9][a-z0-9_-]{0,30})$/;
@@ -59,7 +63,7 @@ export function checkTarget(t: { node: unknown; runtime: unknown; account: unkno
   return { ok: true, target: { node: t.node, runtime: t.runtime as SignInRuntime, account: t.account } };
 }
 
-export const targetKey = (t: SignInTarget): string => `${t.node}/${t.runtime}/${t.account}`;
+export const targetKey = (t: { node: string; runtime: AccountRuntime; account: string }): string => `${t.node}/${t.runtime}/${t.account}`;
 
 const HOSTS: Record<SignInRuntime, (host: string) => boolean> = {
   claude: h => h === "claude.com" || h === "claude.ai" || h.endsWith(".anthropic.com"),

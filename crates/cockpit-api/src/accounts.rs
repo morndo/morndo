@@ -7,7 +7,7 @@ use crate::{Meter, Present, Timestamp};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountItem {
-    /// Stable identifier for this node, account kind and login name.
+    /// Stable identifier for this login on its node.
     pub id: String,
     /// Kind of account the node found.
     pub kind: AccountKind,
@@ -23,6 +23,9 @@ pub struct AccountItem {
     pub org: Present<String>,
     /// Plan attached to the login, when known.
     pub plan: Present<String>,
+    /// Last four characters of an API key, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
     /// Current availability of the login.
     pub state: AccountState,
     /// Other login IDs with the same kind, known email and organization.

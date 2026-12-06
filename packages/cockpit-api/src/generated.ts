@@ -2379,7 +2379,11 @@ export interface AccountItem {
    */
   email: string | null;
   /**
-   * Stable identifier for this node, account kind and login name.
+   * Last four characters of an API key, when available.
+   */
+  hint?: string | null;
+  /**
+   * Stable identifier for this login on its node.
    */
   id: string;
   /**

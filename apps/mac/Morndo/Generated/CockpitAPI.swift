@@ -154,10 +154,12 @@ extension Cockpit {
     struct AccountItem: Codable, Hashable, Sendable {
         /// Kind of account the node found.
         var kind: AccountKind
-        /// Stable identifier for this node, account kind and login name.
+        /// Stable identifier for this login on its node.
         var id: String
         /// Login email, when known.
         @Present var email: String?
+        /// Last four characters of an API key, when available.
+        var hint: String? = nil
         /// Count of lanes using this login now.
         var lanes: Int64
         /// Usage windows and their resets.

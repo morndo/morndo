@@ -3,7 +3,7 @@
 import { randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
-  SIGNIN_FRESH_MS, SIGNIN_RUNTIMES, SIGNIN_TTL_MS, acceptsCode, checkTarget, settle, targetKey, type SignIn, type SignInPhase, type SignInTarget,
+  ACCOUNT_RUNTIMES, SIGNIN_FRESH_MS, SIGNIN_TTL_MS, acceptsCode, checkTarget, settle, targetKey, type SignIn, type SignInPhase, type SignInTarget,
   LIVE_PHASES,
 } from "@morndo/domain";
 import type {
@@ -57,9 +57,9 @@ function hubExpiresAt(startedAt: number): number {
 
 function sweepWants(runtime: SignInTarget["runtime"], row: AccountRow): boolean {
   if (row.signedIn !== "missing" || row.retired) return false;
-  if (runtime === "cursor") return row.name === "main";
-  return row.name !== "main";
+  return runtime === "cursor" ? row.name === "main" : row.name !== "main";
 }
+const UNSUPPORTED_ACCOUNT_READ = new Set<OpError["code"]>(["bad_args", "unknown_op", "not_allowed", "unavailable", "rejected"]);
 
 export class SignInService {
   #fleet: SignInFleet;
@@ -230,16 +230,21 @@ export class SignInService {
       const nodes = new Set(await this.#fleet.nodes());
       for (const [key, view] of polls) if (!nodes.has(view.node)) polls.delete(key);
       for (const node of nodes) {
-        for (const runtime of SIGNIN_RUNTIMES) {
+        for (const runtime of ACCOUNT_RUNTIMES) {
+          const interactive = runtime === "claude" || runtime === "cursor";
+          const key = `${node}/${runtime}`;
           const r = await this.#fleet.op(node, "signin.accounts", { runtime });
           if (!r.ok) {
-            if (r.error.code !== "node_offline") continue;
-            for (const kind of SIGNIN_RUNTIMES) polls.delete(`${node}/${kind}`);
-            break;
+            if (r.error.code === "node_offline") {
+              for (const kind of ACCOUNT_RUNTIMES) polls.delete(`${node}/${kind}`);
+              break;
+            }
+            if (!interactive && UNSUPPORTED_ACCOUNT_READ.has(r.error.code)) polls.delete(key);
+            continue;
           }
-          const key = `${node}/${runtime}`;
           if (r.result.accounts.length > 0) polls.set(key, { node, runtime, accounts: r.result.accounts });
           else polls.delete(key);
+          if (!interactive) continue;
           for (const row of r.result.accounts) {
             const target: SignInTarget = { node, runtime, account: row.name };
             const id = signinCardId(target);

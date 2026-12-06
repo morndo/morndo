@@ -126,4 +126,24 @@ describe("the hub's sign-in relay (ADR-0039)", () => {
     await service.view(s.view.id);
     expect(service.asks()).toEqual([]);
   });
+
+  it("a signed-out Cursor main login still raises its sign-in card, and the new kinds raise none", async () => {
+    let cursor = "missing";
+    const { service } = setup({ accounts: runtime => runtime === "claude" ? [] : [{
+      name: runtime === "cursor" ? "main" : "sample",
+      signedIn: runtime === "cursor" ? cursor : "missing",
+      retired: false, plan: null, email: null,
+      ...(runtime === "apiKey" ? { kind: "apiKey", provider: "Sample Compute" } : {}),
+    }] });
+
+    await service.sweep();
+    await service.sweep();
+    expect(service.asks().map(({ id, title }) => [id, title])).toEqual([
+      ["signin-n1-cursor-main", "Cursor on n1 is signed out"],
+    ]);
+    cursor = "ok";
+    await service.sweep();
+    expect(service.asks()).toEqual([]);
+    expect(service.settled().map(({ ask }) => ask.id)).toEqual(["signin-n1-cursor-main"]);
+  });
 });

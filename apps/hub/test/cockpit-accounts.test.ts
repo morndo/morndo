@@ -12,7 +12,9 @@ import { makeFixtureMember } from "./helpers/people.ts";
 import { send } from "./helpers/prefs.ts";
 import { startInProcessHub, type InProcessHub } from "./inprocess-hub.ts";
 
-type NodeAccounts = Record<string, Partial<Record<SignInRuntime, AccountRow[]>>>;
+type ReportRuntime = SignInRuntime | "codex" | "apiKey";
+type ReportRow = AccountRow & { kind?: "apiKey"; provider?: string; hint?: string };
+type NodeAccounts = Record<string, Partial<Record<ReportRuntime, ReportRow[]>>>;
 type Account = {
   id: string;
   kind: string;
@@ -60,7 +62,7 @@ async function start(rows: NodeAccounts = {}, lanes: string[] = [], profiles = n
     localNode("north", "a1b2c3d4", north),
   ]);
   fleet.fleet.intercept("signin.accounts", async ({ node, args }) => {
-    const { runtime } = args as { runtime: SignInRuntime };
+    const { runtime } = args as { runtime: ReportRuntime };
     return { ok: true, result: { accounts: rows[node ?? ""]?.[runtime] ?? [] } };
   });
   const signin = new SignInService({ fleet: signinFleet(fleet.client, () => "unused"), now: () => now, audit: () => {} });
@@ -182,6 +184,50 @@ it("usage serves subscriptions and API keys apart and names the kinds not added"
   expect(subscriptions).toEqual(expect.arrayContaining([
     ["ok", 1, [0.79]], ["near", 1, [0.2, 0.8]], ["limit", 1, [1]], ["standingBy", 0, []],
   ]));
+});
+
+it("the cockpit lists Codex logins and keys with their providers and stops calling those kinds missing", async () => {
+  const rig = await start({
+    north: {
+      claude: [row("main", "primary@example.com", "max")],
+      codex: [row("main", "plus@example.com", "plus"), row("studio", "pro@example.com", "pro")],
+      apiKey: [{ name: "cedar", kind: "apiKey", provider: "OpenAI", hint: "1111", signedIn: "ok", retired: false, email: null, plan: null }],
+    },
+    south: {
+      cursor: [row("main", "editor@example.com", "Birch")],
+      apiKey: [{ name: "birch", kind: "apiKey", provider: "Mistral", hint: "2222", signedIn: "ok", retired: false, email: null, plan: null }],
+    },
+  });
+
+  const { accounts } = await accountsOf(rig);
+  expect.soft(accounts.map(({ node, kind, provider, name, email, plan, state }) => [node, kind, provider, name, email, plan, state]))
+    .toEqual(expect.arrayContaining([
+      ["north", "claude", "Anthropic", "main", "primary@example.com", "max", "signedIn"],
+      ["north", "codex", "OpenAI", "main", "plus@example.com", "plus", "signedIn"],
+      ["north", "codex", "OpenAI", "studio", "pro@example.com", "pro", "signedIn"],
+      ["south", "cursor", "Cursor", "main", "editor@example.com", "Birch", "signedIn"],
+      ["north", "apiKey", "OpenAI", "cedar", null, null, "signedIn"],
+      ["south", "apiKey", "Mistral", "birch", null, null, "signedIn"],
+    ]));
+
+  const { status, body } = await rig.get("usage");
+  const usage = expectContract<UsageView>("UsageView", status, body);
+  expect.soft(usage.subscriptions.map(({ name }) => name)).toEqual(expect.arrayContaining([
+    "OpenAI · main (north)", "OpenAI · studio (north)",
+  ]));
+  expect.soft(usage.keys.map(({ name }) => name).sort()).toEqual(["Mistral · birch (south)", "OpenAI · cedar (north)"]);
+  expect(usage.missing).toEqual([]);
+});
+
+it("two keys in one pool are told apart on Usage by their last four", async () => {
+  const key = { kind: "apiKey", provider: "Anthropic", name: "cedar", signedIn: "ok", retired: false, email: null, plan: null } as const;
+  const rig = await start({ north: { apiKey: [{ ...key, hint: "1111" }, { ...key, hint: "2222" }] } });
+
+  const { status, body } = await rig.get("usage");
+  const usage = expectContract<UsageView>("UsageView", status, body);
+  expect(usage.keys.map(({ name }) => name).sort()).toEqual([
+    "Anthropic · cedar (north) · …1111", "Anthropic · cedar (north) · …2222",
+  ]);
 });
 
 it("only the owner reads accounts and usage", async () => {

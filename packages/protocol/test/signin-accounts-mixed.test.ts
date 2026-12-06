@@ -22,3 +22,15 @@ describe("account rows from a node that predates emails", () => {
     expect(() => OP_RESULTS["signin.accounts"].parse({ accounts: [{ ...olderRow, email: 7 }] })).toThrow();
   });
 });
+
+it("a node's account answer stays capped at 64 rows for every kind", () => {
+  for (const runtime of ["claude", "cursor", "codex", "mistral", "apiKey"] as const) {
+    const row = runtime === "apiKey" ? { ...olderRow, plan: null, kind: "apiKey", provider: "OpenAI", hint: "1111" } : olderRow;
+    const accounts = Array.from({ length: 64 }, (_, i) => ({ ...row, name: `sample-${i}` }));
+    const oversized = [...accounts, { ...row, name: "sample-extra" }];
+    expect(OP_RESULTS["signin.accounts"].safeParse({ accounts }).success, runtime).toBe(true);
+    expect(AccountsViewSchema.safeParse({ node: "n1", runtime, accounts }).success, runtime).toBe(true);
+    expect.soft(OP_RESULTS["signin.accounts"].safeParse({ accounts: oversized }).success, `node answer for ${runtime}`).toBe(false);
+    expect.soft(AccountsViewSchema.safeParse({ node: "n1", runtime, accounts: oversized }).success, `app view for ${runtime}`).toBe(false);
+  }
+});
