@@ -36,6 +36,12 @@ final class ApiKeySheetUITests: XCTestCase {
         click(app.el("accounts.add.termsAck"), in: app)
         waitEnabled(send, false)
         click(own, in: app)
+        waitEnabled(send, false)
+        try await standin.trustMac()
+        click(app.buttons["accounts.add.askAgain"], in: app)
+        let match = app.buttons["accounts.add.match"]
+        waitExists(match)
+        click(match, in: app)
         waitEnabled(send, true)
     }
 
