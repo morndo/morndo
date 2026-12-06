@@ -174,6 +174,8 @@ final class AccountsUsageTests: XCTestCase {
                 return clock.string(from: date)
             }
         }
-        XCTAssertTrue(times.contains { reset.label.contains($0) }, "expected \(what) to show its reset time, got \(reset.label)")
+        // As text(): a SwiftUI text on macOS carries its words in `value`.
+        let shown = [reset.label, reset.value as? String ?? ""].joined(separator: " ")
+        XCTAssertTrue(times.contains { shown.contains($0) }, "expected \(what) to show its reset time, got \(shown)")
     }
 }
