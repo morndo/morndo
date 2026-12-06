@@ -11,6 +11,7 @@ import { DatabaseUnreadable } from "./db/open.ts";
 import { NotLocalDisk, buildLabel } from "@morndo/service-kit";
 import { hostTmuxServer } from "@morndo/node-ops";
 import { JoinError, join } from "./join.ts";
+import { runKeys } from "./keys/api-keys.ts";
 import { log } from "./log.ts";
 import { runManagerSwitch } from "./manager-command.ts";
 import { agentPaths } from "./paths.ts";
@@ -24,6 +25,9 @@ const HELP = `morndo-node: this machine's agent in a Morndo fleet.
   morndo-node status                 what the running agent reports
   morndo-node manager session        move the manager from its window to its session
   morndo-node manager window         move the manager from its session back to its window
+  morndo-node keys fingerprint       print this node's key fingerprint
+  morndo-node keys trust-mac <fp>    trust a Mac after checking that fingerprint here
+  morndo-node keys forget-mac <fp>   forget a Mac's signing keys
 
 Files: ~/.config/morndo-node/ (config.json, policy.json, node-key.pem) and ~/.local/state/morndo-node/ (agent.db,
 relay-files/, inbox/, status.json). MORNDO_NODE_LOG_LEVEL sets the log level (default info).`;
@@ -127,6 +131,12 @@ switch (cmd) {
   }
   case "manager":
     process.exit(await runManagerSwitch(args, { home, out: print, err: (line) => process.stderr.write(`${line}\n`) }));
+  case "keys": {
+    const result = await runKeys(args, { home, log });
+    if (result.stdout) process.stdout.write(result.stdout);
+    if (result.stderr) process.stderr.write(result.stderr);
+    process.exit(result.code);
+  }
   default:
     print(HELP);
 }
