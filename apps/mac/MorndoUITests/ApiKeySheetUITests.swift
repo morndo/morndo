@@ -49,6 +49,12 @@ final class ApiKeySheetUITests: XCTestCase {
     @MainActor func testUntrustedMacShowsItsWordsWithTheCommandToRun() async throws {
         let (app, standin) = try await launch()
         let opened = try await openApiKey(in: app, standin: standin)
+        XCTAssertFalse(app.secureTextFields["accounts.add.key"].exists)
+        try await standin.trustMac()
+        click(app.buttons["accounts.add.askAgain"], in: app)
+        let match = app.buttons["accounts.add.match"]
+        waitExists(match)
+        click(match, in: app)
         let key = app.secureTextFields["accounts.add.key"]
         waitExists(key)
         click(key, in: app)
