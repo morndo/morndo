@@ -114,6 +114,23 @@ import Testing
         #expect(hub.reads.filter { $0 == Path.brief }.count == briefReads + 1)
     }
 
+    @Test("usage.changed re-reads the Usage and Accounts pages", arguments: ["usage", "accounts"])
+    func usageChangedRereadsThePageInFront(_ kind: String) async throws {
+        let (model, hub, _) = app()
+        hub.reply("/usage", "usage")
+        hub.reply("/accounts", "accounts")
+        await model.start()
+        model.navigate(to: Page(target: .init(kind: .unknown(kind), id: nil)))
+        await model.loadCurrentPage()
+
+        let frame = try JSONDecoder().decode(Cockpit.FeedFrame.self, from: Data(
+            #"{"type":"usage.changed","seq":2,"at":"2026-11-16T07:50:11.704Z"}"#.utf8
+        ))
+        let before = hub.reads.count
+        await model.handle(.frame(frame))
+        #expect(hub.reads.dropFirst(before).filter { $0 == "/usage" || $0 == "/accounts" } == ["/\(kind)"])
+    }
+
     @Test func lostAndRegainedConnectionIsSaidAndThenReloaded() async {
         let (model, hub, _) = app()
         await model.start()
@@ -192,7 +209,7 @@ struct FeedRouterTests {
     }
 
     @Test func somethingTheMacDoesNotShowTouchesNothing() {
-        let views = FeedRouter.affected(by: frame(#"{"type":"usage.changed","seq":2,"at":"2026-11-16T07:50:11.704Z"}"#))
+        let views = FeedRouter.affected(by: frame(#"{"type":"pull.changed","pullId":"sample-pull","seq":2,"at":"2026-11-16T07:50:11.704Z"}"#))
         #expect(views.isEmpty)
     }
 }

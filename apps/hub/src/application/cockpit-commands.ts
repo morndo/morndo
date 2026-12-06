@@ -119,6 +119,7 @@ export type CockpitCommandsOptions = {
   sessions: SessionCommands | null;
   escalations?: Pick<EscalationService, "board" | "answer">;
   signin?: SignInService | null;
+  laneAvailabilityChanged?: () => void;
   /** Null when comments are not wired (a test of the pipeline alone). */
   comments: CockpitComments | null;
   feed: CockpitFeed;
@@ -546,6 +547,7 @@ export class CockpitCommands {
         return { staged, body: bodyResult };
       }).immediate();
       this.#o.feed.release(result.staged);
+      if (result.staged.frames.some(frame => frame.type === "lane.removed" || frame.type === "lane.changed")) this.#o.laneAvailabilityChanged?.();
       return { status: 200, body: result.body };
     } finally { end(); }
   }

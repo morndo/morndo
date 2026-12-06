@@ -1,0 +1,451 @@
+import type { ApiError, Meter, UsageView } from "@morndo/cockpit-api";
+import type { AccountProfile, SignInRuntime } from "@morndo/domain";
+import type { AccountRow, UsageReadingsBody } from "@morndo/protocol";
+import { afterEach, expect, it, vi } from "vitest";
+import { signinFleet } from "../src/adapters/fleet-adapters.ts";
+import { SignInService } from "../src/application/signin-service.ts";
+import { delay, expectApiError, expectContract, openFeed, readCockpit, signedCookie } from "./helpers/cockpit.ts";
+import { localNode, memoryBackend } from "./helpers/fake-fleet.ts";
+import { fleetRig, observationFor, type FleetRig } from "./helpers/hub-mode.ts";
+import { rosterLane } from "./helpers/lane-records.ts";
+import { makeFixtureMember } from "./helpers/people.ts";
+import { send } from "./helpers/prefs.ts";
+import { startInProcessHub, type InProcessHub } from "./inprocess-hub.ts";
+
+type NodeAccounts = Record<string, Partial<Record<SignInRuntime, AccountRow[]>>>;
+type Account = {
+  id: string;
+  kind: string;
+  provider: string;
+  name: string;
+  node: string;
+  email?: string | null;
+  org?: string | null;
+  plan?: string | null;
+  state: string;
+  sameAs: string[];
+  lanes: number;
+  meters: Meter[];
+};
+type AccountsView = { at: string; accounts: Account[] };
+
+const START = Date.parse("2026-09-10T09:00:00Z");
+const HOUR = 60 * 60_000;
+const FIVE_RESET = START + 2 * HOUR;
+const WEEK_RESET = START + 4 * 24 * HOUR;
+const row = (name: string, email: string, plan: string, signedIn: AccountRow["signedIn"] = "ok"): AccountRow =>
+  ({ name, email, plan, signedIn, retired: false });
+const window = (id: "five_hour" | "seven_day", used: number, resetsAt: number, minutes: number) =>
+  ({ id, used_percent: used, resets_at: resetsAt / 1000, length_mins: minutes });
+const fiveHour = (used: number) => window("five_hour", used, FIVE_RESET, 300);
+const week = (used: number) => window("seven_day", used, WEEK_RESET, 10080);
+
+let now: number;
+let fleet: FleetRig | undefined;
+let hub: InProcessHub | undefined;
+afterEach(async () => {
+  try { await hub?.close(); }
+  finally {
+    await fleet?.close();
+    hub = undefined;
+    fleet = undefined;
+  }
+});
+
+async function start(rows: NodeAccounts = {}, lanes: string[] = [], profiles = new Map<string, AccountProfile>()) {
+  now = START;
+  const north = memoryBackend(Object.fromEntries(lanes.map((name, i) => [`%${i + 1}`, { name, cwd: `/work/${name}`, screen: "$ " }])));
+  fleet = await fleetRig([
+    localNode("south", "b1c2d3e4", memoryBackend({})),
+    localNode("north", "a1b2c3d4", north),
+  ]);
+  fleet.fleet.intercept("signin.accounts", async ({ node, args }) => {
+    const { runtime } = args as { runtime: SignInRuntime };
+    return { ok: true, result: { accounts: rows[node ?? ""]?.[runtime] ?? [] } };
+  });
+  const signin = new SignInService({ fleet: signinFleet(fleet.client, () => "unused"), now: () => now, audit: () => {} });
+  const observation = observationFor(fleet.ports, { now: () => now, quietAfterMs: 60_000 });
+  await observation.poll();
+  hub = await startInProcessHub({
+    officeName: "Sample Annex", now: () => now, signin, observation, fleetSocket: fleet.fleet.socketPath,
+    profiles: () => profiles, laneNode: lane => observation.snapshot().workers.find(worker => worker.name === lane)?.node ?? null,
+  });
+  await signin.sweep();
+  const running = hub;
+  const owner = await signedCookie(running);
+  const collector = running.agents.issue("collector", "worker", ["usage-pool"]);
+  const get = (path: string, cookie = owner) => readCockpit(running, `/api/cockpit/${path}`, cookie);
+  return {
+    hub: running, owner, get, fleet: fleet.fleet, observation, sweep: () => signin.sweep(),
+    async reading(account: string, windows: NonNullable<UsageReadingsBody["windows"]>, node = "north", source: UsageReadingsBody["source"] = "claude-usage") {
+      const body: UsageReadingsBody = { source, node, captured_at: now / 1000, windows };
+      const response = await running.post("/api/agent/usage/readings", body, {
+        authorization: `Bearer ${collector.secret}`, "x-morndo-lane": "collector", "x-morndo-account": account,
+      });
+      expect(response.status, `usage reading for ${account}`).toBe(200);
+    },
+    async reportLane(lane: string, account: string) {
+      const response = await running.post("/api/agent/usage", { session_id: `session-${lane}` }, {
+        authorization: `Bearer ${collector.secret}`, "x-morndo-lane": lane, "x-morndo-account": account,
+      });
+      expect(response.status, `status line for ${lane}`).toBe(200);
+      expect(running.store.laneAccount("north", lane)?.account, `account reported by ${lane}`).toBe(account);
+    },
+  };
+}
+
+async function accountsOf(rig: Awaited<ReturnType<typeof start>>) {
+  const { status, body } = await rig.get("accounts");
+  return expectContract<AccountsView>("AccountsView", status, body);
+}
+
+it("the owner's accounts list every login the nodes report, with email, plan and state", async () => {
+  const rig = await start({
+    north: {
+      claude: [row("main", "primary@example.com", "Cobalt"), row("a1", "extra@example.com", "Maple")],
+      cursor: [row("main", "editor@example.com", "Birch")],
+    },
+    south: { claude: [row("a1", "away@example.com", "Juniper", "missing")] },
+  });
+
+  const view = await accountsOf(rig);
+  expect(Date.parse(view.at)).toBe(START);
+  expect(view.accounts.map(({ kind, provider, name, node, email, plan, state }) => ({ kind, provider, name, node, email, plan, state }))).toEqual([
+    { kind: "claude", provider: "Anthropic", name: "a1", node: "north", email: "extra@example.com", plan: "Maple", state: "signedIn" },
+    { kind: "claude", provider: "Anthropic", name: "main", node: "north", email: "primary@example.com", plan: "Cobalt", state: "signedIn" },
+    { kind: "claude", provider: "Anthropic", name: "a1", node: "south", email: "away@example.com", plan: "Juniper", state: "signedOut" },
+    { kind: "cursor", provider: "Cursor", name: "main", node: "north", email: "editor@example.com", plan: "Birch", state: "signedIn" },
+  ]);
+  const ids = view.accounts.map(account => account.id);
+  for (const id of ids) expect(id).toMatch(/\S/);
+  expect(new Set(ids).size).toBe(4);
+  now += 10 * 60_000;
+  await rig.sweep();
+  expect((await accountsOf(rig)).accounts.map(account => account.id)).toEqual(ids);
+});
+
+it("two logins of one subscription are marked the same, and the same email in another org is not", async () => {
+  const email = "shared@example.com";
+  const rig = await start({
+    north: { claude: [row("a1", email, "Maple"), row("main", email, "Maple")] },
+    south: { claude: [row("a2", email, "Maple")] },
+  }, [], new Map([
+    ["a1", { email, org: "team", plan: "Maple" }],
+    ["a2", { email, org: "team", plan: "Maple" }],
+    ["main", { email, org: "personal", plan: "Maple" }],
+  ]));
+  await rig.reading("a1", [fiveHour(20)]);
+  await rig.reading("a2", [fiveHour(20)], "south");
+  await rig.reading("main", [fiveHour(20)]);
+
+  const { accounts } = await accountsOf(rig);
+  expect(accounts).toHaveLength(3);
+  const a1 = accounts.find(account => account.node === "north" && account.name === "a1")!;
+  const a2 = accounts.find(account => account.node === "south" && account.name === "a2")!;
+  const main = accounts.find(account => account.node === "north" && account.name === "main")!;
+  expect(a1).toMatchObject({ email, org: "team", sameAs: [a2.id] });
+  expect(a2).toMatchObject({ email, org: "team", sameAs: [a1.id] });
+  expect(main).toMatchObject({ email, org: "personal", sameAs: [] });
+});
+
+it("an account carries its usage windows with their resets and the lanes on it now", async () => {
+  const rig = await start({ north: { claude: [row("a1", "extra@example.com", "Maple")] } }, ["builder"]);
+  await rig.reportLane("builder", "a1");
+  await rig.reading("a1", [fiveHour(40), week(85)]);
+
+  const { accounts } = await accountsOf(rig);
+  expect(accounts).toHaveLength(1);
+  const account = accounts[0]!;
+  expect(account).toMatchObject({ node: "north", kind: "claude", name: "a1", lanes: 1 });
+  expect(account.meters.map(meter => [meter.what, meter.used, Date.parse(meter.resetsAt ?? "")])).toEqual([
+    ["5 hours", 0.4, FIVE_RESET], ["Week", 0.85, WEEK_RESET],
+  ]);
+});
+
+it("usage serves subscriptions and API keys apart and names the kinds not added", async () => {
+  const rig = await start({ north: {
+    claude: [row("steady", "steady@example.com", "Cobalt"), row("close", "close@example.com", "Maple"), row("spent", "spent@example.com", "Juniper")],
+    cursor: [row("main", "editor@example.com", "Birch")],
+  } }, ["builder", "reviewer", "checker"]);
+  for (const [lane, name] of [["builder", "steady"], ["reviewer", "close"], ["checker", "spent"]] as const) await rig.reportLane(lane, name);
+  await rig.reading("steady", [fiveHour(79)]);
+  await rig.reading("close", [fiveHour(20), week(80)]);
+  await rig.reading("spent", [fiveHour(100)]);
+
+  const { status, body } = await rig.get("usage");
+  const view = expectContract<UsageView>("UsageView", status, body);
+  expect(Date.parse(view.at)).toBe(START);
+  expect(view.keys).toEqual([]);
+  expect([...view.missing].sort()).toEqual(["apiKey", "codex", "mistral"]);
+  const subscriptions = view.subscriptions.map(({ state, lanes, meters }) => [state, lanes, meters.map(meter => meter.used)]);
+  expect(subscriptions).toHaveLength(4);
+  expect(subscriptions).toEqual(expect.arrayContaining([
+    ["ok", 1, [0.79]], ["near", 1, [0.2, 0.8]], ["limit", 1, [1]], ["standingBy", 0, []],
+  ]));
+});
+
+it("only the owner reads accounts and usage", async () => {
+  const rig = await start();
+  const member = await makeFixtureMember(rig.hub, "active");
+  const paths = ["accounts", "usage"];
+  const replies = await Promise.all(paths.map(async path => ({ path, ...await rig.get(path, member.cookie) })));
+  expect(replies.map(({ path, status }) => [path, status])).toEqual([["accounts", 403], ["usage", 403]]);
+  for (const { status, body } of replies) {
+    expectApiError(status, body);
+    expect(body).toMatchObject({ code: "forbidden", detail: "This is the owner's." } satisfies Partial<ApiError>);
+  }
+});
+
+it("a usage.changed frame reaches the owner when an account's usage changes", async () => {
+  const rig = await start({ north: { claude: [row("a1", "extra@example.com", "Maple")] } });
+  await rig.reading("a1", [fiveHour(40)]);
+  const feed = await openFeed(rig.hub, "/api/cockpit/feed?after=999999", rig.owner);
+  try {
+    const types = () => feed.messages.map(raw => (JSON.parse(raw) as { type: string }).type);
+    await expect.poll(types).toContain("feed.reset");
+    const mark = feed.messages.length;
+    now += 60_000;
+    await rig.reading("a1", [fiveHour(55)]);
+    expect(rig.hub.usage.view().accounts.find(account => account.account === "a1")?.fiveHour?.usedPercentage).toBe(55);
+    await expect.poll(() => types().slice(mark), { timeout: 2_000, message: "owner feed after the new reading" }).toContain("usage.changed");
+    expect(feed.invalid).toEqual([]);
+  } finally {
+    feed.ws.terminate();
+  }
+});
+
+it("a login takes only its own kind's usage and never another email's", async () => {
+  const email = "shared@example.com";
+  const rig = await start({ north: {
+    claude: [row("main", email, "Maple"), row("a1", "other@example.com", "Birch")],
+    cursor: [row("main", email, "Cobalt")],
+  } }, [], new Map([
+    ["main", { email, org: "team", plan: "Maple" }],
+    ["a1", { email, org: "team", plan: "Maple" }],
+  ]));
+  await rig.reading("main", [fiveHour(100)]);
+  await rig.reading("a1", [fiveHour(100)]);
+
+  const { accounts } = await accountsOf(rig);
+  expect(accounts.map(({ kind, name, email, org, plan, state, meters, sameAs }) =>
+    ({ kind, name, email, org, plan, state, used: meters.map(meter => meter.used), sameAs }))).toEqual([
+    { kind: "claude", name: "a1", email: "other@example.com", org: null, plan: "Birch", state: "signedIn", used: [], sameAs: [] },
+    { kind: "claude", name: "main", email, org: "team", plan: "Maple", state: "limit", used: [1], sameAs: [] },
+    { kind: "cursor", name: "main", email, org: null, plan: "Cobalt", state: "signedIn", used: [], sameAs: [] },
+  ]);
+});
+
+it("an unknown sign-in reads unknown, and a Cursor row the node cannot vouch for is left out", async () => {
+  const rig = await start({ north: {
+    claude: [row("main", "sample@example.com", "Maple", "unknown")],
+    cursor: [{ name: "main", signedIn: "unknown", retired: false, email: null, plan: null }],
+  }, south: { cursor: [row("main", "editor@example.com", "Birch", "unknown")] } });
+
+  expect((await accountsOf(rig)).accounts.map(({ node, kind, state }) => [node, kind, state])).toEqual([
+    ["north", "claude", "unknown"], ["south", "cursor", "unknown"],
+  ]);
+});
+
+it("usage lists only logins that can work", async () => {
+  const rig = await start({ north: {
+    claude: [row("main", "sample@example.com", "Maple"), row("spent", "spent@example.com", "Birch"),
+      { ...row("retired", "retired@example.com", "Juniper"), retired: true },
+      row("signed-out", "away@example.com", "Maple", "missing"), row("unknown", "check@example.com", "Maple", "unknown")],
+  } });
+  await rig.reading("default", [fiveHour(25)]);
+  await rig.reading("spent", [fiveHour(100)]);
+  await rig.reading("codex-sample", [fiveHour(45)], "north", "app-server");
+
+  const { status, body } = await rig.get("usage");
+  const usage = expectContract<UsageView>("UsageView", status, body);
+  expect(usage.subscriptions.map(({ name, state, meters }) => [name, state, meters.map(meter => meter.used)])).toEqual([
+    ["Anthropic · main (north)", "standingBy", [0.25]],
+    ["Anthropic · spent (north)", "limit", [1]],
+    ["OpenAI · codex-sample", "standingBy", [0.45]],
+  ]);
+  expect(usage.missing).toEqual(["cursor", "mistral", "apiKey"]);
+});
+
+it("an offline node's logins leave the list, and the owner hears of it", async () => {
+  const rig = await start({
+    north: { claude: [row("main", "sample@example.com", "Maple")] },
+    south: { cursor: [row("main", "editor@example.com", "Birch")] },
+  });
+  expect((await accountsOf(rig)).accounts.map(account => account.node)).toEqual(["north", "south"]);
+  const feed = await openFeed(rig.hub, "/api/cockpit/feed?after=999999", rig.owner);
+  try {
+    const types = () => feed.messages.map(raw => (JSON.parse(raw) as { type: string }).type);
+    await expect.poll(types).toContain("feed.reset");
+    await rig.fleet.setStatus("north", "offline");
+    await rig.sweep();
+    expect((await accountsOf(rig)).accounts.map(account => account.node)).toEqual(["south"]);
+    await expect.poll(types, { timeout: 2_000 }).toContain("usage.changed");
+    const mark = feed.messages.length;
+    rig.fleet.revoke("south");
+    await rig.sweep();
+    expect((await accountsOf(rig)).accounts).toEqual([]);
+    await expect.poll(() => types().slice(mark), { timeout: 2_000 }).toContain("usage.changed");
+    expect(feed.invalid).toEqual([]);
+  } finally {
+    feed.ws.terminate();
+  }
+});
+
+it("the last of several quick changes still reaches the owner", async () => {
+  const rig = await start({ north: { claude: [row("main", "sample@example.com", "Maple")] } }, ["builder"]);
+  await rig.reportLane("builder", "main");
+  // Let any frame from setup clear the window before measuring the next burst.
+  await delay(1_050);
+  const feed = await openFeed(rig.hub, "/api/cockpit/feed?after=999999", rig.owner);
+  try {
+    const types = () => feed.messages.map(raw => (JSON.parse(raw) as { type: string }).type);
+    const changes = () => types().filter(type => type === "usage.changed");
+    await expect.poll(types).toContain("feed.reset");
+    expect((await accountsOf(rig)).accounts[0]?.lanes).toBe(1);
+    const began = performance.now();
+    await rig.reading("main", [fiveHour(40)]);
+    await expect.poll(changes).toHaveLength(1);
+
+    // Both changes arrive inside the same window. The final roster change has no new usage reading.
+    for (const status of ["offline", "online", "offline"] as const) {
+      await rig.fleet.setStatus("north", status);
+      await expect.poll(async () => {
+        await rig.observation.poll();
+        return (await accountsOf(rig)).accounts[0]?.lanes;
+      }, { interval: 10 }).toBe(status === "online" ? 1 : 0);
+    }
+    expect(performance.now() - began).toBeLessThan(1_000);
+    expect(changes()).toHaveLength(1);
+    await expect.poll(changes, { timeout: 2_000, message: "owner feed after the final lane went offline" }).toHaveLength(2);
+    expect(performance.now() - began).toBeGreaterThanOrEqual(1_000);
+
+    await rig.fleet.setStatus("north", "online");
+    await expect.poll(async () => {
+      await rig.observation.poll();
+      return (await accountsOf(rig)).accounts[0]?.lanes;
+    }, { interval: 10 }).toBe(1);
+    await expect.poll(changes, { timeout: 2_000, message: "owner feed after the lane came back" }).toHaveLength(3);
+    expect(feed.invalid).toEqual([]);
+  } finally {
+    feed.ws.terminate();
+  }
+});
+
+it("keeps Cursor windows apart from Claude and leaves mixed-source usage unassigned", async () => {
+  const email = "shared@example.com";
+  const profile: AccountProfile = { email, org: "team", plan: "Maple" };
+  const rig = await start({ north: {
+    claude: [row("a1", email, "Maple"), row("main", email, "Maple")],
+    cursor: [row("main", email, "Birch")],
+  } }, [], new Map([["a1", profile], ["main", profile]]));
+  await rig.reading("a1", [fiveHour(80)]);
+  await rig.reading("main", [{ id: "Cursor models", used_percent: 60, resets_at: WEEK_RESET / 1_000 }], "north", "cli-screen");
+  const summary = async () => (await accountsOf(rig)).accounts.map(({ kind, name, meters, sameAs }) =>
+    [kind, name, meters.map(meter => [meter.what, meter.used]), sameAs]);
+  expect(await summary()).toEqual([
+    ["claude", "a1", [["5 hours", 0.8]], []],
+    ["claude", "main", [], []],
+    ["cursor", "main", [["Cursor models", 0.6]], []],
+  ]);
+
+  await rig.reading("main", [fiveHour(100)]);
+  expect(await summary()).toEqual([
+    ["claude", "a1", [["5 hours", 0.8]], []],
+    ["claude", "main", [], []],
+    ["cursor", "main", [], []],
+  ]);
+});
+
+it("keeps legacy Cursor reports out of Claude usage when a name is shared", async () => {
+  const rig = await start({ north: {
+    claude: [row("main", "sample@example.com", "Maple")],
+    cursor: [row("main", "editor@example.com", "Birch")],
+  } });
+  const agent = rig.hub.agents.issue("sample-reporter", "worker");
+  const reply = await rig.hub.post("/api/agent/usage", {
+    session_id: "sample-session", limits: [{ label: "Cursor models", used_percentage: 60, resets_at: WEEK_RESET / 1_000 }],
+  }, { authorization: `Bearer ${agent.secret}`, "x-morndo-lane": "sample-reporter", "x-morndo-account": "main" });
+  expect(reply.status).toBe(200);
+  expect((await accountsOf(rig)).accounts.map(account => account.meters.map(meter => meter.used))).toEqual([[], [0.6]]);
+
+  await rig.reading("main", [fiveHour(80)]);
+  expect((await accountsOf(rig)).accounts.map(account => account.meters)).toEqual([[], []]);
+});
+
+it("leaves unprofiled usage unassigned when the same kind and name have different known emails", async () => {
+  const rig = await start({
+    north: { claude: [row("main", "sample@example.com", "Maple")] },
+    south: { claude: [row("main", "other@example.com", "Maple")] },
+  });
+  await rig.reading("default", [fiveHour(100)]);
+  expect((await accountsOf(rig)).accounts.map(({ state, meters }) => [state, meters])).toEqual([
+    ["signedIn", []], ["signedIn", []],
+  ]);
+});
+
+it("a closed lane stops counting even while it remains in the fleet listing", async () => {
+  const rig = await start({ north: { claude: [row("main", "sample@example.com", "Maple")] } }, ["builder"]);
+  await rig.reportLane("builder", "default");
+  // Keep the roster entry to model the interval before the fleet reports the pane's removal.
+  rig.fleet.intercept("lane.stop", async () => ({ ok: true, result: { ok: true } }));
+  const owner = { hub: rig.hub, cookie: rig.owner };
+  const { id } = await rosterLane(owner, "builder");
+  const feed = await openFeed(rig.hub, "/api/cockpit/feed?after=999999", rig.owner);
+  try {
+    const types = () => feed.messages.map(raw => (JSON.parse(raw) as { type: string }).type);
+    await expect.poll(types).toContain("feed.reset");
+    expect((await accountsOf(rig)).accounts[0]?.lanes).toBe(1);
+    expect((await send(owner, { type: "lane.act", laneId: id, act: "close" })).status).toBe(200);
+    expect(rig.observation.snapshot().workers.map(worker => worker.name)).toContain("builder");
+    expect((await accountsOf(rig)).accounts[0]?.lanes).toBe(0);
+    await expect.poll(types).toContain("usage.changed");
+  } finally {
+    feed.ws.terminate();
+  }
+});
+
+it("watches usage only while an owner feed is open", async () => {
+  const rig = await start({ north: { claude: [row("main", "sample@example.com", "Maple")] } });
+  const member = await makeFixtureMember(rig.hub, "active");
+  const path = "/api/cockpit/feed?after=999999";
+  const memberFeed = await openFeed(rig.hub, path, member.cookie);
+  const view = vi.spyOn(rig.hub.usage, "view");
+  const types = (feed: typeof memberFeed) => feed.messages.map(raw => (JSON.parse(raw) as { type: string }).type);
+  try {
+    await expect.poll(() => types(memberFeed)).toContain("feed.reset");
+    await rig.reading("main", [fiveHour(20)]);
+    expect(view).not.toHaveBeenCalled();
+
+    const ownerFeed = await openFeed(rig.hub, path, rig.owner);
+    try {
+      await expect.poll(() => types(ownerFeed)).toContain("feed.reset");
+      now += 60_000;
+      await rig.reading("main", [fiveHour(35)]);
+      await expect.poll(() => types(ownerFeed)).toContain("usage.changed");
+      expect(view).toHaveBeenCalled();
+      await new Promise<void>(resolve => { ownerFeed.ws.once("close", resolve); ownerFeed.ws.close(); });
+    } finally {
+      ownerFeed.ws.terminate();
+    }
+
+    view.mockClear();
+    now += 60_000;
+    await rig.reading("main", [fiveHour(50)]);
+    expect(view).not.toHaveBeenCalled();
+    expect(types(memberFeed)).not.toContain("usage.changed");
+
+    const resumed = await openFeed(rig.hub, path, rig.owner);
+    try {
+      const changes = () => types(resumed).filter(type => type === "usage.changed");
+      await expect.poll(changes, { timeout: 2_000 }).toHaveLength(1);
+      now += 60_000;
+      await rig.reading("main", [fiveHour(35)]);
+      await expect.poll(changes, { timeout: 2_000 }).toHaveLength(2);
+    } finally {
+      resumed.ws.terminate();
+    }
+  } finally {
+    view.mockRestore();
+    memberFeed.ws.terminate();
+  }
+});

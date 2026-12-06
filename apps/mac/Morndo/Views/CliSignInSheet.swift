@@ -63,7 +63,8 @@ struct CliSignInSheet: View {
         .padding(24)
         .frame(width: 460)
         .background(Palette.raised)
-        .accessibilityIdentifier("clisignin.sheet")
+        // A container the tests can find whose lines keep their own identifiers (`clisignin.target` and the rest).
+        .landmark("clisignin.sheet")
         .task {
             await flow.start()
             await flow.follow()

@@ -146,6 +146,147 @@
         ],
         "type": "object"
       },
+      "AccountItem": {
+        "description": "A login on one node, with its usage and the lanes using it.",
+        "properties": {
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Login email, when known."
+          },
+          "id": {
+            "description": "Stable identifier for this node, account kind and login name.",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/AccountKind",
+            "description": "Kind of account the node found."
+          },
+          "lanes": {
+            "description": "Count of lanes using this login now.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "meters": {
+            "description": "Usage windows and their resets.",
+            "items": {
+              "$ref": "#/components/schemas/Meter"
+            },
+            "type": "array"
+          },
+          "name": {
+            "description": "Name of the login on its node.",
+            "type": "string"
+          },
+          "node": {
+            "description": "Node which reported the login.",
+            "type": "string"
+          },
+          "org": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Login organization, when known."
+          },
+          "plan": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Plan attached to the login, when known."
+          },
+          "provider": {
+            "description": "Provider name shown to the reader.",
+            "type": "string"
+          },
+          "sameAs": {
+            "description": "Other login IDs with the same kind, known email and organization.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "state": {
+            "$ref": "#/components/schemas/AccountState",
+            "description": "Current availability of the login."
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "provider",
+          "name",
+          "node",
+          "email",
+          "org",
+          "plan",
+          "state",
+          "sameAs",
+          "lanes",
+          "meters"
+        ],
+        "type": "object"
+      },
+      "AccountKind": {
+        "$comment": "cockpit-reader:enum",
+        "description": "Kind of login or credential reported by a node.",
+        "enum": [
+          "claude",
+          "codex",
+          "cursor",
+          "mistral",
+          "apiKey"
+        ],
+        "type": "string"
+      },
+      "AccountState": {
+        "$comment": "cockpit-reader:enum",
+        "description": "Whether a login can be used. Unknown means the node could not determine the sign-in state.",
+        "enum": [
+          "signedIn",
+          "signedOut",
+          "retired",
+          "limit",
+          "unknown"
+        ],
+        "type": "string"
+      },
+      "AccountsView": {
+        "description": "Accounts reported by the workspace's nodes and visible to its owner.",
+        "properties": {
+          "accounts": {
+            "description": "Logins ordered by kind, node and name.",
+            "items": {
+              "$ref": "#/components/schemas/AccountItem"
+            },
+            "type": "array"
+          },
+          "at": {
+            "$ref": "#/components/schemas/Timestamp",
+            "description": "Time of this account view."
+          }
+        },
+        "required": [
+          "at",
+          "accounts"
+        ],
+        "type": "object"
+      },
       "ActionId": {
         "description": "Identifier of an action recorded in history.",
         "pattern": "^[a-z0-9][a-z0-9-]{0,199}$",
@@ -14007,6 +14148,184 @@
   },
   "openapi": "3.1.1",
   "paths": {
+    "/api/cockpit/accounts": {
+      "get": {
+        "parameters": [
+          {
+            "in": "query",
+            "name": "as",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/PersonId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountsView"
+                }
+              }
+            },
+            "description": "Successful cockpit response",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Allow": {
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/cockpit/actions": {
       "post": {
         "parameters": [

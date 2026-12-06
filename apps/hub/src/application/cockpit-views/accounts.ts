@@ -1,0 +1,213 @@
+import type { AccountItem, AccountKind, AccountsView, Meter, UsageAccount, UsageView } from "@morndo/cockpit-api";
+import type { AccountUsage, LaneRecord, UsageSource, UsageWindow } from "@morndo/domain";
+import type { AccountsView as NodeAccounts } from "@morndo/protocol";
+import { DEFAULT_ACCOUNT, targetKey } from "@morndo/domain";
+import { stamp } from "./common.ts";
+
+const KINDS: readonly AccountKind[] = ["claude", "codex", "cursor", "mistral", "apiKey"];
+const PROVIDERS = { claude: "Anthropic", codex: "OpenAI", cursor: "Cursor" } as const;
+const SOURCE_KINDS = {
+  "claude-usage": "claude", "app-server": "codex", "cli-screen": "cursor", "vendor-api": null,
+} as const satisfies Record<Exclude<UsageSource, "status-line">, AccountKind | null>;
+const accountKey = (node: string, name: string) => `${node}/${name}`;
+const usageNames = (kind: AccountKind, name: string) => kind === "claude" && name === "main" ? [name, DEFAULT_ACCOUNT] : [name];
+
+type LiveLane = { node: string; name: string; engine: string | undefined };
+type StatusLineUsage = Readonly<Pick<AccountUsage, "fiveHour" | "sevenDay" | "limits">>;
+
+function meter(what: string, window: UsageWindow): Meter {
+  return {
+    what, used: window.usedPercentage / 100, resetsAt: window.resetsAt === null ? null : stamp(window.resetsAt),
+    cap: null, spend: null, count: null, note: null,
+  };
+}
+
+function usageKind(usage: AccountUsage, line: StatusLineUsage | undefined): AccountKind | undefined {
+  // Older Cursor reports used the status-line endpoint with named windows and no fixed pair. Inspect those raw
+  // windows so that a named window from a separate reading does not change the status line's provider.
+  const named = (line?.limits?.length ?? 0) > 0;
+  if (named && (line?.fiveHour || line?.sevenDay)) return undefined;
+  const lineKind = named ? "cursor" : "claude";
+  const kinds = new Set(usage.sources?.map(({ source }) => source === "status-line" ? lineKind : SOURCE_KINDS[source]));
+  if (line) kinds.add(lineKind);
+  // UsageService merges readings by name. A mixed account has no safe provider attribution for its meters or seat.
+  if (kinds.size !== 1) return undefined;
+  const [kind] = kinds;
+  if (kind === "cursor" && !usage.limits?.length) return undefined;
+  return kind ?? undefined;
+}
+
+function usageMeters(usage: AccountUsage | undefined): Meter[] {
+  if (!usage) return [];
+  const meters: Meter[] = [];
+  if (usage.fiveHour) meters.push(meter("5 hours", usage.fiveHour));
+  if (usage.sevenDay) meters.push(meter("Week", usage.sevenDay));
+  for (const window of usage.limits ?? []) meters.push(meter(window.label, window));
+  return meters;
+}
+
+function atLimit(usage: AccountUsage | undefined, meters: readonly Meter[]): boolean {
+  return usage?.seat?.state === "out" || meters.some(meter => meter.used >= 1);
+}
+
+function subscription(name: string, lanes: number, meters: Meter[], limited: boolean): UsageAccount {
+  return {
+    name, lanes, meters,
+    state: limited ? "limit" : meters.some(meter => meter.used >= 0.8) ? "near" : lanes === 0 ? "standingBy" : "ok",
+    note: null, failsOverTo: null,
+  };
+}
+
+export function accountViews(input: {
+  now: number;
+  nodes: readonly NodeAccounts[];
+  usage: readonly AccountUsage[];
+  statusLineUsage: (account: string) => StatusLineUsage | undefined;
+  laneRecords: readonly LaneRecord[];
+  lanes: readonly LiveLane[];
+}): { accounts: AccountsView; usage: UsageView } {
+  const usageByKind = new Map<AccountKind, Map<string, AccountUsage>>();
+  for (const usage of input.usage) {
+    const kind = usageKind(usage, input.statusLineUsage(usage.account));
+    if (!kind) continue;
+    const byName = usageByKind.get(kind) ?? new Map<string, AccountUsage>();
+    byName.set(usage.account, usage);
+    usageByKind.set(kind, byName);
+  }
+  const logins = new Map<string, AccountItem[]>();
+  const groups = new Map<string, AccountItem[]>();
+  const accounts: AccountItem[] = [];
+
+  // A name alone cannot identify unprofiled usage when the nodes report different emails for it.
+  const emailByUsageName = new Map<string, string | null>();
+  for (const { runtime, accounts: rows } of input.nodes) {
+    for (const row of rows) {
+      if (!row.email) continue;
+      const email = row.email.toLowerCase();
+      for (const name of usageNames(runtime, row.name)) {
+        const key = accountKey(runtime, name);
+        const previous = emailByUsageName.get(key);
+        emailByUsageName.set(key, previous === undefined || previous === email ? email : null);
+      }
+    }
+  }
+  for (const { node, runtime, accounts: rows } of input.nodes) {
+    const byName = usageByKind.get(runtime);
+    for (const row of rows) {
+      if (runtime === "cursor" && row.name === "main" && row.signedIn === "unknown" && !row.email) continue;
+      const email = row.email?.toLowerCase();
+      const usage = usageNames(runtime, row.name).map(name => byName?.get(name)).find(candidate =>
+        candidate && (candidate.profile?.email ? candidate.profile.email.toLowerCase() === email
+          : emailByUsageName.get(accountKey(runtime, candidate.account)) !== null));
+      const meters = usageMeters(usage);
+      const id = targetKey({ node, runtime, account: row.name });
+      const profile = usage?.profile;
+      const account: AccountItem = {
+        id, node, kind: runtime, provider: PROVIDERS[runtime], name: row.name,
+        email: row.email ?? null, org: profile?.org ?? null, plan: row.plan ?? profile?.plan ?? null,
+        state: row.retired ? "retired" : row.signedIn === "unknown" ? "unknown" : row.signedIn === "missing" ? "signedOut"
+          : atLimit(usage, meters) ? "limit" : "signedIn",
+        meters, lanes: 0, sameAs: [],
+      };
+      accounts.push(account);
+      const key = accountKey(node, row.name);
+      const matches = logins.get(key) ?? [];
+      matches.push(account);
+      logins.set(key, matches);
+      if (account.email && account.org) {
+        const key = `${account.kind}\0${account.email.toLowerCase()}\0${account.org}`;
+        const same = groups.get(key) ?? [];
+        same.push(account);
+        groups.set(key, same);
+      }
+    }
+  }
+
+  const lanes = new Map(input.lanes.map(lane => [accountKey(lane.node, lane.name), lane]));
+  const codexLanes = new Map<string, number>();
+  for (const record of input.laneRecords) {
+    const lane = lanes.get(accountKey(record.node, record.lane));
+    if (!lane || (record.conflictUntil ?? 0) > input.now) continue;
+    const matches = logins.get(accountKey(record.node, record.account));
+    if (record.account === DEFAULT_ACCOUNT && (!lane.engine || lane.engine === "claude")) {
+      const account = matches?.find(login => login.kind === "claude")
+        ?? logins.get(accountKey(record.node, "main"))?.find(login => login.kind === "claude");
+      if (account) { account.lanes += 1; continue; }
+    }
+    // A name shared by two runtimes only identifies a login when the lane's engine is known.
+    const account = KINDS.some(kind => kind === lane.engine) ? matches?.find(login => login.kind === lane.engine)
+      : matches?.length === 1 ? matches[0] : undefined;
+    if (account) account.lanes += 1;
+    else if (lane.engine === "codex") codexLanes.set(record.account, (codexLanes.get(record.account) ?? 0) + 1);
+  }
+
+  const order = (a: AccountItem, b: AccountItem) => KINDS.indexOf(a.kind) - KINDS.indexOf(b.kind)
+    || a.node.localeCompare(b.node) || a.name.localeCompare(b.name);
+  accounts.sort(order);
+  for (const same of groups.values()) {
+    const ids = same.sort(order).map(account => account.id);
+    for (const account of same) account.sameAs = ids.filter(id => id !== account.id);
+  }
+
+  const subscriptions: UsageAccount[] = [];
+  const keys: UsageAccount[] = [];
+  const added = new Set<AccountKind>(accounts.map(account => account.kind));
+  for (const account of accounts) {
+    if (account.state !== "signedIn" && account.state !== "limit") continue;
+    const item = subscription(`${account.provider} · ${account.name} (${account.node})`, account.lanes, account.meters, account.state === "limit");
+    if (account.kind === "apiKey") keys.push(item);
+    else subscriptions.push(item);
+  }
+  const codexLogins = new Set(accounts.filter(account => account.kind === "codex").map(account => account.name));
+  for (const [name, usage] of usageByKind.get("codex") ?? []) {
+    if (codexLogins.has(name)) continue;
+    const meters = usageMeters(usage);
+    const limited = atLimit(usage, meters);
+    if (!limited && meters.length === 0) continue;
+    subscriptions.push(subscription(`${PROVIDERS.codex} · ${name}`, codexLanes.get(name) ?? 0, meters, limited));
+    added.add("codex");
+  }
+  const at = stamp(input.now);
+  const missing = KINDS.filter(kind => !added.has(kind));
+  return { accounts: { at, accounts }, usage: { at, subscriptions, keys, missing } };
+}
+
+// One invalidation covers all changes within the interval. Use a monotonic clock so wall clock adjustments
+// cannot make an update arrive early or leave it waiting indefinitely.
+export function watchAccountViews(read: (usage?: readonly AccountUsage[]) => ReturnType<typeof accountViews>, publish: () => void) {
+  const projection = (usage?: readonly AccountUsage[]) => {
+    const views = read(usage);
+    return JSON.stringify([views.accounts.accounts, views.usage.subscriptions, views.usage.keys, views.usage.missing]);
+  };
+  let published: string | undefined;
+  let latest: string | undefined;
+  let sentAt = -Infinity;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const flush = () => {
+    timer = undefined;
+    if (latest === published) return;
+    const remaining = sentAt + 1000 - performance.now();
+    if (remaining > 0) {
+      timer = setTimeout(flush, Math.ceil(remaining)).unref();
+      return;
+    }
+    published = latest;
+    sentAt = performance.now();
+    publish();
+  };
+  return {
+    start() {
+      latest = projection();
+      if (published === undefined) published = latest;
+      else flush();
+    },
+    changed(usage?: readonly AccountUsage[]) {
+      latest = projection(usage);
+      if (!timer) flush();
+    },
+    stop() {
+      clearTimeout(timer);
+      timer = undefined;
+    },
+  };
+}

@@ -9,13 +9,14 @@ import { extname, join, normalize, sep } from "node:path";
 import { hostname } from "node:os";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, type WebSocket } from "ws";
-import { CONTROL_FRESHNESS_MS, CONVERSATION_CAP, LONGEST_SESSION_MS, STAY_CHOICES, STEP_UP_CHOICES, formatFingerprint, mayCommand, type BoardActor, type FeedEvent, type Transcription } from "@morndo/domain";
+import { CONTROL_FRESHNESS_MS, CONVERSATION_CAP, LONGEST_SESSION_MS, STAY_CHOICES, STEP_UP_CHOICES, formatFingerprint, mayCommand, type AccountUsage, type BoardActor, type FeedEvent, type Transcription } from "@morndo/domain";
 import { Flight, HoldWatch, productStamp } from "@morndo/service-kit";
 import { catchUp } from "../application/catchup.ts";
 import { chats, digest } from "../application/chats.ts";
 import { CockpitFeed, COCKPIT_PING_MS, COCKPIT_SOCKETS_PER_DEVICE, offerCockpitFrame, sidebarWorkerIds } from "../application/cockpit-feed.ts";
 import { appSheetFlow, appSheetRequest } from "../application/app-signin.ts";
 import { COCKPIT_CONTRACT_VERSION, OWNER_ID, briefView, cockpitErrorCode, cockpitLaneId, cockpitProblem, decisionsView, laneView, officeNameOf, owner, principalName, timeZoneOf } from "../application/cockpit.ts";
+import { accountViews, watchAccountViews } from "../application/cockpit-views/accounts.ts";
 import { managerActor, memberActor } from "../application/cockpit-views/actors.ts";
 import { eveningCut } from "../application/cockpit-views/brief.ts";
 import { openAskCount, watchDecisions } from "../application/cockpit-views/decisions.ts";
@@ -988,6 +989,8 @@ export function startHttp(p: {
         actor: selfActor,
         invitations: person => topicAccess.pendingFor(person),
         members: () => membersView(principal.name, p.store.people(), p.store.pendingInvitations(clock()), rights.grants.held()),
+        accounts: () => readAccountViews().accounts,
+        usage: () => readAccountViews().usage,
         rights,
         access: topicId => topicAccess.view(topicId),
         person: who => cockpitPersonOf(who),
@@ -1579,6 +1582,39 @@ export function startHttp(p: {
   const cockpitDecisions = watchDecisions(escalations, clock, events => {
     cockpitFeed.publish(events, { actor: OWNER_ID, audience: [OWNER_ID] });
   });
+  const readAccountViews = (usage?: readonly AccountUsage[]) => accountViews({
+    now: clock(), nodes: p.signin?.latestAccounts() ?? [], usage: usage ?? p.usage?.view().accounts ?? [],
+    statusLineUsage: account => p.usage?.statusLineUsage(account),
+    laneRecords: p.store.laneAccounts(),
+    lanes: observation.snapshot().workers
+      .filter(worker => !worker.offline && !observation.conflicted(worker.id) && !work.lanes.closed(cockpitLaneId(worker.id)))
+      .map(worker => ({
+        node: worker.node, name: worker.name,
+        engine: observation.sessionOf(worker.id)?.engine ?? observation.session(worker.id)?.engine,
+      })),
+  });
+  const cockpitAccounts = watchAccountViews(readAccountViews, () => {
+    cockpitFeed.publish([{ type: "usage.changed" }], { actor: OWNER_ID, audience: [OWNER_ID] });
+  });
+  let stopAccountWatch: (() => void) | undefined;
+  const accountsChanged = (usage?: readonly AccountUsage[]) => {
+    if (!stopAccountWatch) return;
+    try { cockpitAccounts.changed(usage); }
+    catch (error) { log.error("cockpit usage feed failed", error); }
+  };
+  const startWatchingAccounts = () => {
+    if (stopAccountWatch || (!p.signin && !p.usage)) return;
+    const stopPolls = p.signin?.subscribeAccounts(accountsChanged);
+    const stopUsage = p.usage?.subscribe(view => accountsChanged(view.accounts));
+    stopAccountWatch = () => {
+      stopPolls?.();
+      stopUsage?.();
+      cockpitAccounts.stop();
+      stopAccountWatch = undefined;
+    };
+    try { cockpitAccounts.start(); }
+    catch (error) { log.error("cockpit usage feed failed", error); }
+  };
   const cockpitPingMs = p.cockpitPingMs ?? COCKPIT_PING_MS;
   type CockpitConn = { ws: WebSocket; endpointId: string; person: string; alive: boolean; stop: () => void };
   const cockpitConns = new Set<CockpitConn>();
@@ -1800,7 +1836,7 @@ export function startHttp(p: {
   // The cockpit's one command pipeline (ADR-0048): the answers it keeps are swept every hour, and past their day on each command.
   const cockpitCommands = new CockpitCommands({
     store: p.store, now: clock, sessions: sessionCommands, signin: p.signin ?? null, comments, feed: cockpitFeed, prefs: cockpitPrefs, work, rights, access: topicAccess,
-    escalations,
+    escalations, laneAvailabilityChanged: () => accountsChanged(),
     lane: id => {
       const lane = cockpitLane(id);
       return lane ? { identity: lane.entry, lead: laneLead(lane.session, ownerToOthers), placeable: officeViews.placeable(lane.entry), node: lane.entry.node } : null;
@@ -1851,6 +1887,8 @@ export function startHttp(p: {
         for (const { body } of events) {
           if (body.type === "WorkerAppeared") work.lanes.paneAppeared(body.worker.id);
         }
+        if (stopAccountWatch && events.some(({ body }) => body.type === "WorkerAppeared" || body.type === "WorkerGone"
+          || body.type === "WorkerOfflineChanged" || body.type === "WorkerRenamed")) accountsChanged();
         const ids = sidebarWorkerIds(events).filter(id => !work.lanes.closed(cockpitLaneId(id)));
         if (ids.length === 0) return;
         cockpitFeed.lanes(ids, forWhom);
@@ -1921,7 +1959,12 @@ export function startHttp(p: {
         cockpitConns.add(conn);
         const person = who.person;
         const hear = cockpitFeed.listen(person, frame => offerCockpitFrame(ws, JSON.stringify(redactFeed(frame))));
-        const drop = () => { conn.stop(); hear(); cockpitConns.delete(conn); };
+        const drop = () => {
+          conn.stop();
+          hear();
+          cockpitConns.delete(conn);
+          if (person === OWNER_ID && ![...cockpitConns].some(other => other.person === OWNER_ID)) stopAccountWatch?.();
+        };
         ws.on("pong", () => { conn.alive = true; });
         ws.on("close", drop);
         ws.on("error", () => ws.terminate());
@@ -1931,6 +1974,7 @@ export function startHttp(p: {
           if (resumed === "reset") offerCockpitFrame(ws, JSON.stringify({ type: "feed.reset" }));
           else for (const event of resumed) offerCockpitFrame(ws, JSON.stringify(redactFeed(event)));
         } catch { /* the socket is going away */ }
+        if (person === OWNER_ID) startWatchingAccounts();
       });
     }
     // The session relay (ADR-0046; hub relay R1..R4, R1a..R1c). A bearer is the Mac's device token and needs no Origin;
@@ -2284,6 +2328,7 @@ export function startHttp(p: {
       watch.stop();
       stopCockpitRoster();
       cockpitDecisions.stop();
+      stopAccountWatch?.();
       stopLaneTasks?.();
       clearInterval(commentRetry);
       clearInterval(topicSweep);

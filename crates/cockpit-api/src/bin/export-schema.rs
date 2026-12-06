@@ -84,6 +84,7 @@ fn export() -> Value {
     roots!(
         WorkspaceView,
         SidebarView,
+        AccountsView,
         UsageView,
         BriefView,
         DecisionQueueView,

@@ -174,7 +174,16 @@ export class UsageService {
     return seat !== null && seat.state === "out" && seat.backAt !== null && seat.backAt <= now;
   }
 
-  subscribe(fn: (v: UsageView) => void) { this.#listeners.add(fn); return () => this.#listeners.delete(fn); }
+  subscribe(fn: (v: UsageView) => void) {
+    // The view was not compared while nobody was listening.
+    if (this.#listeners.size === 0) this.#lastTold = "";
+    this.#listeners.add(fn);
+    return () => this.#listeners.delete(fn);
+  }
+
+  statusLineUsage(account: string): Readonly<Pick<AccountUsage, "fiveHour" | "sevenDay" | "limits">> | undefined {
+    return this.#accounts.get(account);
+  }
 
   // The label parts (U5) are overlaid here, on what the principal sees, and nowhere else: a stored account never
   // carries them, and the agent door's reply (report, below) never does. Beside the status line's own accounts stand

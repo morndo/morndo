@@ -54,6 +54,8 @@ final class AppModel {
     private(set) var drafts: DraftsModel
     private(set) var skills: SkillsModel
     private(set) var settings: SettingsModel
+    private(set) var usage: UsageModel
+    private(set) var accounts: AccountsModel
     private(set) var chat: ChatModel
     private(set) var palette: PaletteModel
     /// The comment mode, the page's comments and the box (comments, slice 2).
@@ -196,6 +198,8 @@ final class AppModel {
         drafts = DraftsModel(hub: offline)
         skills = SkillsModel(hub: offline)
         settings = SettingsModel(hub: offline)
+        usage = UsageModel(hub: offline)
+        accounts = AccountsModel(hub: offline)
         chat = ChatModel(hub: offline)
         palette = PaletteModel(hub: offline)
         comments = CommentModel(hub: offline)
@@ -277,6 +281,8 @@ final class AppModel {
         drafts = DraftsModel(hub: next)
         skills = SkillsModel(hub: next)
         settings = SettingsModel(hub: next)
+        usage = UsageModel(hub: next)
+        accounts = AccountsModel(hub: next)
         topic = nil
         chat = ChatModel(hub: next)
         palette = PaletteModel(hub: next, module: module)
@@ -762,6 +768,8 @@ final class AppModel {
         case .drafts: views.insert(.drafts)
         case .skills: views.insert(.skills)
         case .settings: views.insert(.settings)
+        case .usage: views.insert(.usage)
+        case .accounts: views.insert(.accounts)
         default: break
         }
         if CommentAnchors.page(page) != nil { views.insert(.comments) }
@@ -828,6 +836,8 @@ final class AppModel {
         if views.contains(.drafts), page == .drafts { tasks.append(request(.drafts) { await self.drafts.load() }) }
         if views.contains(.skills), page == .skills { tasks.append(request(.skills) { await self.skills.load() }) }
         if views.contains(.settings), page == .settings { tasks.append(request(.settings) { await self.settings.load() }) }
+        if views.contains(.usage), page == .usage { tasks.append(request(.usage) { await self.usage.load() }) }
+        if views.contains(.accounts), page == .accounts { tasks.append(request(.accounts) { await self.accounts.load() }) }
         if views.contains(.decision), decision != nil { tasks.append(request(.decision) { await self.decision?.load() }) }
         if views.contains(.thread), chatOpen { tasks.append(request(.thread) { await self.chat.load() }) }
         if views.contains(.workspace) { tasks.append(request(.workspace) { await self.loadWorkspace() }) }
@@ -1271,6 +1281,8 @@ final class AppModel {
         case .drafts: ["Drafts"] + (drafts.view.map { [DraftWords.crumb($0.count)] } ?? [])
         case .skills: ["Skills", "Skills and setup"]
         case .settings: ["Settings", "Workspace"]
+        case .usage: ["Usage"]
+        case .accounts: ["Accounts"]
         // "Partnerships / Outreach, wave 2: retail": the lane's topic (or the Manager), then its short title.
         case .lane(let id): [laneTopic(id) ?? "Manager", laneTitle(id) ?? page.title]
         // "Manager / Everything in motion", as the mock-up's page says where it is.
@@ -1604,18 +1616,27 @@ final class AppModel {
         directionSignIn = nil
     }
 
-    /// Begins the sign-in of `directionSignIn`: the flow the sheet shows. The link opens in the default browser.
+    /// Begins the sign-in the sheet shows. With no `target`, it is the brief's refusal (`directionSignIn`). Accounts
+    /// passes the signed-out login. The link opens in the default browser.
     func beginCliSignIn(
+        target: Cockpit.SignInTarget? = nil,
         openLink: @escaping @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) },
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
-        guard let target = directionSignIn else { return }
+        guard let chosen = target ?? directionSignIn else { return }
         let current = session
-        cliSignIn = CliSignInFlow(hub: hub, target: target, openLink: openLink, sleep: sleep, onSignedIn: { [weak self] in
+        let fromDirection = target == nil
+        cliSignIn = CliSignInFlow(hub: hub, target: chosen, openLink: openLink, sleep: sleep, onSignedIn: { [weak self] in
             // A flow of an old session never touches the new one.
             guard let self, self.session == current else { return }
-            self.directionSignIn = nil
-            self.directionFailure = nil
+            if fromDirection {
+                self.directionSignIn = nil
+                self.directionFailure = nil
+            }
+            if self.page == .usage || self.page == .accounts {
+                let views: FeedRouter.Views = self.page == .usage ? .usage : .accounts
+                Task { await self.refresh(views) }
+            }
         })
     }
 

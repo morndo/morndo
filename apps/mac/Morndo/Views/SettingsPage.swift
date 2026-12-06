@@ -24,6 +24,7 @@ struct SettingsPage: View {
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("Settings sections")
             }
+            accounts
             if let failure = settings.failure, settings.view == nil { Prose(text: failure) }
             if let view = settings.view {
                 modules(view)
@@ -36,6 +37,21 @@ struct SettingsPage: View {
             }
             if model.signedIn { thisMac }
         }
+    }
+
+    // MARK: Accounts
+
+    /// The logins on each node. The row opens the Accounts page, the same page Usage's Manage accounts opens.
+    private var accounts: some View {
+        Button { model.navigate(to: .accounts) } label: {
+            SettingRow(title: "Accounts", line: "Claude, ChatGPT Codex, Cursor, Mistral and the API keys, on each node.") {
+                Text("Open").font(Fonts.sans(Tokens.FontSize.fsSm)).foregroundStyle(Palette.text2)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Accounts")
+        .accessibilityIdentifier("settings.accounts")
     }
 
     // MARK: This Mac
