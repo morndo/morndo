@@ -34,6 +34,7 @@ import {
 import { captureLog, tempHome } from "./helpers.ts";
 
 const SAMPLE_KEY = "sk-sample-0000aaaa1111";
+const SECOND_KEY = "sk-sample-0000bbbb2222";
 const LAST_FOUR = "1111";
 const NODE = "sample-node";
 const POOL = "sample-pool";
@@ -217,12 +218,12 @@ function runCli(home: string, args: readonly string[]): { status: number | null;
 }
 
 function sealFor(mac: MacKeys, node: { fingerprint: string; publicKey: Buffer }, fields: {
-  provider: string; pool: string; termsRevision: string; expiry: number; nodeId?: string; ownAccount?: boolean; cap?: number;
+  provider: string; pool: string; termsRevision: string; expiry: number; nodeId?: string; ownAccount?: boolean; cap?: number; key?: string;
 }): SealedTransfer {
   return sealTransfer({
     nodePublic: node.publicKey, mac, transferId: randomBytes(16),
     nodeId: fields.nodeId ?? NODE, provider: fields.provider, pool: fields.pool,
-    nodeFingerprint: node.fingerprint, expiry: fields.expiry, key: SAMPLE_KEY,
+    nodeFingerprint: node.fingerprint, expiry: fields.expiry, key: fields.key ?? SAMPLE_KEY,
     termsRevision: fields.termsRevision, termsBy: TERMS_BY,
     ownAccount: fields.ownAccount ?? true, cap: fields.cap ?? CAP,
   });
@@ -299,7 +300,7 @@ function expectPaused(directory: Directory, name: string, revision: string, dial
   if (!blocked.ok) expect(blocked.error.problem).toBe("budget");
 }
 
-async function expectSealed(home: string, count: number): Promise<void> {
+async function expectSealed(home: string, count: number, plains: readonly string[] = Array.from({ length: count }, () => SAMPLE_KEY)): Promise<void> {
   const dir = connectionsHome(home);
   const identityPath = join(dir, "identity");
   expect(modeOf(identityPath)).toBe(0o600);
@@ -313,22 +314,28 @@ async function expectSealed(home: string, count: number): Promise<void> {
   expect(names).toHaveLength(count);
   const decrypter = new Decrypter();
   decrypter.addIdentity(identity);
+  const left = [...plains];
   for (const name of names) {
     const file = join(dir, "vault", name);
     expect(modeOf(file)).toBe(0o600);
     const bytes = readFileSync(file);
     expect(bytes.subarray(0, 21).toString("utf8")).toBe("age-encryption.org/v1");
-    expect(bytes.includes(Buffer.from(SAMPLE_KEY))).toBe(false);
     const plain = Buffer.from(await decrypter.decrypt(bytes, "uint8array"));
-    try { expect(plain.toString("utf8")).toBe(SAMPLE_KEY); }
-    finally { plain.fill(0); }
+    try {
+      const text = plain.toString("utf8");
+      const at = left.indexOf(text);
+      expect(at).toBeGreaterThanOrEqual(0);
+      if (at >= 0) left.splice(at, 1);
+      expect(bytes.includes(Buffer.from(text))).toBe(false);
+    } finally { plain.fill(0); }
   }
-  expect(filesContaining(home, SAMPLE_KEY)).toEqual([]);
+  expect(left).toEqual([]);
+  for (const text of plains) expect(filesContaining(home, text)).toEqual([]);
 }
 
 // The lease gate compares a connection's terms to the vendor catalog. The pool's terms are the ones the owner
 // acknowledged on the sheet. A provider with no pool row is a single key, and its connection terms are the given ones.
-function expectStored(home: string, provider: string, poolName: string | null, givenTerms: string): { directory: Directory; key: KeyConnection } {
+function expectStored(home: string, provider: string, poolName: string | null, givenTerms: string, keyText = SAMPLE_KEY): { directory: Directory; key: KeyConnection } {
   const saved = loadSaved(home);
   const found = saved.directory.connections.find(connection => isKey(connection) && connection.vendor === provider);
   expect(found).toBeTruthy();
@@ -341,7 +348,7 @@ function expectStored(home: string, provider: string, poolName: string | null, g
   expect(key.billing).toBe("metered");
   expect(key.expiry).toBeNull();
   expect(key.budget).toEqual({ kind: "capped", amount: CAP });
-  expect(key.fingerprint).toBe(fingerprintOf(Buffer.from(SAMPLE_KEY)));
+  expect(key.fingerprint).toBe(fingerprintOf(Buffer.from(keyText)));
   expect(key.terms).toMatchObject({ by: TERMS_BY, revision: preset.terms.revision });
   expect((key as KeyConnection & { ownAccount?: unknown }).ownAccount).toBe(true);
   if (poolName === null) {
@@ -625,13 +632,16 @@ describe("API keys from the Mac, on the node (ADR-0052)", () => {
 
     expect(poolTerms("openai")).toBeNull();
     const single = await mod.acceptApiKey(io(home, { now: NOW }), sealFor(mac, node, {
-      provider: "openai", pool: "", termsRevision: vendor("openai").terms.revision, expiry: NOW + FIVE_MIN,
+      provider: "openai", pool: "", termsRevision: vendor("openai").terms.revision, expiry: NOW + FIVE_MIN, key: SECOND_KEY,
     }));
     expect(single.ok).toBe(true);
-    if (single.ok) expect(single.lastFour).toBe(LAST_FOUR);
-    const alone = expectStored(home, "openai", null, vendor("openai").terms.revision);
+    if (single.ok) {
+      expect(single.lastFour).toBe(SECOND_KEY.slice(-4));
+      expect(JSON.stringify(single)).not.toContain(SECOND_KEY);
+    }
+    const alone = expectStored(home, "openai", null, vendor("openai").terms.revision, SECOND_KEY);
     expectPaused(alone.directory, alone.key.name, vendor("openai").terms.revision, vendor("openai").dialect);
-    await expectSealed(home, 2);
+    await expectSealed(home, 2, [SAMPLE_KEY, SECOND_KEY]);
   });
 
   it("on Node older than 24.15 or OpenSSL older than 3.5 the node refuses in plain words", async () => {
