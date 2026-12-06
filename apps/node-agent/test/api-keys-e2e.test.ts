@@ -662,4 +662,41 @@ describe("API keys from the Mac, on the node (ADR-0052)", () => {
     plainVersion(wordsOf(refusedAgain));
     expectNothingStored(home);
   });
+
+  it("a transfer with one good signature and one forged one is refused", async () => {
+    const mod = await loadKeys();
+    const node = await nodeKey(mod, home);
+    const mac = makeMac();
+    await trustMac(mod, home, mac, node);
+    const transfer = anthropicTransfer(mac, node);
+    // A signature of other bytes, from the same key: the right length and encoding, and it does not verify.
+    const forged = mac.sign(Buffer.from("morndo-api-key-forged/v1"));
+    const mldsa = Buffer.from(transfer.mldsaSignature, "base64");
+    const p256 = Buffer.from(transfer.p256Signature, "base64");
+    expect(forged.mldsa).toHaveLength(mldsa.length);
+    expect(forged.p256).toHaveLength(p256.length);
+    expect(forged.mldsa.equals(mldsa)).toBe(false);
+    expect(forged.p256.equals(p256)).toBe(false);
+    const wrongP256 = { ...transfer, p256Signature: forged.p256.toString("base64") };
+    const wrongMldsa = { ...transfer, mldsaSignature: forged.mldsa.toString("base64") };
+    wordsOf(await mod.acceptApiKey(io(home, { now: NOW }), wrongP256));
+    expectNothingStored(home);
+    wordsOf(await mod.acceptApiKey(io(home, { now: NOW }), wrongMldsa));
+    expectNothingStored(home);
+  });
+
+  it("a Mac the node has seen but was never told to trust stays refused", async () => {
+    const mod = await loadKeys();
+    const node = await nodeKey(mod, home);
+    const mac = makeMac();
+    const first = wordsOf(await mod.acceptApiKey(io(home, { now: NOW }), anthropicTransfer(mac, node)));
+    expect(first).toContain("morndo-node keys trust-mac");
+    expect(first).toContain(mac.fingerprint);
+    expectNothingStored(home);
+    // The first refusal kept this Mac's keys. A later transfer still needs trust-mac on the machine.
+    const second = wordsOf(await mod.acceptApiKey(io(home, { now: NOW }), anthropicTransfer(mac, node)));
+    expect(second).toContain("morndo-node keys trust-mac");
+    expect(second).toContain(mac.fingerprint);
+    expectNothingStored(home);
+  });
 });
