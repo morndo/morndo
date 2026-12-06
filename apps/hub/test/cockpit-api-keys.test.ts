@@ -6,6 +6,7 @@
 // not arrive is said so in plain words and is not sent again.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { inspect } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import { CONNECTION_NAME, OWNER_ID, SIGNIN_FRESH_MS } from "@morndo/domain";
 import { parseKeyPoolCatalog, parseVendorCatalog } from "@morndo/protocol";
@@ -82,7 +83,7 @@ function spyLogs(): { read(): string; restore(): void } {
   const levels = ["debug", "info", "warn", "error"] as const;
   for (const level of levels) {
     log[level] = (message, error) => {
-      lines.push(`${message}${error === undefined ? "" : ` ${error instanceof Error ? error.stack ?? error.message : String(error)}`}`);
+      lines.push(`${message}${error === undefined ? "" : ` ${error instanceof Error ? error.stack ?? error.message : inspect(error, { depth: 6 })}`}`);
       prior[level](message, error);
     };
   }
