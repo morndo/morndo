@@ -37,7 +37,7 @@ import { CockpitComments } from "../application/cockpit-comments.ts";
 import { SessionCommands } from "../application/session-commands.ts";
 import { SessionLanes } from "../application/session-lanes.ts";
 import { FleetClient } from "@morndo/fleet-client";
-import { commentItemSource, validate, type AppLinkCollect, type AppLinkRequest, type CommentPage, type CommentPageView, type ErrorCode, type Event } from "@morndo/cockpit-api";
+import { commentItemSource, validate, type AccountItem, type AppLinkCollect, type AppLinkRequest, type CommentPage, type CommentPageView, type ErrorCode, type Event } from "@morndo/cockpit-api";
 import { handleCockpit, writeCockpitError } from "./cockpit-routes.ts";
 import { readSignIn } from "../application/cockpit-signin.ts";
 import { relayCockpitSessions } from "./session-relay.ts";
@@ -298,7 +298,8 @@ export function startHttp(p: {
       if (line.role === "agent") ingestCommentText(lane.laneId, lane.title, line.text, line.at, line.id);
     },
   }) : null;
-  const sessionCommands = sessionLanes ? new SessionCommands(sessionLanes, clock) : null;
+  let laneAccounts: () => readonly AccountItem[] = () => [];
+  const sessionCommands = sessionLanes ? new SessionCommands(sessionLanes, clock, () => laneAccounts()) : null;
   const work = new WorkModel(p.store, clock, () => timeZoneOf(p.store.setting("time_zone")));
   const sessionsReady = sessionLanes ? sessionLanes.start() : Promise.resolve();
   if (sessionLanes) {
@@ -1592,7 +1593,9 @@ export function startHttp(p: {
         node: worker.node, name: worker.name,
         engine: observation.sessionOf(worker.id)?.engine ?? observation.session(worker.id)?.engine,
       })),
+    passedWindows: account => p.usage?.passedWindows(account) ?? { fiveHour: null, sevenDay: null },
   });
+  laneAccounts = () => readAccountViews().laneAccounts;
   const cockpitAccounts = watchAccountViews(readAccountViews, () => {
     cockpitFeed.publish([{ type: "usage.changed" }], { actor: OWNER_ID, audience: [OWNER_ID] });
   });

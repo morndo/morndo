@@ -9,14 +9,20 @@
 // - A lane lane.file opened is a lane at once (round 07): the session lanes take it from session.create's answer, so
 //   its page, lane.act and the relay serve it before the node's next inventory lists it.
 // - lane.file starts a lane only on a session host: a node the fleet has online now, whose session daemon answers.
+// - A lane filed with no account named is given the login on its node with the most room. A named account is kept.
+//   With no login that can work, the create names none, as it did before.
+// - When the node refuses the login that choice made (it is gone, or signed out, since the last sweep), the lane is
+//   filed once more with no account, under its own key. That refusal does not fail the owner's filing. A name the
+//   owner gave is not filed again.
 // - A lane.file whose create is in doubt keeps the node it went to and what it asked, for as long as a key's outcome
 //   is kept (round 08, R7a). A retry with the same key asks that node again, with the same arguments, so the node
 //   answers what became of the first try (its done key settles it), and never another node. With that node gone, the
 //   retry answers in doubt. The fleet refuses the title once the first try's lane holds it (name_taken): that lane,
 //   on that node, is the answer.
 import { createHash, randomUUID } from "node:crypto";
-import type { ErrorCode, ModuleId, SignInTarget } from "@morndo/cockpit-api";
+import type { AccountItem, ErrorCode, ModuleId, SignInTarget } from "@morndo/cockpit-api";
 import { parseSessionLaneId } from "@morndo/protocol";
+import { nextLaneAccount } from "./cockpit-views/rotation.ts";
 import { cockpitLaneId, OWNER_ID } from "./cockpit.ts";
 import type { LaneIdentity } from "./lane-records.ts";
 import type { OpOutcome, SessionLanes } from "./session-lanes.ts";
@@ -87,6 +93,11 @@ function failed(out: Extract<OpOutcome, { ok: false }>, what: string): CommandOu
   return refused(409, "conflict", out.message);
 }
 
+// The node says this of a login it will not start: the name is not one it accepts, or the login is gone.
+function accountRefused(out: Extract<OpOutcome, { ok: false }>): boolean {
+  return out.executed === "no" && out.code === "bad_args" && out.message === "no such account on this node";
+}
+
 // A create in doubt: where it went and what it asked.
 export type Placed = { at: number; print: string; node: string; args: Record<string, unknown>; title: string; engine: "claude" | "pty"; module?: ModuleId };
 
@@ -98,11 +109,13 @@ export type PlacedState = { get(): Placed | undefined; set(placed: Placed): void
 export class SessionCommands {
   #lanes: SessionLanes;
   #now: () => number;
+  #accounts: () => readonly AccountItem[];
   #filed = new Map<string, number>();                 // titles this hub filed lately, until the fleet lists them
 
-  constructor(lanes: SessionLanes, now: () => number = Date.now) {
+  constructor(lanes: SessionLanes, now: () => number = Date.now, accounts: () => readonly AccountItem[] = () => []) {
     this.#lanes = lanes;
     this.#now = now;
+    this.#accounts = accounts;
   }
 
   async closeLane(lane: LaneIdentity & { node: string }, key: string, person: string): Promise<CommandOutcome> {
@@ -176,6 +189,8 @@ export class SessionCommands {
     }
     const base = laneTitle(text);
     const now = this.#now();
+    const ownerNamed = typeof body.account === "string" && body.account.length > 0;
+    const account = this.#laneAccount(body, engine, node, now);
     for (const [title, at] of this.#filed) if (now - at > 60_000) this.#filed.delete(title);
     const reserved = this.#lanes.protectedTitle?.() ?? "manager";
     const taken = new Set([reserved, ...this.#lanes.titles(), ...(await this.#lanes.registeredNames() ?? []), ...this.#filed.keys()]);
@@ -184,10 +199,26 @@ export class SessionCommands {
       const title = numberedTitle(base, n);
       if (taken.has(title)) continue;
       tries += 1;
-      const args = { title, engine, ...(engine === "claude" ? { prompt: text } : {}) };
+      const args = {
+        title, engine, ...(engine === "claude" ? { prompt: text } : {}), ...(account === null ? {} : { account }),
+      };
       state.set({ at: this.#now(), print, node, args, title, engine });
       const out = await this.#lanes.op(node, "session.create", args, { key, timeoutMs: CREATE_MS, ...(person === undefined ? {} : { person }) });
       if (!out.ok && out.code === "name_taken") { taken.add(title); continue; }
+      if (!out.ok && account !== null && !ownerNamed && accountRefused(out)) {
+        state.clear();
+        const plain = { title, engine, ...(engine === "claude" ? { prompt: text } : {}) };
+        state.set({ at: this.#now(), print, node, args: plain, title, engine });
+        const again = await this.#lanes.op(node, "session.create", plain, {
+          key: cockpitKey(null, person), timeoutMs: CREATE_MS, ...(person === undefined ? {} : { person }),
+        });
+        if (!again.ok) {
+          if (again.executed === "no") state.clear();
+          return failed(again, "opened the lane");
+        }
+        state.clear();
+        return this.#opened(node, again.result, title, engine, resolved);
+      }
       if (!out.ok) {
         if (out.executed === "no") state.clear();
         return failed(out, "opened the lane");
@@ -197,6 +228,14 @@ export class SessionCommands {
     }
     state.clear();
     return refused(409, "conflict", "Every title for this lane is taken. Name it differently.");
+  }
+
+  // The owner's name wins. Otherwise the login on this node with the most room, and none when no login can work.
+  #laneAccount(body: Record<string, unknown>, engine: "claude" | "pty", node: string, now: number): string | null {
+    if (engine !== "claude") return null;
+    const named = body.account;
+    if (typeof named === "string" && named.length > 0) return named;
+    return nextLaneAccount(this.#accounts(), node, now);
   }
 
   // A retry of a create in doubt (round 08): to the node the first try went to, with its arguments and key, and to no

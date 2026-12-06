@@ -7,7 +7,7 @@ import { createConnection, type Socket } from "node:net";
 import { basename, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { deniedBy, denyConfigFromEnv, denyRoots, resolvedRoots } from "@morndo/node-ops";
-import { formatSessionLaneId, LIMITS, OP_RESULTS, parseBody, SESSION_EVENT_AT, sessionTitle, type AgentMessage, type ClaudeReadiness, type FleetMessage, type Health, type OpArgs, type OpResult, type SessionSummary } from "@morndo/protocol";
+import { formatSessionLaneId, LIMITS, OP_RESULTS, parseBody, SESSION_ACCOUNT, SESSION_EVENT_AT, sessionTitle, type AgentMessage, type ClaudeReadiness, type FleetMessage, type Health, type OpArgs, type OpResult, type SessionSummary } from "@morndo/protocol";
 import type { Spool } from "../relay/spool.ts";
 import { effect, fail, ok, read, type EffectContext, type Failure, type OpTable, type Outcome, type Settled } from "../ops/executor.ts";
 
@@ -819,7 +819,7 @@ export class SessionDaemon {
     if (named !== null && "code" in named) return fail(named.code, named.message);
     let env: { CLAUDE_CONFIG_DIR: string } | undefined;
     if (a.account !== undefined) {
-      if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(a.account)) return fail("bad_args", "no such account on this node");
+      if (!SESSION_ACCOUNT.test(a.account)) return fail("bad_args", "no such account on this node");
       if (a.account !== "main") {
         const dir = join(this.#home, ".claude-accounts", a.account);
         if (!realDir(dir)) return fail("bad_args", "no such account on this node");

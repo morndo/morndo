@@ -210,6 +210,26 @@ export class UsageService {
     return { accounts, at: now, notices: this.#store.usageNotices(NOTICE_KEEP) };
   }
 
+  // A 5-hour or week window the usage view has dropped because its reset has passed. The last reading still holds
+  // it. A new lane counts that window as fresh until a later reading replaces it. The view itself stays dropped.
+  passedWindows(account: string): { fiveHour: UsageWindow | null; sevenDay: UsageWindow | null } {
+    const now = this.#now();
+    const pick = (id: "five_hour" | "seven_day"): UsageWindow | null => {
+      let best: { at: number; window: UsageWindow } | null = null;
+      for (const row of this.#store.usageSourcesOf(account)) {
+        if (sourceState(row.body.health, now) === "unavailable") continue;
+        const reading = row.body.reading;
+        if (reading === null) continue;
+        const win = reading.windows.find(window => window.id === id);
+        if (win?.usedPercent == null || win.resetsAt == null || win.resetsAt > now) continue;
+        if (best !== null && reading.capturedAt <= best.at) continue;
+        best = { at: reading.capturedAt, window: { usedPercentage: win.usedPercent, resetsAt: win.resetsAt } };
+      }
+      return best?.window ?? null;
+    };
+    return { fiveHour: pick("five_hour"), sevenDay: pick("seven_day") };
+  }
+
   // An account only sources speak of: no status line ever reported, so no windows of its own — its readings are its card.
   #skeleton(account: string, rows: readonly UsageSourceRow[]): AccountUsage {
     let reportedAt = 0;

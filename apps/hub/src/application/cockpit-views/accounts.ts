@@ -3,6 +3,7 @@ import type { AccountUsage, LaneRecord, UsageSource, UsageWindow } from "@morndo
 import type { AccountsView as NodeAccounts } from "@morndo/protocol";
 import { DEFAULT_ACCOUNT, targetKey } from "@morndo/domain";
 import { stamp } from "./common.ts";
+import { nextLaneAccount, nextLaneNote } from "./rotation.ts";
 
 const KINDS: readonly AccountKind[] = ["claude", "codex", "cursor", "mistral", "apiKey"];
 const PROVIDERS = { claude: "Anthropic", codex: "OpenAI", cursor: "Cursor", mistral: "Mistral" } as const;
@@ -38,6 +39,29 @@ function usageKind(usage: AccountUsage, line: StatusLineUsage | undefined): Acco
   return kind ?? undefined;
 }
 
+type PassedWindows = { fiveHour: UsageWindow | null; sevenDay: UsageWindow | null };
+
+// The usage view drops a window once its reset has passed. Ranking still needs that last reading, on a copy, so the
+// accounts page keeps showing the window as gone.
+function withPassedWindows(accounts: readonly AccountItem[], now: number, passed?: (account: string) => PassedWindows): AccountItem[] {
+  if (!passed) return accounts.slice();
+  return accounts.map(account => {
+    if (account.kind !== "claude") return account;
+    const extra: Meter[] = [];
+    const take = (what: string, window: UsageWindow | null) => {
+      if (!window || window.resetsAt === null || window.resetsAt > now) return;
+      if (account.meters.some(meter => meter.what === what) || extra.some(meter => meter.what === what)) return;
+      extra.push(meter(what, window));
+    };
+    for (const name of usageNames(account.kind, account.name)) {
+      const windows = passed(name);
+      take("5 hours", windows.fiveHour);
+      take("Week", windows.sevenDay);
+    }
+    return extra.length === 0 ? account : { ...account, meters: [...account.meters, ...extra] };
+  });
+}
+
 function usageMeters(usage: AccountUsage | undefined): Meter[] {
   if (!usage) return [];
   const meters: Meter[] = [];
@@ -66,7 +90,8 @@ export function accountViews(input: {
   statusLineUsage: (account: string) => StatusLineUsage | undefined;
   laneRecords: readonly LaneRecord[];
   lanes: readonly LiveLane[];
-}): { accounts: AccountsView; usage: UsageView } {
+  passedWindows?: (account: string) => PassedWindows;
+}): { accounts: AccountsView; usage: UsageView; laneAccounts: readonly AccountItem[] } {
   const usageByKind = new Map<AccountKind, Map<string, AccountUsage>>();
   for (const usage of input.usage) {
     const kind = usageKind(usage, input.statusLineUsage(usage.account));
@@ -170,6 +195,12 @@ export function accountViews(input: {
 
   const subscriptions: UsageAccount[] = [];
   const keys: UsageAccount[] = [];
+  const forLanes = withPassedWindows(accounts, input.now, input.passedWindows);
+  const nextByNode = new Map<string, string | null>();
+  for (const account of forLanes) {
+    if (account.kind !== "claude" || nextByNode.has(account.node)) continue;
+    nextByNode.set(account.node, nextLaneAccount(forLanes, account.node, input.now));
+  }
   const available = accounts.filter(account => account.state === "signedIn" || account.state === "limit");
   const keyLabels = new Map<string, number>();
   for (const account of available) {
@@ -187,7 +218,13 @@ export function accountViews(input: {
         else item.note = suffix;
       }
       keys.push(item);
-    } else subscriptions.push(item);
+    } else {
+      // The login a new lane on this node would get. Its own note, when it has one, stays after that sentence.
+      if (account.kind === "claude" && nextByNode.get(account.node) === account.name) {
+        item.note = nextLaneNote(account.node, item.note);
+      }
+      subscriptions.push(item);
+    }
   }
   const codexLogins = new Set(accounts.filter(account => account.kind === "codex").map(account => account.name));
   for (const [name, usage] of usageByKind.get("codex") ?? []) {
@@ -200,7 +237,7 @@ export function accountViews(input: {
   }
   const at = stamp(input.now);
   const missing = KINDS.filter(kind => !added.has(kind));
-  return { accounts: { at, accounts }, usage: { at, subscriptions, keys, missing } };
+  return { accounts: { at, accounts }, usage: { at, subscriptions, keys, missing }, laneAccounts: forLanes };
 }
 
 // One invalidation covers all changes within the interval. Use a monotonic clock so wall clock adjustments
