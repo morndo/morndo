@@ -72,9 +72,13 @@ const HOSTS: Record<SignInRuntime, (host: string) => boolean> = {
 
 // https, a host of letters, digits, dots and dashes (so no user info, no other scheme), an optional port, then the path.
 const HTTPS = /^https:\/\/([A-Za-z0-9.-]{1,253})(?::\d{1,5})?(?:[/?#]|$)/;
-export function linkAllowed(runtime: SignInRuntime, link: string): boolean {
+export function linkAllowed(runtime: SignInRuntime | "codex", link: string): boolean {
   const m = HTTPS.exec(link);
-  return m !== null && !/\s/.test(link) && HOSTS[runtime](m[1]!.toLowerCase());
+  if (m === null || /\s/.test(link)) return false;
+  const host = m[1]!.toLowerCase();
+  // The device login's own page (`codex login --device-auth` prints https://auth.openai.com/codex/device).
+  if (runtime === "codex") return host === "auth.openai.com";
+  return HOSTS[runtime](host);
 }
 
 export const acceptsCode = (s: SignIn, now: number): boolean =>

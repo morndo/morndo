@@ -67,7 +67,10 @@ export type AccountsView = z.output<typeof AccountsViewSchema>;
 // The fleet operations' arguments and results (registered in fleet.ts).
 export const SignInAccountsArgs = z.strictObject({ runtime: AccountRuntimeSchema });
 export const SignInAccountsResult = z.strictObject({ accounts: accountRows });
-export const SignInStartArgs = z.strictObject({ id: signinId(), runtime: SignInRuntimeSchema, account: account(), create: z.boolean() });
+// The node's start op also runs the ChatGPT device login. The app's start body stays on SIGNIN_RUNTIMES, so that login
+// is never a sign-in card and a cockpit command cannot ask the node to create a home by itself.
+const DeviceLoginRuntime = z.enum(["claude", "cursor", "codex"]);
+export const SignInStartArgs = z.strictObject({ id: signinId(), runtime: DeviceLoginRuntime, account: account(), create: z.boolean() });
 export const SignInStartResult = z.strictObject({
   link: words(2048), userCode: z.nullable(words(64)), needsCode: z.boolean(), recipient: z.nullable(words(200)), expiresAt: when(),
 });

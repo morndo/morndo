@@ -1,11 +1,11 @@
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { SIGNIN_ACCOUNT, type SignInRuntime } from "@morndo/domain";
+import { SIGNIN_ACCOUNT } from "@morndo/domain";
 import { tmuxArgv } from "@morndo/node-ops";
 
 
-export type CreatedHomeRecord = { runtime: SignInRuntime; account: string };
+export type CreatedHomeRecord = { runtime: "claude" | "codex"; account: string };
 
 const filePath = (stateDir: string) => join(stateDir, "signin-created-homes.json");
 
@@ -14,12 +14,14 @@ function readRecords(stateDir: string): CreatedHomeRecord[] {
     const raw = readFileSync(filePath(stateDir), "utf8");
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter((r): r is CreatedHomeRecord =>
-      r !== null && typeof r === "object"
-      && (r as CreatedHomeRecord).runtime === "claude"
-      && typeof (r as CreatedHomeRecord).account === "string"
-      && SIGNIN_ACCOUNT.test((r as CreatedHomeRecord).account)
-      && (r as CreatedHomeRecord).account !== "main");
+    return parsed.filter((r): r is CreatedHomeRecord => {
+      if (r === null || typeof r !== "object") return false;
+      const row = r as CreatedHomeRecord;
+      return (row.runtime === "claude" || row.runtime === "codex")
+        && typeof row.account === "string"
+        && SIGNIN_ACCOUNT.test(row.account)
+        && row.account !== "main";
+    });
   } catch { return []; }
 }
 
@@ -36,13 +38,15 @@ export function recordSignInCreatedHome(stateDir: string, row: CreatedHomeRecord
   writeRecords(stateDir, rows);
 }
 
-function maybeRemoveClaudeHome(agentHome: string, account: string): void {
-  if (!SIGNIN_ACCOUNT.test(account) || account === "main") return;
-  const dir = join(agentHome, ".claude-accounts", account);
+function maybeRemoveRecordedHome(agentHome: string, row: CreatedHomeRecord): void {
+  if (!SIGNIN_ACCOUNT.test(row.account) || row.account === "main") return;
+  const root = row.runtime === "codex" ? ".codex-accounts" : ".claude-accounts";
+  const kept = row.runtime === "codex" ? "auth.json" : ".credentials.json";
+  const dir = join(agentHome, root, row.account);
   try {
     const st = lstatSync(dir);
     if (st.isSymbolicLink() || !st.isDirectory()) return;
-    if (existsSync(join(dir, ".credentials.json"))) return;
+    if (existsSync(join(dir, kept))) return;
     rmSync(dir, { recursive: true, force: true });
   } catch { /* leave alone */ }
 }
@@ -54,7 +58,7 @@ export function reconcileSignInLeftovers(o: { stateDir: string; agentHome: strin
   // A cleanup at start never stops the agent: whatever it cannot do now waits for the next start.
   try {
     for (const row of readRecords(o.stateDir)) {
-      if (row.runtime === "claude") maybeRemoveClaudeHome(o.agentHome, row.account);
+      maybeRemoveRecordedHome(o.agentHome, row);
     }
     writeRecords(o.stateDir, []);
   } catch { /* left for the next start */ }
