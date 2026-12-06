@@ -115,6 +115,7 @@ private struct UsageMeterRow: View {
                 Text(reset)
                     .font(Fonts.sans(Tokens.FontSize.fsXs))
                     .foregroundStyle(UsageTone.note(pressure))
+                    .accessibilityLabel(reset)
                     .accessibilityIdentifier("usage.meter.reset")
             }
             if let note = UsageWords.meterNote(meter) {
