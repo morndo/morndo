@@ -625,8 +625,8 @@ private struct AccountRow: View {
             .menuIndicator(.hidden)
             .accessibilityLabel("Account \(name)")
             .accessibilityIdentifier("sidebar.account")
-            Button { model.navigate(to: .elsewhere(kind: "usage", id: nil)) } label: { IconView(name: "usage") }
-                .buttonStyle(SidebarIconButtonStyle(ink: ink))
+            Button { model.navigate(to: .usage) } label: { IconView(name: "usage") }
+                .buttonStyle(SidebarIconButtonStyle(ink: ink, active: model.page == .usage))
                 .help("Usage")
                 .accessibilityLabel("Usage")
                 .accessibilityIdentifier("sidebar.usage")

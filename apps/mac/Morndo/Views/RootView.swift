@@ -555,6 +555,8 @@ struct PageContent: View {
             case .drafts: DraftsPage(model: model)
             case .skills: SkillsPage(model: model)
             case .settings: SettingsPage(model: model)
+            case .usage: UsagePage(model: model)
+            case .accounts: AccountsPage(model: model)
             default: ElsewherePage(model: model)
             }
         }
