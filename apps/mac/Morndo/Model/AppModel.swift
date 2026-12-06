@@ -38,6 +38,8 @@ final class AppModel {
     /// Reduce Transparency and Increase Contrast, read from the system and followed while the app runs.
     let display: DisplayOptionsWatcher
     private let store: any SettingsStore
+    /// The defaults the install id and the API-key pins share. Nil for a memory store.
+    var deviceDomain: UserDefaults? { store.deviceDomain }
     private let makeHub: (HubEndpoint) -> any Hub
     /// This Mac's sign-in to each hub (sign-in part B).
     let auth: SignInModel

@@ -84,6 +84,8 @@ protocol SettingsStore: AnyObject {
     func set(_ value: String?, for key: StoreKey)
     /// Forgets the window, the sidebar and the module (`--reset-state`); the hub addresses stay.
     func reset()
+    /// The defaults this store writes, where this Mac's device data lives. Nil for a memory store.
+    var deviceDomain: UserDefaults? { get }
 }
 
 final class MemoryStore: SettingsStore {
@@ -93,6 +95,7 @@ final class MemoryStore: SettingsStore {
     func set(_ value: Double, for key: StoreKey) { values[key] = value }
     func set(_ value: String?, for key: StoreKey) { values[key] = value }
     func reset() { for key in StoreKey.resettable { values[key] = nil } }
+    var deviceDomain: UserDefaults? { nil }
 }
 
 final class DefaultsStore: SettingsStore, @unchecked Sendable {
@@ -114,4 +117,5 @@ final class DefaultsStore: SettingsStore, @unchecked Sendable {
     func reset() {
         for key in StoreKey.resettable { defaults.removeObject(forKey: name(key)) }
     }
+    var deviceDomain: UserDefaults? { defaults }
 }
