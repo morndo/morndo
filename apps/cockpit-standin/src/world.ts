@@ -598,6 +598,9 @@ export class World {
       case "account.signIn.start": return this.startCliSignIn(command, viewer);
       case "account.signIn.code": return this.codeCliSignIn(command, viewer);
       case "account.signIn.cancel": return this.cancelCliSignIn(command, viewer);
+      case "account.apiKey.transport":
+      case "account.apiKey.transfer":
+        throw new Problem("badRequest", "The stand-in does not carry an API key.");
       case "module.switch": this.requireOwner(viewer); return done([{ type: "module.changed", moduleId: command.moduleId }]);
       case "handover.confirm": return this.confirm(command.laneId, viewer);
     }

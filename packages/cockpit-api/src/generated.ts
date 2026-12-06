@@ -616,6 +616,21 @@ export type Command =
     }
   | {
       /**
+       * The node whose key-transport key is read.
+       */
+      node: string;
+      type: "account.apiKey.transport";
+    }
+  | {
+      /**
+       * The node the sealed transfer is for.
+       */
+      node: string;
+      transfer: ApiKeyTransfer1;
+      type: "account.apiKey.transfer";
+    }
+  | {
+      /**
        * Identifier of the associated module.
        */
       moduleId: "gtm" | "dev";
@@ -2728,6 +2743,46 @@ export interface SignInTarget {
   runtime: string;
 }
 /**
+ * The seal, plus the transfer id in the clear so the fleet can bind its approval to this transfer.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "ApiKeyTransfer".
+ */
+export interface ApiKeyTransfer {
+  /**
+   * Base64 of the ciphertext. The key text is only inside it.
+   */
+  ciphertext: string;
+  /**
+   * Base64 of the context the seal was made under.
+   */
+  context: string;
+  /**
+   * Base64 of the encapsulation.
+   */
+  enc: string;
+  /**
+   * `kt-` and up to 64 unreserved characters.
+   */
+  id: string;
+  /**
+   * Base64 of the Mac's ML-DSA public key.
+   */
+  mldsaPublic: string;
+  /**
+   * Base64 of the ML-DSA signature.
+   */
+  mldsaSignature: string;
+  /**
+   * Base64 of the Mac's P-256 public key.
+   */
+  p256Public: string;
+  /**
+   * Base64 of the P-256 signature.
+   */
+  p256Signature: string;
+}
+/**
  * A started link sign-in: what the Mac shows, and the secret it keeps to collect the answer.
  *
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
@@ -4165,6 +4220,43 @@ export interface AccessGrantInput1 {
    * Allowed stage names when the scope is stage-based.
    */
   stages?: string[];
+}
+/**
+ * The seal, and the transfer id in the clear.
+ */
+export interface ApiKeyTransfer1 {
+  /**
+   * Base64 of the ciphertext. The key text is only inside it.
+   */
+  ciphertext: string;
+  /**
+   * Base64 of the context the seal was made under.
+   */
+  context: string;
+  /**
+   * Base64 of the encapsulation.
+   */
+  enc: string;
+  /**
+   * `kt-` and up to 64 unreserved characters.
+   */
+  id: string;
+  /**
+   * Base64 of the Mac's ML-DSA public key.
+   */
+  mldsaPublic: string;
+  /**
+   * Base64 of the ML-DSA signature.
+   */
+  mldsaSignature: string;
+  /**
+   * Base64 of the Mac's P-256 public key.
+   */
+  p256Public: string;
+  /**
+   * Base64 of the P-256 signature.
+   */
+  p256Signature: string;
 }
 /**
  * Context supplied by a composer when sending a message.

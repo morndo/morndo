@@ -4,6 +4,7 @@
 //! sees the same keys. Commands are the exception: a field the caller may leave out is an `Option`
 //! with `#[serde(default)]`.
 
+mod api_key;
 pub mod access;
 pub mod accounts;
 pub mod actor;

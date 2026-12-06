@@ -404,6 +404,26 @@ extension Cockpit {
         var title: String
     }
 
+    /// The seal, plus the transfer id in the clear so the fleet can bind its approval to this transfer.
+    struct ApiKeyTransfer: Codable, Hashable, Sendable {
+        /// `kt-` and up to 64 unreserved characters.
+        var id: String
+        /// Base64 of the ciphertext. The key text is only inside it.
+        var ciphertext: String
+        /// Base64 of the context the seal was made under.
+        var context: String
+        /// Base64 of the encapsulation.
+        var enc: String
+        /// Base64 of the Mac's ML-DSA public key.
+        var mldsaPublic: String
+        /// Base64 of the ML-DSA signature.
+        var mldsaSignature: String
+        /// Base64 of the Mac's P-256 public key.
+        var p256Public: String
+        /// Base64 of the P-256 signature.
+        var p256Signature: String
+    }
+
     /// A started link sign-in: what the Mac shows, and the secret it keeps to collect the answer.
     struct AppLink: Codable, Hashable, Sendable {
         /// Six digits the person sees on both screens, to know the link they approve is this Mac's.
@@ -1118,6 +1138,18 @@ extension Cockpit {
     struct CommandAccountSignInCancel: Codable, Hashable, Sendable {
         var signInId: SignInId
     }
+    /// Read one node's key-transport public key and fingerprint (ADR-0052).
+    struct CommandAccountApiKeyTransport: Codable, Hashable, Sendable {
+        /// The node whose key-transport key is read.
+        var node: String
+    }
+    /// Carry one sealed API key to a node (ADR-0052). The hub does not open the seal.
+    struct CommandAccountApiKeyTransfer: Codable, Hashable, Sendable {
+        /// The node the sealed transfer is for.
+        var node: String
+        /// The seal, and the transfer id in the clear.
+        var transfer: ApiKeyTransfer
+    }
     struct CommandModuleSwitch: Codable, Hashable, Sendable {
         /// Identifier of the associated module.
         var moduleId: KnownModuleId
@@ -1172,6 +1204,8 @@ extension Cockpit {
         case accountSignInStart(CommandAccountSignInStart)
         case accountSignInCode(CommandAccountSignInCode)
         case accountSignInCancel(CommandAccountSignInCancel)
+        case accountApiKeyTransport(CommandAccountApiKeyTransport)
+        case accountApiKeyTransfer(CommandAccountApiKeyTransfer)
         case moduleSwitch(CommandModuleSwitch)
         case handoverConfirm(CommandHandoverConfirm)
         case recentVisit(CommandRecentVisit)
@@ -1221,6 +1255,8 @@ extension Cockpit {
             case "account.signIn.start": self = .accountSignInStart(try CommandAccountSignInStart(from: decoder))
             case "account.signIn.code": self = .accountSignInCode(try CommandAccountSignInCode(from: decoder))
             case "account.signIn.cancel": self = .accountSignInCancel(try CommandAccountSignInCancel(from: decoder))
+            case "account.apiKey.transport": self = .accountApiKeyTransport(try CommandAccountApiKeyTransport(from: decoder))
+            case "account.apiKey.transfer": self = .accountApiKeyTransfer(try CommandAccountApiKeyTransfer(from: decoder))
             case "module.switch": self = .moduleSwitch(try CommandModuleSwitch(from: decoder))
             case "handover.confirm": self = .handoverConfirm(try CommandHandoverConfirm(from: decoder))
             case "recent.visit": self = .recentVisit(try CommandRecentVisit(from: decoder))
@@ -1350,6 +1386,12 @@ extension Cockpit {
                 try value.encode(to: encoder)
             case .accountSignInCancel(let value):
                 try container.encode("account.signIn.cancel", forKey: .tag)
+                try value.encode(to: encoder)
+            case .accountApiKeyTransport(let value):
+                try container.encode("account.apiKey.transport", forKey: .tag)
+                try value.encode(to: encoder)
+            case .accountApiKeyTransfer(let value):
+                try container.encode("account.apiKey.transfer", forKey: .tag)
                 try value.encode(to: encoder)
             case .moduleSwitch(let value):
                 try container.encode("module.switch", forKey: .tag)
