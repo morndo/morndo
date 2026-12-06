@@ -1,0 +1,178 @@
+import XCTest
+
+final class AccountsUsageTests: XCTestCase {
+    override func setUp() { continueAfterFailure = false }
+    override func tearDown() async throws { await MainActor.run { quitTheApp() } }
+
+    @MainActor func testUsageListsSubscriptionsAndKeysApartWithTheirMeters() async throws {
+        let app = try await launch()
+        openUsage(app)
+        waitExists(app.el("usage.page"))
+
+        let subscriptions = app.el("usage.subscriptions")
+        let keys = app.el("usage.keys")
+        waitText(subscriptions, contains: "Subscriptions")
+        waitText(keys, contains: "API keys")
+
+        let claude = child("usage.account.Claude Max", in: subscriptions)
+        waitExists(text("Claude Max", in: claude))
+        waitExists(text("6 lanes", in: claude))
+        waitExists(text("Close", in: claude))
+        expectMeter(in: claude, index: 0, what: "5 hours", used: "86%", resetAt: "2026-11-16T14:20:00+01:00")
+        expectMeter(in: claude, index: 1, what: "Week", used: "41%", resetAt: "2026-11-16T17:00:00+01:00")
+
+        let cursor = child("usage.account.Cursor Pro", in: subscriptions)
+        let requests = child("usage.meter.0", in: cursor)
+        waitExists(text("Requests this month", in: requests))
+        waitText(text("312", in: requests), contains: "500")
+
+        let key = child("usage.account.Anthropic API", in: keys)
+        waitExists(text("Anthropic API", in: key))
+        waitExists(text("Standing by", in: key))
+        let spend = child("usage.meter.0", in: key)
+        waitExists(text("This month", in: spend))
+        let budget = text("96", in: spend)
+        waitText(budget, contains: "150")
+        XCTAssertTrue(budget.label.contains("€") || budget.label.contains("EUR"), "the budget shows its currency")
+        XCTAssertFalse(child("usage.account.Anthropic API", in: subscriptions).exists)
+        XCTAssertFalse(child("usage.account.Claude Max", in: keys).exists)
+
+        let missing = app.el("usage.missing")
+        waitText(missing, contains: "ChatGPT Codex")
+        waitText(missing, contains: "Mistral")
+        for name in ["ChatGPT Codex", "Mistral"] {
+            XCTAssertEqual(missing.label.components(separatedBy: name).count, 2, "\(name) is named once")
+        }
+    }
+
+    @MainActor func testManageAccountsOpensKindGroupsWithEmailPlanAndState() async throws {
+        let app = try await launch()
+        openUsage(app)
+        let manage = app.buttons["usage.manageAccounts"]
+        waitText(manage, contains: "Manage accounts")
+        click(manage, in: app)
+        waitExists(app.el("accounts.page"))
+
+        let claude = app.el("accounts.group.claude")
+        let cursor = app.el("accounts.group.cursor")
+        let keys = app.el("accounts.group.apiKey")
+        waitText(claude, contains: "Claude plans")
+        waitText(cursor, contains: "Cursor")
+        waitText(keys, contains: "API keys")
+
+        let paper = row("finch-bay/claude/paper-kite", in: claude)
+        for value in ["paper-kite", "finch-bay", "kite@example.com", "Max", "Signed in", "6 lanes"] {
+            waitExists(text(value, in: paper))
+        }
+        waitExists(text("Signed out", in: row("kite-bay/claude/field-kit", in: claude)))
+        waitExists(text("Retired", in: row("kite-bay/claude/archive-kit", in: claude)))
+        waitExists(text("quill@example.com", in: row("kite-bay/cursor/quill-kit", in: cursor)))
+        waitExists(text("At its limit", in: row("kite-bay/apiKey/quill-budget", in: keys)))
+    }
+
+    @MainActor func testSignedOutAccountOffersSignInForItsLoginAndNode() async throws {
+        let app = try await launch()
+        openAccountsFromSettings(app)
+
+        let field = row("kite-bay/claude/field-kit", in: app.el("accounts.group.claude"))
+        waitExists(text("Signed out", in: field))
+        let signIn = field.buttons["accounts.signIn"]
+        waitText(signIn, contains: "Sign in")
+        click(signIn, in: app)
+
+        waitExists(app.el("clisignin.sheet"))
+        waitText(app.el("clisignin.target"), contains: "Claude field-kit on kite-bay")
+    }
+
+    @MainActor func testBothLoginsNameTheOtherLoginOfTheirSubscription() async throws {
+        let app = try await launch()
+        openAccountsFromSettings(app)
+
+        let group = app.el("accounts.group.claude")
+        let paper = row("finch-bay/claude/paper-kite", in: group)
+        let spare = row("kite-bay/claude/spare-kite", in: group)
+        let paperSameAs = child("accounts.sameAs", in: paper)
+        let spareSameAs = child("accounts.sameAs", in: spare)
+        waitText(paperSameAs, contains: "Same")
+        waitText(paperSameAs, contains: "spare-kite")
+        waitText(paperSameAs, contains: "kite-bay")
+        waitText(spareSameAs, contains: "Same")
+        waitText(spareSameAs, contains: "paper-kite")
+        waitText(spareSameAs, contains: "finch-bay")
+    }
+
+    @MainActor private func launch() async throws -> XCUIApplication {
+        let dev = try await Pool.fresh("dev")
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "--hub-url-dev", dev.absoluteString, "--window-size", "1440x900", "--reset-state",
+            "--defaults-suite", "com.morndo.Morndo.ui-tests",
+        ]
+        app.launchInForeground()
+        return app
+    }
+
+    @MainActor private func openUsage(_ app: XCUIApplication) {
+        let usage = app.buttons["sidebar.usage"]
+        waitExists(usage, timeout: 20)
+        usage.click()
+    }
+
+    @MainActor private func openAccountsFromSettings(_ app: XCUIApplication) {
+        let settings = app.el("sidebar.settings")
+        waitExists(settings, timeout: 20)
+        settings.click()
+        waitExists(app.el("settings.page"))
+        let accounts = app.buttons["settings.accounts"]
+        waitText(accounts, contains: "Accounts")
+        click(accounts, in: app)
+        waitExists(app.el("accounts.page"))
+    }
+
+    @MainActor private func child(_ id: String, in parent: XCUIElement) -> XCUIElement {
+        parent.descendants(matching: .any).matching(identifier: id).firstMatch
+    }
+
+    @MainActor private func row(_ id: String, in group: XCUIElement) -> XCUIElement {
+        child("accounts.row.\(id)", in: group)
+    }
+
+    @MainActor private func text(_ words: String, in element: XCUIElement) -> XCUIElement {
+        element.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", words)).firstMatch
+    }
+
+    @MainActor private func click(_ button: XCUIElement, in app: XCUIApplication) {
+        let page = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.6))
+        for _ in 0..<12 {
+            if button.isHittable { break }
+            page.scroll(byDeltaX: 0, deltaY: -180)
+        }
+        XCTAssertTrue(button.isHittable, "expected \(button.identifier) to be clickable")
+        button.click()
+    }
+
+    @MainActor private func expectMeter(in account: XCUIElement, index: Int, what: String, used: String, resetAt: String) {
+        let meter = child("usage.meter.\(index)", in: account)
+        waitExists(text(what, in: meter))
+        waitExists(text(used, in: meter))
+
+        let reset = child("usage.meter.reset", in: meter)
+        waitExists(reset)
+        guard let date = ISO8601DateFormatter().date(from: resetAt) else {
+            XCTFail("invalid fixture reset \(resetAt)")
+            return
+        }
+        let clock = DateFormatter()
+        clock.locale = Locale(identifier: "en_US_POSIX")
+        let timeZone = TimeZone.current
+        let demoZone = TimeZone(secondsFromGMT: 3600)!
+        let times = [timeZone, demoZone].flatMap { zone in
+            clock.timeZone = zone
+            return ["HH:mm", "h:mm"].map { format in
+                clock.dateFormat = format
+                return clock.string(from: date)
+            }
+        }
+        XCTAssertTrue(times.contains { reset.label.contains($0) }, "expected \(what) to show its reset time, got \(reset.label)")
+    }
+}

@@ -1,6 +1,6 @@
 import { once } from "node:events";
 import { request } from "node:http";
-import { loadFixtures, type AccessView, type DraftsView, type SearchView, type BriefView, type Command, type CommandResult, type DecisionView, type FeedEvent, type HistoryPage, type LaneView, type ModelsView, type PullsView, type RecentView, type SidebarView, type ThreadView, type TopicView, type UsageView, type WorkspaceView } from "@morndo/cockpit-api";
+import { loadFixtures, type AccessView, type AccountsView, type DraftsView, type SearchView, type BriefView, type Command, type CommandResult, type DecisionView, type FeedEvent, type HistoryPage, type LaneView, type ModelsView, type PullsView, type RecentView, type SidebarView, type ThreadView, type TopicView, type UsageView, type WorkspaceView } from "@morndo/cockpit-api";
 import { expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { Idempotency } from "../src/idempotency.ts";
@@ -420,6 +420,38 @@ it("enforces local HTTP origins and bounded HTTPS links, and stores demo uploads
     expect((await fetch(file.url + "?as=lea-brandt")).status).toBe(404);
     const result = await act(url, { type: "lane.file", text: "Read this plan", attachment: file, topicId: "content" });
     expect((await read<LaneView>(url, `/lanes/${result.laneId}`)).attachment).toEqual(file);
+  });
+});
+
+it("serves the development account logins and their usage together", async () => {
+  await withCockpit("dev", async (url, setClock) => {
+    const accounts = await read<AccountsView>(url, "/accounts");
+    const usage = await read<UsageView>(url, "/usage");
+    expect(accounts.at).toBe(usage.at);
+    expect(accounts.accounts).toHaveLength(usage.subscriptions.length + usage.keys.length);
+    const paper = accounts.accounts.find(row => row.id === "finch-bay/claude/paper-kite");
+    const spare = accounts.accounts.find(row => row.id === "kite-bay/claude/spare-kite");
+    expect(paper).toMatchObject({
+      email: "kite@example.com", org: "Paper Workshop", plan: "Max", state: "signedIn",
+      sameAs: ["kite-bay/claude/spare-kite"],
+    });
+    expect(spare).toMatchObject({
+      email: "kite@example.com", org: "Paper Workshop", plan: "Max", state: "signedIn",
+      sameAs: ["finch-bay/claude/paper-kite"],
+    });
+    expect(accounts.accounts.find(row => row.id === "kite-bay/claude/field-kit")?.state).toBe("signedOut");
+    expect(paper?.lanes).toBe(usage.subscriptions.find(row => row.name === "Claude Max")?.lanes);
+    expect(paper?.meters).toEqual(usage.subscriptions.find(row => row.name === "Claude Max")?.meters);
+    expect(accounts.accounts.find(row => row.id === "finch-bay/apiKey/spare-budget")?.meters)
+      .toEqual(usage.keys.find(row => row.name === "Anthropic API")?.meters);
+    expect(usage.missing).toEqual(["codex", "mistral"]);
+
+    setClock("2026-11-16T15:00:00+01:00");
+    const laterAccounts = await read<AccountsView>(url, "/accounts");
+    const laterUsage = await read<UsageView>(url, "/usage");
+    const laterMeter = laterAccounts.accounts.find(row => row.id === paper?.id)?.meters[0];
+    expect(laterMeter).toMatchObject({ used: 0, resetsAt: null });
+    expect(laterMeter).toEqual(laterUsage.subscriptions.find(row => row.name === "Claude Max")?.meters[0]);
   });
 });
 

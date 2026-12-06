@@ -12,6 +12,7 @@ import type {
   InvitationLink, TopicView, UsageView, WorkspaceView,
 } from "@morndo/cockpit-api";
 import { artwork } from "./artwork.ts";
+import { accountFixture } from "./account-fixtures.ts";
 import { measuredNumber, readGoalRequest, type GoalAsk, type TopicFact } from "./goal-ask.ts";
 import { done, type Effect, type Outcome } from "./model.ts";
 import { beforeOvernight, overnightHistory } from "./overnight.ts";
@@ -450,6 +451,7 @@ export class World {
         return { ...this.workspace, me: this.withInvitations(viewer), workspace: { ...this.workspace.workspace, theme: prefs.theme }, chatMode: prefs.chatMode, layout: prefs.layout };
       }
       case "SidebarView": return this.sidebar(viewer);
+      case "AccountsView": this.requireOwner(viewer); return accountFixture(this.usage);
       case "UsageView": this.requireOwner(viewer); return this.usage;
       case "BriefView": return this.brief(viewer);
       case "Artwork": return artwork(Number(query.get("index") ?? this.briefBase.artwork.index));

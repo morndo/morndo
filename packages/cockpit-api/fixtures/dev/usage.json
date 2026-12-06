@@ -28,30 +28,46 @@
       "failsOverTo": "Anthropic API"
     },
     {
-      "name": "ChatGPT Pro · Codex",
-      "lanes": 3,
+      "name": "Claude Archive",
+      "lanes": 0,
+      "note": null,
+      "meters": [],
+      "state": "standingBy",
+      "failsOverTo": null
+    },
+    {
+      "name": "Claude Field",
+      "lanes": 0,
+      "note": null,
+      "meters": [],
+      "state": "standingBy",
+      "failsOverTo": null
+    },
+    {
+      "name": "Claude Max spare",
+      "lanes": 0,
       "note": null,
       "meters": [
         {
           "what": "5 hours",
-          "used": 0.18,
+          "used": 0.86,
           "note": null,
-          "resetsAt": "2026-11-16T12:05:00+01:00",
+          "resetsAt": "2026-11-16T14:20:00+01:00",
           "spend": null,
           "cap": null,
           "count": null
         },
         {
           "what": "Week",
-          "used": 0.33,
+          "used": 0.41,
           "note": null,
-          "resetsAt": "2026-11-19T17:00:00+01:00",
+          "resetsAt": "2026-11-16T17:00:00+01:00",
           "spend": null,
           "cap": null,
           "count": null
         }
       ],
-      "state": "ok",
+      "state": "near",
       "failsOverTo": null
     },
     {
@@ -108,11 +124,11 @@
       "meters": [
         {
           "what": "This month",
-          "used": 0.71,
+          "used": 1,
           "note": "GPT agents and GPT Image",
           "resetsAt": null,
           "spend": {
-            "amountMinor": 21200,
+            "amountMinor": 30000,
             "currency": "EUR"
           },
           "cap": {
@@ -122,14 +138,13 @@
           "count": null
         }
       ],
-      "state": "ok",
+      "state": "limit",
       "failsOverTo": null
     }
   ],
   "missing": [
-    "Gemini",
-    "Grok",
-    "Seedance"
+    "codex",
+    "mistral"
   ],
   "at": "2026-11-16T08:45:00+01:00"
 }
