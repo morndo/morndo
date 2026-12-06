@@ -4,9 +4,15 @@ import XCTest
 /// read joins the label and the value, as `shown()` in AccountsUsageTests does.
 final class ApiKeySheetUITests: XCTestCase {
     private let sampleKey = "sk-sample-0000aaaa1111"
+    /// Each launch keeps its pins and keys in a defaults suite of its own: `--reset-state` keeps a node's pin, as it
+    /// keeps every other trust the app has recorded, so one test's confirmed node would skip the next test's first add.
+    private var suite = ""
 
     override func setUp() { continueAfterFailure = false }
-    override func tearDown() async throws { await MainActor.run { quitTheApp() } }
+    override func tearDown() async throws {
+        await MainActor.run { quitTheApp() }
+        if !suite.isEmpty { UserDefaults.standard.removePersistentDomain(forName: suite) }
+    }
 
     /// Add account shows both fingerprints and the trust-mac command, and sends only after terms, own account and a cap.
     @MainActor func testAddAccountShowsBothFingerprintsAndTheTrustMacCommandAndSendsOnlyAfterTermsOwnAccountAndACap() async throws {
@@ -114,11 +120,12 @@ final class ApiKeySheetUITests: XCTestCase {
     }
 
     @MainActor private func launch() async throws -> (XCUIApplication, Standin) {
+        suite = "com.morndo.Morndo.ui-tests.api-keys.\(UUID().uuidString.prefix(8).lowercased())"
         let dev = try await Pool.fresh("dev")
         let app = XCUIApplication()
         app.launchArguments = [
             "--hub-url-dev", dev.absoluteString, "--window-size", "1440x900", "--reset-state",
-            "--defaults-suite", "com.morndo.Morndo.ui-tests",
+            "--defaults-suite", suite,
         ]
         app.launchInForeground()
         return (app, Standin(base: dev))
