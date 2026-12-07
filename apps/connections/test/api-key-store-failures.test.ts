@@ -156,3 +156,29 @@ it("undoing a failed pool save keeps a change made meanwhile and drops only the 
   expect(keyRows(home)).toEqual([]);
   expect(vaultFiles(home)).toEqual([]);
 });
+
+it("a failed undo leaves the key and its sealed file, and says the key is on this node but not in the pool", async () => {
+  const home = fresh();
+  const restoreDirectory = failSaveAfter(SqliteStore.prototype, 1);
+  const restorePool = replaceSave(SqliteKeyPoolStore.prototype, () => false);
+  try {
+    const failed = await receiveKey(home);
+    expect(failed.ok).toBe(false);
+    const rows = keyRows(home);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.status).toBe("on");
+    expect(vaultFiles(home)).toHaveLength(1);
+    if (!failed.ok) {
+      expect(failed.words).toContain(rows[0]?.name ?? "");
+      expect(failed.words).toContain("on this node");
+      expect(failed.words).toContain("not in the pool");
+      expect(failed.words).not.toContain("Nothing was kept");
+      expect(failed.words).not.toContain("could not be opened");
+    }
+    const accounts = await keyPoolAccounts(home);
+    expect(accounts).toEqual([expect.objectContaining({ kind: "apiKey", provider: "Anthropic", hint: "1111" })]);
+  } finally {
+    restorePool();
+    restoreDirectory();
+  }
+});
