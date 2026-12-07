@@ -94,6 +94,21 @@ final class AccountsUsageTests: XCTestCase {
         }
     }
 
+    @MainActor func testTheNameFieldSaysWhatTheNameIsFor() async throws {
+        let app = try await launch()
+        openAccountsFromSettings(app)
+        click(app.buttons["accounts.add"], in: app)
+        waitExists(app.el("accounts.add.sheet"))
+        click(app.el("accounts.add.kind.codex"), in: app)
+        click(app.el("accounts.add.node.finch-bay"), in: app)
+
+        let hint = app.el("accounts.add.nameHint")
+        waitText(hint, contains: "Names this login for lanes on finch-bay")
+        waitText(hint, contains: "1–31")
+        waitText(hint, contains: "lowercase letters, digits, dashes or underscores")
+        waitText(hint, contains: "starting with a letter or digit")
+    }
+
     /// A login added from the Mac shows on the Accounts page once it is signed in.
     @MainActor func testALoginAddedFromTheMacShowsOnTheAccountsPageOnceItIsSignedIn() async throws {
         let app = try await launch()

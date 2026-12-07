@@ -164,6 +164,63 @@ it("an account carries its usage windows with their resets and the lanes on it n
   ]);
 });
 
+it("a subscription signed in on two nodes is one row on Usage, with its lanes added, its email and its logins named", async () => {
+  const email = "kite@example.com";
+  const profile: AccountProfile = { email, org: "team", plan: "Maple" };
+  const rig = await start({
+    north: { claude: [row("a1", email, "Maple")] },
+    south: { claude: [row("a3", email, "Maple")] },
+  }, ["builder", "reviewer"], new Map([["a1", profile], ["a3", profile]]));
+  await rig.reportLane("builder", "a1");
+  await rig.reportLane("reviewer", "a1");
+  await rig.reading("a1", [fiveHour(30), week(40)]);
+  now += 60_000;
+  await rig.reading("a3", [fiveHour(45), week(65)], "south");
+
+  const { status, body } = await rig.get("usage");
+  const usage = expectContract<UsageView>("UsageView", status, body);
+  expect(usage.subscriptions).toHaveLength(1);
+  expect(usage.subscriptions[0]).toMatchObject({
+    name: "Anthropic · kite@example.com",
+    lanes: 2,
+    state: "ok",
+    note: "kite@example.com. Signed in as a1 on north and a3 on south. Next for new lanes on north. Next for new lanes on south.",
+  });
+  expect(usage.subscriptions[0]?.meters.map(meter => [meter.what, meter.used])).toEqual([
+    ["5 hours", 0.45], ["Week", 0.65],
+  ]);
+});
+
+it("two logins with one email in different organizations stay two rows on Usage", async () => {
+  const email = "shared@example.com";
+  const rig = await start({
+    north: { claude: [row("a1", email, "Maple")] },
+    south: { claude: [row("a3", email, "Maple")] },
+  }, [], new Map<string, AccountProfile>([
+    ["a1", { email, org: "team", plan: "Maple" }],
+    ["a3", { email, org: "personal", plan: "Maple" }],
+  ]));
+
+  const { status, body } = await rig.get("usage");
+  const usage = expectContract<UsageView>("UsageView", status, body);
+  expect(usage.subscriptions.map(({ name, note }) => ({ name, note }))).toEqual([
+    { name: "Anthropic · a1 (north)", note: `${email}. Next for new lanes on north.` },
+    { name: "Anthropic · a3 (south)", note: `${email}. Next for new lanes on south.` },
+  ]);
+});
+
+it("a login's email is on its Usage row", async () => {
+  const rig = await start({ north: { cursor: [row("main", "editor@example.com", "Birch")] } });
+
+  const { status, body } = await rig.get("usage");
+  const usage = expectContract<UsageView>("UsageView", status, body);
+  expect(usage.subscriptions).toHaveLength(1);
+  expect(usage.subscriptions[0]).toMatchObject({
+    name: "Cursor · main (north)",
+    note: "editor@example.com.",
+  });
+});
+
 it("usage serves subscriptions and API keys apart and names the kinds not added", async () => {
   const rig = await start({ north: {
     claude: [row("steady", "steady@example.com", "Cobalt"), row("close", "close@example.com", "Maple"), row("spent", "spent@example.com", "Juniper")],

@@ -44,6 +44,14 @@ function subscribe(url: string, query = "") {
   return { socket, frames, ready: once(socket, "open") };
 }
 
+it("the sample API keys carry their last four", async () => {
+  await withCockpit("dev", async url => {
+    const accounts = await read<AccountsView>(url, "/accounts");
+    expect(accounts.accounts.find(row => row.id === "finch-bay/apiKey/spare-budget")?.hint).toBe("2222");
+    expect(accounts.accounts.find(row => row.id === "kite-bay/apiKey/quill-budget")?.hint).toBe("3333");
+  });
+});
+
 it("sequences idempotent results and replays by sequence", async () => {
   await withCockpit("gtm", async url => {
     const live = subscribe(url);
