@@ -54,6 +54,33 @@ final class BriefTests: XCTestCase {
         XCTAssertEqual(open.label, "Open")
     }
 
+    /// "Where each topic stands" lists the hub's topics in its order, the worst first, and a row opens its topic.
+    @MainActor func testTheStripListsTopicsWorstFirstAndOpensOne() async throws {
+        let gtm = try await Pool.fresh("gtm")
+        let brief = try await Standin(base: gtm).get("/brief")
+        let topics = try XCTUnwrap(brief["topics"] as? [[String: Any]])
+        let app = launchApp(gtm: gtm)
+        let strip = app.el("brief.topics")
+        waitExists(strip)
+
+        // One snapshot of the strip: asking the window for every row's words took a minute.
+        func rows(_ element: any XCUIElementSnapshot) -> [any XCUIElementSnapshot] {
+            element.identifier.hasPrefix("brief.topic.") ? [element] : element.children.flatMap(rows)
+        }
+        let shown = rows(try strip.snapshot()).sorted { $0.frame.minY < $1.frame.minY }
+        XCTAssertEqual(shown.map(\.identifier), topics.map { "brief.topic.\($0["id"] as? String ?? "?")" }, "the strip keeps the hub's order")
+        for (row, topic) in zip(shown, topics) {
+            for part in ["name", "verdict", "progress"] {
+                let words = try XCTUnwrap(topic[part] as? String)
+                XCTAssertTrue(row.label.contains(words), "\(row.label) says the topic's \(part), \(words)")
+            }
+        }
+
+        let first = try XCTUnwrap(topics.first)
+        app.el("brief.topic.\(try XCTUnwrap(first["id"] as? String))").click()
+        waitText(app.el("topic.page"), contains: try XCTUnwrap(first["name"] as? String))
+    }
+
     /// When everything is decided, the card says so.
     @MainActor func testAllDecided() async throws {
         let gtm = try await Pool.fresh("gtm")

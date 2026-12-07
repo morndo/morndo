@@ -17,6 +17,7 @@ const NO_SPEND = { amountMinor: 0, currency: "EUR" };
 // A lane burns once an open ask has been waiting for more than half an hour.
 const WAIT_MS = 30 * 60_000;
 const OVERNIGHT_CAP = 20;
+const ASKED_MAX = 140;
 const EVENING_HOUR = 18;
 const RANK = { bad: 0, warn: 1, ok: 2, idle: 3 } as const;
 
@@ -42,10 +43,12 @@ export type BriefTopicFact = {
   id: string;
   name: string;
   state: "ok" | "warn" | "bad" | "idle";
-  /** The topic's latest history line, as the history page words it, or "" when the reader has none. */
+  /** The health word the topic page and sidebar show. */
   verdict: string;
   /** The newest history line or lane change, for ordering topics that share a state. */
   activityAt: number;
+  /** Whether this reader may see the topic's lanes; its health still comes from them. */
+  lanesVisible: boolean;
   lanes: BriefLaneFact[];
   lines: BriefLineFact[];
 };
@@ -93,7 +96,7 @@ function topicsOf(topics: readonly BriefTopicFact[]): BriefTopic[] {
     name: topic.name,
     state: topic.state,
     verdict: topic.verdict,
-    progress: progressOf(topic.lanes),
+    progress: topic.lanesVisible ? progressOf(topic.lanes) : "",
     spend: NO_SPEND,
   }));
 }
@@ -108,6 +111,7 @@ function byTopic(a: BriefTopicFact, b: BriefTopicFact): number {
 }
 
 function progressOf(lanes: readonly BriefLaneFact[]): string {
+  if (lanes.length === 0) return "No lanes";
   const working = lanes.filter(lane => lane.state === "ok").length;
   const word = lanes.length === 1 ? "lane" : "lanes";
   return `${lanes.length} ${word}, ${working} at work`;
@@ -181,11 +185,18 @@ function overnightOf(office: BriefFacts, asks: readonly EscalationView[], cut: n
     const laneId = laneOf(ask);
     const topic = laneId === null ? null : office.laneTopic(laneId);
     const label = ask.decision?.choice.kind === "option" ? ask.decision.choice.label : null;
-    const text = label ? `Answered: ${label}.` : "Answered.";
+    const text = label ? `Answered ${asked(ask)}: ${label}.` : `Answered ${asked(ask)}.`;
     rows.push({ at, row: overnightRow(rowId("answered", ask.id, at), at, text, laneId, topic?.id ?? null, topic?.name ?? "") });
   }
   rows.sort((a, b) => b.at - a.at);
   return rows.slice(0, OVERNIGHT_CAP).map(item => item.row);
+}
+
+/** The question as its card named it, on one line and cut to what a row shows. */
+function asked(ask: EscalationView): string {
+  const title = Array.from((ask.shortTitle ?? ask.title).replace(/\s+/g, " ").trim().replace(/\.$/, ""));
+  if (title.length === 0) return "a question";
+  return `“${title.length <= ASKED_MAX ? title.join("") : `${title.slice(0, ASKED_MAX - 1).join("").trimEnd()}…`}”`;
 }
 
 function overnightRow(

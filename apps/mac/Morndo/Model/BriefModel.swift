@@ -49,6 +49,38 @@ final class BriefModel {
         guard view.nextBriefAt != view.at || !view.cadence.isEmpty else { return nil }
         return "Next brief at \(Clock.hourMinute(view.nextBriefAt) ?? ""). \(view.cadence)".trimmingCharacters(in: .whitespaces)
     }
+
+    /// The line under "Done while you slept". Agents decided only what a rule let them. A lane filed or closed, or a question the person
+    /// answered, has no rule.
+    static func overnightSubtitle(rows: [Cockpit.OvernightAction], since: String) -> String {
+        guard !rows.isEmpty, rows.allSatisfy({ $0.rule != nil }) else { return "What happened since \(since)" }
+        return "Decided by agents inside your rules, since \(since)"
+    }
+
+    /// A burn's button says what it opens: the hub sends the lane that is stuck, or its topic.
+    static func burnActionTitle(_ burn: Cockpit.Burn) -> String {
+        switch burn.target.kind {
+        case .lane: "Open the lane"
+        case .topic: "Go to \(burn.topicName)"
+        default: "Open"
+        }
+    }
+
+    /// "€38 this week". A hub that does not measure what a topic costs sends zero, which is not a fact to show.
+    static func topicSpend(_ topic: Cockpit.BriefTopic) -> String? {
+        topic.spend.amountMinor > 0 ? "\(Money.text(topic.spend)) this week" : nil
+    }
+
+    /// "Where each project stands", after the word the sidebar uses for its groups.
+    static func topicsTitle(kindWord: String, module: AppModel.Module) -> String {
+        "Where each \(SidebarModel.sectionTitle(kindWord: kindWord, module: module).dropLast().lowercased()) stands"
+    }
+
+    /// What the row shows, in one sentence. A part the hub left empty is left out.
+    static func topicAccessibilityLabel(_ topic: Cockpit.BriefTopic) -> String {
+        [topic.name, topic.verdict, topic.progress, topicSpend(topic) ?? ""].filter { !$0.isEmpty }.joined(separator: ", ") + "."
+    }
+
     var openCount: Int { Int(view?.openCount ?? 0) }
 
     /// "4 open · about 10 minutes", or the all-clear.
