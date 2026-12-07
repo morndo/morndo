@@ -105,8 +105,18 @@ final class AccountsUsageTests: XCTestCase {
         let hint = app.el("accounts.add.nameHint")
         waitText(hint, contains: "Names this login for lanes on finch-bay")
         waitText(hint, contains: "1–31")
-        waitText(hint, contains: "lowercase letters, digits, dashes or underscores")
+        waitText(hint, contains: "lowercase letters, digits or dashes")
         waitText(hint, contains: "starting with a letter or digit")
+
+        // The check says what the words say: no node starts a lane under a name with an underscore.
+        let name = app.textFields["accounts.add.name"]
+        let start = app.buttons["accounts.add.start"]
+        click(name, in: app)
+        name.typeText("north_wind")
+        XCTAssertFalse(start.isEnabled)
+        name.typeKey("a", modifierFlags: .command)
+        name.typeText("north-wind")
+        XCTAssertTrue(start.isEnabled)
     }
 
     /// A login added from the Mac shows on the Accounts page once it is signed in.
