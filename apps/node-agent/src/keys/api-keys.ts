@@ -12,7 +12,7 @@ import {
 import { parseKeyPoolCatalog, parseVendorCatalog, type VendorPreset } from "@morndo/protocol";
 import { discardApiKey, sealApiKey } from "../../../connections/src/adapters/vault-age.ts";
 import { fingerprintOf } from "../../../connections/src/adapters/secret-ref.ts";
-import { readPrivate, writeNew, writePrivate } from "../../../connections/src/adapters/file-mode.ts";
+import { readPrivate, writeNew, writePrivate } from "@morndo/service-kit";
 import { SqliteKeyPoolStore } from "../../../connections/src/adapters/key-pool-store-sqlite.ts";
 import { SqliteStore } from "../../../connections/src/adapters/store-sqlite.ts";
 import { ConfigError, loadConfig } from "../config.ts";
