@@ -516,6 +516,74 @@ it("keeps legacy Cursor reports out of Claude usage when a name is shared", asyn
   expect((await accountsOf(rig)).accounts.map(account => account.meters)).toEqual([[], []]);
 });
 
+// A collector outside Claude Code posts an account's numbers as a status line too (docs/agents/codex.md §4), and a status line
+// does not say what kind of login it is from. The logins do: one kind has the name.
+async function statusLine(rig: Awaited<ReturnType<typeof start>>, account: string, numbers: Record<string, unknown>): Promise<void> {
+  const agent = rig.hub.agents.issue(`collector-${account}`, "worker");
+  const reply = await rig.hub.post("/api/agent/usage", { session_id: `${account}-limits`, ...numbers },
+    { authorization: `Bearer ${agent.secret}`, "x-morndo-lane": "usage-collector", "x-morndo-account": account });
+  expect(reply.status, `status line of ${account}`).toBe(200);
+}
+const pair = (five: number, seven: number) => ({ rate_limits: {
+  five_hour: { used_percentage: five, resets_at: FIVE_RESET / 1_000 }, seven_day: { used_percentage: seven, resets_at: WEEK_RESET / 1_000 },
+} });
+const cursorWindows = (cursor: number, other: number) => ({ limits: [
+  { label: "Cursor models (weekly)", used_percentage: cursor, resets_at: WEEK_RESET / 1_000 },
+  { label: "Other models (weekly)", used_percentage: other, resets_at: WEEK_RESET / 1_000 },
+] });
+const rowsOf = async (rig: Awaited<ReturnType<typeof start>>) => {
+  const { status, body } = await rig.get("usage");
+  return expectContract<UsageView>("UsageView", status, body).subscriptions
+    .map(({ name, state, meters }) => [name, state, meters.map(meter => [meter.what, meter.used])]);
+};
+
+it("Codex and Cursor logins have the numbers that came as a status line", async () => {
+  const rig = await start({ north: {
+    claude: [row("a1", "kite@example.com", "max")],
+    codex: [row("main", "own@example.com", "plus"), row("codex-a", "thread@example.com", "plus"), row("codex-b", "quill@example.com", "plus")],
+    cursor: [row("main", "editor@example.com", "pro")],
+  } });
+  await statusLine(rig, "a1", pair(86, 41));
+  await statusLine(rig, "codex-a", pair(42, 17));
+  await statusLine(rig, "codex-b", pair(100, 60));
+  await statusLine(rig, "cursor", cursorWindows(62, 8));
+
+  expect(await rowsOf(rig)).toEqual([
+    ["Anthropic · a1 (north)", "near", [["5 hours", 0.86], ["Week", 0.41]]],
+    ["OpenAI · codex-a (north)", "standingBy", [["5 hours", 0.42], ["Week", 0.17]]],
+    ["OpenAI · codex-b (north)", "limit", [["5 hours", 1], ["Week", 0.6]]],
+    ["OpenAI · main (north)", "standingBy", []],
+    ["Cursor · main (north)", "standingBy", [["Cursor models (weekly)", 0.62], ["Other models (weekly)", 0.08]]],
+  ]);
+  expect((await accountsOf(rig)).accounts.find(account => account.name === "codex-b")?.state).toBe("limit");
+});
+
+it("the numbers of the one Codex login on a node come under codex, and are not a second row", async () => {
+  const rig = await start({ north: { codex: [row("main", "thread@example.com", "plus")] } });
+  await statusLine(rig, "codex", pair(42, 17));
+  expect(await rowsOf(rig)).toEqual([["OpenAI · main (north)", "standingBy", [["5 hours", 0.42], ["Week", 0.17]]]]);
+});
+
+it("a login that is itself called codex keeps its numbers, and the one in Codex's own folder has none", async () => {
+  const rig = await start({ north: { codex: [row("main", "own@example.com", "plus"), row("codex", "thread@example.com", "plus")] } });
+  await statusLine(rig, "codex", pair(42, 17));
+  expect(await rowsOf(rig)).toEqual([
+    ["OpenAI · codex (north)", "standingBy", [["5 hours", 0.42], ["Week", 0.17]]], ["OpenAI · main (north)", "standingBy", []],
+  ]);
+});
+
+it("a Codex plan with a limit of its own beside the two windows keeps all three", async () => {
+  const rig = await start({ north: { codex: [row("codex-a", "thread@example.com", "pro")] } });
+  await statusLine(rig, "codex-a", { ...pair(42, 17), limits: [{ label: "Spark", used_percentage: 5, resets_at: WEEK_RESET / 1_000 }] });
+  expect(await rowsOf(rig)).toEqual([["OpenAI · codex-a (north)", "standingBy", [["5 hours", 0.42], ["Week", 0.17], ["Spark", 0.05]]]]);
+});
+
+it("Cursor's numbers have a row of their own while no node reports the login", async () => {
+  const rig = await start();
+  await statusLine(rig, "cursor", cursorWindows(62, 8));
+  expect(await rowsOf(rig)).toEqual([["Cursor · cursor", "standingBy", [["Cursor models (weekly)", 0.62], ["Other models (weekly)", 0.08]]]]);
+});
+
 it("leaves unprofiled usage unassigned when the same kind and name have different known emails", async () => {
   const rig = await start({
     north: { claude: [row("main", "sample@example.com", "Maple")] },

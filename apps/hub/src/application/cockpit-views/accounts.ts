@@ -11,7 +11,13 @@ const SOURCE_KINDS = {
   "claude-usage": "claude", "app-server": "codex", "cli-screen": "cursor", "vendor-api": null,
 } as const satisfies Record<Exclude<UsageSource, "status-line">, AccountKind | null>;
 const accountKey = (node: string, name: string) => `${node}/${name}`;
-const usageNames = (kind: AccountKind, name: string) => kind === "claude" && name === "main" ? [name, DEFAULT_ACCOUNT] : [name];
+// The names a login's numbers and lanes come under. "main" is the login in a CLI's own folder, which its reports do not call that:
+// Claude Code says "default", and the collectors of a machine's one Codex or Cursor login use the product's name.
+const MAIN_REPORTS_AS: { readonly [K in AccountKind]?: string } = { claude: DEFAULT_ACCOUNT, codex: "codex", cursor: "cursor" };
+const usageNames = (kind: AccountKind, name: string): string[] => {
+  const reported = name === "main" ? MAIN_REPORTS_AS[kind] : undefined;
+  return reported === undefined ? [name] : [name, reported];
+};
 const usageLabel = (account: AccountItem) => `${account.provider} · ${account.name} (${account.node})`;
 const andList = (words: readonly string[]) => words.length < 2 ? words.join("")
   : words.length === 2 ? `${words[0]} and ${words[1]}` : `${words.slice(0, -1).join(", ")}, and ${words.at(-1)}`;
@@ -26,12 +32,15 @@ function meter(what: string, window: UsageWindow): Meter {
   };
 }
 
-function usageKind(usage: AccountUsage, line: StatusLineUsage | undefined): AccountKind | undefined {
-  // Older Cursor reports used the status-line endpoint with named windows and no fixed pair. Inspect those raw
-  // windows so that a named window from a separate reading does not change the status line's provider.
+// A status line does not say what kind of login it is from, and collectors post Codex's and Cursor's numbers as one
+// (docs/agents/codex.md §4). `loginKinds` are the kinds that have a login of this name. When there is one, the line is its.
+function usageKind(usage: AccountUsage, line: StatusLineUsage | undefined, loginKinds: ReadonlySet<AccountKind> | undefined): AccountKind | undefined {
+  const [known] = loginKinds?.size === 1 ? loginKinds : [];
+  // Otherwise its windows tell: Cursor's are named, with no fixed pair. Inspect those raw windows so that a named window from
+  // a separate reading does not change the status line's provider.
   const named = (line?.limits?.length ?? 0) > 0;
-  if (named && (line?.fiveHour || line?.sevenDay)) return undefined;
-  const lineKind = named ? "cursor" : "claude";
+  if (known === undefined && named && (line?.fiveHour || line?.sevenDay)) return undefined;
+  const lineKind = known ?? (named ? "cursor" : "claude");
   const kinds = new Set(usage.sources?.map(({ source }) => source === "status-line" ? lineKind : SOURCE_KINDS[source]));
   if (line) kinds.add(lineKind);
   // UsageService merges readings by name. A mixed account has no safe provider attribution for its meters or seat.
@@ -106,9 +115,20 @@ export function accountViews(input: {
   lanes: readonly LiveLane[];
   passedWindows?: (account: string) => PassedWindows;
 }): { accounts: AccountsView; usage: UsageView; laneAccounts: readonly AccountItem[] } {
+  // A login that is itself called by a product's name has the reports under it, not the one in the CLI's own folder.
+  const ownNames = new Set(input.nodes.flatMap(({ runtime, accounts: rows }) => rows.map(row => accountKey(runtime, row.name))));
+  const reportNames = (kind: AccountKind, name: string): string[] =>
+    usageNames(kind, name).filter(reported => reported === name || !ownNames.has(accountKey(kind, reported)));
+  const kindsByName = new Map<string, Set<AccountKind>>();
+  for (const { runtime, accounts: rows } of input.nodes) {
+    for (const row of rows) {
+      if ("kind" in row) continue;                          // an API key is not a login
+      for (const name of reportNames(runtime, row.name)) kindsByName.set(name, (kindsByName.get(name) ?? new Set()).add(runtime));
+    }
+  }
   const usageByKind = new Map<AccountKind, Map<string, AccountUsage>>();
   for (const usage of input.usage) {
-    const kind = usageKind(usage, input.statusLineUsage(usage.account));
+    const kind = usageKind(usage, input.statusLineUsage(usage.account), kindsByName.get(usage.account));
     if (!kind) continue;
     const byName = usageByKind.get(kind) ?? new Map<string, AccountUsage>();
     byName.set(usage.account, usage);
@@ -128,7 +148,7 @@ export function accountViews(input: {
     for (const row of rows) {
       if (!row.email) continue;
       const email = row.email.toLowerCase();
-      for (const name of usageNames(runtime, row.name)) {
+      for (const name of reportNames(runtime, row.name)) {
         const key = accountKey(runtime, name);
         const previous = emailByUsageName.get(key);
         emailByUsageName.set(key, previous === undefined || previous === email ? email : null);
@@ -144,7 +164,7 @@ export function accountViews(input: {
       if (runtime === "cursor" && row.name === "main" && row.signedIn === "unknown" && !row.email) continue;
       const email = row.email?.toLowerCase();
       const byName = usageByKind.get(kind);
-      const usage = usageNames(kind, row.name).map(name => byName?.get(name)).find(candidate =>
+      const usage = reportNames(kind, row.name).map(name => byName?.get(name)).find(candidate =>
         candidate && (candidate.profile?.email ? candidate.profile.email.toLowerCase() === email
           : emailByUsageName.get(accountKey(kind, candidate.account)) !== null));
       const meters = usageMeters(usage);
@@ -171,10 +191,10 @@ export function accountViews(input: {
       accounts.push(account);
       usageByLogin.set(id, usage);
       added.add(kind);
-      const key = accountKey(node, row.name);
-      const matches = logins.get(key) ?? [];
-      matches.push(account);
-      logins.set(key, matches);
+      for (const name of reportNames(kind, row.name)) {
+        const key = accountKey(node, name);
+        logins.set(key, [...(logins.get(key) ?? []), account]);
+      }
       if (account.email && account.org) {
         const key = `${account.kind}\0${account.email.toLowerCase()}\0${account.org}`;
         const same = groups.get(key) ?? [];
@@ -186,21 +206,19 @@ export function accountViews(input: {
   }
 
   const lanes = new Map(input.lanes.map(lane => [accountKey(lane.node, lane.name), lane]));
-  const codexLanes = new Map<string, number>();
+  const strayLanes = new Map<string, number>();
   for (const record of input.laneRecords) {
     const lane = lanes.get(accountKey(record.node, record.lane));
     if (!lane || (record.conflictUntil ?? 0) > input.now) continue;
     const matches = logins.get(accountKey(record.node, record.account));
-    if (record.account === DEFAULT_ACCOUNT && (!lane.engine || lane.engine === "claude")) {
-      const account = matches?.find(login => login.kind === "claude")
-        ?? logins.get(accountKey(record.node, "main"))?.find(login => login.kind === "claude");
-      if (account) { account.lanes += 1; continue; }
-    }
     // A name shared by two runtimes only identifies a login when the lane's engine is known.
     const account = KINDS.some(kind => kind === lane.engine) ? matches?.find(login => login.kind === lane.engine)
       : matches?.length === 1 ? matches[0] : undefined;
     if (account) account.lanes += 1;
-    else if (lane.engine === "codex") codexLanes.set(record.account, (codexLanes.get(record.account) ?? 0) + 1);
+    else {
+      const stray = `${lane.engine}/${record.account}`;
+      strayLanes.set(stray, (strayLanes.get(stray) ?? 0) + 1);
+    }
   }
 
   const order = (a: AccountItem, b: AccountItem) => KINDS.indexOf(a.kind) - KINDS.indexOf(b.kind)
@@ -286,14 +304,16 @@ export function accountViews(input: {
     item.note = facts.length > 1 ? facts.map(fact => `${fact}.`).join(" ") : facts[0] ?? null;
     subscriptions.push(item);
   }
-  const codexLogins = new Set(accounts.filter(account => account.kind === "codex").map(account => account.name));
-  for (const [name, usage] of usageByKind.get("codex") ?? []) {
-    if (codexLogins.has(name)) continue;
-    const meters = usageMeters(usage);
-    const limited = atLimit(usage, meters);
-    if (!limited && meters.length === 0) continue;
-    subscriptions.push(subscription(`${PROVIDERS.codex} · ${name}`, codexLanes.get(name) ?? 0, meters, limited));
-    added.add("codex");
+  // Numbers of a login no node reports, such as one on a node of an older version.
+  for (const kind of ["codex", "cursor"] as const) {
+    for (const [name, usage] of usageByKind.get(kind) ?? []) {
+      if (kindsByName.get(name)?.has(kind)) continue;
+      const meters = usageMeters(usage);
+      const limited = atLimit(usage, meters);
+      if (!limited && meters.length === 0) continue;
+      subscriptions.push(subscription(`${PROVIDERS[kind]} · ${name}`, strayLanes.get(`${kind}/${name}`) ?? 0, meters, limited));
+      added.add(kind);
+    }
   }
   const at = stamp(input.now);
   const missing = KINDS.filter(kind => !added.has(kind));
