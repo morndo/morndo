@@ -128,6 +128,10 @@ struct AddAccountSheet: View {
                 .padding(.horizontal, 12).frame(height: 38)
                 .background(RoundedRectangle(cornerRadius: Tokens.Radius.rMd).fill(Palette.field))
                 .accessibilityIdentifier("accounts.add.name")
+            Text("Names this login for lanes on \(node). Use 1\u{2013}31 lowercase letters, digits or dashes, starting with a letter or digit.")
+                .font(Fonts.sans(Tokens.FontSize.fsXs)).foregroundStyle(Palette.muted)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("accounts.add.nameHint")
         }
     }
 
@@ -363,7 +367,8 @@ private func loginName(_ raw: String) -> String? {
             first = false
             continue
         }
-        if !digit && !letter && c != "-" && c != "_" { return nil }
+        // A node starts no lane under a name with an underscore (SESSION_ACCOUNT), so such a login could never be used.
+        if !digit && !letter && c != "-" { return nil }
     }
     return name
 }

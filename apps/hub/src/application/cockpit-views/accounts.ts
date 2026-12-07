@@ -13,6 +13,8 @@ const SOURCE_KINDS = {
 const accountKey = (node: string, name: string) => `${node}/${name}`;
 const usageNames = (kind: AccountKind, name: string) => kind === "claude" && name === "main" ? [name, DEFAULT_ACCOUNT] : [name];
 const usageLabel = (account: AccountItem) => `${account.provider} · ${account.name} (${account.node})`;
+const andList = (words: readonly string[]) => words.length < 2 ? words.join("")
+  : words.length === 2 ? `${words[0]} and ${words[1]}` : `${words.slice(0, -1).join(", ")}, and ${words.at(-1)}`;
 
 type LiveLane = { node: string; name: string; engine: string | undefined };
 type StatusLineUsage = Readonly<Pick<AccountUsage, "fiveHour" | "sevenDay" | "limits">>;
@@ -83,6 +85,18 @@ function subscription(name: string, lanes: number, meters: Meter[], limited: boo
   };
 }
 
+function signedInNote(logins: readonly AccountItem[]): string {
+  const nodesByName = new Map<string, string[]>();
+  for (const login of logins) {
+    const nodes = nodesByName.get(login.name) ?? [];
+    if (!nodes.includes(login.node)) nodes.push(login.node);
+    nodesByName.set(login.name, nodes);
+  }
+  const loginsAndNodes = [...nodesByName].sort(([a], [b]) => a.localeCompare(b))
+    .map(([name, nodes]) => `${name} on ${andList(nodes.sort())}`);
+  return `Signed in as ${andList(loginsAndNodes)}.`;
+}
+
 export function accountViews(input: {
   now: number;
   nodes: readonly NodeAccounts[];
@@ -102,6 +116,8 @@ export function accountViews(input: {
   }
   const logins = new Map<string, AccountItem[]>();
   const groups = new Map<string, AccountItem[]>();
+  const groupByLogin = new Map<string, AccountItem[]>();
+  const usageByLogin = new Map<string, AccountUsage | undefined>();
   const keyCounts = new Map<string, number>();
   const accounts: AccountItem[] = [];
   const added = new Set<AccountKind>();
@@ -153,6 +169,7 @@ export function accountViews(input: {
         meters, lanes: 0, sameAs: [],
       };
       accounts.push(account);
+      usageByLogin.set(id, usage);
       added.add(kind);
       const key = accountKey(node, row.name);
       const matches = logins.get(key) ?? [];
@@ -163,6 +180,7 @@ export function accountViews(input: {
         const same = groups.get(key) ?? [];
         same.push(account);
         groups.set(key, same);
+        groupByLogin.set(account.id, same);
       }
     }
   }
@@ -209,22 +227,63 @@ export function accountViews(input: {
     keyLabels.set(label, (keyLabels.get(label) ?? 0) + 1);
   }
   for (const account of available) {
+    if (account.kind !== "apiKey") continue;
     const label = usageLabel(account);
     const item = subscription(label, account.lanes, account.meters, account.state === "limit");
-    if (account.kind === "apiKey") {
-      if (account.hint) {
-        const suffix = `…${account.hint}`;
-        if ((keyLabels.get(label) ?? 0) > 1) item.name = `${label} · ${suffix}`;
-        else item.note = suffix;
-      }
-      keys.push(item);
-    } else {
-      // The login a new lane on this node would get. Its own note, when it has one, stays after that sentence.
-      if (account.kind === "claude" && nextByNode.get(account.node) === account.name) {
-        item.note = nextLaneNote(account.node, item.note);
-      }
-      subscriptions.push(item);
+    if (account.hint) {
+      const suffix = `…${account.hint}`;
+      if ((keyLabels.get(label) ?? 0) > 1) item.name = `${label} · ${suffix}`;
+      else item.note = suffix;
     }
+    keys.push(item);
+  }
+  const availableIds = new Set(available.map(account => account.id));
+  // When a login's numbers were read: its sources' last good reads, and its status line only when that line carried a
+  // window. A merged account keeps the status line's own time, and a line without a window says nothing new.
+  const readAt = (usage: AccountUsage | undefined): number => {
+    if (!usage) return -Infinity;
+    const line = input.statusLineUsage(usage.account);
+    const lineAt = line && (line.fiveHour || line.sevenDay || line.limits?.length) ? usage.reportedAt : -Infinity;
+    const reads = (usage.sources ?? []).filter(source => source.source !== "status-line").map(source => source.asOf ?? -Infinity);
+    return Math.max(lineAt, ...reads);
+  };
+  const subscriptionGroups = new Map<string, AccountItem[]>();
+  for (const account of available) {
+    if (account.kind === "apiKey") continue;
+    const group = (groupByLogin.get(account.id) ?? [account]).filter(login => availableIds.has(login.id));
+    if (!subscriptionGroups.has(group[0]!.id)) subscriptionGroups.set(group[0]!.id, group);
+  }
+  const foldedName = (group: readonly AccountItem[]): string => {
+    const first = group[0]!;
+    return `${first.provider} · ${group.every(login => login.name === first.name) ? first.name : first.email}`;
+  };
+  // One email can hold two subscriptions, and one login name can stand for both. The organization tells them apart.
+  const foldedNames = new Map<string, number>();
+  for (const group of subscriptionGroups.values()) {
+    if (group.length > 1) foldedNames.set(foldedName(group), (foldedNames.get(foldedName(group)) ?? 0) + 1);
+  }
+  for (const group of subscriptionGroups.values()) {
+    const first = group[0]!;
+    let newest = first;
+    for (const login of group.slice(1)) {
+      if (readAt(usageByLogin.get(login.id)) > readAt(usageByLogin.get(newest.id))) newest = login;
+    }
+    const usage = usageByLogin.get(newest.id);
+    const folded = foldedName(group);
+    const name = group.length === 1 ? usageLabel(first)
+      : (foldedNames.get(folded) ?? 0) > 1 ? `${folded} (${first.org})` : folded;
+    const item = subscription(name, group.reduce((sum, login) => sum + login.lanes, 0), newest.meters,
+      atLimit(usage, newest.meters));
+    const notes = first.email ? [`${first.email}.`] : [];
+    if (group.length > 1) notes.push(signedInNote(group));
+    const nextNodes = [...new Set(group.filter(login => login.kind === "claude" && nextByNode.get(login.node) === login.name)
+      .map(login => login.node))].sort();
+    if (notes.length === 0) item.note = nextNodes.length === 0 ? null : nextLaneNote(nextNodes[0]!, null);
+    else {
+      notes.push(...nextNodes.map(node => `${nextLaneNote(node, null)}.`));
+      item.note = notes.join(" ");
+    }
+    subscriptions.push(item);
   }
   const codexLogins = new Set(accounts.filter(account => account.kind === "codex").map(account => account.name));
   for (const [name, usage] of usageByKind.get("codex") ?? []) {

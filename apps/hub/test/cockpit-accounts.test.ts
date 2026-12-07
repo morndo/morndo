@@ -54,12 +54,13 @@ afterEach(async () => {
   }
 });
 
-async function start(rows: NodeAccounts = {}, lanes: string[] = [], profiles = new Map<string, AccountProfile>()) {
+async function start(rows: NodeAccounts = {}, lanes: string[] = [], profiles = new Map<string, AccountProfile>(), southLanes: string[] = []) {
   now = START;
-  const north = memoryBackend(Object.fromEntries(lanes.map((name, i) => [`%${i + 1}`, { name, cwd: `/work/${name}`, screen: "$ " }])));
+  const panes = (names: string[]) =>
+    memoryBackend(Object.fromEntries(names.map((name, i) => [`%${i + 1}`, { name, cwd: `/work/${name}`, screen: "$ " }])));
   fleet = await fleetRig([
-    localNode("south", "b1c2d3e4", memoryBackend({})),
-    localNode("north", "a1b2c3d4", north),
+    localNode("south", "b1c2d3e4", panes(southLanes)),
+    localNode("north", "a1b2c3d4", panes(lanes)),
   ]);
   fleet.fleet.intercept("signin.accounts", async ({ node, args }) => {
     const { runtime } = args as { runtime: ReportRuntime };
@@ -86,12 +87,12 @@ async function start(rows: NodeAccounts = {}, lanes: string[] = [], profiles = n
       });
       expect(response.status, `usage reading for ${account}`).toBe(200);
     },
-    async reportLane(lane: string, account: string) {
+    async reportLane(lane: string, account: string, node = "north") {
       const response = await running.post("/api/agent/usage", { session_id: `session-${lane}` }, {
         authorization: `Bearer ${collector.secret}`, "x-morndo-lane": lane, "x-morndo-account": account,
       });
       expect(response.status, `status line for ${lane}`).toBe(200);
-      expect(running.store.laneAccount("north", lane)?.account, `account reported by ${lane}`).toBe(account);
+      expect(running.store.laneAccount(node, lane)?.account, `account reported by ${lane}`).toBe(account);
     },
   };
 }
@@ -162,6 +163,89 @@ it("an account carries its usage windows with their resets and the lanes on it n
   expect(account.meters.map(meter => [meter.what, meter.used, Date.parse(meter.resetsAt ?? "")])).toEqual([
     ["5 hours", 0.4, FIVE_RESET], ["Week", 0.85, WEEK_RESET],
   ]);
+});
+
+it("a subscription signed in on two nodes is one row on Usage, with its lanes added, its email and its logins named", async () => {
+  const email = "kite@example.com";
+  const profile: AccountProfile = { email, org: "team", plan: "Maple" };
+  const rig = await start({
+    north: { claude: [row("a1", email, "Maple")] },
+    south: { claude: [row("a3", email, "Maple")] },
+  }, ["builder"], new Map([["a1", profile], ["a3", profile]]), ["reviewer"]);
+  await rig.reportLane("builder", "a1");
+  await rig.reportLane("reviewer", "a3", "south");
+  await rig.reading("a1", [fiveHour(30), week(40)]);
+  now += 60_000;
+  await rig.reading("a3", [fiveHour(45), week(65)], "south");
+  // A status line with no window in it is newer than both readings. It says nothing about the numbers.
+  now += 60_000;
+  await rig.reportLane("builder", "a1");
+
+  const { status, body } = await rig.get("usage");
+  const usage = expectContract<UsageView>("UsageView", status, body);
+  expect(usage.subscriptions).toHaveLength(1);
+  expect(usage.subscriptions[0]).toMatchObject({
+    name: "Anthropic · kite@example.com",
+    lanes: 2,
+    state: "ok",
+    note: "kite@example.com. Signed in as a1 on north and a3 on south. Next for new lanes on north. Next for new lanes on south.",
+  });
+  expect(usage.subscriptions[0]?.meters.map(meter => [meter.what, meter.used])).toEqual([
+    ["5 hours", 0.45], ["Week", 0.65],
+  ]);
+});
+
+it("two logins with one email in different organizations stay two rows on Usage", async () => {
+  const email = "shared@example.com";
+  const rig = await start({
+    north: { claude: [row("a1", email, "Maple")] },
+    south: { claude: [row("a3", email, "Maple")] },
+  }, [], new Map<string, AccountProfile>([
+    ["a1", { email, org: "team", plan: "Maple" }],
+    ["a3", { email, org: "personal", plan: "Maple" }],
+  ]));
+  // The organization comes with a login's usage; without it the two could not be told apart, or folded, at all.
+  await rig.reading("a1", [fiveHour(10), week(20)]);
+  await rig.reading("a3", [fiveHour(10), week(20)], "south");
+
+  const { status, body } = await rig.get("usage");
+  const usage = expectContract<UsageView>("UsageView", status, body);
+  expect(usage.subscriptions.map(({ name, note }) => ({ name, note }))).toEqual([
+    { name: "Anthropic · a1 (north)", note: `${email}. Next for new lanes on north.` },
+    { name: "Anthropic · a3 (south)", note: `${email}. Next for new lanes on south.` },
+  ]);
+});
+
+it("two subscriptions of one email are told apart on Usage by their organization", async () => {
+  const email = "shared@example.com";
+  const team: AccountProfile = { email, org: "team", plan: "Maple" };
+  const personal: AccountProfile = { email, org: "personal", plan: "Maple" };
+  const rig = await start({
+    north: { claude: [row("a1", email, "Maple"), row("b1", email, "Maple")] },
+    south: { claude: [row("a3", email, "Maple"), row("b3", email, "Maple")] },
+  }, [], new Map([["a1", team], ["a3", team], ["b1", personal], ["b3", personal]]));
+  // The organization comes with a login's usage.
+  for (const [account, node] of [["a1", "north"], ["b1", "north"], ["a3", "south"], ["b3", "south"]] as const) {
+    await rig.reading(account, [fiveHour(10), week(20)], node);
+  }
+
+  const { status, body } = await rig.get("usage");
+  const usage = expectContract<UsageView>("UsageView", status, body);
+  expect(usage.subscriptions.map(({ name }) => name).sort()).toEqual([
+    "Anthropic · shared@example.com (personal)", "Anthropic · shared@example.com (team)",
+  ]);
+});
+
+it("a login's email is on its Usage row", async () => {
+  const rig = await start({ north: { cursor: [row("main", "editor@example.com", "Birch")] } });
+
+  const { status, body } = await rig.get("usage");
+  const usage = expectContract<UsageView>("UsageView", status, body);
+  expect(usage.subscriptions).toHaveLength(1);
+  expect(usage.subscriptions[0]).toMatchObject({
+    name: "Cursor · main (north)",
+    note: "editor@example.com.",
+  });
 });
 
 it("usage serves subscriptions and API keys apart and names the kinds not added", async () => {

@@ -70,17 +70,24 @@ enum AccountWords {
         }
     }
 
-    /// Node, and the email, plan and organization when the hub knows them. An API key names its provider.
+    /// Node, and the email, plan and organization when the hub knows them. An API key names its provider and last four.
     static func detail(_ account: Cockpit.AccountItem) -> String {
         var parts = [account.node]
         if account.kind == .apiKey {
             let provider = account.provider.trimmingCharacters(in: .whitespacesAndNewlines)
             if !provider.isEmpty { parts.append(provider) }
+            if let hint = trimmed(account.hint) { parts.append("\u{2026}\(hint)") }
         }
         if let email = trimmed(account.email) { parts.append(email) }
         if let plan = trimmed(account.plan) { parts.append(plan) }
         if let org = trimmed(account.org) { parts.append(org) }
         return parts.joined(separator: " \u{B7} ")
+    }
+
+    /// A working API key is ready; it is not a login. Every other account and state keeps the hub's usual word.
+    static func state(_ account: Cockpit.AccountItem) -> String {
+        if account.kind == .apiKey && account.state == .signedIn { return "Ready" }
+        return state(account.state)
     }
 
     /// Signed in, Signed out, Retired, At its limit, Unknown. A state this reader does not know is the hub's word
