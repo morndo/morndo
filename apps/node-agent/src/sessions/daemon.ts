@@ -9,7 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { deniedBy, denyConfigFromEnv, denyRoots, resolvedRoots } from "@morndo/node-ops";
 import { formatSessionLaneId, LIMITS, OP_RESULTS, parseBody, SESSION_ACCOUNT, SESSION_EVENT_AT, sessionTitle, type AgentMessage, type ClaudeReadiness, type FleetMessage, type Health, type OpArgs, type OpResult, type SessionSummary } from "@morndo/protocol";
 import type { Spool } from "../relay/spool.ts";
-import { effect, fail, ok, read, type EffectContext, type Failure, type OpTable, type Outcome, type Settled } from "../ops/executor.ts";
+import { effect, fail, ok, read, type EffectContext, type Failure, type OpTable, type Outcome, type ReadContext, type Settled } from "../ops/executor.ts";
 
 const PROTOCOL = "1.3.0";
 const NODE_CLIENT = "morndo-node";
@@ -23,17 +23,19 @@ const CLAUDE_CHECK_TIMEOUT_MS = 25_000;
 // While the socket file is there, a refused dial is the daemon still starting, not a long outage. Try again shortly.
 const PRESENT_RETRY_MS = 200;
 // A daemon that accepted the connection and stopped answering must not hold the inventory. Every call ends on its own:
-// a read after 1 s. A call that acts waits longer, since the daemon answers it once its effect is recorded: once the
+// the node's own reads after 1 s. A read a person waits for has longer: a busy machine, or an item of some megabytes, takes
+// the daemon more than a second. So has a call that acts, since the daemon answers it once its effect is recorded: once the
 // process's keeper has logged the write, and session.restart and session.create once the agent CLI is up (its login
 // environment, its start and its handshake, which the daemon waits 30 s for). Each budget ends inside the op's own
 // deadline, so the fleet hears the node's answer, and START_CALL_MS ends before the daemon's own 30 s answer.
 const DAEMON_CALL_MS = 1000;
+const READ_CALL_MS = 15_000;
 const ACT_CALL_MS = 15_000;
 const START_CALL_MS = 29_000;
 const DEADLINE_ROOM_MS = 500;
 
-// The budget of an acting call: its own, inside what is left of the op's deadline.
-function actBudget(base: number, ctx?: EffectContext): number {
+// The budget of a call made for an op: its own, inside what is left of the op's deadline.
+function opBudget(base: number, ctx?: ReadContext): number {
   if (!ctx) return base;
   return Math.max(DAEMON_CALL_MS, Math.min(base, ctx.remainingMs() - DEADLINE_ROOM_MS));
 }
@@ -486,10 +488,10 @@ export class SessionDaemon {
     "session.create" | "session.list" | "session.get" | "session.send" | "session.answer" | "session.interrupt" |
     "session.stop" | "session.restart" | "session.remove" | "session.setModel" | "session.setPermissionMode" |
     "session.history" | "session.item" | "session.action" | "session.input" | "session.resize"> {
-    const run = async <T>(personId: string, method: string, params: Record<string, unknown>): Promise<T> => {
+    const run = async <T>(personId: string, method: string, params: Record<string, unknown>, ctx?: ReadContext): Promise<T> => {
       try {
         const link = await this.#link(personId);
-        return await link.call(method, params) as T;
+        return await link.call(method, params, opBudget(READ_CALL_MS, ctx)) as T;
       } catch (e) { throw e instanceof DaemonError ? e : new DaemonError("down", "the session daemon is not answering"); }
     };
     const mapped = (e: unknown) => {
@@ -504,64 +506,64 @@ export class SessionDaemon {
       return as.personId;
     };
     return {
-      "session.list": read(async a => {
+      "session.list": read(async (a, ctx) => {
         try {
-          const listed = await run<{ sessions?: Record<string, unknown>[] }>(personOf(a.as), "session.list", {});
+          const listed = await run<{ sessions?: Record<string, unknown>[] }>(personOf(a.as), "session.list", {}, ctx);
           return ok<"session.list">({ sessions: (listed.sessions ?? []).map(s => this.#summary(s)) });
         } catch (e) { return mapped(e); }
       }),
       // The inventory's row, and the daemon's SessionInfo whole under `session`: what the session protocol's
       // session.get answers, for the relay (hub relay round 07).
-      "session.get": read(async a => {
+      "session.get": read(async (a, ctx) => {
         try {
-          const record = sessionRecord(await run(personOf(a.as), "session.get", { sessionId: a.sessionId }));
+          const record = sessionRecord(await run(personOf(a.as), "session.get", { sessionId: a.sessionId }, ctx));
           const whole = typeof record.sessionId === "string" && typeof record.lastSeq === "number" ? { session: { ...record, sessionId: record.sessionId, lastSeq: record.lastSeq } } : {};
           return ok<"session.get">({ ...this.#summary(record), ...whole });
         }
         catch (e) { return mapped(e); }
       }),
-      "session.history": read(async a => {
+      "session.history": read(async (a, ctx) => {
         try {
           const params: Record<string, unknown> = { sessionId: a.sessionId, ...(a.before === undefined ? {} : { before: a.before }), ...(a.limit === undefined ? {} : { limit: a.limit }) };
-          const history = await run<{ items?: unknown[]; more?: boolean }>(personOf(a.as), "session.history", params);
+          const history = await run<{ items?: unknown[]; more?: boolean }>(personOf(a.as), "session.history", params, ctx);
           return ok<"session.history">({ items: history.items ?? [], more: history.more === true });
         } catch (e) { return mapped(e); }
       }),
-      "session.item": read(async a => {
+      "session.item": read(async (a, ctx) => {
         try {
-          const raw = await run(personOf(a.as), "session.item", { sessionId: a.sessionId, itemId: a.itemId });
+          const raw = await run(personOf(a.as), "session.item", { sessionId: a.sessionId, itemId: a.itemId }, ctx);
           const result = parseBody(OP_RESULTS["session.item"], raw);
           if (!result) return fail("internal", "the session daemon's item does not fit session.item");
           return ok<"session.item">(result);
         } catch (e) { return mapped(e); }
       }),
-      "session.input": effect(a => `session:${a.sessionId}`, async (a, ctx) => this.#ok(a.as.personId, "session.input", { sessionId: a.sessionId, data: a.data }, actBudget(ACT_CALL_MS, ctx))),
-      "session.resize": effect(a => `session:${a.sessionId}`, async (a, ctx) => this.#ok(a.as.personId, "session.resize", { sessionId: a.sessionId, cols: a.cols, rows: a.rows }, actBudget(ACT_CALL_MS, ctx))),
+      "session.input": effect(a => `session:${a.sessionId}`, async (a, ctx) => this.#ok(a.as.personId, "session.input", { sessionId: a.sessionId, data: a.data }, opBudget(ACT_CALL_MS, ctx))),
+      "session.resize": effect(a => `session:${a.sessionId}`, async (a, ctx) => this.#ok(a.as.personId, "session.resize", { sessionId: a.sessionId, cols: a.cols, rows: a.rows }, opBudget(ACT_CALL_MS, ctx))),
       "session.create": effect(a => `session:${a.title}`, async (a, ctx) => this.#create(a, ctx), async (a, key) => this.#settleCreate(a, key)),
       // The op's key is the daemon call's idempotency key, and a try in doubt is settled by asking the daemon about it.
       "session.send": effect(
         a => `session:${a.sessionId}`,
-        async (a, ctx) => this.#ok(a.as.personId, "session.send", keyed({ sessionId: a.sessionId, text: a.text }, ctx.key), actBudget(ACT_CALL_MS, ctx)),
+        async (a, ctx) => this.#ok(a.as.personId, "session.send", keyed({ sessionId: a.sessionId, text: a.text }, ctx.key), opBudget(ACT_CALL_MS, ctx)),
         async (a, key) => this.#settleKeyed(a.as.personId, "session.send", { sessionId: a.sessionId, text: a.text }, key, ACT_CALL_MS),
       ),
       "session.answer": effect(
         a => `session:${a.sessionId}`,
-        async (a, ctx) => this.#ok(a.as.personId, "session.answer", keyed({ sessionId: a.sessionId, actionId: a.actionId, answer: a.answer }, ctx.key), actBudget(ACT_CALL_MS, ctx)),
+        async (a, ctx) => this.#ok(a.as.personId, "session.answer", keyed({ sessionId: a.sessionId, actionId: a.actionId, answer: a.answer }, ctx.key), opBudget(ACT_CALL_MS, ctx)),
         async (a, key) => this.#settleKeyed(a.as.personId, "session.answer", { sessionId: a.sessionId, actionId: a.actionId, answer: a.answer }, key, ACT_CALL_MS),
       ),
       "session.interrupt": effect(
         a => `session:${a.sessionId}`,
-        async (a, ctx) => this.#ok(a.as.personId, "session.interrupt", keyed({ sessionId: a.sessionId }, ctx.key), actBudget(ACT_CALL_MS, ctx)),
+        async (a, ctx) => this.#ok(a.as.personId, "session.interrupt", keyed({ sessionId: a.sessionId }, ctx.key), opBudget(ACT_CALL_MS, ctx)),
         async (a, key) => this.#settleKeyed(a.as.personId, "session.interrupt", { sessionId: a.sessionId }, key, ACT_CALL_MS),
       ),
       "session.stop": effect(a => `session:${a.sessionId}`, async (a, ctx) => {
         if (this.#held(a.sessionId)) return fail("denied", "this node's policy protects that lane from lane.stop");
-        return this.#ok(a.as.personId, "session.stop", { sessionId: a.sessionId, ...(a.force === undefined ? {} : { force: a.force }) }, actBudget(ACT_CALL_MS, ctx));
+        return this.#ok(a.as.personId, "session.stop", { sessionId: a.sessionId, ...(a.force === undefined ? {} : { force: a.force }) }, opBudget(ACT_CALL_MS, ctx));
       }),
       // The daemon answers a restart once the agent CLI is up.
       "session.restart": effect(
         a => `session:${a.sessionId}`,
-        async (a, ctx) => this.#ok(a.as.personId, "session.restart", keyed({ sessionId: a.sessionId }, ctx.key), actBudget(START_CALL_MS, ctx)),
+        async (a, ctx) => this.#ok(a.as.personId, "session.restart", keyed({ sessionId: a.sessionId }, ctx.key), opBudget(START_CALL_MS, ctx)),
         async (a, key) => this.#settleKeyed(a.as.personId, "session.restart", { sessionId: a.sessionId }, key, START_CALL_MS),
       ),
       "session.remove": effect(a => `session:${a.sessionId}`, async (a, ctx) => {
@@ -571,10 +573,10 @@ export class SessionDaemon {
         if (this.#held(a.sessionId)) return fail("denied", "this node's policy protects that lane from lane.stop");
         const folder = await this.#madeFolder(a.sessionId);
         const deadline = Date.now() + Math.max(0, Math.min(ctx.remainingMs() - 200, 15_000));
-        let out = await this.#ok(a.as.personId, "session.remove", { sessionId: a.sessionId }, actBudget(ACT_CALL_MS, ctx));
+        let out = await this.#ok(a.as.personId, "session.remove", { sessionId: a.sessionId }, opBudget(ACT_CALL_MS, ctx));
         while (!out.ok && out.error.detail?.rpcCode === -32004 && Date.now() < deadline) {
           await delay(100);
-          out = await this.#ok(a.as.personId, "session.remove", { sessionId: a.sessionId }, actBudget(ACT_CALL_MS, ctx));
+          out = await this.#ok(a.as.personId, "session.remove", { sessionId: a.sessionId }, opBudget(ACT_CALL_MS, ctx));
         }
         if (out.ok) {
           this.#endSession(a.sessionId, "removed");
@@ -584,14 +586,14 @@ export class SessionDaemon {
       }),
       "session.setModel": effect(a => `session:${a.sessionId}`, async (a, ctx) => {
         if (this.#held(a.sessionId)) return fail("denied", "this node's policy protects that lane from lane.stop");
-        return this.#ok(a.as.personId, "session.setModel", { sessionId: a.sessionId, model: a.model }, actBudget(ACT_CALL_MS, ctx));
+        return this.#ok(a.as.personId, "session.setModel", { sessionId: a.sessionId, model: a.model }, opBudget(ACT_CALL_MS, ctx));
       }),
       "session.setPermissionMode": effect(a => `session:${a.sessionId}`, async (a, ctx) => {
         if (this.#held(a.sessionId)) return fail("denied", "this node's policy protects that lane from lane.stop");
-        return this.#ok(a.as.personId, "session.setPermissionMode", { sessionId: a.sessionId, mode: a.mode }, actBudget(ACT_CALL_MS, ctx));
+        return this.#ok(a.as.personId, "session.setPermissionMode", { sessionId: a.sessionId, mode: a.mode }, opBudget(ACT_CALL_MS, ctx));
       }),
-      "session.action": read(async a => {
-        try { return ok<"session.action">(await run<OpResult["session.action"]>(personOf(a.as), "session.action", { sessionId: a.sessionId, actionId: a.actionId })); }
+      "session.action": read(async (a, ctx) => {
+        try { return ok<"session.action">(await run<OpResult["session.action"]>(personOf(a.as), "session.action", { sessionId: a.sessionId, actionId: a.actionId }, ctx)); }
         catch (e) { return mapped(e); }
       }),
     };
@@ -856,7 +858,7 @@ export class SessionDaemon {
     if (made && key !== undefined) this.#noteCreating(key, { cwd });
     let created: Record<string, unknown>;
     // The daemon answers a create once the session is made.
-    try { created = await link.call("session.create", keyed(params, key), actBudget(START_CALL_MS, ctx)) as Record<string, unknown>; }
+    try { created = await link.call("session.create", keyed(params, key), opBudget(START_CALL_MS, ctx)) as Record<string, unknown>; }
     catch (e) {
       const err = e instanceof DaemonError ? e : new DaemonError("dropped", "the session daemon connection dropped");
       if (err.kind === "rpc" || err.kind === "down") {

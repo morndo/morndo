@@ -33,7 +33,9 @@ export type Outcome<O extends OpName> = { ok: true; result: OpResult[O] } | Fail
 // `key`: the op's done key, for a keyed op. lane.start makes its first prompt's delivery id from it (promptId,
 // RECONCILIATION.md ruling 7), and lane.stop types /exit under `<key>:exit` (fleet clients spec §5).
 export type EffectContext = { ready(): OpError | null; remainingMs(): number; key?: string };
-export type ReadOp<O extends OpName> = { kind: "read"; run(args: OpArgs[O]): Promise<Outcome<O>> };
+// A read that asks something else on the machine (the session daemon) waits inside its op's deadline.
+export type ReadContext = { remainingMs(): number };
+export type ReadOp<O extends OpName> = { kind: "read"; run(args: OpArgs[O], ctx?: ReadContext): Promise<Outcome<O>> };
 // What became of a first try whose outcome was in doubt: it acted, with this outcome, or it never did.
 export type Settled<O extends OpName> = { state: "made"; outcome: Outcome<O> } | { state: "none" };
 export type EffectOp<O extends OpName> = {
@@ -47,7 +49,7 @@ export type Reply = { id: string; invVersion: number; discarded?: true } & ({ ok
 
 export const fail = (code: ErrorCode, message: string): Failure => ({ ok: false, error: { code, executed: ERROR_EXECUTED[code], message } });
 export const ok = <O extends OpName>(result: OpResult[O]): Outcome<O> => ({ ok: true, result });
-export const read = <O extends OpName>(run: (args: OpArgs[O]) => Promise<Outcome<O>>): ReadOp<O> => ({ kind: "read", run });
+export const read = <O extends OpName>(run: (args: OpArgs[O], ctx?: ReadContext) => Promise<Outcome<O>>): ReadOp<O> => ({ kind: "read", run });
 export const effect = <O extends OpName>(
   queue: (args: OpArgs[O]) => string, run: (args: OpArgs[O], ctx: EffectContext) => Promise<Outcome<O>>,
   settle?: (args: OpArgs[O], key: string, startedAt?: number) => Promise<Settled<O> | null>,
@@ -59,7 +61,7 @@ const ALLOWED_WHILE_HELD = new Set<OpName>(["connections.revoke", "connections.n
 type AnyOutcome = { ok: true; result: unknown } | Failure;
 type Answered = AnyOutcome & { discarded?: true };
 type AnySettled = { state: "made"; outcome: AnyOutcome } | { state: "none" };
-type AnyOp = { kind: "read"; run(args: unknown): Promise<AnyOutcome> }
+type AnyOp = { kind: "read"; run(args: unknown, ctx?: ReadContext): Promise<AnyOutcome> }
   | { kind: "effect"; queue(args: unknown): string; run(args: unknown, ctx: EffectContext): Promise<AnyOutcome>; settle?(args: unknown, key: string, startedAt?: number): Promise<AnySettled | null> };
 
 export type ExecutorDeps = {
@@ -110,7 +112,7 @@ export class OpExecutor {
     if (keyed && !validKey(req.key)) return fail("bad_args", `${op} needs a key`);
     // session.item and session.action are reads. A key on either is ignored, so a caller that always sends a key still gets the answer.
     if (!keyed && req.key !== undefined && op !== "session.item" && op !== "session.action") return fail("bad_args", `${op} takes no key`);
-    if (entry.kind === "read") return entry.run(args);
+    if (entry.kind === "read") return entry.run(args, deadline);
     return this.#effect(op, entry, args, keyed ? req.key : undefined, deadline);
   }
 
