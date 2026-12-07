@@ -260,8 +260,21 @@ private func fingerprint(in element: XCUIElement) -> String {
 private func click(_ button: XCUIElement, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
     let window = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.6))
     let sheet = app.el("accounts.add.sheet")
+    // A control clipped below the sheet's visible part can still answer isHittable, and a click there lands on
+    // something else (the key field at the window's bottom edge never took focus). Scroll until the control's
+    // centre is inside the scroll view, as a person would, and let the scroll settle before the click.
+    // Add key and Cancel sit below the scroll view, so only a control inside it has to be inside its frame.
+    let scroller = sheet.exists ? sheet.scrollViews.allElementsBoundByIndex.first : nil
+    let inside = scroller.map { !button.identifier.isEmpty && $0.descendants(matching: .any).matching(identifier: button.identifier).firstMatch.exists } ?? false
+    let inView = {
+        guard button.isHittable else { return false }
+        guard inside, let scroller else { return true }
+        return scroller.frame.contains(CGPoint(x: button.frame.midX, y: button.frame.midY))
+    }
+    var scrolled = false
     for _ in 0..<16 {
-        if button.isHittable { break }
+        if inView() { break }
+        scrolled = true
         if sheet.exists, let scroller = sheet.scrollViews.allElementsBoundByIndex.first {
             scroller.scroll(byDeltaX: 0, deltaY: -160)
         } else if sheet.exists {
@@ -270,6 +283,7 @@ private func click(_ button: XCUIElement, in app: XCUIApplication, file: StaticS
             window.scroll(byDeltaX: 0, deltaY: -180)
         }
     }
-    XCTAssertTrue(button.isHittable, "expected \(button.identifier) to be clickable", file: file, line: line)
+    XCTAssertTrue(inView(), "expected \(button.identifier) to be clickable", file: file, line: line)
+    if scrolled { RunLoop.current.run(until: Date().addingTimeInterval(0.6)) }
     button.click()
 }
