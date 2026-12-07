@@ -30,11 +30,11 @@ const logins: ReadonlyArray<readonly [usageName: string, login: Login]> = [
   }],
   ["Anthropic API", {
     id: "finch-bay/apiKey/spare-budget", kind: "apiKey", provider: "Anthropic", name: "spare-budget", node: "finch-bay",
-    email: null, org: null, plan: null, sameAs: [],
+    email: null, org: null, plan: null, hint: "2222", sameAs: [],
   }],
   ["OpenAI API", {
     id: "kite-bay/apiKey/quill-budget", kind: "apiKey", provider: "OpenAI", name: "quill-budget", node: "kite-bay",
-    email: null, org: null, plan: null, sameAs: [],
+    email: null, org: null, plan: null, hint: "3333", sameAs: [],
   }],
 ];
 
