@@ -4,6 +4,7 @@
 // other secret. Plaintext is zeroed. It is never put in a log or an error.
 import { randomBytes, timingSafeEqual, verify, createPublicKey } from "node:crypto";
 import { spawn, type ChildProcessWithoutNullStreams, type SpawnOptionsWithStdioTuple } from "node:child_process";
+import { isUtf8 } from "node:buffer";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { readPrivate, writeNew, writePrivate } from "@morndo/service-kit";
@@ -23,8 +24,8 @@ const PENDING_CAP = 16;
 const KEPT = "The key could not be stored. Nothing was kept.";
 const UNCERTAIN = "This node could not confirm the key was stored. Check its accounts before sending it again.";
 const CONNECTIONS_PROGRAM = join(import.meta.dirname, "../../../connections/src/main.ts");
-// The fleet client's default keys.accept limit is 5 seconds; leave two for its answer and the hub.
-const CONNECTIONS_TIMEOUT_MS = 3000;
+// The fleet client's default keys.accept limit is 5 seconds; leave one and a half for its answer and the hub.
+const CONNECTIONS_TIMEOUT_MS = 3500;
 const SEEN_FILE = "api-key-transfers.json";
 const MACS_FILE = "macs.json";
 const MACS_UNREAD = `The Mac record ${MACS_FILE} could not be read. Nothing was changed.`;
@@ -331,27 +332,135 @@ function parseContext(bytes: Buffer): Context | null {
   return { id, nodeId, provider, pool, nodeFingerprint, macFingerprint, expiry };
 }
 
-function readPlain(plain: Buffer): Refused | { ok: true; key: Buffer; lastFour: string; termsRevision: string; termsBy: string; cap: number } {
-  let text: string;
-  try { text = new TextDecoder("utf8", { fatal: true }).decode(plain); }
-  catch { return refuse("The transfer could not be read."); }
-  let value: unknown;
-  try { value = JSON.parse(text); }
-  catch { return refuse("The transfer could not be read."); }
-  if (!value || typeof value !== "object") return refuse("The transfer could not be read.");
-  const body = value as Record<string, unknown>;
-  const keyText = body.key;
-  const termsRevision = body.termsRevision;
-  const termsBy = body.termsBy;
-  const cap = body.cap;
-  if (body.v !== 1 || typeof keyText !== "string" || keyText.length < 4) return refuse("The transfer could not be read.");
-  if (typeof termsRevision !== "string" || termsRevision.trim() === "" || termsRevision === "unknown") return refuse("The transfer did not name the terms you acknowledged.");
-  if (typeof termsBy !== "string" || termsBy.trim() === "") return refuse("The transfer did not name who acknowledged the terms.");
-  if (body.ownAccount !== true) return refuse("The transfer did not confirm the key is from your own account.");
-  if (typeof cap !== "number" || !Number.isFinite(cap) || cap <= 0) return refuse("The spending cap must be a positive amount.");
-  const lastFour = keyText.slice(-4);
-  if (!/^[!-~]{4}$/.test(lastFour)) return refuse("The transfer could not be read.");
-  return { ok: true, key: Buffer.from(keyText, "utf8"), lastFour, termsRevision, termsBy: termsBy.trim(), cap };
+type Plain = { ok: true; key: Buffer; termsRevision: string; termsBy: string; cap: number };
+
+const SPACE = new Set([0x20, 0x09, 0x0a, 0x0d]);
+
+// The end of the string that starts at `at` (a quote), as the index of its closing quote, or -1.
+function stringEnd(bytes: Uint8Array, at: number): number {
+  for (let i = at + 1; i < bytes.length; i++) {
+    const byte = bytes[i];
+    if (byte === 0x5c) i++;
+    else if (byte === 0x22) return i;
+  }
+  return -1;
+}
+
+// The end (exclusive) of the value that starts at `at`, without reading any string in it as text.
+function valueEnd(bytes: Uint8Array, at: number): number {
+  const first = bytes[at];
+  if (first === 0x22) { const end = stringEnd(bytes, at); return end < 0 ? -1 : end + 1; }
+  if (first === 0x7b || first === 0x5b) {
+    let depth = 0;
+    for (let i = at; i < bytes.length; i++) {
+      const byte = bytes[i];
+      if (byte === 0x22) { const end = stringEnd(bytes, i); if (end < 0) return -1; i = end; }
+      else if (byte === 0x7b || byte === 0x5b) depth++;
+      else if (byte === 0x7d || byte === 0x5d) { depth--; if (depth === 0) return i + 1; }
+    }
+    return -1;
+  }
+  let i = at;
+  while (i < bytes.length && bytes[i] !== 0x2c && bytes[i] !== 0x7d && !SPACE.has(bytes[i] ?? 0)) i++;
+  return i;
+}
+
+const ESCAPES: Record<number, number> = { 0x22: 0x22, 0x5c: 0x5c, 0x2f: 0x2f, 0x62: 8, 0x66: 12, 0x6e: 10, 0x72: 13, 0x74: 9 };
+
+// The bytes a JSON string body stands for, as bytes: the key is never made a string.
+function unescapeBytes(body: Uint8Array): Buffer | null {
+  const out = Buffer.alloc(body.length);
+  let n = 0;
+  const hex = (at: number): number => /^[0-9a-fA-F]{4}$/.test(Buffer.from(body.subarray(at, at + 4)).toString("latin1"))
+    ? parseInt(Buffer.from(body.subarray(at, at + 4)).toString("latin1"), 16) : -1;
+  for (let i = 0; i < body.length; i++) {
+    const byte = body[i] ?? 0;
+    if (byte < 0x20) { out.fill(0); return null; }
+    if (byte !== 0x5c) { out[n++] = byte; continue; }
+    const next = body[++i] ?? 0;
+    const plain = ESCAPES[next];
+    if (plain !== undefined) { out[n++] = plain; continue; }
+    let code = next === 0x75 ? hex(i + 1) : -1;
+    if (code < 0) { out.fill(0); return null; }
+    i += 4;
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const low = body[i + 1] === 0x5c && body[i + 2] === 0x75 ? hex(i + 3) : -1;
+      if (low < 0xdc00 || low > 0xdfff) { out.fill(0); return null; }
+      code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
+      i += 6;
+    } else if (code >= 0xdc00 && code <= 0xdfff) { out.fill(0); return null; }
+    if (code < 0x80) out[n++] = code;
+    else if (code < 0x800) { out[n++] = 0xc0 | (code >> 6); out[n++] = 0x80 | (code & 63); }
+    else if (code < 0x10000) { out[n++] = 0xe0 | (code >> 12); out[n++] = 0x80 | ((code >> 6) & 63); out[n++] = 0x80 | (code & 63); }
+    else { out[n++] = 0xf0 | (code >> 18); out[n++] = 0x80 | ((code >> 12) & 63); out[n++] = 0x80 | ((code >> 6) & 63); out[n++] = 0x80 | (code & 63); }
+  }
+  const result = Buffer.from(out.subarray(0, n));
+  out.fill(0);
+  return result;
+}
+
+// Splits the plaintext JSON into the key's bytes and the same document with the key's value emptied, so the
+// rest can be parsed as text and the key never is. A document this cannot follow is not a transfer.
+function splitKey(plain: Buffer): { key: Buffer; rest: Buffer } | null {
+  let i = 0;
+  const skip = (): void => { while (i < plain.length && SPACE.has(plain[i] ?? 0)) i++; };
+  skip();
+  if (plain[i++] !== 0x7b) return null;
+  let range: [number, number] | null = null;
+  for (;;) {
+    skip();
+    if (plain[i] === 0x7d) break;
+    if (plain[i] === 0x2c) { i++; continue; }
+    if (plain[i] !== 0x22) return null;
+    const nameEnd = stringEnd(plain, i);
+    if (nameEnd < 0) return null;
+    let name: unknown;
+    try { name = JSON.parse(plain.subarray(i, nameEnd + 1).toString("utf8")); }
+    catch { return null; }
+    i = nameEnd + 1;
+    skip();
+    if (plain[i++] !== 0x3a) return null;
+    skip();
+    const end = valueEnd(plain, i);
+    if (end < 0) return null;
+    if (name === "key" && plain[i] === 0x22) range = [i + 1, end - 1];
+    i = end;
+  }
+  if (!range) return null;
+  const key = unescapeBytes(plain.subarray(range[0], range[1]));
+  if (!key) return null;
+  return { key, rest: Buffer.concat([plain.subarray(0, range[0]), plain.subarray(range[1])]) };
+}
+
+function readPlain(plain: Buffer): Refused | Plain {
+  const unreadable = refuse("The transfer could not be read.");
+  const split = splitKey(plain);
+  if (!split) return unreadable;
+  const { key, rest } = split;
+  let kept = false;
+  try {
+    let text: string;
+    try { text = new TextDecoder("utf8", { fatal: true }).decode(rest); }
+    catch { return unreadable; }
+    let value: unknown;
+    try { value = JSON.parse(text); }
+    catch { return unreadable; }
+    if (!value || typeof value !== "object") return unreadable;
+    const body = value as Record<string, unknown>;
+    const termsRevision = body.termsRevision;
+    const termsBy = body.termsBy;
+    const cap = body.cap;
+    if (body.v !== 1 || typeof body.key !== "string" || key.length < 4 || !isUtf8(key)) return unreadable;
+    if (typeof termsRevision !== "string" || termsRevision.trim() === "" || termsRevision === "unknown") return refuse("The transfer did not name the terms you acknowledged.");
+    if (typeof termsBy !== "string" || termsBy.trim() === "") return refuse("The transfer did not name who acknowledged the terms.");
+    if (body.ownAccount !== true) return refuse("The transfer did not confirm the key is from your own account.");
+    if (typeof cap !== "number" || !Number.isFinite(cap) || cap <= 0) return refuse("The spending cap must be a positive amount.");
+    kept = true;
+    return { ok: true, key, termsRevision, termsBy: termsBy.trim(), cap };
+  } finally {
+    rest.fill(0);
+    if (!kept) key.fill(0);
+  }
 }
 
 function untrusted(fingerprint: string): string {
@@ -363,6 +472,82 @@ function nodeIdOf(home: string): string | Refused {
   catch (error) {
     if (!(error instanceof ConfigError)) throw error;
     return refuse("This node has no configuration.");
+  }
+}
+
+type ProgramFields = { provider: string; pool: string; termsRevision: string; termsBy: string; cap: number };
+const ANSWER_CAP = 4096;
+
+// Only what the connections program needs, and never the key.
+function programEnv(home: string): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { HOME: home, MORNDO_CONNECTIONS_HOME: connectionsDir(home) };
+  for (const name of ["PATH", "MORNDO_VAULT", "MORNDO_CATALOG", "TMPDIR"]) {
+    const value = process.env[name];
+    if (value !== undefined) env[name] = value;
+  }
+  return env;
+}
+
+function parseAnswer(out: Buffer): { ok: true; lastFour: string } | Refused | null {
+  if (out.length === 0 || out.length >= ANSWER_CAP || out[out.length - 1] !== 0x0a) return null;
+  let value: unknown;
+  try { value = JSON.parse(out.subarray(0, out.length - 1).toString("utf8")); }
+  catch { return null; }
+  if (!value || typeof value !== "object") return null;
+  const answer = value as Record<string, unknown>;
+  if (answer.ok === true && typeof answer.name === "string" && typeof answer.lastFour === "string" && /^[!-~]{4}$/.test(answer.lastFour)) {
+    return { ok: true, lastFour: answer.lastFour };
+  }
+  if (answer.ok === false && typeof answer.words === "string" && answer.words !== "") return refuse(answer.words);
+  return null;
+}
+
+function killGroup(child: ChildProcessWithoutNullStreams): void {
+  try {
+    if (child.pid !== undefined) process.kill(-child.pid, "SIGKILL");
+    else child.kill("SIGKILL");
+  } catch {
+    try { child.kill("SIGKILL"); } catch { /* already gone */ }
+  }
+}
+
+// One header line, then the key's bytes. The key stays in `key`, which the caller wipes; it is not copied to a string,
+// an argument or the environment. No answer, a kill or the time limit is uncertain: the program may have stored it.
+async function receiveWithProgram(io: KeysIo, fields: ProgramFields, key: Buffer): Promise<{ ok: true; lastFour: string } | Refused> {
+  const header = Buffer.from(`${JSON.stringify({ v: 1, ...fields })}\n`, "utf8");
+  let child: ChildProcessWithoutNullStreams;
+  try {
+    child = (io.spawnConnections ?? spawn)(process.execPath, [CONNECTIONS_PROGRAM, "receive"], {
+      stdio: ["pipe", "pipe", "pipe"], env: programEnv(io.home), detached: true, shell: false,
+    });
+  } catch {
+    return refuse(KEPT);
+  }
+  const out: Buffer[] = [];
+  let size = 0;
+  let notStarted = false;
+  let timedOut = false;
+  const closed = new Promise<number | null>(resolve => {
+    child.once("error", () => { if (child.pid === undefined) notStarted = true; resolve(null); });
+    child.once("close", code => resolve(code));
+  });
+  child.stdout.on("data", (chunk: Buffer) => { size += chunk.length; if (size < ANSWER_CAP) out.push(chunk); });
+  child.stderr.on("data", () => undefined);
+  child.stdin.on("error", () => undefined);
+  const timer = setTimeout(() => { timedOut = true; killGroup(child); }, CONNECTIONS_TIMEOUT_MS);
+  try {
+    child.stdin.write(header);
+    const written = new Promise<void>(resolve => { child.stdin.end(key, () => resolve()); });
+    await Promise.race([written, closed]);
+    const code = await closed;
+    if (notStarted) return refuse(KEPT);
+    if (timedOut || code !== 0) return refuse(UNCERTAIN);
+    return parseAnswer(Buffer.concat(out)) ?? refuse(UNCERTAIN);
+  } finally {
+    clearTimeout(timer);
+    header.fill(0);
+    for (const chunk of out) chunk.fill(0);
+    if (child.exitCode === null && child.signalCode === null) killGroup(child);
   }
 }
 
@@ -419,20 +604,14 @@ async function acceptPrepared(io: KeysIo, transfer: SealedTransfer, now: number,
     const read = readPlain(plain);
     if (!read.ok) return told(io, read.words);
     try {
-      const revision = catalogRevision(context.provider);
-      if (!revision) return told(io, "This provider is not in the catalog.");
-      if (read.termsRevision !== revision) return told(io, "The terms changed. Open the sheet on the Mac again.");
-      const opened: Opened = {
-        key: read.key, ref: `k${randomBytes(8).toString("hex")}`, lastFour: read.lastFour,
-        provider: context.provider, pool: context.pool, termsBy: read.termsBy, cap: read.cap,
-      };
-      const prepared = prepareStore(io.home, opened, now, revision);
-      if (isRefused(prepared)) return told(io, prepared.words);
+      // The record comes first: a program that is killed may have stored the key, and the same transfer must not be tried twice.
       remember(io.home, seen.rows, transferId, context.expiry);
-      const stored = await commitKey(io.home, opened, prepared);
+      const stored = await receiveWithProgram(io, {
+        provider: context.provider, pool: context.pool, termsRevision: read.termsRevision, termsBy: read.termsBy, cap: read.cap,
+      }, read.key);
       if (!stored.ok) return told(io, stored.words);
       io.log?.info(`stored an API key for ${context.provider}`);
-      return { ok: true, lastFour: read.lastFour };
+      return { ok: true, lastFour: stored.lastFour };
     } finally {
       read.key.fill(0);
     }
