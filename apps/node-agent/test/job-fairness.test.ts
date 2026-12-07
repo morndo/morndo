@@ -1,6 +1,6 @@
 // Queue fairness on the real supervisor (design §5, §11, §12 step 8). Limits come from the node policy.
 // A full class stays queued; another class still starts; the next job starts only when a slot frees.
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { err, type Job } from "@morndo/domain";
@@ -13,24 +13,13 @@ import { JobStore, type NoticeHandoff } from "../src/ops/job-store.ts";
 import { JobSupervisor, type JobStart } from "../src/ops/job-supervisor.ts";
 import { agentPaths } from "../src/paths.ts";
 import { tempHome, until } from "./helpers.ts";
+import { releaseJobs } from "./job-teardown.ts";
 
 const HOLD = `process.on("SIGTERM",()=>{}); setInterval(()=>{}, 1000)`;
 
 const open: { adb: AgentDb; cleanup: () => void; dir: string; sup: JobSupervisor }[] = [];
-afterEach(() => {
-  for (const o of open.splice(0)) {
-    o.sup.close();
-    if (existsSync(o.dir)) {
-      for (const name of readdirSync(o.dir)) {
-        if (!name.endsWith(".pid") && !name.endsWith(".child")) continue;
-        const pid = Number(readFileSync(join(o.dir, name), "utf8"));
-        if (!Number.isInteger(pid) || pid <= 0) continue;
-        try { process.kill(pid, "SIGKILL"); } catch { /* gone */ }
-      }
-    }
-    o.adb.close();
-    o.cleanup();
-  }
+afterEach(async () => {
+  await releaseJobs(open.splice(0));
 });
 
 const value = <T>(r: { ok: true; value: T } | { ok: false; error: unknown }): T => {
