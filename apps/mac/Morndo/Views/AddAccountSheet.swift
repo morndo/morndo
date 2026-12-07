@@ -79,10 +79,11 @@ struct AddAccountSheet: View {
             if nodes.isEmpty {
                 Text("No node is connected.").font(Fonts.sans(Tokens.FontSize.fsSm)).foregroundStyle(Palette.muted)
             } else {
-                HStack(spacing: 8) {
+                FlowLayout(spacing: 8) {
                     ForEach(nodes, id: \.self) { item in
                         Button(item) { choose(item) }
                             .buttonStyle(PillButtonStyle(kind: node == item ? .ink : .quiet, small: true))
+                            .fixedSize(horizontal: true, vertical: false)
                             .accessibilityIdentifier("accounts.add.node.\(item)")
                     }
                 }
@@ -110,10 +111,11 @@ struct AddAccountSheet: View {
             } else if model.rules == nil {
                 Text("Reading the rules\u{2026}").font(Fonts.sans(Tokens.FontSize.fsSm)).foregroundStyle(Palette.muted)
             } else {
-                HStack(spacing: 8) {
+                FlowLayout(spacing: 8) {
                     ForEach(model.rules?.providers ?? [], id: \.id) { provider in
                         Button(provider.label) { model.select(provider) }
                             .buttonStyle(PillButtonStyle(kind: model.providerId == provider.id ? .ink : .quiet, small: true))
+                            .fixedSize(horizontal: true, vertical: false)
                             .disabled(ApiKeySealing.revision(provider.termsRevision) == nil)
                             .accessibilityIdentifier("accounts.add.provider.\(provider.id)")
                     }
