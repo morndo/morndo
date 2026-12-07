@@ -145,19 +145,38 @@ export class AgeVault implements Vault, SealedStore {
   }
 
   async #decrypt(bytes: Uint8Array): Promise<Uint8Array> {
-    const decrypter = new Decrypter();
-    for (const identity of await this.#identities()) decrypter.addIdentity(identity);
-    return decrypter.decrypt(bytes, "uint8array");
+    const opened = await this.#openIdentities();
+    if (opened.identities.length === 0) throw new Error(opened.hybridProblem ?? "age failed");
+    try {
+      const decrypter = new Decrypter();
+      for (const identity of opened.identities) decrypter.addIdentity(identity);
+      return await decrypter.decrypt(bytes, "uint8array");
+    } catch (error) {
+      // An ordinary secret is sealed to the X25519 identity, so a hybrid file that will not load is irrelevant
+      // until a ciphertext needs it. The failure then names that file.
+      if (opened.hybridProblem) throw new Error(opened.hybridProblem);
+      throw error;
+    }
   }
 
   // The identities that already exist. When neither file is there, the X25519 identity is made, which is what
   // opening or sealing an ordinary secret has always done. The hybrid identity is made only by sealHybrid.
-  async #identities(): Promise<string[]> {
-    const found: string[] = [];
-    if (existsSync(this.#identityPath)) found.push(await this.#identity());
-    if (existsSync(this.#hybridPath)) found.push(await this.#hybridIdentity());
-    if (found.length === 0) found.push(await this.#identity());
-    return found;
+  // A hybrid file that is loose or not an identity is skipped: an ordinary secret still opens with the X25519
+  // identity. The problem is reported, naming identity-pq, only when the ciphertext does not open.
+  async #openIdentities(): Promise<{ identities: string[]; hybridProblem: string | null }> {
+    const identities: string[] = [];
+    if (existsSync(this.#identityPath)) identities.push(await this.#identity());
+    let hybridProblem: string | null = null;
+    if (existsSync(this.#hybridPath)) {
+      try {
+        identities.push(await this.#hybridIdentity());
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "";
+        hybridProblem = message.includes(HYBRID_IDENTITY_FILE) ? message : `${HYBRID_IDENTITY_FILE} could not be read`;
+      }
+    }
+    if (identities.length === 0 && hybridProblem === null) identities.push(await this.#identity());
+    return { identities, hybridProblem };
   }
 
   async #hybridRecipientOf(): Promise<string> {
