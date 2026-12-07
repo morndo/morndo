@@ -351,6 +351,14 @@ describe("choosing an account for a new lane", () => {
     expect(await filedAccount(week, "Check the spent week."), "the hub passes no account").toBe("both");
   });
 
+  it("a login still marked at its limit after its full window has reset goes before one that has to wait", async () => {
+    const rig = await start({ harbor: { claude: [
+      { name: "ended", usage: [100, -1, 40, 48], limit: true }, { name: "locked", usage: [100, 2, 40, 48] },
+    ] } });
+    expect((await accountsOf(rig)).accounts.map(account => [account.name, account.state])).toEqual([["ended", "limit"], ["locked", "limit"]]);
+    expect(await filedAccount(rig, "Check the ended limit."), "the hub passes no account").toBe("ended");
+  });
+
   it("a login at its limit gives way to one with no reading", async () => {
     const rig = await start({ harbor: { claude: [{ name: "full", usage: [100, 1, 40, 48] }, { name: "quiet" }] } });
     expect(await filedAccount(rig, "Check the unread login."), "the hub passes no account").toBe("quiet");

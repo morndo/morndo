@@ -59,10 +59,10 @@ function byPressure(a: Rank, b: Rank): number {
   return b.left * a.hours - a.left * b.hours;
 }
 
-// When a login at its limit works again: once the last of its full windows has reset. A limit that no window shows has no end
-// that is known.
-function limitEnds(account: AccountItem, now: number): number {
-  const full = account.meters.filter(meter => meter.used >= 1).map(meter => instant(meter.resetsAt)).filter(at => at > now);
+// When a login at its limit works again: once the last of its full windows has reset, which may be past while the login is still
+// marked. A limit that no window shows has no end that is known.
+function limitEnds(account: AccountItem): number {
+  const full = account.meters.filter(meter => meter.used >= 1).map(meter => instant(meter.resetsAt));
   return full.length === 0 ? Number.POSITIVE_INFINITY : Math.max(...full);
 }
 
@@ -78,7 +78,7 @@ export function nextLaneAccount(accounts: readonly AccountItem[], node: string, 
     .sort((a, b) => a.band - b.band || byPressure(a, b) || order(a.reset, b.reset) || a.name.localeCompare(b.name));
   if (best) return best.name;
   // Every one is at its limit. A lane waits least on the one whose limit ends first.
-  const [soonest] = pool.map(account => ({ name: account.name, ends: limitEnds(account, now) }))
+  const [soonest] = pool.map(account => ({ name: account.name, ends: limitEnds(account) }))
     .sort((a, b) => order(a.ends, b.ends) || a.name.localeCompare(b.name));
   return soonest?.name ?? null;
 }
