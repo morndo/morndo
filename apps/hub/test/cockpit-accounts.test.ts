@@ -54,13 +54,16 @@ afterEach(async () => {
   }
 });
 
-async function start(rows: NodeAccounts = {}, lanes: string[] = [], profiles = new Map<string, AccountProfile>(), southLanes: string[] = []) {
+async function start(
+  rows: NodeAccounts = {}, lanes: string[] = [], profiles = new Map<string, AccountProfile>(), southLanes: string[] = [], westLanes: string[] = [],
+) {
   now = START;
   const panes = (names: string[]) =>
     memoryBackend(Object.fromEntries(names.map((name, i) => [`%${i + 1}`, { name, cwd: `/work/${name}`, screen: "$ " }])));
   fleet = await fleetRig([
     localNode("south", "b1c2d3e4", panes(southLanes)),
     localNode("north", "a1b2c3d4", panes(lanes)),
+    ...(westLanes.length === 0 ? [] : [localNode("west", "c1d2e3f4", panes(westLanes))]),
   ]);
   fleet.fleet.intercept("signin.accounts", async ({ node, args }) => {
     const { runtime } = args as { runtime: ReportRuntime };
@@ -188,11 +191,24 @@ it("a subscription signed in on two nodes is one row on Usage, with its lanes ad
     name: "Anthropic · kite@example.com",
     lanes: 2,
     state: "ok",
-    note: "kite@example.com. Signed in as a1 on north and a3 on south. Next for new lanes on north. Next for new lanes on south.",
+    // The row is named by the email, so the note does not say it again.
+    note: "Signed in as a1 on north and a3 on south. Next for new lanes on north. Next for new lanes on south.",
   });
   expect(usage.subscriptions[0]?.meters.map(meter => [meter.what, meter.used])).toEqual([
     ["5 hours", 0.45], ["Week", 0.65],
   ]);
+});
+
+it("a subscription with one login name on two nodes is named by it, and its note starts with the email", async () => {
+  const profile: AccountProfile = { email: "kite@example.com", org: "team", plan: "Maple" };
+  // a9 has room, so it is the one that is next on both nodes.
+  const rows = { claude: [row("a1", "kite@example.com", "Maple"), row("a9", "room@example.com", "Maple")] };
+  const rig = await start({ north: rows, south: rows }, [], new Map([["a1", profile]]));
+  await rig.reading("a1", [fiveHour(100), week(20)]);
+
+  const { status, body } = await rig.get("usage");
+  const usage = expectContract<UsageView>("UsageView", status, body);
+  expect(usage.subscriptions.find(item => item.name === "Anthropic · a1")?.note).toBe("kite@example.com. Signed in as a1 on north and south.");
 });
 
 it("two logins with one email in different organizations stay two rows on Usage", async () => {
@@ -244,7 +260,7 @@ it("a login's email is on its Usage row", async () => {
   expect(usage.subscriptions).toHaveLength(1);
   expect(usage.subscriptions[0]).toMatchObject({
     name: "Cursor · main (north)",
-    note: "editor@example.com.",
+    note: "editor@example.com",
   });
 });
 
@@ -502,6 +518,98 @@ it("keeps legacy Cursor reports out of Claude usage when a name is shared", asyn
   expect((await accountsOf(rig)).accounts.map(account => account.meters)).toEqual([[], []]);
 });
 
+// A collector outside Claude Code posts an account's numbers as a status line too (docs/agents/codex.md §4), and a status line
+// does not say what kind of login it is from. The logins do: one kind has the name.
+async function statusLine(rig: Awaited<ReturnType<typeof start>>, account: string, numbers: Record<string, unknown>): Promise<void> {
+  const agent = rig.hub.agents.issue(`collector-${account}`, "worker");
+  const reply = await rig.hub.post("/api/agent/usage", { session_id: `${account}-limits`, ...numbers },
+    { authorization: `Bearer ${agent.secret}`, "x-morndo-lane": "usage-collector", "x-morndo-account": account });
+  expect(reply.status, `status line of ${account}`).toBe(200);
+}
+const pair = (five: number, seven: number) => ({ rate_limits: {
+  five_hour: { used_percentage: five, resets_at: FIVE_RESET / 1_000 }, seven_day: { used_percentage: seven, resets_at: WEEK_RESET / 1_000 },
+} });
+const cursorWindows = (cursor: number, other: number) => ({ limits: [
+  { label: "Cursor models (weekly)", used_percentage: cursor, resets_at: WEEK_RESET / 1_000 },
+  { label: "Other models (weekly)", used_percentage: other, resets_at: WEEK_RESET / 1_000 },
+] });
+const rowsOf = async (rig: Awaited<ReturnType<typeof start>>) => {
+  const { status, body } = await rig.get("usage");
+  return expectContract<UsageView>("UsageView", status, body).subscriptions
+    .map(({ name, state, meters }) => [name, state, meters.map(meter => [meter.what, meter.used])]);
+};
+
+it("Codex and Cursor logins have the numbers that came as a status line", async () => {
+  const rig = await start({ north: {
+    claude: [row("a1", "kite@example.com", "max")],
+    codex: [row("main", "own@example.com", "plus"), row("codex-a", "thread@example.com", "plus"), row("codex-b", "quill@example.com", "plus")],
+    cursor: [row("main", "editor@example.com", "pro")],
+  } });
+  await statusLine(rig, "a1", pair(86, 41));
+  await statusLine(rig, "codex-a", pair(42, 17));
+  await statusLine(rig, "codex-b", pair(100, 60));
+  await statusLine(rig, "cursor", cursorWindows(62, 8));
+
+  expect(await rowsOf(rig)).toEqual([
+    ["Anthropic · a1 (north)", "near", [["5 hours", 0.86], ["Week", 0.41]]],
+    ["OpenAI · codex-a (north)", "standingBy", [["5 hours", 0.42], ["Week", 0.17]]],
+    ["OpenAI · codex-b (north)", "limit", [["5 hours", 1], ["Week", 0.6]]],
+    ["OpenAI · main (north)", "standingBy", []],
+    ["Cursor · main (north)", "standingBy", [["Cursor models (weekly)", 0.62], ["Other models (weekly)", 0.08]]],
+  ]);
+  expect((await accountsOf(rig)).accounts.find(account => account.name === "codex-b")?.state).toBe("limit");
+});
+
+it("the numbers of the one Codex login on a node come under codex, and are not a second row", async () => {
+  const rig = await start({ north: { codex: [row("main", "thread@example.com", "plus")] } });
+  await statusLine(rig, "codex", pair(42, 17));
+  expect(await rowsOf(rig)).toEqual([["OpenAI · main (north)", "standingBy", [["5 hours", 0.42], ["Week", 0.17]]]]);
+});
+
+// A node can run a plan's lanes on a token of it, without the login: the Manager's node does.
+it("a lane on a node without the plan's login counts on the plan's Usage row, and on no login", async () => {
+  const rig = await start({
+    north: { claude: [row("a3", "kite@example.com", "team")] }, south: { claude: [row("main", "own@example.com", "max")] },
+  }, ["writer"], new Map(), ["manager"]);
+  await rig.reportLane("writer", "a3");
+  await rig.reportLane("manager", "a3", "south");
+
+  const { status, body } = await rig.get("usage");
+  const usage = expectContract<UsageView>("UsageView", status, body);
+  expect(usage.subscriptions.map(({ name, lanes }) => [name, lanes])).toEqual([["Anthropic · a3 (north)", 2], ["Anthropic · main (south)", 0]]);
+  expect((await accountsOf(rig)).accounts.map(({ name, lanes }) => [name, lanes])).toEqual([["a3", 1], ["main", 0]]);
+});
+
+it.each([
+  ["of two kinds", { north: { claude: [row("a3", "kite@example.com", "team")], codex: [row("a3", "thread@example.com", "plus")] } }],
+  ["of one kind", { north: { claude: [row("a3", "kite@example.com", "team")] }, south: { claude: [row("a3", "other@example.com", "max")] } }],
+] as const)("a lane under a name that two plans %s have counts on neither", async (_label, rows) => {
+  const rig = await start(rows as unknown as NodeAccounts, [], new Map(), [], ["manager"]);
+  await rig.reportLane("manager", "a3", "west");
+  const { status, body } = await rig.get("usage");
+  expect(expectContract<UsageView>("UsageView", status, body).subscriptions.map(({ lanes }) => lanes)).toEqual([0, 0]);
+});
+
+it("a login that is itself called codex keeps its numbers, and the one in Codex's own folder has none", async () => {
+  const rig = await start({ north: { codex: [row("main", "own@example.com", "plus"), row("codex", "thread@example.com", "plus")] } });
+  await statusLine(rig, "codex", pair(42, 17));
+  expect(await rowsOf(rig)).toEqual([
+    ["OpenAI · codex (north)", "standingBy", [["5 hours", 0.42], ["Week", 0.17]]], ["OpenAI · main (north)", "standingBy", []],
+  ]);
+});
+
+it("a Codex plan with a limit of its own beside the two windows keeps all three", async () => {
+  const rig = await start({ north: { codex: [row("codex-a", "thread@example.com", "pro")] } });
+  await statusLine(rig, "codex-a", { ...pair(42, 17), limits: [{ label: "Spark", used_percentage: 5, resets_at: WEEK_RESET / 1_000 }] });
+  expect(await rowsOf(rig)).toEqual([["OpenAI · codex-a (north)", "standingBy", [["5 hours", 0.42], ["Week", 0.17], ["Spark", 0.05]]]]);
+});
+
+it("Cursor's numbers have a row of their own while no node reports the login", async () => {
+  const rig = await start();
+  await statusLine(rig, "cursor", cursorWindows(62, 8));
+  expect(await rowsOf(rig)).toEqual([["Cursor · cursor", "standingBy", [["Cursor models (weekly)", 0.62], ["Other models (weekly)", 0.08]]]]);
+});
+
 it("leaves unprofiled usage unassigned when the same kind and name have different known emails", async () => {
   const rig = await start({
     north: { claude: [row("main", "sample@example.com", "Maple")] },
@@ -540,6 +648,14 @@ it("watches usage only while an owner feed is open", async () => {
   const path = "/api/cockpit/feed?after=999999";
   const memberFeed = await openFeed(rig.hub, path, member.cookie);
   const view = vi.spyOn(rig.hub.usage, "view");
+  // The hub stops watching when it sees the owner's connection close, which can be after this end has.
+  let watching = 0;
+  const subscribe = rig.hub.usage.subscribe.bind(rig.hub.usage);
+  vi.spyOn(rig.hub.usage, "subscribe").mockImplementation(listener => {
+    const stop = subscribe(listener);
+    watching += 1;
+    return () => { watching -= 1; return stop(); };
+  });
   const types = (feed: typeof memberFeed) => feed.messages.map(raw => (JSON.parse(raw) as { type: string }).type);
   try {
     await expect.poll(() => types(memberFeed)).toContain("feed.reset");
@@ -553,7 +669,9 @@ it("watches usage only while an owner feed is open", async () => {
       await rig.reading("main", [fiveHour(35)]);
       await expect.poll(() => types(ownerFeed)).toContain("usage.changed");
       expect(view).toHaveBeenCalled();
+      expect(watching).toBe(1);
       await new Promise<void>(resolve => { ownerFeed.ws.once("close", resolve); ownerFeed.ws.close(); });
+      await expect.poll(() => watching).toBe(0);
     } finally {
       ownerFeed.ws.terminate();
     }
@@ -575,7 +693,7 @@ it("watches usage only while an owner feed is open", async () => {
       resumed.ws.terminate();
     }
   } finally {
-    view.mockRestore();
+    vi.restoreAllMocks();
     memberFeed.ws.terminate();
   }
 });

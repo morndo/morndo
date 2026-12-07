@@ -25,6 +25,8 @@ final class AccountsUsageTests: XCTestCase {
         let requests = child("usage.meter.0", in: cursor)
         waitExists(text("Requests this month", in: requests))
         waitText(text("312", in: requests), contains: "500")
+        // The month ends in December. The hour alone would read as today's.
+        waitText(child("usage.meter.reset", in: requests), contains: "resets 1 Dec")
 
         let key = child("usage.account.Anthropic API", in: keys)
         waitExists(text("Anthropic API", in: key))
@@ -100,9 +102,10 @@ final class AccountsUsageTests: XCTestCase {
         click(app.buttons["accounts.add"], in: app)
         waitExists(app.el("accounts.add.sheet"))
         click(app.el("accounts.add.kind.codex"), in: app)
+        let hint = app.el("accounts.add.nameHint")
+        waitText(hint, contains: "Names this login for its lanes.")
         click(app.el("accounts.add.node.finch-bay"), in: app)
 
-        let hint = app.el("accounts.add.nameHint")
         waitText(hint, contains: "Names this login for lanes on finch-bay")
         waitText(hint, contains: "1–31")
         waitText(hint, contains: "lowercase letters, digits or dashes")

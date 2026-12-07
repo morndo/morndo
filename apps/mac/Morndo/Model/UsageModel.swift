@@ -79,10 +79,11 @@ enum UsageWords {
         return percent(meter.used)
     }
 
-    /// "resets 14:20", on the clock the hub wrote. Nil when the meter does not reset.
-    static func reset(_ meter: Cockpit.Meter) -> String? {
+    /// "resets 14:20", "resets Fri 08:40" or "resets 1 Dec". Nil when the meter does not reset. A week's limit resets days from
+    /// now, and its hour alone reads as today's.
+    static func reset(_ meter: Cockpit.Meter, now: Date) -> String? {
         guard let at = meter.resetsAt else { return nil }
-        return "resets \(Clock.hourMinute(at) ?? at.rawValue)"
+        return "resets \(Clock.ahead(at, now: now) ?? at.rawValue)"
     }
 
     /// The hub's note, or which account takes over when this one is full.

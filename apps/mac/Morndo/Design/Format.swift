@@ -9,8 +9,17 @@ enum Clock {
     private static let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
     private static let weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
 
-    static func wall(_ timestamp: Cockpit.Timestamp) -> Wall? {
+    /// A time as a person reads it off a clock: the clock it names ("+01:00", the office's), or this Mac's when it names only
+    /// the moment ("Z").
+    static func wall(_ timestamp: Cockpit.Timestamp, here: TimeZone = .current) -> Wall? {
         let text = timestamp.rawValue
+        if namesOnlyTheMoment(timestamp), let moment = timestamp.date {
+            var local = Calendar(identifier: .gregorian)
+            local.timeZone = here
+            let parts = local.dateComponents([.year, .month, .day, .hour, .minute], from: moment)
+            guard let year = parts.year, let month = parts.month, let day = parts.day, let hour = parts.hour, let minute = parts.minute else { return nil }
+            return Wall(year: year, month: month, day: day, hour: hour, minute: minute)
+        }
         guard text.count >= 16 else { return nil }
         let parts = text.prefix(16).split(whereSeparator: { "-T:".contains($0) }).compactMap { Int($0) }
         guard parts.count == 5 else { return nil }
@@ -75,13 +84,31 @@ enum Clock {
         return (text[sign] == "-" ? -1 : 1) * (parts[0] * 3600 + parts[1] * 60)
     }
 
+    private static func namesOnlyTheMoment(_ timestamp: Cockpit.Timestamp) -> Bool { timestamp.rawValue.hasSuffix("Z") }
+
+    /// The zone of the clock `wall` reads, for what day it is there.
+    static func zone(of timestamp: Cockpit.Timestamp, here: TimeZone = .current) -> TimeZone {
+        namesOnlyTheMoment(timestamp) ? here : TimeZone(secondsFromGMT: offset(timestamp)) ?? .gmt
+    }
+
+    /// When something comes next, short enough to sit under a meter: "14:20" today, "Fri 08:40" in the next six days, "1 Dec"
+    /// later.
+    static func ahead(_ moment: Cockpit.Timestamp, now: Date) -> String? {
+        guard let wall = wall(moment), let time = hourMinute(moment), let days = daysAhead(moment, now: now) else { return nil }
+        switch days {
+        case ...0: return time
+        case 1...6: return "\(weekday(wall).prefix(3)) \(time)"
+        default: return "\(wall.day) \(months[wall.month - 1])"
+        }
+    }
+
     /// A due time in words, judged against the hub's `now` and the clock the due time is written on:
     /// "Today, 17:00", "Tomorrow", "Wednesday", "20 Nov", or "Overdue" once it has passed.
     static func dueWords(_ due: Cockpit.Timestamp, now: Date) -> String {
         guard let d = wall(due), let moment = due.date else { return "" }
         if moment < now { return "Overdue" }
         var zoned = Calendar(identifier: .gregorian)
-        zoned.timeZone = TimeZone(secondsFromGMT: offset(due)) ?? .gmt
+        zoned.timeZone = zone(of: due)
         let today = zoned.dateComponents([.year, .month, .day], from: now)
         let n = Wall(year: today.year ?? 0, month: today.month ?? 0, day: today.day ?? 0, hour: 0, minute: 0)
         let days = calendar.dateComponents([.day], from: date(n), to: date(d)).day ?? 0
@@ -128,7 +155,7 @@ enum Clock {
     private static func dayAndTime(_ moment: Cockpit.Timestamp, now: Date) -> (day: String, time: String)? {
         guard let wall = wall(moment), let time = hourMinute(moment) else { return nil }
         var zoned = Calendar(identifier: .gregorian)
-        zoned.timeZone = TimeZone(secondsFromGMT: offset(moment)) ?? .gmt
+        zoned.timeZone = zone(of: moment)
         let today = zoned.dateComponents([.year, .month, .day], from: now)
         let n = Wall(year: today.year ?? 0, month: today.month ?? 0, day: today.day ?? 0, hour: 0, minute: 0)
         let days = calendar.dateComponents([.day], from: date(wall), to: date(n)).day ?? 0
@@ -144,7 +171,7 @@ enum Clock {
     static func daysAhead(_ moment: Cockpit.Timestamp, now: Date) -> Int? {
         guard let wall = wall(moment) else { return nil }
         var zoned = Calendar(identifier: .gregorian)
-        zoned.timeZone = TimeZone(secondsFromGMT: offset(moment)) ?? .gmt
+        zoned.timeZone = zone(of: moment)
         let today = zoned.dateComponents([.year, .month, .day], from: now)
         let n = Wall(year: today.year ?? 0, month: today.month ?? 0, day: today.day ?? 0, hour: 0, minute: 0)
         return calendar.dateComponents([.day], from: date(n), to: date(wall)).day
