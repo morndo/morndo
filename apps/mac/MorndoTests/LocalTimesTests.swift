@@ -51,4 +51,14 @@ struct LocalTimesTests {
         #expect(Clock.ahead("2026-11-23T08:40:00+01:00", now: now) == "23 Nov")
         #expect(Clock.ahead("2026-12-01T17:00:00+01:00", now: now) == "1 Dec")
     }
+
+    @Test("a due time goes on the word Due, and a weekday keeps its capital")
+    func due() throws {
+        let now = try #require(Cockpit.Timestamp("2026-11-16T08:45:00+01:00").date)      // a Monday
+        #expect(Clock.due("2026-11-16T14:00:00+01:00", nowDate: now) == "Due today, 14:00")
+        #expect(Clock.due("2026-11-17T09:00:00+01:00", nowDate: now) == "Due tomorrow")
+        #expect(Clock.due("2026-11-18T09:00:00+01:00", nowDate: now) == "Due Wednesday")
+        #expect(Clock.due("2026-11-25T09:00:00+01:00", nowDate: now) == "Due 25 Nov")
+        #expect(Clock.due("2026-11-16T08:00:00+01:00", nowDate: now) == "Overdue")
+    }
 }
