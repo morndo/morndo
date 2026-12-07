@@ -1,15 +1,15 @@
 // Providers that can be added, the pool-name rule, the cap's bounds, and each provider's terms revision. A key the engine
-// layer keeps (custody) is not offered: a node could store it, and no lane could start with it.
+// layer keeps (custody) is not offered: a node could store it, and no lane could start with it. The app says where the catalog
+// is. A release runs a compiled copy of this package, and the catalog is not beside that copy.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { CONNECTION_NAME } from "@morndo/domain";
 import { parseKeyPoolCatalog, parseVendorCatalog } from "@morndo/protocol";
 import type { ApiKeyRules } from "./generated.ts";
 
-export function apiKeyRules(): ApiKeyRules {
-  const dir = join(import.meta.dirname, "../../protocol/catalog");
-  const vendors = parseVendorCatalog(JSON.parse(readFileSync(join(dir, "vendors.json"), "utf8")));
-  const pools = parseKeyPoolCatalog(JSON.parse(readFileSync(join(dir, "key-pools.json"), "utf8")));
+export function apiKeyRules(catalog: string): ApiKeyRules {
+  const vendors = parseVendorCatalog(JSON.parse(readFileSync(join(catalog, "vendors.json"), "utf8")));
+  const pools = parseKeyPoolCatalog(JSON.parse(readFileSync(join(catalog, "key-pools.json"), "utf8")));
   if (!vendors || !pools) throw new Error("the provider catalog could not be read");
   const byVendor = new Map(pools.map(pool => [pool.vendor, pool]));
   const providers = vendors

@@ -2,11 +2,13 @@
 // X-Wing key. Until `/__trust-mac`, a transfer is refused with the node's untrusted-Mac sentence.
 // After that, the transfer is accepted and a sample key is listed. The seal is never opened.
 import { createHash } from "node:crypto";
-import { apiKeyRules } from "@morndo/cockpit-api";
+import { join } from "node:path";
+import { apiKeyRules as rulesFrom, type ApiKeyRules } from "@morndo/cockpit-api";
 import { done, type Effect } from "./model.ts";
 import { Problem } from "./protocol.ts";
 
-export { apiKeyRules };
+const CATALOG = join(import.meta.dirname, "../../../packages/protocol/catalog");
+export const apiKeyRules = (): ApiKeyRules => rulesFrom(CATALOG);
 
 /** The stand-in's one key-transport key. The seed is a fixed sample, not a secret. */
 export const standInTransportKey = {

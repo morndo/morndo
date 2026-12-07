@@ -1,10 +1,13 @@
 // The owner's two API-key commands (ADR-0052 decisions 1 and 9). Each needs a passkey from the last five minutes.
 // The hub asks one node, returns that node's answer, and keeps only the outcome and the last four. The sealed
 // transfer is forwarded and then dropped: it is not written here, and a failure is not sent again by this call.
+import { join } from "node:path";
+import { apiKeyRules as rulesFrom, type ApiKeyAnswer, type ApiKeyRules, type Command } from "@morndo/cockpit-api";
 import { SIGNIN_FRESH_MS } from "@morndo/domain";
-import type { ApiKeyAnswer, Command } from "@morndo/cockpit-api";
 
-export { apiKeyRules } from "@morndo/cockpit-api";
+const CATALOG = join(import.meta.dirname, "../../../../packages/protocol/catalog");
+/** What the sheet may offer and accept, from the catalog this hub ships with. */
+export const apiKeyRules = (): ApiKeyRules => rulesFrom(CATALOG);
 
 export const API_KEY_OWNER = "Only the owner can add an API key.";
 export const API_KEY_FRESH = "This command needs a fresh passkey.";
