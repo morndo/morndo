@@ -54,12 +54,13 @@ afterEach(async () => {
   }
 });
 
-async function start(rows: NodeAccounts = {}, lanes: string[] = [], profiles = new Map<string, AccountProfile>()) {
+async function start(rows: NodeAccounts = {}, lanes: string[] = [], profiles = new Map<string, AccountProfile>(), southLanes: string[] = []) {
   now = START;
-  const north = memoryBackend(Object.fromEntries(lanes.map((name, i) => [`%${i + 1}`, { name, cwd: `/work/${name}`, screen: "$ " }])));
+  const panes = (names: string[]) =>
+    memoryBackend(Object.fromEntries(names.map((name, i) => [`%${i + 1}`, { name, cwd: `/work/${name}`, screen: "$ " }])));
   fleet = await fleetRig([
-    localNode("south", "b1c2d3e4", memoryBackend({})),
-    localNode("north", "a1b2c3d4", north),
+    localNode("south", "b1c2d3e4", panes(southLanes)),
+    localNode("north", "a1b2c3d4", panes(lanes)),
   ]);
   fleet.fleet.intercept("signin.accounts", async ({ node, args }) => {
     const { runtime } = args as { runtime: ReportRuntime };
@@ -86,12 +87,12 @@ async function start(rows: NodeAccounts = {}, lanes: string[] = [], profiles = n
       });
       expect(response.status, `usage reading for ${account}`).toBe(200);
     },
-    async reportLane(lane: string, account: string) {
+    async reportLane(lane: string, account: string, node = "north") {
       const response = await running.post("/api/agent/usage", { session_id: `session-${lane}` }, {
         authorization: `Bearer ${collector.secret}`, "x-morndo-lane": lane, "x-morndo-account": account,
       });
       expect(response.status, `status line for ${lane}`).toBe(200);
-      expect(running.store.laneAccount("north", lane)?.account, `account reported by ${lane}`).toBe(account);
+      expect(running.store.laneAccount(node, lane)?.account, `account reported by ${lane}`).toBe(account);
     },
   };
 }
@@ -170,12 +171,15 @@ it("a subscription signed in on two nodes is one row on Usage, with its lanes ad
   const rig = await start({
     north: { claude: [row("a1", email, "Maple")] },
     south: { claude: [row("a3", email, "Maple")] },
-  }, ["builder", "reviewer"], new Map([["a1", profile], ["a3", profile]]));
+  }, ["builder"], new Map([["a1", profile], ["a3", profile]]), ["reviewer"]);
   await rig.reportLane("builder", "a1");
-  await rig.reportLane("reviewer", "a1");
+  await rig.reportLane("reviewer", "a3", "south");
   await rig.reading("a1", [fiveHour(30), week(40)]);
   now += 60_000;
   await rig.reading("a3", [fiveHour(45), week(65)], "south");
+  // A status line with no window in it is newer than both readings. It says nothing about the numbers.
+  now += 60_000;
+  await rig.reportLane("builder", "a1");
 
   const { status, body } = await rig.get("usage");
   const usage = expectContract<UsageView>("UsageView", status, body);

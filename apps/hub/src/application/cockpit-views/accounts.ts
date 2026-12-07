@@ -238,6 +238,15 @@ export function accountViews(input: {
     keys.push(item);
   }
   const availableIds = new Set(available.map(account => account.id));
+  // When a login's numbers were read: its sources' last good reads, and its status line only when that line carried a
+  // window. A merged account keeps the status line's own time, and a line without a window says nothing new.
+  const readAt = (usage: AccountUsage | undefined): number => {
+    if (!usage) return -Infinity;
+    const line = input.statusLineUsage(usage.account);
+    const lineAt = line && (line.fiveHour || line.sevenDay || line.limits?.length) ? usage.reportedAt : -Infinity;
+    const reads = (usage.sources ?? []).filter(source => source.source !== "status-line").map(source => source.asOf ?? -Infinity);
+    return Math.max(lineAt, ...reads);
+  };
   const subscriptionGroups = new Map<string, AccountItem[]>();
   for (const account of available) {
     if (account.kind === "apiKey") continue;
@@ -248,9 +257,7 @@ export function accountViews(input: {
     const first = group[0]!;
     let newest = first;
     for (const login of group.slice(1)) {
-      const at = usageByLogin.get(login.id)?.reportedAt ?? -Infinity;
-      const newestAt = usageByLogin.get(newest.id)?.reportedAt ?? -Infinity;
-      if (at > newestAt) newest = login;
+      if (readAt(usageByLogin.get(login.id)) > readAt(usageByLogin.get(newest.id))) newest = login;
     }
     const usage = usageByLogin.get(newest.id);
     const oneName = group.every(login => login.name === first.name);
