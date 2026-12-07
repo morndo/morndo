@@ -204,12 +204,35 @@ it("two logins with one email in different organizations stay two rows on Usage"
     ["a1", { email, org: "team", plan: "Maple" }],
     ["a3", { email, org: "personal", plan: "Maple" }],
   ]));
+  // The organization comes with a login's usage; without it the two could not be told apart, or folded, at all.
+  await rig.reading("a1", [fiveHour(10), week(20)]);
+  await rig.reading("a3", [fiveHour(10), week(20)], "south");
 
   const { status, body } = await rig.get("usage");
   const usage = expectContract<UsageView>("UsageView", status, body);
   expect(usage.subscriptions.map(({ name, note }) => ({ name, note }))).toEqual([
     { name: "Anthropic · a1 (north)", note: `${email}. Next for new lanes on north.` },
     { name: "Anthropic · a3 (south)", note: `${email}. Next for new lanes on south.` },
+  ]);
+});
+
+it("two subscriptions of one email are told apart on Usage by their organization", async () => {
+  const email = "shared@example.com";
+  const team: AccountProfile = { email, org: "team", plan: "Maple" };
+  const personal: AccountProfile = { email, org: "personal", plan: "Maple" };
+  const rig = await start({
+    north: { claude: [row("a1", email, "Maple"), row("b1", email, "Maple")] },
+    south: { claude: [row("a3", email, "Maple"), row("b3", email, "Maple")] },
+  }, [], new Map([["a1", team], ["a3", team], ["b1", personal], ["b3", personal]]));
+  // The organization comes with a login's usage.
+  for (const [account, node] of [["a1", "north"], ["b1", "north"], ["a3", "south"], ["b3", "south"]] as const) {
+    await rig.reading(account, [fiveHour(10), week(20)], node);
+  }
+
+  const { status, body } = await rig.get("usage");
+  const usage = expectContract<UsageView>("UsageView", status, body);
+  expect(usage.subscriptions.map(({ name }) => name).sort()).toEqual([
+    "Anthropic · shared@example.com (personal)", "Anthropic · shared@example.com (team)",
   ]);
 });
 

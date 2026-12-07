@@ -253,6 +253,15 @@ export function accountViews(input: {
     const group = (groupByLogin.get(account.id) ?? [account]).filter(login => availableIds.has(login.id));
     if (!subscriptionGroups.has(group[0]!.id)) subscriptionGroups.set(group[0]!.id, group);
   }
+  const foldedName = (group: readonly AccountItem[]): string => {
+    const first = group[0]!;
+    return `${first.provider} · ${group.every(login => login.name === first.name) ? first.name : first.email}`;
+  };
+  // One email can hold two subscriptions, and one login name can stand for both. The organization tells them apart.
+  const foldedNames = new Map<string, number>();
+  for (const group of subscriptionGroups.values()) {
+    if (group.length > 1) foldedNames.set(foldedName(group), (foldedNames.get(foldedName(group)) ?? 0) + 1);
+  }
   for (const group of subscriptionGroups.values()) {
     const first = group[0]!;
     let newest = first;
@@ -260,9 +269,9 @@ export function accountViews(input: {
       if (readAt(usageByLogin.get(login.id)) > readAt(usageByLogin.get(newest.id))) newest = login;
     }
     const usage = usageByLogin.get(newest.id);
-    const oneName = group.every(login => login.name === first.name);
+    const folded = foldedName(group);
     const name = group.length === 1 ? usageLabel(first)
-      : `${first.provider} · ${oneName ? first.name : first.email}`;
+      : (foldedNames.get(folded) ?? 0) > 1 ? `${folded} (${first.org})` : folded;
     const item = subscription(name, group.reduce((sum, login) => sum + login.lanes, 0), newest.meters,
       atLimit(usage, newest.meters));
     const notes = first.email ? [`${first.email}.`] : [];
