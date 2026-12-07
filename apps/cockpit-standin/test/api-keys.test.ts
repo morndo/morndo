@@ -1,9 +1,10 @@
-// The stand-in the Mac's API-key sheet talks to: the rules, one made-up transport key, and the node's refusal.
+// The stand-in the Mac's API-key sheet talks to: the rules, one made-up transport key, the node's
+// refusal before trust, and an accepted sample key once `/__trust-mac` has been used.
 import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
-import type { Command } from "@morndo/cockpit-api";
+import type { AccountsView, Command } from "@morndo/cockpit-api";
 import { groupedFingerprint } from "../../node-agent/src/keys/xwing.ts";
-import { apiKeyRules, standInTransportKey } from "../src/api-keys.ts";
+import { acceptedLastFour, apiKeyRules, standInTransportKey } from "../src/api-keys.ts";
 import { start } from "../src/main.ts";
 import type { Module } from "../src/world.ts";
 
@@ -93,6 +94,36 @@ it("the rules carry each provider's terms revision from the catalog", async () =
     const rules = await (await fetch(url + "/api-keys")).json() as { providers: { id: string; termsRevision?: string }[] };
     expect(rules.providers.find(provider => provider.id === "anthropic")?.termsRevision).toBe("2026-10-25");
     expect(rules.providers.find(provider => provider.id === "openai")?.termsRevision).toBe("2023-03-01");
+  });
+});
+
+it("a trusted Mac's transfer is accepted and the key is listed on that node", async () => {
+  await withCockpit("dev", async url => {
+    const origin = url.slice(0, url.indexOf("/api/cockpit"));
+    const mldsa = Buffer.alloc(1952, 7);
+    const p256 = Buffer.alloc(65, 8);
+    p256[0] = 4;
+    const trusted = await fetch(origin + "/__trust-mac", { method: "POST" });
+    expect(trusted.status).toBe(200);
+    const accepted = await post(url, transfer(mldsa, p256));
+    expect(accepted.status).toBe(200);
+    const body = await accepted.json() as { apiKey?: { node?: string; outcome?: string; lastFour?: string } };
+    expect(body.apiKey).toEqual({ node: "finch-bay", outcome: "accepted", lastFour: acceptedLastFour });
+    const text = JSON.stringify(body);
+    expect(text).not.toContain(MARKER.toString("base64"));
+    expect(text).not.toContain("sample-seal-not-a-key");
+    const accounts = await (await fetch(url + "/accounts")).json() as AccountsView;
+    const row = accounts.accounts.find(account => account.id === `finch-bay/apiKey/sample-${acceptedLastFour}`);
+    expect(row).toMatchObject({
+      kind: "apiKey", node: "finch-bay", name: `sample-${acceptedLastFour}`, hint: acceptedLastFour, provider: "Anthropic",
+    });
+    const cleared = await fetch(origin + "/__trust-mac", { method: "DELETE" });
+    expect(cleared.status).toBe(200);
+    const refused = await post(url, transfer(mldsa, p256));
+    expect(refused.status).toBe(409);
+    const problem = await refused.json() as { code?: string; detail?: string };
+    expect(problem.code).toBe("conflict");
+    expect(problem.detail).toContain("This Mac is not trusted on this machine.");
   });
 });
 

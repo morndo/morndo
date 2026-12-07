@@ -16,7 +16,7 @@ import { accountFixture } from "./account-fixtures.ts";
 import { measuredNumber, readGoalRequest, type GoalAsk, type TopicFact } from "./goal-ask.ts";
 import { done, type Effect, type Outcome } from "./model.ts";
 import { beforeOvernight, overnightHistory } from "./overnight.ts";
-import { apiKeyRules, apiKeyTransport, refuseUntrustedMac } from "./api-keys.ts";
+import { acceptTransfer, acceptedLastFour, apiKeyRules, apiKeyTransport, macKeysOf, refuseUntrustedMac } from "./api-keys.ts";
 import { BASE, definitionFor, matchRoute, missing, page, Problem, threadScope } from "./protocol.ts";
 import { DEV_ROUTES, GTM_ROUTES, leadFor } from "./routes.ts";
 import { answerTo, isQuestion, routePreview, searchResults } from "./search.ts";
@@ -612,7 +612,10 @@ export class World {
         return apiKeyTransport(command.node, this.#macTrusted);
       case "account.apiKey.transfer":
         this.requireOwner(viewer);
-        return refuseUntrustedMac(command.transfer);
+        if (!this.#macTrusted) return refuseUntrustedMac(command.transfer);
+        macKeysOf(command.transfer);
+        this.listAcceptedKey(command.node);
+        return acceptTransfer(command.node);
       case "module.switch": this.requireOwner(viewer); return done([{ type: "module.changed", moduleId: command.moduleId }]);
       case "handover.confirm": return this.confirm(command.laneId, viewer);
     }
@@ -870,6 +873,28 @@ export class World {
     if (!state) throw missing("sign-in");
     if (state.phase === "waiting" || state.phase === "checking") state.phase = "cancelled";
     return { ...done(), signIn: this.signInView(state) };
+  }
+
+  /** The sample key a trusted transfer stores. The seal is not opened; the last four is the fixed sample. */
+  private listAcceptedKey(node: string): void {
+    const name = `sample-${acceptedLastFour}`;
+    const id = `${node}/apiKey/${name}`;
+    if (this.addedAccounts.some(account => account.id === id)) return;
+    this.addedAccounts.push({
+      id,
+      kind: "apiKey",
+      provider: "Anthropic",
+      name,
+      node,
+      email: null,
+      org: null,
+      plan: null,
+      hint: acceptedLastFour,
+      sameAs: [],
+      lanes: 0,
+      meters: [],
+      state: "signedIn",
+    });
   }
 
   private finishCliSignIn(state: SignInState): void {

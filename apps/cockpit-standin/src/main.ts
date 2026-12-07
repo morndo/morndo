@@ -186,7 +186,8 @@ export async function start(
         return;
       }
       // The test control `/__trust-mac`: the node trusts the Mac the sheet introduced. DELETE clears it.
-      // Until it is used, account.apiKey.transport answers macTrusted false. It does not accept a transfer.
+      // Until it is used, a transfer is refused. Once it has been used, a transfer is accepted and the
+      // sample key is listed on that node's accounts. The seal is never opened.
       if (url.pathname === "/__trust-mac" && (req.method === "POST" || req.method === "DELETE")) {
         macTrusted = req.method === "POST";
         for (const world of worlds.values()) world.setMacTrusted(macTrusted);

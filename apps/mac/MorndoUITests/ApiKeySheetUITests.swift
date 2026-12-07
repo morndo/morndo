@@ -56,11 +56,13 @@ final class ApiKeySheetUITests: XCTestCase {
         waitShown(app.el("accounts.add.trustHint"), contains: "Run this on finch-bay to trust this Mac, then ask again.")
     }
 
-    /// A node that refuses an untrusted Mac shows its words with the command to run.
+    /// Before this Mac is trusted the sheet shows the command to run. Once it is, sending closes the sheet
+    /// and does not leave the key on screen.
     @MainActor func testUntrustedMacShowsItsWordsWithTheCommandToRun() async throws {
         let (app, standin) = try await launch()
         let opened = try await openApiKey(in: app, standin: standin)
         XCTAssertFalse(app.secureTextFields["accounts.add.key"].exists)
+        waitShown(app.el("accounts.add.trustCommand"), contains: "morndo-node keys trust-mac \(opened.mac)")
         try await standin.trustMac()
         click(app.buttons["accounts.add.askAgain"], in: app)
         let match = app.buttons["accounts.add.match"]
@@ -79,12 +81,8 @@ final class ApiKeySheetUITests: XCTestCase {
         waitEnabled(send, true)
         click(send, in: app)
 
-        let failure = app.el("accounts.add.failure")
-        waitShown(failure, contains: "This Mac is not trusted on this machine.")
-        let words = shown(failure)
-        XCTAssertTrue(words.contains("morndo-node keys trust-mac \(opened.mac)"))
-        XCTAssertTrue(app.el("accounts.add.sheet").exists)
-        XCTAssertFalse(words.contains(sampleKey))
+        // A trusted transfer is accepted, so the sheet closes. The key text is not left on the page.
+        waitGone(app.el("accounts.add.sheet"), timeout: 15)
         if key.exists {
             let value = (key.value as? String) ?? ""
             XCTAssertFalse(value.contains(sampleKey))
@@ -120,8 +118,37 @@ final class ApiKeySheetUITests: XCTestCase {
         let send = app.buttons["accounts.add.send"]
         waitEnabled(send, true)
         click(send, in: app)
-        waitShown(app.el("accounts.add.failure"), contains: "This Mac is not trusted on this machine.")
+        waitGone(app.el("accounts.add.sheet"), timeout: 15)
         XCTAssertFalse(((key.value as? String) ?? "").contains(sampleKey))
+    }
+
+    /// A key added from the Mac shows on the Accounts page when the sheet closes.
+    @MainActor func testAKeyAddedFromTheMacShowsOnTheAccountsPageWhenTheSheetCloses() async throws {
+        let (app, standin) = try await launch()
+        _ = try await openApiKey(in: app, standin: standin)
+        try await standin.trustMac()
+        click(app.buttons["accounts.add.askAgain"], in: app)
+        let match = app.buttons["accounts.add.match"]
+        waitExists(match)
+        click(match, in: app)
+        let key = app.secureTextFields["accounts.add.key"]
+        waitExists(key)
+        click(key, in: app)
+        key.typeText(sampleKey)
+        let cap = app.textFields["accounts.add.cap"]
+        click(cap, in: app)
+        cap.typeText("12")
+        click(app.el("accounts.add.termsAck"), in: app)
+        click(app.el("accounts.add.ownAccount"), in: app)
+        let send = app.buttons["accounts.add.send"]
+        waitEnabled(send, true)
+        click(send, in: app)
+        waitGone(app.el("accounts.add.sheet"), timeout: 15)
+        let row = app.el("accounts.row.finch-bay/apiKey/sample-1111")
+        waitExists(row, timeout: 15)
+        let name = row.descendants(matching: .staticText).matching(NSPredicate(format: "label == %@", "sample-1111")).firstMatch
+        waitExists(name)
+        XCTAssertFalse(row.staticTexts[sampleKey].exists)
     }
 
     @MainActor private func launch() async throws -> (XCUIApplication, Standin) {
