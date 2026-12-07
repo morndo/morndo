@@ -2,7 +2,7 @@
 // node that writes the hybrid identity over the vault's X25519 identity, stores the Mac's terms
 // revision, and accepts a transfer before it has finished the checks.
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -192,6 +192,23 @@ function replaceSave(proto: object, next: () => boolean): () => void {
   return () => { Object.defineProperty(proto, "save", previous); };
 }
 
+// The first directory save is the one that records the key. A later one is the undo.
+function failSaveAfter(proto: object, keep: number): () => void {
+  const previous = Object.getOwnPropertyDescriptor(proto, "save");
+  if (!previous || typeof previous.value !== "function") throw new Error("save is missing");
+  const original = previous.value as (this: unknown, ...args: unknown[]) => boolean;
+  let seen = 0;
+  Object.defineProperty(proto, "save", {
+    ...previous,
+    value(this: unknown, ...args: unknown[]) {
+      seen += 1;
+      if (seen > keep) throw new Error("database is locked");
+      return original.apply(this, args);
+    },
+  });
+  return () => { Object.defineProperty(proto, "save", previous); };
+}
+
 function saveDirectory(home: string, directory: ReturnType<SqliteStore["load"]>["directory"], policy: ReturnType<SqliteStore["load"]>["policy"], version: number): void {
   const store = new SqliteStore(dbPath(home));
   try {
@@ -231,6 +248,27 @@ describe("the account list", () => {
 
   it("shows a pooled key and a single key sent from the Mac on a node that already holds a secret", async () => {
     await showsSentKeys(true);
+  });
+
+  it("a poll on a node with no identity file writes nothing", async () => {
+    const home = fresh();
+    const mod = await loadKeys();
+    const node = await nodeKey(mod, home);
+    const mac = makeMac();
+    await trust(mod, home, mac, node);
+    const accepted = await mod.acceptApiKey({ home, now: NOW }, seal(mac, node));
+    expect(accepted.ok, JSON.stringify(accepted)).toBe(true);
+    const dir = connectionsDir(home);
+    for (const name of ["identity", "identity-pq"]) {
+      const path = join(dir, name);
+      if (existsSync(path)) unlinkSync(path);
+    }
+    expect(existsSync(join(dir, "identity"))).toBe(false);
+    expect(existsSync(join(dir, "identity-pq"))).toBe(false);
+    const accounts = await keyPoolAccounts(home);
+    expect(accounts).toEqual([]);
+    expect(existsSync(join(dir, "identity"))).toBe(false);
+    expect(existsSync(join(dir, "identity-pq"))).toBe(false);
   });
 });
 
@@ -444,9 +482,42 @@ describe("writes that can be refused", () => {
       const loaded = store.load();
       expect(loaded.directory.connections.map(connection => connection.name)).toEqual(["side-door"]);
       expect(loaded.policy.priority.order).toContain("side-door");
+      const names = new Set(loaded.directory.connections.map(connection => connection.name));
+      expect(loaded.directory.events.filter(event => !names.has(event.name))).toEqual([]);
+      expect(loaded.directory.events.some(event => event.name === "side-door")).toBe(true);
     } finally { store.close(); }
     expect(keyRows(home)).toEqual([]);
     expect(vaultFiles(home)).toEqual([]);
+  });
+
+  it("a failed undo leaves the key and its sealed file, and says the key is on this node but not in the pool", async () => {
+    const home = fresh();
+    const mod = await loadKeys();
+    const node = await nodeKey(mod, home);
+    const mac = makeMac();
+    await trust(mod, home, mac, node);
+    const restoreDirectory = failSaveAfter(SqliteStore.prototype, 1);
+    const restorePool = replaceSave(SqliteKeyPoolStore.prototype, () => false);
+    try {
+      const failed = await mod.acceptApiKey({ home, now: NOW }, seal(mac, node));
+      expect(failed.ok).toBe(false);
+      const rows = keyRows(home);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.status).toBe("on");
+      expect(vaultFiles(home)).toHaveLength(1);
+      if (!failed.ok) {
+        expect(failed.words).toContain(rows[0]?.name ?? "");
+        expect(failed.words).toContain("on this node");
+        expect(failed.words).toContain("not in the pool");
+        expect(failed.words).not.toContain("Nothing was kept");
+        expect(failed.words).not.toContain("could not be opened");
+      }
+      const accounts = await keyPoolAccounts(home);
+      expect(accounts).toEqual([expect.objectContaining({ kind: "apiKey", provider: "Anthropic", hint: "1111" })]);
+    } finally {
+      restorePool();
+      restoreDirectory();
+    }
   });
 
   it("a store that fails after the id was recorded leaves nothing, and the same transfer is then already used", async () => {
@@ -654,5 +725,52 @@ describe("a Mac's introduction", () => {
     expect(refused.ok).toBe(false);
     expect(book(home).pending).toEqual({});
     expect(book(home).trusted).toEqual({});
+  });
+});
+
+describe("a single key's name", () => {
+  async function acceptSingle(key: string, home?: string): Promise<{ home: string }> {
+    const root = home ?? fresh();
+    const mod = await loadKeys();
+    const node = await nodeKey(mod, root);
+    const mac = makeMac();
+    await trust(mod, root, mac, node);
+    const accepted = await mod.acceptApiKey({ home: root, now: NOW }, seal(mac, node, {
+      provider: "openai", pool: "", key, termsRevision: vendor("openai").terms.revision,
+    }));
+    expect(accepted.ok, JSON.stringify(accepted)).toBe(true);
+    return { home: root };
+  }
+
+  it("is the provider and the last four, which is what the overview shows", async () => {
+    const { home } = await acceptSingle(OPENAI_KEY);
+    expect(keyRows(home).map(row => row.name)).toEqual(["openai-2222"]);
+    const accounts = await keyPoolAccounts(home);
+    expect(accounts).toEqual([expect.objectContaining({ kind: "apiKey", provider: "OpenAI", name: "openai-2222", hint: "2222" })]);
+  });
+
+  it("adds a number when that name is already a connection", async () => {
+    const home = fresh();
+    const mod = await loadKeys();
+    const node = await nodeKey(mod, home);
+    const mac = makeMac();
+    await trust(mod, home, mac, node);
+    const termsRevision = vendor("openai").terms.revision;
+    const first = await mod.acceptApiKey({ home, now: NOW }, seal(mac, node, {
+      provider: "openai", pool: "", key: OPENAI_KEY, termsRevision,
+    }));
+    expect(first.ok, JSON.stringify(first)).toBe(true);
+    const second = await mod.acceptApiKey({ home, now: NOW }, seal(mac, node, {
+      provider: "openai", pool: "", key: "sk-sample-1111cccc2222", termsRevision,
+    }));
+    expect(second.ok, JSON.stringify(second)).toBe(true);
+    expect(keyRows(home).map(row => row.name).sort()).toEqual(["openai-2222", "openai-2222-2"]);
+  });
+
+  it("uses the provider and a number when the last four do not fit the name rule", async () => {
+    const { home } = await acceptSingle("sk-sample-0000AA!!");
+    expect(keyRows(home).map(row => row.name)).toEqual(["openai-2"]);
+    const accounts = await keyPoolAccounts(home);
+    expect(accounts).toEqual([expect.objectContaining({ kind: "apiKey", provider: "OpenAI", name: "openai-2", hint: "AA!!" })]);
   });
 });

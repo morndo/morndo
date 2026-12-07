@@ -1,14 +1,15 @@
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync, type Stats } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync, type Stats } from "node:fs";
 import { join } from "node:path";
+import { Decrypter } from "age-encryption";
 import Database from "better-sqlite3";
 import { CONNECTION_NAME, isKey, type Directory, type KeyPool } from "@morndo/domain";
 import { VALUE_MAX_BYTES } from "@morndo/node-ops";
 import { parseVendorCatalog, SIGNIN_ACCOUNTS_MAX, type ApiKeyAccount, type VendorPreset } from "@morndo/protocol";
 import { schemaFloor } from "@morndo/service-kit";
-import { NodeKeys, ONLY_EXISTING_KEYS } from "../../../connections/src/adapters/node-keys.ts";
-import { AgeVault } from "../../../connections/src/adapters/vault-age.ts";
 
 const KEY_POOL_SCHEMA = 4;
+const IDENTITY_MAX = 64 * 1024;
+const SEALED_MAX = VALUE_MAX_BYTES + 16 * 1024;
 const REF = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const HINT = /^[!-~]{4}$/;
 const VENDOR_CATALOG = join(import.meta.dirname, "../../../../packages/protocol/catalog/vendors.json");
@@ -84,6 +85,27 @@ function listedKeys(path: string, catalog: readonly VendorPreset[]): Member[] {
   } finally { db.close(); }
 }
 
+// The identities that are already on this node. A missing file is skipped. Nothing here creates one.
+async function openSealed(dir: string, vault: string, ref: string): Promise<Uint8Array> {
+  const decrypter = new Decrypter();
+  let loaded = 0;
+  for (const name of ["identity", "identity-pq"]) {
+    const path = join(dir, name);
+    if (!existsSync(path)) continue;
+    let bytes: Buffer;
+    try { bytes = privateFile(path, IDENTITY_MAX); }
+    catch { continue; }
+    try {
+      decrypter.addIdentity(decoder.decode(bytes).trim());
+      loaded += 1;
+    } finally { bytes.fill(0); }
+  }
+  if (loaded === 0) throw new Error("no identity");
+  const cipher = privateFile(join(vault, `${ref}.age`), SEALED_MAX);
+  try { return await decrypter.decrypt(cipher, "uint8array"); }
+  finally { cipher.fill(0); }
+}
+
 export async function keyPoolAccounts(home: string): Promise<ApiKeyAccount[]> {
   try {
     const dir = privateDirectory(process.env.MORNDO_CONNECTIONS_HOME ?? join(home, ".config", "morndo-connections"));
@@ -92,17 +114,14 @@ export async function keyPoolAccounts(home: string): Promise<ApiKeyAccount[]> {
     const members = listedKeys(join(dir, "connections.db"), catalog);
     if (members.length === 0) return [];
     const vault = privateDirectory(join(dir, "vault"));
-    // The vault opens a key with whichever of its two identities fits. API keys are sealed only to the hybrid one,
-    // including on a node that has no X25519 identity yet.
-    const age = process.env.MORNDO_VAULT === "file"
-      ? null
-      : new AgeVault(join(dir, "vault"), join(dir, "identity"), new NodeKeys(dir, ONLY_EXISTING_KEYS));
+    // The poll only reads. It opens a key with whichever identity files exist and creates none.
+    const fileVault = process.env.MORNDO_VAULT === "file";
     const rows: ApiKeyAccount[] = [];
     for (const { ref, ...member } of members) {
       try {
-        const key = age
-          ? (await age.open(ref)).bytes()
-          : privateFile(join(vault, ref), VALUE_MAX_BYTES);
+        const key = fileVault
+          ? privateFile(join(vault, ref), VALUE_MAX_BYTES)
+          : await openSealed(dir, vault, ref);
         try {
           if (key.length === 0) continue;
           // A short value must never be shown in full. Only decode the suffix we can report.

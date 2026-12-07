@@ -389,6 +389,28 @@ function isRefused(value: Refused | Prepared): value is Refused {
   return "ok" in value && value.ok === false;
 }
 
+const NAME_TAIL = /^[a-z0-9]{4}$/;
+
+function pooledName(taken: Set<string>, pool: string): string {
+  let name = "";
+  do { name = `k${randomBytes(6).toString("hex")}`; } while (taken.has(name) || name === pool);
+  return name;
+}
+
+// A single key is listed under its own connection name. That name is the provider and the last four
+// when those fit the connection name rule, with a number added when the name is taken. A last four
+// that does not fit the rule falls back to the provider and a number.
+function singleKeyName(provider: string, lastFour: string, pool: string, taken: Set<string>): string {
+  const stem = NAME_TAIL.test(lastFour) && CONNECTION_NAME.test(provider) ? `${provider}-${lastFour}` : "";
+  if (stem !== "" && !taken.has(stem) && stem !== pool) return stem;
+  const prefix = stem !== "" ? stem : provider;
+  for (let n = 2; n < 1000; n++) {
+    const name = `${prefix}-${n}`;
+    if (CONNECTION_NAME.test(name) && !taken.has(name) && name !== pool) return name;
+  }
+  return pooledName(taken, pool);
+}
+
 // Every check that can refuse, against the directory as it is, before any of it is written.
 function prepareStore(home: string, opened: Opened, now: number, revision: string): Refused | Prepared {
   const preset = vendorOf(opened.provider);
@@ -410,8 +432,9 @@ function prepareStore(home: string, opened: Opened, now: number, revision: strin
       return refuse(`This key is already on this node (…${opened.lastFour}). Nothing was changed.`);
     }
     const taken = new Set(loaded.directory.connections.map(connection => connection.name));
-    let name = "";
-    do { name = `k${randomBytes(6).toString("hex")}`; } while (taken.has(name) || name === opened.pool);
+    const name = opened.pool === ""
+      ? singleKeyName(opened.provider, opened.lastFour, opened.pool, taken)
+      : pooledName(taken, opened.pool);
     const added = addKey(loaded.directory, {
       name, vendor: opened.provider, runtime, isolation, floor: isolation,
       ref: opened.ref, fingerprint, billing: "metered",
@@ -464,33 +487,46 @@ function prepareStore(home: string, opened: Opened, now: number, revision: strin
   }
 }
 
-// Take this transfer's key out of the directory as it is now. A connection written after the save stays.
-// Writing the directory from before the save would drop that change.
-function dropAddedKey(db: string, name: string): void {
+// Take this transfer's key out of the directory as it is now: the connection, its place in the order,
+// and the events this transfer added. A connection written after the save stays. True when the row is gone.
+function dropAddedKey(db: string, name: string): boolean {
   const store = new SqliteStore(db);
   try {
     for (let attempt = 0; attempt < 3; attempt++) {
       const current = store.load();
-      if (!current.directory.connections.some(connection => connection.name === name)) return;
       const directory: Directory = {
         ...current.directory,
         connections: current.directory.connections.filter(connection => connection.name !== name),
+        events: current.directory.events.filter(event => event.name !== name),
       };
+      const order = current.policy.priority.order.filter(item => item !== name);
+      const unchanged = directory.connections.length === current.directory.connections.length
+        && directory.events.length === current.directory.events.length
+        && order.length === current.policy.priority.order.length;
+      if (unchanged) return true;
       const policy: Policy = {
         ...current.policy,
-        priority: { ...current.policy.priority, order: current.policy.priority.order.filter(item => item !== name) },
+        priority: { ...current.policy.priority, order },
       };
-      if (store.save(directory, policy, current.version)) return;
+      if (store.save(directory, policy, current.version)) return true;
     }
+    const left = store.load();
+    return !left.directory.connections.some(connection => connection.name === name);
   } finally { store.close(); }
 }
 
+// The sealed file goes only once the row is gone. When the undo cannot remove the row, the file stays
+// with it, so the key keeps working, and the words name that key.
 function giveUp(dir: string, db: string, ref: string, name: string | null): Refused {
-  try {
-    if (name) dropAddedKey(db, name);
-  } finally {
+  if (name === null) {
     discardApiKey(dir, ref);
+    return refuse(KEPT);
   }
+  let removed = false;
+  try { removed = dropAddedKey(db, name); }
+  catch { removed = false; }
+  if (!removed) return refuse(`The key is on this node as ${name}, but it is not in the pool.`);
+  discardApiKey(dir, ref);
   return refuse(KEPT);
 }
 
