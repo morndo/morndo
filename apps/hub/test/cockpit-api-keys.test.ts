@@ -284,6 +284,14 @@ describe("a sealed API key through the cockpit", () => {
     expect(reply.body).toEqual(rules);
   });
 
+  // The Mac waits 30 s for the hub. A node starts a program to store the key, and a busy one starts it slowly.
+  it("a node has 20 seconds to store a key and the usual 5 to answer with its own", async () => {
+    const s = await start();
+    await post(s.hub, s.cookie, TRANSPORT, "sample-transport");
+    await post(s.hub, s.cookie, TRANSFER, "sample-transfer");
+    expect(s.calls().map(call => [call.op, call.timeoutMs])).toEqual([["keys.transport", 5000], ["keys.accept", 20_000]]);
+  });
+
   it("a transfer the node refuses comes back with the node's own words, and a lost one is not resent", async () => {
     const s = await start();
     s.intercept("keys.accept", refusal("rejected", REFUSAL));

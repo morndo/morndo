@@ -23,10 +23,13 @@ const MAX_AHEAD_MS = 5 * 60 * 1000 + SKEW_MS;
 const PENDING_TTL_MS = 24 * 60 * 60 * 1000;
 const PENDING_CAP = 16;
 const KEPT = "The key could not be stored. Nothing was kept.";
-const UNCERTAIN = "This node could not confirm the key was stored. Check its accounts before sending it again.";
+/** The answer when the program may have stored the key. The op tells the fleet "uncertain", not "refused". */
+export const KEY_UNCERTAIN = "This node could not confirm the key was stored. Check its accounts before sending it again.";
 const CONNECTIONS_PROGRAM = join(import.meta.dirname, "../../../connections/src/main.ts");
-// The fleet client's default keys.accept limit is 5 seconds; leave one second for the node's own work and the answer.
-const CONNECTIONS_TIMEOUT_MS = 4000;
+// The program starts in a third of a second, and in several on a busy node. The hub gives keys.accept 20 s (api-key-fleet.ts).
+// An op with less time left, such as an older hub's 5 s, gives the program less: a second is kept for the answer.
+const PROGRAM_LIMIT_MS = 15_000;
+const ANSWER_MS = 1000;
 const SEEN_FILE = "api-key-transfers.json";
 const MACS_FILE = "macs.json";
 const MACS_UNREAD = `The Mac record ${MACS_FILE} could not be read. Nothing was changed.`;
@@ -46,6 +49,8 @@ export type KeysIo = {
   versions?: Versions;
   log?: Logger;
   spawnConnections?: SpawnConnections;
+  /** What is left of the op's own time. Without it the program has its full limit. */
+  remainingMs?: () => number;
 };
 export type SealedTransfer = {
   enc: string; ciphertext: string; context: string;
@@ -414,10 +419,11 @@ function killGroup(child: ChildProcessWithoutNullStreams): void {
   }
 }
 
-// One header line, then the key's bytes. The key stays in `key`, which the caller wipes; it is not copied to a string,
-// an argument or the environment. No answer, a kill or the time limit is uncertain: the program may have stored it.
+// One header line, then the key's bytes. The key stays in `key`, which the caller wipes: it is not copied to a string, an
+// argument or the environment. No answer, a kill or the time limit is uncertain, because the program may have stored it. The
+// limit does not wait for the program's output to close, which something it started could hold open.
 async function receiveWithProgram(io: KeysIo, fields: ProgramFields, key: Buffer): Promise<{ ok: true; lastFour: string } | Refused> {
-  const header = Buffer.from(`${JSON.stringify({ v: 1, ...fields })}\n`, "utf8");
+  const limit = Math.max(1, Math.min(PROGRAM_LIMIT_MS, (io.remainingMs?.() ?? Infinity) - ANSWER_MS));
   let child: ChildProcessWithoutNullStreams;
   try {
     child = (io.spawnConnections ?? spawn)(process.execPath, [CONNECTIONS_PROGRAM, "receive"], {
@@ -428,30 +434,19 @@ async function receiveWithProgram(io: KeysIo, fields: ProgramFields, key: Buffer
   }
   const out: Buffer[] = [];
   let size = 0;
-  let notStarted = false;
-  let timedOut = false;
-  const closed = new Promise<number | null>(resolve => {
-    child.once("error", () => { if (child.pid === undefined) notStarted = true; resolve(null); });
-    child.once("close", code => resolve(code));
-  });
   child.stdout.on("data", (chunk: Buffer) => { size += chunk.length; if (size < ANSWER_CAP) out.push(chunk); });
   child.stderr.on("data", () => undefined);
   child.stdin.on("error", () => undefined);
-  const timer = setTimeout(() => { timedOut = true; killGroup(child); }, CONNECTIONS_TIMEOUT_MS);
-  try {
-    child.stdin.write(header);
-    const written = new Promise<void>(resolve => { child.stdin.end(key, () => resolve()); });
-    await Promise.race([written, closed]);
-    const code = await closed;
-    if (notStarted) return refuse(KEPT);
-    if (timedOut || code !== 0) return refuse(UNCERTAIN);
-    return parseAnswer(Buffer.concat(out)) ?? refuse(UNCERTAIN);
-  } finally {
-    clearTimeout(timer);
-    header.fill(0);
-    for (const chunk of out) chunk.fill(0);
-    if (child.exitCode === null && child.signalCode === null) killGroup(child);
-  }
+  const ended = await new Promise<number | null | "not started">(resolve => {
+    const timer = setTimeout(() => { killGroup(child); resolve(null); }, limit);
+    const end = (how: number | null | "not started"): void => { clearTimeout(timer); resolve(how); };
+    child.on("error", () => { if (child.pid === undefined) end("not started"); });
+    child.once("close", code => end(code));
+    child.stdin.write(`${JSON.stringify({ v: 1, ...fields })}\n`);
+    child.stdin.end(key);
+  });
+  if (ended === "not started") return refuse(KEPT);
+  return (ended === 0 ? parseAnswer(Buffer.concat(out)) : null) ?? refuse(KEY_UNCERTAIN);
 }
 
 async function acceptPrepared(io: KeysIo, transfer: SealedTransfer, now: number, clearId?: string): Promise<Refused | { ok: true; lastFour: string }> {

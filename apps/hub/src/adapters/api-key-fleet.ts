@@ -4,6 +4,8 @@ import type { FleetClient } from "@morndo/fleet-client";
 import type { PrincipalAsk } from "@morndo/protocol";
 import type { ApiKeyFleet } from "../application/api-keys.ts";
 
+// The node starts a program to store the key, which takes seconds on a busy one. The Mac waits 30 s for the hub.
+const ACCEPT_MS = 20_000;
 const OFFLINE = { ok: false as const, error: { code: "node_offline", executed: "no" as const, message: "fleet unreachable" } };
 
 export function apiKeyFleet(client: FleetClient, sign: (ask: PrincipalAsk) => string): ApiKeyFleet {
@@ -19,7 +21,7 @@ export function apiKeyFleet(client: FleetClient, sign: (ask: PrincipalAsk) => st
     async accept(node, transfer) {
       try {
         const answer = await client.op({ node }, "keys.accept", transfer, {
-          principal: sign({ op: "keys.accept", node, transfer: transfer.id }),
+          principal: sign({ op: "keys.accept", node, transfer: transfer.id }), timeoutMs: ACCEPT_MS,
         });
         return answer.ok ? { ok: true, result: answer.result } : { ok: false, error: answer.error };
       } catch {

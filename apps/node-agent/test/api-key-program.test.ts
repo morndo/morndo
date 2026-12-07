@@ -8,6 +8,7 @@ import { parseKeyPoolCatalog } from "@morndo/protocol";
 import { afterEach, expect, it, vi } from "vitest";
 import { openHome } from "../../connections/src/compose.ts";
 import { acceptApiKey, runKeys, transportKey } from "../src/keys/api-keys.ts";
+import { keysOps } from "../src/ops/keys-ops.ts";
 import { agentPaths } from "../src/paths.ts";
 import { introduceMac, makeMac, sealTransfer } from "./api-key-mac.ts";
 import { tempHome } from "./helpers.ts";
@@ -191,12 +192,60 @@ it("a program that does not end is stopped at the time limit, and the key may be
     setInterval(() => {}, 1000);
   `);
   const spawnConnections = vi.fn(swapProgram(program));
-  expect(await acceptApiKey({ ...io, spawnConnections }, transfer)).toEqual({ ok: false, words: UNCERTAIN });
+  expect(await acceptApiKey({ ...io, spawnConnections, remainingMs: () => 5000 }, transfer)).toEqual({ ok: false, words: UNCERTAIN });
   const pids = JSON.parse(readFileSync(report, "utf8")) as { parent: number; child: number };
   for (const pid of [pids.parent, pids.child]) {
     await expect.poll(() => {
       try { process.kill(pid, 0); return true; }
       catch { return false; }
     }).toBe(false);
+  }
+});
+
+// keys.accept as the executor runs it, with what is left of the op's own time.
+async function throughTheOp(leftMs: number, script: string) {
+  const { io, transfer, id } = await sample();
+  const spawnConnections = swapProgram(fakeProgram(io.home, script));
+  const op = keysOps({ home: io.home, now: () => NOW, spawnConnections })["keys.accept"];
+  if (op?.kind !== "effect") throw new Error("keys.accept is a side effect");
+  return op.run({ ...transfer, id: `kt-${id}` }, { ready: () => null, remainingMs: () => leftMs });
+}
+
+it.each([[19_750, 15_000], [4750, 3750]])("an op with %i ms left gives the program %i ms", async (left, limit) => {
+  const timers = vi.spyOn(globalThis, "setTimeout");
+  try {
+    expect(await throughTheOp(left, `
+      for await (const chunk of process.stdin) chunk.fill(0);
+      process.stdout.write(${JSON.stringify(JSON.stringify(RECEIVED) + "\n")});
+    `)).toEqual({ ok: true, result: { lastFour: "1111" } });
+    expect(timers.mock.calls.map(call => call[1])).toContain(limit);
+  } finally { timers.mockRestore(); }
+});
+
+it("a key that may be stored is uncertain to the fleet, not refused", async () => {
+  expect(await throughTheOp(19_750, "for await (const chunk of process.stdin) chunk.fill(0);")).toEqual({
+    ok: false, error: { code: "uncertain", executed: "maybe", message: UNCERTAIN },
+  });
+});
+
+// A program's output stays open while anything it started holds it. The answer does not wait for that.
+it("the node answers at the time limit even while something else holds the program's output open", async () => {
+  const { io, transfer } = await sample();
+  const held = join(io.home, "sample-holder-pid");
+  const program = fakeProgram(io.home, `
+    import { spawn } from "node:child_process";
+    import { writeFileSync } from "node:fs";
+    const holder = spawn(process.execPath, ["-e", "setTimeout(() => {}, 12000)"], { detached: true, stdio: ["ignore", "inherit", "inherit"] });
+    writeFileSync(${JSON.stringify(held)}, String(holder.pid));
+    holder.unref();
+    setInterval(() => {}, 1000);
+  `);
+  const began = performance.now();
+  try {
+    expect(await acceptApiKey({ ...io, spawnConnections: swapProgram(program), remainingMs: () => 5000 }, transfer))
+      .toEqual({ ok: false, words: UNCERTAIN });
+    expect(performance.now() - began).toBeLessThan(10_000);
+  } finally {
+    if (existsSync(held)) try { process.kill(Number(readFileSync(held, "utf8")), "SIGKILL"); } catch { /* it ended */ }
   }
 });
