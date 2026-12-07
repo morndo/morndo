@@ -123,25 +123,34 @@ function killGroup(pid: number): void {
 // Reap every process this slot started, then delete its directory. The directory holds the log; unlinking that
 // while a child still has it open is what let a writer fill a deleted file.
 export async function releaseJobs(slots: readonly JobSlot[]): Promise<void> {
+  // Every slot is released even when one is not: a throw on the first would leave the later slots' supervisors,
+  // databases and temp homes open.
+  const failures: string[] = [];
   for (const slot of slots) {
-    slot.sup.close();
-    const wanted = new Set<number>();
-    const deadline = Date.now() + 5_000;
-    let left: number[] = [];
-    do {
-      for (const pid of pidsToReap(slot, processTable())) wanted.add(pid);
-      for (const pid of wanted) if (stillRunning(pid)) killGroup(pid);
-      left = [...wanted].filter(stillRunning);
-      if (left.length === 0) break;
-      await delay(40);
-    } while (Date.now() < deadline);
-    if (left.length > 0) {
-      slot.adb.close();
-      throw new Error(`job teardown left ${left.join(", ")}`);
-    }
-    slot.adb.close();
-    slot.cleanup();
+    try { await releaseJob(slot); }
+    catch (error) { failures.push(error instanceof Error ? error.message : String(error)); }
   }
+  if (failures.length > 0) throw new Error(failures.join("; "));
+}
+
+async function releaseJob(slot: JobSlot): Promise<void> {
+  slot.sup.close();
+  const wanted = new Set<number>();
+  const deadline = Date.now() + 5_000;
+  let left: number[] = [];
+  do {
+    for (const pid of pidsToReap(slot, processTable())) wanted.add(pid);
+    for (const pid of wanted) if (stillRunning(pid)) killGroup(pid);
+    left = [...wanted].filter(stillRunning);
+    if (left.length === 0) break;
+    await delay(40);
+  } while (Date.now() < deadline);
+  if (left.length > 0) {
+    slot.adb.close();
+    throw new Error(`job teardown left ${left.join(", ")}`);
+  }
+  slot.adb.close();
+  slot.cleanup();
 }
 
 // Writes `prelude` and then fills stdout until the cap, the clock, or the parent is gone. The loop does not yield, so
@@ -156,10 +165,12 @@ export function intervalWriter(intervalMs: number): string {
   return `process.on("SIGTERM",()=>process.exit(0));const fs=require("node:fs");const b=Buffer.alloc(64,97);const parent=process.ppid;const started=Date.now();let n=0;const maxBytes=${WRITER_MAX_BYTES};const maxMs=${WRITER_MAX_MS};const timer=setInterval(()=>{if(process.ppid!==parent||Date.now()-started>=maxMs){clearInterval(timer);process.exit(0);return;}if(n>=maxBytes)return;fs.writeSync(1,b);n+=b.length;},${intervalMs});`;
 }
 
-// The guard's writer. One mebibyte is enough to prove it is still writing; the cap tests use the larger bound.
+// The guard's writer. One mebibyte is enough to prove it is still writing; the cap tests use the larger bound. It does
+// not leave when its parent does, unlike the other writers: a teardown that killed only the helper must still fail the
+// guard. Its time and byte bounds still stop it, and the guard kills what it finds.
 export function markedWriter(marker: string): string {
   const maxBytes = 1024 * 1024;
-  return `const marker=${JSON.stringify(marker)};const fs=require("node:fs");const parent=process.ppid;const started=Date.now();let n=0;const maxBytes=${maxBytes};const maxMs=${WRITER_MAX_MS};const b=Buffer.alloc(64,97);const timer=setInterval(()=>{if(process.ppid!==parent||Date.now()-started>=maxMs||n>=maxBytes){clearInterval(timer);process.exit(0);return;}fs.writeSync(1,b);n+=b.length;},50);void marker;`;
+  return `const marker=${JSON.stringify(marker)};const fs=require("node:fs");const started=Date.now();let n=0;const maxBytes=${maxBytes};const maxMs=${WRITER_MAX_MS};const b=Buffer.alloc(64,97);const timer=setInterval(()=>{if(Date.now()-started>=maxMs||n>=maxBytes){clearInterval(timer);process.exit(0);return;}fs.writeSync(1,b);n+=b.length;},50);void marker;`;
 }
 
 // Stops writing at 256 KiB, under the 1 MiB per-job cap the pool tests set (their pool budget is 32). argv[1] is a
