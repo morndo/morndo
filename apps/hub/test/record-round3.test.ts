@@ -4,7 +4,6 @@
 // VACUUM runs only after text was blanked; an unknown word is a usage error. Temporary folders only; the real keyring path is
 // never opened.
 import Database from "better-sqlite3";
-import { spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,6 +22,7 @@ import { raiseKeyringMissing } from "../src/application/record-keyring-alert.ts"
 import { RecordStore, type RecordInput } from "../src/application/record-store.ts";
 import { runKeyring } from "../src/console/keyring.ts";
 import { lateAlertPush } from "../src/application/alert-push.ts";
+import { spawnHubSync } from "./cli-teardown.ts";
 
 const ROOT = join(import.meta.dirname, "../../..");
 const MAIN = join(import.meta.dirname, "../src/main.ts");
@@ -181,7 +181,7 @@ describe("item 1: a lost keyring is mended by adding the old keys, never by repl
     const current = openKeyring({ path: ringPath() });
     const old = join(home, "old.json");
     const oldRing = openKeyring({ path: old });
-    const ran = spawnSync(process.execPath, ["--no-warnings", MAIN, "keyring", "add", old], {
+    const ran = spawnHubSync(["keyring", "add", old], {
       env: { PATH: process.env.PATH, HOME: home, MORNDO_HOME: dir, MORNDO_RECORD_KEYS: ringPath() }, encoding: "utf8", timeout: 60_000,
     });
     expect(ran.status, ran.stderr).toBe(0);
@@ -413,7 +413,7 @@ describe("item 10: the alert names the file, not the host's path", () => {
 });
 
 describe("item 11: an unknown first word is a usage error", () => {
-  const run = (...argv: string[]) => spawnSync(process.execPath, ["--no-warnings", MAIN, ...argv], {
+  const run = (...argv: string[]) => spawnHubSync(argv, {
     env: { PATH: process.env.PATH, HOME: home, MORNDO_HOME: dir, MORNDO_RECORD_KEYS: ringPath() }, encoding: "utf8", timeout: 60_000,
   });
   it("prints the usage on stderr and exits 2, opening nothing", () => {

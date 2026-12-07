@@ -1,10 +1,10 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { openKeyring } from "../src/adapters/record-keys.ts";
 import { Store } from "../src/adapters/store.ts";
+import { spawnHubSync } from "./cli-teardown.ts";
 
 it("the console opens, lists and renames topics as the owner", () => {
   const dir = mkdtempSync(join(tmpdir(), "morndo-console-topics-"));
@@ -12,8 +12,7 @@ it("the console opens, lists and renames topics as the owner", () => {
   const keys = join(dir, "record-keys.json");
   try {
     const keyring = openKeyring({ path: keys });
-    const main = join(import.meta.dirname, "../src/main.ts");
-    const morndo = (...args: string[]) => spawnSync(process.execPath, ["--no-warnings", main, "topics", ...args], {
+    const morndo = (...args: string[]) => spawnHubSync(["topics", ...args], {
       env: { PATH: process.env.PATH, HOME: dir, MORNDO_HOME: home, MORNDO_RECORD_KEYS: keys },
       encoding: "utf8", timeout: 10_000,
     });

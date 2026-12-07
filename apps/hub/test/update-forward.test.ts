@@ -3,21 +3,19 @@
 // commands need neither, and a machine with no hub still updates and installs — and leaves with the updater's
 // exit code. The scratch HOME has no install, so this is exactly a developer's checkout: a status that says so
 // (exit 0) and a doctor that names it (exit 78).
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { UpdateStatusSchema } from "@morndo/protocol";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-
-const main = join(import.meta.dirname, "../src/main.ts");
+import { spawnHubSync } from "./cli-teardown.ts";
 
 let home = "";
 beforeAll(() => { home = mkdtempSync(join(tmpdir(), "morndo-upd-")); });
 afterAll(() => { rmSync(home, { recursive: true, force: true }); });
 
 const run = (...args: string[]) =>
-  spawnSync(process.execPath, ["--no-warnings", main, ...args], { env: { ...process.env, HOME: home }, encoding: "utf8", timeout: 30_000 });
+  spawnHubSync(args, { env: { ...process.env, HOME: home }, encoding: "utf8", timeout: 30_000 });
 
 describe("the hub runs the updater's program (§4.8)", () => {
   it("morndo update --status --json answers with the machine's status, exit 0, with no hub database read", () => {

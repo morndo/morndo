@@ -2,17 +2,17 @@
 // MORNDO_MANAGER_QUEUE=off, a delivery still queued from before is cancelled at start; and a manager window the fleet
 // doesn't keep sticky is said once in the log at start (plan.md Review Focus 5). The real hub as a child process on port
 // 0 and a temporary home, against the fake fleet on a real Unix socket. Never the owner's hub, fleet or ports.
-import { spawn, type ChildProcess } from "node:child_process";
+import { type ChildProcess } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Store } from "../src/adapters/store.ts";
+import { spawnHub } from "./cli-teardown.ts";
 import { localNode, memoryBackend, startFakeFleet, until, type FakeFleet } from "./helpers/fake-fleet.ts";
 import { testKeyring } from "./helpers/keyring.ts";
 
-const MAIN = join(import.meta.dirname, "../src/main.ts");
 let dir: string;
 let fleet: FakeFleet;
 let child: ChildProcess | null = null;
@@ -41,7 +41,7 @@ async function serve(env: Record<string, string>) {
   const e: NodeJS.ProcessEnv = { ...process.env, MORNDO_HOME: dir, MORNDO_RECORD_KEYS: testKeyring(), MORNDO_PORT: "0", MORNDO_FLEET_SOCKET: fleet.socketPath, MORNDO_POLL_MS: "200", ...env };
   delete e.MORNDO_PUSH_CONTACT;
   if (env.MORNDO_MANAGER_QUEUE === undefined) delete e.MORNDO_MANAGER_QUEUE;
-  child = spawn(process.execPath, ["--no-warnings", MAIN, "serve"], { env: e, stdio: ["ignore", "pipe", "pipe"] });
+  child = spawnHub(["serve"], { env: e, stdio: ["ignore", "pipe", "pipe"] });
   child.stdout?.on("data", (d: Buffer) => { out += d.toString(); });
   child.stderr?.on("data", (d: Buffer) => { out += d.toString(); });
   await until(() => out.includes("morndo hub on"), 20_000);
@@ -114,7 +114,7 @@ describe("morndo serve with a fleet slow to answer the queue's reads", () => {
     const e: NodeJS.ProcessEnv = { ...process.env, MORNDO_HOME: dir, MORNDO_RECORD_KEYS: testKeyring(), MORNDO_PORT: String(port), MORNDO_FLEET_SOCKET: fleet.socketPath, MORNDO_POLL_MS: "200" };
     delete e.MORNDO_PUSH_CONTACT;
     delete e.MORNDO_MANAGER_QUEUE;
-    child = spawn(process.execPath, ["--no-warnings", MAIN, "serve"], { env: e, stdio: ["ignore", "pipe", "pipe"] });
+    child = spawnHub(["serve"], { env: e, stdio: ["ignore", "pipe", "pipe"] });
     child.stdout?.on("data", (d: Buffer) => { out += d.toString(); });
     child.stderr?.on("data", (d: Buffer) => { out += d.toString(); });
     let served = 0;

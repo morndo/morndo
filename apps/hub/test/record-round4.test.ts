@@ -3,7 +3,7 @@
 // form; a database an unreleased build of the record made is refused with one plain line; an alert raised during a real start
 // reaches a wired push. Temporary folders only; the real keyring path is never opened.
 import Database from "better-sqlite3";
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { type ChildProcess } from "node:child_process";
 import { createECDH } from "node:crypto";
 import { readFileSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -13,10 +13,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MIGRATIONS, migrate } from "../src/adapters/migrations.ts";
 import { openKeyring } from "../src/adapters/record-keys.ts";
 import { Store, UnreleasedRecordBuild } from "../src/adapters/store.ts";
+import { spawnHub, spawnHubSync } from "./cli-teardown.ts";
 import { testKeyring } from "./helpers/keyring.ts";
 
 const ROOT = join(import.meta.dirname, "../../..");
-const MAIN = join(import.meta.dirname, "../src/main.ts");
 let home = "";
 let dir = "";
 let keys = "";
@@ -133,7 +133,7 @@ describe("item 4: a database an unreleased build of the record made is refused w
 
   it("is what `morndo serve` says: one line, exit 78, no stack", () => {
     unreleased();
-    const r = spawnSync(process.execPath, ["--no-warnings", MAIN, "serve"], {
+    const r = spawnHubSync(["serve"], {
       env: { PATH: process.env.PATH, HOME: home, MORNDO_HOME: dir, MORNDO_RECORD_KEYS: testKeyring(), MORNDO_PORT: "0" }, encoding: "utf8", timeout: 60_000,
     });
     expect(r.status).toBe(78);
@@ -164,7 +164,7 @@ describe("item 5: an alert raised during a real start reaches a wired push", () 
     seed.close();
     const env: NodeJS.ProcessEnv = { PATH: process.env.PATH, HOME: home, MORNDO_HOME: dir, MORNDO_RECORD_KEYS: testKeyring(), MORNDO_PORT: "0", MORNDO_PUSH_EXTRA_ORIGINS: origin };
     let out = "";
-    child = spawn(process.execPath, ["--no-warnings", MAIN, "serve"], { env, stdio: ["ignore", "pipe", "pipe"] });
+    child = spawnHub(["serve"], { env, stdio: ["ignore", "pipe", "pipe"] });
     child.stdout?.on("data", (d: Buffer) => { out += d.toString(); });
     child.stderr?.on("data", (d: Buffer) => { out += d.toString(); });
     const until = Date.now() + 30_000;

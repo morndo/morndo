@@ -1,7 +1,7 @@
-import { spawnSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { expect } from "vitest";
+import { spawnHubSync } from "../cli-teardown.ts";
 import { type InProcessHub, ORIGIN } from "../inprocess-hub.ts";
 import { assertion, phoneEndpoint, read, stringField } from "./app-auth.ts";
 import { testKeyring } from "./keyring.ts";
@@ -14,7 +14,7 @@ export const WEEK = 7 * 24 * 60 * 60_000;
 export function consoleCommand(hub: InProcessHub, ...args: string[]) {
   const home = join(hub.dir, "test-home");
   mkdirSync(home, { recursive: true });
-  return spawnSync(process.execPath, ["--no-warnings", join(import.meta.dirname, "../../src/main.ts"), ...args], {
+  return spawnHubSync(args, {
     env: { PATH: process.env.PATH, HOME: home, MORNDO_HOME: hub.dir, MORNDO_RECORD_KEYS: testKeyring(), MORNDO_ORIGIN: ORIGIN },
     encoding: "utf8", timeout: 10_000,
   });

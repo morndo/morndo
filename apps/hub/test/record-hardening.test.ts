@@ -2,7 +2,6 @@
 // said, two first starts make one key, only the hub makes the keyring, the folder is narrowed, tests and demo hubs keep
 // to their own keyring, and the history's days read as the cockpit writes them. Temporary folders only; the real keyring
 // path is never opened.
-import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -12,9 +11,9 @@ import { Sealer } from "../src/adapters/record-seal.ts";
 import { Store } from "../src/adapters/store.ts";
 import { AlertsService } from "../src/application/alerts-service.ts";
 import { RecordStore, type RecordInput } from "../src/application/record-store.ts";
+import { spawnHubSync } from "./cli-teardown.ts";
 
 const ROOT = join(import.meta.dirname, "../../..");
-const MAIN = join(import.meta.dirname, "../src/main.ts");
 let home = "";
 let dir = "";
 let keep: string | undefined;
@@ -192,7 +191,7 @@ describe("item 9: only the hub makes the keyring", () => {
     const seeded = new Store(dir);                                              // a hub's database
     seeded.close();
     const ring = join(dir, "..", `${basename(dir)}-elsewhere`, "ring.json");           // not under the child's HOME: its log would write "~" for that
-    const ran = spawnSync(process.execPath, ["--no-warnings", MAIN, "devices"], {
+    const ran = spawnHubSync(["devices"], {
       env: { PATH: process.env.PATH, HOME: home, MORNDO_HOME: dir, MORNDO_RECORD_KEYS: ring }, encoding: "utf8", timeout: 60_000,
     });
     expect(ran.status).not.toBe(0);

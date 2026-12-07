@@ -1,5 +1,4 @@
 // The engine-lane registry: one JSON file per process, read on every poll. No `lanes` process, no cache.
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +7,7 @@ import { processAlive } from "@morndo/node-ops";
 import { engineLanesFor, engineRegistry } from "../src/adapters/engine-registry.ts";
 import { log } from "../src/adapters/log.ts";
 import { engineSessionsOk, loadConfig } from "../src/config.ts";
+import { spawnHubSync } from "./cli-teardown.ts";
 import { testKeyring } from "./helpers/keyring.ts";
 
 const LIVE = { ticks: 1, bootId: "boot" };
@@ -250,16 +250,15 @@ describe("MORNDO_ENGINE_SESSIONS", () => {
 
   it("serve refuses a relative path in one sentence with exit 78, and the console commands still work", () => {
     const dir = mkdtempSync(join(tmpdir(), "morndo-engine-sessions-"));
-    const main = join(import.meta.dirname, "../src/main.ts");
     const env: NodeJS.ProcessEnv = { ...process.env, MORNDO_HOME: dir, MORNDO_RECORD_KEYS: testKeyring(), MORNDO_PORT: "0", MORNDO_TMUX_SOCKET: "morndo-test-none", MORNDO_ENGINE_SESSIONS: "engine" };
     delete env.MORNDO_PUSH_CONTACT;
     delete env.MORNDO_FLEET_SOCKET;
     try {
-      const serve = spawnSync(process.execPath, ["--no-warnings", main, "serve"], { env, encoding: "utf8", timeout: 20_000 });
+      const serve = spawnHubSync(["serve"], { env, encoding: "utf8", timeout: 20_000 });
       expect(serve.status, serve.stderr).toBe(78);
       expect(serve.stderr).toMatch(/MORNDO_ENGINE_SESSIONS must be an absolute path.*"engine"/s);
       expect(serve.stderr).not.toMatch(/\n\s+at /);
-      const devices = spawnSync(process.execPath, ["--no-warnings", main, "devices"], { env, encoding: "utf8", timeout: 20_000 });
+      const devices = spawnHubSync(["devices"], { env, encoding: "utf8", timeout: 20_000 });
       expect(devices.status, devices.stderr).toBe(0);
     } finally {
       rmSync(dir, { recursive: true, force: true });

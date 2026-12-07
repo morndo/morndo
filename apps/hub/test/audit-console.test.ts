@@ -1,22 +1,21 @@
 // `morndo audit` as a person runs it: the real console, a child process, with a temporary MORNDO_HOME. `--help` prints the
 // usage; a bad argument gets one sentence and exit 2 (never a stack: the argument used to reach the SQL `LIMIT ?` as NaN,
 // "SqliteError: datatype mismatch", T-423). Synthetic rows only; never the owner's hub or database.
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { endpointId } from "@morndo/domain";
 import { Store } from "../src/adapters/store.ts";
+import { spawnHubSync } from "./cli-teardown.ts";
 import { testKeyring } from "./helpers/keyring.ts";
 
-const MAIN = join(import.meta.dirname, "../src/main.ts");
 let home: string;
 beforeEach(() => { home = mkdtempSync(join(tmpdir(), "morndo-audit-")); });
 afterEach(() => { rmSync(home, { recursive: true, force: true }); });
 
 function audit(args: string[]) {
-  const r = spawnSync(process.execPath, ["--no-warnings", MAIN, "audit", ...args], {
+  const r = spawnHubSync(["audit", ...args], {
     env: { PATH: process.env.PATH, HOME: home, MORNDO_HOME: home, MORNDO_RECORD_KEYS: testKeyring() }, encoding: "utf8", timeout: 30_000,
   });
   return { code: r.status, out: r.stdout, err: r.stderr };

@@ -2,8 +2,9 @@
 // test's own path. A timeout kills the worker and skips afterEach, and the child is reparented to pid 1. serve and
 // `lanes events` then stay up, idle. This records every child, kills its process group when the test or the worker
 // ends, and the child itself leaves when its parent is gone (cli-parent-watch.cjs).
-import { spawn, spawnSync, type ChildProcess, type SpawnOptions, type SpawnSyncOptions, type SpawnSyncReturns } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess, type ChildProcessByStdio, type SpawnOptions, type SpawnSyncOptions, type SpawnSyncReturns } from "node:child_process";
 import { join } from "node:path";
+import { type Readable, type Writable } from "node:stream";
 import { afterEach, onTestFinished } from "vitest";
 
 const MAIN = join(import.meta.dirname, "../src/main.ts");
@@ -74,13 +75,19 @@ function track(child: ChildProcess): ChildProcess {
   return child;
 }
 
+export function spawnHub(args: readonly string[], options: SpawnOptions & { stdio: ["pipe", "pipe", "pipe"] }): ChildProcessByStdio<Writable, Readable, Readable>;
+export function spawnHub(args: readonly string[], options: SpawnOptions & { stdio: ["ignore", "pipe", "pipe"] }): ChildProcessByStdio<null, Readable, Readable>;
+export function spawnHub(args: readonly string[], options?: SpawnOptions): ChildProcess;
 export function spawnHub(args: readonly string[], options: SpawnOptions = {}): ChildProcess {
   // Detached: the child leads a new process group, so killing that group does not signal the worker.
   return track(spawn(process.execPath, hubCliArgs(args), { ...options, detached: true }));
 }
 
 export function spawnHubSync(args: readonly string[], options: SpawnSyncOptions & { encoding: BufferEncoding }): SpawnSyncReturns<string> {
-  const result = spawnSync(process.execPath, hubCliArgs(args), { ...options, detached: true });
+  // Its own process group, so a timeout's kill of this pid can be finished as that group. Node does this for
+  // spawnSync; the published types only name `detached` on the async options, so it is set on a variable.
+  const childOptions = { ...options, detached: true };
+  const result = spawnSync(process.execPath, hubCliArgs(args), childOptions);
   // A timeout kills the child and not its group. Finish the group before returning the pid to the caller.
   if ((result.signal !== null || result.error !== undefined) && typeof result.pid === "number") killGroup(result.pid);
   return result;

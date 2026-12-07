@@ -3,7 +3,6 @@
 // title and scope; list, show and invalidate as the principal; approve with the one-time code a step-up session minted
 // in the app (M8); sync now through the fleet. The command run in this process with a fake fleet, and once through the
 // real main.ts. Temporary directories, synthetic notes.
-import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,9 +15,9 @@ import { MemoryService } from "../src/application/memory-service.ts";
 import type { Authenticated } from "../src/application/access-service.ts";
 import type { MemoryFleet } from "../src/application/memory-sync.ts";
 import { MEMORY_EXIT, memoryFile, readCodeLine, runMemory } from "../src/console/memory.ts";
+import { spawnHub } from "./cli-teardown.ts";
 import { testKeyring } from "./helpers/keyring.ts";
 
-const MAIN = join(import.meta.dirname, "../src/main.ts");
 const MTIME = Date.UTC(2026, 8, 1, 9, 30);
 let root: string;
 let data: string;
@@ -280,7 +279,7 @@ describe("through main.ts", () => {
   it("morndo memory runs as a console command on the hub's data directory", async () => {
     md("ports.md", "---\nname: Ports\n---\n8080.\n");
     const main = (args: string[]) => new Promise<Ran>((resolve, reject) => {
-      const child = spawn(process.execPath, ["--no-warnings", MAIN, "memory", ...args], {
+      const child = spawnHub(["memory", ...args], {
         env: { PATH: process.env.PATH, HOME: root, MORNDO_HOME: data, MORNDO_RECORD_KEYS: testKeyring(), MORNDO_FLEET_SOCKET: join(root, "no-fleet.sock") }, stdio: ["ignore", "pipe", "pipe"],
       });
       let out = "", err = "";
