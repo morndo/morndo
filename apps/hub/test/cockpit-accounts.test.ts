@@ -201,15 +201,14 @@ it("a subscription signed in on two nodes is one row on Usage, with its lanes ad
 
 it("a subscription with one login name on two nodes is named by it, and its note starts with the email", async () => {
   const profile: AccountProfile = { email: "kite@example.com", org: "team", plan: "Maple" };
-  const rows = { claude: [row("a1", "kite@example.com", "Maple")] };
+  // a9 has room, so it is the one that is next on both nodes.
+  const rows = { claude: [row("a1", "kite@example.com", "Maple"), row("a9", "room@example.com", "Maple")] };
   const rig = await start({ north: rows, south: rows }, [], new Map([["a1", profile]]));
   await rig.reading("a1", [fiveHour(100), week(20)]);
 
   const { status, body } = await rig.get("usage");
   const usage = expectContract<UsageView>("UsageView", status, body);
-  expect(usage.subscriptions.map(({ name, note }) => [name, note])).toEqual([
-    ["Anthropic · a1", "kite@example.com. Signed in as a1 on north and south."],
-  ]);
+  expect(usage.subscriptions.find(item => item.name === "Anthropic · a1")?.note).toBe("kite@example.com. Signed in as a1 on north and south.");
 });
 
 it("two logins with one email in different organizations stay two rows on Usage", async () => {
