@@ -249,3 +249,27 @@ it("the node answers at the time limit even while something else holds the progr
     if (existsSync(held)) try { process.kill(Number(readFileSync(held, "utf8")), "SIGKILL"); } catch { /* it ended */ }
   }
 });
+
+it("the program gets only the environment it needs", async () => {
+  vi.stubEnv("MORNDO_SAMPLE_SECRET", "sample-value");
+  const { io, transfer } = await sample();
+  const program = fakeProgram(io.home, "for await (const chunk of process.stdin) chunk.fill(0);");
+  const spawnConnections = vi.fn(swapProgram(program));
+  await acceptApiKey({ ...io, spawnConnections }, transfer);
+  const names = Object.keys(spawnConnections.mock.calls[0]?.[2].env ?? {});
+  expect(names).toEqual(expect.arrayContaining(["HOME", "MORNDO_CONNECTIONS_HOME", "PATH"]));
+  const allowed = ["HOME", "MORNDO_CONNECTIONS_HOME", "MORNDO_VAULT", "MORNDO_CATALOG", "PATH", "TMPDIR"];
+  expect(names.filter(name => !allowed.includes(name))).toEqual([]);
+});
+
+// Only one whole answer line and exit 0 say what happened to the key.
+it.each([
+  ["an answer that is cut off", "process.stdout.write('{\"ok\":true,\"name\":\"sample-key\",\"lastFour\":\"1111\"}');"],
+  ["an answer without the last four", "process.stdout.write('{\"ok\":true,\"name\":\"sample-key\"}\\n');"],
+  ["words that are not an answer", "process.stdout.write('stored\\n');"],
+  ["an answer and then a failure", "process.stdout.write('{\"ok\":true,\"name\":\"sample-key\",\"lastFour\":\"1111\"}\\n', () => process.exit(1));"],
+])("%s is not taken as an answer", async (_label, script) => {
+  const { io, transfer } = await sample();
+  const program = fakeProgram(io.home, `for await (const chunk of process.stdin) chunk.fill(0);\n${script}`);
+  expect(await acceptApiKey({ ...io, spawnConnections: swapProgram(program) }, transfer)).toEqual({ ok: false, words: UNCERTAIN });
+});
