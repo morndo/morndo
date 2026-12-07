@@ -56,8 +56,8 @@ final class ApiKeySheetUITests: XCTestCase {
         waitShown(app.el("accounts.add.trustHint"), contains: "Run this on finch-bay to trust this Mac, then ask again.")
     }
 
-    /// Before this Mac is trusted the sheet shows the command to run. Once it is, sending closes the sheet
-    /// and does not leave the key on screen.
+    /// A node that refuses an untrusted Mac shows its words with the command to run. The node forgets this Mac
+    /// (`forget-mac` on the machine) after the sheet saw it trusted and before the key is sent.
     @MainActor func testUntrustedMacShowsItsWordsWithTheCommandToRun() async throws {
         let (app, standin) = try await launch()
         let opened = try await openApiKey(in: app, standin: standin)
@@ -79,10 +79,15 @@ final class ApiKeySheetUITests: XCTestCase {
         click(app.el("accounts.add.ownAccount"), in: app)
         let send = app.buttons["accounts.add.send"]
         waitEnabled(send, true)
+        try await standin.forgetMac()
         click(send, in: app)
 
-        // A trusted transfer is accepted, so the sheet closes. The key text is not left on the page.
-        waitGone(app.el("accounts.add.sheet"), timeout: 15)
+        let failure = app.el("accounts.add.failure")
+        waitShown(failure, contains: "This Mac is not trusted on this machine.")
+        let words = shown(failure)
+        XCTAssertTrue(words.contains("morndo-node keys trust-mac \(opened.mac)"))
+        XCTAssertTrue(app.el("accounts.add.sheet").exists)
+        XCTAssertFalse(words.contains(sampleKey))
         if key.exists {
             let value = (key.value as? String) ?? ""
             XCTAssertFalse(value.contains(sampleKey))

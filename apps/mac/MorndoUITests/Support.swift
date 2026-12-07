@@ -83,6 +83,15 @@ struct Standin {
     }
 
     /// The stand-in's test control. Until this, transport answers `macTrusted: false`. It does not accept a transfer.
+    /// The test control's DELETE: the node forgets the Mac, as `morndo-node keys forget-mac` does on the machine.
+    func forgetMac() async throws {
+        var request = URLRequest(url: base.appending(path: "__trust-mac"))
+        request.httpMethod = "DELETE"
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard status == 200 else { throw StandinError.http(status, String(decoding: data, as: UTF8.self)) }
+    }
+
     func trustMac() async throws {
         var request = URLRequest(url: base.appending(path: "__trust-mac"))
         request.httpMethod = "POST"
