@@ -10,16 +10,19 @@ struct PillButtonStyle: ButtonStyle {
     var height: CGFloat?
     var sides: CGFloat?
     @Environment(\.motion) private var motion
+    @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
         HoverReader { hovering in
+            let live = isEnabled
+            let pressed = live && configuration.isPressed
             configuration.label
                 .font(Fonts.sans(small ? Tokens.FontSize.fsXs : Tokens.FontSize.fsUi, weight: kind == .ink ? 600 : 500))
-                .foregroundStyle(kind == .ink ? Palette.inkFg : Palette.text)
+                .foregroundStyle((kind == .ink ? Palette.inkFg : Palette.text).opacity(live ? 1 : 0.4))
                 .padding(.horizontal, sides ?? (small ? 11 : 15))
                 .frame(height: height ?? (small ? Tokens.Size.hCtlS : Tokens.Size.hCtl))
-                .background(Capsule().fill(background(hovering: hovering, pressed: configuration.isPressed)))
-                .motionPress(configuration.isPressed)
+                .background(Capsule().fill(background(hovering: live && hovering, pressed: pressed).opacity(live ? 1 : 0.4)))
+                .motionPress(pressed)
                 .contentShape(Capsule())
         }
     }
