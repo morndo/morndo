@@ -433,23 +433,6 @@ describe("writes that can be refused", () => {
     expect(vaultFiles(home)).toEqual([]);
   });
 
-  it("a database error while the key is stored leaves no vault file and says nothing was kept", async () => {
-    const home = fresh();
-    const mod = await loadKeys();
-    const node = await nodeKey(mod, home);
-    const mac = makeMac();
-    await trust(mod, home, mac, node);
-    const restore = replaceSave(SqliteStore.prototype, () => {
-      throw new Error("database is locked");
-    });
-    try {
-      const failed = await mod.acceptApiKey({ home, now: NOW }, seal(mac, node));
-      expect(failed.ok).toBe(false);
-      if (!failed.ok) expect(failed.words).toBe("The key could not be stored. Nothing was kept.");
-      expect(vaultFiles(home)).toEqual([]);
-    } finally { restore(); }
-  });
-
   it("undoing a failed pool save keeps a change made meanwhile and drops only the new key", async () => {
     const home = fresh();
     const mod = await loadKeys();

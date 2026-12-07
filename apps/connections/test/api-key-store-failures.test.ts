@@ -1,0 +1,122 @@
+// Moved from apps/node-agent/test/api-keys-fix.test.ts (node-key-store-boundary): these make the store fail by
+// swapping a prototype in the same process, which a child process cannot see. The checks are unchanged.
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { addSubscription, isKey, placeNew, type Actor } from "@morndo/domain";
+import { afterEach, expect, it, vi } from "vitest";
+import { keyPoolAccounts } from "../../node-agent/src/signin/key-pool-accounts.ts";
+import { SqliteKeyPoolStore } from "../src/adapters/key-pool-store-sqlite.ts";
+import { SqliteStore } from "../src/adapters/store-sqlite.ts";
+import { openHome } from "../src/compose.ts";
+
+const SAMPLE_KEY = "sk-sample-0000aaaa1111";
+const POOL = "sample-pool";
+const TERMS_BY = "owner-sample";
+const CAP = 17.25;
+const NOW = 1_767_000_000_000;
+const ACTOR: Actor = { kind: "principal", command: "local" };
+const VENDORS = fileURLToPath(new URL("../../../packages/protocol/catalog/vendors.json", import.meta.url));
+const POOLS = fileURLToPath(new URL("../../../packages/protocol/catalog/key-pools.json", import.meta.url));
+const roots: string[] = [];
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+function fresh(): string {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "morndo-key-store-")));
+  roots.push(home);
+  vi.stubEnv("HOME", home);
+  vi.stubEnv("MORNDO_CONNECTIONS_HOME", connectionsDir(home));
+  vi.stubEnv("MORNDO_VAULT", undefined);
+  vi.stubEnv("MORNDO_CATALOG", undefined);
+  return home;
+}
+
+function vendor(id: string): { runtime: string; isolation: "none" | "rules" | "os" } {
+  const vendors = JSON.parse(readFileSync(VENDORS, "utf8")) as { id: string; isolation: string; runtimes: { runtime: string }[] }[];
+  const row = vendors.find(item => item.id === id);
+  const runtime = row?.runtimes[0]?.runtime;
+  if (!row || !runtime) throw new Error(`no vendor ${id}`);
+  if (row.isolation !== "none" && row.isolation !== "rules" && row.isolation !== "os") throw new Error(`isolation ${row.isolation}`);
+  return { runtime, isolation: row.isolation };
+}
+
+function poolRevision(id: string): string {
+  const pools = JSON.parse(readFileSync(POOLS, "utf8")) as { vendor: string; termsRevision: string }[];
+  const revision = pools.find(row => row.vendor === id)?.termsRevision;
+  if (!revision) throw new Error(`${id} has a key pool in the catalog`);
+  return revision;
+}
+
+function connectionsDir(home: string): string {
+  return join(home, ".config", "morndo-connections");
+}
+
+function dbPath(home: string): string {
+  return join(connectionsDir(home), "connections.db");
+}
+
+function keyRows(home: string) {
+  const db = dbPath(home);
+  if (!existsSync(db)) return [];
+  const store = new SqliteStore(db);
+  try { return store.load().directory.connections.filter(isKey); }
+  finally { store.close(); }
+}
+
+function vaultFiles(home: string): string[] {
+  const vault = join(connectionsDir(home), "vault");
+  if (!existsSync(vault)) return [];
+  return readdirSync(vault).filter(name => name.endsWith(".age"));
+}
+
+// The program's own use case, the same call `receive` makes, in this process so a prototype swap reaches it.
+async function receiveKey(home: string) {
+  const opened = openHome({ HOME: home, MORNDO_CONNECTIONS_HOME: connectionsDir(home) });
+  try {
+    return await opened.receiveApiKey({
+      provider: "anthropic", pool: POOL, termsRevision: poolRevision("anthropic"), termsBy: TERMS_BY, cap: CAP,
+    }, Buffer.from(SAMPLE_KEY));
+  } finally { opened.close(); }
+}
+
+function replaceSave(proto: object, next: () => boolean): () => void {
+  const previous = Object.getOwnPropertyDescriptor(proto, "save");
+  if (!previous) throw new Error("save is missing");
+  Object.defineProperty(proto, "save", { ...previous, value: next });
+  return () => { Object.defineProperty(proto, "save", previous); };
+}
+
+// The first directory save is the one that records the key. A later one is the undo.
+function failSaveAfter(proto: object, keep: number): () => void {
+  const previous = Object.getOwnPropertyDescriptor(proto, "save");
+  if (!previous || typeof previous.value !== "function") throw new Error("save is missing");
+  const original = previous.value as (this: unknown, ...args: unknown[]) => boolean;
+  let seen = 0;
+  Object.defineProperty(proto, "save", {
+    ...previous,
+    value(this: unknown, ...args: unknown[]) {
+      seen += 1;
+      if (seen > keep) throw new Error("database is locked");
+      return original.apply(this, args);
+    },
+  });
+  return () => { Object.defineProperty(proto, "save", previous); };
+}
+
+it("a database error while the key is stored leaves no vault file and says nothing was kept", async () => {
+  const home = fresh();
+  const restore = replaceSave(SqliteStore.prototype, () => {
+    throw new Error("database is locked");
+  });
+  try {
+    const failed = await receiveKey(home);
+    expect(failed.ok).toBe(false);
+    if (!failed.ok) expect(failed.words).toBe("The key could not be stored. Nothing was kept.");
+    expect(vaultFiles(home)).toEqual([]);
+  } finally { restore(); }
+});
