@@ -32,6 +32,12 @@ targetRules = ["generic-api-key"]
 paths = ['''(?:^|/)apps/node-agent/test/api-keys-e2e\.test\.ts$''']
 
 [[allowlists]]
+description = "Synthetic fleet-key placeholder in the CryptoKit interop test"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''(?:^|/)apps/node-agent/test/api-key-cryptokit\.test\.ts$''']
+
+[[allowlists]]
 description = "The plan's copy of that same placeholder"
 condition = "AND"
 targetRules = ["generic-api-key"]
