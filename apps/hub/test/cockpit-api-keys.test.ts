@@ -11,7 +11,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import { CONNECTION_NAME, OWNER_ID, SIGNIN_FRESH_MS } from "@morndo/domain";
 import { parseKeyPoolCatalog, parseVendorCatalog } from "@morndo/protocol";
 import { log } from "../src/adapters/log.ts";
+import { signinFleet } from "../src/adapters/fleet-adapters.ts";
 import { CommandStore } from "../src/application/command-store.ts";
+import { SignInService } from "../src/application/signin-service.ts";
 import { ORIGIN, startInProcessHub, type InProcessHub } from "./inprocess-hub.ts";
 import { expectApiError, readCockpit, signedCookie } from "./helpers/cockpit.ts";
 import { localNode, memoryBackend, refusal, type FleetCall, type Reply } from "./helpers/fake-fleet.ts";
@@ -134,7 +136,7 @@ function captureOutput(): { text(): string; stop(): void } {
   };
 }
 
-async function start(): Promise<Started> {
+async function start(watchAccounts = false): Promise<Started> {
   let now = NOW;
   const opened = await fleetRig([localNode(NODE, "b1c2d3e4", memoryBackend({}))]);
   rig = opened;
@@ -142,7 +144,10 @@ async function start(): Promise<Started> {
   fleet.intercept("keys.transport", async () => ({ ok: true, result: { publicKey: PUBLIC_KEY, fingerprint: FINGERPRINT, macTrusted: false } }));
   fleet.intercept("keys.accept", async () => ({ ok: true, result: { lastFour: LAST_FOUR } }));
   logs = spyLogs();
-  hub = await startInProcessHub({ now: () => now, officeName: "Sample Annex", fleetSocket: fleet.socketPath });
+  const signin = watchAccounts
+    ? new SignInService({ fleet: signinFleet(opened.client, () => "unused"), now: () => now, audit: () => {} })
+    : null;
+  hub = await startInProcessHub({ now: () => now, officeName: "Sample Annex", fleetSocket: fleet.socketPath, ...(signin ? { signin } : {}) });
   const cookie = await signedCookie(hub);
   return {
     hub, cookie,
@@ -307,5 +312,27 @@ describe("a sealed API key through the cockpit", () => {
     s.intercept("keys.accept", { ok: false, error: { code: "uncertain", executed: "no", message: "lost" } });
     const uncertain = await post(s.hub, s.cookie, TRANSFER, "sample-uncertain");
     expectRefusal(uncertain, 409, "conflict", maybeWords);
+  });
+
+  it("an accepted transfer is on the accounts page when the sheet closes", async () => {
+    const s = await start(true);
+    s.intercept("signin.accounts", {
+      ok: true,
+      result: {
+        accounts: [{
+          name: "openai-1111", signedIn: "ok", retired: false, plan: null, email: null,
+          kind: "apiKey", provider: "OpenAI", hint: "1111",
+        }],
+      },
+    });
+    const reply = await post(s.hub, s.cookie, TRANSFER, "sample-accounts");
+    expect(reply.status, JSON.stringify(reply.body)).toBe(200);
+    const accountCalls = rig?.fleet.calls.filter(call => call.op === "signin.accounts") ?? [];
+    expect(accountCalls).toEqual([expect.objectContaining({ op: "signin.accounts", node: NODE, args: { runtime: "apiKey" } })]);
+    const page = await readCockpit(s.hub, "/api/cockpit/accounts", s.cookie);
+    expect(page.status, JSON.stringify(page.body)).toBe(200);
+    expect(page.body).toMatchObject({
+      accounts: [expect.objectContaining({ kind: "apiKey", node: NODE, provider: "OpenAI", name: "openai-1111", hint: "1111" })],
+    });
   });
 });

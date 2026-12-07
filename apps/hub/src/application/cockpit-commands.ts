@@ -415,6 +415,9 @@ export class CockpitCommands {
     const end = this.#o.begin({ kind: "cockpit", id: command.type });
     try {
       const outcome = await runApiKey(this.#o.apiKeys ?? null, command);
+      if (outcome.ok && "outcome" in outcome.apiKey && outcome.apiKey.outcome === "accepted") {
+        await this.#o.signin?.readApiKeyAccounts(outcome.apiKey.node);
+      }
       const answer: Answer = outcome.ok
         ? { status: 200, body: { ok: true, events: [], receipt: null, laneId: null, message: null, apiKey: outcome.apiKey } }
         : problem(409, "conflict", outcome.detail);
