@@ -176,3 +176,27 @@ it("the transfer id is recorded before the program starts", async () => {
   });
   expect(spawnConnections).toHaveBeenCalledTimes(1);
 });
+
+it("a program that does not end is stopped at the time limit, and the key may be stored", async () => {
+  const { io, transfer } = await sample();
+  const report = join(io.home, "sample-program-pids.json");
+  const program = fakeProgram(io.home, `
+    import { spawn } from "node:child_process";
+    import { writeFileSync } from "node:fs";
+    const child = spawn(process.execPath, ["--input-type=module", "-e", "setInterval(() => {}, 1000)"], {
+      stdio: "ignore",
+    });
+    writeFileSync(${JSON.stringify(report)}, JSON.stringify({ parent: process.pid, child: child.pid }));
+    for await (const chunk of process.stdin) chunk.fill(0);
+    setInterval(() => {}, 1000);
+  `);
+  const spawnConnections = vi.fn(swapProgram(program));
+  expect(await acceptApiKey({ ...io, spawnConnections }, transfer)).toEqual({ ok: false, words: UNCERTAIN });
+  const pids = JSON.parse(readFileSync(report, "utf8")) as { parent: number; child: number };
+  for (const pid of [pids.parent, pids.child]) {
+    await expect.poll(() => {
+      try { process.kill(pid, 0); return true; }
+      catch { return false; }
+    }).toBe(false);
+  }
+});
