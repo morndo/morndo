@@ -216,7 +216,7 @@ enum TopicWords {
             return MeasuredWords.number(percent) + "%" + (rate.planPercent.map { " \u{B7} plan \(MeasuredWords.number($0))%" } ?? "")
         }
         if let planned = rate.plannedCount {
-            let day = rate.dueAt.flatMap(Clock.wall).map { " by \($0.day) \(["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][$0.month - 1])" } ?? ""
+            let day = rate.dueAt.flatMap { Clock.wall($0) }.map { " by \($0.day) \(["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][$0.month - 1])" } ?? ""
             return "plan \(planned)\(day)"
         }
         return rate.planPercent.map { "plan \(MeasuredWords.number($0))%" }
