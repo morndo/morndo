@@ -202,9 +202,12 @@ async function filedAccount(rig: Rig, text: string, fields: Record<string, unkno
   return call?.args.account;
 }
 
+// A row's note may say more than which node's new lanes go to it (its email, its logins), one sentence each. The
+// whole sentence is compared, so one node's name is not found inside another's.
+const sentences = (note: string | null) => (note ?? "").split(". ").map(part => part.replace(/\.$/, ""));
 const usageName = (node: string, name: string) => `Anthropic \u00b7 ${name} (${node})`;
 const nextOn = (view: UsageView, node: string) =>
-  view.subscriptions.filter(item => item.note === `Next for new lanes on ${node}`).map(item => item.name);
+  view.subscriptions.filter(item => sentences(item.note).includes(`Next for new lanes on ${node}`)).map(item => item.name);
 
 describe("choosing an account for a new lane", () => {
   it("a lane filed with no account goes to the node's login with the most room", async () => {
