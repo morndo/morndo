@@ -4,14 +4,22 @@
 // parent; when it is gone, leave. The helper starts us detached, so this process leads its group.
 const { execFileSync } = require("node:child_process");
 
-const parent = process.ppid;
-const timer = setInterval(() => {
-  if (process.ppid === parent) return;
-  clearInterval(timer);
+// The spawner's pid, from the helper: a parent that died before this file loaded is already gone from ppid.
+const expected = Number(process.env.MORNDO_HUB_TEST_PARENT);
+const parent = Number.isInteger(expected) && expected > 1 ? expected : process.ppid;
+
+function leave() {
   try {
     const pgid = Number(execFileSync("/bin/ps", ["-o", "pgid=", "-p", String(process.pid)], { encoding: "utf8" }).trim());
     if (pgid === process.pid) process.kill(-process.pid, "SIGKILL");
   } catch { /* not the leader, or already gone */ }
   process.exit(0);
+}
+
+if (process.ppid !== parent) leave();
+const timer = setInterval(() => {
+  if (process.ppid === parent) return;
+  clearInterval(timer);
+  leave();
 }, 200);
 timer.unref();

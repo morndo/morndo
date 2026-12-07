@@ -78,15 +78,21 @@ function track(child: ChildProcess): ChildProcess {
 export function spawnHub(args: readonly string[], options: SpawnOptions & { stdio: ["pipe", "pipe", "pipe"] }): ChildProcessByStdio<Writable, Readable, Readable>;
 export function spawnHub(args: readonly string[], options: SpawnOptions & { stdio: ["ignore", "pipe", "pipe"] }): ChildProcessByStdio<null, Readable, Readable>;
 export function spawnHub(args: readonly string[], options?: SpawnOptions): ChildProcess;
+// The child's watch compares its parent with this pid. Read from its own ppid at load, a parent that died before the
+// watch loaded would already be pid 1, and the watch would wait for a change that never comes.
+function withParent(env: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv {
+  return { ...(env ?? process.env), MORNDO_HUB_TEST_PARENT: String(process.pid) };
+}
+
 export function spawnHub(args: readonly string[], options: SpawnOptions = {}): ChildProcess {
   // Detached: the child leads a new process group, so killing that group does not signal the worker.
-  return track(spawn(process.execPath, hubCliArgs(args), { ...options, detached: true }));
+  return track(spawn(process.execPath, hubCliArgs(args), { ...options, env: withParent(options.env), detached: true }));
 }
 
 export function spawnHubSync(args: readonly string[], options: SpawnSyncOptions & { encoding: BufferEncoding }): SpawnSyncReturns<string> {
   // Its own process group, so a timeout's kill of this pid can be finished as that group. Node does this for
   // spawnSync; the published types only name `detached` on the async options, so it is set on a variable.
-  const childOptions = { ...options, detached: true };
+  const childOptions = { ...options, env: withParent(options.env), detached: true };
   const result = spawnSync(process.execPath, hubCliArgs(args), childOptions);
   // A timeout kills the child and not its group. Finish the group before returning the pid to the caller.
   if ((result.signal !== null || result.error !== undefined) && typeof result.pid === "number") killGroup(result.pid);
