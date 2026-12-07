@@ -17,7 +17,9 @@ final class AccountsUsageTests: XCTestCase {
         let claude = child("usage.account.Claude Max", in: subscriptions)
         waitExists(text("Claude Max", in: claude))
         waitExists(text("6 lanes", in: claude))
-        waitExists(text("Close", in: claude))
+        // The window that is nearly full says so, not the one with room.
+        waitText(child("usage.meter.reset", in: child("usage.meter.0", in: claude)), contains: "Close · resets")
+        XCTAssertFalse(shown(child("usage.meter.reset", in: child("usage.meter.1", in: claude))).contains("Close"))
         expectMeter(in: claude, index: 0, what: "5 hours", used: "86%", resetAt: "2026-11-16T14:20:00+01:00")
         expectMeter(in: claude, index: 1, what: "Week", used: "41%", resetAt: "2026-11-16T17:00:00+01:00")
 
