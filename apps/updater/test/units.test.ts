@@ -114,6 +114,8 @@ describe("the unit templates every Version ships (§5)", () => {
     expect(entries.ConditionPathExists).toBe("%S/morndo-update/applying");
     expect((entries.After ?? "").split(" ").sort()).toEqual(["morndo-fleet.service", "morndo-hub.service", "morndo-node.service", "morndo-sessions.service"]);
     expect(entries.ExecStart).toBe("%h/.local/share/morndo-releases/good/bin/morndo-update update recover");
+    // 75 is "try later": an update holds the lock, or a rollback waits. The timer tries again. Every other exit is a failure.
+    expect(entries.SuccessExitStatus).toBe("75");
     // launchd's recovery job the same: good's launcher, never the ~/.local/bin link through `current`
     expect(readFileSync(join(UNITS, "launchd", "com.morndo.update-recover.plist"), "utf8"))
       .toMatch(/<key>ProgramArguments<\/key>\s*<array>\s*<string>@HOME@\/\.local\/share\/morndo-releases\/good\/bin\/morndo-update<\/string>/);
