@@ -130,6 +130,11 @@ describe("HTTP bodies", () => {
     expect(parseBody(SendBody, { text: "", requestId: UUID, seen: "none", uploads: ["a", "b"] })).toEqual({ text: "", requestId: UUID, seen: "none", uploads: ["a", "b"] });
     expect(parseBody(SendBody, { text: "", requestId: UUID, seen: "none", uploads: Array.from({ length: 13 }, (_, i) => `u${i}`) })).toBeNull();
   });
+  // As many elements as fit into the largest body the hub takes. zod before 4.6.6 read every one before it looked at the limit, and
+  // threw on this many that don't fit.
+  it("a list far over its limit is refused, never thrown on", () => {
+    expect(parseBody(SendBody, { text: "hi", requestId: UUID, seen: "none", uploads: Array(300_000).fill(1) })).toBeNull();
+  });
   // RL10 (updates design §11.5): a Command carries the hub store its device saw before its first attempt — a UUID, or
   // nothing (an older app, or a record written before any answer).
   it("a send's hubStore is a UUID when it is there, and only then", () => {
