@@ -315,13 +315,18 @@ fn a_repeated_interrupt_and_restart_key_returns_the_first_outcome_without_acting
     let _daemon = start(&root);
     let mut client = Client::connect(&root);
     let sid = client.create_claude(&cwd, json!({}));
+    let mut turn = Client::connect(&root);
+    turn.call("session.subscribe", json!({"sessionId": sid, "fromSeq": 1}))
+        .unwrap();
     client
         .call(
             "session.send",
-            json!({"sessionId": sid, "text": "SCENARIO slow"}),
+            json!({"sessionId": sid, "text": "SCENARIO count 120"}),
         )
         .unwrap();
-    client.wait_state(&sid, "running", 20);
+    // The session is "running" once the message is written. A stop before the CLI's first frame of the turn is held and
+    // answers "at-start", so this waits for words of the turn.
+    turn.wait_event("item.delta");
     let interrupt = json!({"sessionId": sid, "idempotencyKey": "interrupt:slow"});
     let first = client.call("session.interrupt", interrupt.clone()).unwrap();
     assert_eq!(first, json!({"stopped": "now"}));

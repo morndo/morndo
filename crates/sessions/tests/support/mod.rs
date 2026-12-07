@@ -246,6 +246,20 @@ impl Client {
         events
     }
 
+    /// Reads the events of a session this client is subscribed to until one of this type has come.
+    pub fn wait_event(&mut self, kind: &str) {
+        loop {
+            let message = if self.notes.is_empty() {
+                self.read()
+            } else {
+                self.notes.remove(0)
+            };
+            if message["method"] == "session.event" && message["params"]["event"]["type"] == kind {
+                return;
+            }
+        }
+    }
+
     pub fn create_claude(&mut self, cwd: &Path, extra: Value) -> String {
         let mut params = json!({"engine": "claude", "cwd": cwd, "title": "review lane"});
         if let (Some(target), Value::Object(more)) = (params.as_object_mut(), extra) {
