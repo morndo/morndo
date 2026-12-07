@@ -21,6 +21,14 @@ struct UsageWordsTests {
         #expect(UsageWords.reset(try meter(resetsAt: nil), now: now) == nil)
     }
 
+    /// No node is chosen while the sheet opens.
+    @Test("the name's hint names the node once one is chosen")
+    func theNameHint() {
+        let rule = "Use 1\u{2013}31 lowercase letters, digits or dashes, starting with a letter or digit."
+        #expect(AccountWords.nameHint(node: "") == "Names this login for its lanes. \(rule)")
+        #expect(AccountWords.nameHint(node: "finch-bay") == "Names this login for lanes on finch-bay. \(rule)")
+    }
+
     /// The CLIs name a plan in lower case ("max", "plus").
     @Test("a plan is written as a name")
     func aPlanIsAName() throws {

@@ -102,9 +102,10 @@ final class AccountsUsageTests: XCTestCase {
         click(app.buttons["accounts.add"], in: app)
         waitExists(app.el("accounts.add.sheet"))
         click(app.el("accounts.add.kind.codex"), in: app)
+        let hint = app.el("accounts.add.nameHint")
+        waitText(hint, contains: "Names this login for its lanes.")
         click(app.el("accounts.add.node.finch-bay"), in: app)
 
-        let hint = app.el("accounts.add.nameHint")
         waitText(hint, contains: "Names this login for lanes on finch-bay")
         waitText(hint, contains: "1–31")
         waitText(hint, contains: "lowercase letters, digits or dashes")
