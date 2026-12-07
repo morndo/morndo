@@ -1,21 +1,25 @@
 // The stand-in the Mac UI tests drive (ADR-0052). It serves the hub's rules and one made-up
 // X-Wing key. Until `/__trust-mac`, a transfer is refused with the node's untrusted-Mac sentence.
 // After that, the transfer is accepted and a sample key is listed. The seal is never opened.
-import { groupedFingerprint, xwingPublic } from "../../node-agent/src/keys/xwing.ts";
+import { createHash } from "node:crypto";
+import { apiKeyRules } from "@morndo/cockpit-api";
 import { done, type Effect } from "./model.ts";
 import { Problem } from "./protocol.ts";
 
-export { apiKeyRules } from "../../hub/src/application/api-keys.ts";
+export { apiKeyRules };
 
-const STAND_IN_SEED = Buffer.from("morndo-standin-xwing-seed-000001", "utf8");
-if (STAND_IN_SEED.length !== 32) throw new Error("the stand-in X-Wing seed is 32 bytes");
-
-const standInRaw = xwingPublic(STAND_IN_SEED);
 /** The stand-in's one key-transport key. The seed is a fixed sample, not a secret. */
 export const standInTransportKey = {
-  publicKey: standInRaw.toString("base64"),
-  fingerprint: groupedFingerprint(standInRaw),
+  publicKey: "/0xmKeMr1+K+OTNZFVopSrQphNQZAXZcx3tvxPjCQau/wLwxCtisaLpsgdyGIvKiV8Y/zpGHYuZZ+GEK6JJEWAKAqdV/XDeJzOwWB/dEEtyfp4Gmqexy6xeJzNFeceheQyUDSFTMXhlVOChvKgmWMSaZNipTocJAndesAlqELooGQgSN7JURzyIojGWTJXhHyTl1MXmVOrxSKOsF7TzEdsG5OXrFZgAveQYO1zi9M8YeKRVAdgIWI1A2wqcGR1c8D8tCIJBETlAVZGE1t+VR6fOuDzIQdGQQHHxtlTAhIGPPpvwYT7Rh3gkNEPV8Z2eEI3J9ZTnIWMyVmbOxGcgifvqvbNw5JVVox4qoM1Sdeoo4NmaYdjcPSwin3ZEkvOdquVERv7ho3koNdliUytAVZJlQJkfM5iCl8Jq3Tosb3KiSs/Va6OssGZONrWpMaFYON0eM9HSDprW9GHQ1m7Uc7hdbLTd3l2lPTAurDjbPHvUAF+mmPak3RhuC/ACfUBExfYtGdPrG2uS7AsUtn7xo6vJdz7JSe2uAPoqZNXE/nhO46DWmiNoamsVRxIXObAIX41B/muN21jsEJBAJx3xV/9qD15RRw6kEz3yZ+IgJJpc7y1OkC2CkCUgIQIBAGnsZMuyEzdS+9bFmJEgbp9JBrbpmt7NlBqnOmXWN/CCiPsJQ9jqdD4nAmFIqOBQBc4JgW5fCNypZ13tfKTSOfpvC+pvEncwJvaguvPND9ag93VRzkfpdCwU1FaUPNDJcetGiPMEEH5G3McQAkftRhMyfPLUsIkys/XSuQuMJGidjcqAturq4gRyjAwUrZ5iQY0pY6dlU0oe+LgY+jnxP4IgLRopkCWO6ZuNRsoJqd9jHEngRxmh0p8QFHKZWKHCLXUlyFcmF8lyuorK/d0nHVYenenJk6YVXv8kp8jkQOLtEyrMq0lZHwmxgXetf4XitDOpZyeEefgGcxZwRf7IeOxU3z4hL9eVIXGuc99piXqVH3qeOcTNnzRRyLqWGbHGWzPZvZKcEKUoBLtMEDmSbCsKzWDAccuOPg8J1eDKGMxM5HFus3pEbwvomKBKaNdK+cfBExcZiZApegyO+9mE/+hDPjhiYmsGgBxBxVFYFsDZlkhknevMFVQQomwe4jtRrPuzDW7YZ2RNqWHrEoYiHSSyaFrKektwiNoEx0DrNc8TP9aq6HjS8KHuOlHckShIppRmkTcIuWMts8etFMbdTdJN0QDYfjTlckFkby5qH5NICczizYDgSQrNIYrC7xlIoF5kc8xF3aAPNKdaME/pXgFyziVt3rfBBx5EJClt7ObVNtzFUlzklgGtQRoC9o+IEqcFPPzCPc6NGYVjJIPF/5oqfD3LOWalYMhg2v+GiWFoa80dmJtdxoPkNFEgtNJANxabCUWt2clYNSgIWE7ia9pQJJep6vycwzjQPpum/7cFeczZDDgZblrQPUvCT4smuDHnK+oxQSLNGEaUuyBldlZZ55JBTx3svoINeujI4UVNqg8xkUDgO6/EWB/yOrbWKD+wt72ZvUsTz0fcm9E7JICwWLRdu+IpLIVXFXJeGZiKklJq9pUR2rcqFeICDohv0EPsfDp/NOwBw9cGHLSfg8K5GMA==",
+  fingerprint: "6d6c4c02 0e0f315a 3e7e96ac 9dfa8711 6638efbc",
 };
+
+function groupedFingerprint(bytes: Uint8Array): string {
+  const hex = createHash("sha256").update(bytes).digest().subarray(0, 20).toString("hex");
+  const groups = hex.match(/.{8}/g);
+  if (!groups || groups.length !== 5) throw new Error("fingerprint");
+  return groups.join(" ");
+}
 
 /** A transport answer from the contract's command result. `macTrusted` stays false until `/__trust-mac`. */
 export function apiKeyTransport(node: string, macTrusted: boolean): Effect {
