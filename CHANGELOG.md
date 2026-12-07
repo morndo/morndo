@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.9.0](https://github.com/morndo/morndo/compare/v0.8.0...v0.9.0) (2026-12-07)
+
+
+### Features
+
+* add a Claude, Codex or Cursor login from the Mac ([#280](https://github.com/morndo/morndo/issues/280)) ([9405b18](https://github.com/morndo/morndo/commit/9405b182adce16b7b01aeb2bd36bf4d3fb83cca4))
+* add an API key from the Mac, sealed end to end to its node ([#285](https://github.com/morndo/morndo/issues/285)) ([b3a7cfe](https://github.com/morndo/morndo/commit/b3a7cfeadff0d35ed88e1c369fd21fc39a81fa37))
+* find Codex logins and API keys on each node ([#279](https://github.com/morndo/morndo/issues/279)) ([4642ef5](https://github.com/morndo/morndo/commit/4642ef5ef615ddf1e84efeb7a4ff2b530dcb02c9))
+* give a new lane the login with the most room ([#281](https://github.com/morndo/morndo/issues/281)) ([127c46f](https://github.com/morndo/morndo/commit/127c46f6542d1dda1052a45107306ae529c1e836))
+* say in the brief what happened and where projects stand ([#295](https://github.com/morndo/morndo/issues/295)) ([af6e794](https://github.com/morndo/morndo/commit/af6e7942609029d3d12ffad8430a3c3782694739))
+* see every account and its usage on the Mac ([#278](https://github.com/morndo/morndo/issues/278)) ([38a1143](https://github.com/morndo/morndo/commit/38a114390c9823e74941d06244675f5f3cb0edc0))
+
+
+### Bug Fixes
+
+* **hub:** keep a person's own login out of the rotation ([#290](https://github.com/morndo/morndo/issues/290)) ([37c2776](https://github.com/morndo/morndo/commit/37c277640c4186e772660a414fd9a802776eea37))
+* list each subscription once and tell API keys apart ([#287](https://github.com/morndo/morndo/issues/287)) ([c3d3427](https://github.com/morndo/morndo/commit/c3d3427695e78e2ab24549b19483e15da45861b7))
+* **mac:** say a limit under the meter that reached it ([#292](https://github.com/morndo/morndo/issues/292)) ([1030165](https://github.com/morndo/morndo/commit/10301657fbd0d74df9c72bbd22bffa9ead6bca71))
+* **node-agent:** give a read the time its op has left ([#294](https://github.com/morndo/morndo/issues/294)) ([beca365](https://github.com/morndo/morndo/commit/beca365a932cb4fddf248e2a120c9a12bf52caa8))
+* show real numbers, local times and reset days on Usage ([#289](https://github.com/morndo/morndo/issues/289)) ([52f1a85](https://github.com/morndo/morndo/commit/52f1a854eacf1997993d8f641a251ca6ae5706ee))
+* **updater:** do not call a busy recovery a failure ([#297](https://github.com/morndo/morndo/issues/297)) ([643c035](https://github.com/morndo/morndo/commit/643c0357c251a7833c8308800b913483e90b6e49))
+
 ## [0.8.0](https://github.com/morndo/morndo/compare/v0.7.0...v0.8.0) (2026-12-06)
 
 
