@@ -214,11 +214,11 @@ export function accountViews(input: {
     // A name shared by two runtimes only identifies a login when the lane's engine is known.
     const account = KINDS.some(kind => kind === lane.engine) ? matches?.find(login => login.kind === lane.engine)
       : matches?.length === 1 ? matches[0] : undefined;
-    if (account) account.lanes += 1;
-    else {
-      const stray = `${lane.engine}/${record.account}`;
-      strayLanes.set(stray, (strayLanes.get(stray) ?? 0) + 1);
-    }
+    if (account) { account.lanes += 1; continue; }
+    // A node can run a plan's lanes on a token of it, without the login. Such a lane is the plan's, by its name, on Usage.
+    const named = kindsByName.get(record.account);
+    const kind = KINDS.find(known => known === lane.engine) ?? (named?.size === 1 ? [...named][0] : undefined);
+    if (kind) strayLanes.set(accountKey(kind, record.account), (strayLanes.get(accountKey(kind, record.account)) ?? 0) + 1);
   }
 
   const order = (a: AccountItem, b: AccountItem) => KINDS.indexOf(a.kind) - KINDS.indexOf(b.kind)
@@ -271,6 +271,8 @@ export function accountViews(input: {
     const group = (groupByLogin.get(account.id) ?? [account]).filter(login => availableIds.has(login.id));
     if (!subscriptionGroups.has(group[0]!.id)) subscriptionGroups.set(group[0]!.id, group);
   }
+  const namesIn = (group: readonly AccountItem[]): string[] =>
+    [...new Set(group.flatMap(login => reportNames(login.kind, login.name).map(known => accountKey(login.kind, known))))];
   const foldedName = (group: readonly AccountItem[]): string => {
     const first = group[0]!;
     return `${first.provider} · ${group.every(login => login.name === first.name) ? first.name : first.email}`;
@@ -279,6 +281,10 @@ export function accountViews(input: {
   const foldedNames = new Map<string, number>();
   for (const group of subscriptionGroups.values()) {
     if (group.length > 1) foldedNames.set(foldedName(group), (foldedNames.get(foldedName(group)) ?? 0) + 1);
+  }
+  const plansByName = new Map<string, number>();
+  for (const group of subscriptionGroups.values()) {
+    for (const name of namesIn(group)) plansByName.set(name, (plansByName.get(name) ?? 0) + 1);
   }
   for (const group of subscriptionGroups.values()) {
     const first = group[0]!;
@@ -290,7 +296,8 @@ export function accountViews(input: {
     const folded = foldedName(group);
     const name = group.length === 1 ? usageLabel(first)
       : (foldedNames.get(folded) ?? 0) > 1 ? `${folded} (${first.org})` : folded;
-    const item = subscription(name, group.reduce((sum, login) => sum + login.lanes, 0), newest.meters,
+    const strays = namesIn(group).filter(known => plansByName.get(known) === 1).reduce((sum, known) => sum + (strayLanes.get(known) ?? 0), 0);
+    const item = subscription(name, group.reduce((sum, login) => sum + login.lanes, strays), newest.meters,
       atLimit(usage, newest.meters));
     const nextNodes = [...new Set(group.filter(login => login.kind === "claude" && nextByNode.get(login.node) === login.name)
       .map(login => login.node))].sort();
@@ -311,7 +318,7 @@ export function accountViews(input: {
       const meters = usageMeters(usage);
       const limited = atLimit(usage, meters);
       if (!limited && meters.length === 0) continue;
-      subscriptions.push(subscription(`${PROVIDERS[kind]} · ${name}`, strayLanes.get(`${kind}/${name}`) ?? 0, meters, limited));
+      subscriptions.push(subscription(`${PROVIDERS[kind]} · ${name}`, strayLanes.get(accountKey(kind, name)) ?? 0, meters, limited));
       added.add(kind);
     }
   }

@@ -54,13 +54,16 @@ afterEach(async () => {
   }
 });
 
-async function start(rows: NodeAccounts = {}, lanes: string[] = [], profiles = new Map<string, AccountProfile>(), southLanes: string[] = []) {
+async function start(
+  rows: NodeAccounts = {}, lanes: string[] = [], profiles = new Map<string, AccountProfile>(), southLanes: string[] = [], westLanes: string[] = [],
+) {
   now = START;
   const panes = (names: string[]) =>
     memoryBackend(Object.fromEntries(names.map((name, i) => [`%${i + 1}`, { name, cwd: `/work/${name}`, screen: "$ " }])));
   fleet = await fleetRig([
     localNode("south", "b1c2d3e4", panes(southLanes)),
     localNode("north", "a1b2c3d4", panes(lanes)),
+    ...(westLanes.length === 0 ? [] : [localNode("west", "c1d2e3f4", panes(westLanes))]),
   ]);
   fleet.fleet.intercept("signin.accounts", async ({ node, args }) => {
     const { runtime } = args as { runtime: ReportRuntime };
@@ -562,6 +565,30 @@ it("the numbers of the one Codex login on a node come under codex, and are not a
   const rig = await start({ north: { codex: [row("main", "thread@example.com", "plus")] } });
   await statusLine(rig, "codex", pair(42, 17));
   expect(await rowsOf(rig)).toEqual([["OpenAI · main (north)", "standingBy", [["5 hours", 0.42], ["Week", 0.17]]]]);
+});
+
+// A node can run a plan's lanes on a token of it, without the login: the Manager's node does.
+it("a lane on a node without the plan's login counts on the plan's Usage row, and on no login", async () => {
+  const rig = await start({
+    north: { claude: [row("a3", "kite@example.com", "team")] }, south: { claude: [row("main", "own@example.com", "max")] },
+  }, ["writer"], new Map(), ["manager"]);
+  await rig.reportLane("writer", "a3");
+  await rig.reportLane("manager", "a3", "south");
+
+  const { status, body } = await rig.get("usage");
+  const usage = expectContract<UsageView>("UsageView", status, body);
+  expect(usage.subscriptions.map(({ name, lanes }) => [name, lanes])).toEqual([["Anthropic · a3 (north)", 2], ["Anthropic · main (south)", 0]]);
+  expect((await accountsOf(rig)).accounts.map(({ name, lanes }) => [name, lanes])).toEqual([["a3", 1], ["main", 0]]);
+});
+
+it.each([
+  ["of two kinds", { north: { claude: [row("a3", "kite@example.com", "team")], codex: [row("a3", "thread@example.com", "plus")] } }],
+  ["of one kind", { north: { claude: [row("a3", "kite@example.com", "team")] }, south: { claude: [row("a3", "other@example.com", "max")] } }],
+] as const)("a lane under a name that two plans %s have counts on neither", async (_label, rows) => {
+  const rig = await start(rows as unknown as NodeAccounts, [], new Map(), [], ["manager"]);
+  await rig.reportLane("manager", "a3", "west");
+  const { status, body } = await rig.get("usage");
+  expect(expectContract<UsageView>("UsageView", status, body).subscriptions.map(({ lanes }) => lanes)).toEqual([0, 0]);
 });
 
 it("a login that is itself called codex keeps its numbers, and the one in Codex's own folder has none", async () => {
