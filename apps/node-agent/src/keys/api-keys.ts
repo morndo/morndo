@@ -410,13 +410,9 @@ function parseAnswer(out: Buffer): { ok: true; lastFour: string } | Refused | nu
   return null;
 }
 
-function killGroup(child: ChildProcessWithoutNullStreams): void {
-  try {
-    if (child.pid !== undefined) process.kill(-child.pid, "SIGKILL");
-    else child.kill("SIGKILL");
-  } catch {
-    try { child.kill("SIGKILL"); } catch { /* already gone */ }
-  }
+// The program leads a process group of its own, so what it started goes with it.
+function killGroup(pid: number): void {
+  try { process.kill(-pid, "SIGKILL"); } catch { /* already gone */ }
 }
 
 // One header line, then the key's bytes. The key stays in `key`, which the caller wipes: it is not copied to a string, an
@@ -432,21 +428,27 @@ async function receiveWithProgram(io: KeysIo, fields: ProgramFields, key: Buffer
   } catch {
     return refuse(KEPT);
   }
+  // Without a pid the program did not start, and with no file descriptor left it has no streams either. Node says why with an
+  // event on the next tick: one that nobody listens to ends the agent, and until it comes, the child's own `kill` would signal
+  // pid 0, which is the agent's process group.
+  const failed = new Promise<void>(resolve => { child.on("error", () => resolve()); });
+  const { pid } = child;
+  if (pid === undefined) {
+    await failed;
+    return refuse(KEPT);
+  }
   const out: Buffer[] = [];
   let size = 0;
   child.stdout.on("data", (chunk: Buffer) => { size += chunk.length; if (size < ANSWER_CAP) out.push(chunk); });
   child.stderr.on("data", () => undefined);
   child.stdin.on("error", () => undefined);
-  const ended = await new Promise<number | null | "not started">(resolve => {
-    const timer = setTimeout(() => { killGroup(child); resolve(null); }, limit);
-    const end = (how: number | null | "not started"): void => { clearTimeout(timer); resolve(how); };
-    child.on("error", () => { if (child.pid === undefined) end("not started"); });
-    child.once("close", code => end(code));
+  const code = await new Promise<number | null>(resolve => {
+    const timer = setTimeout(() => { killGroup(pid); resolve(null); }, limit);
+    child.once("close", ended => { clearTimeout(timer); resolve(ended); });
     child.stdin.write(`${JSON.stringify({ v: 1, ...fields })}\n`);
     child.stdin.end(key);
   });
-  if (ended === "not started") return refuse(KEPT);
-  return (ended === 0 ? parseAnswer(Buffer.concat(out)) : null) ?? refuse(KEY_UNCERTAIN);
+  return (code === 0 ? parseAnswer(Buffer.concat(out)) : null) ?? refuse(KEY_UNCERTAIN);
 }
 
 async function acceptPrepared(io: KeysIo, transfer: SealedTransfer, now: number, clearId?: string): Promise<Refused | { ok: true; lastFour: string }> {

@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams, type SpawnOptionsWithStdioTuple } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -246,7 +247,9 @@ it("the node answers at the time limit even while something else holds the progr
       .toEqual({ ok: false, words: UNCERTAIN });
     expect(performance.now() - began).toBeLessThan(10_000);
   } finally {
-    if (existsSync(held)) try { process.kill(Number(readFileSync(held, "utf8")), "SIGKILL"); } catch { /* it ended */ }
+    // Never pid 0, which an empty file would give: that is this test run's own process group.
+    const holder = existsSync(held) ? Number(readFileSync(held, "utf8")) : 0;
+    if (holder > 1) try { process.kill(holder, "SIGKILL"); } catch { /* it ended */ }
   }
 });
 
@@ -272,4 +275,39 @@ it.each([
   const { io, transfer } = await sample();
   const program = fakeProgram(io.home, `for await (const chunk of process.stdin) chunk.fill(0);\n${script}`);
   expect(await acceptApiKey({ ...io, spawnConnections: swapProgram(program) }, transfer)).toEqual({ ok: false, words: UNCERTAIN });
+});
+
+// With no file descriptor left, spawn returns a child without a pid and without streams, and says why on the next tick
+// (https://nodejs.org/docs/latest-v24.x/api/child_process.html, "subprocess.stdin"). An error nobody listens to ends the agent.
+it("a node with no file descriptor left says nothing was kept, and goes on", async () => {
+  const { io, transfer } = await sample();
+  const spawnConnections = (): ChildProcessWithoutNullStreams => {
+    const child = new EventEmitter();
+    process.nextTick(() => child.emit("error", Object.assign(new Error("spawn EMFILE"), { code: "EMFILE" })));
+    return child as ChildProcessWithoutNullStreams;
+  };
+  expect(await acceptApiKey({ ...io, spawnConnections }, transfer)).toEqual({ ok: false, words: NOTHING_KEPT });
+});
+
+it("the node wipes the key it handed over", async () => {
+  const { io, transfer } = await sample();
+  const program = fakeProgram(io.home, `
+    for await (const chunk of process.stdin) chunk.fill(0);
+    process.stdout.write(${JSON.stringify(JSON.stringify(RECEIVED) + "\n")});
+  `);
+  const written: Uint8Array[] = [];
+  let atHandOver = "";
+  const spawnConnections: SpawnConnections = (file, args, options) => {
+    const child = swapProgram(program)(file, args, options);
+    const end = child.stdin.end.bind(child.stdin) as (chunk: Uint8Array) => typeof child.stdin;
+    child.stdin.end = ((chunk: Uint8Array) => {
+      written.push(chunk);
+      atHandOver = Buffer.from(chunk).toString("utf8");
+      return end(chunk);
+    }) as typeof child.stdin.end;
+    return child;
+  };
+  expect(await acceptApiKey({ ...io, spawnConnections }, transfer)).toEqual(ACCEPTED);
+  expect(atHandOver).toBe(KEY);
+  expect(written.map(chunk => chunk.every(byte => byte === 0))).toEqual([true]);
 });
