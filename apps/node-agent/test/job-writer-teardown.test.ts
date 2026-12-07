@@ -22,6 +22,8 @@ const value = <T>(r: { ok: true; value: T } | { ok: false; error: unknown }): T 
 };
 
 // Holds the helper inside the start-time read (`ps`) after the child exists and before `<id>.child` is written.
+// That read is `ps` on macOS only: on Linux the helper reads /proc and records the child at once, so the test
+// removes the record itself. Either way teardown finds no recorded child.
 function blockingPs(home: string): string {
   const bin = join(home, "bin");
   const gate = join(home, "ps-gate");
@@ -69,12 +71,11 @@ describe("job teardown", () => {
     let helper = 0;
     try {
       await start({ id, command: [process.execPath, "-e", markedWriter(marker)] });
-      const childPath = join(dir, `${id}.child`);
       const pidPath = join(dir, `${id}.pid`);
-      expect(await until(() => existsSync(pidPath) && pidsWithCommand(marker).length > 0 && !existsSync(childPath))).toBe(true);
+      expect(await until(() => existsSync(pidPath) && pidsWithCommand(marker).length > 0)).toBe(true);
       helper = Number(readFileSync(pidPath, "utf8"));
-      // The child is running and its pid was never written. Drop the helper's pid file too: killing that recorded
-      // pid would take the parent, and a writer that exits with its parent would hide a teardown that missed it.
+      // The child is running. Remove its record, if the helper wrote one, and the helper's pid file too: teardown
+      // must find the child without either, as it must after a test that timed out before the record was written.
       for (const name of [`${id}.pid`, `${id}.pid.at`, `${id}.child`, `${id}.child.at`]) {
         if (existsSync(join(dir, name))) unlinkSync(join(dir, name));
       }
