@@ -79,15 +79,18 @@ key cannot.
    therefore neither swap the node key (the Mac pins it) nor get a Mac of its own trusted, not even before the owner's
    first add (the node pins only what was confirmed on the machine).
 6. **Fresh and once.** A transfer expires 5 minutes after it is sealed, with 2 minutes allowed for clock skew. The node
-   keeps the ids it accepted, on disk, until they expire, and refuses a repeat. It records an id before it writes the
-   key, refuses an expiry more than 5 minutes plus the skew ahead of its clock, and refuses every transfer while it
-   cannot read that record.
+   keeps the ids it has tried, on disk, until they expire, and refuses a repeat. It records an id before it hands the
+   key on to be stored, so a transfer that is refused there is used up too, and the sheet seals a new one. It refuses
+   an expiry more than 5 minutes plus the skew ahead of its clock, and every transfer while it cannot read that record.
 7. **On the node, the key stays sealed at rest.** It goes into the key pool's vault encrypted with age to a hybrid
    post-quantum recipient (`age1pq1`, ML-KEM-768 plus X25519, typage's `generateHybridIdentity`). The identity lives in
    a 0600 file of its own on the node, next to the X25519 identity the vault keeps for every other secret, so a node
-   rolled back to an older version still opens those. The plain key buffer is zeroed after use and never reaches a log,
-   an environment dump or a command line. libsecret is not used: it needs an unlocked session keyring, which a headless
-   server does not have.
+   rolled back to an older version still opens those. The connections app owns that vault, so the node agent, which
+   opens the transfer, starts the app's program and hands it the key over a pipe: raw bytes after one header line.
+   Neither process makes the key a string. Each zeroes its buffers after use, and the key never reaches a log, an
+   environment dump or a command line. A program that ends without an answer may have stored the key; the owner is told
+   so and asked to look before sending it again. libsecret is not used: it needs an unlocked session keyring, which a
+   headless server does not have.
 8. **The owner confirms per key and sets the cap.** The sheet shows the pool's terms line (ADR-0037 D7) and asks the
    owner to acknowledge it, and to confirm that the key comes from their own account. It asks for a spending cap with no
    default. The node writes those three into the pool member, with the catalog's terms revision; a transfer that
@@ -96,9 +99,10 @@ key cannot.
    Anthropic, `no_classifier`) is added as a single key with the same confirmations and cap, until the catalog gives it
    pool terms.
 9. **The hub states the rules.** Which providers can be added, each one's terms line and terms revision, the pool-name
-   rule and the cap's bounds come from the hub (ADR-0045 §3), as Rust contract types like every other view. The fleet
-   requires the hub's signed approval for the two new operations, as it does for a sign-in start, and the owner's
-   passkey step-up within 5 minutes stays required.
+   rule and the cap's bounds come from the hub (ADR-0045 §3), as Rust contract types like every other view. Only
+   providers whose keys Morndo keeps itself are offered. A Cursor Cloud key is the engine layer's: a node could store
+   it, and no lane could start with it. The fleet requires the hub's signed approval for the two new operations, as it
+   does for a sign-in start, and the owner's passkey step-up within 5 minutes stays required.
 10. **Versions.** The Mac app needs macOS 26. A node needs Node 24.15 or later built with OpenSSL 3.5 or later (ML-KEM
     and ML-DSA in `node:crypto`). A node without them says so in plain words and accepts no key.
 11. **Proof before merge.** Tests first, including:

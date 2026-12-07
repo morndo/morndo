@@ -175,7 +175,7 @@ function expectRefusal(reply: Http, status: number, code: string, detail: string
 }
 
 // Which providers can be added, the pool-name rule and the cap's bounds (ADR-0045 §3, ADR-0037). A provider can be
-// added when its catalog kind includes an API key and its terms revision is known. A pool's terms line is the one the
+// added when Morndo keeps its API keys itself and its terms revision is known. A pool's terms line is the one the
 // sheet shows; every other provider uses its catalog summary. The revision is the pool's, or the vendor's when the
 // provider has no pool. The cap is a positive finite amount.
 function sheetRules() {
@@ -185,7 +185,7 @@ function sheetRules() {
   if (!vendors || !pools) throw new Error("the provider catalog could not be read");
   const byVendor = new Map(pools.map(pool => [pool.vendor, pool]));
   const providers = vendors
-    .filter(vendor => vendor.kinds.includes("api-key") && vendor.terms.revision !== "unknown")
+    .filter(vendor => vendor.custody === "morndo" && vendor.kinds.includes("api-key") && vendor.terms.revision !== "unknown")
     .map(vendor => {
       const pool = byVendor.get(vendor.id);
       return {
@@ -282,6 +282,23 @@ describe("a sealed API key through the cockpit", () => {
     const reply = await readCockpit(s.hub, "/api/cockpit/api-keys", s.cookie);
     expect(reply.status, JSON.stringify(reply.body)).toBe(200);
     expect(reply.body).toEqual(rules);
+  });
+
+  // A cloud agent's key is one the engine layer keeps. A node would store it, and no lane could start with it.
+  it("a provider whose keys Morndo does not keep is not offered", async () => {
+    const s = await start();
+    const { body } = await readCockpit(s.hub, "/api/cockpit/api-keys", s.cookie);
+    expect((body as { providers: { id: string }[] }).providers.map(provider => provider.id)).toEqual([
+      "anthropic", "deepseek", "mistral", "moonshot", "openai", "openrouter", "zai",
+    ]);
+  });
+
+  // The Mac waits 30 s for the hub. A node starts a program to store the key, and a busy one starts it slowly.
+  it("a node has 20 seconds to store a key and the usual 5 to answer with its own", async () => {
+    const s = await start();
+    await post(s.hub, s.cookie, TRANSPORT, "sample-transport");
+    await post(s.hub, s.cookie, TRANSFER, "sample-transfer");
+    expect(s.calls().map(call => [call.op, call.timeoutMs])).toEqual([["keys.transport", 5000], ["keys.accept", 20_000]]);
   });
 
   it("a transfer the node refuses comes back with the node's own words, and a lost one is not resent", async () => {

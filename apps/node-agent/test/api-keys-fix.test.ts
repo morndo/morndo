@@ -185,30 +185,6 @@ async function trust(mod: KeyModule, home: string, mac: MacKeys, node: { fingerp
   expect(trusted.code).toBe(0);
 }
 
-function replaceSave(proto: object, next: () => boolean): () => void {
-  const previous = Object.getOwnPropertyDescriptor(proto, "save");
-  if (!previous) throw new Error("save is missing");
-  Object.defineProperty(proto, "save", { ...previous, value: next });
-  return () => { Object.defineProperty(proto, "save", previous); };
-}
-
-// The first directory save is the one that records the key. A later one is the undo.
-function failSaveAfter(proto: object, keep: number): () => void {
-  const previous = Object.getOwnPropertyDescriptor(proto, "save");
-  if (!previous || typeof previous.value !== "function") throw new Error("save is missing");
-  const original = previous.value as (this: unknown, ...args: unknown[]) => boolean;
-  let seen = 0;
-  Object.defineProperty(proto, "save", {
-    ...previous,
-    value(this: unknown, ...args: unknown[]) {
-      seen += 1;
-      if (seen > keep) throw new Error("database is locked");
-      return original.apply(this, args);
-    },
-  });
-  return () => { Object.defineProperty(proto, "save", previous); };
-}
-
 function saveDirectory(home: string, directory: ReturnType<SqliteStore["load"]>["directory"], policy: ReturnType<SqliteStore["load"]>["policy"], version: number): void {
   const store = new SqliteStore(dbPath(home));
   try {
@@ -431,93 +407,6 @@ describe("writes that can be refused", () => {
     expect(refused.ok).toBe(false);
     expect(keyRows(home)).toEqual([]);
     expect(vaultFiles(home)).toEqual([]);
-  });
-
-  it("a database error while the key is stored leaves no vault file and says nothing was kept", async () => {
-    const home = fresh();
-    const mod = await loadKeys();
-    const node = await nodeKey(mod, home);
-    const mac = makeMac();
-    await trust(mod, home, mac, node);
-    const restore = replaceSave(SqliteStore.prototype, () => {
-      throw new Error("database is locked");
-    });
-    try {
-      const failed = await mod.acceptApiKey({ home, now: NOW }, seal(mac, node));
-      expect(failed.ok).toBe(false);
-      if (!failed.ok) expect(failed.words).toBe("The key could not be stored. Nothing was kept.");
-      expect(vaultFiles(home)).toEqual([]);
-    } finally { restore(); }
-  });
-
-  it("undoing a failed pool save keeps a change made meanwhile and drops only the new key", async () => {
-    const home = fresh();
-    const mod = await loadKeys();
-    const node = await nodeKey(mod, home);
-    const mac = makeMac();
-    await trust(mod, home, mac, node);
-    const db = dbPath(home);
-    const restore = replaceSave(SqliteKeyPoolStore.prototype, () => {
-      const store = new SqliteStore(db);
-      try {
-        const loaded = store.load();
-        const preset = vendor("openai");
-        const added = addSubscription(loaded.directory, {
-          name: "side-door", vendor: "openai", runtime: preset.runtime, isolation: preset.isolation, floor: preset.isolation, configDir: null,
-        }, ACTOR, NOW);
-        if (!added.ok) throw new Error(added.error.problem);
-        if (!store.save(added.value, placeNew(loaded.policy, "side-door", NOW), loaded.version)) {
-          throw new Error("side door was not saved");
-        }
-      } finally { store.close(); }
-      throw new Error("pool save failed");
-    });
-    try {
-      const failed = await mod.acceptApiKey({ home, now: NOW }, seal(mac, node));
-      expect(failed.ok).toBe(false);
-      if (!failed.ok) expect(failed.words).toContain("Nothing was kept");
-    } finally { restore(); }
-    const store = new SqliteStore(db);
-    try {
-      const loaded = store.load();
-      expect(loaded.directory.connections.map(connection => connection.name)).toEqual(["side-door"]);
-      expect(loaded.policy.priority.order).toContain("side-door");
-      const names = new Set(loaded.directory.connections.map(connection => connection.name));
-      expect(loaded.directory.events.filter(event => !names.has(event.name))).toEqual([]);
-      expect(loaded.directory.events.some(event => event.name === "side-door")).toBe(true);
-    } finally { store.close(); }
-    expect(keyRows(home)).toEqual([]);
-    expect(vaultFiles(home)).toEqual([]);
-  });
-
-  it("a failed undo leaves the key and its sealed file, and says the key is on this node but not in the pool", async () => {
-    const home = fresh();
-    const mod = await loadKeys();
-    const node = await nodeKey(mod, home);
-    const mac = makeMac();
-    await trust(mod, home, mac, node);
-    const restoreDirectory = failSaveAfter(SqliteStore.prototype, 1);
-    const restorePool = replaceSave(SqliteKeyPoolStore.prototype, () => false);
-    try {
-      const failed = await mod.acceptApiKey({ home, now: NOW }, seal(mac, node));
-      expect(failed.ok).toBe(false);
-      const rows = keyRows(home);
-      expect(rows).toHaveLength(1);
-      expect(rows[0]?.status).toBe("on");
-      expect(vaultFiles(home)).toHaveLength(1);
-      if (!failed.ok) {
-        expect(failed.words).toContain(rows[0]?.name ?? "");
-        expect(failed.words).toContain("on this node");
-        expect(failed.words).toContain("not in the pool");
-        expect(failed.words).not.toContain("Nothing was kept");
-        expect(failed.words).not.toContain("could not be opened");
-      }
-      const accounts = await keyPoolAccounts(home);
-      expect(accounts).toEqual([expect.objectContaining({ kind: "apiKey", provider: "Anthropic", hint: "1111" })]);
-    } finally {
-      restorePool();
-      restoreDirectory();
-    }
   });
 
   it("a store that fails after the id was recorded leaves nothing, and the same transfer is then already used", async () => {

@@ -14,7 +14,7 @@ type Out = Result<void, Failure>;
 
 function fail(problem: string): Result<never, Failure> { return err({ problem }); }
 
-function offered(preset: { kinds: readonly string[]; custody: string; runtimes: readonly { runtime: string }[] }, kind: string, custody: string, runtime: string): string | null {
+export function offered(preset: { kinds: readonly string[]; custody: string; runtimes: readonly { runtime: string }[] }, kind: string, custody: string, runtime: string): string | null {
   if (!preset.kinds.includes(kind)) return "kind";
   if (preset.custody !== custody) return "custody";
   if (!preset.runtimes.some(row => row.runtime === runtime)) return "runtime";

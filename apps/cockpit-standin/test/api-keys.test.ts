@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import type { AccountsView, Command } from "@morndo/cockpit-api";
-import { groupedFingerprint } from "../../node-agent/src/keys/xwing.ts";
+import { groupedFingerprint, xwingPublic } from "../../node-agent/src/keys/xwing.ts";
 import { acceptedLastFour, apiKeyRules, standInTransportKey } from "../src/api-keys.ts";
 import { start } from "../src/main.ts";
 import type { Module } from "../src/world.ts";
@@ -44,6 +44,12 @@ async function post(url: string, command: Command) {
     body: JSON.stringify(command),
   });
 }
+
+// The stand-in imports no app, so its key and fingerprint are typed in. They are what a node with this sample seed would give.
+it("the made-up transport key is a node's key with its own fingerprint", () => {
+  const key = xwingPublic(Buffer.from("morndo-standin-xwing-seed-000001", "utf8"));
+  expect(standInTransportKey).toEqual({ publicKey: key.toString("base64"), fingerprint: groupedFingerprint(key) });
+});
 
 it("serves the API key rules and a made-up transport key, and refuses an untrusted Mac", async () => {
   await withCockpit("dev", async url => {

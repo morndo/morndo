@@ -62,6 +62,11 @@ jobs:
       - name: Types
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         run: npm run check
+      # The release workflow compiles every package and app like this, but only after the tag. An import that leaves its
+      # package passes the type check above and fails there.
+      - name: Compiles as a release
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: node scripts/release/main.ts compile --repo "$GITHUB_WORKSPACE" --out "$RUNNER_TEMP/compiled"
       # Every negative control's text is still where its entry says (scripts/negative-controls.ts --check: read-only, a
       # second). The controls themselves run weekly: .github/workflows/negative-controls.yml.
       - name: Negative controls apply

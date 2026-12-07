@@ -1,11 +1,13 @@
 // The owner's two API-key commands (ADR-0052 decisions 1 and 9). Each needs a passkey from the last five minutes.
 // The hub asks one node, returns that node's answer, and keeps only the outcome and the last four. The sealed
 // transfer is forwarded and then dropped: it is not written here, and a failure is not sent again by this call.
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { CONNECTION_NAME, SIGNIN_FRESH_MS } from "@morndo/domain";
-import { parseKeyPoolCatalog, parseVendorCatalog } from "@morndo/protocol";
-import type { ApiKeyAnswer, ApiKeyRules, Command } from "@morndo/cockpit-api";
+import { apiKeyRules as rulesFrom, type ApiKeyAnswer, type ApiKeyRules, type Command } from "@morndo/cockpit-api";
+import { SIGNIN_FRESH_MS } from "@morndo/domain";
+
+const CATALOG = join(import.meta.dirname, "../../../../packages/protocol/catalog");
+/** What the sheet may offer and accept, from the catalog this hub ships with. */
+export const apiKeyRules = (): ApiKeyRules => rulesFrom(CATALOG);
 
 export const API_KEY_OWNER = "Only the owner can add an API key.";
 export const API_KEY_FRESH = "This command needs a fresh passkey.";
@@ -42,29 +44,6 @@ export type ApiKeyFleet = {
 export type ApiKeyOutcome =
   | { ok: true; apiKey: ApiKeyAnswer }
   | { ok: false; detail: string };
-
-/** Providers that can be added, the pool-name rule, the cap's bounds, and each provider's terms revision. */
-export function apiKeyRules(): ApiKeyRules {
-  const dir = join(import.meta.dirname, "../../../../packages/protocol/catalog");
-  const vendors = parseVendorCatalog(JSON.parse(readFileSync(join(dir, "vendors.json"), "utf8")));
-  const pools = parseKeyPoolCatalog(JSON.parse(readFileSync(join(dir, "key-pools.json"), "utf8")));
-  if (!vendors || !pools) throw new Error("the provider catalog could not be read");
-  const byVendor = new Map(pools.map(pool => [pool.vendor, pool]));
-  const providers = vendors
-    .filter(vendor => vendor.kinds.includes("api-key") && vendor.terms.revision !== "unknown")
-    .map(vendor => {
-      const pool = byVendor.get(vendor.id);
-      return {
-        id: vendor.id,
-        label: vendor.label,
-        pool: pool !== undefined,
-        terms: pool?.termsLine ?? vendor.terms.summary,
-        termsRevision: pool?.termsRevision ?? vendor.terms.revision,
-      };
-    })
-    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  return { providers, poolName: CONNECTION_NAME.source, cap: { greaterThan: 0, finite: true } };
-}
 
 export async function runApiKey(fleet: ApiKeyFleet | null, command: ApiKeyCommand): Promise<ApiKeyOutcome> {
   if (command.type === "account.apiKey.transport") return transport(fleet, command);

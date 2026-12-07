@@ -34,6 +34,8 @@ import { NodeKeys, ONLY_EXISTING_KEYS, homeRecords } from "./adapters/node-keys.
 import { SecretIndexWriter, secretIndexPath } from "./adapters/secret-index-writer.ts";
 import { SqliteSecrets } from "./adapters/secrets-sqlite.ts";
 import { SecretsService } from "./application/secrets-service.ts";
+import { receiveApiKey, type ApiKeyFields, type ReceiveApiKeyAnswer } from "./application/receive-api-key.ts";
+import { receivedKey } from "./adapters/received-key.ts";
 
 export class SwitchRuntime implements Runtime {
   current: Runtime;
@@ -74,6 +76,7 @@ export type Opened = {
   close(): void;
   seal(ref: string, text: string): Promise<void>;
   open(ref: string): Promise<string>;
+  receiveApiKey(fields: ApiKeyFields, key: Uint8Array): Promise<ReceiveApiKeyAnswer>;
 };
 
 export function catalogPath(env: NodeJS.ProcessEnv): string {
@@ -131,6 +134,13 @@ export function openHome(env: NodeJS.ProcessEnv): Opened {
     close: () => { store.close(); poolStore.close(); keyPoolStore.close(); },
     seal: async (ref, text) => { await vault.seal(ref, new SecretMaterial(new TextEncoder().encode(text))); },
     open: async ref => new TextDecoder().decode((await vault.open(ref)).bytes()),
+    receiveApiKey: (fields, key) => receiveApiKey({
+      clock, catalog, store, pools: keyPoolStore, key: receivedKey(dir, key),
+      ids: {
+        ref: () => `k${randomBytes(8).toString("hex")}`,
+        pooledName: () => `k${randomBytes(6).toString("hex")}`,
+      },
+    }, fields),
   };
 }
 

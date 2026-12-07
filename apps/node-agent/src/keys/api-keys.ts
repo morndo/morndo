@@ -3,22 +3,16 @@
 // the connections vault, to its hybrid identity only, so the vault's X25519 identity is left for every
 // other secret. Plaintext is zeroed. It is never put in a log or an error.
 import { randomBytes, timingSafeEqual, verify, createPublicKey } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import {
-  CONNECTION_NAME, acknowledge, acknowledgeKeyPoolTerms, addKey, createKeyPool, findConnection, isKey, joinKeyPool, placeNew,
-  type Actor, type Directory, type Isolation, type KeyPool, type Policy,
-} from "@morndo/domain";
-import { parseKeyPoolCatalog, parseVendorCatalog, type VendorPreset } from "@morndo/protocol";
-import { discardApiKey, sealApiKey } from "../../../connections/src/adapters/vault-age.ts";
-import { fingerprintOf } from "../../../connections/src/adapters/secret-ref.ts";
-import { readPrivate, writeNew, writePrivate } from "../../../connections/src/adapters/file-mode.ts";
-import { SqliteKeyPoolStore } from "../../../connections/src/adapters/key-pool-store-sqlite.ts";
-import { SqliteStore } from "../../../connections/src/adapters/store-sqlite.ts";
+import { spawn, type ChildProcessWithoutNullStreams, type SpawnOptionsWithStdioTuple } from "node:child_process";
+import { isUtf8 } from "node:buffer";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { readPrivate, writeNew, writePrivate } from "@morndo/service-kit";
 import { ConfigError, loadConfig } from "../config.ts";
 import type { Logger } from "../log.ts";
 import { agentPaths } from "../paths.ts";
 import { hpkeOpen } from "./hpke.ts";
+import { splitKey } from "./key-bytes.ts";
 import { groupedFingerprint, xwingDecapsulate as decapsulateSeed, xwingPublic } from "./xwing.ts";
 
 export { decapsulateSeed as xwingDecapsulate };
@@ -29,16 +23,35 @@ const MAX_AHEAD_MS = 5 * 60 * 1000 + SKEW_MS;
 const PENDING_TTL_MS = 24 * 60 * 60 * 1000;
 const PENDING_CAP = 16;
 const KEPT = "The key could not be stored. Nothing was kept.";
+/** The answer when the program may have stored the key. The op tells the fleet "uncertain", not "refused". */
+export const KEY_UNCERTAIN = "This node could not confirm the key was stored. Check its accounts before sending it again.";
+const CONNECTIONS_PROGRAM = join(import.meta.dirname, "../../../connections/src/main.ts");
+// The program starts in a third of a second, and in several on a busy node. The hub gives keys.accept 20 s (api-key-fleet.ts).
+// An op with less time left, such as an older hub's 5 s, gives the program less: a second is kept for the answer.
+const PROGRAM_LIMIT_MS = 15_000;
+const ANSWER_MS = 1000;
 const SEEN_FILE = "api-key-transfers.json";
 const MACS_FILE = "macs.json";
 const MACS_UNREAD = `The Mac record ${MACS_FILE} could not be read. Nothing was changed.`;
 const FINGERPRINT = /^[0-9a-f]{8}( [0-9a-f]{8}){4}$/;
 const SPKI_MLDSA = Buffer.from("308207b2300b0609608648016503040312038207a100", "hex");
 const SPKI_P256 = Buffer.from("3059301306072a8648ce3d020106082a8648ce3d030107034200", "hex");
-const ACTOR: Actor = { kind: "principal", command: "morndo-node keys" };
 
 export type Versions = { node: string; openssl: string };
-export type KeysIo = { home: string; now?: number; versions?: Versions; log?: Logger };
+export type SpawnConnections = (
+  file: string,
+  args: readonly string[],
+  options: SpawnOptionsWithStdioTuple<"pipe", "pipe", "pipe">,
+) => ChildProcessWithoutNullStreams;
+export type KeysIo = {
+  home: string;
+  now?: number;
+  versions?: Versions;
+  log?: Logger;
+  spawnConnections?: SpawnConnections;
+  /** What is left of the op's own time. Without it the program has its full limit. */
+  remainingMs?: () => number;
+};
 export type SealedTransfer = {
   enc: string; ciphertext: string; context: string;
   mldsaPublic: string; p256Public: string; mldsaSignature: string; p256Signature: string;
@@ -56,15 +69,6 @@ type Context = {
   id: Buffer; nodeId: string; provider: string; pool: string;
   nodeFingerprint: string; macFingerprint: string; expiry: number;
 };
-type Opened = {
-  key: Buffer; ref: string; lastFour: string; provider: string; pool: string;
-  termsBy: string; cap: number;
-};
-type Prepared = {
-  directory: Directory; policy: Policy; version: number; addedName: string;
-  pool: KeyPool | null; poolVersion: number;
-};
-
 const refuse = (words: string): Refused => ({ ok: false, words });
 const owner = (): number => process.getuid?.() ?? -1;
 const clock = (io: KeysIo): number => io.now !== undefined && Number.isFinite(io.now) ? io.now : Date.now();
@@ -334,236 +338,37 @@ function parseContext(bytes: Buffer): Context | null {
   return { id, nodeId, provider, pool, nodeFingerprint, macFingerprint, expiry };
 }
 
-function vendorsPath(): string {
-  return process.env.MORNDO_CATALOG ?? join(import.meta.dirname, "../../../../packages/protocol/catalog/vendors.json");
-}
+type Plain = { ok: true; key: Buffer; termsRevision: string; termsBy: string; cap: number };
 
-function vendorOf(id: string): VendorPreset | null {
-  let parsed: VendorPreset[] | null;
-  try { parsed = parseVendorCatalog(JSON.parse(readFileSync(vendorsPath(), "utf8"))); }
-  catch { return null; }
-  return parsed?.find(row => row.id === id) ?? null;
-}
-
-// A provider with a key pool uses that pool's revision. One without uses the vendor's. A transfer
-// for any other revision is refused, and an existing pool is never given a new revision.
-function catalogRevision(provider: string): string | null {
-  const preset = vendorOf(provider);
-  if (!preset || preset.terms.revision === "unknown" || preset.terms.revision.trim() === "") return null;
-  const poolsPath = join(dirname(vendorsPath()), "key-pools.json");
-  if (!existsSync(poolsPath)) return preset.terms.revision;
+function readPlain(plain: Buffer): Refused | Plain {
+  const unreadable = refuse("The transfer could not be read.");
+  const split = splitKey(plain);
+  if (!split) return unreadable;
+  const { key, rest } = split;
+  let kept = false;
   try {
-    const parsed = parseKeyPoolCatalog(JSON.parse(readFileSync(poolsPath, "utf8")));
-    if (!parsed) return null;
-    const pool = parsed.find(row => row.vendor === provider);
-    return pool ? pool.termsRevision : preset.terms.revision;
-  } catch {
-    return null;
-  }
-}
-
-function readPlain(plain: Buffer): Refused | { ok: true; key: Buffer; lastFour: string; termsRevision: string; termsBy: string; cap: number } {
-  let text: string;
-  try { text = new TextDecoder("utf8", { fatal: true }).decode(plain); }
-  catch { return refuse("The transfer could not be read."); }
-  let value: unknown;
-  try { value = JSON.parse(text); }
-  catch { return refuse("The transfer could not be read."); }
-  if (!value || typeof value !== "object") return refuse("The transfer could not be read.");
-  const body = value as Record<string, unknown>;
-  const keyText = body.key;
-  const termsRevision = body.termsRevision;
-  const termsBy = body.termsBy;
-  const cap = body.cap;
-  if (body.v !== 1 || typeof keyText !== "string" || keyText.length < 4) return refuse("The transfer could not be read.");
-  if (typeof termsRevision !== "string" || termsRevision.trim() === "" || termsRevision === "unknown") return refuse("The transfer did not name the terms you acknowledged.");
-  if (typeof termsBy !== "string" || termsBy.trim() === "") return refuse("The transfer did not name who acknowledged the terms.");
-  if (body.ownAccount !== true) return refuse("The transfer did not confirm the key is from your own account.");
-  if (typeof cap !== "number" || !Number.isFinite(cap) || cap <= 0) return refuse("The spending cap must be a positive amount.");
-  const lastFour = keyText.slice(-4);
-  if (!/^[!-~]{4}$/.test(lastFour)) return refuse("The transfer could not be read.");
-  return { ok: true, key: Buffer.from(keyText, "utf8"), lastFour, termsRevision, termsBy: termsBy.trim(), cap };
-}
-
-function isRefused(value: Refused | Prepared): value is Refused {
-  return "ok" in value && value.ok === false;
-}
-
-const NAME_TAIL = /^[a-z0-9]{4}$/;
-
-function pooledName(taken: Set<string>, pool: string): string {
-  let name = "";
-  do { name = `k${randomBytes(6).toString("hex")}`; } while (taken.has(name) || name === pool);
-  return name;
-}
-
-// A single key is listed under its own connection name. That name is the provider and the last four
-// when those fit the connection name rule, with a number added when the name is taken. A last four
-// that does not fit the rule falls back to the provider and a number.
-function singleKeyName(provider: string, lastFour: string, pool: string, taken: Set<string>): string {
-  const stem = NAME_TAIL.test(lastFour) && CONNECTION_NAME.test(provider) ? `${provider}-${lastFour}` : "";
-  if (stem !== "" && !taken.has(stem) && stem !== pool) return stem;
-  const prefix = stem !== "" ? stem : provider;
-  for (let n = 2; n < 1000; n++) {
-    const name = `${prefix}-${n}`;
-    if (CONNECTION_NAME.test(name) && !taken.has(name) && name !== pool) return name;
-  }
-  return pooledName(taken, pool);
-}
-
-// Every check that can refuse, against the directory as it is, before any of it is written.
-function prepareStore(home: string, opened: Opened, now: number, revision: string): Refused | Prepared {
-  const preset = vendorOf(opened.provider);
-  const runtime = preset?.runtimes[0]?.runtime;
-  if (!preset || !runtime) return refuse("This provider is not in the catalog.");
-  if (opened.pool !== "" && !CONNECTION_NAME.test(opened.pool)) return refuse("The pool name is not one this node can record.");
-  const isolation: Isolation = preset.isolation ?? "none";
-  const db = join(connectionsDir(home), "connections.db");
-  const store = new SqliteStore(db);
-  const pools = new SqliteKeyPoolStore(db);
-  try {
-    const loaded = store.load();
-    const names = pools.names();
-    if (opened.pool !== "" && (loaded.directory.connections.some(connection => connection.name === opened.pool) || names.deleted.includes(opened.pool))) {
-      return refuse("That name is already a connection on this node. Nothing was stored.");
-    }
-    const fingerprint = fingerprintOf(opened.key);
-    if (loaded.directory.connections.some(connection => isKey(connection) && connection.fingerprint === fingerprint)) {
-      return refuse(`This key is already on this node (…${opened.lastFour}). Nothing was changed.`);
-    }
-    const taken = new Set(loaded.directory.connections.map(connection => connection.name));
-    const name = opened.pool === ""
-      ? singleKeyName(opened.provider, opened.lastFour, opened.pool, taken)
-      : pooledName(taken, opened.pool);
-    const added = addKey(loaded.directory, {
-      name, vendor: opened.provider, runtime, isolation, floor: isolation,
-      ref: opened.ref, fingerprint, billing: "metered",
-      budget: { kind: "capped", amount: opened.cap }, expiry: null,
-    }, ACTOR, now);
-    if (!added.ok) return refuse(KEPT);
-    const acked = acknowledge(added.value, name, preset.terms.revision, opened.termsBy, ACTOR, now);
-    if (!acked.ok) return refuse(KEPT);
-    const directory: Directory = {
-      ...acked.value,
-      connections: acked.value.connections.map(connection => connection.name === name ? Object.assign({}, connection, { ownAccount: true }) : connection),
-    };
-    let pool: KeyPool | null = null;
-    let poolVersion = 0;
-    if (opened.pool !== "") {
-      const existing = pools.load(opened.pool);
-      if (!existing.pool) {
-        const created = createKeyPool(
-          { name: opened.pool, runtime, vendor: opened.provider },
-          { connections: directory.connections.map(connection => connection.name), pools: [...names.live], deleted: [...names.deleted] },
-          ACTOR, now,
-        );
-        if (!created.ok) return refuse(KEPT);
-        const termed = acknowledgeKeyPoolTerms(created.value, revision, opened.termsBy, ACTOR, now);
-        if (!termed.ok) return refuse(KEPT);
-        pool = termed.value;
-      } else {
-        pool = existing.pool;
-        poolVersion = existing.version;
-        if (pool.terms && pool.terms.revision !== revision) return refuse("The terms changed. Open the sheet on the Mac again.");
-        if (!pool.terms) {
-          const termed = acknowledgeKeyPoolTerms(pool, revision, opened.termsBy, ACTOR, now);
-          if (!termed.ok) return refuse(KEPT);
-          pool = termed.value;
-        }
-      }
-      const member = findConnection(directory, name);
-      if (!member || !isKey(member)) return refuse(KEPT);
-      const joined = joinKeyPool(pool, member, { elsewhere: [] }, null, true, ACTOR, now);
-      if (!joined.ok) return refuse(KEPT);
-      pool = joined.value;
-    }
-    return {
-      directory, policy: placeNew(loaded.policy, name, now), version: loaded.version,
-      addedName: name, pool, poolVersion,
-    };
+    let text: string;
+    try { text = new TextDecoder("utf8", { fatal: true }).decode(rest); }
+    catch { return unreadable; }
+    let value: unknown;
+    try { value = JSON.parse(text); }
+    catch { return unreadable; }
+    if (!value || typeof value !== "object") return unreadable;
+    const body = value as Record<string, unknown>;
+    const termsRevision = body.termsRevision;
+    const termsBy = body.termsBy;
+    const cap = body.cap;
+    if (body.v !== 1 || typeof body.key !== "string" || key.length < 4 || !isUtf8(key)) return unreadable;
+    if (typeof termsRevision !== "string" || termsRevision.trim() === "" || termsRevision === "unknown") return refuse("The transfer did not name the terms you acknowledged.");
+    if (typeof termsBy !== "string" || termsBy.trim() === "") return refuse("The transfer did not name who acknowledged the terms.");
+    if (body.ownAccount !== true) return refuse("The transfer did not confirm the key is from your own account.");
+    if (typeof cap !== "number" || !Number.isFinite(cap) || cap <= 0) return refuse("The spending cap must be a positive amount.");
+    kept = true;
+    return { ok: true, key, termsRevision, termsBy: termsBy.trim(), cap };
   } finally {
-    store.close();
-    pools.close();
+    rest.fill(0);
+    if (!kept) key.fill(0);
   }
-}
-
-// Take this transfer's key out of the directory as it is now: the connection, its place in the order,
-// and the events this transfer added. A connection written after the save stays. True when the row is gone.
-function dropAddedKey(db: string, name: string): boolean {
-  const store = new SqliteStore(db);
-  try {
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const current = store.load();
-      const directory: Directory = {
-        ...current.directory,
-        connections: current.directory.connections.filter(connection => connection.name !== name),
-        events: current.directory.events.filter(event => event.name !== name),
-      };
-      const order = current.policy.priority.order.filter(item => item !== name);
-      const unchanged = directory.connections.length === current.directory.connections.length
-        && directory.events.length === current.directory.events.length
-        && order.length === current.policy.priority.order.length;
-      if (unchanged) return true;
-      const policy: Policy = {
-        ...current.policy,
-        priority: { ...current.policy.priority, order },
-      };
-      if (store.save(directory, policy, current.version)) return true;
-    }
-    const left = store.load();
-    return !left.directory.connections.some(connection => connection.name === name);
-  } finally { store.close(); }
-}
-
-// The sealed file goes only once the row is gone. When the undo cannot remove the row, the file stays
-// with it, so the key keeps working, and the words name that key.
-function giveUp(dir: string, db: string, ref: string, name: string | null): Refused {
-  if (name === null) {
-    discardApiKey(dir, ref);
-    return refuse(KEPT);
-  }
-  let removed = false;
-  try { removed = dropAddedKey(db, name); }
-  catch { removed = false; }
-  if (!removed) return refuse(`The key is on this node as ${name}, but it is not in the pool.`);
-  discardApiKey(dir, ref);
-  return refuse(KEPT);
-}
-
-async function commitKey(home: string, opened: Opened, prepared: Prepared): Promise<Refused | { ok: true }> {
-  const dir = connectionsDir(home);
-  try {
-    await sealApiKey(dir, opened.ref, opened.key);
-  } catch {
-    return refuse(KEPT);
-  }
-  const db = join(dir, "connections.db");
-  let directorySaved = false;
-  try {
-    const store = new SqliteStore(db);
-    try {
-      directorySaved = store.save(prepared.directory, prepared.policy, prepared.version);
-    } finally { store.close(); }
-  } catch {
-    discardApiKey(dir, opened.ref);
-    return refuse(KEPT);
-  }
-  if (!directorySaved) {
-    discardApiKey(dir, opened.ref);
-    return refuse(KEPT);
-  }
-  if (!prepared.pool) return { ok: true };
-  let poolSaved = false;
-  try {
-    const pools = new SqliteKeyPoolStore(db);
-    try {
-      poolSaved = pools.save(prepared.pool, prepared.poolVersion);
-    } finally { pools.close(); }
-  } catch {
-    poolSaved = false;
-  }
-  if (!poolSaved) return giveUp(dir, db, opened.ref, prepared.addedName);
-  return { ok: true };
 }
 
 function untrusted(fingerprint: string): string {
@@ -576,6 +381,74 @@ function nodeIdOf(home: string): string | Refused {
     if (!(error instanceof ConfigError)) throw error;
     return refuse("This node has no configuration.");
   }
+}
+
+type ProgramFields = { provider: string; pool: string; termsRevision: string; termsBy: string; cap: number };
+const ANSWER_CAP = 4096;
+
+// Only what the connections program needs, and never the key.
+function programEnv(home: string): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { HOME: home, MORNDO_CONNECTIONS_HOME: connectionsDir(home) };
+  for (const name of ["PATH", "MORNDO_VAULT", "MORNDO_CATALOG", "TMPDIR"]) {
+    const value = process.env[name];
+    if (value !== undefined) env[name] = value;
+  }
+  return env;
+}
+
+function parseAnswer(out: Buffer): { ok: true; lastFour: string } | Refused | null {
+  if (out.length === 0 || out.length >= ANSWER_CAP || out[out.length - 1] !== 0x0a) return null;
+  let value: unknown;
+  try { value = JSON.parse(out.subarray(0, out.length - 1).toString("utf8")); }
+  catch { return null; }
+  if (!value || typeof value !== "object") return null;
+  const answer = value as Record<string, unknown>;
+  if (answer.ok === true && typeof answer.name === "string" && typeof answer.lastFour === "string" && /^[!-~]{4}$/.test(answer.lastFour)) {
+    return { ok: true, lastFour: answer.lastFour };
+  }
+  if (answer.ok === false && typeof answer.words === "string" && answer.words !== "") return refuse(answer.words);
+  return null;
+}
+
+// The program leads a process group of its own, so what it started goes with it.
+function killGroup(pid: number): void {
+  try { process.kill(-pid, "SIGKILL"); } catch { /* already gone */ }
+}
+
+// One header line, then the key's bytes. The key stays in `key`, which the caller wipes: it is not copied to a string, an
+// argument or the environment. No answer, a kill or the time limit is uncertain, because the program may have stored it. The
+// limit does not wait for the program's output to close, which something it started could hold open.
+async function receiveWithProgram(io: KeysIo, fields: ProgramFields, key: Buffer): Promise<{ ok: true; lastFour: string } | Refused> {
+  const limit = Math.max(1, Math.min(PROGRAM_LIMIT_MS, (io.remainingMs?.() ?? Infinity) - ANSWER_MS));
+  let child: ChildProcessWithoutNullStreams;
+  try {
+    child = (io.spawnConnections ?? spawn)(process.execPath, [CONNECTIONS_PROGRAM, "receive"], {
+      stdio: ["pipe", "pipe", "pipe"], env: programEnv(io.home), detached: true, shell: false,
+    });
+  } catch {
+    return refuse(KEPT);
+  }
+  // Without a pid the program did not start, and with no file descriptor left it has no streams either. Node says why with an
+  // event on the next tick: one that nobody listens to ends the agent, and until it comes, the child's own `kill` would signal
+  // pid 0, which is the agent's process group.
+  const failed = new Promise<void>(resolve => { child.on("error", () => resolve()); });
+  const { pid } = child;
+  if (pid === undefined) {
+    await failed;
+    return refuse(KEPT);
+  }
+  const out: Buffer[] = [];
+  let size = 0;
+  child.stdout.on("data", (chunk: Buffer) => { size += chunk.length; if (size < ANSWER_CAP) out.push(chunk); });
+  child.stderr.on("data", () => undefined);
+  child.stdin.on("error", () => undefined);
+  const code = await new Promise<number | null>(resolve => {
+    const timer = setTimeout(() => { killGroup(pid); resolve(null); }, limit);
+    child.once("close", ended => { clearTimeout(timer); resolve(ended); });
+    child.stdin.write(`${JSON.stringify({ v: 1, ...fields })}\n`);
+    child.stdin.end(key);
+  });
+  return (code === 0 ? parseAnswer(Buffer.concat(out)) : null) ?? refuse(KEY_UNCERTAIN);
 }
 
 async function acceptPrepared(io: KeysIo, transfer: SealedTransfer, now: number, clearId?: string): Promise<Refused | { ok: true; lastFour: string }> {
@@ -631,20 +504,14 @@ async function acceptPrepared(io: KeysIo, transfer: SealedTransfer, now: number,
     const read = readPlain(plain);
     if (!read.ok) return told(io, read.words);
     try {
-      const revision = catalogRevision(context.provider);
-      if (!revision) return told(io, "This provider is not in the catalog.");
-      if (read.termsRevision !== revision) return told(io, "The terms changed. Open the sheet on the Mac again.");
-      const opened: Opened = {
-        key: read.key, ref: `k${randomBytes(8).toString("hex")}`, lastFour: read.lastFour,
-        provider: context.provider, pool: context.pool, termsBy: read.termsBy, cap: read.cap,
-      };
-      const prepared = prepareStore(io.home, opened, now, revision);
-      if (isRefused(prepared)) return told(io, prepared.words);
+      // The record comes first: a program that is killed may have stored the key, and the same transfer must not be tried twice.
       remember(io.home, seen.rows, transferId, context.expiry);
-      const stored = await commitKey(io.home, opened, prepared);
+      const stored = await receiveWithProgram(io, {
+        provider: context.provider, pool: context.pool, termsRevision: read.termsRevision, termsBy: read.termsBy, cap: read.cap,
+      }, read.key);
       if (!stored.ok) return told(io, stored.words);
       io.log?.info(`stored an API key for ${context.provider}`);
-      return { ok: true, lastFour: read.lastFour };
+      return { ok: true, lastFour: stored.lastFour };
     } finally {
       read.key.fill(0);
     }

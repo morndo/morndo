@@ -5,3 +5,4 @@ export { commandErrors, contractVersion, validate, type ValidationErr, type Vali
 export { parseFeedFrame, parseResponse, type ReaderValue, type UnknownFeedEvent } from "./reader.ts";
 
 export * from "./comments.ts";
+export { apiKeyRules } from "./api-key-rules.ts";

@@ -10,3 +10,4 @@ export * from "./rate-limit.ts";
 export * from "./local-disk.ts";
 export * from "./revocation-journal.ts";
 export * from "./open-private-db.ts";
+export * from "./file-mode.ts";
