@@ -13,7 +13,6 @@ import type { Catalog, Clock, ConnectionStore, KeyPoolStore } from "./ports.ts";
 const ACTOR: Actor = { kind: "principal", command: "morndo-node keys" };
 const KEPT = "The key could not be stored. Nothing was kept.";
 const NAME_TAIL = /^[a-z0-9]{4}$/;
-const LAST_FOUR = /^[!-~]{4}$/;
 
 export type ApiKeyFields = {
   provider: string;
@@ -32,9 +31,12 @@ export type ApiKeyIds = {
   pooledName(): string;
 };
 
-export type ApiKeySink = {
-  fingerprint(key: Uint8Array): string;
-  seal(ref: string, key: Uint8Array): Promise<void>;
+// The key that is being received. Its bytes are not here: no secret bytes cross a port (ports.ts).
+export type KeyInHand = {
+  /** Null when the bytes are not a key a node can take. */
+  readonly lastFour: string | null;
+  fingerprint(): string;
+  seal(ref: string): Promise<void>;
   discard(ref: string): void;
 };
 
@@ -44,10 +46,10 @@ export type ReceiveApiKeyPorts = {
   store: ConnectionStore;
   pools: KeyPoolStore;
   ids: ApiKeyIds;
-  keys: ApiKeySink;
+  key: KeyInHand;
 };
 
-type Opened = ApiKeyFields & { key: Uint8Array; ref: string; lastFour: string };
+type Opened = ApiKeyFields & { ref: string; lastFour: string };
 type Prepared = {
   directory: Directory;
   policy: Policy;
@@ -60,11 +62,7 @@ type Refused = { ok: false; words: string };
 
 const refuse = (words: string): Refused => ({ ok: false, words });
 
-export async function receiveApiKey(
-  ports: ReceiveApiKeyPorts,
-  fields: ApiKeyFields,
-  key: Uint8Array,
-): Promise<ReceiveApiKeyAnswer> {
+export async function receiveApiKey(ports: ReceiveApiKeyPorts, fields: ApiKeyFields): Promise<ReceiveApiKeyAnswer> {
   if (typeof fields.cap !== "number" || !Number.isFinite(fields.cap) || fields.cap <= 0) {
     return refuse("The spending cap must be a positive amount.");
   }
@@ -74,15 +72,10 @@ export async function receiveApiKey(
   if (typeof fields.termsBy !== "string" || fields.termsBy.trim() === "") {
     return refuse("The transfer did not name who acknowledged the terms.");
   }
-  if (key.length < 4 || key.includes(10)) return refuse("The transfer could not be read.");
-  let lastFour: string;
-  try { lastFour = new TextDecoder("utf8", { fatal: true }).decode(key.subarray(key.length - 4)); }
-  catch { return refuse("The transfer could not be read."); }
-  if (!LAST_FOUR.test(lastFour)) return refuse("The transfer could not be read.");
+  const { lastFour } = ports.key;
+  if (lastFour === null) return refuse("The transfer could not be read.");
 
-  const opened: Opened = {
-    ...fields, termsBy: fields.termsBy.trim(), key, ref: ports.ids.ref(), lastFour,
-  };
+  const opened: Opened = { ...fields, termsBy: fields.termsBy.trim(), ref: ports.ids.ref(), lastFour };
   const prepared = prepareStore(ports, opened);
   if ("ok" in prepared) return prepared;
   const stored = await commitKey(ports, opened, prepared);
@@ -136,7 +129,7 @@ function prepareStore(ports: ReceiveApiKeyPorts, opened: Opened): Refused | Prep
     || names.deleted.includes(opened.pool))) {
     return refuse("That name is already a connection on this node. Nothing was stored.");
   }
-  const fingerprint = ports.keys.fingerprint(opened.key);
+  const fingerprint = ports.key.fingerprint();
   if (loaded.directory.connections.some(connection => isKey(connection) && connection.fingerprint === fingerprint)) {
     return refuse(`This key is already on this node (…${opened.lastFour}). Nothing was changed.`);
   }
@@ -226,7 +219,7 @@ function giveUp(ports: ReceiveApiKeyPorts, opened: Opened, name: string): Refuse
   try { removed = dropAddedKey(ports.store, name); }
   catch { removed = false; }
   if (!removed) return refuse(`The key is on this node as ${name}, but it is not in the pool.`);
-  ports.keys.discard(opened.ref);
+  ports.key.discard(opened.ref);
   return refuse(KEPT);
 }
 
@@ -235,16 +228,16 @@ async function commitKey(
   opened: Opened,
   prepared: Prepared,
 ): Promise<Refused | { ok: true }> {
-  try { await ports.keys.seal(opened.ref, opened.key); }
+  try { await ports.key.seal(opened.ref); }
   catch { return refuse(KEPT); }
   let directorySaved = false;
   try { directorySaved = ports.store.save(prepared.directory, prepared.policy, prepared.version); }
   catch {
-    ports.keys.discard(opened.ref);
+    ports.key.discard(opened.ref);
     return refuse(KEPT);
   }
   if (!directorySaved) {
-    ports.keys.discard(opened.ref);
+    ports.key.discard(opened.ref);
     return refuse(KEPT);
   }
   if (!prepared.pool) return { ok: true };

@@ -48,6 +48,15 @@ describe("connections application architecture", () => {
     for (const name of sources) expect(readFileSync(join(APP, name), "utf8"), name).not.toMatch(NODE_GLOBALS);
   });
 
+  // "No secret bytes cross a port" (application/ports.ts). The only bytes an application file may name are sealed ones.
+  it("holds no bytes but sealed ones", () => {
+    const named = (code: string) => /\b(?:Uint8Array|ArrayBuffer|Buffer|TextDecoder|TextEncoder)\b/
+      .test(code.replace(/\/\/.*$/gm, "").replace(/\bsealed: Uint8Array\b/g, ""));
+    expect(sources.filter(name => named(readFileSync(join(APP, name), "utf8")))).toEqual([]);
+    expect(named("seal(ref: string, key: Uint8Array): Promise<void>")).toBe(true);
+    expect(named("storeSealed(ref: string, sealed: Uint8Array): Promise<void>")).toBe(false);
+  });
+
   it("only the fixed list imports the plaintext type", () => {
     const importers = filesUnder(SRC).filter(path => importsOf(readFileSync(path, "utf8")).some(spec => spec.includes("secret-material")));
     expect(importers.map(path => path.slice(SRC.length + 1)).sort()).toEqual([...SECRET_IMPORTERS].sort());
