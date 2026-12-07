@@ -36,7 +36,13 @@ struct AccountsPage: View {
             AddAccountSheet(accounts: accounts.view?.accounts ?? [], onStart: { target in
                 pending = target
                 adding = false
-            }, onCancel: { adding = false })
+            }, onCancel: { adding = false }, makeApiKeys: {
+                guard ApiKeyMac.allows(), let pins = model.deviceDomain else { return nil }
+                return ApiKeySheetModel.live(hub: model.hub, pins: pins, termsBy: model.workspace?.me.id.rawValue ?? "owner") {
+                    Task { await model.accounts.load() }
+                    adding = false
+                }
+            })
         }
     }
 

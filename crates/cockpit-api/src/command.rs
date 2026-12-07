@@ -7,6 +7,7 @@ use crate::{
 };
 
 use crate::access::AccessGrantInput;
+use crate::api_key;
 use crate::event::FeedEvent;
 use crate::input::{self, Known};
 use crate::present::Present;
@@ -383,6 +384,40 @@ pub enum Command {
     },
     #[serde(rename = "account.signIn.cancel")]
     AccountSignInCancel { sign_in_id: SignInId },
+    /// Read one node's key-transport public key. The Mac's introduction is both public keys and both signatures.
+    #[serde(rename = "account.apiKey.transport")]
+    AccountApiKeyTransport {
+        /// The node whose key-transport key is read.
+        #[schemars(schema_with = "api_key::node_name_schema")]
+        #[serde(deserialize_with = "api_key::node_name")]
+        node: String,
+        /// Base64 of the Mac's ML-DSA public key.
+        #[schemars(schema_with = "api_key::sealed_schema")]
+        #[serde(deserialize_with = "api_key::sealed_field")]
+        mldsa_public: String,
+        /// Base64 of the Mac's P-256 public key.
+        #[schemars(schema_with = "api_key::sealed_schema")]
+        #[serde(deserialize_with = "api_key::sealed_field")]
+        p256_public: String,
+        /// Base64 of the ML-DSA signature over the introduction.
+        #[schemars(schema_with = "api_key::sealed_schema")]
+        #[serde(deserialize_with = "api_key::sealed_field")]
+        mldsa_signature: String,
+        /// Base64 of the P-256 signature over the introduction.
+        #[schemars(schema_with = "api_key::sealed_schema")]
+        #[serde(deserialize_with = "api_key::sealed_field")]
+        p256_signature: String,
+    },
+    /// Carry one sealed API key to a node (ADR-0052). The hub does not open the seal.
+    #[serde(rename = "account.apiKey.transfer")]
+    AccountApiKeyTransfer {
+        /// The node the sealed transfer is for.
+        #[schemars(schema_with = "api_key::node_name_schema")]
+        #[serde(deserialize_with = "api_key::node_name")]
+        node: String,
+        /// The seal, and the transfer id in the clear.
+        transfer: api_key::ApiKeyTransfer,
+    },
     #[serde(rename = "module.switch")]
     ModuleSwitch {
         /// Identifier of the associated module.
@@ -415,6 +450,9 @@ pub struct CommandResult {
     /// account.signIn.cancel. A repeat answers with a null link and user code.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sign_in: Option<SignInState>,
+    /// The node's answer to an API-key command: its key and whether the Mac is trusted, or the last four of a stored key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<api_key::ApiKeyAnswer>,
     /// Receipt for this record.
     pub receipt: Present<Receipt>,
     /// Ok for this record.

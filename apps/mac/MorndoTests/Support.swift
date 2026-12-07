@@ -60,6 +60,17 @@ final class MockHub: Hub, @unchecked Sendable {
         lock.withLock { actReplies = fixtures.map { .success(Fixture.data($0)) } }
     }
 
+    /// Replies to commands, in order, from JSON a test builds.
+    func scriptCommands(_ bodies: [[String: Any]]) {
+        let encoded = bodies.map { body in Result<Data, Error>.success(try! JSONSerialization.data(withJSONObject: body)) }
+        lock.withLock { actReplies = encoded }
+    }
+
+    func scriptGet(_ path: String, _ body: [String: Any]) {
+        let data = try! JSONSerialization.data(withJSONObject: body)
+        lock.withLock { replies[path] = [.success(data)] }
+    }
+
     func failCommands(_ error: Error) {
         lock.withLock { actReplies = [.failure(error)] }
     }

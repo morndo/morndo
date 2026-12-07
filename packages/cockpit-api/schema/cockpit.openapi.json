@@ -587,6 +587,260 @@
         ],
         "type": "object"
       },
+      "ApiKeyAnswer": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/ApiKeyAnswerTransport",
+            "description": "The node's key-transport key, and whether this Mac is already trusted."
+          },
+          {
+            "$ref": "#/components/schemas/ApiKeyAnswerAccepted",
+            "description": "The last four of a key the node stored."
+          }
+        ],
+        "description": "The node's answer. Transport is tried first: it carries the key, and an accepted key carries the last four."
+      },
+      "ApiKeyAnswerAccepted": {
+        "additionalProperties": false,
+        "description": "A key the node stored. The key text is not in the answer.",
+        "properties": {
+          "lastFour": {
+            "description": "The last four characters of the key.",
+            "maxLength": 4,
+            "minLength": 4,
+            "pattern": "^[!-~]{4}$",
+            "type": "string"
+          },
+          "node": {
+            "description": "The node that stored the key.",
+            "maxLength": 32,
+            "minLength": 1,
+            "pattern": "^[a-z0-9-]{1,32}$",
+            "type": "string"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/ApiKeyStored",
+            "description": "The node stored the key."
+          }
+        },
+        "required": [
+          "node",
+          "outcome",
+          "lastFour"
+        ],
+        "type": "object"
+      },
+      "ApiKeyAnswerTransport": {
+        "additionalProperties": false,
+        "description": "The node's key-transport public key, its fingerprint, and whether this Mac is already trusted.",
+        "properties": {
+          "fingerprint": {
+            "description": "The node's fingerprint, computed from that key.",
+            "maxLength": 44,
+            "minLength": 44,
+            "pattern": "^[0-9a-f]{8}( [0-9a-f]{8}){4}$",
+            "type": "string"
+          },
+          "macTrusted": {
+            "description": "Whether this Mac is already trusted on that node.",
+            "type": "boolean"
+          },
+          "node": {
+            "description": "The node that answered.",
+            "maxLength": 32,
+            "minLength": 1,
+            "pattern": "^[a-z0-9-]{1,32}$",
+            "type": "string"
+          },
+          "publicKey": {
+            "description": "Base64 of the node's key-transport public key.",
+            "maxLength": 16384,
+            "minLength": 4,
+            "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "node",
+          "publicKey",
+          "fingerprint",
+          "macTrusted"
+        ],
+        "type": "object"
+      },
+      "ApiKeyCap": {
+        "additionalProperties": false,
+        "description": "The spending cap's bounds. The amount the owner types has to be greater than `greaterThan` and finite.",
+        "properties": {
+          "finite": {
+            "description": "The cap must be finite.",
+            "type": "boolean"
+          },
+          "greaterThan": {
+            "description": "The cap must be greater than this.",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "greaterThan",
+          "finite"
+        ],
+        "type": "object"
+      },
+      "ApiKeyProvider": {
+        "additionalProperties": false,
+        "description": "One provider the sheet can add a key for.",
+        "properties": {
+          "id": {
+            "description": "Catalog id.",
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "label": {
+            "description": "Name shown on the sheet.",
+            "maxLength": 80,
+            "minLength": 1,
+            "type": "string"
+          },
+          "pool": {
+            "description": "This provider is added to a key pool.",
+            "type": "boolean"
+          },
+          "terms": {
+            "description": "The terms line the sheet shows.",
+            "maxLength": 1500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "termsRevision": {
+            "description": "The catalog's current terms revision for this provider.",
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "pool",
+          "terms",
+          "termsRevision"
+        ],
+        "type": "object"
+      },
+      "ApiKeyRules": {
+        "additionalProperties": false,
+        "description": "What the sheet may offer: the providers, the pool-name rule, the cap, and each provider's terms revision.",
+        "properties": {
+          "cap": {
+            "$ref": "#/components/schemas/ApiKeyCap",
+            "description": "The cap is a positive finite amount."
+          },
+          "poolName": {
+            "description": "The pattern a pool name has to match.",
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "providers": {
+            "description": "Providers that can be added, in id order.",
+            "items": {
+              "$ref": "#/components/schemas/ApiKeyProvider"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "providers",
+          "poolName",
+          "cap"
+        ],
+        "type": "object"
+      },
+      "ApiKeyStored": {
+        "description": "The only outcome an accepted transfer answers with.",
+        "enum": [
+          "accepted"
+        ],
+        "type": "string"
+      },
+      "ApiKeyTransfer": {
+        "additionalProperties": false,
+        "description": "The seal, plus the transfer id in the clear so the fleet can bind its approval to this transfer.",
+        "properties": {
+          "ciphertext": {
+            "description": "Base64 of the ciphertext. The key text is only inside it.",
+            "maxLength": 16384,
+            "minLength": 4,
+            "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$",
+            "type": "string"
+          },
+          "context": {
+            "description": "Base64 of the context the seal was made under.",
+            "maxLength": 16384,
+            "minLength": 4,
+            "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$",
+            "type": "string"
+          },
+          "enc": {
+            "description": "Base64 of the encapsulation.",
+            "maxLength": 16384,
+            "minLength": 4,
+            "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$",
+            "type": "string"
+          },
+          "id": {
+            "description": "`kt-` and up to 64 unreserved characters.",
+            "maxLength": 67,
+            "minLength": 4,
+            "pattern": "^kt-[A-Za-z0-9_-]{1,64}$",
+            "type": "string"
+          },
+          "mldsaPublic": {
+            "description": "Base64 of the Mac's ML-DSA public key.",
+            "maxLength": 16384,
+            "minLength": 4,
+            "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$",
+            "type": "string"
+          },
+          "mldsaSignature": {
+            "description": "Base64 of the ML-DSA signature.",
+            "maxLength": 16384,
+            "minLength": 4,
+            "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$",
+            "type": "string"
+          },
+          "p256Public": {
+            "description": "Base64 of the Mac's P-256 public key.",
+            "maxLength": 16384,
+            "minLength": 4,
+            "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$",
+            "type": "string"
+          },
+          "p256Signature": {
+            "description": "Base64 of the P-256 signature.",
+            "maxLength": 16384,
+            "minLength": 4,
+            "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "enc",
+          "ciphertext",
+          "context",
+          "mldsaPublic",
+          "p256Public",
+          "mldsaSignature",
+          "p256Signature"
+        ],
+        "type": "object"
+      },
       "AppLink": {
         "description": "A started link sign-in: what the Mac shows, and the secret it keeps to collect the answer.",
         "properties": {
@@ -2816,6 +3070,87 @@
           },
           {
             "additionalProperties": false,
+            "description": "Read one node's key-transport public key. The Mac's introduction is both public keys and both signatures.",
+            "properties": {
+              "mldsaPublic": {
+                "description": "Base64 of the Mac's ML-DSA public key.",
+                "maxLength": 16384,
+                "minLength": 4,
+                "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$",
+                "type": "string"
+              },
+              "mldsaSignature": {
+                "description": "Base64 of the ML-DSA signature over the introduction.",
+                "maxLength": 16384,
+                "minLength": 4,
+                "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$",
+                "type": "string"
+              },
+              "node": {
+                "description": "The node whose key-transport key is read.",
+                "maxLength": 32,
+                "minLength": 1,
+                "pattern": "^[a-z0-9-]{1,32}$",
+                "type": "string"
+              },
+              "p256Public": {
+                "description": "Base64 of the Mac's P-256 public key.",
+                "maxLength": 16384,
+                "minLength": 4,
+                "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$",
+                "type": "string"
+              },
+              "p256Signature": {
+                "description": "Base64 of the P-256 signature over the introduction.",
+                "maxLength": 16384,
+                "minLength": 4,
+                "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$",
+                "type": "string"
+              },
+              "type": {
+                "const": "account.apiKey.transport",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "node",
+              "mldsaPublic",
+              "p256Public",
+              "mldsaSignature",
+              "p256Signature"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "Carry one sealed API key to a node (ADR-0052). The hub does not open the seal.",
+            "properties": {
+              "node": {
+                "description": "The node the sealed transfer is for.",
+                "maxLength": 32,
+                "minLength": 1,
+                "pattern": "^[a-z0-9-]{1,32}$",
+                "type": "string"
+              },
+              "transfer": {
+                "$ref": "#/components/schemas/ApiKeyTransfer",
+                "description": "The seal, and the transfer id in the clear."
+              },
+              "type": {
+                "const": "account.apiKey.transfer",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "node",
+              "transfer"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
             "properties": {
               "moduleId": {
                 "$ref": "#/components/schemas/KnownModuleId",
@@ -2873,6 +3208,17 @@
       "CommandResult": {
         "description": "Receipt and sequenced updates produced by an accepted command.",
         "properties": {
+          "apiKey": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApiKeyAnswer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The node's answer to an API-key command: its key and whether the Mac is trusted, or the last four of a stored key."
+          },
           "comment": {
             "anyOf": [
               {
@@ -14658,6 +15004,184 @@
             }
           },
           "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/cockpit/api-keys": {
+      "get": {
+        "parameters": [
+          {
+            "in": "query",
+            "name": "as",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/PersonId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiKeyRules"
+                }
+              }
+            },
+            "description": "Successful cockpit response",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Request failed",
+            "headers": {
+              "Allow": {
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Date": {
+                "description": "The hub's clock, as an HTTP date.",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "cockpit-contract": {
+                "required": true,
+                "schema": {
+                  "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
             "content": {
               "application/problem+json": {
                 "schema": {

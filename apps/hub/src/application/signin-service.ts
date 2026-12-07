@@ -105,6 +105,11 @@ export class SignInService {
     return [...this.#accountPolls.values()];
   }
 
+  // An accepted API key is on the Accounts page when the sheet closes. The ten-minute sweep is what would notice it otherwise.
+  readApiKeyAccounts(node: string): Promise<void> {
+    return this.#readAccounts(node, "apiKey");
+  }
+
   subscribeAccounts(listener: () => void): () => void {
     this.#accountListeners.add(listener);
     return () => { this.#accountListeners.delete(listener); };

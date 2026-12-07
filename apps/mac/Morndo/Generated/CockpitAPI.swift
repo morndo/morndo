@@ -404,6 +404,123 @@ extension Cockpit {
         var title: String
     }
 
+    /// The node's answer. Transport is tried first: it carries the key, and an accepted key carries the last four.
+    enum ApiKeyAnswer: Codable, Hashable, Sendable {
+        case transport(ApiKeyAnswerTransport)
+        case accepted(ApiKeyAnswerAccepted)
+
+        init(from decoder: any Decoder) throws {
+            var failures: [any Error] = []
+            do { self = .transport(try ApiKeyAnswerTransport(from: decoder)); return } catch { failures.append(error) }
+            do { self = .accepted(try ApiKeyAnswerAccepted(from: decoder)); return } catch { failures.append(error) }
+            throw failures.first ?? DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "no ApiKeyAnswer"))
+        }
+
+        func encode(to encoder: any Encoder) throws {
+            switch self {
+            case .transport(let value): try value.encode(to: encoder)
+            case .accepted(let value): try value.encode(to: encoder)
+            }
+        }
+    }
+
+    /// A key the node stored. The key text is not in the answer.
+    struct ApiKeyAnswerAccepted: Codable, Hashable, Sendable {
+        /// The last four characters of the key.
+        var lastFour: String
+        /// The node that stored the key.
+        var node: String
+        /// The node stored the key.
+        var outcome: ApiKeyStored
+    }
+
+    /// The node's key-transport public key, its fingerprint, and whether this Mac is already trusted.
+    struct ApiKeyAnswerTransport: Codable, Hashable, Sendable {
+        /// The node's fingerprint, computed from that key.
+        var fingerprint: String
+        /// Whether this Mac is already trusted on that node.
+        var macTrusted: Bool
+        /// The node that answered.
+        var node: String
+        /// Base64 of the node's key-transport public key.
+        var publicKey: String
+    }
+
+    /// The spending cap's bounds. The amount the owner types has to be greater than `greaterThan` and finite.
+    struct ApiKeyCap: Codable, Hashable, Sendable {
+        /// The cap must be finite.
+        var finite: Bool
+        /// The cap must be greater than this.
+        var greaterThan: UInt8
+    }
+
+    /// One provider the sheet can add a key for.
+    struct ApiKeyProvider: Codable, Hashable, Sendable {
+        /// Catalog id.
+        var id: String
+        /// Name shown on the sheet.
+        var label: String
+        /// This provider is added to a key pool.
+        var pool: Bool
+        /// The terms line the sheet shows.
+        var terms: String
+        /// The catalog's current terms revision for this provider.
+        var termsRevision: String
+    }
+
+    /// What the sheet may offer: the providers, the pool-name rule, the cap, and each provider's terms revision.
+    struct ApiKeyRules: Codable, Hashable, Sendable {
+        /// The cap is a positive finite amount.
+        var cap: ApiKeyCap
+        /// The pattern a pool name has to match.
+        var poolName: String
+        /// Providers that can be added, in id order.
+        var providers: [ApiKeyProvider]
+    }
+
+    /// The only outcome an accepted transfer answers with.
+    enum ApiKeyStored: Codable, Hashable, Sendable {
+        case accepted
+        /// A value a newer hub sends that this reader does not know.
+        case unknown(String)
+
+        init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            switch value {
+            case "accepted": self = .accepted
+            default: self = .unknown(value)
+            }
+        }
+
+        func encode(to encoder: any Encoder) throws {
+            var container = encoder.singleValueContainer()
+            switch self {
+            case .accepted: try container.encode("accepted")
+            case .unknown(let value): try container.encode(value)
+            }
+        }
+    }
+
+    /// The seal, plus the transfer id in the clear so the fleet can bind its approval to this transfer.
+    struct ApiKeyTransfer: Codable, Hashable, Sendable {
+        /// `kt-` and up to 64 unreserved characters.
+        var id: String
+        /// Base64 of the ciphertext. The key text is only inside it.
+        var ciphertext: String
+        /// Base64 of the context the seal was made under.
+        var context: String
+        /// Base64 of the encapsulation.
+        var enc: String
+        /// Base64 of the Mac's ML-DSA public key.
+        var mldsaPublic: String
+        /// Base64 of the ML-DSA signature.
+        var mldsaSignature: String
+        /// Base64 of the Mac's P-256 public key.
+        var p256Public: String
+        /// Base64 of the P-256 signature.
+        var p256Signature: String
+    }
+
     /// A started link sign-in: what the Mac shows, and the secret it keeps to collect the answer.
     struct AppLink: Codable, Hashable, Sendable {
         /// Six digits the person sees on both screens, to know the link they approve is this Mac's.
@@ -1118,6 +1235,26 @@ extension Cockpit {
     struct CommandAccountSignInCancel: Codable, Hashable, Sendable {
         var signInId: SignInId
     }
+    /// Read one node's key-transport public key. The Mac's introduction is both public keys and both signatures.
+    struct CommandAccountApiKeyTransport: Codable, Hashable, Sendable {
+        /// Base64 of the Mac's ML-DSA public key.
+        var mldsaPublic: String
+        /// Base64 of the ML-DSA signature over the introduction.
+        var mldsaSignature: String
+        /// The node whose key-transport key is read.
+        var node: String
+        /// Base64 of the Mac's P-256 public key.
+        var p256Public: String
+        /// Base64 of the P-256 signature over the introduction.
+        var p256Signature: String
+    }
+    /// Carry one sealed API key to a node (ADR-0052). The hub does not open the seal.
+    struct CommandAccountApiKeyTransfer: Codable, Hashable, Sendable {
+        /// The node the sealed transfer is for.
+        var node: String
+        /// The seal, and the transfer id in the clear.
+        var transfer: ApiKeyTransfer
+    }
     struct CommandModuleSwitch: Codable, Hashable, Sendable {
         /// Identifier of the associated module.
         var moduleId: KnownModuleId
@@ -1172,6 +1309,8 @@ extension Cockpit {
         case accountSignInStart(CommandAccountSignInStart)
         case accountSignInCode(CommandAccountSignInCode)
         case accountSignInCancel(CommandAccountSignInCancel)
+        case accountApiKeyTransport(CommandAccountApiKeyTransport)
+        case accountApiKeyTransfer(CommandAccountApiKeyTransfer)
         case moduleSwitch(CommandModuleSwitch)
         case handoverConfirm(CommandHandoverConfirm)
         case recentVisit(CommandRecentVisit)
@@ -1221,6 +1360,8 @@ extension Cockpit {
             case "account.signIn.start": self = .accountSignInStart(try CommandAccountSignInStart(from: decoder))
             case "account.signIn.code": self = .accountSignInCode(try CommandAccountSignInCode(from: decoder))
             case "account.signIn.cancel": self = .accountSignInCancel(try CommandAccountSignInCancel(from: decoder))
+            case "account.apiKey.transport": self = .accountApiKeyTransport(try CommandAccountApiKeyTransport(from: decoder))
+            case "account.apiKey.transfer": self = .accountApiKeyTransfer(try CommandAccountApiKeyTransfer(from: decoder))
             case "module.switch": self = .moduleSwitch(try CommandModuleSwitch(from: decoder))
             case "handover.confirm": self = .handoverConfirm(try CommandHandoverConfirm(from: decoder))
             case "recent.visit": self = .recentVisit(try CommandRecentVisit(from: decoder))
@@ -1351,6 +1492,12 @@ extension Cockpit {
             case .accountSignInCancel(let value):
                 try container.encode("account.signIn.cancel", forKey: .tag)
                 try value.encode(to: encoder)
+            case .accountApiKeyTransport(let value):
+                try container.encode("account.apiKey.transport", forKey: .tag)
+                try value.encode(to: encoder)
+            case .accountApiKeyTransfer(let value):
+                try container.encode("account.apiKey.transfer", forKey: .tag)
+                try value.encode(to: encoder)
             case .moduleSwitch(let value):
                 try container.encode("module.switch", forKey: .tag)
                 try value.encode(to: encoder)
@@ -1366,6 +1513,8 @@ extension Cockpit {
 
     /// Receipt and sequenced updates produced by an accepted command.
     struct CommandResult: Codable, Hashable, Sendable {
+        /// The node's answer to an API-key command: its key and whether the Mac is trusted, or the last four of a stored key.
+        var apiKey: ApiKeyAnswer? = nil
         /// Updated thread, present for a comment command.
         var comment: CommentView? = nil
         /// Events for this record.

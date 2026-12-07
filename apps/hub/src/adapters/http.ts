@@ -37,6 +37,8 @@ import { CockpitComments } from "../application/cockpit-comments.ts";
 import { SessionCommands } from "../application/session-commands.ts";
 import { SessionLanes } from "../application/session-lanes.ts";
 import { FleetClient } from "@morndo/fleet-client";
+import { apiKeyFleet } from "./api-key-fleet.ts";
+import { principalSigner } from "./principal-signer.ts";
 import { commentItemSource, validate, type AccountItem, type AppLinkCollect, type AppLinkRequest, type CommentPage, type CommentPageView, type ErrorCode, type Event } from "@morndo/cockpit-api";
 import { handleCockpit, writeCockpitError } from "./cockpit-routes.ts";
 import { readSignIn } from "../application/cockpit-signin.ts";
@@ -1838,7 +1840,9 @@ export function startHttp(p: {
   });
   // The cockpit's one command pipeline (ADR-0048): the answers it keeps are swept every hour, and past their day on each command.
   const cockpitCommands = new CockpitCommands({
-    store: p.store, now: clock, sessions: sessionCommands, signin: p.signin ?? null, comments, feed: cockpitFeed, prefs: cockpitPrefs, work, rights, access: topicAccess,
+    store: p.store, now: clock, sessions: sessionCommands, signin: p.signin ?? null,
+    apiKeys: config.fleetSocket ? apiKeyFleet(new FleetClient(config.fleetSocket), principalSigner(identity)) : null,
+    comments, feed: cockpitFeed, prefs: cockpitPrefs, work, rights, access: topicAccess,
     escalations, laneAvailabilityChanged: () => accountsChanged(),
     lane: id => {
       const lane = cockpitLane(id);

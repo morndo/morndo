@@ -375,6 +375,17 @@ export async function startClientApi(socketPath: string, d: ClientApiDeps): Prom
           return json(res, 200, { ok: false, error: opError("not_allowed", `${b.op} is the principal's: it carries the hub's signed assertion (x-morndo-principal, ADR-0039) for exactly this node and sign-in, which the fleet cannot check here: refused`), store: null, storeSeq: null });
         }
       }
+      // Carrying an API key (ADR-0052) is the principal's too: the hub's signed assertion for exactly this node, and for
+      // keys.accept exactly this transfer id. The owner socket alone cannot read the key-transport key or accept a transfer.
+      if (b.op === "keys.transport" || b.op === "keys.accept") {
+        const ask: PrincipalAsk = { op: b.op };
+        if ("node" in b.target) ask.node = b.target.node;
+        if (b.op === "keys.accept") ask.transfer = typeof b.args.id === "string" ? b.args.id : "";
+        if (!d.rolloutAuthority.principal(req, ask)) {
+          const bound = b.op === "keys.accept" ? "node and transfer" : "node";
+          return json(res, 200, { ok: false, error: opError("not_allowed", `${b.op} is the principal's: it carries the hub's signed assertion (x-morndo-principal, ADR-0052) for exactly this ${bound}, which the fleet cannot check here: refused`), store: null, storeSeq: null });
+        }
+      }
       if (b.op === "lane.deliver" || b.op === "delivery.cancel") {
         return json(res, 400, { ok: false, error: opError("bad_args", `${b.op} is not sent as an op: use /v1/deliveries`), store: null, storeSeq: null });
       }

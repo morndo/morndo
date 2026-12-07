@@ -26,6 +26,18 @@ targetRules = ["generic-api-key"]
 paths = ['''(?:^|/)apps/node-agent/test/config\.test\.ts$''']
 
 [[allowlists]]
+description = "Synthetic fleet-key placeholder in the API-key end-to-end test"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''(?:^|/)apps/node-agent/test/api-keys-e2e\.test\.ts$''']
+
+[[allowlists]]
+description = "Synthetic fleet-key placeholder in the CryptoKit interop test"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''(?:^|/)apps/node-agent/test/api-key-cryptokit\.test\.ts$''']
+
+[[allowlists]]
 description = "The plan's copy of that same placeholder"
 condition = "AND"
 targetRules = ["generic-api-key"]
@@ -48,3 +60,21 @@ description = "The pre-push allowlist quotes the synthetic key headers it ignore
 condition = "AND"
 targetRules = ["private-key"]
 paths = ['''(?:^|/)scripts/git-hooks/leak-allowlist$''']
+
+[[allowlists]]
+description = "Synthetic sample API key sealed by the Mac unit test"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''(?:^|/)apps/mac/MorndoTests/ApiKeySealTests\.swift$''']
+
+[[allowlists]]
+description = "Synthetic sample API key in the Mac sheet unit tests"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''(?:^|/)apps/mac/MorndoTests/ApiKeySheetTests\.swift$''']
+
+[[allowlists]]
+description = "Synthetic sample API key typed in the Mac sheet UI tests"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''(?:^|/)apps/mac/MorndoUITests/ApiKeySheetUITests\.swift$''']

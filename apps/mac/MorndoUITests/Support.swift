@@ -82,6 +82,24 @@ struct Standin {
         return ((try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:], hubNow)
     }
 
+    /// The stand-in's test control. Until this, transport answers `macTrusted: false`. It does not accept a transfer.
+    /// The test control's DELETE: the node forgets the Mac, as `morndo-node keys forget-mac` does on the machine.
+    func forgetMac() async throws {
+        var request = URLRequest(url: base.appending(path: "__trust-mac"))
+        request.httpMethod = "DELETE"
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard status == 200 else { throw StandinError.http(status, String(decoding: data, as: UTF8.self)) }
+    }
+
+    func trustMac() async throws {
+        var request = URLRequest(url: base.appending(path: "__trust-mac"))
+        request.httpMethod = "POST"
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard status == 200 else { throw StandinError.http(status, String(decoding: data, as: UTF8.self)) }
+    }
+
     @discardableResult
     func act(_ command: [String: Any], as viewer: String? = nil) async throws -> [String: Any] {
         var components = URLComponents(url: base.appending(path: "api/cockpit/actions"), resolvingAgainstBaseURL: false)!

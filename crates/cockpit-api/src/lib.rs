@@ -7,6 +7,7 @@
 pub mod access;
 pub mod accounts;
 pub mod actor;
+mod api_key;
 pub mod auth;
 pub mod brief;
 pub mod command;
@@ -37,6 +38,10 @@ pub use access::{
 };
 pub use accounts::{AccountItem, AccountKind, AccountState, AccountsView};
 pub use actor::{Actor, ActorKind, PendingInvitation};
+pub use api_key::{
+    ApiKeyAnswer, ApiKeyAnswerAccepted, ApiKeyAnswerTransport, ApiKeyCap, ApiKeyProvider,
+    ApiKeyRules, ApiKeyStored,
+};
 pub use auth::{
     AppLink, AppLinkCollect, AppLinkIdentity, AppLinkRequest, AppLinkState, AppLinkStatus,
     AppSheet, AppSheetRequest, AppSignOut, AppStepUp, AppStepUpRequest, AppToken, AppTokenRequest,

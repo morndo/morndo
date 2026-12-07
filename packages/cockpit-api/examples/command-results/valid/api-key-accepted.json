@@ -1,0 +1,12 @@
+{
+  "ok": true,
+  "events": [],
+  "receipt": null,
+  "laneId": null,
+  "message": null,
+  "apiKey": {
+    "node": "sample-node",
+    "outcome": "accepted",
+    "lastFour": "1111"
+  }
+}

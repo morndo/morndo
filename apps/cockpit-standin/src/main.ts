@@ -121,8 +121,11 @@ export async function start(
     return `http://127.0.0.1:${typeof address === "object" && address ? address.port : port}`;
   };
   let active = module;
+  // `/__trust-mac` is read on the next command and on any world created after it.
+  let macTrusted = false;
   const worldOf = (): World => {
     const world = worlds.get(active) ?? new World(active, origin, host ? () => `new-${randomUUID()}` : undefined);
+    world.setMacTrusted(macTrusted);
     worlds.set(active, world);
     return world;
   };
@@ -177,6 +180,17 @@ export async function start(
       const url = parseUrl(req);
       if (url.pathname === "/__hold" && (req.method === "POST" || req.method === "DELETE")) {
         held = req.method === "POST";
+        req.resume();
+        res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+        res.end("{}");
+        return;
+      }
+      // The test control `/__trust-mac`: the node trusts the Mac the sheet introduced. DELETE clears it.
+      // Until it is used, a transfer is refused. Once it has been used, a transfer is accepted and the
+      // sample key is listed on that node's accounts. The seal is never opened.
+      if (url.pathname === "/__trust-mac" && (req.method === "POST" || req.method === "DELETE")) {
+        macTrusted = req.method === "POST";
+        for (const world of worlds.values()) world.setMacTrusted(macTrusted);
         req.resume();
         res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
         res.end("{}");

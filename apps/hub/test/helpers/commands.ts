@@ -44,18 +44,30 @@ export const COMMAND_BODIES: Record<string, unknown> = {
   "account.signIn.start": { type: "account.signIn.start", node: "sample-node", runtime: "claude", account: "main" },
   "account.signIn.code": { type: "account.signIn.code", signInId: "si-sample", sealed: "YWdl" },
   "account.signIn.cancel": { type: "account.signIn.cancel", signInId: "si-sample" },
+  "account.apiKey.transport": {
+    type: "account.apiKey.transport", node: "sample-node",
+    mldsaPublic: "YWdl", p256Public: "YWdl", mldsaSignature: "YWdl", p256Signature: "YWdl",
+  },
+  "account.apiKey.transfer": {
+    type: "account.apiKey.transfer", node: "sample-node",
+    transfer: {
+      id: "kt-sample", enc: "YWdl", ciphertext: "YWdl", context: "YWdl",
+      mldsaPublic: "YWdl", p256Public: "YWdl", mldsaSignature: "YWdl", p256Signature: "YWdl",
+    },
+  },
   "module.switch": { type: "module.switch", moduleId: "dev" },
   "handover.confirm": { type: "handover.confirm", laneId: "lane-1" },
   "recent.visit": { type: "recent.visit", target: { kind: "lane", id: "lane-1" } },
 };
 
 // The commands the hub carries out: session lane commands and the four comment commands (S3), lane placement and seen marks (S6), a reader's own
-// preferences, pins, recent pages and module (S7), topic access (S9), and CLI sign-in.
+// preferences, pins, recent pages and module (S7), topic access (S9), CLI sign-in, and the owner's API-key commands.
 export const CARRIED_OUT = new Set([
   "lane.file", "lane.act", "lane.undoFile", "lane.move", "topic.seen", "comment.create", "comment.reply", "comment.resolve", "comment.reopen",
   "prefs.set", "pin.add", "pin.remove", "pin.move", "recent.visit", "module.switch",
   "access.set", "access.invite", "access.revoke", "access.accept",
   "account.signIn.start", "account.signIn.code", "account.signIn.cancel",
+  "account.apiKey.transport", "account.apiKey.transfer",
 ]);
 // A reader's own view state: a valid session is enough for these, no fresh passkey (H5).
 export const VIEW_STATE = ["prefs.set", "pin.add", "pin.remove", "pin.move", "recent.visit", "topic.seen", "since.edit", "module.switch"] as const;

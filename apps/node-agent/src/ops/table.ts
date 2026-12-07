@@ -32,6 +32,7 @@ import { reconcileSignInLeftovers, recordSignInCreatedHome } from "../signin/lef
 import { onPath } from "../signin/path.ts";
 import { SignInRunner } from "../signin/runner.ts";
 import { tmuxTerminal } from "../signin/terminal.ts";
+import { keysOps } from "./keys-ops.ts";
 import { signinOps } from "./signin-ops.ts";
 
 export type OpsDeps = {
@@ -141,6 +142,7 @@ export function buildOps(d: OpsDeps): OpTable {
     ...memoryOps({ root: paths.memoryDir, skillDirs: skillDirsOf(policy.memory.skillDirs, config.home) }),
     ...updateOps({ home: config.home, ...(d.runCommand ? { run: d.runCommand } : {}) }),
     ...signinOps(lazySignInRunner(() => productionSignInRunner(d.now, paths.stateDir, d.onClaudeMainSignedIn))),
+    ...keysOps({ home: config.home, now: d.now }),
     ...d.sessiond.ops(),
   };
 }

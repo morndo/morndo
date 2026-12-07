@@ -1,8 +1,8 @@
 use std::{fs, path::PathBuf};
 
 use cockpit_api::{
-    BriefDecision, Command, CommandResult, DecisionView, ErrorCode, Event, FeedEvent, GoalChange,
-    GoalDecision, ModuleId, QueueItem, SignInState, WorkspaceView,
+    ApiKeyRules, BriefDecision, Command, CommandResult, DecisionView, ErrorCode, Event, FeedEvent,
+    GoalChange, GoalDecision, ModuleId, QueueItem, SignInState, WorkspaceView,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -54,6 +54,10 @@ fn shared_sign_in_examples_round_trip() {
     }
     check::<SignInState>(root.join("sign-in-states/valid/waiting.json"));
     check::<CommandResult>(root.join("command-results/valid/sign-in.json"));
+    check::<Command>(root.join("commands/valid/api-key-transport.json"));
+    check::<CommandResult>(root.join("command-results/valid/api-key-transport.json"));
+    check::<CommandResult>(root.join("command-results/valid/api-key-accepted.json"));
+    check::<ApiKeyRules>(root.join("api-key-rules/valid/rules.json"));
 }
 
 #[test]

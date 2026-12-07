@@ -182,6 +182,35 @@ describe("vault-age", () => {
     await expect(vault.open("ref-a")).rejects.toThrow();
   });
 
+  it("a broken identity-pq does not block an ordinary secret, and an API key names the file", async () => {
+    const { vault: dir, identity } = paths();
+    const vault = new AgeVault(dir, identity, keysBeside(identity));
+    await vault.seal("ordinary", new SecretMaterial(secret));
+    await vault.sealHybrid("api-key", new SecretMaterial(new TextEncoder().encode("sk-sample-0000aaaa1111")));
+    const hybrid = join(root, "config", "identity-pq");
+    chmodSync(hybrid, 0o644);
+    expect((await vault.open("ordinary")).bytes()).toEqual(secret);
+    let loose = "";
+    let thrown: unknown;
+    try { await vault.open("api-key"); } catch (error) {
+      thrown = error;
+      loose = error instanceof Error ? error.message : "";
+    }
+    expect(thrown).toBeInstanceOf(FileRefused);
+    expect(loose).toContain("identity-pq");
+    writeFileSync(hybrid, "not-an-identity\n");
+    chmodSync(hybrid, 0o600);
+    expect((await vault.open("ordinary")).bytes()).toEqual(secret);
+    let garbage = "";
+    let garbageError: unknown;
+    try { await vault.open("api-key"); } catch (error) {
+      garbageError = error;
+      garbage = error instanceof Error ? error.message : "";
+    }
+    expect(garbageError).not.toBeInstanceOf(FileRefused);
+    expect(garbage).toContain("identity-pq");
+  });
+
   it("refuses an identity owned by someone else", async () => {
     const { vault: dir, identity } = paths();
     await new AgeVault(dir, identity, keysBeside(identity)).seal("ref-a", new SecretMaterial(secret));

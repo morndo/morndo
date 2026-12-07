@@ -17,6 +17,8 @@ const OPS: Record<OpName, "client" | "agent"> = {
   "connections.priority": "client", "connections.role": "client", "connections.revoke": "client", "connections.narrow": "client",
   // ADR-0039: the hub relays the principal's sign-in to one node.
   "signin.accounts": "client", "signin.start": "client", "signin.code": "client", "signin.status": "client", "signin.cancel": "client",
+  // ADR-0052: the hub carries a sealed API key. keys.accept is not keyed, so this body is not kept as a fleet record.
+  "keys.transport": "client", "keys.accept": "client",
   // fleet clients: a delivery goes through /v1/deliveries; client-api.ts refuses lane.deliver and delivery.cancel here
   "pane.capture": "client", "lane.deliver": "client", "delivery.cancel": "client",
   // updates §5.4: the control plane asks a node to move to a Version. A client's ask (the hub's board sends it);
