@@ -10,8 +10,9 @@
 4. The node takes the key only when both signatures come from a Mac it trusts, the transfer names that node, and it is
    new and not expired. It keeps the key encrypted to its own post-quantum key, never logs it, and answers with the
    key's last four characters.
-5. The first time you add a key to a node, the sheet shows that node's key fingerprint and your Mac's, and you trust
-   your Mac on the node once with one command that shows the same fingerprint. A changed node key, or a Mac the node
+5. The first time you add a key to a node, the sheet shows that node's key fingerprint and your Mac's. You trust
+   your Mac on the node once with one command that shows the same fingerprint, and you confirm that the node's
+   fingerprint matches what the node prints. A changed node key, or a Mac the node
    has not been told to trust, is refused until you confirm it.
 6. Someone who takes over the hub can drop or delay a key. They cannot read it, and they cannot slip in a key of their
    own.
@@ -20,7 +21,10 @@
 
 - **Status:** Accepted, 2026-12-06. The owner chose to add API keys from the Mac through the hub and asked for it to be
   "as secure as possible and post quantum proof", then accepted this design with one change to decision 5: a node
-  trusts a Mac only after a confirmation on the machine itself.
+  trusts a Mac only after a confirmation on the machine itself. Amended on the same day after the build's reviews:
+  decisions 2, 5, 6, 7, 8 and 9 now say how the Mac checks the node's fingerprint, how a Mac introduces itself, which
+  refusals keep a transfer once-only, where the post-quantum identity lives, and that signed trust and removal from
+  another Mac come later.
 - **Supersedes** ADR-0018 §8 for API keys only. ADR-0018 §8 kept every key on its machine, with only metadata on the
   fleet. Under this ADR an API key may cross the fleet, sealed end to end as below. Logins still sign in on their own
   machine (ADR-0039), and every other part of ADR-0018 stands.
@@ -45,9 +49,11 @@ key cannot.
    of it to an audit, a log or a crash report.
 2. **Each node has a key-transport key and the Mac pins it.** The node makes an X-Wing key pair (ML-KEM-768 plus X25519)
    once; its private half lives in a 0600 file in the node's state folder. Its fingerprint is the first 160 bits of
-   the SHA-256 of the encoded public key, shown as five groups of eight hex digits. The Mac pins it on the first add to
-   that node. The sheet shows it, and `morndo-node keys fingerprint` prints the same on the machine for the owner to
-   compare. A different key later is refused, and the sheet asks the owner to confirm the new one.
+   the SHA-256 of the encoded public key, shown as five groups of eight hex digits. The Mac computes the fingerprint
+   from the key bytes itself and refuses an answer whose stated fingerprint does not match them. On the first add to
+   a node, the sheet shows it next to the command `morndo-node keys fingerprint`, which prints the same on the
+   machine, and the Mac pins the key only when the owner says the two match. A different key later is refused, and
+   the sheet asks the owner to confirm the new one.
 3. **The seal: HPKE with the X-Wing KEM.** HPKE (RFC 9180) base mode with X-Wing (draft-connolly-cfrg-xwing-kem),
    HKDF-SHA256 and AES-256-GCM; on the Mac, CryptoKit's `HPKE.Ciphersuite.XWingMLKEM768X25519_SHA256_AES_GCM_256`. The
    HPKE info and the AEAD's associated data both carry the transfer id (128 random bits), the node id, the provider, the
@@ -61,28 +67,38 @@ key cannot.
    ciphertext and the associated data. The node checks both with `node:crypto`. Two independent signatures are used
    because the composite ML-DSA standard (LAMPS) is defined for X.509, not for plain messages. A forger has to break
    both.
-5. **The node trusts a Mac only after a confirmation on the machine.** The sheet shows the Mac's signing-key
-   fingerprint next to the node's (same form as decision 2). The owner runs `morndo-node keys trust-mac <fingerprint>`
-   on the node once, which prints the fingerprint of the Mac keys it is about to trust; only then does the node pin that
-   Mac's two public signing keys. A transfer from a Mac the node does not trust is refused, in plain words that show
-   the command to run. After that, a new Mac is trusted the same way, on the machine, or when a Mac the node already
-   trusts signs it in. A Mac is dropped by a removal that a trusted Mac signs, or by `morndo-node keys forget-mac` on
-   the machine. A taken-over hub can therefore neither swap the node key (the Mac pins it) nor get a Mac of its own
-   trusted, not even before the owner's first add (the node pins only what was confirmed on the machine).
+5. **The node trusts a Mac only after a confirmation on the machine.** The sheet shows the Mac's signing-key fingerprint
+   next to the node's (same form as decision 2). The owner runs `morndo-node keys trust-mac <fingerprint>` on the node
+   once, which prints the fingerprint of the Mac keys it is about to trust; only then does the node pin that Mac's two
+   public signing keys. The Mac introduces itself when it asks for the node's key: both public signing keys, signed by
+   both. The node keeps an introduced Mac waiting (at most 16, for a day) and answers whether it trusts it, so the owner
+   runs the command before pasting a key. A transfer from a Mac the node does not trust is refused, in plain words that
+   show the command to run. A new Mac is trusted the same way, on the machine, and a Mac is dropped with
+   `morndo-node keys forget-mac` on the machine. Trusting or dropping a Mac from another Mac the node already trusts is
+   not built yet; when it is, the signed text names the node and carries a nonce and an expiry. A taken-over hub can
+   therefore neither swap the node key (the Mac pins it) nor get a Mac of its own trusted, not even before the owner's
+   first add (the node pins only what was confirmed on the machine).
 6. **Fresh and once.** A transfer expires 5 minutes after it is sealed, with 2 minutes allowed for clock skew. The node
-   keeps the ids it accepted, on disk, until they expire, and refuses a repeat.
+   keeps the ids it accepted, on disk, until they expire, and refuses a repeat. It records an id before it writes the
+   key, refuses an expiry more than 5 minutes plus the skew ahead of its clock, and refuses every transfer while it
+   cannot read that record.
 7. **On the node, the key stays sealed at rest.** It goes into the key pool's vault encrypted with age to a hybrid
-   post-quantum recipient (`age1pq1`, ML-KEM-768 plus X25519, typage's `generateHybridIdentity`). The identity lives in a
-   0600 file on the node. The plain key buffer is zeroed after use and never reaches a log, an environment dump or a
-   command line. libsecret is not used: it needs an unlocked session keyring, which a headless server does not have.
+   post-quantum recipient (`age1pq1`, ML-KEM-768 plus X25519, typage's `generateHybridIdentity`). The identity lives in
+   a 0600 file of its own on the node, next to the X25519 identity the vault keeps for every other secret, so a node
+   rolled back to an older version still opens those. The plain key buffer is zeroed after use and never reaches a log,
+   an environment dump or a command line. libsecret is not used: it needs an unlocked session keyring, which a headless
+   server does not have.
 8. **The owner confirms per key and sets the cap.** The sheet shows the pool's terms line (ADR-0037 D7) and asks the
    owner to acknowledge it, and to confirm that the key comes from their own account. It asks for a spending cap with no
-   default. The node writes those three into the pool member. Over the cap the key is paused, never used past it. A
-   provider whose catalog entry has no key pool (today every provider but Anthropic, `no_classifier`) is added as a
-   single key with the same confirmations and cap, until the catalog gives it pool terms.
-9. **The hub states the rules.** Which providers can be added, the pool-name rule and the cap's bounds come from the
-   hub (ADR-0045 §3). The fleet requires the hub's signed approval for the two new operations, as it does for a sign-in
-   start, and the owner's passkey step-up within 5 minutes stays required.
+   default. The node writes those three into the pool member, with the catalog's terms revision; a transfer that
+   acknowledges another revision is refused, and the node keeps one copy of a key, refusing the same key again. Over the
+   cap the key is paused, never used past it. A provider whose catalog entry has no key pool (today every provider but
+   Anthropic, `no_classifier`) is added as a single key with the same confirmations and cap, until the catalog gives it
+   pool terms.
+9. **The hub states the rules.** Which providers can be added, each one's terms line and terms revision, the pool-name
+   rule and the cap's bounds come from the hub (ADR-0045 §3), as Rust contract types like every other view. The fleet
+   requires the hub's signed approval for the two new operations, as it does for a sign-in start, and the owner's
+   passkey step-up within 5 minutes stays required.
 10. **Versions.** The Mac app needs macOS 26. A node needs Node 24.15 or later built with OpenSSL 3.5 or later (ML-KEM
     and ML-DSA in `node:crypto`). A node without them says so in plain words and accepts no key.
 11. **Proof before merge.** Tests first, including:
@@ -107,7 +123,8 @@ key cannot.
 - There are more moving parts: a node key, two Mac keys, pinning, a replay store, and a confirmation step in the sheet.
 - Adding the first key from a Mac to a node takes one command on that node (decision 5). Every later key from that Mac
   needs none.
-- A lost Mac can add keys until a trusted Mac removes it. It can never read a key back.
+- A lost Mac can add keys until it is forgotten on each node with `morndo-node keys forget-mac`. It can never read a
+  key back.
 
 ## Alternatives
 
