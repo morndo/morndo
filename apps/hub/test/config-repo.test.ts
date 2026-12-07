@@ -3,12 +3,12 @@
 // A relative path is refused by `serve` alone (git -C would read it against wherever the service started), in one
 // sentence with exit 78; reading the settings never throws for it, so the console commands still work (as
 // MORNDO_FLEET_SOCKET, Task 14c review).
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { loadConfig, morndoRepoOk } from "../src/config.ts";
+import { spawnHubSync } from "./cli-teardown.ts";
 import { testKeyring } from "./helpers/keyring.ts";
 
 let dir: string | null = null;
@@ -29,17 +29,16 @@ describe("MORNDO_REPO", () => {
   });
   it("serve refuses a relative path in one sentence with exit 78, and the console commands still work", () => {
     dir = mkdtempSync(join(tmpdir(), "morndo-repo-"));
-    const main = join(import.meta.dirname, "../src/main.ts");
     // Port 0: were serve ever to get past the check, it would listen on a free port, never the hub's own.
     const env: NodeJS.ProcessEnv = { ...process.env, MORNDO_HOME: dir, MORNDO_RECORD_KEYS: testKeyring(), MORNDO_PORT: "0", MORNDO_TMUX_SOCKET: "morndo-test-none", MORNDO_REPO: "morndo" };
     delete env.MORNDO_PUSH_CONTACT;
-    const serve = spawnSync(process.execPath, ["--no-warnings", main, "serve"], { env, encoding: "utf8", timeout: 20_000 });
+    const serve = spawnHubSync(["serve"], { env, encoding: "utf8", timeout: 20_000 });
     expect(serve.status, serve.stderr).toBe(78);                                       // EX_CONFIG: a setting to fix, not a restart
     expect(serve.stderr).toMatch(/MORNDO_REPO must be an absolute path.*"morndo"/s);
     expect(serve.stderr).not.toMatch(/\n\s+at /);                                     // a message, not a stack trace
-    const devices = spawnSync(process.execPath, ["--no-warnings", main, "devices"], { env, encoding: "utf8", timeout: 20_000 });
+    const devices = spawnHubSync(["devices"], { env, encoding: "utf8", timeout: 20_000 });
     expect(devices.status, devices.stderr).toBe(0);
-    const audit = spawnSync(process.execPath, ["--no-warnings", main, "audit"], { env, encoding: "utf8", timeout: 20_000 });
+    const audit = spawnHubSync(["audit"], { env, encoding: "utf8", timeout: 20_000 });
     expect(audit.status, audit.stderr).toBe(0);
   });
 });

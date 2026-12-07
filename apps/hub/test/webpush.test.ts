@@ -4,7 +4,6 @@
 // the known push services are accepted; and the sender posts what RFC 8030 says. No real network: a local server.
 import { createDecipheriv, createECDH, hkdfSync } from "node:crypto";
 import { chmodSync, mkdtempSync, rmSync, statSync } from "node:fs";
-import { spawn } from "node:child_process";
 import { createServer, type IncomingHttpHeaders } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -12,15 +11,16 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { isPushContact, loadConfig } from "../src/config.ts";
 import { UNUSABLE_KEY, encryptPayload, isP256Point, isPushService, loadOrCreateVapid, pushSender, verifyVapidJwt } from "../src/adapters/webpush.ts";
+import { spawnHub } from "./cli-teardown.ts";
 import { testKeyring } from "./helpers/keyring.ts";
 
 // The hub command is waited for until it exits by itself: how long a cold start of the whole hub takes depends on the load
 // of the box (about 1 s idle, 10 to 30 s with the load average above 70), so no time is a pass criterion. The guard only ends
 // a command that never exits (a hub that began serving would not), with what it had printed.
 const HUB_EXIT_GUARD_MS = 120_000;
-function runToExit(main: string, command: string, env: NodeJS.ProcessEnv): Promise<{ status: number | null; stdout: string; stderr: string }> {
+function runToExit(command: string, env: NodeJS.ProcessEnv): Promise<{ status: number | null; stdout: string; stderr: string }> {
   return new Promise(resolve => {
-    const child = spawn(process.execPath, ["--no-warnings", main, command], { env, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawnHub([command], { env, stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (b: Buffer) => { stdout += b.toString(); });
@@ -134,14 +134,13 @@ describe("RFC 8292 VAPID", () => {
     }
   });
   it("the hub won't serve with such a contact: one sentence, exit 78, and the console commands still work (review L6)", async () => {
-    const main = join(import.meta.dirname, "../src/main.ts");
     const env = { ...process.env, MORNDO_HOME: dir, MORNDO_RECORD_KEYS: testKeyring(), MORNDO_TMUX_SOCKET: "morndo-test-none", MORNDO_PUSH_CONTACT: "mailto:me@box.local" };
     expect(loadConfig(env).pushContact).toBe("mailto:me@box.local");                    // reading the settings never throws for it
-    const serve = await runToExit(main, "serve", env);
+    const serve = await runToExit("serve", env);
     expect(serve.status, `serve printed: ${serve.stdout}${serve.stderr}`).toBe(78);                                                     // EX_CONFIG, as for a database from a newer hub
     expect(serve.stderr).toMatch(/MORNDO_PUSH_CONTACT.*https URL or a mailto address/s);
     expect(serve.stderr).not.toMatch(/\n\s+at /);                                       // a message, not a stack trace
-    const devices = await runToExit(main, "devices", env);
+    const devices = await runToExit("devices", env);
     expect(devices.status, devices.stderr).toBe(0);
   }, HUB_EXIT_GUARD_MS * 2 + 30_000);
   it("a key file someone else made is read, not replaced, and made private (review L8)", () => {

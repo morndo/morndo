@@ -2,7 +2,6 @@
 // journals the removal before it writes it, and every start applies the journal, so a database restored from an older
 // copy (an update's rollback, or a confirmed restore) does not make the person "invited" again, and their old link and
 // code pair nothing. The start here is the console's own: a child process over the data folder, as main.ts runs it.
-import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +10,7 @@ import { RevocationJournal } from "@morndo/service-kit";
 import type { Passkeys } from "../src/adapters/passkeys.ts";
 import { Store } from "../src/adapters/store.ts";
 import { AccessService } from "../src/application/access-service.ts";
+import { spawnHubSync } from "./cli-teardown.ts";
 import { testKeyring } from "./helpers/keyring.ts";
 
 let dir: string;
@@ -26,7 +26,7 @@ const fakePasskeys = (): Passkeys => ({
   verifyAuthentication: async () => ({ userVerified: true, newCounter: 2 }),
 });
 
-const console_ = (...args: string[]) => spawnSync(process.execPath, ["--no-warnings", join(import.meta.dirname, "../src/main.ts"), ...args], {
+const console_ = (...args: string[]) => spawnHubSync(args, {
   env: { PATH: process.env.PATH, HOME: join(dir, "home"), MORNDO_HOME: dir, MORNDO_RECORD_KEYS: testKeyring(), MORNDO_ORIGIN: "https://hub.example.test" },
   encoding: "utf8", timeout: 20_000,
 });

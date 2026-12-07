@@ -2,7 +2,6 @@
 // a real Unix socket, with a temporary HOME and no hub settings or database. Each command's output and exit code
 // (0 accepted, 3 not delivered in time, 4 given up, refused or uncertain, 69 the fleet unavailable, 2 bad arguments).
 // Synthetic panes only; never the owner's fleet socket.
-import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -13,11 +12,10 @@ import { LIMITS, type LaneEvent } from "@morndo/protocol";
 import { openKeyring } from "../src/adapters/record-keys.ts";
 import { Store } from "../src/adapters/store.ts";
 import { BoardService } from "../src/application/board-service.ts";
-import { localNode, memoryBackend, refusal, until, type FakeFleet, type MemoryBackend } from "./helpers/fake-fleet.ts";
 import { runLanes, type LanesIo } from "../src/console/lanes.ts";
-import { startFakeFleet } from "./helpers/fake-fleet.ts";
+import { spawnHub } from "./cli-teardown.ts";
+import { localNode, memoryBackend, refusal, startFakeFleet, until, type FakeFleet, type MemoryBackend } from "./helpers/fake-fleet.ts";
 
-const MAIN = join(import.meta.dirname, "../src/main.ts");
 let home: string;
 let fleet: FakeFleet;
 let backend: MemoryBackend;
@@ -39,7 +37,7 @@ type Ran = { code: number | null; out: string; err: string };
 function lanes(args: string[], o: { stdin?: string; env?: Record<string, string>; during?: () => Promise<void>; interruptWhen?: (out: string) => boolean; stopAfterMs?: number } = {}): Promise<Ran> {
   return new Promise((resolve, reject) => {
     const env: NodeJS.ProcessEnv = { PATH: process.env.PATH, HOME: home, MORNDO_FLEET_SOCKET: fleet.socketPath, ...o.env };
-    const child = spawn(process.execPath, ["--no-warnings", MAIN, "lanes", ...args], { env, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawnHub(["lanes", ...args], { env, stdio: ["pipe", "pipe", "pipe"] });
     let out = "", err = "";
     const stop = o.stopAfterMs === undefined ? undefined : setTimeout(() => child.kill("SIGINT"), o.stopAfterMs);
     child.stdout.on("data", (d: Buffer) => { out += d.toString(); if (o.interruptWhen?.(out)) child.kill("SIGINT"); });

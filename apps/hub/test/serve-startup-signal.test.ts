@@ -2,16 +2,16 @@
 // fleet files staging dir it made and exits 0, as it does when stopped while serving. The real hub as a child process on
 // port 0, a temporary home and its own TMPDIR, against the fake fleet on a real Unix socket. Never the owner's hub, fleet
 // or ports.
-import { spawn, type ChildProcess } from "node:child_process";
+import { type ChildProcess } from "node:child_process";
 import { createServer } from "node:net";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { spawnHub } from "./cli-teardown.ts";
 import { localNode, memoryBackend, startFakeFleet, until, type FakeFleet } from "./helpers/fake-fleet.ts";
 import { testKeyring } from "./helpers/keyring.ts";
 
-const MAIN = join(import.meta.dirname, "../src/main.ts");
 const staged = (scratch: string) => readdirSync(scratch).filter(n => n.startsWith("morndo-fleet-files-"));
 let dir: string;
 let scratch: string;                                    // the hub's TMPDIR, so nothing else's dirs are counted
@@ -39,7 +39,7 @@ function start(port = 0) {
   const e: NodeJS.ProcessEnv = { ...process.env, MORNDO_HOME: dir, MORNDO_RECORD_KEYS: testKeyring(), MORNDO_PORT: String(port), MORNDO_FLEET_SOCKET: fleet.socketPath, MORNDO_POLL_MS: "200", TMPDIR: scratch };
   delete e.MORNDO_PUSH_CONTACT;
   delete e.MORNDO_MANAGER_QUEUE;
-  const c = spawn(process.execPath, ["--no-warnings", MAIN, "serve"], { env: e, stdio: ["ignore", "pipe", "pipe"] });
+  const c = spawnHub(["serve"], { env: e, stdio: ["ignore", "pipe", "pipe"] });
   c.stdout?.on("data", (d: Buffer) => { out += d.toString(); });
   c.stderr?.on("data", (d: Buffer) => { out += d.toString(); });
   child = c;

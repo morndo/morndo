@@ -2,13 +2,13 @@
 // schema version lives in SQLite's user_version, pending migrations run in one transaction, and a database from a
 // newer hub is refused. Real SQLite files in a temp dir.
 import Database from "better-sqlite3";
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { DatabaseFromFuture, MIGRATIONS, migrate, type Migration } from "../src/adapters/migrations.ts";
 import { Store } from "../src/adapters/store.ts";
+import { spawnHubSync } from "./cli-teardown.ts";
 import { testKeyring } from "./helpers/keyring.ts";
 
 const dirs: string[] = [];
@@ -336,8 +336,7 @@ describe("numbered migrations (user_version)", { timeout: 30_000 }, () => {
     const db = new Database(join(dir, "morndo.db"));
     db.pragma(`user_version = ${LATEST + 1}`);
     db.close();
-    const main = join(import.meta.dirname, "../src/main.ts");
-    const r = spawnSync(process.execPath, ["--no-warnings", main, "devices"], { env: { ...process.env, MORNDO_HOME: dir, MORNDO_RECORD_KEYS: testKeyring() }, encoding: "utf8", timeout: 20_000 });
+    const r = spawnHubSync(["devices"], { env: { ...process.env, MORNDO_HOME: dir, MORNDO_RECORD_KEYS: testKeyring() }, encoding: "utf8", timeout: 20_000 });
     expect(r.status).toBe(78);                                         // EX_CONFIG: not a crash to restart into (review L5)
     expect(r.stderr).toMatch(new RegExp(`newer Morndo.*version ${LATEST + 1}.*up to ${LATEST}`, "s"));
     expect(r.stderr).not.toMatch(/\n\s+at /);                         // a message, not a stack trace
