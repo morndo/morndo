@@ -649,6 +649,14 @@ it("watches usage only while an owner feed is open", async () => {
   const path = "/api/cockpit/feed?after=999999";
   const memberFeed = await openFeed(rig.hub, path, member.cookie);
   const view = vi.spyOn(rig.hub.usage, "view");
+  // The hub stops watching when it sees the owner's connection close, which can be after this end has.
+  let watching = 0;
+  const subscribe = rig.hub.usage.subscribe.bind(rig.hub.usage);
+  vi.spyOn(rig.hub.usage, "subscribe").mockImplementation(listener => {
+    const stop = subscribe(listener);
+    watching += 1;
+    return () => { watching -= 1; return stop(); };
+  });
   const types = (feed: typeof memberFeed) => feed.messages.map(raw => (JSON.parse(raw) as { type: string }).type);
   try {
     await expect.poll(() => types(memberFeed)).toContain("feed.reset");
@@ -662,7 +670,9 @@ it("watches usage only while an owner feed is open", async () => {
       await rig.reading("main", [fiveHour(35)]);
       await expect.poll(() => types(ownerFeed)).toContain("usage.changed");
       expect(view).toHaveBeenCalled();
+      expect(watching).toBe(1);
       await new Promise<void>(resolve => { ownerFeed.ws.once("close", resolve); ownerFeed.ws.close(); });
+      await expect.poll(() => watching).toBe(0);
     } finally {
       ownerFeed.ws.terminate();
     }
@@ -684,7 +694,7 @@ it("watches usage only while an owner feed is open", async () => {
       resumed.ws.terminate();
     }
   } finally {
-    view.mockRestore();
+    vi.restoreAllMocks();
     memberFeed.ws.terminate();
   }
 });
