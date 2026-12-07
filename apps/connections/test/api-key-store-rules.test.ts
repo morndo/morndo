@@ -73,6 +73,19 @@ it("a key that would run on a browser login is refused, and nothing is stored", 
   } finally { home.close(); }
 });
 
+it.each([
+  ["three bytes", "abc"],
+  ["a newline in it", "sample-key\n-1234"],
+  ["a space among its last four", "sample-key-12 4"],
+  ["letters no header can carry at its end", "sample-key-1ü4"],
+])("text with %s is not a key, and nothing is stored", async (_label, text) => {
+  const home = open();
+  try {
+    expect(await home.receiveApiKey(fields("openai", ""), Buffer.from(text))).toEqual({ ok: false, words: "The transfer could not be read." });
+    expectNothingStored(home);
+  } finally { home.close(); }
+});
+
 // A lane names a pool or a connection by the same word, so `add` never gives a connection a pool's name.
 it.each([false, true])("a single key does not take the name of a pool (deleted: %s)", async deleted => {
   const home = open();

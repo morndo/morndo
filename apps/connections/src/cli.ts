@@ -174,8 +174,6 @@ function receiveInput(input: Uint8Array): { fields: ApiKeyFields; key: Uint8Arra
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const body = value as Record<string, unknown>;
   if (body.v !== 1 || typeof body.provider !== "string" || typeof body.pool !== "string") return null;
-  const key = input.subarray(end + 1);
-  if (key.length === 0 || key.includes(10)) return null;
   return {
     fields: {
       provider: body.provider,
@@ -184,7 +182,7 @@ function receiveInput(input: Uint8Array): { fields: ApiKeyFields; key: Uint8Arra
       termsBy: body.termsBy as string,
       cap: body.cap as number,
     },
-    key,
+    key: input.subarray(end + 1),
   };
 }
 
