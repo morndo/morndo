@@ -89,7 +89,7 @@ private struct AccountRow: View {
                     .font(Fonts.sans(Tokens.FontSize.fsUi, weight: 600))
                     .foregroundStyle(Palette.text)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Text(AccountWords.state(account.state))
+                Text(AccountWords.state(account))
                     .font(Fonts.sans(Tokens.FontSize.fsXs))
                     .foregroundStyle(stateColor)
             }

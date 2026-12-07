@@ -128,6 +128,10 @@ struct AddAccountSheet: View {
                 .padding(.horizontal, 12).frame(height: 38)
                 .background(RoundedRectangle(cornerRadius: Tokens.Radius.rMd).fill(Palette.field))
                 .accessibilityIdentifier("accounts.add.name")
+            Text("Names this login for lanes on \(node). Use 1\u{2013}31 lowercase letters, digits, dashes or underscores, starting with a letter or digit.")
+                .font(Fonts.sans(Tokens.FontSize.fsXs)).foregroundStyle(Palette.muted)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("accounts.add.nameHint")
         }
     }
 
