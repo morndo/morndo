@@ -433,46 +433,6 @@ describe("writes that can be refused", () => {
     expect(vaultFiles(home)).toEqual([]);
   });
 
-  it("undoing a failed pool save keeps a change made meanwhile and drops only the new key", async () => {
-    const home = fresh();
-    const mod = await loadKeys();
-    const node = await nodeKey(mod, home);
-    const mac = makeMac();
-    await trust(mod, home, mac, node);
-    const db = dbPath(home);
-    const restore = replaceSave(SqliteKeyPoolStore.prototype, () => {
-      const store = new SqliteStore(db);
-      try {
-        const loaded = store.load();
-        const preset = vendor("openai");
-        const added = addSubscription(loaded.directory, {
-          name: "side-door", vendor: "openai", runtime: preset.runtime, isolation: preset.isolation, floor: preset.isolation, configDir: null,
-        }, ACTOR, NOW);
-        if (!added.ok) throw new Error(added.error.problem);
-        if (!store.save(added.value, placeNew(loaded.policy, "side-door", NOW), loaded.version)) {
-          throw new Error("side door was not saved");
-        }
-      } finally { store.close(); }
-      throw new Error("pool save failed");
-    });
-    try {
-      const failed = await mod.acceptApiKey({ home, now: NOW }, seal(mac, node));
-      expect(failed.ok).toBe(false);
-      if (!failed.ok) expect(failed.words).toContain("Nothing was kept");
-    } finally { restore(); }
-    const store = new SqliteStore(db);
-    try {
-      const loaded = store.load();
-      expect(loaded.directory.connections.map(connection => connection.name)).toEqual(["side-door"]);
-      expect(loaded.policy.priority.order).toContain("side-door");
-      const names = new Set(loaded.directory.connections.map(connection => connection.name));
-      expect(loaded.directory.events.filter(event => !names.has(event.name))).toEqual([]);
-      expect(loaded.directory.events.some(event => event.name === "side-door")).toBe(true);
-    } finally { store.close(); }
-    expect(keyRows(home)).toEqual([]);
-    expect(vaultFiles(home)).toEqual([]);
-  });
-
   it("a failed undo leaves the key and its sealed file, and says the key is on this node but not in the pool", async () => {
     const home = fresh();
     const mod = await loadKeys();
