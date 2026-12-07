@@ -42,7 +42,7 @@ struct UsagePage: View {
             PageSectionHead(title: title, note: note)
             VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
                 ForEach(Array(accounts.enumerated()), id: \.offset) { _, account in
-                    UsageAccountRow(account: account)
+                    UsageAccountRow(account: account, now: usage.view?.at.date ?? .now)
                 }
             }
         }
@@ -53,6 +53,8 @@ struct UsagePage: View {
 /// One account (`.uacct`): its name, its lanes or Standing by, how close it is to a limit, then its meters.
 private struct UsageAccountRow: View {
     let account: Cockpit.UsageAccount
+    /// When the hub read these numbers. A reset is today's, or another day's, against that.
+    let now: Date
 
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.Space.sp2) {
@@ -73,7 +75,7 @@ private struct UsageAccountRow: View {
             if !account.meters.isEmpty {
                 HStack(alignment: .top, spacing: Tokens.Space.sp4) {
                     ForEach(Array(account.meters.enumerated()), id: \.offset) { index, meter in
-                        UsageMeterRow(meter: meter, index: index)
+                        UsageMeterRow(meter: meter, index: index, now: now)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
@@ -95,6 +97,7 @@ private struct UsageAccountRow: View {
 private struct UsageMeterRow: View {
     let meter: Cockpit.Meter
     let index: Int
+    let now: Date
 
     private var pressure: UsageWords.Pressure { UsageWords.pressure(meter.used) }
 
@@ -111,7 +114,7 @@ private struct UsageMeterRow: View {
                     .monospacedDigit()
             }
             UsageMeterBar(used: meter.used, color: UsageTone.bar(pressure))
-            if let reset = UsageWords.reset(meter) {
+            if let reset = UsageWords.reset(meter, now: now) {
                 Text(reset)
                     .font(Fonts.sans(Tokens.FontSize.fsXs))
                     .foregroundStyle(UsageTone.note(pressure))

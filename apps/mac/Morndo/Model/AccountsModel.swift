@@ -79,7 +79,8 @@ enum AccountWords {
             if let hint = trimmed(account.hint) { parts.append("\u{2026}\(hint)") }
         }
         if let email = trimmed(account.email) { parts.append(email) }
-        if let plan = trimmed(account.plan) { parts.append(plan) }
+        // The CLIs write a plan in lower case ("max", "plus").
+        if let plan = trimmed(account.plan) { parts.append(plan.prefix(1).uppercased() + plan.dropFirst()) }
         if let org = trimmed(account.org) { parts.append(org) }
         return parts.joined(separator: " \u{B7} ")
     }

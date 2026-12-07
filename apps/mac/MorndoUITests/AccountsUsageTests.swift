@@ -25,6 +25,8 @@ final class AccountsUsageTests: XCTestCase {
         let requests = child("usage.meter.0", in: cursor)
         waitExists(text("Requests this month", in: requests))
         waitText(text("312", in: requests), contains: "500")
+        // The month ends in December. The hour alone would read as today's.
+        waitText(child("usage.meter.reset", in: requests), contains: "resets 1 Dec")
 
         let key = child("usage.account.Anthropic API", in: keys)
         waitExists(text("Anthropic API", in: key))
