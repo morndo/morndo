@@ -149,7 +149,7 @@ export async function run(argv: readonly string[], env: NodeJS.ProcessEnv, io: I
   }
   if (parsed.cmd === "help") { io.stdout(HELP); return 0; }
   try {
-    if (parsed.cmd === "receive") return await receive(env, parsed, io);
+    if (parsed.cmd === "receive") return await receive(env, argv, io);
     if (parsed.cmd === "helper") return await helper(env, parsed, io);
     return await command(env, parsed, io);
   } catch (error) {
@@ -165,8 +165,7 @@ export async function run(argv: readonly string[], env: NodeJS.ProcessEnv, io: I
 const RECEIVE_UNREADABLE: ReceiveApiKeyAnswer = { ok: false, words: "The transfer could not be read." };
 const RECEIVE_KEPT: ReceiveApiKeyAnswer = { ok: false, words: "The key could not be stored. Nothing was kept." };
 
-function receiveInput(input: Uint8Array | undefined, parsed: Parsed): { fields: ApiKeyFields; key: Uint8Array } | null {
-  if (!input || parsed.positionals.length !== 0 || parsed.rest.length !== 0) return null;
+function receiveInput(input: Uint8Array): { fields: ApiKeyFields; key: Uint8Array } | null {
   const end = input.indexOf(10);
   if (end <= 0) return null;
   let value: unknown;
@@ -189,20 +188,24 @@ function receiveInput(input: Uint8Array | undefined, parsed: Parsed): { fields: 
   };
 }
 
-async function receive(env: NodeJS.ProcessEnv, parsed: Parsed, io: Io): Promise<number> {
-  const input = receiveInput(io.stdinBytes, parsed);
+// The whole input is on stdin, as bytes: the key is never text here. They are wiped whatever comes of it.
+async function receive(env: NodeJS.ProcessEnv, argv: readonly string[], io: Io): Promise<number> {
+  const bytes = io.stdinBytes ?? new Uint8Array();
   let answer: ReceiveApiKeyAnswer = RECEIVE_UNREADABLE;
-  if (input) {
-    let home: Opened | null = null;
-    try {
-      home = openHome(env);
-      answer = await home.receiveApiKey(input.fields, input.key);
-    } catch {
-      answer = RECEIVE_KEPT;
-    } finally {
-      home?.close();
+  try {
+    const input = argv.length === 1 ? receiveInput(bytes) : null;
+    if (input) {
+      let home: Opened | null = null;
+      try {
+        home = openHome(env);
+        answer = await home.receiveApiKey(input.fields, input.key);
+      } catch {
+        answer = RECEIVE_KEPT;
+      } finally {
+        home?.close();
+      }
     }
-  }
+  } finally { bytes.fill(0); }
   io.stdout(`${JSON.stringify(answer)}\n`);
   return 0;
 }
