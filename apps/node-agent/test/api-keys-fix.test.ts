@@ -185,30 +185,6 @@ async function trust(mod: KeyModule, home: string, mac: MacKeys, node: { fingerp
   expect(trusted.code).toBe(0);
 }
 
-function replaceSave(proto: object, next: () => boolean): () => void {
-  const previous = Object.getOwnPropertyDescriptor(proto, "save");
-  if (!previous) throw new Error("save is missing");
-  Object.defineProperty(proto, "save", { ...previous, value: next });
-  return () => { Object.defineProperty(proto, "save", previous); };
-}
-
-// The first directory save is the one that records the key. A later one is the undo.
-function failSaveAfter(proto: object, keep: number): () => void {
-  const previous = Object.getOwnPropertyDescriptor(proto, "save");
-  if (!previous || typeof previous.value !== "function") throw new Error("save is missing");
-  const original = previous.value as (this: unknown, ...args: unknown[]) => boolean;
-  let seen = 0;
-  Object.defineProperty(proto, "save", {
-    ...previous,
-    value(this: unknown, ...args: unknown[]) {
-      seen += 1;
-      if (seen > keep) throw new Error("database is locked");
-      return original.apply(this, args);
-    },
-  });
-  return () => { Object.defineProperty(proto, "save", previous); };
-}
-
 function saveDirectory(home: string, directory: ReturnType<SqliteStore["load"]>["directory"], policy: ReturnType<SqliteStore["load"]>["policy"], version: number): void {
   const store = new SqliteStore(dbPath(home));
   try {
