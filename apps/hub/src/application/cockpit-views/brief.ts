@@ -42,10 +42,12 @@ export type BriefTopicFact = {
   id: string;
   name: string;
   state: "ok" | "warn" | "bad" | "idle";
-  /** The topic's latest history line, as the history page words it, or "" when the reader has none. */
+  /** The health word the topic page and sidebar show. */
   verdict: string;
   /** The newest history line or lane change, for ordering topics that share a state. */
   activityAt: number;
+  /** Whether this reader may see the topic's lanes; its health still comes from them. */
+  lanesVisible: boolean;
   lanes: BriefLaneFact[];
   lines: BriefLineFact[];
 };
@@ -93,7 +95,7 @@ function topicsOf(topics: readonly BriefTopicFact[]): BriefTopic[] {
     name: topic.name,
     state: topic.state,
     verdict: topic.verdict,
-    progress: progressOf(topic.lanes),
+    progress: topic.lanesVisible ? progressOf(topic.lanes) : "",
     spend: NO_SPEND,
   }));
 }
@@ -108,6 +110,7 @@ function byTopic(a: BriefTopicFact, b: BriefTopicFact): number {
 }
 
 function progressOf(lanes: readonly BriefLaneFact[]): string {
+  if (lanes.length === 0) return "No lanes";
   const working = lanes.filter(lane => lane.state === "ok").length;
   const word = lanes.length === 1 ? "lane" : "lanes";
   return `${lanes.length} ${word}, ${working} at work`;
@@ -181,7 +184,8 @@ function overnightOf(office: BriefFacts, asks: readonly EscalationView[], cut: n
     const laneId = laneOf(ask);
     const topic = laneId === null ? null : office.laneTopic(laneId);
     const label = ask.decision?.choice.kind === "option" ? ask.decision.choice.label : null;
-    const text = label ? `Answered: ${label}.` : "Answered.";
+    const title = ask.title.endsWith(".") ? ask.title.slice(0, -1) : ask.title;
+    const text = label ? `Answered “${title}”: ${label}.` : `Answered “${title}”.`;
     rows.push({ at, row: overnightRow(rowId("answered", ask.id, at), at, text, laneId, topic?.id ?? null, topic?.name ?? "") });
   }
   rows.sort((a, b) => b.at - a.at);

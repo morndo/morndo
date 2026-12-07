@@ -2,7 +2,7 @@ import type { BriefView, CommandResult, LaneView, SessionState, TopicView } from
 import { afterEach, expect, it } from "vitest";
 import { ObservationService } from "../src/application/observation-service.ts";
 import { expectContract, signedCookie } from "./helpers/cockpit.ts";
-import { fileLane, history } from "./helpers/lane-records.ts";
+import { fileLane } from "./helpers/lane-records.ts";
 import { get, openTopic, send, type Owner } from "./helpers/prefs.ts";
 import { addPerson } from "./helpers/rights.ts";
 import { fakeSessionFleet } from "./helpers/session-fleet.ts";
@@ -20,10 +20,10 @@ afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close();
 });
 
-function coverAsk(at: number) {
+function coverAsk(at: number, question = COVER_QUESTION) {
   return {
     actionId: "sample-cover-choice", kind: "question", toolName: "AskUserQuestion", requestedAt: new Date(at).toISOString(),
-    questions: [{ question: COVER_QUESTION, options: [{ label: "Use blue" }] }],
+    questions: [{ question, options: [{ label: "Use blue" }] }],
   };
 }
 
@@ -70,7 +70,7 @@ async function topic(who: Owner, id: string) {
   return expectContract<TopicView>("TopicView", status, body);
 }
 
-it("the brief lists the reader's topics with their state, lanes in words and latest line", async () => {
+it("the brief lists the reader's topics with their state, lanes in words and health word", async () => {
   const s = await start();
   await openTopic(s.owner, "Sample docs", "dev");
   await s.file(DOCS, "Review the sample docs", "waiting");
@@ -80,17 +80,15 @@ it("the brief lists the reader's topics with their state, lanes in words and lat
   s.advance(MINUTE);
   await s.file(LAUNCH, "Check the sample labels", "idle");
 
-  expect((await topic(s.owner, DOCS)).health?.state).toBe("warn");
-  expect((await topic(s.owner, LAUNCH)).health?.state).toBe("ok");
-  const docs = (await history(s.owner, DOCS)).events[0];
-  const launch = (await history(s.owner, LAUNCH)).events[0];
-  expect(docs?.text).toBe("Filed Review the sample docs.");
-  expect(launch?.text).toBe("Filed Check the sample labels.");
+  const docs = (await topic(s.owner, DOCS)).health;
+  const launch = (await topic(s.owner, LAUNCH)).health;
+  expect(docs?.state).toBe("warn");
+  expect(launch?.state).toBe("ok");
 
   const spend = { amountMinor: 0, currency: "EUR" };
   expect((await brief(s.owner)).topics, "brief topics in health order").toEqual([
-    { id: DOCS, name: "Sample docs", state: "warn", progress: "1 lane, 0 at work", verdict: docs!.text, spend },
-    { id: LAUNCH, name: "Sample launch", state: "ok", progress: "2 lanes, 1 at work", verdict: launch!.text, spend },
+    { id: DOCS, name: "Sample docs", state: "warn", progress: "1 lane, 0 at work", verdict: docs!.word, spend },
+    { id: LAUNCH, name: "Sample launch", state: "ok", progress: "2 lanes, 1 at work", verdict: launch!.word, spend },
   ]);
 });
 
@@ -169,13 +167,54 @@ it("overnight lists what happened since 18:00 in the office's zone, newest first
   const view = await brief(s.owner);
   expect(view.overnight, "brief overnight rows since 18:00 in Berlin").toMatchObject([
     { laneId: closing, text: expect.stringMatching(/closed/i), undoable: false },
-    { laneId: closing, text: expect.stringMatching(/answer|use blue/i), undoable: false },
+    { laneId: closing, text: `Answered “${COVER_QUESTION}”: Use blue.`, undoable: false },
     { laneId: finished.laneId, text: expect.stringMatching(/finished|completed/i), undoable: false },
     { laneId: finished.laneId, text: expect.stringMatching(/filed/i), undoable: false },
   ]);
   expect(view.overnight.map(row => Date.parse(row.at))).toEqual([closedAt, answeredAt, finishedAt, filedAt]);
   expect(Date.parse(view.overnightSinceAt)).toBe(BERLIN_CUT);
   expect(Date.parse(previous.overnightSinceAt)).toBe(BERLIN_CUT);
+});
+
+it("an answer in the owner's own words names the question and never the words", async () => {
+  const s = await start(BERLIN_CUT - MINUTE);
+  s.owner.hub.store.saveSetting("time_zone", "Europe/Berlin");
+  await openTopic(s.owner, "Sample launch", "dev");
+  await s.file(LAUNCH, "Check the sample proof", "waiting", [coverAsk(s.now(), "Choose the cover for the sample print run.")]);
+  s.owner.hub.escalations.poll();
+  const previous = await brief(s.owner);
+  const words = "Print the alternate sample cover.";
+
+  s.advance(2 * MINUTE);
+  const answer = await send(s.owner, {
+    type: "decision.change", decisionId: previous.decisions[0]!.id, text: words,
+  });
+  expect(expectContract<CommandResult>("CommandResult", answer.status, answer.body).ok).toBe(true);
+
+  const view = await brief(s.owner);
+  expect(view.overnight).toHaveLength(1);
+  expect(view.overnight[0]!.text).toBe("Answered “Choose the cover for the sample print run”.");
+  expect(view.overnight[0]!.text).not.toContain(words);
+});
+
+it("a topic without lanes says so, and a reader who may not see its lanes gets no count", async () => {
+  const s = await start();
+  await openTopic(s.owner, "Sample empty", "dev");
+  await openTopic(s.owner, "Sample docs", "dev");
+  await s.file(DOCS, "Review the sample docs", "waiting");
+
+  const ownerTopics = (await brief(s.owner)).topics;
+  expect(ownerTopics.find(topic => topic.id === "sample-empty")?.progress).toBe("No lanes");
+  expect(ownerTopics.find(topic => topic.id === DOCS)?.progress).toBe("1 lane, 0 at work");
+
+  const cookie = await addPerson(s.owner.hub, {
+    id: "p-0123456789ab", name: "Mina Example", email: "mina@example.test", state: "active", grants: { [DOCS]: "view" },
+  });
+  const member = { hub: s.owner.hub, cookie };
+  expect((await topic(member, DOCS)).viewer.role).toBe("view");
+  expect((await brief(member)).topics).toEqual([
+    expect.objectContaining({ id: DOCS, verdict: "Needs you", progress: "" }),
+  ]);
 });
 
 it("a quiet office has no burns and nothing overnight", async () => {

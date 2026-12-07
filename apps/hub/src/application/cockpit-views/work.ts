@@ -139,7 +139,8 @@ export function workViews(input: {
         let activityAt = latest ? Date.parse(latest.at) : 0;
         for (const lane of lanes) if (lane.changedAt > activityAt) activityAt = lane.changedAt;
         return [{
-          id: view.id, name: view.name, state: view.health?.state ?? "idle", verdict: latest?.text ?? "", activityAt, lanes, lines,
+          id: view.id, name: view.name, state: view.health?.state ?? "idle", verdict: view.health?.word ?? "Idle", activityAt,
+          lanesVisible: view.viewer.role !== "view", lanes, lines,
         }];
       });
       const visible = new Set(topics.map(item => item.id));
