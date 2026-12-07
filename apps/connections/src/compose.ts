@@ -25,7 +25,7 @@ import { RunSpend } from "./adapters/spend.ts";
 import { SqliteKeyPoolStore } from "./adapters/key-pool-store-sqlite.ts";
 import { SqlitePoolStore } from "./adapters/pool-store-sqlite.ts";
 import { SqliteStore } from "./adapters/store-sqlite.ts";
-import { AgeVault } from "./adapters/vault-age.ts";
+import { AgeVault, discardApiKey, sealApiKey } from "./adapters/vault-age.ts";
 import { readUsage } from "./adapters/usage-file.ts";
 import { FileVault } from "./adapters/vault-file.ts";
 import { SecretMaterial } from "./adapters/secret-material.ts";
@@ -34,6 +34,10 @@ import { NodeKeys, ONLY_EXISTING_KEYS, homeRecords } from "./adapters/node-keys.
 import { SecretIndexWriter, secretIndexPath } from "./adapters/secret-index-writer.ts";
 import { SqliteSecrets } from "./adapters/secrets-sqlite.ts";
 import { SecretsService } from "./application/secrets-service.ts";
+import {
+  receiveApiKey, type ApiKeyFields, type ReceiveApiKeyAnswer,
+} from "./application/receive-api-key.ts";
+import { fingerprintOf } from "./adapters/secret-ref.ts";
 
 export class SwitchRuntime implements Runtime {
   current: Runtime;
@@ -74,6 +78,7 @@ export type Opened = {
   close(): void;
   seal(ref: string, text: string): Promise<void>;
   open(ref: string): Promise<string>;
+  receiveApiKey(fields: ApiKeyFields, key: Uint8Array): Promise<ReceiveApiKeyAnswer>;
 };
 
 export function catalogPath(env: NodeJS.ProcessEnv): string {
@@ -131,6 +136,18 @@ export function openHome(env: NodeJS.ProcessEnv): Opened {
     close: () => { store.close(); poolStore.close(); keyPoolStore.close(); },
     seal: async (ref, text) => { await vault.seal(ref, new SecretMaterial(new TextEncoder().encode(text))); },
     open: async ref => new TextDecoder().decode((await vault.open(ref)).bytes()),
+    receiveApiKey: (fields, key) => receiveApiKey({
+      clock, catalog, store, pools: keyPoolStore,
+      ids: {
+        ref: () => `k${randomBytes(8).toString("hex")}`,
+        pooledName: () => `k${randomBytes(6).toString("hex")}`,
+      },
+      keys: {
+        fingerprint: fingerprintOf,
+        seal: (ref, bytes) => sealApiKey(dir, ref, bytes),
+        discard: ref => discardApiKey(dir, ref),
+      },
+    }, fields, key),
   };
 }
 

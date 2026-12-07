@@ -6,6 +6,7 @@ import { effectiveIsolation, engineText, findConnection, spentOf, type Actor, ty
 import { NarrowCommand, PriorityCommand, RevokeCommand, RoleCommand, type VendorPreset } from "@morndo/protocol";
 import { findPreset as presetOf, firstPartyHost, floorOf } from "./application/catalog.ts";
 import { loginKeyRefused } from "./application/login-key.ts";
+import type { ApiKeyFields, ReceiveApiKeyAnswer } from "./application/receive-api-key.ts";
 import { LOGIN_KEY_REFUSAL } from "./login-refusal.ts";
 import { openHome, type Opened } from "./compose.ts";
 import { fetchModelIds, launchChoice, markableModel, modelMissing, sameModel, smallModel, wantedModel } from "./adapters/models.ts";
@@ -46,7 +47,15 @@ const USAGE_WORDS = new Set(["missing argument", "isolation"]);
 
 // `gone`: aborted when the reader of stdout or stderr has closed its end (reader-gone.ts); a run then stops its turn.
 // `tty`: the command runs at an interactive terminal (stdin and stdout), which only pin-claude asks for.
-export type Io = { stdout: (text: string) => void; stderr: (text: string) => void; stdin?: string; gone?: AbortSignal; tty?: boolean; fetch?: Fetch };
+export type Io = {
+  stdout: (text: string) => void;
+  stderr: (text: string) => void;
+  stdin?: string;
+  stdinBytes?: Uint8Array;
+  gone?: AbortSignal;
+  tty?: boolean;
+  fetch?: Fetch;
+};
 
 export type Parsed = { cmd: string; positionals: string[]; rest: string[]; get(name: string): string | undefined; all(name: string): string[] };
 
@@ -65,6 +74,10 @@ morndo-keys pool exec --runtime codex [--lane L] [--account A] -- exec … <prom
   A reader that is gone is noticed only when the bin writes to it. An agent that prints once at the end (claude with
   --output-format json) or goes quiet is not stopped before its next output, so its turn can be paid for in full: Node 24 has
   no way to see a pipe's reader close without a write. Use a streaming output format where this matters.
+
+morndo-keys receive
+  Receive an API key from the node agent. Stdin is one JSON header line followed by the raw key bytes;
+  stdout is one JSON answer line. The key is never an argument, an environment value or output.
 
 morndo-keys lease --connection <name> [--lane L] [--role R] [--workspace DIR] [--isolation none|rules|os]
   lease prints a key connection's key on stdout and nothing else, so it can be an apiKeyHelper: Claude Code runs the
@@ -136,6 +149,7 @@ export async function run(argv: readonly string[], env: NodeJS.ProcessEnv, io: I
   }
   if (parsed.cmd === "help") { io.stdout(HELP); return 0; }
   try {
+    if (parsed.cmd === "receive") return await receive(env, parsed, io);
     if (parsed.cmd === "helper") return await helper(env, parsed, io);
     return await command(env, parsed, io);
   } catch (error) {
@@ -146,6 +160,51 @@ export async function run(argv: readonly string[], env: NodeJS.ProcessEnv, io: I
     io.stderr(parsed.cmd === "lease" ? `${error instanceof Error && USAGE_WORDS.has(error.message) ? error.message : "failed"}\n` : error instanceof Error ? error.message : "failed");
     return error instanceof FileRefused ? 70 : error instanceof DatabaseFromFuture ? 78 : 1;
   }
+}
+
+const RECEIVE_UNREADABLE: ReceiveApiKeyAnswer = { ok: false, words: "The transfer could not be read." };
+const RECEIVE_KEPT: ReceiveApiKeyAnswer = { ok: false, words: "The key could not be stored. Nothing was kept." };
+
+function receiveInput(input: Uint8Array | undefined, parsed: Parsed): { fields: ApiKeyFields; key: Uint8Array } | null {
+  if (!input || parsed.positionals.length !== 0 || parsed.rest.length !== 0) return null;
+  const end = input.indexOf(10);
+  if (end <= 0) return null;
+  let value: unknown;
+  try { value = JSON.parse(new TextDecoder("utf8", { fatal: true }).decode(input.subarray(0, end))); }
+  catch { return null; }
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const body = value as Record<string, unknown>;
+  if (body.v !== 1 || typeof body.provider !== "string" || typeof body.pool !== "string") return null;
+  const key = input.subarray(end + 1);
+  if (key.length === 0 || key.includes(10)) return null;
+  return {
+    fields: {
+      provider: body.provider,
+      pool: body.pool,
+      termsRevision: body.termsRevision as string,
+      termsBy: body.termsBy as string,
+      cap: body.cap as number,
+    },
+    key,
+  };
+}
+
+async function receive(env: NodeJS.ProcessEnv, parsed: Parsed, io: Io): Promise<number> {
+  const input = receiveInput(io.stdinBytes, parsed);
+  let answer: ReceiveApiKeyAnswer = RECEIVE_UNREADABLE;
+  if (input) {
+    let home: Opened | null = null;
+    try {
+      home = openHome(env);
+      answer = await home.receiveApiKey(input.fields, input.key);
+    } catch {
+      answer = RECEIVE_KEPT;
+    } finally {
+      home?.close();
+    }
+  }
+  io.stdout(`${JSON.stringify(answer)}\n`);
+  return 0;
 }
 
 async function command(env: NodeJS.ProcessEnv, parsed: Parsed, io: Io): Promise<number> {

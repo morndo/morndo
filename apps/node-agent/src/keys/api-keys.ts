@@ -3,18 +3,10 @@
 // the connections vault, to its hybrid identity only, so the vault's X25519 identity is left for every
 // other secret. Plaintext is zeroed. It is never put in a log or an error.
 import { randomBytes, timingSafeEqual, verify, createPublicKey } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import {
-  CONNECTION_NAME, acknowledge, acknowledgeKeyPoolTerms, addKey, createKeyPool, findConnection, isKey, joinKeyPool, placeNew,
-  type Actor, type Directory, type Isolation, type KeyPool, type Policy,
-} from "@morndo/domain";
-import { parseKeyPoolCatalog, parseVendorCatalog, type VendorPreset } from "@morndo/protocol";
-import { discardApiKey, sealApiKey } from "../../../connections/src/adapters/vault-age.ts";
-import { fingerprintOf } from "../../../connections/src/adapters/secret-ref.ts";
+import { spawn, type ChildProcessWithoutNullStreams, type SpawnOptionsWithStdioTuple } from "node:child_process";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { readPrivate, writeNew, writePrivate } from "@morndo/service-kit";
-import { SqliteKeyPoolStore } from "../../../connections/src/adapters/key-pool-store-sqlite.ts";
-import { SqliteStore } from "../../../connections/src/adapters/store-sqlite.ts";
 import { ConfigError, loadConfig } from "../config.ts";
 import type { Logger } from "../log.ts";
 import { agentPaths } from "../paths.ts";
@@ -29,16 +21,30 @@ const MAX_AHEAD_MS = 5 * 60 * 1000 + SKEW_MS;
 const PENDING_TTL_MS = 24 * 60 * 60 * 1000;
 const PENDING_CAP = 16;
 const KEPT = "The key could not be stored. Nothing was kept.";
+const UNCERTAIN = "This node could not confirm the key was stored. Check its accounts before sending it again.";
+const CONNECTIONS_PROGRAM = join(import.meta.dirname, "../../../connections/src/main.ts");
+// The fleet client's default keys.accept limit is 5 seconds; leave two for its answer and the hub.
+const CONNECTIONS_TIMEOUT_MS = 3000;
 const SEEN_FILE = "api-key-transfers.json";
 const MACS_FILE = "macs.json";
 const MACS_UNREAD = `The Mac record ${MACS_FILE} could not be read. Nothing was changed.`;
 const FINGERPRINT = /^[0-9a-f]{8}( [0-9a-f]{8}){4}$/;
 const SPKI_MLDSA = Buffer.from("308207b2300b0609608648016503040312038207a100", "hex");
 const SPKI_P256 = Buffer.from("3059301306072a8648ce3d020106082a8648ce3d030107034200", "hex");
-const ACTOR: Actor = { kind: "principal", command: "morndo-node keys" };
 
 export type Versions = { node: string; openssl: string };
-export type KeysIo = { home: string; now?: number; versions?: Versions; log?: Logger };
+export type SpawnConnections = (
+  file: string,
+  args: readonly string[],
+  options: SpawnOptionsWithStdioTuple<"pipe", "pipe", "pipe">,
+) => ChildProcessWithoutNullStreams;
+export type KeysIo = {
+  home: string;
+  now?: number;
+  versions?: Versions;
+  log?: Logger;
+  spawnConnections?: SpawnConnections;
+};
 export type SealedTransfer = {
   enc: string; ciphertext: string; context: string;
   mldsaPublic: string; p256Public: string; mldsaSignature: string; p256Signature: string;
@@ -56,15 +62,6 @@ type Context = {
   id: Buffer; nodeId: string; provider: string; pool: string;
   nodeFingerprint: string; macFingerprint: string; expiry: number;
 };
-type Opened = {
-  key: Buffer; ref: string; lastFour: string; provider: string; pool: string;
-  termsBy: string; cap: number;
-};
-type Prepared = {
-  directory: Directory; policy: Policy; version: number; addedName: string;
-  pool: KeyPool | null; poolVersion: number;
-};
-
 const refuse = (words: string): Refused => ({ ok: false, words });
 const owner = (): number => process.getuid?.() ?? -1;
 const clock = (io: KeysIo): number => io.now !== undefined && Number.isFinite(io.now) ? io.now : Date.now();
@@ -334,34 +331,6 @@ function parseContext(bytes: Buffer): Context | null {
   return { id, nodeId, provider, pool, nodeFingerprint, macFingerprint, expiry };
 }
 
-function vendorsPath(): string {
-  return process.env.MORNDO_CATALOG ?? join(import.meta.dirname, "../../../../packages/protocol/catalog/vendors.json");
-}
-
-function vendorOf(id: string): VendorPreset | null {
-  let parsed: VendorPreset[] | null;
-  try { parsed = parseVendorCatalog(JSON.parse(readFileSync(vendorsPath(), "utf8"))); }
-  catch { return null; }
-  return parsed?.find(row => row.id === id) ?? null;
-}
-
-// A provider with a key pool uses that pool's revision. One without uses the vendor's. A transfer
-// for any other revision is refused, and an existing pool is never given a new revision.
-function catalogRevision(provider: string): string | null {
-  const preset = vendorOf(provider);
-  if (!preset || preset.terms.revision === "unknown" || preset.terms.revision.trim() === "") return null;
-  const poolsPath = join(dirname(vendorsPath()), "key-pools.json");
-  if (!existsSync(poolsPath)) return preset.terms.revision;
-  try {
-    const parsed = parseKeyPoolCatalog(JSON.parse(readFileSync(poolsPath, "utf8")));
-    if (!parsed) return null;
-    const pool = parsed.find(row => row.vendor === provider);
-    return pool ? pool.termsRevision : preset.terms.revision;
-  } catch {
-    return null;
-  }
-}
-
 function readPlain(plain: Buffer): Refused | { ok: true; key: Buffer; lastFour: string; termsRevision: string; termsBy: string; cap: number } {
   let text: string;
   try { text = new TextDecoder("utf8", { fatal: true }).decode(plain); }
@@ -383,187 +352,6 @@ function readPlain(plain: Buffer): Refused | { ok: true; key: Buffer; lastFour: 
   const lastFour = keyText.slice(-4);
   if (!/^[!-~]{4}$/.test(lastFour)) return refuse("The transfer could not be read.");
   return { ok: true, key: Buffer.from(keyText, "utf8"), lastFour, termsRevision, termsBy: termsBy.trim(), cap };
-}
-
-function isRefused(value: Refused | Prepared): value is Refused {
-  return "ok" in value && value.ok === false;
-}
-
-const NAME_TAIL = /^[a-z0-9]{4}$/;
-
-function pooledName(taken: Set<string>, pool: string): string {
-  let name = "";
-  do { name = `k${randomBytes(6).toString("hex")}`; } while (taken.has(name) || name === pool);
-  return name;
-}
-
-// A single key is listed under its own connection name. That name is the provider and the last four
-// when those fit the connection name rule, with a number added when the name is taken. A last four
-// that does not fit the rule falls back to the provider and a number.
-function singleKeyName(provider: string, lastFour: string, pool: string, taken: Set<string>): string {
-  const stem = NAME_TAIL.test(lastFour) && CONNECTION_NAME.test(provider) ? `${provider}-${lastFour}` : "";
-  if (stem !== "" && !taken.has(stem) && stem !== pool) return stem;
-  const prefix = stem !== "" ? stem : provider;
-  for (let n = 2; n < 1000; n++) {
-    const name = `${prefix}-${n}`;
-    if (CONNECTION_NAME.test(name) && !taken.has(name) && name !== pool) return name;
-  }
-  return pooledName(taken, pool);
-}
-
-// Every check that can refuse, against the directory as it is, before any of it is written.
-function prepareStore(home: string, opened: Opened, now: number, revision: string): Refused | Prepared {
-  const preset = vendorOf(opened.provider);
-  const runtime = preset?.runtimes[0]?.runtime;
-  if (!preset || !runtime) return refuse("This provider is not in the catalog.");
-  if (opened.pool !== "" && !CONNECTION_NAME.test(opened.pool)) return refuse("The pool name is not one this node can record.");
-  const isolation: Isolation = preset.isolation ?? "none";
-  const db = join(connectionsDir(home), "connections.db");
-  const store = new SqliteStore(db);
-  const pools = new SqliteKeyPoolStore(db);
-  try {
-    const loaded = store.load();
-    const names = pools.names();
-    if (opened.pool !== "" && (loaded.directory.connections.some(connection => connection.name === opened.pool) || names.deleted.includes(opened.pool))) {
-      return refuse("That name is already a connection on this node. Nothing was stored.");
-    }
-    const fingerprint = fingerprintOf(opened.key);
-    if (loaded.directory.connections.some(connection => isKey(connection) && connection.fingerprint === fingerprint)) {
-      return refuse(`This key is already on this node (…${opened.lastFour}). Nothing was changed.`);
-    }
-    const taken = new Set(loaded.directory.connections.map(connection => connection.name));
-    const name = opened.pool === ""
-      ? singleKeyName(opened.provider, opened.lastFour, opened.pool, taken)
-      : pooledName(taken, opened.pool);
-    const added = addKey(loaded.directory, {
-      name, vendor: opened.provider, runtime, isolation, floor: isolation,
-      ref: opened.ref, fingerprint, billing: "metered",
-      budget: { kind: "capped", amount: opened.cap }, expiry: null,
-    }, ACTOR, now);
-    if (!added.ok) return refuse(KEPT);
-    const acked = acknowledge(added.value, name, preset.terms.revision, opened.termsBy, ACTOR, now);
-    if (!acked.ok) return refuse(KEPT);
-    const directory: Directory = {
-      ...acked.value,
-      connections: acked.value.connections.map(connection => connection.name === name ? Object.assign({}, connection, { ownAccount: true }) : connection),
-    };
-    let pool: KeyPool | null = null;
-    let poolVersion = 0;
-    if (opened.pool !== "") {
-      const existing = pools.load(opened.pool);
-      if (!existing.pool) {
-        const created = createKeyPool(
-          { name: opened.pool, runtime, vendor: opened.provider },
-          { connections: directory.connections.map(connection => connection.name), pools: [...names.live], deleted: [...names.deleted] },
-          ACTOR, now,
-        );
-        if (!created.ok) return refuse(KEPT);
-        const termed = acknowledgeKeyPoolTerms(created.value, revision, opened.termsBy, ACTOR, now);
-        if (!termed.ok) return refuse(KEPT);
-        pool = termed.value;
-      } else {
-        pool = existing.pool;
-        poolVersion = existing.version;
-        if (pool.terms && pool.terms.revision !== revision) return refuse("The terms changed. Open the sheet on the Mac again.");
-        if (!pool.terms) {
-          const termed = acknowledgeKeyPoolTerms(pool, revision, opened.termsBy, ACTOR, now);
-          if (!termed.ok) return refuse(KEPT);
-          pool = termed.value;
-        }
-      }
-      const member = findConnection(directory, name);
-      if (!member || !isKey(member)) return refuse(KEPT);
-      const joined = joinKeyPool(pool, member, { elsewhere: [] }, null, true, ACTOR, now);
-      if (!joined.ok) return refuse(KEPT);
-      pool = joined.value;
-    }
-    return {
-      directory, policy: placeNew(loaded.policy, name, now), version: loaded.version,
-      addedName: name, pool, poolVersion,
-    };
-  } finally {
-    store.close();
-    pools.close();
-  }
-}
-
-// Take this transfer's key out of the directory as it is now: the connection, its place in the order,
-// and the events this transfer added. A connection written after the save stays. True when the row is gone.
-function dropAddedKey(db: string, name: string): boolean {
-  const store = new SqliteStore(db);
-  try {
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const current = store.load();
-      const directory: Directory = {
-        ...current.directory,
-        connections: current.directory.connections.filter(connection => connection.name !== name),
-        events: current.directory.events.filter(event => event.name !== name),
-      };
-      const order = current.policy.priority.order.filter(item => item !== name);
-      const unchanged = directory.connections.length === current.directory.connections.length
-        && directory.events.length === current.directory.events.length
-        && order.length === current.policy.priority.order.length;
-      if (unchanged) return true;
-      const policy: Policy = {
-        ...current.policy,
-        priority: { ...current.policy.priority, order },
-      };
-      if (store.save(directory, policy, current.version)) return true;
-    }
-    const left = store.load();
-    return !left.directory.connections.some(connection => connection.name === name);
-  } finally { store.close(); }
-}
-
-// The sealed file goes only once the row is gone. When the undo cannot remove the row, the file stays
-// with it, so the key keeps working, and the words name that key.
-function giveUp(dir: string, db: string, ref: string, name: string | null): Refused {
-  if (name === null) {
-    discardApiKey(dir, ref);
-    return refuse(KEPT);
-  }
-  let removed = false;
-  try { removed = dropAddedKey(db, name); }
-  catch { removed = false; }
-  if (!removed) return refuse(`The key is on this node as ${name}, but it is not in the pool.`);
-  discardApiKey(dir, ref);
-  return refuse(KEPT);
-}
-
-async function commitKey(home: string, opened: Opened, prepared: Prepared): Promise<Refused | { ok: true }> {
-  const dir = connectionsDir(home);
-  try {
-    await sealApiKey(dir, opened.ref, opened.key);
-  } catch {
-    return refuse(KEPT);
-  }
-  const db = join(dir, "connections.db");
-  let directorySaved = false;
-  try {
-    const store = new SqliteStore(db);
-    try {
-      directorySaved = store.save(prepared.directory, prepared.policy, prepared.version);
-    } finally { store.close(); }
-  } catch {
-    discardApiKey(dir, opened.ref);
-    return refuse(KEPT);
-  }
-  if (!directorySaved) {
-    discardApiKey(dir, opened.ref);
-    return refuse(KEPT);
-  }
-  if (!prepared.pool) return { ok: true };
-  let poolSaved = false;
-  try {
-    const pools = new SqliteKeyPoolStore(db);
-    try {
-      poolSaved = pools.save(prepared.pool, prepared.poolVersion);
-    } finally { pools.close(); }
-  } catch {
-    poolSaved = false;
-  }
-  if (!poolSaved) return giveUp(dir, db, opened.ref, prepared.addedName);
-  return { ok: true };
 }
 
 function untrusted(fingerprint: string): string {
