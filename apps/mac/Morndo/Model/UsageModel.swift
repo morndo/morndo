@@ -34,21 +34,18 @@ enum UsageWords {
         return "Only accounts you added \u{B7} \(time)"
     }
 
-    /// No lanes means the account is standing by. A count is "1 lane" or "6 lanes".
+    /// An account without lanes is standing by, unless it is at its limit: it cannot take one then. A count is "1 lane" or "6 lanes".
     static func lanes(_ account: Cockpit.UsageAccount) -> String {
-        switch account.lanes {
-        case 0: "Standing by"
-        case 1: "1 lane"
-        default: "\(account.lanes) lanes"
-        }
+        account.lanes == 0 && account.state != .limit ? "Standing by" : AccountWords.lanes(account.lanes)
     }
 
-    /// Close when the account is near its limit, "Limit reached" when it is there. Standing by is already the lane
-    /// line when nothing is running, so it is not repeated. A state this reader does not know is the hub's own word.
+    /// Near or at its limit, when none of its meters says so: the hub can know that a plan is out of usage without a window that
+    /// shows it. Standing by is already the lane line when nothing is running, so it is not repeated. A state this reader does
+    /// not know is the hub's own word.
     static func state(_ account: Cockpit.UsageAccount) -> String? {
         switch account.state {
-        case .near: return "Close"
-        case .limit: return "Limit reached"
+        case .near: return account.meters.contains { pressure($0.used) != .calm } ? nil : word(.close)
+        case .limit: return account.meters.contains { pressure($0.used) == .full } ? nil : word(.full)
         case .standingBy: return account.lanes == 0 ? nil : "Standing by"
         case .ok: return nil
         case .unknown(let value):
@@ -86,6 +83,12 @@ enum UsageWords {
         return "resets \(Clock.ahead(at, now: now) ?? at.rawValue)"
     }
 
+    /// What stands under a meter: "Limit reached · resets Fri 08:40", "Close · resets 14:20", or only when it resets.
+    static func meterState(_ meter: Cockpit.Meter, now: Date) -> String? {
+        let words = [word(pressure(meter.used)), reset(meter, now: now)].compactMap { $0 }
+        return words.isEmpty ? nil : words.joined(separator: " \u{B7} ")
+    }
+
     /// The hub's note, or which account takes over when this one is full.
     static func note(_ account: Cockpit.UsageAccount) -> String? {
         if let note = account.note?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty { return note }
@@ -120,6 +123,14 @@ enum UsageWords {
         case "mistral": "Mistral"
         case "apiKey": "API keys"
         default: kind.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+
+    private static func word(_ pressure: Pressure) -> String? {
+        switch pressure {
+        case .calm: nil
+        case .close: "Close"
+        case .full: "Limit reached"
         }
     }
 

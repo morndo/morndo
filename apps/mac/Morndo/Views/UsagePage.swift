@@ -50,7 +50,7 @@ struct UsagePage: View {
     }
 }
 
-/// One account (`.uacct`): its name, its lanes or Standing by, how close it is to a limit, then its meters.
+/// One account (`.uacct`): its name, its lanes or Standing by, its state when no meter says it, then its meters.
 private struct UsageAccountRow: View {
     let account: Cockpit.UsageAccount
     /// When the hub read these numbers. A reset is today's, or another day's, against that.
@@ -93,7 +93,7 @@ private struct UsageAccountRow: View {
     }
 }
 
-/// One meter (`.um`): what it measures, the value, a bar of `used`, and when it resets.
+/// One meter (`.um`): what it measures, the value, a bar of `used`, and under it how close the limit is and when it resets.
 private struct UsageMeterRow: View {
     let meter: Cockpit.Meter
     let index: Int
@@ -114,11 +114,11 @@ private struct UsageMeterRow: View {
                     .monospacedDigit()
             }
             UsageMeterBar(used: meter.used, color: UsageTone.bar(pressure))
-            if let reset = UsageWords.reset(meter, now: now) {
-                Text(reset)
+            if let state = UsageWords.meterState(meter, now: now) {
+                Text(state)
                     .font(Fonts.sans(Tokens.FontSize.fsXs))
                     .foregroundStyle(UsageTone.note(pressure))
-                    .accessibilityLabel(reset)
+                    .accessibilityLabel(state)
                     .accessibilityIdentifier("usage.meter.reset")
             }
             if let note = UsageWords.meterNote(meter) {
