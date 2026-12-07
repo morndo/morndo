@@ -12,6 +12,7 @@ import { ConfigError, loadConfig } from "../config.ts";
 import type { Logger } from "../log.ts";
 import { agentPaths } from "../paths.ts";
 import { hpkeOpen } from "./hpke.ts";
+import { splitKey } from "./key-bytes.ts";
 import { groupedFingerprint, xwingDecapsulate as decapsulateSeed, xwingPublic } from "./xwing.ts";
 
 export { decapsulateSeed as xwingDecapsulate };
@@ -333,104 +334,6 @@ function parseContext(bytes: Buffer): Context | null {
 }
 
 type Plain = { ok: true; key: Buffer; termsRevision: string; termsBy: string; cap: number };
-
-const SPACE = new Set([0x20, 0x09, 0x0a, 0x0d]);
-
-// The end of the string that starts at `at` (a quote), as the index of its closing quote, or -1.
-function stringEnd(bytes: Uint8Array, at: number): number {
-  for (let i = at + 1; i < bytes.length; i++) {
-    const byte = bytes[i];
-    if (byte === 0x5c) i++;
-    else if (byte === 0x22) return i;
-  }
-  return -1;
-}
-
-// The end (exclusive) of the value that starts at `at`, without reading any string in it as text.
-function valueEnd(bytes: Uint8Array, at: number): number {
-  const first = bytes[at];
-  if (first === 0x22) { const end = stringEnd(bytes, at); return end < 0 ? -1 : end + 1; }
-  if (first === 0x7b || first === 0x5b) {
-    let depth = 0;
-    for (let i = at; i < bytes.length; i++) {
-      const byte = bytes[i];
-      if (byte === 0x22) { const end = stringEnd(bytes, i); if (end < 0) return -1; i = end; }
-      else if (byte === 0x7b || byte === 0x5b) depth++;
-      else if (byte === 0x7d || byte === 0x5d) { depth--; if (depth === 0) return i + 1; }
-    }
-    return -1;
-  }
-  let i = at;
-  while (i < bytes.length && bytes[i] !== 0x2c && bytes[i] !== 0x7d && !SPACE.has(bytes[i] ?? 0)) i++;
-  return i;
-}
-
-const ESCAPES: Record<number, number> = { 0x22: 0x22, 0x5c: 0x5c, 0x2f: 0x2f, 0x62: 8, 0x66: 12, 0x6e: 10, 0x72: 13, 0x74: 9 };
-
-// The bytes a JSON string body stands for, as bytes: the key is never made a string.
-function unescapeBytes(body: Uint8Array): Buffer | null {
-  const out = Buffer.alloc(body.length);
-  let n = 0;
-  const hex = (at: number): number => /^[0-9a-fA-F]{4}$/.test(Buffer.from(body.subarray(at, at + 4)).toString("latin1"))
-    ? parseInt(Buffer.from(body.subarray(at, at + 4)).toString("latin1"), 16) : -1;
-  for (let i = 0; i < body.length; i++) {
-    const byte = body[i] ?? 0;
-    if (byte < 0x20) { out.fill(0); return null; }
-    if (byte !== 0x5c) { out[n++] = byte; continue; }
-    const next = body[++i] ?? 0;
-    const plain = ESCAPES[next];
-    if (plain !== undefined) { out[n++] = plain; continue; }
-    let code = next === 0x75 ? hex(i + 1) : -1;
-    if (code < 0) { out.fill(0); return null; }
-    i += 4;
-    if (code >= 0xd800 && code <= 0xdbff) {
-      const low = body[i + 1] === 0x5c && body[i + 2] === 0x75 ? hex(i + 3) : -1;
-      if (low < 0xdc00 || low > 0xdfff) { out.fill(0); return null; }
-      code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
-      i += 6;
-    } else if (code >= 0xdc00 && code <= 0xdfff) { out.fill(0); return null; }
-    if (code < 0x80) out[n++] = code;
-    else if (code < 0x800) { out[n++] = 0xc0 | (code >> 6); out[n++] = 0x80 | (code & 63); }
-    else if (code < 0x10000) { out[n++] = 0xe0 | (code >> 12); out[n++] = 0x80 | ((code >> 6) & 63); out[n++] = 0x80 | (code & 63); }
-    else { out[n++] = 0xf0 | (code >> 18); out[n++] = 0x80 | ((code >> 12) & 63); out[n++] = 0x80 | ((code >> 6) & 63); out[n++] = 0x80 | (code & 63); }
-  }
-  const result = Buffer.from(out.subarray(0, n));
-  out.fill(0);
-  return result;
-}
-
-// Splits the plaintext JSON into the key's bytes and the same document with the key's value emptied, so the
-// rest can be parsed as text and the key never is. A document this cannot follow is not a transfer.
-function splitKey(plain: Buffer): { key: Buffer; rest: Buffer } | null {
-  let i = 0;
-  const skip = (): void => { while (i < plain.length && SPACE.has(plain[i] ?? 0)) i++; };
-  skip();
-  if (plain[i++] !== 0x7b) return null;
-  let range: [number, number] | null = null;
-  for (;;) {
-    skip();
-    if (plain[i] === 0x7d) break;
-    if (plain[i] === 0x2c) { i++; continue; }
-    if (plain[i] !== 0x22) return null;
-    const nameEnd = stringEnd(plain, i);
-    if (nameEnd < 0) return null;
-    let name: unknown;
-    try { name = JSON.parse(plain.subarray(i, nameEnd + 1).toString("utf8")); }
-    catch { return null; }
-    i = nameEnd + 1;
-    skip();
-    if (plain[i++] !== 0x3a) return null;
-    skip();
-    const end = valueEnd(plain, i);
-    if (end < 0) return null;
-    if (name === "key" && plain[i] === 0x22) range = [i + 1, end - 1];
-    i = end;
-  }
-  if (!range) return null;
-  const key = unescapeBytes(plain.subarray(range[0], range[1]));
-  if (!key) return null;
-  return { key, rest: Buffer.concat([plain.subarray(0, range[0]), plain.subarray(range[1])]) };
-}
 
 function readPlain(plain: Buffer): Refused | Plain {
   const unreadable = refuse("The transfer could not be read.");
