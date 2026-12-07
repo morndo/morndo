@@ -188,10 +188,24 @@ it("a subscription signed in on two nodes is one row on Usage, with its lanes ad
     name: "Anthropic · kite@example.com",
     lanes: 2,
     state: "ok",
-    note: "kite@example.com. Signed in as a1 on north and a3 on south. Next for new lanes on north. Next for new lanes on south.",
+    // The row is named by the email, so the note does not say it again.
+    note: "Signed in as a1 on north and a3 on south. Next for new lanes on north. Next for new lanes on south.",
   });
   expect(usage.subscriptions[0]?.meters.map(meter => [meter.what, meter.used])).toEqual([
     ["5 hours", 0.45], ["Week", 0.65],
+  ]);
+});
+
+it("a subscription with one login name on two nodes is named by it, and its note starts with the email", async () => {
+  const profile: AccountProfile = { email: "kite@example.com", org: "team", plan: "Maple" };
+  const rows = { claude: [row("a1", "kite@example.com", "Maple")] };
+  const rig = await start({ north: rows, south: rows }, [], new Map([["a1", profile]]));
+  await rig.reading("a1", [fiveHour(100), week(20)]);
+
+  const { status, body } = await rig.get("usage");
+  const usage = expectContract<UsageView>("UsageView", status, body);
+  expect(usage.subscriptions.map(({ name, note }) => [name, note])).toEqual([
+    ["Anthropic · a1", "kite@example.com. Signed in as a1 on north and south."],
   ]);
 });
 
@@ -244,7 +258,7 @@ it("a login's email is on its Usage row", async () => {
   expect(usage.subscriptions).toHaveLength(1);
   expect(usage.subscriptions[0]).toMatchObject({
     name: "Cursor · main (north)",
-    note: "editor@example.com.",
+    note: "editor@example.com",
   });
 });
 

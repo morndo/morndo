@@ -94,7 +94,7 @@ function signedInNote(logins: readonly AccountItem[]): string {
   }
   const loginsAndNodes = [...nodesByName].sort(([a], [b]) => a.localeCompare(b))
     .map(([name, nodes]) => `${name} on ${andList(nodes.sort())}`);
-  return `Signed in as ${andList(loginsAndNodes)}.`;
+  return `Signed in as ${andList(loginsAndNodes)}`;
 }
 
 export function accountViews(input: {
@@ -274,15 +274,16 @@ export function accountViews(input: {
       : (foldedNames.get(folded) ?? 0) > 1 ? `${folded} (${first.org})` : folded;
     const item = subscription(name, group.reduce((sum, login) => sum + login.lanes, 0), newest.meters,
       atLimit(usage, newest.meters));
-    const notes = first.email ? [`${first.email}.`] : [];
-    if (group.length > 1) notes.push(signedInNote(group));
     const nextNodes = [...new Set(group.filter(login => login.kind === "claude" && nextByNode.get(login.node) === login.name)
       .map(login => login.node))].sort();
-    if (notes.length === 0) item.note = nextNodes.length === 0 ? null : nextLaneNote(nextNodes[0]!, null);
-    else {
-      notes.push(...nextNodes.map(node => `${nextLaneNote(node, null)}.`));
-      item.note = notes.join(" ");
-    }
+    // The email, unless the row is named by it, the logins of a folded row, and the nodes whose new lanes go to it. One of these
+    // stands alone; several are sentences.
+    const facts = [
+      ...(first.email && !name.includes(first.email) ? [first.email] : []),
+      ...(group.length > 1 ? [signedInNote(group)] : []),
+      ...nextNodes.map(node => nextLaneNote(node, null)),
+    ];
+    item.note = facts.length > 1 ? facts.map(fact => `${fact}.`).join(" ") : facts[0] ?? null;
     subscriptions.push(item);
   }
   const codexLogins = new Set(accounts.filter(account => account.kind === "codex").map(account => account.name));
