@@ -235,7 +235,7 @@ describe("choosing an account for a new lane", () => {
     expect(await filedAccount(quiet, "Check the quiet queue."), "the hub passes no account").toBe("fresh");
   });
 
-  it("a login at its limit, retired or signed out is never chosen", async () => {
+  it("a login at its limit gives way to one with room, and a retired or signed-out one is never chosen", async () => {
     const rig = await start({ harbor: { claude: BARRED, cursor: true } });
     const view = await accountsOf(rig);
     expect(view.accounts.filter(account => account.node === "harbor" && account.kind === "claude").map(account => [account.name, account.state])).toEqual([
@@ -278,10 +278,10 @@ describe("choosing an account for a new lane", () => {
   });
 
   it("with no login that can work, the lane is created as before, with no account", async () => {
-    const rig = await start({ harbor: { claude: BARRED.filter(login => login.name !== "spruce"), cursor: true } });
+    const rig = await start({ harbor: { claude: BARRED.filter(login => login.name === "old" || login.name === "away"), cursor: true } });
     const view = await accountsOf(rig);
     expect(view.accounts.filter(account => account.node === "harbor" && account.kind === "claude").map(account => [account.name, account.state])).toEqual([
-      ["away", "signedOut"], ["old", "retired"], ["spent", "limit"],
+      ["away", "signedOut"], ["old", "retired"],
     ]);
     expect(await filedAccount(rig, "Check the empty queue.")).toBeUndefined();
     expect(rig.fleet.creates().at(-1)?.args).not.toHaveProperty("account");
@@ -299,7 +299,69 @@ describe("choosing an account for a new lane", () => {
     ]));
     expect(nextOn(view, "harbor"), "Usage names none").toEqual([usageName("harbor", "spruce")]);
     expect(nextOn(view, "inlet"), "Usage names none").toEqual([usageName("inlet", "quiet")]);
-    expect(nextOn(view, "ridge")).toEqual([]);
+    // Its only login is at its limit, and a new lane there does go to it.
+    expect(nextOn(view, "ridge"), "Usage names none").toEqual([usageName("ridge", "spent")]);
+  });
+
+  // The login in the CLI's own folder is the person's: they sign it in and out as they like, and lanes leave it alone.
+  it("the login in the CLI's own folder is left alone while the node has another", async () => {
+    const rig = await start({ harbor: { claude: [{ name: "main", usage: [4, 1, 4, 24] }, { name: "spruce", usage: [80, 4, 90, 48] }] } });
+    expect(await filedAccount(rig, "Check the shared queue."), "the hub passes no account").toBe("spruce");
+    expect(nextOn(await usageOf(rig), "harbor")).toEqual([usageName("harbor", "spruce")]);
+  });
+
+  it("the login in the CLI's own folder is used when it is the only one that is signed in", async () => {
+    const alone = await start({ harbor: { claude: [{ name: "main", usage: [4, 1, 4, 24] }] } });
+    expect(await filedAccount(alone, "Check the only queue."), "the hub passes no account").toBe("main");
+
+    const others = await start({ harbor: { claude: [
+      { name: "main", usage: [4, 1, 4, 24] }, { name: "old", retired: true }, { name: "away", signedIn: "missing" },
+    ] } });
+    expect(await filedAccount(others, "Check the left queue."), "the hub passes no account").toBe("main");
+  });
+
+  it("a login with only its week known has a fresh 5-hour window", async () => {
+    // A 5-hour window that is not running is not reported. weekly has the most week left per hour (60 / 48).
+    const rig = await start({ harbor: { claude: [
+      { name: "weekly", windows: [{ id: "seven_day", used: 40, hours: 48 }] }, { name: "cedar", usage: [40, 1, 80, 120] },
+    ] } });
+    expect(meterPairs(claude(await accountsOf(rig), "harbor", "weekly").meters)).toEqual([["Week", 0.4]]);
+    expect(await filedAccount(rig, "Check the weekly login."), "the hub passes no account").toBe("weekly");
+
+    const full = await start({ harbor: { claude: [{ name: "full", windows: [{ id: "seven_day", used: 96, hours: 48 }] }, { name: "quiet" }] } });
+    expect(await filedAccount(full, "Check the full week."), "the hub passes no account").toBe("quiet");
+  });
+
+  it("with every login at its limit, the one whose limit ends first is next, and never the CLI's own", async () => {
+    const rig = await start({ harbor: { claude: [
+      { name: "main", usage: [4, 1, 4, 24] },
+      { name: "marked", usage: [20, 1, 20, 12], limit: true },     // at a limit nobody knows the end of
+      { name: "both", usage: [100, 1, 100, 48] },                  // its week ends the wait, not its 5 hours
+      { name: "later", usage: [100, 4, 40, 48] },
+      { name: "sooner", usage: [100, 2, 40, 48] },
+    ] } });
+    const view = await accountsOf(rig);
+    expect(view.accounts.map(account => [account.name, account.state])).toEqual([
+      ["both", "limit"], ["later", "limit"], ["main", "signedIn"], ["marked", "limit"], ["sooner", "limit"],
+    ]);
+    expect(await filedAccount(rig, "Check the spent queue."), "the hub passes no account").toBe("sooner");
+    expect(nextOn(await usageOf(rig), "harbor")).toEqual([usageName("harbor", "sooner")]);
+
+    const week = await start({ harbor: { claude: [{ name: "both", usage: [100, 1, 100, 48] }, { name: "marked", usage: [20, 1, 20, 12], limit: true }] } });
+    expect(await filedAccount(week, "Check the spent week."), "the hub passes no account").toBe("both");
+  });
+
+  it("a login still marked at its limit after its full window has reset goes before one that has to wait", async () => {
+    const rig = await start({ harbor: { claude: [
+      { name: "ended", usage: [100, -1, 40, 48], limit: true }, { name: "locked", usage: [100, 2, 40, 48] },
+    ] } });
+    expect((await accountsOf(rig)).accounts.map(account => [account.name, account.state])).toEqual([["ended", "limit"], ["locked", "limit"]]);
+    expect(await filedAccount(rig, "Check the ended limit."), "the hub passes no account").toBe("ended");
+  });
+
+  it("a login at its limit gives way to one with no reading", async () => {
+    const rig = await start({ harbor: { claude: [{ name: "full", usage: [100, 1, 40, 48] }, { name: "quiet" }] } });
+    expect(await filedAccount(rig, "Check the unread login."), "the hub passes no account").toBe("quiet");
   });
 
   it("a login whose name the node would refuse is never chosen", async () => {

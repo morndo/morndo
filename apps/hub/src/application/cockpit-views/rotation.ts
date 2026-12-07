@@ -10,6 +10,9 @@ const WEEK = "Week";
 // Room is both windows under the line: the 5-hour window under 90 percent and the week under 95.
 const FIVE_UNDER = 90;
 const WEEK_UNDER = 95;
+// The login in the CLI's own folder is the person's: they sign it in and out as they like. A new lane takes it only on a node
+// where no other login is signed in.
+const PERSONAL = "main";
 
 type Rank = { band: number; left: number; hours: number; reset: number; name: string };
 
@@ -34,12 +37,13 @@ function opened(meter: Meter | undefined, length: number, now: number): { used: 
   return { used: 0, reset: at + steps * length };
 }
 
-// Room first: both windows under the line. One window known ranks with no reading. Both windows outside the line
-// rank last. Pressure is the week's room left, in percent, per hour until that reset. The same ratio stays equal
-// without dividing.
+// Room first: both windows under the line. A login whose week is not known ranks with those that have no reading. Both
+// windows known and not under the line rank last. Pressure is the week's room left, in percent, per hour until that reset.
+// The same ratio stays equal without dividing.
 function rankOf(account: AccountItem, now: number): Rank {
-  const five = opened(windowOf(account.meters, FIVE), FIVE_MS, now);
   const week = opened(windowOf(account.meters, WEEK), WEEK_MS, now);
+  // A 5-hour window that is not running is not reported, so beside a known week it is a fresh one.
+  const five = opened(windowOf(account.meters, FIVE), FIVE_MS, now) ?? (week && { used: 0, reset: Number.POSITIVE_INFINITY });
   const both = five !== undefined && week !== undefined;
   const room = five !== undefined && week !== undefined && five.used < FIVE_UNDER && week.used < WEEK_UNDER;
   const weekAt = week?.reset ?? Number.POSITIVE_INFINITY;
@@ -55,13 +59,28 @@ function byPressure(a: Rank, b: Rank): number {
   return b.left * a.hours - a.left * b.hours;
 }
 
-/** The login on `node` a new lane would get, or null when none there can work. */
+// When a login at its limit works again: once the last of its full windows has reset, which may be past while the login is still
+// marked. A limit that no window shows has no end that is known.
+function limitEnds(account: AccountItem): number {
+  const full = account.meters.filter(meter => meter.used >= 1).map(meter => instant(meter.resetsAt));
+  return full.length === 0 ? Number.POSITIVE_INFINITY : Math.max(...full);
+}
+
+const order = (a: number, b: number): number => a === b ? 0 : a - b;
+
+/** The login on `node` a new lane would get, or null when none there is signed in. */
 export function nextLaneAccount(accounts: readonly AccountItem[], node: string, now: number): string | null {
-  const ranked = accounts
-    .filter(account => account.node === node && account.kind === "claude" && account.state === "signedIn" && SESSION_ACCOUNT.test(account.name))
-    .map(account => rankOf(account, now));
-  ranked.sort((a, b) => a.band - b.band || byPressure(a, b) || a.reset - b.reset || a.name.localeCompare(b.name));
-  return ranked[0]?.name ?? null;
+  const signedIn = accounts.filter(account => account.node === node && account.kind === "claude"
+    && (account.state === "signedIn" || account.state === "limit") && SESSION_ACCOUNT.test(account.name));
+  const others = signedIn.filter(account => account.name !== PERSONAL);
+  const pool = others.length > 0 ? others : signedIn;
+  const [best] = pool.filter(account => account.state === "signedIn").map(account => rankOf(account, now))
+    .sort((a, b) => a.band - b.band || byPressure(a, b) || order(a.reset, b.reset) || a.name.localeCompare(b.name));
+  if (best) return best.name;
+  // Every one is at its limit. A lane waits least on the one whose limit ends first.
+  const [soonest] = pool.map(account => ({ name: account.name, ends: limitEnds(account) }))
+    .sort((a, b) => order(a.ends, b.ends) || a.name.localeCompare(b.name));
+  return soonest?.name ?? null;
 }
 
 /** The Usage note for that login. A note the account already has stays after it. */

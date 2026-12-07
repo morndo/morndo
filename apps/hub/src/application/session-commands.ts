@@ -9,7 +9,7 @@
 // - A lane lane.file opened is a lane at once (round 07): the session lanes take it from session.create's answer, so
 //   its page, lane.act and the relay serve it before the node's next inventory lists it.
 // - lane.file starts a lane only on a session host: a node the fleet has online now, whose session daemon answers.
-// - A lane filed with no account named is given the login on its node with the most room. A named account is kept.
+// - A lane filed with no account named is given a login on its node (cockpit-views/rotation.ts). A named account is kept.
 //   With no login that can work, the create names none, as it did before.
 // - When the node refuses the login that choice made (it is gone, or signed out, since the last sweep), the lane is
 //   filed once more with no account, under its own key. That refusal does not fail the owner's filing. A name the
@@ -230,7 +230,7 @@ export class SessionCommands {
     return refused(409, "conflict", "Every title for this lane is taken. Name it differently.");
   }
 
-  // The owner's name wins. Otherwise the login on this node with the most room, and none when no login can work.
+  // The owner's name wins. Otherwise the login on this node that is next, and none when no login there is signed in.
   #laneAccount(body: Record<string, unknown>, engine: "claude" | "pty", node: string, now: number): string | null {
     if (engine !== "claude") return null;
     const named = body.account;
