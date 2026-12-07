@@ -2,7 +2,7 @@
 // child supervisor. These rows never leave a morndo-job unit on the live user manager.
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openAgentDb, type AgentDb } from "../src/db/open.ts";
@@ -13,6 +13,7 @@ import { JobSupervisor, openJobSupervisor, type JobStart } from "../src/ops/job-
 import { CAP_GRACE_MS } from "../src/ops/job-cap.ts";
 import { agentPaths } from "../src/paths.ts";
 import { POOL_WRITER, until, tempHome, wait } from "./helpers.ts";
+import { floodWriter, releaseJobs } from "./job-teardown.ts";
 
 const jobId = (): string => `j${randomBytes(4).toString("hex")}`;
 
@@ -86,7 +87,7 @@ function openDrill(): { slice: string; close: () => void } {
 const open: { adb: AgentDb; cleanup: () => void; dir: string; sup: JobSupervisor }[] = [];
 const drills: { close: () => void }[] = [];
 const owned: string[] = [];
-afterEach(() => {
+afterEach(async () => {
   if (bus.ok) {
     for (const unit of owned.splice(0)) {
       releaseUnit(unit);
@@ -97,20 +98,7 @@ afterEach(() => {
     owned.splice(0);
     drills.splice(0);
   }
-  for (const o of open.splice(0)) {
-    o.sup.close();
-    if (existsSync(o.dir)) {
-      for (const name of readdirSync(o.dir)) {
-        if (!name.endsWith(".pid") && !name.endsWith(".child")) continue;
-        const pid = Number(readFileSync(join(o.dir, name), "utf8"));
-        if (!Number.isInteger(pid) || pid <= 0) continue;
-        try { process.kill(-pid, "SIGKILL"); } catch { /* not a group */ }
-        try { process.kill(pid, "SIGKILL"); } catch { /* gone */ }
-      }
-    }
-    o.adb.close();
-    o.cleanup();
-  }
+  await releaseJobs(open.splice(0));
 });
 
 const track = (id: string): string => {
@@ -668,7 +656,7 @@ exit 0
   });
 });
 
-const FILL = "require('node:fs').writeSync(1, 'KEEP'); const b = Buffer.alloc(64, 97); while (true) require('node:fs').writeSync(1, b);";
+const FILL = floodWriter("KEEP");
 
 describe.skipIf(!bus.ok)("systemd log cap", () => {
   it("stops a job once its log reaches the per-job cap and keeps the bytes already written", async () => {
