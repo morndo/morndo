@@ -3,6 +3,8 @@
 # commits or is abandoned. It execs good's own launcher, not ~/.local/bin's link through `current`: a crash
 # mid-swap can leave `current` naming a Version that does not start. %S is the user's state directory,
 # ~/.local/state (systemd.unit(5), systemd 255).
+# Its 75 is "try later" (an update holds the lock, or a rollback waits), and the timer asks again in five minutes: as a
+# failure it would stay on the unit long after, since a run without the mark is only skipped.
 [Unit]
 Description=Recover a half-applied Morndo update
 ConditionPathExists=%S/morndo-update/applying
@@ -11,6 +13,7 @@ After=morndo-hub.service morndo-fleet.service morndo-node.service morndo-session
 [Service]
 Type=oneshot
 ExecStart=%h/.local/share/morndo-releases/good/bin/morndo-update update recover
+SuccessExitStatus=75
 
 [Install]
 WantedBy=default.target
