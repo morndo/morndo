@@ -1349,7 +1349,9 @@ const said = (gc: any) => short(gc && [gc.field, gc.topicId, gc.to, gc.unit, gc.
 async function faithful() {
   // plain asks in the mockup's words are understood
   await scenario("G1 plain asks are understood", "gtm", async url => {
-    const n = rand(31, 89);
+    // A guardrail that already has the limit asked for is not changed, so the number is never the one it has.
+    const sends = ((await get(url, "/topics/outbound")).body?.goal?.guardrails?.items ?? []).find((x: any) => x.id === "outbound-sends-a-day")?.limit?.value;
+    const drawn = rand(31, 89), n = drawn === sends ? drawn + 1 : drawn;
     const [month, year, monthNumber] = (() => { const m = rand(1, 5); return [MONTHS[m]!, 2027, String(m + 1).padStart(2, "0")] as const; })();
     const day = rand(10, 28);
     const plain: [string, string, Want][] = [
