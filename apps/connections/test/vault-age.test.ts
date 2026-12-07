@@ -191,16 +191,23 @@ describe("vault-age", () => {
     chmodSync(hybrid, 0o644);
     expect((await vault.open("ordinary")).bytes()).toEqual(secret);
     let loose = "";
+    let thrown: unknown;
     try { await vault.open("api-key"); } catch (error) {
+      thrown = error;
       loose = error instanceof Error ? error.message : "";
     }
+    expect(thrown).toBeInstanceOf(FileRefused);
     expect(loose).toContain("identity-pq");
-    writeFileSync(hybrid, "not-an-identity\n", { mode: 0o600 });
+    writeFileSync(hybrid, "not-an-identity\n");
+    chmodSync(hybrid, 0o600);
     expect((await vault.open("ordinary")).bytes()).toEqual(secret);
     let garbage = "";
+    let garbageError: unknown;
     try { await vault.open("api-key"); } catch (error) {
+      garbageError = error;
       garbage = error instanceof Error ? error.message : "";
     }
+    expect(garbageError).not.toBeInstanceOf(FileRefused);
     expect(garbage).toContain("identity-pq");
   });
 

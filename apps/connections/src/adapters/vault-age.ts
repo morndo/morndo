@@ -12,7 +12,7 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { Decrypter, Encrypter, generateHybridIdentity, generateX25519Identity, identityToRecipient } from "age-encryption";
 import { VALUE_MAX_BYTES } from "@morndo/node-ops";
-import { assertPrivate, readPrivate, refuseBareHome, writeNew, writePrivate, writePrivatePair } from "./file-mode.ts";
+import { assertPrivate, FileRefused, readPrivate, refuseBareHome, writeNew, writePrivate, writePrivatePair } from "./file-mode.ts";
 import { NodeKeys, ONLY_EXISTING_KEYS } from "./node-keys.ts";
 import { MARK_SUFFIX, SEALED_SUFFIX, fingerprintOf, refsIn, removeRef, secretPath } from "./secret-ref.ts";
 import { SecretMaterial } from "./secret-material.ts";
@@ -21,6 +21,15 @@ import type { Vault } from "./vault.ts";
 
 // Beside `identity`. API keys are sealed only to this one. Nothing else writes either identity file.
 export const HYBRID_IDENTITY_FILE = "identity-pq";
+
+// A loose or foreign hybrid file is the original refusal, so the CLI exits 70. Any other hybrid
+// failure names the file. An ordinary secret never reaches this: it opens with the X25519 identity.
+function hybridFailure(problem: unknown): Error {
+  if (problem instanceof FileRefused) return problem;
+  if (problem == null) return new Error("age failed");
+  const message = problem instanceof Error ? problem.message : "";
+  return new Error(message.includes(HYBRID_IDENTITY_FILE) ? message : `${HYBRID_IDENTITY_FILE} could not be read`);
+}
 const HYBRID_PREFIX = "AGE-SECRET-KEY-PQ-1";
 const X25519_PREFIX = "AGE-SECRET-KEY-1";
 
@@ -146,15 +155,15 @@ export class AgeVault implements Vault, SealedStore {
 
   async #decrypt(bytes: Uint8Array): Promise<Uint8Array> {
     const opened = await this.#openIdentities();
-    if (opened.identities.length === 0) throw new Error(opened.hybridProblem ?? "age failed");
+    if (opened.identities.length === 0) throw hybridFailure(opened.hybridProblem);
     try {
       const decrypter = new Decrypter();
       for (const identity of opened.identities) decrypter.addIdentity(identity);
       return await decrypter.decrypt(bytes, "uint8array");
     } catch (error) {
       // An ordinary secret is sealed to the X25519 identity, so a hybrid file that will not load is irrelevant
-      // until a ciphertext needs it. The failure then names that file.
-      if (opened.hybridProblem) throw new Error(opened.hybridProblem);
+      // until a ciphertext needs it. A loose or foreign hybrid file is the original refusal, so the CLI exits 70.
+      if (opened.hybridProblem) throw hybridFailure(opened.hybridProblem);
       throw error;
     }
   }
@@ -163,16 +172,15 @@ export class AgeVault implements Vault, SealedStore {
   // opening or sealing an ordinary secret has always done. The hybrid identity is made only by sealHybrid.
   // A hybrid file that is loose or not an identity is skipped: an ordinary secret still opens with the X25519
   // identity. The problem is reported, naming identity-pq, only when the ciphertext does not open.
-  async #openIdentities(): Promise<{ identities: string[]; hybridProblem: string | null }> {
+  async #openIdentities(): Promise<{ identities: string[]; hybridProblem: unknown }> {
     const identities: string[] = [];
     if (existsSync(this.#identityPath)) identities.push(await this.#identity());
-    let hybridProblem: string | null = null;
+    let hybridProblem: unknown = null;
     if (existsSync(this.#hybridPath)) {
       try {
         identities.push(await this.#hybridIdentity());
       } catch (error) {
-        const message = error instanceof Error ? error.message : "";
-        hybridProblem = message.includes(HYBRID_IDENTITY_FILE) ? message : `${HYBRID_IDENTITY_FILE} could not be read`;
+        hybridProblem = error;
       }
     }
     if (identities.length === 0 && hybridProblem === null) identities.push(await this.#identity());
