@@ -219,10 +219,17 @@ private func fingerprint(in element: XCUIElement) -> String {
 
 @MainActor
 private func click(_ button: XCUIElement, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
-    let page = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.6))
-    for _ in 0..<12 {
+    let window = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.6))
+    let sheet = app.el("accounts.add.sheet")
+    for _ in 0..<16 {
         if button.isHittable { break }
-        page.scroll(byDeltaX: 0, deltaY: -180)
+        if sheet.exists, let scroller = sheet.scrollViews.allElementsBoundByIndex.first {
+            scroller.scroll(byDeltaX: 0, deltaY: -160)
+        } else if sheet.exists {
+            sheet.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)).scroll(byDeltaX: 0, deltaY: -160)
+        } else {
+            window.scroll(byDeltaX: 0, deltaY: -180)
+        }
     }
     XCTAssertTrue(button.isHittable, "expected \(button.identifier) to be clickable", file: file, line: line)
     button.click()
