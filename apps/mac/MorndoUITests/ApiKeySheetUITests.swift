@@ -124,7 +124,10 @@ final class ApiKeySheetUITests: XCTestCase {
         waitEnabled(send, true)
         click(send, in: app)
         waitGone(app.el("accounts.add.sheet"), timeout: 15)
-        XCTAssertFalse(((key.value as? String) ?? "").contains(sampleKey))
+        // The sheet closed with the field in it; if it were still there, it must not hold the key.
+        if key.exists { XCTAssertFalse(((key.value as? String) ?? "").contains(sampleKey)) }
+        let leaks = NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", sampleKey, sampleKey)
+        XCTAssertFalse(app.staticTexts.matching(leaks).firstMatch.exists)
     }
 
     /// A key added from the Mac shows on the Accounts page when the sheet closes.
@@ -149,9 +152,17 @@ final class ApiKeySheetUITests: XCTestCase {
         waitEnabled(send, true)
         click(send, in: app)
         waitGone(app.el("accounts.add.sheet"), timeout: 15)
+        // The Accounts page draws its rows lazily and the API keys come last, so scroll until the new row is drawn.
         let row = app.el("accounts.row.finch-bay/apiKey/sample-1111")
-        waitExists(row, timeout: 15)
-        let name = row.descendants(matching: .staticText).matching(NSPredicate(format: "label == %@", "sample-1111")).firstMatch
+        let page = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.6))
+        let deadline = Date().addingTimeInterval(20)
+        while !row.exists && Date() < deadline {
+            page.scroll(byDeltaX: 0, deltaY: -240)
+            try await Task.sleep(for: .milliseconds(400))
+        }
+        waitExists(row, timeout: 5)
+        // A SwiftUI text on macOS carries its words in `value`.
+        let name = row.descendants(matching: .staticText).matching(NSPredicate(format: "label == %@ OR value == %@", "sample-1111", "sample-1111")).firstMatch
         waitExists(name)
         XCTAssertFalse(row.staticTexts[sampleKey].exists)
     }
