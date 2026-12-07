@@ -416,7 +416,9 @@ export class CockpitCommands {
     try {
       const outcome = await runApiKey(this.#o.apiKeys ?? null, command);
       if (outcome.ok && "outcome" in outcome.apiKey && outcome.apiKey.outcome === "accepted") {
-        await this.#o.signin?.readApiKeyAccounts(outcome.apiKey.node);
+        // Best effort: the key is stored either way, and the ten-minute sweep shows it when this read fails. A
+        // failure here must not turn an accepted transfer into an error the owner would answer by sending again.
+        await this.#o.signin?.readApiKeyAccounts(outcome.apiKey.node).catch(() => undefined);
       }
       const answer: Answer = outcome.ok
         ? { status: 200, body: { ok: true, events: [], receipt: null, laneId: null, message: null, apiKey: outcome.apiKey } }
