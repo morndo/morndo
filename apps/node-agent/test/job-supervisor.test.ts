@@ -3,7 +3,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,6 +17,7 @@ import { JobGrants } from "../src/ops/job-grant.ts";
 import { JobSupervisor, type JobStart } from "../src/ops/job-supervisor.ts";
 import { agentPaths } from "../src/paths.ts";
 import { POOL_WRITER, tempHome, until } from "./helpers.ts";
+import { floodWriter, intervalWriter, releaseJobs } from "./job-teardown.ts";
 
 const HOLD = `process.on("SIGTERM",()=>{}); setInterval(()=>{}, 1000)`;
 const GROUP = `
@@ -63,21 +64,8 @@ const value = <T>(r: { ok: true; value: T } | { ok: false; error: unknown }): T 
 };
 
 const open: { adb: AgentDb; cleanup: () => void; dir: string; sup: JobSupervisor }[] = [];
-afterEach(() => {
-  for (const o of open.splice(0)) {
-    o.sup.close();
-    if (existsSync(o.dir)) {
-      for (const name of readdirSync(o.dir)) {
-        if (!name.endsWith(".pid") && !name.endsWith(".child")) continue;
-        const pid = Number(readFileSync(join(o.dir, name), "utf8"));
-        if (!Number.isInteger(pid) || pid <= 0) continue;
-        try { process.kill(-pid, "SIGKILL"); } catch { /* not a group */ }
-        try { process.kill(pid, "SIGKILL"); } catch { /* gone */ }
-      }
-    }
-    o.adb.close();
-    o.cleanup();
-  }
+afterEach(async () => {
+  await releaseJobs(open.splice(0));
 });
 
 const TOKEN = "mat_secret-token";
@@ -923,7 +911,7 @@ describe("child supervisor", () => {
 
   it("stops a command that fills its log, and leaves the bytes already written", async () => {
     const { sup, store, dir, home, paths, start, slot } = rig(undefined, undefined, 8);
-    const script = `require("node:fs").writeSync(1, "KEEP"); const b = Buffer.alloc(64, 97); while (true) require("node:fs").writeSync(1, b);`;
+    const script = floodWriter("KEEP");
     expect((await start({ id: "job-cap", command: [process.execPath, "-e", script] })).state).toBe("running");
     sup.close();
     const childPath = join(dir, "job-cap.child");
@@ -1014,7 +1002,7 @@ describe("the log cap rule on the helper backend", () => {
 
   it("records no code for a writer that keeps going past the cap and exits 0 on SIGTERM", async () => {
     const { sup, store, start } = rig(undefined, undefined, 8);
-    const script = `process.on("SIGTERM", () => process.exit(0)); const b = Buffer.alloc(64, 97); setInterval(() => require("node:fs").writeSync(1, b), 5);`;
+    const script = intervalWriter(5);
     expect((await start({ id: "job-cap-writer", command: [process.execPath, "-e", script] })).state).toBe("running");
     expect(await ended(sup, store, "job-cap-writer")).toBe(true);
     expect(store.get("job-cap-writer")).toMatchObject({ outcome: "exited", exitCode: null });
