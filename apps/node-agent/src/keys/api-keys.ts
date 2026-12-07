@@ -30,6 +30,8 @@ const PENDING_TTL_MS = 24 * 60 * 60 * 1000;
 const PENDING_CAP = 16;
 const KEPT = "The key could not be stored. Nothing was kept.";
 const SEEN_FILE = "api-key-transfers.json";
+const MACS_FILE = "macs.json";
+const MACS_UNREAD = `The Mac record ${MACS_FILE} could not be read. Nothing was changed.`;
 const FINGERPRINT = /^[0-9a-f]{8}( [0-9a-f]{8}){4}$/;
 const SPKI_MLDSA = Buffer.from("308207b2300b0609608648016503040312038207a100", "hex");
 const SPKI_P256 = Buffer.from("3059301306072a8648ce3d020106082a8648ce3d030107034200", "hex");
@@ -59,8 +61,7 @@ type Opened = {
   termsBy: string; cap: number;
 };
 type Prepared = {
-  directory: Directory; policy: Policy; version: number;
-  previousDirectory: Directory; previousPolicy: Policy;
+  directory: Directory; policy: Policy; version: number; addedName: string;
   pool: KeyPool | null; poolVersion: number;
 };
 
@@ -103,7 +104,7 @@ function seedPath(home: string): string {
 }
 
 function bookPath(home: string): string {
-  return join(agentPaths(home).stateDir, "macs.json");
+  return join(agentPaths(home).stateDir, MACS_FILE);
 }
 
 function seenPath(home: string): string {
@@ -114,17 +115,24 @@ function connectionsDir(home: string): string {
   return process.env.MORNDO_CONNECTIONS_HOME ?? join(home, ".config", "morndo-connections");
 }
 
-function readJson<T>(path: string): T | null {
-  if (!existsSync(path)) return null;
-  try { return JSON.parse(Buffer.from(readPrivate(path, owner())).toString("utf8")) as T; }
-  catch { return null; }
-}
-
-function readBook(home: string): Book {
-  const parsed = readJson<Book>(bookPath(home));
-  const pending = parsed?.pending && typeof parsed.pending === "object" ? parsed.pending : {};
-  const trusted = parsed?.trusted && typeof parsed.trusted === "object" ? parsed.trusted : {};
-  return { pending, trusted };
+// A missing file is a node that has trusted nobody. Anything else that cannot be read is refused: it is not
+// treated as an empty book, and it is not rewritten, or every trusted Mac would be dropped.
+function readBook(home: string): { ok: true; book: Book } | Refused {
+  const path = bookPath(home);
+  if (!existsSync(path)) return { ok: true, book: { pending: {}, trusted: {} } };
+  let text: string;
+  try { text = Buffer.from(readPrivate(path, owner())).toString("utf8"); }
+  catch { return refuse(MACS_UNREAD); }
+  let parsed: unknown;
+  try { parsed = JSON.parse(text); }
+  catch { return refuse(MACS_UNREAD); }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return refuse(MACS_UNREAD);
+  const body = parsed as { pending?: unknown; trusted?: unknown };
+  const pending = body.pending === undefined ? {} : body.pending;
+  const trusted = body.trusted === undefined ? {} : body.trusted;
+  if (!pending || typeof pending !== "object" || Array.isArray(pending)) return refuse(MACS_UNREAD);
+  if (!trusted || typeof trusted !== "object" || Array.isArray(trusted)) return refuse(MACS_UNREAD);
+  return { ok: true, book: { pending: pending as Book["pending"], trusted: trusted as Book["trusted"] } };
 }
 
 function writeBook(home: string, book: Book): void {
@@ -157,7 +165,12 @@ function livePending(pending: Record<string, PendingMac>): Record<string, Pendin
 
 function rememberPending(book: Book, fingerprint: string, mac: MacRecord): Book {
   const pending = livePending(book.pending);
-  if (book.trusted[fingerprint] || pending[fingerprint]) return { pending, trusted: book.trusted };
+  if (book.trusted[fingerprint]) return { pending, trusted: book.trusted };
+  // A Mac that is already waiting starts its day again. trust-mac follows this introduction, not the first.
+  if (pending[fingerprint]) {
+    pending[fingerprint] = { mldsa: mac.mldsa, p256: mac.p256, arrived: Date.now() };
+    return { pending, trusted: book.trusted };
+  }
   const entries = Object.entries(pending).sort((a, b) => a[1].arrived - b[1].arrived);
   while (entries.length >= PENDING_CAP) {
     const oldest = entries.shift();
@@ -443,7 +456,7 @@ function prepareStore(home: string, opened: Opened, now: number, revision: strin
     }
     return {
       directory, policy: placeNew(loaded.policy, name, now), version: loaded.version,
-      previousDirectory: loaded.directory, previousPolicy: loaded.policy, pool, poolVersion,
+      addedName: name, pool, poolVersion,
     };
   } finally {
     store.close();
@@ -451,12 +464,34 @@ function prepareStore(home: string, opened: Opened, now: number, revision: strin
   }
 }
 
-function revertDirectory(db: string, directory: Directory, policy: Policy): void {
+// Take this transfer's key out of the directory as it is now. A connection written after the save stays.
+// Writing the directory from before the save would drop that change.
+function dropAddedKey(db: string, name: string): void {
   const store = new SqliteStore(db);
   try {
-    const current = store.load();
-    store.save(directory, policy, current.version);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const current = store.load();
+      if (!current.directory.connections.some(connection => connection.name === name)) return;
+      const directory: Directory = {
+        ...current.directory,
+        connections: current.directory.connections.filter(connection => connection.name !== name),
+      };
+      const policy: Policy = {
+        ...current.policy,
+        priority: { ...current.policy.priority, order: current.policy.priority.order.filter(item => item !== name) },
+      };
+      if (store.save(directory, policy, current.version)) return;
+    }
   } finally { store.close(); }
+}
+
+function giveUp(dir: string, db: string, ref: string, name: string | null): Refused {
+  try {
+    if (name) dropAddedKey(db, name);
+  } finally {
+    discardApiKey(dir, ref);
+  }
+  return refuse(KEPT);
 }
 
 async function commitKey(home: string, opened: Opened, prepared: Prepared): Promise<Refused | { ok: true }> {
@@ -467,27 +502,32 @@ async function commitKey(home: string, opened: Opened, prepared: Prepared): Prom
     return refuse(KEPT);
   }
   const db = join(dir, "connections.db");
-  const store = new SqliteStore(db);
+  let directorySaved = false;
   try {
-    if (!store.save(prepared.directory, prepared.policy, prepared.version)) {
-      discardApiKey(dir, opened.ref);
-      return refuse(KEPT);
-    }
-  } finally { store.close(); }
-  if (!prepared.pool) return { ok: true };
-  const pools = new SqliteKeyPoolStore(db);
-  try {
-    if (!pools.save(prepared.pool, prepared.poolVersion)) {
-      revertDirectory(db, prepared.previousDirectory, prepared.previousPolicy);
-      discardApiKey(dir, opened.ref);
-      return refuse(KEPT);
-    }
-    return { ok: true };
+    const store = new SqliteStore(db);
+    try {
+      directorySaved = store.save(prepared.directory, prepared.policy, prepared.version);
+    } finally { store.close(); }
   } catch {
-    revertDirectory(db, prepared.previousDirectory, prepared.previousPolicy);
     discardApiKey(dir, opened.ref);
     return refuse(KEPT);
-  } finally { pools.close(); }
+  }
+  if (!directorySaved) {
+    discardApiKey(dir, opened.ref);
+    return refuse(KEPT);
+  }
+  if (!prepared.pool) return { ok: true };
+  let poolSaved = false;
+  try {
+    const pools = new SqliteKeyPoolStore(db);
+    try {
+      poolSaved = pools.save(prepared.pool, prepared.poolVersion);
+    } finally { pools.close(); }
+  } catch {
+    poolSaved = false;
+  }
+  if (!poolSaved) return giveUp(dir, db, opened.ref, prepared.addedName);
+  return { ok: true };
 }
 
 function untrusted(fingerprint: string): string {
@@ -519,12 +559,15 @@ async function acceptPrepared(io: KeysIo, transfer: SealedTransfer, now: number,
     return told(io, "The transfer is not signed by both of this Mac's keys.");
   }
   const trustedMac = await withBook(io.home, () => {
-    const current = readBook(io.home);
+    const read = readBook(io.home);
+    if (!read.ok) return read;
+    const current = read.book;
     const record = current.trusted[macFingerprint];
     if (record && sameRecord(record, mldsaRaw, p256Raw)) return true;
     writeBook(io.home, rememberPending(current, macFingerprint, { mldsa: b64(mldsaRaw), p256: b64(p256Raw) }));
     return false;
   });
+  if (typeof trustedMac !== "boolean") return told(io, trustedMac.words);
   if (!trustedMac) return told(io, untrusted(macFingerprint));
   const node = nodeIdOf(io.home);
   if (typeof node !== "string") return told(io, node.words);
@@ -594,7 +637,9 @@ export async function transportKey(io: KeysIo, intro: MacIntroduction): Promise<
   const fingerprint = groupedFingerprint(Buffer.concat([mldsa, p256]));
   if (!FINGERPRINT.test(fingerprint)) return told(io, "The introduction could not be read.");
   const macTrusted = await withBook(io.home, () => {
-    const book = readBook(io.home);
+    const read = readBook(io.home);
+    if (!read.ok) return read;
+    const book = read.book;
     const trusted = book.trusted[fingerprint];
     if (trusted && sameRecord(trusted, mldsa, p256)) {
       writeBook(io.home, { pending: livePending(book.pending), trusted: book.trusted });
@@ -603,6 +648,7 @@ export async function transportKey(io: KeysIo, intro: MacIntroduction): Promise<
     writeBook(io.home, rememberPending(book, fingerprint, { mldsa: b64(mldsa), p256: b64(p256) }));
     return false;
   });
+  if (typeof macTrusted !== "boolean") return told(io, macTrusted.words);
   try {
     const seed = loadOrCreateSeed(io.home);
     try {
@@ -644,17 +690,23 @@ export async function runKeys(argv: readonly string[], io: KeysIo): Promise<{ co
   if ((command === "trust-mac" || command === "forget-mac") && fingerprint !== undefined && extra === undefined) {
     if (!FINGERPRINT.test(fingerprint)) return { code: 1, stdout: "", stderr: "The fingerprint should be five groups of eight hex digits.\n" };
     if (command === "forget-mac") {
-      await withBook(io.home, () => {
-        const book = readBook(io.home);
+      const forgotten = await withBook(io.home, () => {
+        const read = readBook(io.home);
+        if (!read.ok) return read;
+        const book = read.book;
         const pending = livePending(book.pending);
         delete pending[fingerprint];
         delete book.trusted[fingerprint];
         writeBook(io.home, { pending, trusted: book.trusted });
+        return true as const;
       });
+      if (forgotten !== true) return { code: 1, stdout: "", stderr: `${forgotten.words}\n` };
       return { code: 0, stdout: "", stderr: "" };
     }
     const outcome = await withBook(io.home, () => {
-      const book = readBook(io.home);
+      const read = readBook(io.home);
+      if (!read.ok) return read;
+      const book = read.book;
       const pending = livePending(book.pending);
       const waiting = pending[fingerprint];
       const already = book.trusted[fingerprint];
@@ -669,6 +721,7 @@ export async function runKeys(argv: readonly string[], io: KeysIo): Promise<{ co
       writeBook(io.home, { pending, trusted: book.trusted });
       return "ok" as const;
     });
+    if (typeof outcome !== "string") return { code: 1, stdout: "", stderr: `${outcome.words}\n` };
     if (outcome === "missing") {
       return { code: 1, stdout: "", stderr: `No Mac with fingerprint ${fingerprint} is waiting. Open the sheet on the Mac again.\n` };
     }

@@ -16,11 +16,13 @@ import { fingerprintOf } from "../../connections/src/adapters/secret-ref.ts";
 import { SqliteKeyPoolStore } from "../../connections/src/adapters/key-pool-store-sqlite.ts";
 import { SqliteStore } from "../../connections/src/adapters/store-sqlite.ts";
 import { agentPaths } from "../src/paths.ts";
+import { keyPoolAccounts } from "../src/signin/key-pool-accounts.ts";
 import { introduceMac, makeMac, sealTransfer, xwingPublic, type MacIntroduction, type MacKeys, type SealedTransfer } from "./api-key-mac.ts";
 import { tempHome } from "./helpers.ts";
 import { opsHarness, type Harness } from "./ops-harness.ts";
 
 const SAMPLE_KEY = "sk-sample-0000aaaa1111";
+const OPENAI_KEY = "sk-sample-0000bbbb2222";
 const EARLIER = "earlier-sample-secret";
 const LATER = "later-sample-secret";
 const NODE = "sample-node";
@@ -183,12 +185,54 @@ async function trust(mod: KeyModule, home: string, mac: MacKeys, node: { fingerp
   expect(trusted.code).toBe(0);
 }
 
+function replaceSave(proto: object, next: () => boolean): () => void {
+  const previous = Object.getOwnPropertyDescriptor(proto, "save");
+  if (!previous) throw new Error("save is missing");
+  Object.defineProperty(proto, "save", { ...previous, value: next });
+  return () => { Object.defineProperty(proto, "save", previous); };
+}
+
 function saveDirectory(home: string, directory: ReturnType<SqliteStore["load"]>["directory"], policy: ReturnType<SqliteStore["load"]>["policy"], version: number): void {
   const store = new SqliteStore(dbPath(home));
   try {
     if (!store.save(directory, policy, version)) throw new Error("directory was not saved");
   } finally { store.close(); }
 }
+
+describe("the account list", () => {
+  async function showsSentKeys(earlier: boolean): Promise<void> {
+    const home = fresh();
+    if (earlier) {
+      const vault = openHome({ HOME: home });
+      await vault.seal("earlier-secret", EARLIER);
+      vault.close();
+    }
+    const mod = await loadKeys();
+    const node = await nodeKey(mod, home);
+    const mac = makeMac();
+    await trust(mod, home, mac, node);
+    const pooled = await mod.acceptApiKey({ home, now: NOW }, seal(mac, node));
+    expect(pooled.ok, JSON.stringify(pooled)).toBe(true);
+    const single = await mod.acceptApiKey({ home, now: NOW }, seal(mac, node, {
+      provider: "openai", pool: "", key: OPENAI_KEY, termsRevision: vendor("openai").terms.revision,
+    }));
+    expect(single.ok, JSON.stringify(single)).toBe(true);
+    const accounts = await keyPoolAccounts(home);
+    expect(accounts).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: "apiKey", provider: "Anthropic", name: POOL, hint: "1111" }),
+      expect.objectContaining({ kind: "apiKey", provider: "OpenAI", hint: "2222" }),
+    ]));
+    expect(accounts).toHaveLength(2);
+  }
+
+  it("shows a pooled key and a single key sent from the Mac on a fresh node", async () => {
+    await showsSentKeys(false);
+  });
+
+  it("shows a pooled key and a single key sent from the Mac on a node that already holds a secret", async () => {
+    await showsSentKeys(true);
+  });
+});
 
 describe("an API key beside the connections vault", () => {
   it("a transfer on a node that already has a sealed secret opens through the vault, and the earlier secret still opens", async () => {
@@ -351,6 +395,60 @@ describe("writes that can be refused", () => {
     expect(vaultFiles(home)).toEqual([]);
   });
 
+  it("a database error while the key is stored leaves no vault file and says nothing was kept", async () => {
+    const home = fresh();
+    const mod = await loadKeys();
+    const node = await nodeKey(mod, home);
+    const mac = makeMac();
+    await trust(mod, home, mac, node);
+    const restore = replaceSave(SqliteStore.prototype, () => {
+      throw new Error("database is locked");
+    });
+    try {
+      const failed = await mod.acceptApiKey({ home, now: NOW }, seal(mac, node));
+      expect(failed.ok).toBe(false);
+      if (!failed.ok) expect(failed.words).toBe("The key could not be stored. Nothing was kept.");
+      expect(vaultFiles(home)).toEqual([]);
+    } finally { restore(); }
+  });
+
+  it("undoing a failed pool save keeps a change made meanwhile and drops only the new key", async () => {
+    const home = fresh();
+    const mod = await loadKeys();
+    const node = await nodeKey(mod, home);
+    const mac = makeMac();
+    await trust(mod, home, mac, node);
+    const db = dbPath(home);
+    const restore = replaceSave(SqliteKeyPoolStore.prototype, () => {
+      const store = new SqliteStore(db);
+      try {
+        const loaded = store.load();
+        const preset = vendor("openai");
+        const added = addSubscription(loaded.directory, {
+          name: "side-door", vendor: "openai", runtime: preset.runtime, isolation: preset.isolation, floor: preset.isolation, configDir: null,
+        }, ACTOR, NOW);
+        if (!added.ok) throw new Error(added.error.problem);
+        if (!store.save(added.value, placeNew(loaded.policy, "side-door", NOW), loaded.version)) {
+          throw new Error("side door was not saved");
+        }
+      } finally { store.close(); }
+      throw new Error("pool save failed");
+    });
+    try {
+      const failed = await mod.acceptApiKey({ home, now: NOW }, seal(mac, node));
+      expect(failed.ok).toBe(false);
+      if (!failed.ok) expect(failed.words).toContain("Nothing was kept");
+    } finally { restore(); }
+    const store = new SqliteStore(db);
+    try {
+      const loaded = store.load();
+      expect(loaded.directory.connections.map(connection => connection.name)).toEqual(["side-door"]);
+      expect(loaded.policy.priority.order).toContain("side-door");
+    } finally { store.close(); }
+    expect(keyRows(home)).toEqual([]);
+    expect(vaultFiles(home)).toEqual([]);
+  });
+
   it("a store that fails after the id was recorded leaves nothing, and the same transfer is then already used", async () => {
     const home = fresh();
     const mod = await loadKeys();
@@ -426,6 +524,64 @@ describe("Macs waiting to be trusted", () => {
     const forgotten = await mod.runKeys(["trust-mac", macs[0]!.fingerprint], { home, now: NOW });
     expect(forgotten.code).not.toBe(0);
     expect(forgotten.stderr).toMatch(/open the sheet/i);
+  });
+
+  it("introducing a waiting Mac again restarts its day", async () => {
+    const home = fresh();
+    const mod = await loadKeys();
+    await nodeKey(mod, home);
+    const mac = makeMac();
+    const intro = introduceMac(mac, NODE);
+    const first = await mod.transportKey({ home, now: NOW }, intro);
+    expect(first.ok, JSON.stringify(first)).toBe(true);
+    const path = join(agentPaths(home).stateDir, "macs.json");
+    const stamp = (arrived: number) => {
+      const stored = JSON.parse(readFileSync(path, "utf8")) as { pending: Record<string, { arrived?: number }> };
+      const waiting = stored.pending[mac.fingerprint];
+      if (!waiting) throw new Error("the pending Mac was not recorded");
+      waiting.arrived = arrived;
+      writeFileSync(path, JSON.stringify(stored), { mode: 0o600 });
+    };
+    stamp(Date.now() - 23 * 60 * 60 * 1000);
+    const second = await mod.transportKey({ home, now: NOW }, intro);
+    expect(second.ok, JSON.stringify(second)).toBe(true);
+    const restarted = book(home).pending[mac.fingerprint]?.arrived ?? 0;
+    expect(Date.now() - restarted).toBeLessThan(60_000);
+    stamp(restarted - 2 * 60 * 60 * 1000);
+    const trusted = await mod.runKeys(["trust-mac", mac.fingerprint], { home, now: NOW });
+    expect(trusted.code).toBe(0);
+  });
+
+  it("an unreadable or corrupt macs.json is refused and the trusted Macs stay", async () => {
+    const home = fresh();
+    const mod = await loadKeys();
+    const node = await nodeKey(mod, home);
+    const firstMac = makeMac();
+    const secondMac = makeMac();
+    await trust(mod, home, firstMac, node);
+    await trust(mod, home, secondMac, node);
+    const path = join(agentPaths(home).stateDir, "macs.json");
+    const before = readFileSync(path);
+    chmodSync(path, 0);
+    const forgotten = await mod.runKeys(["forget-mac", firstMac.fingerprint], { home, now: NOW });
+    expect(forgotten.code).not.toBe(0);
+    expect(forgotten.stderr).toContain("macs.json");
+    const introduced = await mod.transportKey({ home, now: NOW }, introduceMac(makeMac(), NODE));
+    expect(introduced.ok).toBe(false);
+    if (!introduced.ok) expect(introduced.words).toContain("macs.json");
+    const accepted = await mod.acceptApiKey({ home, now: NOW }, seal(makeMac(), node));
+    expect(accepted.ok).toBe(false);
+    if (!accepted.ok) expect(accepted.words).toContain("macs.json");
+    chmodSync(path, 0o600);
+    expect(readFileSync(path).equals(before)).toBe(true);
+    const kept = book(home).trusted;
+    expect(kept[firstMac.fingerprint]).toBeTruthy();
+    expect(kept[secondMac.fingerprint]).toBeTruthy();
+    writeFileSync(path, "{", { mode: 0o600 });
+    const corrupt = await mod.runKeys(["trust-mac", secondMac.fingerprint], { home, now: NOW });
+    expect(corrupt.code).not.toBe(0);
+    expect(corrupt.stderr).toContain("macs.json");
+    expect(readFileSync(path, "utf8")).toBe("{");
   });
 
   it("forgets a pending Mac 24 hours after it arrived", async () => {
