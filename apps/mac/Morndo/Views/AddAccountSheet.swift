@@ -88,7 +88,7 @@ struct AddAccountSheet: View {
             if kind == .apiKey, let apiKeys { providerRow(apiKeys) }
             nodeRow
             if kind == .apiKey, let apiKeys {
-                ApiKeyAddForm(model: apiKeys, chooseNode: node.isEmpty)
+                ApiKeyAddForm(model: apiKeys, nodeName: node, chooseNode: node.isEmpty)
             } else if kind?.namesALogin == true {
                 nameField
             }
@@ -182,6 +182,8 @@ struct AddAccountSheet: View {
 /// The API key fields under the node. The paste is a secure field and is cleared once it is sent.
 private struct ApiKeyAddForm: View {
     @Bindable var model: ApiKeySheetModel
+    /// The node the owner chose. The trust step names it.
+    var nodeName: String
     /// True until a node is chosen, so the pool and the comparison stay put until then.
     var chooseNode: Bool
 
@@ -285,6 +287,10 @@ private struct ApiKeyAddForm: View {
                 fingerprint("This Mac", model.macFingerprint, id: "accounts.add.macFingerprint")
             }
             if !model.macTrusted {
+                Text("Run this on \(nodeName) to trust this Mac, then ask again.")
+                    .font(Fonts.sans(Tokens.FontSize.fsXs)).foregroundStyle(Palette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("accounts.add.trustHint")
                 Text(model.trustCommand)
                     .font(Fonts.mono(Tokens.FontSize.fsXs)).foregroundStyle(Palette.text)
                     .fixedSize(horizontal: false, vertical: true)

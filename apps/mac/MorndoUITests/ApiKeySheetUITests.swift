@@ -49,6 +49,13 @@ final class ApiKeySheetUITests: XCTestCase {
         waitEnabled(send, true)
     }
 
+    /// The trust step names the node the command runs on.
+    @MainActor func testTheTrustStepSaysToRunThisOnTheNode() async throws {
+        let (app, standin) = try await launch()
+        _ = try await openApiKey(in: app, standin: standin)
+        waitShown(app.el("accounts.add.trustHint"), contains: "Run this on finch-bay to trust this Mac, then ask again.")
+    }
+
     /// A node that refuses an untrusted Mac shows its words with the command to run.
     @MainActor func testUntrustedMacShowsItsWordsWithTheCommandToRun() async throws {
         let (app, standin) = try await launch()
