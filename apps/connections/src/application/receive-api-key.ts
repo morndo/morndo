@@ -6,6 +6,8 @@ import {
   joinKeyPool, placeNew, type Actor, type Directory, type Isolation, type KeyPool, type Policy,
 } from "@morndo/domain";
 import { findPreset } from "./catalog.ts";
+import { offered } from "./connections-service.ts";
+import { loginKeyRefused } from "./login-key.ts";
 import type { Catalog, Clock, ConnectionStore, KeyPoolStore } from "./ports.ts";
 
 const ACTOR: Actor = { kind: "principal", command: "morndo-node keys" };
@@ -118,6 +120,10 @@ function prepareStore(ports: ReceiveApiKeyPorts, opened: Opened): Refused | Prep
   if (!preset || !runtime || preset.terms.revision === "unknown" || preset.terms.revision.trim() === "") {
     return refuse("This provider is not in the catalog.");
   }
+  // What `add` refuses too: a key that no lane could start with would be listed as ready.
+  if (offered(preset, "api-key", "morndo", runtime) || loginKeyRefused(ports.catalog.presets(), runtime, "api-key", "morndo")) {
+    return refuse(`Morndo does not keep keys for ${preset.label}. Nothing was stored.`);
+  }
   const revision = ports.catalog.keyPool(opened.provider)?.termsRevision ?? preset.terms.revision;
   if (opened.termsRevision !== revision) return refuse("The terms changed. Open the sheet on the Mac again.");
   if (opened.pool !== "" && !CONNECTION_NAME.test(opened.pool)) {
@@ -134,7 +140,8 @@ function prepareStore(ports: ReceiveApiKeyPorts, opened: Opened): Refused | Prep
   if (loaded.directory.connections.some(connection => isKey(connection) && connection.fingerprint === fingerprint)) {
     return refuse(`This key is already on this node (…${opened.lastFour}). Nothing was changed.`);
   }
-  const taken = new Set(loaded.directory.connections.map(connection => connection.name));
+  // A lane names a pool and a connection by the same word, so a pool's name is taken too, also after the pool is gone.
+  const taken = new Set([...loaded.directory.connections.map(connection => connection.name), ...names.live, ...names.deleted]);
   const name = opened.pool === ""
     ? singleKeyName(ports, opened.provider, opened.lastFour, opened.pool, taken)
     : pooledName(ports, taken, opened.pool);

@@ -1,4 +1,5 @@
-// Providers that can be added, the pool-name rule, the cap's bounds, and each provider's terms revision.
+// Providers that can be added, the pool-name rule, the cap's bounds, and each provider's terms revision. A key the engine
+// layer keeps (custody) is not offered: a node could store it, and no lane could start with it.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { CONNECTION_NAME } from "@morndo/domain";
@@ -12,7 +13,7 @@ export function apiKeyRules(): ApiKeyRules {
   if (!vendors || !pools) throw new Error("the provider catalog could not be read");
   const byVendor = new Map(pools.map(pool => [pool.vendor, pool]));
   const providers = vendors
-    .filter(vendor => vendor.kinds.includes("api-key") && vendor.terms.revision !== "unknown")
+    .filter(vendor => vendor.custody === "morndo" && vendor.kinds.includes("api-key") && vendor.terms.revision !== "unknown")
     .map(vendor => {
       const pool = byVendor.get(vendor.id);
       return {
