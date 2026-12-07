@@ -1,7 +1,8 @@
 // A daemon call whose request is on the socket may be carried out though its answer is late or never comes (review
 // round 01, item 4; PLAN D3, R8a, M4): a timeout or a lost connection is executed "maybe" and the done key stays
 // started; "no" only when the request never left. The calls the daemon answers once the agent CLI is up get a budget
-// that fits its start; reads keep a short one. Every name and text here is made up.
+// that fits its start. A read a person waits for has the time its op has left; the node's own reads keep a short one. Every name and
+// text here is made up.
 import { randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
@@ -49,6 +50,34 @@ describe("a daemon call whose answer is late or never comes", () => {
     const reply = await h.call("session.restart", { as: AS, sessionId }, { key: "hub:restart-slow" });
     expect(reply.ok, JSON.stringify(reply)).toBe(true);
     expect(h.doneKeys.status("hub:restart-slow").state).toBe("done");
+  });
+
+  const reads = (sessionId: string): [string, Record<string, unknown>][] => [
+    ["session.list", {}], ["session.get", { sessionId }], ["session.history", { sessionId }], ["session.item", { sessionId, itemId: "item-1" }],
+    ["session.action", { sessionId, actionId: "req-1" }],
+  ];
+
+  // A busy machine, or an item of some megabytes, takes the daemon longer than the second the node's own check has. The fake refuses an
+  // item or an action it does not know, and that is an answer too.
+  it("lets every read the daemon answers after 1.5 s succeed", async () => {
+    const { daemon, h, sessionId } = await world();
+    const unanswered = await Promise.all(reads(sessionId).map(async ([op, args]) => {
+      daemon.delayNext(op, 1500);
+      const reply = await h.call(op, { as: AS, ...args });
+      return reply.ok || reply.error.code === "rejected" ? [] : [`${op}: ${reply.error.message}`];
+    }));
+    expect(unanswered.flat()).toEqual([]);
+  });
+
+  it("ends every read the daemon never answers inside its op's deadline", async () => {
+    const { daemon, h, sessionId } = await world();
+    const late = await Promise.all(reads(sessionId).map(async ([op, args]) => {
+      daemon.swallowNext(op);
+      const began = Date.now();
+      const reply = await h.call(op, { as: AS, ...args }, { timeoutMs: 2500 });
+      return !reply.ok && reply.error.code === "unavailable" && Date.now() - began < 2500 ? [] : [`${op}: ${JSON.stringify(reply)} after ${Date.now() - began} ms`];
+    }));
+    expect(late.flat()).toEqual([]);
   });
 
   it("answers a written send the daemon never answers as in doubt, keeps its key started, and does not send it again", async () => {
