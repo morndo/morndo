@@ -54,6 +54,34 @@ final class BriefTests: XCTestCase {
         XCTAssertEqual(open.label, "Open")
     }
 
+    @MainActor func testTheStripListsTopicsWorstFirstAndOpensOne() async throws {
+        let gtm = try await Pool.fresh("gtm")
+        let brief = try await Standin(base: gtm).get("/brief")
+        let topics = try XCTUnwrap(brief["topics"] as? [[String: Any]])
+        let first = try XCTUnwrap(topics.first)
+        let app = launchApp(gtm: gtm)
+        let strip = app.el("brief.topics")
+        waitExists(strip)
+
+        var previousY = -CGFloat.infinity
+        for topic in topics {
+            let id = try XCTUnwrap(topic["id"] as? String)
+            let row = strip.descendants(matching: .any).matching(identifier: "brief.topic.\(id)").firstMatch
+            waitExists(row)
+            waitText(row, contains: try XCTUnwrap(topic["name"] as? String))
+            waitText(row, contains: try XCTUnwrap(topic["verdict"] as? String))
+            waitText(row, contains: try XCTUnwrap(topic["progress"] as? String))
+            XCTAssertGreaterThan(row.frame.minY, previousY, "the strip keeps the hub's order")
+            previousY = row.frame.minY
+        }
+
+        strip.descendants(matching: .any)
+            .matching(identifier: "brief.topic.\(try XCTUnwrap(first["id"] as? String))").firstMatch.click()
+        let page = app.el("topic.page")
+        waitExists(page)
+        waitText(page, contains: try XCTUnwrap(first["name"] as? String))
+    }
+
     /// When everything is decided, the card says so.
     @MainActor func testAllDecided() async throws {
         let gtm = try await Pool.fresh("gtm")

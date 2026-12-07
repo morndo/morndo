@@ -5,8 +5,11 @@ import SwiftUI
 /// Every word comes from the hub; this view only sets it.
 struct BriefPage: View {
     let model: AppModel
+    /// The page's width. Up to 860 points the mock-up's narrow page applies (`@container page (max-width:860px)`).
+    @State private var width: CGFloat = 0
 
     private var brief: BriefModel { model.brief }
+    private var narrow: Bool { width > 0 && width <= 860 }
 
     var body: some View {
         Group {
@@ -19,6 +22,7 @@ struct BriefPage: View {
             }
         }
         .landmark("brief.page", label: "Morning brief")
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
     }
 
     private func sheet(_ view: Cockpit.BriefView) -> some View {
@@ -53,7 +57,10 @@ struct BriefPage: View {
                 // under the summary): here it stands in the page, so it covers no card and moves with the page.
                 composer
                 VStack(alignment: .leading, spacing: Tokens.Space.sp9) {
+                    // On a narrow page the decisions come first, as in the mock-up.
+                    if !narrow && !view.topics.isEmpty { topicsStrip(view) }
                     decisionsCard(view)
+                    if narrow && !view.topics.isEmpty { topicsStrip(view) }
                     if !view.burns.isEmpty { burnsCard(view) }
                     if !view.overnight.isEmpty || hasMissingOvernightFailure(view) { overnightCard(view) }
                     if view.drafts.count > 0 { draftsCard(view) }
@@ -130,6 +137,25 @@ struct BriefPage: View {
 
     // MARK: Cards
 
+    /// Where each topic stands (`.tstrip`), in the hub's order: the worst first.
+    private func topicsStrip(_ view: Cockpit.BriefView) -> some View {
+        let title = BriefModel.topicsTitle(kindWord: model.sidebar.view?.kindWord ?? "", module: model.module)
+        return VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
+            Text(title)
+                .font(Fonts.serif(Tokens.FontSize.fs3xl, italic: true))
+                .foregroundStyle(Palette.text)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+            VStack(spacing: 0) {
+                ForEach(Array(view.topics.enumerated()), id: \.element.id) { index, topic in
+                    if index > 0 { Rectangle().fill(Palette.line).frame(height: 1) }
+                    BriefTopicRow(topic: topic, narrow: narrow) { model.navigate(to: .topic(topic.id)) }
+                }
+            }
+        }
+        .landmark("brief.topics", label: title)
+    }
+
     private func decisionsCard(_ view: Cockpit.BriefView) -> some View {
         BriefCard(first: true, title: "Yours to decide", sub: brief.headline, subId: "brief.decisions", icon: "decide", number: "\(brief.openCount)") {
             VStack(alignment: .leading, spacing: 0) {
@@ -173,7 +199,7 @@ struct BriefPage: View {
                             Text(burn.detail).style(Styles.prose).fixedSize(horizontal: false, vertical: true)
                         }
                         Button { model.navigate(to: Page(target: burn.target)) } label: {
-                            HStack(spacing: 7) { Text("Go to \(burn.topicName)"); IconView(name: "go", size: 13) }
+                            HStack(spacing: 7) { Text(BriefModel.burnActionTitle(burn)); IconView(name: "go", size: 13) }
                         }
                         .buttonStyle(PillButtonStyle(kind: .quiet))
                     }
@@ -189,7 +215,7 @@ struct BriefPage: View {
     }
 
     private func overnightCard(_ view: Cockpit.BriefView) -> some View {
-        BriefCard(first: false, title: "Done while you slept", sub: "Decided by agents inside your rules, since \(Clock.hourMinute(view.overnightSinceAt) ?? "")", icon: "moon", number: "\(view.overnight.count)") {
+        BriefCard(first: false, title: "Done while you slept", sub: BriefModel.overnightSubtitle(rows: view.overnight, since: Clock.hourMinute(view.overnightSinceAt) ?? ""), icon: "moon", number: "\(view.overnight.count)") {
             VStack(alignment: .leading, spacing: 0) {
                 if hasMissingOvernightFailure(view), let words = brief.actionFailure?.words {
                     BriefFailureLine(brief: brief, words: words)
@@ -226,6 +252,88 @@ struct BriefPage: View {
 }
 
 // MARK: - Pieces
+
+/// One topic in the strip (`.tstrip a`): its state's dot, its name, the verdict, how far it is and what it cost this week. The whole
+/// row opens the topic. On a narrow page the verdict stands at the end of the line, the progress under the name, and the cost goes.
+private struct BriefTopicRow: View {
+    let topic: Cockpit.BriefTopic
+    let narrow: Bool
+    let open: () -> Void
+
+    var body: some View {
+        HoverReader { hovering in
+            Button(action: open) {
+                Group {
+                    if narrow { stacked(hovering) } else { line(hovering) }
+                }
+                .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(BriefModel.topicAccessibilityLabel(topic))
+            .accessibilityIdentifier("brief.topic.\(topic.id)")
+        }
+    }
+
+    private func line(_ hovering: Bool) -> some View {
+        HStack(spacing: Tokens.Space.sp4) {
+            mark
+            name(hovering).frame(width: 160, alignment: .leading)
+            verdict.frame(width: 170, alignment: .leading)
+            progress(Tokens.FontSize.fsMd)
+            if let spend = BriefModel.topicSpend(topic) {
+                Text(spend).font(Fonts.sans(Tokens.FontSize.fsSm)).foregroundStyle(Palette.muted).lineLimit(1).fixedSize()
+            }
+        }
+    }
+
+    private func stacked(_ hovering: Bool) -> some View {
+        HStack(alignment: .top, spacing: Tokens.Space.sp4) {
+            mark.padding(.top, 5)
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: Tokens.Space.sp4) {
+                    name(hovering).frame(maxWidth: .infinity, alignment: .leading)
+                    verdict.fixedSize()
+                }
+                if !topic.progress.isEmpty { progress(Tokens.FontSize.fsSm) }
+            }
+        }
+        .padding(.vertical, 6)
+    }
+
+    private var mark: some View {
+        Group {
+            switch topic.state {
+            case .ok: Dot(color: Palette.ok)
+            case .warn: Dot(color: Palette.warn)
+            case .bad: Dot(color: Palette.bad)
+            default: Circle().strokeBorder(Palette.muted, lineWidth: 1.5).frame(width: 7, height: 7).accessibilityHidden(true)
+            }
+        }
+        .frame(width: 14, alignment: .leading)
+    }
+
+    private func name(_ hovering: Bool) -> some View {
+        Text(topic.name)
+            .font(Fonts.sans(Tokens.FontSize.fsUi, weight: 600))
+            .underline(hovering)
+            .foregroundStyle(Palette.textHi)
+            .lineLimit(1)
+    }
+
+    private var verdict: some View {
+        Text(topic.verdict).font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.text).lineLimit(1)
+    }
+
+    private func progress(_ size: Double) -> some View {
+        Text(topic.progress)
+            .font(Fonts.sans(size))
+            .foregroundStyle(Palette.text2)
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .help(topic.progress)
+    }
+}
 
 /// The brief's composer (`.dock`): "Tell Morndo what to do", the words become a lane filed where it belongs; 720 points
 /// wide at most, centred.
