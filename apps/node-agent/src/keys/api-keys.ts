@@ -24,8 +24,8 @@ const PENDING_CAP = 16;
 const KEPT = "The key could not be stored. Nothing was kept.";
 const UNCERTAIN = "This node could not confirm the key was stored. Check its accounts before sending it again.";
 const CONNECTIONS_PROGRAM = join(import.meta.dirname, "../../../connections/src/main.ts");
-// The fleet client's default keys.accept limit is 5 seconds; leave one and a half for its answer and the hub.
-const CONNECTIONS_TIMEOUT_MS = 3500;
+// The fleet client's default keys.accept limit is 5 seconds; leave one second for the node's own work and the answer.
+const CONNECTIONS_TIMEOUT_MS = 4000;
 const SEEN_FILE = "api-key-transfers.json";
 const MACS_FILE = "macs.json";
 const MACS_UNREAD = `The Mac record ${MACS_FILE} could not be read. Nothing was changed.`;
