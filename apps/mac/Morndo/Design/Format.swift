@@ -123,8 +123,14 @@ enum Clock {
     /// The same for the brief's decision cards: "Due today, 14:00", "Due tomorrow", "Due Wednesday", "Due 20 Nov".
     static func due(_ due: Cockpit.Timestamp, nowDate: Date) -> String {
         let words = dueWords(due, now: nowDate)
-        if words == "Overdue" { return words }
-        return "Due " + (words.hasPrefix("Today") || words == "Tomorrow" ? words.prefix(1).lowercased() + words.dropFirst() : words)
+        return words == "Overdue" ? words : "Due " + inSentence(words)
+    }
+
+    /// Words that go on a sentence: "today, 18:00", "after your OK". A weekday keeps its capital ("Thu 19 Nov", "Thursday, when it ends").
+    static func inSentence(_ words: String) -> String {
+        let first = words.prefix { $0.isLetter }
+        guard !weekdays.contains(where: { first == $0 || first == $0.prefix(3) }) else { return words }
+        return words.prefix(1).lowercased() + words.dropFirst()
     }
 
     /// "Stuck since 09:12"
