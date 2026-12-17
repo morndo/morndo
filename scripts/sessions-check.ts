@@ -214,7 +214,8 @@ class Client {
     for (;;) {
       const v = pred();
       if (v) return v;
-      if (Date.now() > end || this.closed) throw new Error(`${this.name}: timed out waiting for ${what}`);
+      if (this.closed) throw new Error(`${this.name}: the connection closed while waiting for ${what}`);
+      if (Date.now() > end) throw new Error(`${this.name}: timed out waiting for ${what}`);
       await new Promise<void>(r => { const t = setTimeout(r, 50); this.listeners.push(() => { clearTimeout(t); r(); }); });
     }
   }
@@ -242,7 +243,26 @@ async function claudeSession(c: Client, d: Daemon, extra: any = {}) {
   valid("SubscribeResult", sub, "session.subscribe result");
   return { sid, cwd, session: r.session };
 }
+// A session the caller does not watch. A turn of tens of megabytes closes a subscriber that falls 32 MB behind, and on a busy runner that is
+// the check's own client.
+async function unwatchedSession(c: Client, d: Daemon, title: string) {
+  const cwd = join(d.root, `cwd-${randomBytes(3).toString("hex")}`); mkdirSync(cwd);
+  const { session } = await c.request("session.create", { engine: "claude", cwd, title });
+  valid("SessionInfo", session, "session.create result");
+  return { sid: session.sessionId as string, seq: session.lastSeq as number };
+}
 const say = (c: Client, sid: string, text: string) => c.request("session.send", { sessionId: sid, text });
+// The end of an unwatched turn with this many tool results, as session.get tells it; answers the turn's last sequence number. Each tool call
+// makes at least two events: without that progress the idle state from before the turn would do.
+async function unwatchedTurn(c: Client, sid: string, after: number, results: number, timeoutMs: number): Promise<number> {
+  const end = Date.now() + timeoutMs;
+  for (;;) {
+    const { state, lastSeq } = (await c.request("session.get", { sessionId: sid })).session;
+    if (state === "idle" && lastSeq >= after + 2 * results) return lastSeq;
+    if (Date.now() >= end) throw new Error(`the ${results}-result turn did not reach idle (state ${state}, seq ${lastSeq}, started at ${after})`);
+    await sleep(250);
+  }
+}
 const actionOf = (c: Client, sid: string, kind?: string) => c.waitEvent(sid, e => e.type === "action.requested" && (!kind || e.action?.kind === kind), 10000, `action.requested ${kind ?? ""}`).then(n => n.event.action);
 const turnDone = (c: Client, sid: string, after = 0) => c.waitFor(() => c.of(sid).find(n => n.seq > after && n.event.type === "turn.completed"), 15000, "turn.completed");
 const lastSeq = (c: Client, sid: string) => c.of(sid).reduce((m, n) => Math.max(m, n.seq), 0);
@@ -898,9 +918,9 @@ scenario(["K33"], "compaction", async () => {
 scenario(["K34"], "long lanes", async () => {
   const d = await daemon();
   const { c } = await connect(d);
-  const { sid } = await claudeSession(c, d);
+  const { sid, seq } = await unwatchedSession(c, d, "long lane");
   await say(c, sid, "SCENARIO bigresults 45");
-  await c.waitFor(() => c.of(sid).find(n => n.event.type === "turn.completed"), 60000, "45 MB of results");
+  await unwatchedTurn(c, sid, seq, 45, 60000);
   const { c: late } = await connect(d, "late");
   const t0 = Date.now();
   const snap = await late.request("session.subscribe", { sessionId: sid }, 20000).catch((e: any) => ({ error: e }));
@@ -1322,24 +1342,9 @@ scenario(["K51"], "bounded per connection", async () => {
 scenario(["K52"], "slow replayer", async () => {
   const d = await daemon();
   const { c } = await connect(d);
-  const cwd = join(d.root, "slow-replay");
-  mkdirSync(cwd);
-  const { session } = await c.request("session.create", { engine: "claude", cwd, title: "slow replay" });
-  valid("SessionInfo", session, "session.create result");
-  const sid: string = session.sessionId;
-  const waitForTurn = async (after: number, results: number, timeoutMs: number) => {
-    const end = Date.now() + timeoutMs;
-    for (;;) {
-      const { state, lastSeq } = (await c.request("session.get", { sessionId: sid })).session;
-      // Each tool call produces at least two events. Require progress so the previous idle state cannot satisfy this.
-      if (state === "idle" && lastSeq >= after + 2 * results) return lastSeq;
-      if (Date.now() >= end) throw new Error(`the ${results}-result turn did not reach idle (state ${state}, seq ${lastSeq}, started at ${after})`);
-      await sleep(250);
-    }
-  };
-  // Keep the control socket unsubscribed. A burst of live results can overflow its send queue during setup.
+  const { sid, seq } = await unwatchedSession(c, d, "slow replay");
   await say(c, sid, "SCENARIO bigresults 40");
-  const seq0 = await waitForTurn(session.lastSeq, 40, 120000);
+  const seq0 = await unwatchedTurn(c, sid, seq, 40, 120000);
   const rss = () => Number(spawnSync("ps", ["-o", "rss=", "-p", String(d.ready.pid)], { encoding: "utf8" }).stdout.trim()) * 1024;
   const { c: slow } = await connect(d, "slow");
   // Start the replay before pausing. The queued history must outlast the socket's buffers.
@@ -1351,7 +1356,7 @@ scenario(["K52"], "slow replayer", async () => {
   if (lastSeq(slow, sid) >= seq0) throw new Error("the replay finished before its reader was paused");
   const before = rss();
   await say(c, sid, "SCENARIO bigresults 200");
-  await waitForTurn(seq0, 200, 240000);
+  await unwatchedTurn(c, sid, seq0, 200, 240000);
   const grew = rss() - before;
   // The daemon may keep up to 32 MiB of live events behind the paused replay (MAX_BUFFERED_BYTES) and leave a client
   // 32 MiB unread before it closes the connection (QUEUE_LIMIT), besides its working memory, and macOS keeps freed pages
