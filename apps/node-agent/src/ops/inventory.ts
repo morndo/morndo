@@ -1,5 +1,6 @@
-// What this node reports (spec §4, §5.4): the panes of the policy's tmux session that are alone in their window (a lane
-// is one window with one pane), each under its worker ID `<node>.<server stamp>.<pane>`, with the Claude Code session
+// What this node reports (spec §4, §5.4): the panes of the tmux sessions the policy watches (its session first, then
+// alsoWatch) that are alone in their window (a lane is one window with one pane), each under its worker ID
+// `<node>.<server stamp>.<pane>`, with the Claude Code session
 // running there. The stamp is read in the same tmux command as the panes, so a list never mixes two servers; a server
 // without a stamp (new, or restarted) is stamped and read again. `invVersion` grows whenever what is reported changes,
 // within this agent process. Refreshes run one at a time, so each sees every change made before it was asked for.
@@ -16,7 +17,7 @@ import { listPanes, panePidsOf, type PaneRow } from "./tmux-panes.ts";
 
 export type InventoryDeps = {
   node: string;
-  session: string;
+  watched: readonly string[];
   socket: string | null;
   sessions: (panes: PanePids) => Map<string, SessionInfo>;   // the panes' process ids too: an engine lane is found inside its pane
   stamp: (socket: string | null) => Promise<string | null>;
@@ -56,10 +57,12 @@ export class Inventory {
 
   async #read(): Promise<Snapshot> {
     const d = this.#d;
-    let rows = await listPanes(d.socket, d.session);
+    // Each watched session, in order. A window linked into two of them stays with the first. A throw from any read,
+    // including a stall after an earlier session answered, leaves this snapshot untouched.
+    let rows = await readWatched(d.socket, d.watched);
     if (rows.length && rows.some(r => !r.stamp)) {
       await d.stamp(d.socket);
-      rows = await listPanes(d.socket, d.session);
+      rows = await readWatched(d.socket, d.watched);
     }
     const stamp = rows[0]?.stamp || null;
     const sessions = d.sessions(panePidsOf(rows));
@@ -92,4 +95,21 @@ export class Inventory {
     this.#readAt = performance.now();
     return this.#snap;
   }
+}
+
+// One listPanes per watched session. Panes of a window already taken (a link into a later session) are left out.
+async function readWatched(socket: string | null, watched: readonly string[]): Promise<PaneRow[]> {
+  const rows: PaneRow[] = [];
+  const seen = new Set<string>();
+  for (const name of watched) {
+    const got = await listPanes(socket, name);
+    const now = new Set<string>();
+    for (const row of got) {
+      if (seen.has(row.windowId)) continue;
+      rows.push(row);
+      now.add(row.windowId);
+    }
+    for (const id of now) seen.add(id);
+  }
+  return rows;
 }

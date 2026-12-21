@@ -48,7 +48,7 @@ const shortStamp = (v: string) => (/^[0-9a-f]{8}/.test(v) ? v.slice(0, 8) : "");
 // [] only when tmux says there is no server or no session; a tmux that did not answer throws, so the inventory keeps
 // what it had. A live session always has a pane, and every record ends with the nonce marker, so empty or cut-off output
 // (exit 0, empty stdout after a stalled caller) is a failure too.
-// Every pane of the policy's session, with its server's stamp ("" when not stamped yet); [] without a server or session.
+// Every pane of one tmux session, with its server's stamp ("" when not stamped yet); [] without a server or that session.
 export async function listPanes(socket: string | null, session: string): Promise<PaneRow[]> {
   const nonce = randomBytes(16).toString("hex");
   let out: string;

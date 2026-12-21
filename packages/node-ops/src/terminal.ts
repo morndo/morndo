@@ -13,9 +13,10 @@ const run = promisify(execFile);
 
 export type Frame = { cols: number; rows: number; x: number; y: number; cursor: boolean; lines: string[] };
 // "unavailable" is a tmux that did not answer now; null is a pane that is gone (the hub's ports.ts:73-74).
-// `guard`: the pane is the one meant only if its session and its server stamp (the first eight hex digits of @morndo-server)
-// are these; read in the same tmux command as the frame, so a guarded frame is one spawn, not two. Otherwise null.
-export type FrameGuard = { session: string; server: string };
+// `guard`: the pane is the one meant only if its session is one of `sessions` (exact name) and its server stamp (the
+// first eight hex digits of @morndo-server) is `server`; both are read in the same tmux command as the frame, so a
+// guarded frame is one spawn, not two. Otherwise null.
+export type FrameGuard = { sessions: readonly string[]; server: string };
 export type Terminal = { frame(id: string, guard?: FrameGuard): Promise<Frame | null | "unavailable">; keys(id: string, data: string): Promise<boolean> };
 
 export const MAX_KEYS = LIMITS.maxKeys;
@@ -55,7 +56,9 @@ export function terminalAdapter(opts: { socket: string | null }): Terminal {
       const meta = fields.slice(0, 5).map(Number);
       const [cols = 80, rows = 24, x = 0, y = 0, flag = 1] = meta;
       if (meta.length < 5 || meta.some(n => !Number.isFinite(n))) return null;
-      if (guard && (fields.slice(6).join(" ") !== guard.session || !/^[0-9a-f]{8}/.test(fields[5] ?? "") || (fields[5] ?? "").slice(0, 8) !== guard.server)) return null;
+      const stamp = fields[5] ?? "";
+      const sessionName = fields.slice(6).join(" ");
+      if (guard && (!guard.sessions.some(name => name === sessionName) || !/^[0-9a-f]{8}/.test(stamp) || stamp.slice(0, 8) !== guard.server)) return null;
       const screen = lines.slice(0, rows);
       while (screen.length < rows) screen.push("");
       return { cols, rows, x, y, cursor: flag === 1, lines: screen };

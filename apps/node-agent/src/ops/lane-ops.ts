@@ -1,5 +1,6 @@
 // lane.start and lane.stop (fleet core §4 "Lane names", §5.3, §8; fleet clients spec §5): typed fields only, never free
-// flags or a shell line from the op. A lane is a tmux window in the policy's session, and its name is unique on this node.
+// flags or a shell line from the op. A lane is a tmux window in a session the policy watches, and its name is unique
+// across those sessions. A new lane starts in the policy's session.
 // - The launcher is the node owner's setting (policy.launch). An op may add `{account}` where the launch words name it,
 //   `--resume <session>`, and on a plain start a `permissionMode` (a safe word). The owner socket and the local switch
 //   may name that mode. The worker socket may not: the fleet refuses it. An op can add nothing else (spec §11). A

@@ -1,7 +1,7 @@
 // pane.* (spec §4 "The expectation check", §5.3). A side effect on a pane happens only when, inside the pane's queue,
 // under its lock if the policy names one, and immediately before acting, the pane is still the one the caller meant:
 // - the worker ID names this node, and its server stamp is the tmux server's stamp now;
-// - the pane is in the policy's session and alone in its window;
+// - the pane is in a session the policy watches and alone in its window;
 // - the window has the expected name, and the expected Claude Code session (when given) runs in the pane.
 // Anything else is `no_pane`, not executed: a restarted tmux server that reused `%N`, or a renamed or reused pane,
 // never receives text meant for another lane. Refusals of the input-box checks (menu_open, no_input_box,
@@ -15,14 +15,14 @@
 // adds the end of the session's transcript.
 import { LIMITS, parseWorkerId, type Expect, type WorkerRef } from "@morndo/protocol";
 import type { PaneLock, SessionInfo, Terminal, Tmux } from "@morndo/node-ops";
-import type { Policy } from "../config.ts";
+import { watchedSessions, type Policy } from "../config.ts";
 import { mapLimit } from "@morndo/service-kit";
 import { capCapture } from "./capture-cap.ts";
 import { effect, fail, ok, read, type EffectContext, type Failure, type OpTable } from "./executor.ts";
 import type { Inventory } from "./inventory.ts";
 import { paneFacts, type PaneFacts } from "./tmux-panes.ts";
 
-export type GuardInput = { node: string; session: string; ref: WorkerRef; expect: Expect; facts: PaneFacts | null; sessionId: string | null };
+export type GuardInput = { node: string; watched: readonly string[]; ref: WorkerRef; expect: Expect; facts: PaneFacts | null; sessionId: string | null };
 
 export function expectationHolds(g: GuardInput): boolean {
   const f = g.facts;
@@ -30,7 +30,7 @@ export function expectationHolds(g: GuardInput): boolean {
     && g.ref.node === g.node
     && g.expect.server === g.ref.server
     && f.stamp === g.ref.server
-    && f.session === g.session
+    && g.watched.some(name => name === f.session)
     && f.windowPanes === 1
     && f.window === g.expect.window
     && (g.expect.sessionId === undefined || g.expect.sessionId === g.sessionId);
@@ -54,6 +54,7 @@ const SEND_REFUSALS = { menu_open: "a menu is open in the pane", no_input_box: "
 export function paneOps(d: PaneDeps): Pick<OpTable, "pane.captureMany" | "pane.capture" | "pane.frame" | "pane.keys" | "pane.send"> {
   const guard = d.guard ?? expectationHolds;
   const socket = d.policy.tmuxSocket;
+  const watched = watchedSessions(d.policy);
 
   // The lock the policy names for the expected window (the manager's pane, say), then the expectation check, then the
   // deadline's last word, then `act`.
@@ -65,7 +66,7 @@ export function paneOps(d: PaneDeps): Pick<OpTable, "pane.captureMany" | "pane.c
       const facts = await paneFacts(socket, pane);
       if (facts === "unavailable") return fail("timeout", "tmux did not answer: nothing was done");
       const session = d.sessions().get(pane) ?? null;
-      if (!guard({ node: d.node, session: d.policy.session, ref, expect: exp, facts, sessionId: session?.sessionId ?? null })) {
+      if (!guard({ node: d.node, watched, ref, expect: exp, facts, sessionId: session?.sessionId ?? null })) {
         return fail("no_pane", "the pane is not the one expected (server, window or session differ)");
       }
       const late = ctx.ready();
@@ -112,7 +113,7 @@ export function paneOps(d: PaneDeps): Pick<OpTable, "pane.captureMany" | "pane.c
       const ref = parseWorkerId(a.workerId);
       const pane = `%${ref?.pane ?? -1}`;
       // One tmux command: the frame, and with it the facts that say the pane is this lane's (its session and server stamp).
-      const frame = ref !== null && ref.node === d.node ? await d.terminal.frame(pane, { session: d.policy.session, server: ref.server }) : null;
+      const frame = ref !== null && ref.node === d.node ? await d.terminal.frame(pane, { sessions: watched, server: ref.server }) : null;
       if (frame === "unavailable") return fail("timeout", "tmux did not answer: no frame now");
       return ok<"pane.frame">({ frame });
     }),
