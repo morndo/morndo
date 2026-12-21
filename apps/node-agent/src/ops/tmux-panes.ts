@@ -1,14 +1,13 @@
 // The tmux facts the agent acts on, each read with one tmux command (tmux(1), https://man7.org/linux/man-pages/man1/tmux.1.html,
-// read 2026-10-06: list-panes -s, display-message -p, formats).
+// read 2026-10-06: list-panes -a, display-message -p, formats).
 // - Every call goes through node-ops' tmuxArgv, so it passes `-u`: tmux writes UTF-8 only when the client's locale says
 //   so, and an agent under a service manager must not depend on its locale (tmux-cli.ts).
 // - Window names, paths and titles may hold tabs and newlines (they pass through raw with -u), so fields and records
 //   are separated by markers built from a random nonce per call, which no name contains by accident.
-// - A session target is exactSession(name), "=name": without "=" tmux also matches by prefix ("mai" finds "main").
-//   list-panes takes a window target, where "=mai" alone still matched by prefix (tmux 3.6, 2026-12-22): it needs the
-//   colon, "=main:".
-//   Panes and windows are targeted by ID (%N, @N), never by name: a target's window part is matched as a pattern and
-//   split at "." (plan Global Constraints, the tmux rules).
+// - No session is targeted here: a session's name is compared with #{session_name}. As a target it may match by its
+//   beginning ("mai" finds "main"), and in list-panes, which takes a window target, even "=mai" did (tmux 3.6,
+//   2026-12-22). Panes and windows are targeted by ID (%N, @N), never by name: a target's window part is matched as a
+//   pattern and split at "." (plan Global Constraints, the tmux rules).
 // - The -F formats here are built from fixed names and a random nonce, never from outside data.
 // - display-message on a pane that doesn't exist exits 0 with an empty #{pane_id} (seen 2026-10-06; with a target that
 //   matches nothing it even prints the session's current window), so a pane's facts count only when the pane_id read
@@ -16,7 +15,7 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { promisify } from "node:util";
-import { exactSession, TmuxUnavailable, tmuxArgv, tmuxFailure } from "@morndo/node-ops";
+import { TmuxUnavailable, tmuxArgv, tmuxFailure } from "@morndo/node-ops";
 
 const run = promisify(execFile);
 
@@ -47,22 +46,27 @@ function records(out: string, nonce: string, fields: number): string[][] {
 // "8 hex of @morndo-server" (plan Contracts, stampServer): the first eight hex digits of the UUID stamped there.
 const shortStamp = (v: string) => (/^[0-9a-f]{8}/.test(v) ? v.slice(0, 8) : "");
 
-// [] only when tmux says there is no server or no session; a tmux that did not answer throws, so the inventory keeps
-// what it had. A live session always has a pane, and every record ends with the nonce marker, so empty or cut-off output
-// (exit 0, empty stdout after a stalled caller) is a failure too.
-// Every pane of one tmux session, with its server's stamp ("" when not stamped yet); [] without a server or that session.
-export async function listPanes(socket: string | null, session: string): Promise<PaneRow[]> {
+// Every pane of the named tmux sessions, in the names' order, with its server's stamp ("" when not stamped yet). One tmux
+// command lists them all (-a) and the names are compared here: a pane moved between two of the sessions is never missed
+// between two reads, and no name matches by its beginning. A window linked into two of them counts for the first.
+// [] only when tmux says there is no server or no session, or none of the names is there; a tmux that did not answer
+// throws, so the inventory keeps what it had. A live server always has a pane, and every record ends with the nonce
+// marker, so empty or cut-off output (exit 0, empty stdout after a stalled caller) is a failure too.
+export async function listPanes(socket: string | null, sessions: readonly string[]): Promise<PaneRow[]> {
   const nonce = randomBytes(16).toString("hex");
   let out: string;
   try {
-    out = await tmuxRun(socket, ["list-panes", "-s", "-t", `${exactSession(session)}:`, "-F",
-      format(nonce, ["pane_id", "window_id", "window_panes", "@morndo-server", "host", "window_name", "pane_current_path", "pane_title", "pane_pid", "pane_current_command"])]);
+    out = await tmuxRun(socket, ["list-panes", "-a", "-F",
+      format(nonce, ["session_name", "pane_id", "window_id", "window_panes", "@morndo-server", "host", "window_name", "pane_current_path", "pane_title", "pane_pid", "pane_current_command"])]);
   } catch (e) {
     if (tmuxFailure(e) === "absent") return [];
     throw new TmuxUnavailable("tmux list-panes did not answer", { cause: e });
   }
   if (out === "" || !out.endsWith(`</${nonce}>\n`)) throw new TmuxUnavailable("tmux list-panes answered with no complete record");
-  return records(out, nonce, 10).flatMap(([pane = "", windowId = "", panes = "", stamp = "", host = "", window = "", cwd = "", title = "", pid = "", command = ""]) => {
+  const all = records(out, nonce, 11);
+  const holder = new Map<string, string>();                // window ID → the first of the sessions that holds it
+  for (const name of sessions) for (const [session, , windowId = ""] of all) if (session === name && !holder.has(windowId)) holder.set(windowId, name);
+  return sessions.flatMap(name => all.filter(r => r[0] === name && holder.get(r[2] ?? "") === name)).flatMap(([, pane = "", windowId = "", panes = "", stamp = "", host = "", window = "", cwd = "", title = "", pid = "", command = ""]) => {
     const m = /^%(\d{1,9})$/.exec(pane);
     if (!m || !/^@\d+$/.test(windowId)) return [];
     return [{ pane, paneNum: Number(m[1]), windowId, windowPanes: Number(panes), window, cwd, title: title && title !== host ? title : null, stamp: shortStamp(stamp),

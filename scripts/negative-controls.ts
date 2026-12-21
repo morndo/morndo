@@ -1041,7 +1041,7 @@ export const CONTROLS: Control[] = [
     find: "const FOLLOW_PARALLEL = 4;", replace: "const FOLLOW_PARALLEL = 1;",
     run: ["apps/hub/test/observation-parallel.test.ts"], expect: "greater than 1" },
   { id: "pr12-frame-guard", task: "pr12", file: "packages/node-ops/src/terminal.ts",
-    find: "if (guard && (fields.slice(6)", replace: "if (false && (fields.slice(6)",
+    find: "if (guard && (!guard.sessions.some(", replace: "if (false && (!guard?.sessions.some(",
     run: ["packages/node-ops/test/terminal-guard.test.ts"], expect: "to be null" },
   { id: "pr12-inbox-sweep-throttled", task: "pr12", file: "apps/node-agent/src/ops/upload-inbox.ts",
     find: "if (this.#now() - this.#sweptAt >= SWEEP_EVERY_MS) {", replace: "if (true) {",

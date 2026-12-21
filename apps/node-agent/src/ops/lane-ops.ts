@@ -143,7 +143,7 @@ export function laneOps(d: LaneDeps): Pick<OpTable, "lane.start" | "lane.stop"> 
 
   // Whether the pane runs a lane of the engine layer: one tmux list-panes and the session registry, not an inventory read.
   async function engineLaneIn(pane: string): Promise<boolean> {
-    try { return d.sessions(panePidsOf(await listPanes(socket, session))).get(pane)?.engine !== undefined; }
+    try { return d.sessions(panePidsOf(await listPanes(socket, [session]))).get(pane)?.engine !== undefined; }
     catch { return false; }
   }
 

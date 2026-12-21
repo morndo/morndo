@@ -1,5 +1,5 @@
-// The edges of watching more than one tmux session (policy.alsoWatch), on a real, isolated tmux server: a stall halfway
-// through the reads, a pane moved out of reach, a session whose name only begins like a watched one, and equal names.
+// The edges of watching more than one tmux session (policy.alsoWatch), on a real, isolated tmux server: a stall, a lane
+// moved during the read, a pane moved out of reach, a session whose name only begins like a watched one, and equal names.
 import { chmodSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
@@ -27,20 +27,34 @@ const two = () => {
 };
 
 
-it("a stall in the second session's read keeps the whole snapshot", async () => {
+// A tmux in front of the real one, first in PATH: `body` runs for every list-panes, with $REAL the real tmux.
+const shim = (body: string) => {
+  const real = execFileSync("bash", ["-c", "command -v tmux"]).toString().trim();
+  writeFileSync(join(home.home, "tmux"), `#!/bin/bash\nREAL=${real}\nfor a in "$@"; do if [ "$a" = list-panes ]; then\n${body}\nfi; done\nexec "$REAL" "$@"\n`);
+  chmodSync(join(home.home, "tmux"), 0o755);
+  process.env.PATH = `${home.home}:${path}`;
+};
+
+it("a tmux that does not answer keeps the whole snapshot, both sessions' lanes", async () => {
   two();
   const before = await h.inventory.refresh();
   expect(before.panes.map(p => p.window)).toEqual(["api", "docs"]);
-  const real = execFileSync("bash", ["-c", "command -v tmux"]).toString().trim();
-  const flag = join(home.home, "hit");
-  writeFileSync(join(home.home, "tmux"), `#!/bin/bash\nfor a in "$@"; do case "$a" in *crew*) echo x >> ${flag}; exit 0;; esac; done\nexec ${real} "$@"\n`);
-  chmodSync(join(home.home, "tmux"), 0o755);
-  process.env.PATH = `${home.home}:${path}`;
+  shim("exit 0");
   await expect(h.inventory.refresh()).rejects.toThrow(/tmux/);
-  expect(existsSync(flag)).toBe(true);
   expect(h.inventory.last().panes.map(p => p.window)).toEqual(["api", "docs"]);
   expect(h.inventory.invVersion).toBe(before.invVersion);
   rmSync(join(home.home, "tmux"));
+  expect((await h.inventory.refresh()).panes.map(p => p.window)).toEqual(["api", "docs"]);
+});
+
+it("a lane moved between two watched sessions while they are read is not lost", async () => {
+  two();
+  await h.inventory.refresh();
+  const moved = join(home.home, "moved");
+  shim(`"$REAL" "$@"; r=$?; [ -e ${moved} ] || { touch ${moved}; "$REAL" -L ${t.socket} move-window -d -s =crew:docs -t =main:; }; exit $r`);
+  const during = await h.inventory.refresh();
+  expect(existsSync(moved)).toBe(true);
+  expect(during.panes.map(p => p.window)).toEqual(["api", "docs"]);
   expect((await h.inventory.refresh()).panes.map(p => p.window)).toEqual(["api", "docs"]);
 });
 

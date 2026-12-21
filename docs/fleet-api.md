@@ -176,7 +176,7 @@ x-morndo-client: lanes
 
 ### 5.2 Lanes
 
-A lane is a tmux window with one pane, in the node's session, and its name is its window's name. Names are unique across the fleet:
+A lane is a tmux window with one pane, in a tmux session the node watches (its own, and any its policy adds with `alsoWatch`), and its name is its window's name. Names are unique across the fleet:
 - A name belongs to the node that reported it first.
 - When two windows claim one name, on two nodes or on one, the name is in conflict (`conflict: true`, and `workerId: null` while two windows of its owner claim it) and nothing is routed by it. Each window can still be reached by its worker id.
 
