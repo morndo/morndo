@@ -109,3 +109,11 @@ it("a job's notice finds its lane by name only when one lane has that name", () 
   expect(lanePane(lanes, "docs")).toBeNull();
   expect(lanePane(lanes, "gone")).toBeNull();
 });
+
+it("two watched sessions, one named like the other's beginning, each keep their lanes", async () => {
+  two();
+  t.tmux("new-session", "-d", "-s", "crew2", "-n", "near", SHELL);
+  h.close();
+  h = opsHarness({ home: home.home, socket: t.socket, policy: { alsoWatch: ["crew", "crew2"] } });
+  expect((await names()).map(p => p.window)).toEqual(["api", "docs", "near"]);
+});
