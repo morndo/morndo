@@ -46,7 +46,7 @@ import { LaneStates } from "./lane-state.ts";
 import { fleetPublicKey, loadNodeKey } from "./identity.ts";
 import type { Logger } from "./log.ts";
 import type { Inventory } from "./ops/inventory.ts";
-import { typeJobNotice } from "./ops/job-delivery.ts";
+import { lanePane, typeJobNotice } from "./ops/job-delivery.ts";
 import { openJobRuntime, type JobRuntime } from "./ops/job-runtime.ts";
 import { nodeOpener } from "./ops/node-files.ts";
 import { createOpsRuntime } from "./ops/runtime.ts";
@@ -300,7 +300,7 @@ export async function startAgent(o: AgentOptions): Promise<RunningAgent> {
       type: delivery => typeJobNotice(
         async lane => {
           const snap = await ops.inventory.refresh();
-          return snap.lanes.find(item => item.window === lane)?.pane ?? null;
+          return lanePane(snap.lanes, lane);
         },
         (pane, text) => typer.send(pane, text),
         delivery,

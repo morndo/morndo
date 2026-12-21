@@ -5,6 +5,8 @@
 // - Window names, paths and titles may hold tabs and newlines (they pass through raw with -u), so fields and records
 //   are separated by markers built from a random nonce per call, which no name contains by accident.
 // - A session target is exactSession(name), "=name": without "=" tmux also matches by prefix ("mai" finds "main").
+//   list-panes takes a window target, where "=mai" alone still matched by prefix (tmux 3.6, 2026-12-22): it needs the
+//   colon, "=main:".
 //   Panes and windows are targeted by ID (%N, @N), never by name: a target's window part is matched as a pattern and
 //   split at "." (plan Global Constraints, the tmux rules).
 // - The -F formats here are built from fixed names and a random nonce, never from outside data.
@@ -53,7 +55,7 @@ export async function listPanes(socket: string | null, session: string): Promise
   const nonce = randomBytes(16).toString("hex");
   let out: string;
   try {
-    out = await tmuxRun(socket, ["list-panes", "-s", "-t", exactSession(session), "-F",
+    out = await tmuxRun(socket, ["list-panes", "-s", "-t", `${exactSession(session)}:`, "-F",
       format(nonce, ["pane_id", "window_id", "window_panes", "@morndo-server", "host", "window_name", "pane_current_path", "pane_title", "pane_pid", "pane_current_command"])]);
   } catch (e) {
     if (tmuxFailure(e) === "absent") return [];
