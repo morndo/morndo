@@ -1,11 +1,11 @@
-// The runtime packed into every archive (design §9.3, Q5). 24.22.1 was the newest 24.x on
-// https://nodejs.org/dist/index.json on 2026-10-26 (lts "Krypton", dated 2026-10-20, security release; the
-// release notes https://nodejs.org/en/blog/release/v24.22.1 carry 2026-10-21). The keyring
+// The runtime packed into every archive (design §9.3, Q5). 24.24.0 was the newest 24.x on
+// https://nodejs.org/dist/index.json on 2026-12-22 (lts "Krypton", dated 2026-12-07, security release; the
+// release notes are https://nodejs.org/en/blog/release/v24.24.0). The keyring
 // commit is nodejs/release-keys@481637f813e912c4aa3622d7964ab426c97b8e8d (2026-09-01). Node's own
-// check is gpgv against that keyring, then `shasum --check` (node README, "Verifying binaries", v24.22.1, read 2026-10-26).
+// check is gpgv against that keyring, then `shasum --check` (node README, "Verifying binaries", v24.24.0, read 2026-12-22).
 import type { Platform } from "@morndo/domain";
 
-export const BUNDLED_NODE = "24.22.1";
+export const BUNDLED_NODE = "24.24.0";
 export const NODE_RELEASE_KEYS_COMMIT = "481637f813e912c4aa3622d7964ab426c97b8e8d"; //gitleaks:allow
 
 export function nodeTarball(platform: Platform): string {
