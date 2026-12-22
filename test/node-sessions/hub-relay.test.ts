@@ -98,6 +98,18 @@ function sidebarRows(body: unknown): { id: string; title: string; state: string;
     ? [{ id: row.id, title: row.title, state: typeof row.state === "string" ? row.state : "", stateWord: typeof row.stateWord === "string" ? row.stateWord : "" }] : []));
 }
 
+// The sidebar's row of this title once its state is `state`, after polls; the last one seen when that does not come within
+// `ms`. A look gives a new lane a second for its first snapshot (session-lanes.ts), and a busy machine can need more.
+async function sidebarRow(h: HubRig, title: string, state: string, ms = 12_000): Promise<{ id: string; state: string; stateWord: string } | null> {
+  const end = Date.now() + ms;
+  for (;;) {
+    await h.poll();
+    const row = sidebarRows((await h.cockpit("/api/cockpit/sidebar")).body).find(r => r.title === title) ?? null;
+    if (row?.state === state || Date.now() >= end) return row;
+    await delay(250);
+  }
+}
+
 function laneSession(body: unknown): { engine: unknown; host: unknown; sessionId: unknown; state: unknown } | null {
   const session = isRecord(body) ? body.session : null;
   return isRecord(session) ? { engine: session.engine, host: session.host, sessionId: session.sessionId, state: session.state } : null;
@@ -281,10 +293,8 @@ describe("the hub's session relay on the real fleet", () => {
       const lane = await rig.session("notes", { prompt: "SCENARIO permission" });
       await rig.action(lane.sessionId);
       const hr = await hub();
-      await hr.poll();
-      const rows = sidebarRows((await hr.cockpit("/api/cockpit/sidebar")).body);
-      const notes = rows.find(row => row.title === lane.title) ?? null;
-      const mail = rows.find(row => row.title === "mail") ?? null;
+      const notes = await sidebarRow(hr, lane.title, "warn");
+      const mail = sidebarRows((await hr.cockpit("/api/cockpit/sidebar")).body).find(row => row.title === "mail") ?? null;
       const notesView = notes ? await hr.cockpit(`/api/cockpit/lanes/${notes.id}`) : null;
       const mailView = mail ? await hr.cockpit(`/api/cockpit/lanes/${mail.id}`) : null;
       expect({
