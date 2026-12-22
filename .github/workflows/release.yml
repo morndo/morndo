@@ -175,7 +175,8 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="$RUNNER_TEMP/node/bin:$PATH"
-          node -v | grep -qx "v${BUNDLED_NODE}"
+          node_version=$(node -v)
+          [ "$node_version" = "v${BUNDLED_NODE}" ] || { echo "node is $node_version, not v${BUNDLED_NODE}" >&2; exit 1; }
           npm ci
           # better-sqlite3 13.0.3 ships its prebuild and has no install script (gypfile false).
           # allowScripts keeps npm from running one (ADR-0005). If a later version adds scripts.install,
@@ -266,7 +267,8 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends tmux ffmpeg
-          ffmpeg -version | head -n 1
+          ffmpeg_version=$(ffmpeg -version)
+          printf '%s\n' "${ffmpeg_version%%$'\n'*}"
       - run: npm ci
       - run: npx vitest run --project=units
 
