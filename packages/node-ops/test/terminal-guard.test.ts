@@ -27,14 +27,14 @@ afterAll(async () => { process.env.PATH = oldPath; await t.kill(); rmSync(dir, {
 describe("a guarded frame", () => {
   it("is one tmux spawn, and the frame when the session and the server stamp are the lane's", async () => {
     const before = calls();
-    const frame = await terminalAdapter({ socket: t.socket }).frame(pane, { session: "qa", server: "0123abcd" });
+    const frame = await terminalAdapter({ socket: t.socket }).frame(pane, { sessions: ["qa"], server: "0123abcd" });
     expect(calls() - before).toBe(1);
     expect(frame).toMatchObject({ cols: 50, rows: 10 });
   });
   it("is null for another server's stamp or another session (negative control)", async () => {
     const term = terminalAdapter({ socket: t.socket });
-    expect(await term.frame(pane, { session: "qa", server: "00000000" })).toBeNull();
-    expect(await term.frame(pane, { session: "other", server: "0123abcd" })).toBeNull();
+    expect(await term.frame(pane, { sessions: ["qa"], server: "00000000" })).toBeNull();
+    expect(await term.frame(pane, { sessions: ["other"], server: "0123abcd" })).toBeNull();
   });
   it("without a guard is the frame as before", async () => {
     expect(await terminalAdapter({ socket: t.socket }).frame(pane)).toMatchObject({ cols: 50, rows: 10 });

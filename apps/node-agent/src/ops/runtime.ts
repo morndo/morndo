@@ -14,7 +14,7 @@ import type Database from "better-sqlite3";
 import { combineSessions, engineSessionRegistry, nodeSessions, stampServer, tmuxAdapter, type PaneLock, type PanePids, type SessionSource, type Tmux } from "@morndo/node-ops";
 import type { Delivery } from "@morndo/protocol";
 import type { Flight } from "@morndo/service-kit";
-import type { AgentConfig } from "../config.ts";
+import { watchedSessions, type AgentConfig } from "../config.ts";
 import type { WalSync } from "../db/wal-sync.ts";
 import { Deliverer, type PaneView } from "../deliveries/deliverer.ts";
 import { DeliveryStore } from "../deliveries/store.ts";
@@ -82,7 +82,7 @@ export function createOpsRuntime(o: RuntimeOptions): OpsRuntime {
   // topic and lastPrompt (RECONCILIATION.md ruling 13): each session's transcript, found through the same registry.
   const titles = new TranscriptTitles(sessionId => registry.transcriptPath(sessionId));
   const inventory = new Inventory({
-    node: config.node, session: config.policy.session, socket: config.policy.tmuxSocket,
+    node: config.node, watched: watchedSessions(config.policy), socket: config.policy.tmuxSocket,
     sessions: panes => registry.byPane(panes), stamp: stampServer, titles: sessionId => titles.read(sessionId),
   });
   const doneKeys = new DoneKeys(o.db, Date.now, { disabled: hooks.noDoneKeys === true, ...(o.walSync ? { walSync: o.walSync } : {}) });

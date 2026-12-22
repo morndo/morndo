@@ -77,7 +77,8 @@ Not open any more: a restored database catching up (running keyed ops until its 
 | Field | Default | Meaning |
 |---|---|---|
 | `ops` | every operation | The operations this node runs; anything else is refused as `denied` (not executed). Leave out `pane.keys` to stop raw keystrokes, which is the hub's Terminal control. Text sent with `pane.send` can still run commands in a Claude Code pane (`!` mode); see the security model. |
-| `session` | `main` | The only tmux session reported. Only its windows with one pane are lanes. |
+| `session` | `main` | The tmux session a new lane starts in, and the first one reported. Only windows with one pane are lanes. |
+| `alsoWatch` | `[]` | Further tmux sessions this node reports and steers, at most 8, besides `session`. Empty watches `session` alone. |
 | `repoRoots` | none | Where `worktree.list` and `worktree.add` may work. |
 | `fileRoots` | today's rules only | If set, `file.*` is also limited to these directories. |
 | `lockedPanes` | none | Window name → a lock file that the box's other typists take (`flock`); a send into that window waits for it. On the control plane: `{ "manager": "/home/owner/.local/share/kira/manager-pane.lock" }`. |

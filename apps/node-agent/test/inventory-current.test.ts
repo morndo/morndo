@@ -4,7 +4,7 @@ import { Inventory } from "../src/ops/inventory.ts";
 
 function inventory() {
   let reads = 0;
-  const inv = new Inventory({ node: "n1", session: "qa", socket: `no-such-server-${process.pid}`, sessions: () => { reads++; return new Map(); }, stamp: async () => null });
+  const inv = new Inventory({ node: "n1", watched: ["qa"], socket: `no-such-server-${process.pid}`, sessions: () => { reads++; return new Map(); }, stamp: async () => null });
   return { inv, reads: () => reads };
 }
 describe("Inventory.current", () => {

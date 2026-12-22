@@ -14,6 +14,12 @@ export function noticeLanded(problem: string | null): boolean {
   return problem === null || problem === "not_submitted";
 }
 
+// The pane of the one lane with this name. Two lanes may share a name (in two watched sessions, say): then neither.
+export function lanePane(lanes: readonly { window: string; pane: string }[], name: string): string | null {
+  const named = lanes.filter(l => l.window === name);
+  return named.length === 1 ? (named[0]?.pane ?? null) : null;
+}
+
 // One paste per notice. A lane that is not there yet pastes nothing and can be tried again. Once send is
 // attempted, a throw still counts: the text may already be in the pane, and this id is never pasted again.
 export async function typeJobNotice(

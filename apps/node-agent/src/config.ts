@@ -47,6 +47,7 @@ export type DraftStashPolicy = { lanes: string[]; afterMin: number };
 export type Policy = {
   ops: OpName[];
   session: string;
+  alsoWatch: string[];
   repoRoots: string[];
   fileRoots?: string[];
   lockedPanes: Record<string, string>;
@@ -73,20 +74,20 @@ export const isOpName = (s: unknown): s is OpName => typeof s === "string" && (A
 
 export const RELAY_PORT = 8787;
 // Every op on (pane.keys too: the hub's terminal view needs it; spec §8 lists turning it off as the owner's mitigation),
-// the tmux session "main", no repositories for worktrees until the owner names them, files under today's rules, lanes
+// the tmux session "main" and no further sessions, no repositories for worktrees until the owner names them, files under today's rules, lanes
 // started as `claude` from the user's shell, the manager protected from lane.stop, and Memory's skills in the two skill
 // folders the engines read (ADR-0031).
 // Shipped jobs: one class, limit 2, and no guard. A policy file that omits `jobs` keeps this. A file that sets
 // `jobs` without `guard` still reads nothing (design §5).
 export const DEFAULT_JOBS: JobsPolicy = { enabled: true, classes: { default: { limit: 2 } } };
 export const DEFAULT_POLICY: Policy = {
-  ops: [...ALL_OPS], session: "main", repoRoots: [], lockedPanes: {}, tmuxSocket: null,
+  ops: [...ALL_OPS], session: "main", alsoWatch: [], repoRoots: [], lockedPanes: {}, tmuxSocket: null,
   launch: { command: ["claude"], via: "shell" }, protected: ["manager"], statusContract: { mode: "ask", exempt: ["manager"] }, jobs: DEFAULT_JOBS,
   memory: { skillDirs: ["~/.claude/skills", "~/.agents/skills"] }, draftStash: { lanes: ["manager"], afterMin: 60 },
 };
 // The defaults as a copy that a parse may change, never DEFAULT_POLICY itself.
 const defaults = (): Policy => ({
-  ...DEFAULT_POLICY, ops: [...DEFAULT_POLICY.ops], repoRoots: [], lockedPanes: {},
+  ...DEFAULT_POLICY, ops: [...DEFAULT_POLICY.ops], alsoWatch: [...DEFAULT_POLICY.alsoWatch], repoRoots: [], lockedPanes: {},
   launch: { command: [...DEFAULT_POLICY.launch.command], via: DEFAULT_POLICY.launch.via }, protected: [...DEFAULT_POLICY.protected],
   statusContract: { mode: DEFAULT_POLICY.statusContract.mode, exempt: [...DEFAULT_POLICY.statusContract.exempt] },
   jobs: copyJobs(DEFAULT_JOBS), memory: { skillDirs: [...DEFAULT_POLICY.memory.skillDirs] },
@@ -321,8 +322,30 @@ export function jobTimeouts(jobs: JobsPolicy): Record<string, number> {
   return timeouts;
 }
 
+const ALSO_WATCH_MAX = 8;
+
+// alsoWatch is the sessions watched besides session. The message names this file and starts "alsoWatch must be".
+function parseAlsoWatch(value: unknown, session: string, where: string): string[] {
+  const refuse = (rest: string) => new ConfigError(`alsoWatch must be ${rest} (${where})`);
+  if (!Array.isArray(value)) throw refuse("a list of tmux session names");
+  if (value.length > ALSO_WATCH_MAX) throw refuse(`at most ${ALSO_WATCH_MAX} tmux session names`);
+  const names: string[] = [];
+  for (const name of value) {
+    if (typeof name !== "string" || !SESSION_NAME.test(name)) throw refuse("tmux session names of letters, digits, \"_\" or \"-\"");
+    if (name === session) throw refuse("names other than session");
+    if (names.includes(name)) throw refuse("each name once");
+    names.push(name);
+  }
+  return names;
+}
+
+// The sessions this node watches, its own session first. Callers use this; none of them assemble the list themselves.
+export function watchedSessions(policy: Policy): readonly string[] {
+  return [policy.session, ...policy.alsoWatch];
+}
+
 export function parsePolicy(value: Obj, where: string): Policy {
-  const known = ["ops", "session", "repoRoots", "fileRoots", "lockedPanes", "tmuxSocket", "launch", "protected", "statusContract", "engines", "jobs", "memory", "draftStash", "sessiond", "lanesRoot"];
+  const known = ["ops", "session", "alsoWatch", "repoRoots", "fileRoots", "lockedPanes", "tmuxSocket", "launch", "protected", "statusContract", "engines", "jobs", "memory", "draftStash", "sessiond", "lanesRoot"];
   const unknown = Object.keys(value).filter(k => !known.includes(k));
   if (unknown.length) throw new ConfigError(`${where}: unknown field ${unknown.join(", ")} (known: ${known.join(", ")})`);
   const policy: Policy = defaults();
@@ -334,6 +357,7 @@ export function parsePolicy(value: Obj, where: string): Policy {
     if (typeof value.session !== "string" || !SESSION_NAME.test(value.session)) throw new ConfigError(`${where}: session must be a tmux session name of letters, digits, "_" or "-"`);
     policy.session = value.session;
   }
+  if (value.alsoWatch !== undefined) policy.alsoWatch = parseAlsoWatch(value.alsoWatch, policy.session, where);
   if (value.repoRoots !== undefined) {
     if (!absolutePaths(value.repoRoots)) throw new ConfigError(`${where}: repoRoots must be a list of absolute paths`);
     policy.repoRoots = value.repoRoots;
