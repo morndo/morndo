@@ -4,11 +4,12 @@
 // the `rollout` message reaches only agents that announced CAP_ROLLOUT, update.apply is gated by CAP_UPDATE, by RL11
 // (a node never runs a Version newer than its control plane) and by RL12 (never while the Rollout is halted), and
 // GET /v1/nodes shows each node's protocol versions and its last update state, null before any.
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { CAP_ROLLOUT, CAP_UPDATE, OP_ARGS, type RolloutWire } from "@morndo/protocol";
 import { productVersion } from "@morndo/service-kit";
+import { updaterStateFile } from "../src/adapters/updater-state-watch.ts";
 import { startTestFleet } from "./helpers/fleet.ts";
 import { health } from "./helpers/fake-agent.ts";
 import { client } from "./helpers/socket-client.ts";
@@ -21,6 +22,8 @@ const OPEN = { updater: () => true, principal: () => true };
 type Body = Record<string, any>;
 // The body of an answer, undefined when nothing answered (the client answers null then).
 const bodyOf = async (answer: Promise<{ body: unknown } | null>): Promise<Body | undefined> => (await answer)?.body as Body | undefined;
+
+afterEach(() => { vi.unstubAllEnvs(); });
 
 describe("the Rollout the fleet carries (updates §4.2, §7)", () => {
   it("commits only its own running Version: another Version is a 4xx not_allowed and nothing is stored; a bad body is 400", async () => {
@@ -461,6 +464,17 @@ describe("the Rollout the fleet carries (updates §4.2, §7)", () => {
     node.health(rolledBack(offer!.attempt));
     await vi.waitFor(async () => expect(await isHalted(api)).toBe(true), { timeout: 5000 });
     await fleet.close();
+  });
+
+  it("a test fleet never reads the updater state of the machine it runs on", async () => {
+    const home = tempDir();
+    vi.stubEnv("HOME", home);
+    const real = updaterStateFile();
+    expect(real.startsWith(home)).toBe(true);
+    mkdirSync(dirname(real), { recursive: true });
+    writeFileSync(real, JSON.stringify({ state: "current", version: V, attempt: "this-machines-own-attempt-0000", soakMinutes: 30, at: 1 }));
+    const fleet = await startTestFleet();                     // the state file is read once at the start, before this returns
+    expect(fleet.rollouts.latest()).toBeNull();
   });
 
   // The review of #111 at 8a79723.
