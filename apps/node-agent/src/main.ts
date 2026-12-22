@@ -100,6 +100,7 @@ switch (cmd) {
     try {
       const hosted = await hostTmuxServer({ socket: config.policy.tmuxSocket });
       log.info(`tmux server: ${hosted}`);
+      if (hosted === "in-unit") log.warn("the tmux server runs inside this service: when the agent stops, crashes or restarts, its lanes end with it");
     } catch (e) { log.error("could not start the tmux server outside this service", e); }
     let agent: RunningAgent;
     try { agent = await startAgent({ config, log, hooks }); }

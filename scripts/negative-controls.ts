@@ -3721,6 +3721,13 @@ export const CONTROLS: Control[] = [
   { id: "c2b-tmux-client-is-server", task: "c2b", file: "apps/updater/src/adapters/services-systemd.ts",
     find: "if (comm.startsWith(\"tmux\") && comm !== \"tmux: client\") return true;", replace: "if (comm.startsWith(\"tmux\")) return true;",
     run: ["apps/updater/test/services-systemd.test.ts"], expect: "takes a tmux client in the group" },
+  // Found on a node on 2026-12-01: at a boot the agent took a user manager that was still starting for none.
+  { id: "tmux-scope-asked-at-boot", task: "tmux-own-scope", file: "packages/node-ops/src/tmux-host.ts",
+    find: "(own !== null && userUnit(own, opts.uid ?? process.getuid?.())) || await", replace: "await",
+    run: ["packages/node-ops/test/tmux-host.test.ts"], expect: "without asking whether that is ready" },
+  { id: "tmux-scope-claimed", task: "tmux-own-scope", file: "packages/node-ops/src/tmux-host.ts",
+    find: "at === own || at.startsWith(`${own}/`)", replace: "false",
+    run: ["packages/node-ops/test/tmux-host.test.ts"], expect: "a server that ran already sits in the agent's unit" },
   // F5: an open record the recovery cannot act on is one Alert, not one every 5 minutes.
   { id: "c2b-unknown-record-alert-every-run", task: "c2b", file: "apps/updater/src/application/recovery-service.ts",
     find: "if (store.firstAlert(open.id, \"update_unknown_record\", clock.now())) alerts.raise", replace: "alerts.raise",
