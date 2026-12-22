@@ -175,7 +175,7 @@ export type OpArgs = {
   // role or engine, at most one (reliable lanes §3.3): what the lane runs on; reason: why an engine was named instead of the
   // node's default role, for the audit.
   "lane.start": { name: string; cwd: string; account?: string; resume?: string; prompt?: string; role?: string; engine?: string; reason?: string; permissionMode?: string };
-  "lane.stop": { name: string; mode?: "exit" | "kill"; keepWindow?: boolean };
+  "lane.stop": { name: string; workerId?: string; mode?: "exit" | "kill"; keepWindow?: boolean };   // workerId: that lane or none
   "worktree.list": { repo: string };
   "worktree.add": { repo: string; name: string; base: string };
   "pane.capture": { workerId: string; lines: number; attributes?: boolean; join?: boolean };   // join: tmux -J, default true
@@ -590,7 +590,7 @@ export const OP_ARGS = {
     prompt: z.exactOptional(messageText()), role: z.exactOptional(roleName()), engine: z.exactOptional(engineEntry()), reason: z.exactOptional(reason()),
     permissionMode: z.exactOptional(sessionWord()),
   }).check(z.refine(a => a.role === undefined || a.engine === undefined, "role or engine, not both")),
-  "lane.stop": z.object({ name: windowName(), mode: z.exactOptional(z.enum(["exit", "kill"])), keepWindow: z.exactOptional(z.boolean()) }),
+  "lane.stop": z.object({ name: windowName(), workerId: z.exactOptional(workerId()), mode: z.exactOptional(z.enum(["exit", "kill"])), keepWindow: z.exactOptional(z.boolean()) }),
   "worktree.list": z.object({ repo: absolutePath() }),
   "worktree.add": z.object({ repo: absolutePath(), name: refName(), base: refName() }),
   "pane.capture": z.object({

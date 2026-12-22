@@ -35,6 +35,7 @@ describe("done keys", () => {
     expect(argsHash("file.put", { upload: "u", offset: 0, bytes: "AA==", final: false, name: "a" })).toBe(argsHash("file.put", { upload: "u", offset: 0, bytes: "AA==", final: false, name: "b" }));
     expect(argsHash("file.put", { upload: "u", offset: 0 })).not.toBe(argsHash("file.put", { upload: "u", offset: 4 }));
     expect(EFFECT_FIELDS["pane.send"]).toEqual(["workerId", "text"]);
+    expect(argsHash("lane.stop", { name: "a", workerId: W })).not.toBe(argsHash("lane.stop", { name: "a", workerId: "pc.0a1b2c3d.2" }));
   });
   it("go none → started → done, and a done key keeps its outcome", async () => {
     const k = keys();

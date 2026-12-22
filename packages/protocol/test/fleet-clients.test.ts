@@ -155,6 +155,11 @@ describe("lane.start's first prompt and lane.stop's mode (§5)", () => {
     expect(ok("lane.stop", { name: "x", keepWindow: true })).toBe(true);
     expect(ok("lane.stop", { name: "x", keepWindow: "yes" })).toBe(false);
   });
+  it("lane.stop takes the lane's worker ID beside its name", () => {
+    expect(ok("lane.stop", { name: "x", workerId: W })).toBe(true);
+    expect(ok("lane.stop", { name: "x", workerId: "not a worker" })).toBe(false);
+    expect(ok("lane.stop", { workerId: W })).toBe(false);
+  });
 });
 
 describe("session state on each pane (§5)", () => {

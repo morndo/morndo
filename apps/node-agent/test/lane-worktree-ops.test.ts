@@ -170,6 +170,48 @@ describe("lane.stop", () => {
     expect(t.tmux("list-windows", "-t", "=main", "-F", "#{window_name}").trim()).toBe("base");
     expect(await h.call("lane.stop", { name: "done lane", mode: "kill" }, { key: "hub:st2" })).toMatchObject({ ok: false, error: { code: "no_pane", executed: "no" } });
   });
+
+  // The caller picked a lane from a list that may be a moment old. With its worker ID, only that lane is stopped.
+  const names = () => t.tmux("list-windows", "-t", "=main", "-F", "#{window_name}").trim().split("\n");
+  const workerOf = async (window: string): Promise<string> => {
+    const r = await h.call("inventory.get", {});
+    const row = r.ok ? (r.result as { panes: { workerId: string; window: string }[] }).panes.find(p => p.window === window) : undefined;
+    if (!row) throw new Error(`no lane ${window}`);
+    return row.workerId;
+  };
+
+  it("with a worker ID, leaves a newer lane that took the name alone, in both modes", async () => {
+    t.tmux("new-session", "-d", "-s", "main", "-n", "base", "sleep 600");
+    t.tmux("new-window", "-d", "-t", "=main:", "-n", "builder", "sleep 600");
+    const picked = await workerOf("builder");
+    t.tmux("kill-window", "-t", "=main:builder");
+    t.tmux("new-window", "-d", "-t", "=main:", "-n", "builder", "sleep 600");
+    for (const mode of ["kill", "exit"]) {
+      expect(await h.call("lane.stop", { name: "builder", mode, workerId: picked }, { key: `hub:new-${mode}` }), mode)
+        .toMatchObject({ ok: false, error: { code: "no_pane", executed: "no" } });
+    }
+    expect(names()).toEqual(["base", "builder"]);
+  });
+
+  it("with a worker ID, stops that one of two lanes with the same name", async () => {
+    t.tmux("new-session", "-d", "-s", "main", "-n", "base", "sleep 600");
+    t.tmux("new-window", "-d", "-t", "=main:", "-n", "twin", "sleep 600");
+    const picked = await workerOf("twin");
+    const kept = t.tmux("new-window", "-d", "-t", "=main:", "-n", "twin", "-P", "-F", "#{window_id}", "sleep 600").trim();
+    expect(await h.call("lane.stop", { name: "twin", mode: "kill", workerId: picked }, { key: "hub:twin" })).toMatchObject({ ok: true, result: { ok: true } });
+    expect(t.tmux("list-windows", "-t", "=main", "-F", "#{window_name} #{window_id}").trim().split("\n").slice(1)).toEqual([`twin ${kept}`]);
+  });
+
+  // Not no_pane: a caller reads that as "the lane is gone", and this one still runs.
+  it("with a worker ID, refuses a lane that has another name by now, and leaves it open", async () => {
+    t.tmux("new-session", "-d", "-s", "main", "-n", "base", "sleep 600");
+    t.tmux("new-window", "-d", "-t", "=main:", "-n", "before", "sleep 600");
+    const picked = await workerOf("before");
+    t.tmux("rename-window", "-t", "=main:before", "after");
+    expect(await h.call("lane.stop", { name: "before", mode: "kill", workerId: picked }, { key: "hub:renamed" }))
+      .toMatchObject({ ok: false, error: { code: "bad_args", executed: "no" } });
+    expect(names()).toEqual(["base", "after"]);
+  });
 });
 
 describe("worktrees", () => {

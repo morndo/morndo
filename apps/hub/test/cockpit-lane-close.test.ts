@@ -17,7 +17,7 @@ afterEach(async () => {
 
 const topicId = "sample-project";
 const window = "sample-builder";
-const stopWindow = { node: "beta", op: "lane.stop", args: { name: window, mode: "kill" } };
+const stopWindow = { node: "beta", op: "lane.stop", args: { name: window, mode: "kill", workerId: "beta.4567abcd.1" } };
 const command = (laneId: string, act = "close") => ({ type: "lane.act", laneId, act });
 
 async function read<T>(owner: Owner, path: string, definition: string): Promise<T> {

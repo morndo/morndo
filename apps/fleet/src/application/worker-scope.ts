@@ -140,6 +140,8 @@ export function workerOpVerdict(scope: WorkerScope, req: { target: Target; op: O
   }
   if (req.op === "lane.stop") {
     if (typeof req.args.name === "string" && laneProtected(scope, req.args.name, look)) return closed(req.op, "that lane name is protected");
+    // The worker ID says which of two windows with that name is stopped: a protected one stays protected under any name.
+    if (panesOf(req.target, req.args).some(pane => pane.kind === "worker" && look.isProtectedWorker(pane.id))) return closed(req.op, "it addresses a protected lane");
     const node = placeNode(req.target, look);
     if (node === null || !scope.startNodes.has(node)) return closed(req.op, "that node is not one the worker socket may place work on");
     return { ok: true };

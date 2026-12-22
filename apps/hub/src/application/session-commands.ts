@@ -127,7 +127,7 @@ export class SessionCommands {
     if (session && ENDED.has(this.#lanes.stateOf(session.sessionId) ?? "")) return success;
     const out = session
       ? await this.#lanes.op(session.node, "session.stop", { sessionId: session.sessionId, force: true }, { key, person })
-      : await this.#lanes.stopWindow(lane.node, lane.name, key);
+      : await this.#lanes.stopWindow(lane.node, lane, key);
     if (out.ok) return success;
     if (session ? out.rpcCode === -32001 || out.rpcCode === -32003 : out.code === "no_pane") return success;
     if (out.code === "node_offline") return refused(409, "conflict", `${lane.node} is offline, so the lane can't be closed now.`);

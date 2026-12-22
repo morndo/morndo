@@ -28,7 +28,10 @@
 //   the lane can take it.
 // - tmux expands formats in -n and -c, so the name and the directory go through tmuxLiteral, and the session through
 //   exactSession. The window to stop is targeted by its ID (@N) from the inventory, never by its name.
-// - lane.stop refuses the policy's protected names (`denied`). mode "kill" closes the window. mode "exit" (the default):
+// - lane.stop refuses the policy's protected names (`denied`). With `workerId` it stops that lane or none: a lane that is
+//   gone is no_pane, also when a newer one has its name. One that has another name by now is refused as bad_args, never as
+//   no_pane, which a caller reads as gone; and its new name may be a protected one. mode "kill" closes the window. mode
+//   "exit" (the default):
 //   - types `/exit` through pane.send under `<key>:exit`, with every check a delivery has (never into a menu or over a
 //     draft);
 //   - answers Claude Code's "Exit and stop tasks" prompt with 1, as claude-pool does (its real screen is still to be
@@ -286,7 +289,9 @@ export function laneOps(d: LaneDeps): Pick<OpTable, "lane.start" | "lane.stop"> 
     "lane.stop": effect(a => `lane:${a.name}`, async (a, ctx) => {
       if (d.policy.protected.includes(a.name)) return fail("denied", "this node's policy protects that lane from lane.stop");
       const snap = await d.inventory.refresh();
-      const lanes = snap.lanes.filter(l => l.window === a.name);
+      const picked = a.workerId === undefined ? undefined : snap.lanes.find(l => l.workerId === a.workerId);
+      if (picked && picked.window !== a.name) return fail("bad_args", "that lane has another name by now; look at it again before you stop it");
+      const lanes = a.workerId === undefined ? snap.lanes.filter(l => l.window === a.name) : picked ? [picked] : [];
       const windows = [...new Set(lanes.map(l => l.windowId))];
       if (windows.length === 0) return fail("no_pane", "no lane of that name on this node");
       if (windows.length > 1) return fail("bad_args", "two windows on this node have that name; stop one in tmux");

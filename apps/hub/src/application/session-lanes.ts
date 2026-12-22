@@ -16,7 +16,7 @@
 import { basename } from "node:path";
 import type { Message } from "@morndo/domain";
 import { FleetUnavailable, type FleetClient, type FleetEvent } from "@morndo/fleet-client";
-import { parseSessionLaneId, sessionTitle, type ClaudeReadiness } from "@morndo/protocol";
+import { parseSessionLaneId, parseWorkerId, sessionTitle, type ClaudeReadiness } from "@morndo/protocol";
 import { cockpitLaneId } from "./cockpit.ts";
 import type { SessionLaneListing } from "./ports.ts";
 import { sessionAskOf, type SessionAnswer, type SessionAsk } from "./session-asks.ts";
@@ -334,9 +334,10 @@ export class SessionLanes {
     }
   }
 
-  async stopWindow(node: string, name: string, key: string): Promise<OpOutcome> {
+  /** Closes the window of this lane, by its worker ID: a newer window that has its name by now stays open. */
+  async stopWindow(node: string, lane: { id: string; name: string }, key: string): Promise<OpOutcome> {
     try {
-      return opOutcome(await this.#client.op({ node }, "lane.stop", { name, mode: "kill" }, { key }));
+      return opOutcome(await this.#client.op({ node }, "lane.stop", { name: lane.name, ...(parseWorkerId(lane.id) ? { workerId: lane.id } : {}), mode: "kill" }, { key }));
     } catch (e) {
       const reached = !(e instanceof FleetUnavailable) || e.reached;
       return { ok: false, code: "unavailable", executed: reached ? "maybe" : "no", message: "The fleet did not answer.", rpcCode: null };

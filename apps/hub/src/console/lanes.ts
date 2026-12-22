@@ -438,9 +438,9 @@ async function stop(client: FleetClient, io: LanesIo, rest: string[], v: Values)
   none(more, "stop");
   if (v.kill && v["keep-window"]) throw new Usage("--kill closes the window: it takes no --keep-window");
   const mode = v.kill ? "kill" : "exit";
-  // By worker ID: routed to its node, which stops its window of that name.
+  // By worker ID: routed to its node, which stops that lane, and no other that has its name.
   const lane = isWorkerId(name) ? await laneNamed(client, name) : null;
-  const r = await client.op(lane ? { workerId: lane.workerId } : { lane: name }, "lane.stop", { name: lane?.window ?? name, mode, ...(v["keep-window"] ? { keepWindow: true } : {}) },
+  const r = await client.op(lane ? { workerId: lane.workerId } : { lane: name }, "lane.stop", { name: lane?.window ?? name, ...(lane ? { workerId: lane.workerId } : {}), mode, ...(v["keep-window"] ? { keepWindow: true } : {}) },
     { key: `lanes:stop:${randomUUID()}`, timeoutMs: LIMITS.laneStopWaitMs + 15_000 });
   // Not seen to close or reach its shell within its 30 s: it may still be stopping. --kill may follow (a new key).
   if (!r.ok && r.error.code === "uncertain") {
