@@ -115,6 +115,14 @@ struct TopicWordsTests {
         #expect(TopicWords.laneLine(view.lanes[0], now: now) == "Jonas leads \u{B7} next report after your OK")
         #expect(TopicWords.laneLine(view.lanes[2], now: now) == "Brand scout leads \u{B7} next report today, 18:00")
     }
+
+    @Test func aLanesNextReportKeepsTheCapitalOfAWeekday() throws {
+        #expect(TopicWords.laneLine(view.lanes[3], now: now) == "Contact finder leads \u{B7} next report tomorrow, 08:00")
+        #expect(TopicWords.laneLine(view.lanes[4], now: now) == "Sender leads \u{B7} next report Wed 18 Nov")
+        let paid = Fixture.decode(Cockpit.TopicView.self, "topic-paid")
+        let ends = try #require(paid.lanes.first { $0.next == "when it ends" })
+        #expect(TopicWords.laneLine(ends, now: now) == "\(ends.leadName) leads \u{B7} next report Thursday, when it ends")
+    }
 }
 
 /// The trajectory is the mock-up's 900 by 170 drawing: the same places for the same days and values.

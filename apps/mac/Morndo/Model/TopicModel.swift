@@ -322,7 +322,7 @@ enum TopicWords {
         if lane.state == .done { return lane.nextAt.flatMap(Clock.shortDate).map { "\(lead) \u{B7} closed \($0)" } ?? lead }
         let next = ManagerWords.next(lane.next, at: lane.nextAt, now: now)
         guard !next.isEmpty else { return lead }
-        return "\(lead) \u{B7} next report " + next.prefix(1).lowercased() + next.dropFirst()
+        return "\(lead) \u{B7} next report " + Clock.inSentence(next)
     }
 
     /// The stuck box's line: "Red since 06:40 · blocks the shipment filters" (a report from a red run), else "Stuck since".
