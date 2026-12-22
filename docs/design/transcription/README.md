@@ -414,7 +414,7 @@ Isolated resources only: a temporary `MORNDO_HOME`, a temporary inbox, random po
 - `ci.yml` runs every test above with the fixture plugin; the real-engine cases print SKIP.
 - A new workflow, `transcription-plugin.yml`, runs on changes under `plugins/transcribe-*` or `apps/hub/src/**/transcri*`, and weekly. It:
   - installs `ffmpeg` and `cmake`;
-  - builds the pinned whisper.cpp, cached by tag;
+  - builds the pinned whisper.cpp, cached by tag, build flags and processor features (the build fits only the kind of processor it was made on);
   - downloads `base`, cached by sha256;
   - runs the contract suite, the no-network step and the end-to-end script against the real plugin.
 
