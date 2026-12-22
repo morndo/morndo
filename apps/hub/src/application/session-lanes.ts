@@ -104,6 +104,8 @@ export class SessionLanes {
   #hostDown = new Set<(node: string) => void>();
   #stopEvents: () => void = () => {};
   #firstLook: (() => void) | null = null;
+  #listed = new Set<string>();                        // nodes whose inventory came
+  #nodesRead = false;                                 // the node list was read once, with each node's health in it
   #stopped = false;
   #manager: string;
   #onLine: (lane: SessionLane, line: SpokenLine) => void;
@@ -115,7 +117,10 @@ export class SessionLanes {
     this.#onLine = o.onLine ?? (() => {});
   }
 
-  /** Subscribes to the fleet's events. Resolves on the first inventory, or after a moment when the fleet is late. */
+  /**
+   * Subscribes to the fleet's events. Resolves once a node's lanes can be listed, which takes its inventory and its
+   * health (the fleet replays them in that order, as two frames), or after a moment when the fleet is late.
+   */
   start(firstLookMs = FIRST_LOOK_MS): Promise<void> {
     const first = new Promise<void>(resolve => {
       const timer = setTimeout(() => { this.#firstLook = null; resolve(); }, firstLookMs);
@@ -373,9 +378,12 @@ export class SessionLanes {
     if (e.t === "inventory" && isRecord(e.body)) {
       // A frame without sessions has none: the node lists no session lane now.
       this.#setRows(e.node, e.body.sessions);
-      this.#firstLook?.();
-    } else if (e.t === "health") this.#noteHealth(e.node, e.body);
-    else if (e.t === "status" && isRecord(e.body) && typeof e.body.status === "string") this.#status.set(e.node, e.body.status);
+      this.#listed.add(e.node);
+      if (this.#nodesRead || this.#sessiond.has(e.node)) this.#firstLook?.();
+    } else if (e.t === "health") {
+      this.#noteHealth(e.node, e.body);
+      if (this.#listed.has(e.node)) this.#firstLook?.();
+    } else if (e.t === "status" && isRecord(e.body) && typeof e.body.status === "string") this.#status.set(e.node, e.body.status);
     else if (e.t === "conflict" && isRecord(e.body) && typeof e.body.name === "string" && Array.isArray(e.body.nodes)) {
       if (e.body.nodes.length > 0) this.#conflicted.add(e.body.name); else this.#conflicted.delete(e.body.name);
     }
@@ -393,7 +401,8 @@ export class SessionLanes {
       }
       // A node the fleet no longer has (revoked) lists nothing, and keeps no lane filed there either.
       for (const row of [...this.#lanes.values()]) if (!names.has(row.node)) this.#setRows(row.node, [], false);
-      if (nodes.length === 0) this.#firstLook?.();
+      this.#nodesRead = true;
+      if (nodes.length === 0 || this.#listed.size > 0) this.#firstLook?.();
     } catch { /* the events socket keeps trying, and every reconnect reads the nodes again */ }
     try {
       const lanes = await this.#client.lanes();
