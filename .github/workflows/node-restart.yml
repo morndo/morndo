@@ -1,0 +1,45 @@
+# A node agent that crashes or restarts leaves its lanes running, also when it started during the machine's boot
+# (e2e/node-restart-vm.sh). A workflow of its own: it needs a machine with systemd that it may change. It runs for the
+# files that decide where tmux lives; the fleet and the protocol it also uses have their own drills in ci.yml.
+name: Node restart
+
+on:
+  pull_request:
+    paths: &paths
+      - "apps/node-agent/**"
+      - "packages/node-ops/**"
+      - "apps/updater/units/morndo-node.service"
+      - "e2e/node-restart-vm.sh"
+      - ".github/workflows/node-restart.yml"
+  push:
+    branches: [main]
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: node-restart-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  node-restart:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: package.json
+          cache: npm
+
+      - run: npm ci
+
+      - name: tmux
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tmux
+
+      - name: Crash and restart the agent with a lane running
+        run: sudo MORNDO_THROWAWAY_MACHINE=1 bash e2e/node-restart-vm.sh "$PWD" "$(command -v node)"
