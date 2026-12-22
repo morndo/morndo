@@ -23,21 +23,50 @@ from="<the other machine's addresses>",restrict,command="socat STDIO UNIX-CONNEC
 
 ## On the other machine: a local socket that runs one ssh per connection
 
-A socat listener makes a socket path for the local clients; each connection to it starts one `ssh` that the forced command answers. A user service:
+systemd holds the socket itself and starts one `ssh` for each connection, which the forced command answers (systemd.socket(5) and systemd.exec(5) of systemd 259, read 2026-12-22). No program of ours runs in between: a connection that crashes takes no other with it. Two user units, `~/.config/systemd/user/morndo-fleet-link.socket`:
 
 ```
 [Unit]
 Description=Fleet worker socket, forwarded
 
-[Service]
-ExecStart=/usr/bin/socat UNIX-LISTEN:%t/fleet-worker.sock,fork,max-children=8,mode=0600,unlink-early EXEC:'ssh -T -o BatchMode=yes -o IdentitiesOnly=yes -o ClearAllForwardings=yes -o ControlPath=none -i %h/.ssh/fleet-link <user>@<control-plane-host>'
-Restart=on-failure
+[Socket]
+ListenStream=%t/fleet-worker.sock
+SocketMode=0600
+Accept=yes
+MaxConnections=16
+TriggerLimitIntervalSec=0
 
 [Install]
-WantedBy=default.target
+WantedBy=sockets.target
 ```
 
-socat splits an address on `:`, so keep the `EXEC:` command line free of colons (a non-default ssh port or an IPv6 address goes in an `ssh_config` host alias, or in a small wrapper script that `EXEC:` runs). `max-children=8` keeps a flood of local connections from starting more than eight `ssh` processes at once (each one also counts against the control plane's `sshd` `MaxStartups` while it logs in); `ClearAllForwardings=yes` and `ControlPath=none` keep a user's own ssh configuration from adding forwards or sharing a connection to this one. The clients there point at `$XDG_RUNTIME_DIR/fleet-worker.sock` (`MORNDO_FLEET_SOCKET` for the hub console's `lanes`). `-T` asks for no pty, as the forced command needs an 8-bit clean channel. The events stream is a WebSocket upgrade over the same HTTP connection, so it needs nothing more.
+and `~/.config/systemd/user/morndo-fleet-link@.service`:
+
+```
+[Unit]
+Description=Fleet worker socket, one connection
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/usr/bin/ssh -T -o BatchMode=yes -o IdentitiesOnly=yes -o ClearAllForwardings=yes -o ControlPath=none -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -i %h/.ssh/fleet-link <user>@<control-plane-host>
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+```
+
+Start it with `systemctl --user enable --now morndo-fleet-link.socket`.
+
+- `StandardError=journal` keeps ssh's own messages out of the connection.
+- `MaxConnections=16` keeps a flood of local connections from starting more `ssh` processes at once; one above it is closed at once and the client sees no answer. Each one also counts against the control plane's `sshd` `MaxStartups` while it logs in, which by default starts to drop logins at 10.
+- `TriggerLimitIntervalSec=0`: with the default limit, a burst of connections puts the socket into a failed state that lasts until it is restarted.
+- `ServerAliveInterval` ends a connection whose network is gone, after about 45 seconds.
+- `ClearAllForwardings=yes` and `ControlPath=none` keep a user's own ssh configuration from adding forwards or sharing a connection to this one. `-T` asks for no pty, as the forced command needs an 8-bit clean channel.
+
+The clients there point at `$XDG_RUNTIME_DIR/fleet-worker.sock` (`MORNDO_FLEET_SOCKET` for the hub console's `lanes`). The events stream is a WebSocket upgrade over the same HTTP connection, so it needs nothing more.
+
+A socket unit still shows as active when its file was deleted, and then nobody can connect. To notice a dead link, ask through it: `curl --unix-socket $XDG_RUNTIME_DIR/fleet-worker.sock http://fleet/v1/caps` answers 200. `systemctl --user restart morndo-fleet-link.socket` makes the file again and leaves open connections alone.
+
+Until 2026-12 this page used a `socat … fork` listener. After some weeks it crashed on every connection while its unit still showed as running. To change over, stop and disable that service first, then start the socket: both use the same path.
 
 ## What the remote machine can do
 
