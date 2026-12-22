@@ -587,7 +587,7 @@ describe("morndo lanes: keys, start, stop, status, events", () => {
     expect(backend.keyNamesTyped).toEqual([]);                                       // negative control: not the pc's alpha
     fleet.intercept("lane.stop", async () => ({ ok: true, result: { ok: true } }));
     expect((await lanes(["stop", "mac.bbbbbbbb.0"])).code).toBe(0);
-    expect(fleet.calls.filter(c => c.op === "lane.stop").at(-1)).toMatchObject({ target: { workerId: "mac.bbbbbbbb.0" }, args: { name: "alpha", mode: "exit" } });
+    expect(fleet.calls.filter(c => c.op === "lane.stop").at(-1)).toMatchObject({ target: { workerId: "mac.bbbbbbbb.0" }, args: { name: "alpha", mode: "exit", workerId: "mac.bbbbbbbb.0" } });
     expect((await lanes(["peek", "mac.bbbbbbbb.9"])).err).toContain("no lane with worker ID mac.bbbbbbbb.9");
   });
 

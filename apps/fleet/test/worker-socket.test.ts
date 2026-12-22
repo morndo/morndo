@@ -118,6 +118,19 @@ describe("worker socket: what a forwarded caller is refused", () => {
     expect(sent(w.ctl, "lane.stop")).toHaveLength(0);
   });
 
+  // The name alone does not tell: two windows have it, so it resolves to no one lane. The worker ID picks the manager.
+  it("worker socket: lane.stop by the worker ID of a protected lane is refused, also once it shares another lane's name", async () => {
+    const w = await world();
+    w.pc.inventory([{ workerId: "pc.3fa2c1d0.7", window: "manager", cwd: "/work", status: "idle", pid: 100 }]);
+    await vi.waitFor(() => expect(w.fleet.lanes.get("manager")?.conflict).toBe(true));
+    w.pc.inventory([{ workerId: "pc.3fa2c1d0.7", window: "twin", cwd: "/work", status: "idle", pid: 100 }, { workerId: "pc.3fa2c1d0.8", window: "twin", cwd: "/work", status: "idle", pid: 100 }]);
+    await vi.waitFor(() => expect(w.fleet.lanes.get("twin")?.conflict).toBe(true));
+    refused(await w.worker.post("/v1/op", op({ node: "pc" }, "lane.stop", { name: "twin", workerId: "pc.3fa2c1d0.7", mode: "kill" }, "lanes:t3")));
+    refused(await w.worker.post("/v1/op", op({ workerId: "pc.3fa2c1d0.7" }, "lane.stop", { name: "twin", mode: "kill" }, "lanes:t4")));
+    expect(sent(w.pc, "lane.stop")).toHaveLength(0);
+    expect((await w.worker.post("/v1/op", op({ node: "pc" }, "lane.stop", { name: "twin", workerId: "pc.3fa2c1d0.8", mode: "kill" }, "lanes:t5")))?.body).toMatchObject({ ok: true });
+  });
+
   it("worker socket: node revoke is refused and the node stays", async () => {
     const w = await world();
     const r = await w.worker.post("/v1/nodes/edge/revoke");

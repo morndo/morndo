@@ -40,7 +40,7 @@ export function stableJson(v: unknown): string {
 export const EFFECT_FIELDS: { readonly [O in OpName]?: readonly string[] } = {
   "pane.send": ["workerId", "text"],
   "lane.start": ["name", "cwd", "account", "resume", "prompt", "permissionMode"],
-  "lane.stop": ["name", "mode"],
+  "lane.stop": ["name", "workerId", "mode"],
   "worktree.add": ["repo", "name", "base"],
   "file.put": ["upload", "offset"],
   "job.notice": ["id", "lane", "text"],
