@@ -1,5 +1,5 @@
 # The optional transcription plugin (ADR-0021, design §13). Separate from ci.yml: a default install does not
-# build whisper.cpp or download a model. The base model and the pinned tag are cached.
+# build whisper.cpp or download a model. The base model is cached, and the built tag per processor type.
 # Actions are pinned by full commit SHA, the same checkout and setup-node as ci.yml (2026-10-02), and
 # actions/cache v6.1.0 (2026-06-26), https://github.com/actions/cache/commit/55cc8345863c7cc4c66a329aec7e433d2d1c52a9
 name: Transcription plugin
@@ -63,10 +63,23 @@ jobs:
       - name: ffmpeg, cmake and a C++ compiler
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg cmake g++ make
 
+      # whisper.cpp builds for the processor it is compiled on (GGML_NATIVE), and GitHub's machines differ: a build
+      # with AVX-512 dies with "illegal instruction" on one without it. So a build is cached per feature list, not per
+      # processor name (one name comes with and without AVX-512), and the model once for all.
+      - name: Name this processor's features
+        id: cpu
+        run: |
+          echo "features=$(grep -m1 '^flags' /proc/cpuinfo | cut -d: -f2 | tr ' ' '\n' | sort -u | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.cache/morndo/transcribe
-          key: transcribe-${{ hashFiles('plugins/transcribe-whisper-cpp/plugin.json', 'plugins/transcribe-whisper-cpp/build-flags.txt') }}
+          path: ~/.cache/morndo/transcribe/models
+          key: transcribe-models-${{ hashFiles('plugins/transcribe-whisper-cpp/plugin.json') }}
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/morndo/transcribe/src
+          key: transcribe-build-${{ steps.cpu.outputs.features }}-${{ hashFiles('plugins/transcribe-whisper-cpp/plugin.json', 'plugins/transcribe-whisper-cpp/build-flags.txt') }}
 
       - name: Install the base model into a temp home
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}

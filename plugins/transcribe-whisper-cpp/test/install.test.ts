@@ -66,7 +66,7 @@ describe("install choices", () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
-  it("a change of cmake flags uses a different build directory, and the workflow cache key includes them", () => {
+  it("a change of cmake flags uses a different build directory, and the workflow's build cache key includes them and the processor's features", () => {
     const flagKey = (flags: readonly string[]) => createHash("sha256").update(flags.join("\n")).digest("hex").slice(0, 16);
     const src = "/cache/src/d1be6fde11ac6e0407606b4e42fe72d34add8037";
     expect(buildDir(src, ["-DBUILD_SHARED_LIBS=OFF"])).toBe(join(src, "build", flagKey(["-DBUILD_SHARED_LIBS=OFF"])));
@@ -79,7 +79,9 @@ describe("install choices", () => {
     expect(flags).toEqual(parseBuildFlags(readFileSync(join(import.meta.dirname, "../build-flags.txt"), "utf8")));
     expect(buildDir(src, flags)).toBe(join(src, "build", flagKey(flags)));
     const workflow = readFileSync(join(import.meta.dirname, "../../../.github/workflows/transcription-plugin.yml"), "utf8");
-    const key = workflow.split("\n").find(line => line.includes("key: transcribe-")) ?? "";
+    const key = workflow.split("\n").find(line => line.includes("key: transcribe-build-")) ?? "";
+    // GitHub's machines differ, and a build runs only where the processor has the features it was built with.
+    expect(key).toContain("steps.cpu.outputs.features");
     expect(key).toContain("plugins/transcribe-whisper-cpp/plugin.json");
     expect(key).toContain("plugins/transcribe-whisper-cpp/build-flags.txt");
     expect(key).not.toContain("install.ts");
