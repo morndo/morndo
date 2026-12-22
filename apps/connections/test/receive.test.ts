@@ -118,12 +118,17 @@ async function runReceive(
 }
 
 function inspectProcess(pid: number, env: ReturnType<typeof fresh>): void {
-  const observed = process.platform === "darwin"
+  const sample = () => process.platform === "darwin"
     ? execFileSync("ps", ["-ww", "-E", "-p", String(pid), "-o", "command="], { encoding: "utf8" })
     : readFileSync(`/proc/${pid}/cmdline`, "utf8") + "\0" + readFileSync(`/proc/${pid}/environ`, "utf8");
-  // Both sentinels must be visible for the process sample to cover argv and environment.
-  expect(observed.includes(PROGRAM + (process.platform === "darwin" ? " " : "\0") + "receive")).toBe(true);
-  expect(observed.includes(`MORNDO_CONNECTIONS_HOME=${env.MORNDO_CONNECTIONS_HOME}`)).toBe(true);
+  const argv = PROGRAM + (process.platform === "darwin" ? " " : "\0") + "receive";
+  const home = `MORNDO_CONNECTIONS_HOME=${env.MORNDO_CONNECTIONS_HOME}`;
+  // Both sentinels must be visible for the process sample to cover argv and environment. Linux shows both empty for a few
+  // milliseconds after spawn returns (about 1 start in 100, 2026-12-22), so an early sample is taken again.
+  let observed = sample();
+  for (const end = performance.now() + 5000; !(observed.includes(argv) && observed.includes(home)) && performance.now() < end;) observed = sample();
+  expect(observed.includes(argv), "the sample must show the program's arguments").toBe(true);
+  expect(observed.includes(home), "the sample must show the program's environment").toBe(true);
   expect(observed.includes(KEY), "the operating system showed the key in argv or the environment").toBe(false);
 }
 
