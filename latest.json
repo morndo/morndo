@@ -1,11 +1,17 @@
 {
   "schema": 1,
   "channel": "latest",
-  "seq": 14,
-  "issuedAt": "2026-12-21T23:09:14Z",
-  "expiresAt": "2027-01-04T23:09:14Z",
+  "seq": 15,
+  "issuedAt": "2026-12-23T15:28:58Z",
+  "expiresAt": "2027-01-06T15:28:58Z",
   "keySetVersion": 1,
   "releases": [
+    {
+      "version": "0.9.0",
+      "manifest": "https://github.com/morndo/morndo/releases/download/v0.9.0/manifest.json",
+      "manifestSize": 1557,
+      "manifestSha256": "422955d0e8bd84a64e39c50bb09ae9a486e7d513b6c7790c5fad60fc1ef99505"
+    },
     {
       "version": "0.8.0",
       "manifest": "https://github.com/morndo/morndo/releases/download/v0.8.0/manifest.json",
