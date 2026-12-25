@@ -59,6 +59,33 @@ describe("LaunchdServices (§4.6, §5)", () => {
     expect(mac().manager.services()).toEqual([]);
   });
 
+  const PLISTS = ["com.morndo.hub.plist", "com.morndo.fleet.plist", "com.morndo.node.plist"];
+  const disabledList = (lines: string[]): string => `disabled services = {\n${lines.map(l => `\t${l}\n`).join("")}}\n`;
+
+  it("serving() leaves out a job that is switched off and not loaded, in both spellings launchctl has used", async () => {
+    for (const [off, on] of [["disabled", "enabled"], ["true", "false"]]) {
+      const m = mac({ installed: PLISTS, reply: a => a[0] === "print-disabled"
+        ? { stdout: disabledList([`"com.morndo.hub" => ${off}`, `"com.morndo.fleet" => ${off}`, `"com.morndo.node" => ${on}`]) }
+        : { code: 113, stderr: "Could not find service\n" } });
+      await expect(m.manager.serving()).resolves.toEqual(["node"]);
+      expect(m.lc.calls[0]).toEqual({ file: "launchctl", args: ["print-disabled", "gui/501"] });
+    }
+  });
+
+  it("serving() counts a job nothing switched off, loaded or not, and a switched-off one that is still loaded", async () => {
+    const m = mac({ installed: PLISTS, reply: a => a[0] === "print-disabled"
+      ? { stdout: disabledList(["\"com.morndo.hub\" => disabled", "\"com.morndo.hub-old\" => disabled"]) }
+      : a[1] === "gui/501/com.morndo.hub" ? { stdout: "state = running\n" } : { code: 113 } });
+    await expect(m.manager.serving()).resolves.toEqual(["hub", "fleet", "node"]);
+  });
+
+  it("serving() throws when launchctl gives no list, instead of guessing a role", async () => {
+    const m = mac({ installed: PLISTS, reply: a => a[0] === "print-disabled" ? { code: 125, stderr: "Domain does not support specified action\n" } : {} });
+    await expect(m.manager.serving()).rejects.toThrow(/Domain does not support/);
+    const odd = mac({ installed: PLISTS, reply: () => ({ stdout: "" }) });
+    await expect(odd.manager.serving()).rejects.toThrow(/print-disabled/);
+  });
+
   it("stops with bootout, and a failing launchctl throws its stderr", async () => {
     const m = mac();
     await m.manager.stop("hub");

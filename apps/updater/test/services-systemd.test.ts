@@ -78,6 +78,45 @@ describe("SystemdServices (§4.6, §5, §6.2 step 6)", () => {
     expect(machine().manager.services()).toEqual([]);
   });
 
+  // systemctl(1), is-enabled: the state on stdout; "disabled" and "masked" exit above zero.
+  const states = (enabled: Record<string, string>, active: Record<string, string> = {}) => (a: string[]): Answer => {
+    const name = a.at(-1)!;
+    if (a[1] === "is-enabled") {
+      const word = enabled[name] ?? "enabled";
+      return { stdout: `${word}\n`, code: /^(disabled|masked|linked)/.test(word) ? 1 : 0 };
+    }
+    const word = active[name] ?? "inactive";
+    return { stdout: `${word}\n`, code: word === "active" ? 0 : 3 };
+  };
+  const ALL = ["morndo-hub.service", "morndo-fleet.service", "morndo-node.service", "morndo-sessions.service"];
+
+  it("serving() leaves out a unit that is only left over: switched off and not running", async () => {
+    const left = machine({ installed: ALL, reply: states({ "morndo-hub.service": "disabled", "morndo-fleet.service": "disabled" }) });
+    expect(left.manager.services()).toEqual(["hub", "fleet", "node", "sessions"]);
+    await expect(left.manager.serving()).resolves.toEqual(["node", "sessions"]);
+    const masked = machine({ installed: ALL, reply: states({ "morndo-hub.service": "masked", "morndo-fleet.service": "masked-runtime" }) });
+    await expect(masked.manager.serving()).resolves.toEqual(["node", "sessions"]);
+    await expect(machine().manager.serving()).resolves.toEqual([]);
+  });
+
+  it("serving() counts an enabled unit that is down, as before the services start at boot or after a crash", async () => {
+    const boot = machine({ installed: ALL, reply: states({}, { "morndo-hub.service": "failed" }) });
+    await expect(boot.manager.serving()).resolves.toEqual(["hub", "fleet", "node", "sessions"]);
+  });
+
+  it("serving() counts a unit started by hand, between two restarts too, though nothing enables it", async () => {
+    const off = { "morndo-hub.service": "disabled", "morndo-fleet.service": "disabled", "morndo-node.service": "disabled" };
+    const m = machine({ installed: ALL.slice(0, 3), reply: states(off, { "morndo-hub.service": "active", "morndo-fleet.service": "activating" }) });
+    await expect(m.manager.serving()).resolves.toEqual(["hub", "fleet"]);
+  });
+
+  it("serving() throws when systemd names no state, instead of guessing a role", async () => {
+    const silent = machine({ installed: ALL, reply: () => ({ code: 1, stderr: "Failed to connect to bus: No medium found\n" }) });
+    await expect(silent.manager.serving()).rejects.toThrow(/Failed to connect to bus/);
+    const half = machine({ installed: ALL, reply: a => a[1] === "is-enabled" ? { code: 1, stdout: "disabled\n" } : { code: 1, stderr: "Connection timed out\n" } });
+    await expect(half.manager.serving()).rejects.toThrow(/Connection timed out/);
+  });
+
   it("stops and starts through systemctl --user, and a failing call throws its stderr", async () => {
     const m = machine();
     await m.manager.stop("hub");

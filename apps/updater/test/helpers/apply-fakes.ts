@@ -170,18 +170,32 @@ export class FakeServices implements ServiceManager {
   /** When set, `active()` returns these instead of every unit in `running`. */
   readonly #active: UpdateService[] | null;
 
-  constructor(o: { tape: string[]; die: Die; currentOf: () => string | null; running?: UpdateService[] | undefined; active?: UpdateService[] | undefined }) {
+  /** When set, `serving()` returns these: the rest of `running` is unit files left from an earlier role. */
+  readonly #serving: UpdateService[] | null;
+  /** The service manager gives no answer to `serving()`. */
+  servingFails = false;
+
+  constructor(o: {
+    tape: string[]; die: Die; currentOf: () => string | null; running?: UpdateService[] | undefined;
+    active?: UpdateService[] | undefined; serving?: UpdateService[] | undefined;
+  }) {
     this.tape = o.tape;
     this.die = o.die;
     this.#currentOf = o.currentOf;
     this.running = [...(o.running ?? ["hub", "node", "fleet"])];
     this.#active = o.active === undefined ? null : [...o.active];
+    this.#serving = o.serving === undefined ? null : [...o.serving];
   }
 
   services(): UpdateService[] { return [...this.running]; }
 
   async active(): Promise<UpdateService[]> {
     return this.#active === null ? [...this.running] : [...this.#active];
+  }
+
+  async serving(): Promise<UpdateService[]> {
+    if (this.servingFails) throw new Error("the service manager does not answer");
+    return this.#serving === null ? [...this.running] : [...this.#serving];
   }
 
   async stop(s: UpdateService): Promise<void> {
