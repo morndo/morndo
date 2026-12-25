@@ -3,8 +3,8 @@
   // of availability, order or a chain, and it never asks for a key.
   import { onMount } from "svelte";
   import { CONNECTION_WORDS, commandNeedsStepUp, type ConnectionsPage } from "@morndo/protocol";
-  import { api, ApiError, explain } from "$lib/api.ts";
-  import { withStepUp } from "$lib/stepup.ts";
+  import { api, ApiError, explain } from "#lib/api.ts";
+  import { withStepUp } from "#lib/stepup.ts";
   import { EXPIRY_PLACEHOLDER, expiryMillis, expiryText, isolationLine, keyAddLine, signInLine, signInNote, subscriptionAddLine } from "./line.ts";
   import { moveTo, ownSaveOrder, swap } from "./order.ts";
 

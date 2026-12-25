@@ -2,8 +2,8 @@
   // A member's own devices (ADR-0049): the one list and the one Revoke a member has on the web. The hub answers a member
   // only their own, and the six-device refusal sends them here. Another device needs a fresh passkey check first.
   import { onMount } from "svelte";
-  import { api, explain } from "$lib/api.ts";
-  import { withStepUp } from "$lib/stepup.ts";
+  import { api, explain } from "#lib/api.ts";
+  import { withStepUp } from "#lib/stepup.ts";
 
   type Device = { id: string; name: string; pairedAt: number; lastSeenAt: number | null; revokedAt: number | null; current: boolean };
   let { onSignedOut }: { onSignedOut: () => void } = $props();

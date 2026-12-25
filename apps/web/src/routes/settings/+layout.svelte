@@ -3,14 +3,14 @@
   // sections sit on the left and the open one on the right; on a phone /settings is the list, and inside a section the
   // header's chevron is Back to it. The app renders only in the browser (ssr = false), so the width is known before
   // first paint.
-  import "$lib/phone/phone.css";
+  import "#lib/phone/phone.css";
   import { onMount } from "svelte";
   import { goto } from "$app/navigation";
   import { page } from "$app/state";
   import ChevronLeft from "@lucide/svelte/icons/chevron-left";
-  import { api } from "$lib/api.ts";
-  import { isSettingsIndex, sectionFromPath, settingsSections } from "$lib/settings/sections.ts";
-  import SettingsNav from "$lib/settings/SettingsNav.svelte";
+  import { api } from "#lib/api.ts";
+  import { isSettingsIndex, sectionFromPath, settingsSections } from "#lib/settings/sections.ts";
+  import SettingsNav from "#lib/settings/SettingsNav.svelte";
 
   let { children } = $props();
   let engines = $state(false);
@@ -36,7 +36,7 @@
   });
 
   $effect(() => {
-    if (wide && isSettingsIndex(pathname)) void goto("/settings/accounts", { replaceState: true });
+    if (wide && isSettingsIndex(pathname)) void goto("/settings/accounts", { replace: true });
   });
 </script>
 
