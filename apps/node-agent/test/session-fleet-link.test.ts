@@ -22,7 +22,7 @@ async function world(): Promise<SessionWorld> {
 const SESSION_FRAMES = new Set(["ev.session", "ev.session.snapshot", "ev.session.end"]);
 
 describe("the fleet's session subscriptions on the node", () => {
-  it("keeps a subscription when today's node sends a live event before its snapshot", async () => {
+  it("sends a live event that beat the snapshot's answer after the snapshot, and the fleet goes on from it", async () => {
     const w = await world();
     const daemon = w.daemon;
     if (!daemon) throw new Error("no daemon");
@@ -44,8 +44,8 @@ describe("the fleet's session subscriptions on the node", () => {
     lanes.client(hub as never, { t: "sub", node: "pc", sessionId });
     const event = await w.fleet.waitFor(m => m.t === "ev.session", 2000, from);
     const snapshot = await w.fleet.waitFor(m => m.t === "ev.session.snapshot", 2000, from);
-    expect(w.fleet.received.findIndex(r => r.msg === event)).toBeLessThan(w.fleet.received.findIndex(r => r.msg === snapshot));
-    for (const frame of [event, snapshot]) {
+    expect(w.fleet.received.findIndex(r => r.msg === snapshot)).toBeLessThan(w.fleet.received.findIndex(r => r.msg === event));
+    for (const frame of [snapshot, event]) {
       expect(lanes.fromNode("pc", frame as { t: string }), String(frame.t)).toBe("ok");
     }
     expect(got.filter(m => m.t === "snapshot")).toHaveLength(1);

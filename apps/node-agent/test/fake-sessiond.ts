@@ -49,6 +49,8 @@ export type FakeSessiond = {
   /** Runs before the next call of `method` is answered, refused or dropped, with its params. */
   beforeNext(method: string, f: (params: Record<string, unknown>) => void): void;
   push(sessionId: string, event: Record<string, unknown>): number;
+  /** The next subscribe's answer and then this event leave in one write, so the node reads both at once. */
+  joinNextSubscribe(event: Record<string, unknown>): void;
   close(): Promise<void>;
 };
 
@@ -93,6 +95,7 @@ export async function startFakeSessiond(socketPath: string, o: {
   let dials = 0;
   let closed = false;
   let afterReply: (() => void) | null = null;
+  let joined: Record<string, unknown> | null = null;
   let server!: Server;
   const api: FakeSessiond = {
     socketPath, calls, acted, get dials() { return dials; }, set dials(n) { dials = n; }, version,
@@ -119,6 +122,7 @@ export async function startFakeSessiond(socketPath: string, o: {
       }
       return seq;
     },
+    joinNextSubscribe: event => { joined = event; },
     close: () => new Promise(resolve => {
       if (closed) { resolve(); return; }
       closed = true;
@@ -186,6 +190,15 @@ export async function startFakeSessiond(socketPath: string, o: {
     afterReply = null;
     const result = carry(conn, call, keyName);
     if (swallow.delete(method)) return;
+    if (method === "session.subscribe" && joined && !(result instanceof Error)) {
+      const event = joined;
+      joined = null;
+      conn.socket.cork();
+      answer(conn, id, result);
+      api.push(String(params.sessionId), event);
+      conn.socket.uncork();
+      return;
+    }
     const wait = delay.get(method);
     if (wait !== undefined) {
       delay.delete(method);
@@ -252,7 +265,8 @@ export async function startFakeSessiond(socketPath: string, o: {
       const set = subscribers.get(sessionId) ?? new Set<Socket>();
       set.add(conn.socket);
       subscribers.set(sessionId, set);
-      const from = typeof params.fromSeq === "number" ? params.fromSeq : null;
+      // As the daemon does: a seq past the log's end cannot be replayed from, so it is answered with a snapshot.
+      const from = typeof params.fromSeq === "number" && params.fromSeq <= (s.events.at(-1)?.seq ?? 0) + 1 ? params.fromSeq : null;
       if (from !== null) {
         afterReply = () => {
           for (const row of s.events) if (row.seq >= from) write(conn.socket, { jsonrpc: "2.0", method: "session.event", params: { sessionId, ...row } });
