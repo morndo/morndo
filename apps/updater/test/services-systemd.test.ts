@@ -96,6 +96,8 @@ describe("SystemdServices (§4.6, §5, §6.2 step 6)", () => {
     await expect(left.manager.serving()).resolves.toEqual(["node", "sessions"]);
     const masked = machine({ installed: ALL, reply: states({ "morndo-hub.service": "masked", "morndo-fleet.service": "masked-runtime" }) });
     await expect(masked.manager.serving()).resolves.toEqual(["node", "sessions"]);
+    const linked = machine({ installed: ALL, reply: states({ "morndo-hub.service": "linked", "morndo-fleet.service": "linked-runtime" }) });
+    await expect(linked.manager.serving()).resolves.toEqual(["node", "sessions"]);
     await expect(machine().manager.serving()).resolves.toEqual([]);
   });
 

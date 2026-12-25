@@ -95,6 +95,21 @@ export class LaunchdServices implements ServiceManager {
     return out;
   }
 
+  async serving(): Promise<UpdateService[]> {
+    // launchctl(1) says print-disabled's output is no API: a list this does not recognise is no answer.
+    const args = ["print-disabled", this.domainTarget];
+    const listed = await this.run("launchctl", args);
+    if (listed.code !== 0 || !/^\s*disabled services = \{/m.test(listed.stdout)) {
+      throw new Error(`launchctl ${args.join(" ")}: ${listed.stderr.trim() !== "" ? listed.stderr.trim() : `no list of disabled services (exit ${listed.code})`}`);
+    }
+    const off = new Set([...listed.stdout.matchAll(/^\s*"([^"]+)"\s*=>\s*(?:disabled|true)\s*$/gm)].map(m => m[1]));
+    const out: UpdateService[] = [];
+    for (const s of this.services()) {
+      if (!off.has(label(s)) || (await this.run("launchctl", ["print", this.target(s)])).code === 0) out.push(s);
+    }
+    return out;
+  }
+
   async stop(s: UpdateService): Promise<void> {
     const args = ["bootout", this.target(s)];
     const out = await this.run("launchctl", args);
