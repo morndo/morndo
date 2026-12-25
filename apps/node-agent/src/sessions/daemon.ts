@@ -405,6 +405,8 @@ export class SessionDaemon {
   #version = "";
   #known = false;
   #watching = false;
+  // Set by stop() until the next watch(): a connection that is still opening then is closed, not kept.
+  #stopped = false;
   #fails = 0;
   #timer: ReturnType<typeof setTimeout> | null = null;
   #watch: FSWatcher | null = null;
@@ -467,6 +469,7 @@ export class SessionDaemon {
   }
 
   watch(): void {
+    this.#stopped = false;
     this.#watching = true;
     this.#armWatch();
     this.#startClaudeChecks();
@@ -474,6 +477,7 @@ export class SessionDaemon {
   }
 
   stop(): void {
+    this.#stopped = true;
     this.#watching = false;
     this.#stopClaudeChecks();
     if (this.#timer) clearTimeout(this.#timer);
@@ -1063,6 +1067,7 @@ export class SessionDaemon {
       this.#drop(oldest, true);
     }
     const link = await Link.open(sessionSocketPath(), name, (method, params, by) => this.#note(by, method, params), link => this.#dropped(link), link => this.#idle(link));
+    if (this.#stopped) { link.close(); throw new DaemonError("down", "the node agent is stopping"); }
     this.#links.set(name, link);
     this.#touch(name);
     this.#version = link.version;
@@ -1237,6 +1242,7 @@ export class SessionDaemon {
     try {
       await this.#link(NODE_CLIENT);
     } catch (e) {
+      if (!this.#watching) return;                          // stopped meanwhile: there is nobody to report to
       if (!sessiondInstalled(this.#home, this.#sessiond)) {
         // An update may install the runtime after this agent started: look again, on the missing-socket backoff.
         this.#publish({ state: "absent" });

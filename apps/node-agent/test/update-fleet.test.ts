@@ -131,6 +131,8 @@ describe("health carries the updater's own state (§6.3)", () => {
     stops.push(() => second.agent.stop());
     const soaked = (await fleet.waitFor(m => m.t === "ev.health", 5000, middle)) as Msg & { health: { update?: unknown } };
     expect(soaked.health.update).toEqual({ state: "current", version: "0.2.0", attempt: "attempt-by-the-plane-000000" });
+    // Stopped before the file changes: a health it began reading earlier would arrive below with the old state.
+    await second.agent.stop();
 
     // A file that is not the protocol's shape is no update at all, never a malformed health.
     writeFileSync(updateStateFile(), `${JSON.stringify({ state: "exploded", version: "x", at: "when" })}\n`);
