@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { accessSync, constants, existsSync, readFileSync, readdirSync, statSync, statfsSync } from "node:fs";
-import { availableParallelism } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { defineConfig } from "vitest/config";
 
@@ -43,7 +43,13 @@ function ramScratch(): string | null {
   } catch { return null; }
 }
 const scratchBase = ramScratch();
-const scratch = (project: string): Record<string, string> => (scratchBase ? { TMPDIR: `${scratchBase}-${project}` } : {});
+// The agent's default session socket is $XDG_RUNTIME_DIR/morndo-sessions/sessiond.sock: on a machine that runs a node,
+// the real session daemon. So every project names one in its scratch that nothing makes; a test that wants a daemon
+// names its own (apps/node-agent/test/no-real-daemon.test.ts).
+const scratch = (project: string): Record<string, string> => {
+  const dir = scratchBase ? `${scratchBase}-${project}` : null;
+  return { ...(dir ? { TMPDIR: dir } : {}), MORNDO_SESSIOND_SOCKET: join(dir ?? tmpdir(), "no-session-daemon", "sessiond.sock") };
+};
 // A web test file is a Chromium test when it imports playwright, or a module under apps/web/test that does, at any
 // depth: static, side-effect or dynamic imports, either quote style, subfolders, and a helper named as Node or Vite
 // would find a .ts file (as written, without its extension, with .js for .ts, or a folder's index.ts). `import type`
