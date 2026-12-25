@@ -1,6 +1,6 @@
 {
-  "entryGzipBytes": 37662,
-  "allJsGzipBytes": 456206,
-  "recorded": "2026-11-02",
-  "why": "sign-in from the app (ADR-0039): age-encryption seals the one-time code in the browser (a lazy chunk, ~47 KB gzipped, loaded only to send a code) plus the sheet and Accounts list (~4 KB); main was 394.4 KB"
+  "entryGzipBytes": 46412,
+  "allJsGzipBytes": 495755,
+  "recorded": "2026-12-25",
+  "why": "SvelteKit 3.7.0 and Svelte 5.63.0: the framework's own client grew, the entry by 8.5 KB (router 10.5 to 14.9 KB, Svelte runtime 22.4 to 24.7 KB); the app's code did not"
 }

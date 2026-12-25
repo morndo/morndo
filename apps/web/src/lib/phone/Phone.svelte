@@ -5,7 +5,7 @@
   // list, a chat that waits, or a push. Updates no longer come as cards: they wait in each chat, and a digest sums them
   // up only when he comes back after a real absence. One live feed and one outbox serve it all.
   import { onDestroy, onMount, untrack } from "svelte";
-  import { goto, pushState, replaceState } from "$app/navigation";
+  import { goto } from "$app/navigation";
   import { page } from "$app/state";
   import { isSessionLaneId } from "@morndo/protocol";
   import { MANAGER } from "../manager.ts";
@@ -45,7 +45,7 @@
   import Digest from "./chat/Digest.svelte";
   import SettingsSheet from "./chat/SettingsSheet.svelte";
   import { Away } from "./chat/away.svelte.ts";
-  import { chatEntry, entryChatState, keptChat, restoredChat, restoredScreen } from "./chat/history.ts";
+  import { chatEntry, keptChat, restoredChat, restoredScreen } from "./chat/history.ts";
   import { chatRows } from "./chat/rows.ts";
   import { decisionKey, type DigestLine } from "@morndo/domain";
   import "./phone.css";
@@ -211,14 +211,14 @@
     briefOver = !deciding && tab === "today" ? "today" : null;
     if (!deciding) { want = { decision: id }; deciding = true; }
     else if (!(session.top?.kind === "decision" && session.top.id === id)) session.open({ decision: id });
-    if (briefFromPageState(page.state) !== id) pushState("", { brief: id });
+    if (briefFromPageState(page.state) !== id) void goto("", { shallow: true, state: { brief: id } });
     scrollTo(0, 0);
   }
   $effect(() => {
     const id = linkedBrief;
     if (!id || !feed.primed || !feed.decisions.some(d => d.id === id)) return;
     linkedBrief = null;
-    if (briefFromPageState(page.state) !== id) pushState("", { brief: id });
+    if (briefFromPageState(page.state) !== id) void goto("", { shallow: true, state: { brief: id } });
   });
   async function answerFromSheet(body: Body, label: string): Promise<boolean> {
     const id = briefId;
@@ -276,8 +276,9 @@
     scrollTo(0, 0);
   }
   // A conversation is a page of its own: the phone's back gesture closes it (history), as the button does. The entry
-  // goes through the router's shallow routing, like the sheet's, so its state sits where popstate looks for it
-  // whichever entry is current — the sheet's included (finding 3).
+  // goes through the router's shallow routing, like the sheet's, so page.state says which one is current (finding 3).
+  // persistState: after a reload page.state holds the chat again, and Back still pops its entry
+  // (https://svelte.dev/docs/kit/shallow-routing, read 2026-12-25).
   let chatScreen = $state(false);
   function openChat(worker: string, screen = false) {
     if (isSessionLaneId(worker)) {
@@ -291,21 +292,20 @@
     chat = worker;
     chatScreen = screen;
     const entry = { chat: worker, screen };
-    if (chatEntry(restoredChat(entryChatState(history.state)), worker) === "stay") { replaceState("", entry); return; }
-    pushState("", entry);
+    const replace = chatEntry(restoredChat(page.state), worker) === "stay";
+    void goto("", { shallow: true, replace, persistState: true, state: entry });
   }
-  // page.state is {} after a reload until the next navigation (SvelteKit 2.70.3 sets it so on hydrate;
-  // https://kit.svelte.dev/docs/shallow-routing#caveats, read 2026-10-13). The entry itself is still in
-  // history, which is what onMount restores the chat from, so Back pops that entry.
   function closeChat() {
-    if (restoredChat(entryChatState(history.state))) history.back();
+    if (restoredChat(page.state)) history.back();
     else { chat = null; chatScreen = false; }
   }
-  const onPop = () => {
-    const entry = entryChatState(history.state);
+  // The open chat is the current entry's: on the first load, and each time an entry is pushed or popped. A lane or a
+  // brief over the chat is an entry of its own; popping it brings the chat back.
+  $effect.pre(() => {
+    const entry = page.state;
     chat = restoredChat(entry);
     chatScreen = chat !== null && restoredScreen(entry);
-  };
+  });
   // The manager's chat follows it across a restart, by name: to its not-running row and back to its new window.
   let chatName: string | null = null;
   $effect(() => { if (chatWorker) chatName = chatWorker.name; });
@@ -382,17 +382,13 @@
 
   const onHidden = () => { if (document.visibilityState === "hidden") { session.leave(); quick.flush(); } };
   onMount(() => {
-    const entry = entryChatState(history.state);
-    const open = restoredChat(entry);
-    if (open) { chat = open; chatScreen = restoredScreen(entry); }
     feed.start();
     session.start();
     quick.start();
     away.start();
     document.addEventListener("visibilitychange", onHidden);
-    addEventListener("popstate", onPop);
     const t = setInterval(() => (now = Date.now()), 15_000);
-    return () => { clearInterval(t); removeEventListener("popstate", onPop); };
+    return () => clearInterval(t);
   });
   onDestroy(() => {
     session.leave();
