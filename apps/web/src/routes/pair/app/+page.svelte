@@ -6,7 +6,7 @@
   // fetch cannot follow a redirect to a custom scheme.
   import { onMount } from "svelte";
   import { startAuthentication } from "@simplewebauthn/browser";
-  import { api, ApiError, explain } from "$lib/api.ts";
+  import { api, ApiError, explain } from "#lib/api.ts";
 
   type Offered = { flowId: string; options: Parameters<typeof startAuthentication>[0]["optionsJSON"]; deviceName: string; state: string };
 

@@ -8,9 +8,9 @@
   import { goto } from "$app/navigation";
   import ChevronLeft from "@lucide/svelte/icons/chevron-left";
   import type { UpdatesView } from "@morndo/protocol";
-  import { api, ApiError, explain } from "$lib/api.ts";
-  import { withStepUp } from "$lib/stepup.ts";
-  import { rollbackRestoreLine, rolloutLine, updatesRows, type UpdatesRow } from "$lib/updates.ts";
+  import { api, ApiError, explain } from "#lib/api.ts";
+  import { withStepUp } from "#lib/stepup.ts";
+  import { rollbackRestoreLine, rolloutLine, updatesRows, type UpdatesRow } from "#lib/updates.ts";
 
   type Page = { kind: "loading" } | { kind: "off" } | { kind: "failed"; message: string } | { kind: "ready" };
   let { embedded = false }: { embedded?: boolean } = $props();

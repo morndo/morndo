@@ -1,12 +1,12 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { goto } from "$app/navigation";
-  import { api, explain } from "$lib/api.ts";
-  import { withStepUp } from "$lib/stepup.ts";
-  import { forgetWritten, signOutHere } from "$lib/signout.ts";
-  import SecurityChoices, { type Policy } from "$lib/SecurityChoices.svelte";
-  import AddDevice from "$lib/AddDevice.svelte";
-  import PushToggle from "$lib/PushToggle.svelte";
+  import { api, explain } from "#lib/api.ts";
+  import { withStepUp } from "#lib/stepup.ts";
+  import { forgetWritten, signOutHere } from "#lib/signout.ts";
+  import SecurityChoices, { type Policy } from "#lib/SecurityChoices.svelte";
+  import AddDevice from "#lib/AddDevice.svelte";
+  import PushToggle from "#lib/PushToggle.svelte";
 
   type Device = { id: string; name: string; pairedAt: number; lastSeenAt: number | null; revokedAt: number | null; current: boolean; approvedBy?: string | null; person?: { id: string; name: string } };
   let { embedded = false }: { embedded?: boolean } = $props();

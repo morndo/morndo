@@ -1,11 +1,9 @@
 {
-  "extends": "./.svelte-kit/tsconfig.json",
+  "extends": "$app/tsconfig",
   "compilerOptions": {
     "strict": true,
-    "noUncheckedIndexedAccess": true,
-    "verbatimModuleSyntax": true,
-    "allowImportingTsExtensions": true,
-    "skipLibCheck": true,
-    "moduleResolution": "bundler"
-  }
+    "noUncheckedIndexedAccess": true
+  },
+  "include": ["src", "vite.config.ts"],
+  "exclude": ["src/service-worker"]
 }

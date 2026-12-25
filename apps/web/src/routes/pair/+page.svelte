@@ -3,10 +3,10 @@
   import { goto } from "$app/navigation";
   import { browserSupportsWebAuthn, startRegistration } from "@simplewebauthn/browser";
   import { hubIdentityMatches } from "@morndo/domain";
-  import { api, ApiError, explain } from "$lib/api.ts";
-  import { checkHub, writePin, type HubCheck } from "$lib/hub.ts";
-  import Fingerprint from "$lib/Fingerprint.svelte";
-  import CodeInput from "$lib/CodeInput.svelte";
+  import { api, ApiError, explain } from "#lib/api.ts";
+  import { checkHub, writePin, type HubCheck } from "#lib/hub.ts";
+  import Fingerprint from "#lib/Fingerprint.svelte";
+  import CodeInput from "#lib/CodeInput.svelte";
 
   let token = $state("");
   let expected = $state("");
@@ -87,7 +87,7 @@
       const r = await api.post<{ endpoint: { name: string } }>("/api/pair/verify", { flowId, response });
       writePin({ fingerprint: pairedHub.fingerprint, device: r.endpoint.name, pairedAt: Date.now() });
       token = "";
-      await goto("/", { replaceState: true });
+      await goto("/", { replace: true });
     } catch (e) {
       if (attempt !== loadAttempt) return;
       problem = explain(e, { invitation: invited || invitation !== null });
