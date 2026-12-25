@@ -4,7 +4,8 @@
 // The mapping, where the web's generator (generate.ts) and the readers' fallbacks (src/reader.ts) already set the rules:
 //   - every definition becomes a Swift type inside `enum Cockpit {}`; ids (a string with a pattern) are typed;
 //   - a property the schema lists as required and nullable is `@Present var x: T?`, an Optional that is always written
-//     (as null), as the hub's readers require; a property that is not required is a plain Optional, left out when nil;
+//     (as null), as the hub's readers require, and that reads as nil when an older writer left it out; a property that
+//     is not required is a plain Optional, left out when nil;
 //     in a patch (a definition named ...Patch: "every field may be omitted") a property that is not required and
 //     allows null is a double Optional, `T??`: nil leaves the field alone, `.some(nil)` writes null to clear it;
 //   - a boolean property marked `cockpit-reader:default` that is not required and defaults to true (a field a later minor added) is a plain Bool,
@@ -297,6 +298,7 @@ enum Cockpit {}
 
 extension Cockpit {
     /// A value the schema lists as required but allows to be null: an Optional that is always written, as null when nil.
+    /// It reads as nil when an older writer left it out.
     @propertyWrapper
     struct Present<Value: Sendable>: Sendable {
         var wrappedValue: Value?
@@ -320,6 +322,13 @@ extension KeyedDecodingContainer {
     func decode(_ type: Cockpit.DefaultTrue.Type, forKey key: Key) throws -> Cockpit.DefaultTrue {
         // Absent reads as true. A key that is there must be a boolean, as in Rust: null is refused.
         contains(key) ? Cockpit.DefaultTrue(wrappedValue: try decode(Bool.self, forKey: key)) : Cockpit.DefaultTrue(wrappedValue: true)
+    }
+}
+
+extension KeyedDecodingContainer {
+    func decode<Value: Codable & Sendable>(_ type: Cockpit.Present<Value>.Type, forKey key: Key) throws -> Cockpit.Present<Value> {
+        // Absent reads as null, as in Rust. A key that is there must hold a value of the type, or null.
+        Cockpit.Present(wrappedValue: try decodeIfPresent(Value.self, forKey: key))
     }
 }
 
