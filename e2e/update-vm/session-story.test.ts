@@ -23,7 +23,7 @@ afterAll(() => {
 const startDaemon = async (dir: string): Promise<ChildProcess> => {
   const child = spawn(join(BIN, "morndo-sessiond"), [
     "--data-dir", join(dir, "d"), "--run-dir", join(dir, "r"), "--claude-bin", FAKE, "--keeper-bin", join(BIN, "morndo-keeper"),
-  ], { stdio: "ignore", env: { ...process.env, FAKE_CLAUDE_LOG: join(dir, "fake") } });
+  ], { stdio: "ignore", env: { ...process.env, MORNDO_SESSIOND_SOCKET: join(dir, "r/sessiond.sock"), FAKE_CLAUDE_LOG: join(dir, "fake") } });
   children.push(child);
   for (let tries = 0; tries < 100 && !existsSync(join(dir, "r/sessiond.sock")); tries += 1) await new Promise(r => setTimeout(r, 50));
   return child;
