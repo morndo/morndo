@@ -520,7 +520,8 @@ export async function runRollback(ctx: StepCtx, o: {
     }
     const installed = [...deps.services.services()];
     const backSet = servicesFor(deps.installer, backText, installed);
-    const remembered = ctx.u.wasRunning ?? null;
+    // A principal's rollback leaves a Version whose services ran; what the old one adds to them is judged below.
+    const remembered = ctx.u.kind === "rollback" ? null : ctx.u.wasRunning ?? null;
     // The services the old Version had running. A record that did not keep them starts what the caller says is
     // running, plus a service the old Version ships whose unit is gone (the update retired it).
     const backStart = remembered !== null
@@ -582,8 +583,8 @@ export async function runRollback(ctx: StepCtx, o: {
 // The services a dead attempt owes this machine: those the record says ran before it, and once the target is
 // current, one the target adds. A unit file alone is no reason to start a service: a node that was a control plane
 // once keeps the hub's and the fleet's, and starting them would make it one again (RL11). A record without that
-// word (a boot apply, a principal's rollback) goes by what the machine is set up to run; with no answer to that
-// either, by every unit installed, because a machine left with nothing running is the worse end.
+// word (a boot apply, or one written before it was kept) goes by what the machine is set up to run; with no answer
+// to that either, by every unit installed, because a machine left with nothing running is the worse end.
 export async function servicesToRecover(deps: ApplyDeps, u: StoredUpdate): Promise<UpdateService[]> {
   const before = u.wasRunning ?? null;
   if (before === null) return await deps.services.serving().catch(() => deps.services.services());

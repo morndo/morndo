@@ -307,14 +307,15 @@ export class ApplyService {
         judgeBaseline: null,
         attempt: mintAttempt(),
       };
-      const ctx: StepCtx = { deps, timing, u: firstSave };
-      store.saveUpdate(firstSave);
+      // What runs now goes into the record: a recovery of this rollback starts that set again.
+      const running = await services.active();
+      const ctx: StepCtx = { deps, timing, u: { ...firstSave, wasRunning: [...running] } };
+      store.saveUpdate(ctx.u);
       // Announced before anything moves (review of #111): the fleet counts a rollback only under an id it saw in an
       // `applying` record first, and this one leaves the running Version — that Version's Rollout halts.
       state.write({ state: "applying", version: layout.current, target: layout.current, attempt: firstSave.attempt!, at: clock.now() });
       // §5's `applying` mark before anything moves: a death past this point is the recovery unit's to finish.
       applying.set(ctx.u.id);
-      const running = (await services.active());
       return await runRollback(ctx, { running, cause: "the principal asked for the previous Version", baseline: null });
     } catch (error) {
       if (error instanceof ApplyInterrupted) throw error;
