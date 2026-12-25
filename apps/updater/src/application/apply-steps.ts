@@ -577,19 +577,39 @@ export async function runRollback(ctx: StepCtx, o: {
   }
 }
 
+// ---- what a recovery starts (§6.6)
+
+// The services a dead attempt owes this machine: those the record says ran before it, and once the target is
+// current, one the target adds. A unit file alone is no reason to start a service: a node that was a control plane
+// once keeps the hub's and the fleet's, and starting them would make it one again (RL11). A record without that
+// word (a boot apply, a principal's rollback) goes by what the machine is set up to run; with no answer to that
+// either, by every unit installed, because a machine left with nothing running is the worse end.
+export async function servicesToRecover(deps: ApplyDeps, u: StoredUpdate): Promise<UpdateService[]> {
+  const before = u.wasRunning ?? null;
+  if (before === null) return await deps.services.serving().catch(() => deps.services.services());
+  const target = formatVersion(u.target);
+  if (deps.installer.layout().current !== target) return [...before];
+  const old = servicesFor(deps.installer, formatVersion(u.preUpdate.current), before);
+  return servicesFor(deps.installer, target, before).filter(s => before.includes(s) || !old.includes(s));
+}
+
 // ---- an abandon (§4.4: nothing swapped; the old Version runs again)
 
 // The units are rendered for the target before the links move (§6.2 step 6), so an attempt that stood at swapping
 // may have the target's unit files on disk while current is still the old Version: those go back before anything
 // starts (review of 2026-10-21). Then the hold comes off, the services start on the old Version, and the attempt ends.
+// Only what ran starts: a unit that was installed and left stopped stays so. Without the record's word for that, a
+// unit the target's render removed starts too.
 export async function abandonAttempt(ctx: StepCtx, running: readonly UpdateService[]): Promise<void> {
   const { deps } = ctx;
   let start = [...running];
   if (ctx.u.mark === "swapping") {
     const old = formatVersion(ctx.u.preUpdate.current);
     const installed = [...new Set([...deps.services.services(), ...running])];
-    start = servicesFor(deps.installer, old, installed);
-    await placeUnits(deps, old, installed, start);
+    const back = servicesFor(deps.installer, old, installed);
+    const kept = (ctx.u.wasRunning ?? null) !== null;
+    start = back.filter(s => running.includes(s) || (!kept && !installed.includes(s)));
+    await placeUnits(deps, old, installed, back);
   }
   deps.hold.clear();
   await startServices(deps, start);

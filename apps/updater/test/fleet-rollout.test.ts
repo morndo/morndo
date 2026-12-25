@@ -607,6 +607,13 @@ describe("a node with a control plane's units left over follows its control plan
     untouched(w);
   }, 120_000);
 
+  it("--status says nothing about the owner path there", async () => {
+    const w = await tickWorld({ leftover: true, fleet: answering() });
+    const r = await w.run(["update", "--status"]);
+    expect(r.code, r.err).toBe(0);
+    expect(r.out).not.toContain("owner path:");
+  });
+
   it("a service manager that gives no answer holds every door, and each says why", async () => {
     const w = await tickWorld({ controlPlane: true, fleet: answering() });
     w.fleet.word = word();
@@ -616,6 +623,9 @@ describe("a node with a control plane's units left over follows its control plan
       expect(r.code, `${argv.join(" ")}: ${r.err}`).toBe(75);
       expect(r.err).toContain("cannot tell whether this machine is the control plane or a node");
       expect(r.err).toContain("the service manager does not answer");
+      if (argv[1] === "tick") {
+        expect(stateFile(w.statePath)).toMatchObject({ state: "waiting", version: A, reason: expect.stringContaining("cannot tell whether") });
+      }
     }
     const boot = await w.run(["update", "boot"], { timing: SMALL_WALLS });
     expect(boot.code, boot.err).toBe(0);

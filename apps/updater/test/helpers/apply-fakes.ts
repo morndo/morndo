@@ -452,6 +452,8 @@ export type WorldOptions = {
   running?: UpdateService[];
   /** Of `running`, the units that are actually started. Default: all of them. */
   active?: UpdateService[];
+  /** Of `running`, the units the machine is set up to run. Default: all of them. */
+  serving?: UpdateService[];
   /** Floors higher than A's own Manifest says, as a newer service's leftovers would be (a target below one is refused). */
   dbFloors?: Partial<Record<DatabaseName, number>>;
   /** The lock answers held before anything runs: another process's apply (the cross-process part is store-sqlite's test). */
@@ -519,7 +521,7 @@ export async function buildApplyWorld(scratch: string, o: WorldOptions = {}): Pr
   const die = new Die();
   const installer = new TapedInstaller({ real: realInstaller, die });
   const current = (): string | null => installer.layout().current;
-  const services = new FakeServices({ tape, die, currentOf: current, running: o.running, active: o.active });
+  const services = new FakeServices({ tape, die, currentOf: current, running: o.running, active: o.active, serving: o.serving });
   const probe = new FakeProbe({ tape, die, currentOf: current });
   const holdPathOf = holdFile(home, {});
   const realHold = new HoldFileWriter({ home, env: {} });
