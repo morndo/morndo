@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.10.0](https://github.com/morndo/morndo/compare/v0.9.0...v0.10.0) (2026-12-25)
+
+
+### Features
+
+* **node-agent:** watch the lanes of more than one tmux session ([#303](https://github.com/morndo/morndo/issues/303)) ([4896aa8](https://github.com/morndo/morndo/commit/4896aa882db12c497ac2f557c8d75b318c08c1a1))
+
+
+### Bug Fixes
+
+* close the lane that was picked, not a newer one with its name ([#309](https://github.com/morndo/morndo/issues/309)) ([568e2f7](https://github.com/morndo/morndo/commit/568e2f706105945ad94f461aa39c3a8ad12d96a8))
+* **hub:** wait for a node's health before the first look at lanes ([#308](https://github.com/morndo/morndo/issues/308)) ([f623296](https://github.com/morndo/morndo/commit/f6232966cf76dc00be6544720b53142ea2557f34))
+* **mac:** keep a weekday's capital in a lane's line ([#300](https://github.com/morndo/morndo/issues/300)) ([8bfb943](https://github.com/morndo/morndo/commit/8bfb943d48315537327ce745d9db9b153301aaab))
+* **node-agent:** keep tmux out of the agent's unit after a boot ([#307](https://github.com/morndo/morndo/issues/307)) ([7c5783a](https://github.com/morndo/morndo/commit/7c5783a965e33626c4ab877624cfb245c2e4e016))
+* **release:** pin Node 24.24.0, the 2026-12-07 security release ([#301](https://github.com/morndo/morndo/issues/301)) ([50d0168](https://github.com/morndo/morndo/commit/50d0168a0ab10486dd9bc8509f2e4514cb7bad87))
+* **updater:** tell a control plane by what it is set up to run ([#313](https://github.com/morndo/morndo/issues/313)) ([0968263](https://github.com/morndo/morndo/commit/0968263c46b7440ed01c4a4b4dcd0e2eafc6989b))
+
 ## [0.9.0](https://github.com/morndo/morndo/compare/v0.8.0...v0.9.0) (2026-12-07)
 
 
