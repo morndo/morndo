@@ -301,10 +301,13 @@
   }
   // The open chat is the current entry's: on the first load, and each time an entry is pushed or popped. A lane or a
   // brief over the chat is an entry of its own; popping it brings the chat back.
+  // It must not read `chat`: the effect below changes that when the lane goes or the manager restarts, and the two
+  // would undo each other without end.
   $effect.pre(() => {
     const entry = page.state;
-    chat = restoredChat(entry);
-    chatScreen = chat !== null && restoredScreen(entry);
+    const open = restoredChat(entry);
+    chat = open;
+    chatScreen = open !== null && restoredScreen(entry);
   });
   // The manager's chat follows it across a restart, by name: to its not-running row and back to its new window.
   let chatName: string | null = null;
