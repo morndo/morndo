@@ -120,6 +120,31 @@ describe("the phone", () => {
     expect(errors).toEqual([]);
   });
 
+  it("when the open chat's lane goes, the list shows, and another chat opens", { timeout: 30_000 }, async () => {
+    await open(390, WITH_MANAGER);
+    await tab.locator('[data-chat="alpha"]').click();
+    const convo = tab.getByRole("region", { name: "Conversation with alpha" });
+    await convo.waitFor();
+    await push({ t: "events", events: [{ epoch: "e1", seq: 1, at: 1, body: { type: "WorkerGone", workerId: "%1" } }] });
+    await convo.waitFor({ state: "detached", timeout: 5_000 });
+    await tab.locator('[data-chat="manager"]').click();
+    await tab.getByRole("region", { name: "Conversation with Manager" }).getByText("the last answer before the restart").waitFor({ timeout: 5_000 });
+    expect(errors).toEqual([]);
+  });
+
+  it("a reload in a chat whose lane is gone meanwhile shows the list", { timeout: 30_000 }, async () => {
+    await open(390, WITH_MANAGER);
+    await tab.locator('[data-chat="alpha"]').click();
+    const convo = tab.getByRole("region", { name: "Conversation with alpha" });
+    await convo.waitFor();
+    await tab.addInitScript(fakeFeed, { workers: [{ id: "%3", name: "manager" }] });
+    await tab.reload();
+    await tab.locator('[data-chat="manager"]').waitFor();
+    await expect.poll(() => convo.count(), { timeout: 5_000 }).toBe(0);
+    expect(await tab.locator('[data-chat="alpha"]').count()).toBe(0);         // the second feed is the one in use
+    expect(errors).toEqual([]);
+  });
+
   it("lists the manager pinned and not running; its chat says a message waits, and sends to its role", { timeout: 30_000 }, async () => {
     await open(390);
     await tab.locator('[data-chat="alpha"]').waitFor();

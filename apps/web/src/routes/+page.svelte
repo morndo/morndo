@@ -2,15 +2,15 @@
   import { onMount } from "svelte";
   import { browserSupportsWebAuthn, startAuthentication } from "@simplewebauthn/browser";
   import { hubIdentityMatches } from "@morndo/domain";
-  import { api, ApiError, explain } from "$lib/api.ts";
-  import { stepUp } from "$lib/stepup.ts";
-  import { checkHub, readPin, writePin, type HubCheck } from "$lib/hub.ts";
-  import Fingerprint from "$lib/Fingerprint.svelte";
-  import Phone from "$lib/phone/Phone.svelte";
-  import Desktop from "$lib/desktop/Desktop.svelte";
-  import LinkRequest from "$lib/LinkRequest.svelte";
-  import MemberDevices from "$lib/MemberDevices.svelte";
-  import type { Policy } from "$lib/SecurityChoices.svelte";
+  import { api, ApiError, explain } from "#lib/api.ts";
+  import { stepUp } from "#lib/stepup.ts";
+  import { checkHub, readPin, writePin, type HubCheck } from "#lib/hub.ts";
+  import Fingerprint from "#lib/Fingerprint.svelte";
+  import Phone from "#lib/phone/Phone.svelte";
+  import Desktop from "#lib/desktop/Desktop.svelte";
+  import LinkRequest from "#lib/LinkRequest.svelte";
+  import MemberDevices from "#lib/MemberDevices.svelte";
+  import type { Policy } from "#lib/SecurityChoices.svelte";
   type Me = { person?: { id: string; name: string }; endpoint: { name: string }; office: string; session: { verifiedAt: number }; policy: Policy; desktop?: boolean; engines?: boolean; updates?: boolean };
 
   type View =

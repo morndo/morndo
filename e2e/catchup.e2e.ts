@@ -358,6 +358,7 @@ try {
 
   await check("15b (on the chats). a read mark set offline is kept on the device and sent on the next visit, then cleared", async () => {
     await page.goto(office.base);
+    await page.getByRole("button", { name: "Back to chats" }).click();       // the chat of check 15 is open again after its reload
     await page.locator("nav.tabbar").waitFor();
     await tapTab(page, "Chats");
     await page.locator('[data-chat="manager"]').click();

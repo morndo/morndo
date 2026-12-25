@@ -73,7 +73,6 @@ async function start(html: string, alias: Record<string, string>): Promise<Web> 
       resolve: { alias: {
         "$app/navigation": join(WEB, "test/app-navigation.stub.ts"),
         "$app/state": join(WEB, "test/app-state.stub.svelte.ts"),
-        $lib: join(WEB, "src/lib"),
         ...alias,
       } },
       server: { host: "127.0.0.1", port: 0, hmr: false, watch: null },

@@ -1,4 +1,4 @@
-import { pushState, replaceState } from "$app/navigation";
+import { goto } from "$app/navigation";
 import { page } from "$app/state";
 import { getContext, onMount, setContext } from "svelte";
 
@@ -37,23 +37,21 @@ export class SessionLaneLocation {
 
   open(laneId: string, actionId: string | null = null) {
     if (this.target?.laneId === laneId && this.target.actionId === actionId) return;
-    pushState(sessionLaneHref(laneId, actionId), { openedSessionLane: true });
+    // persistState: a reload keeps the mark, so Back still pops this entry.
+    void goto(sessionLaneHref(laneId, actionId), { shallow: true, persistState: true, state: { openedSessionLane: true } });
     this.target = { laneId, actionId };
   }
 
   leave() {
     if (!this.target) return;
-    pushState("/", {});
+    void goto("/", { shallow: true });
     this.target = null;
   }
 
   back() {
-    // SvelteKit exposes shallow state on page.state only after navigation. Its history entry also
-    // carries the marker when the lane was reloaded (the phone recovers its chat state the same way).
-    const entry = history.state as { "sveltekit:states"?: App.PageState } | null;
-    if (page.state.openedSessionLane || entry?.["sveltekit:states"]?.openedSessionLane) history.back();
+    if (page.state.openedSessionLane) history.back();
     else {
-      replaceState("/", {});
+      void goto("/", { shallow: true, replace: true });
       this.target = null;
     }
   }

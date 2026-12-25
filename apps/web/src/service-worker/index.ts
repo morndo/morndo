@@ -1,15 +1,13 @@
-/// <reference no-default-lib="true"/>
-/// <reference lib="esnext" />
-/// <reference lib="webworker" />
-/// <reference types="@sveltejs/kit" />
 // App-shell cache (https://svelte.dev/docs/kit/service-workers); the hub's API and live feed are never cached. And web
 // push (ADR-0008 phase F): every push shows a notification built from its numbers; a click opens the app there.
-import { build, files, version } from "$service-worker";
-import { onNotificationClick, onPush, type SwWorld } from "./lib/sw-push.ts";
+import { version } from "$app/env";
+import { assets, immutable } from "$app/manifest";
+import { self as sw } from "$app/service-worker";
+import { onNotificationClick, onPush, type SwWorld } from "../lib/sw-push.ts";
 
-const sw = self as unknown as ServiceWorkerGlobalScope;
 const CACHE = `morndo-${version}`;
-const ASSETS = [...build, ...files];
+// The manifest's paths have no leading slash; a request's pathname has one.
+const ASSETS = [...immutable, ...assets].map(f => new URL(f.path, `${sw.location.origin}/`).pathname);
 
 sw.addEventListener("install", event => {
   event.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => sw.skipWaiting()));
