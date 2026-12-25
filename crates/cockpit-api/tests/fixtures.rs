@@ -1,5 +1,6 @@
 //! Every committed fixture deserializes into the view it is named for and serializes back
-//! to the same JSON.
+//! to the same JSON, also when an older writer left out every field that is null
+//! (a lane's `session` apart: it must be there, see lane_session.rs).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -92,7 +93,27 @@ fn round_trip<T: DeserializeOwned + Serialize>(text: &str) -> Result<(), String>
     if let Some(diff) = first_diff(&original, &back, "$") {
         return Err(diff);
     }
+    let older: T = serde_json::from_value(without_nulls(&original))
+        .map_err(|err| format!("without its nulls: {err}"))?;
+    let back = serde_json::to_value(&older).map_err(|err| err.to_string())?;
+    if let Some(diff) = first_diff(&original, &back, "$") {
+        return Err(format!("without its nulls: {diff}"));
+    }
     Ok(())
+}
+
+fn without_nulls(value: &Value) -> Value {
+    match value {
+        Value::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .filter(|(key, item)| !item.is_null() || *key == "session")
+                .map(|(key, item)| (key.clone(), without_nulls(item)))
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.iter().map(without_nulls).collect()),
+        other => other.clone(),
+    }
 }
 
 fn first_diff(left: &Value, right: &Value, path: &str) -> Option<String> {
