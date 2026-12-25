@@ -18,10 +18,9 @@ export const page = $state({
 });
 
 if (typeof addEventListener === "function") {
-  addEventListener("popstate", async event => {
+  addEventListener("popstate", event => {
     const entry = entryOf((event as PopStateEvent).state);
     if (!entry) return;                                                         // a raw entry: Kit's else branch
-    await Promise.resolve();                                                    // Kit resolves the route first
-    page.state = JSON.parse(entry.state) as PageState;
+    queueMicrotask(() => { page.state = JSON.parse(entry.state) as PageState; });   // Kit resolves the route first
   });
 }
