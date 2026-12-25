@@ -243,6 +243,10 @@ export interface ServiceManager {
   /** Those of `services()` whose unit is actually running. A unit that is installed and not started
    *  (a node that has not joined) has nothing in flight, and an update does not start it. */
   active(): Promise<UpdateService[]>;
+  /** Those of `services()` this machine is set up to run: switched on, or running now. A unit file left from an
+   *  earlier role, switched off and stopped, is not one. This names the machine's role (RL11), so it throws when
+   *  the manager gives no answer. */
+  serving(): Promise<UpdateService[]>;
   stop(s: UpdateService): Promise<void>;
   start(s: UpdateService): Promise<void>;
   /** How many times the service manager restarted it since `since` (systemd NRestarts). */

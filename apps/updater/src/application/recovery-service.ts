@@ -5,8 +5,8 @@
 // not know gets the critical Alert and no action at all — never a guess.
 import { formatVersion, parseVersion, recover as decide } from "@morndo/domain";
 import {
-  ApplyInterrupted, type ApplyDeps, type ApplyTiming, type StepCtx, abandonAttempt, continueAfterSwap, runCommit,
-  runRollback, timingOf,
+  ApplyInterrupted, type ApplyDeps, type ApplyTiming, type StepCtx, abandonAttempt, continueAfterSwap,
+  runCommit, runRollback, servicesToRecover, timingOf,
 } from "./apply-steps.ts";
 import type {
   AlertSink, ApplyingMarker, Backup, Clock, HoldWriter, Installer, Revocations, RoleProbe, ServiceManager,
@@ -75,7 +75,7 @@ export class RecoveryService {
       });
       if (!decision.ok) return { kind: "busy" };    // lockHeld is true here; the answer is never a crash regardless
       const ctx: StepCtx = { deps, timing, u: open };
-      const running = services.services();
+      const running = await servicesToRecover(deps, open);
       switch (decision.value.act) {
         case "nothing":
           if (store.firstAlert(open.id, "update_unknown_record", clock.now())) alerts.raise("update_unknown_record", decision.value.unknown);

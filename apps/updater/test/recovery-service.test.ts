@@ -118,6 +118,55 @@ describe("the recovery unit (§6.6, §13)", () => {
     });
   }
 
+  // A node that was a control plane once: the hub's and the fleet's units are there, switched off and stopped.
+  for (const mark of UPDATE_MARKS) {
+    const spec = KILL_SPEC[mark];
+    it(`a kill at ${mark} never starts the hub or the fleet on a node that only has their units left over`, async () => {
+      const w = await buildApplyWorld(scratch, {
+        running: ["hub", "node", "fleet"], active: ["node"], serving: ["node"],
+        ...(spec.migration === true ? { bSchemas: SCHEMAS_B_FLEET_FLOOR } : {}),
+      });
+      if (spec.sick !== undefined) sickAtB(w, "node");
+      await killedApply(w, spec.arm);
+      const out = await w.recover().recover();
+      expect(out.kind).toBe(spec.state);
+      expect(w.tape.filter(t => t === "start:hub" || t === "start:fleet")).toEqual([]);
+      if (mark !== "committing") expect(w.tape).toContain("start:node");
+      await endsWhole(w, spec.end === "A" ? A : B, spec.state);
+    });
+  }
+
+  it("a principal's rollback that died on such a node starts only the node", async () => {
+    const w = await buildApplyWorld(scratch, { running: ["hub", "node", "fleet"], active: ["node"], serving: ["node"] });
+    expect(await w.apply().apply({ now: false })).toEqual({ kind: "committed", version: B });
+    const at = w.tape.length;
+    w.die.on = { op: "swapBack", call: 1 };
+    await expect(w.apply().rollback()).rejects.toBeInstanceOf(ApplyInterrupted);
+    w.die.on = null;
+    expect(await w.recover().recover()).toMatchObject({ kind: "rolled_back", version: A });
+    expect(w.tape.slice(at).filter(t => t.startsWith("start:"))).toEqual(["start:node"]);
+  });
+
+  it("a principal's rollback that died starts a service again that ran though nothing switched it on", async () => {
+    const w = await buildApplyWorld(scratch, { serving: ["node"] });          // the hub and the fleet were started by hand
+    expect(await w.apply().apply({ now: false })).toEqual({ kind: "committed", version: B });
+    const at = w.tape.length;
+    w.die.on = { op: "swapBack", call: 1 };
+    await expect(w.apply().rollback()).rejects.toBeInstanceOf(ApplyInterrupted);
+    w.die.on = null;
+    expect(await w.recover().recover()).toMatchObject({ kind: "rolled_back", version: A });
+    expect(w.tape.slice(at).filter(t => t.startsWith("start:"))).toEqual(["start:fleet", "start:node", "start:hub"]);
+  });
+
+  it("without the record's word and without the manager's, a recovery starts every unit installed", async () => {
+    const w = await buildApplyWorld(scratch);
+    await killedApply(w, die => { die.on = { op: "stop", call: 1 }; });
+    w.store.saveUpdate({ ...w.store.openUpdate()!, wasRunning: null });
+    w.services.servingFails = true;
+    expect(await w.recover().recover()).toEqual({ kind: "abandoned" });
+    expect(w.tape.filter(t => t.startsWith("start:"))).toEqual(["start:fleet", "start:node", "start:hub"]);
+  });
+
   it("a kill after the swap landed carries the apply on and commits", async () => {
     // §13's narrowest window: both renames done, the next mark not yet saved — the record still says swapping.
     const w = await buildApplyWorld(scratch);

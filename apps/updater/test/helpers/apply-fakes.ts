@@ -170,18 +170,32 @@ export class FakeServices implements ServiceManager {
   /** When set, `active()` returns these instead of every unit in `running`. */
   readonly #active: UpdateService[] | null;
 
-  constructor(o: { tape: string[]; die: Die; currentOf: () => string | null; running?: UpdateService[] | undefined; active?: UpdateService[] | undefined }) {
+  /** When set, `serving()` returns these: the rest of `running` is unit files left from an earlier role. */
+  readonly #serving: UpdateService[] | null;
+  /** The service manager gives no answer to `serving()`. */
+  servingFails = false;
+
+  constructor(o: {
+    tape: string[]; die: Die; currentOf: () => string | null; running?: UpdateService[] | undefined;
+    active?: UpdateService[] | undefined; serving?: UpdateService[] | undefined;
+  }) {
     this.tape = o.tape;
     this.die = o.die;
     this.#currentOf = o.currentOf;
     this.running = [...(o.running ?? ["hub", "node", "fleet"])];
     this.#active = o.active === undefined ? null : [...o.active];
+    this.#serving = o.serving === undefined ? null : [...o.serving];
   }
 
   services(): UpdateService[] { return [...this.running]; }
 
   async active(): Promise<UpdateService[]> {
     return this.#active === null ? [...this.running] : [...this.#active];
+  }
+
+  async serving(): Promise<UpdateService[]> {
+    if (this.servingFails) throw new Error("the service manager does not answer");
+    return this.#serving === null ? [...this.running] : [...this.#serving];
   }
 
   async stop(s: UpdateService): Promise<void> {
@@ -438,6 +452,8 @@ export type WorldOptions = {
   running?: UpdateService[];
   /** Of `running`, the units that are actually started. Default: all of them. */
   active?: UpdateService[];
+  /** Of `running`, the units the machine is set up to run. Default: all of them. */
+  serving?: UpdateService[];
   /** Floors higher than A's own Manifest says, as a newer service's leftovers would be (a target below one is refused). */
   dbFloors?: Partial<Record<DatabaseName, number>>;
   /** The lock answers held before anything runs: another process's apply (the cross-process part is store-sqlite's test). */
@@ -505,7 +521,7 @@ export async function buildApplyWorld(scratch: string, o: WorldOptions = {}): Pr
   const die = new Die();
   const installer = new TapedInstaller({ real: realInstaller, die });
   const current = (): string | null => installer.layout().current;
-  const services = new FakeServices({ tape, die, currentOf: current, running: o.running, active: o.active });
+  const services = new FakeServices({ tape, die, currentOf: current, running: o.running, active: o.active, serving: o.serving });
   const probe = new FakeProbe({ tape, die, currentOf: current });
   const holdPathOf = holdFile(home, {});
   const realHold = new HoldFileWriter({ home, env: {} });

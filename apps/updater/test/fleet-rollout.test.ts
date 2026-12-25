@@ -367,6 +367,10 @@ async function tickWorld(o: {
   fleet?: FakeFleetView;
   /** This machine runs the hub and the fleet too (the control plane's own tick: the skew gate, §7 RL11). */
   controlPlane?: boolean;
+  /** A node that was a control plane once: the hub's and the fleet's units are still there, switched off. */
+  leftover?: boolean;
+  /** The updater picks its own fleet view by role, instead of the test's. */
+  ownView?: boolean;
   /** B's Manifest's agent protocol range (the skew gate's cases). */
   protocol?: { agent: [number, number]; clientApi: [number, number] };
 } = {}): Promise<TickWorld> {
@@ -407,7 +411,8 @@ async function tickWorld(o: {
   const tape: string[] = [];
   const die = new Die();
   const current = () => installer.layout().current;
-  const services = new FakeServices({ tape, die, currentOf: current, running: o.controlPlane === true ? ["hub", "node", "fleet"] : ["node"] });
+  const services = new FakeServices({ tape, die, currentOf: current, running: o.controlPlane === true || o.leftover === true ? ["hub", "node", "fleet"] : ["node"],
+    ...(o.leftover === true ? { serving: ["node"], active: ["node"] } : {}) });
   const probe = new FakeProbe({ tape, die, currentOf: current });
   const feed = new FakeFeed();
   feed.keySets.set(1, signed(keySet.bytes, keySet.sig));
@@ -422,7 +427,7 @@ async function tickWorld(o: {
       const code = await runUpdater(argv, { HOME: home, PATH: process.env.PATH }, {
         out: s => out.push(s), err: s => err.push(s),
       }, {
-        services, probe, feed, artifacts: new FakeArtifacts(paths.downloads), fleet,
+        services, probe, feed, artifacts: new FakeArtifacts(paths.downloads), ...(o.ownView === true ? {} : { fleet }),
         ...(opts.random ? { random: opts.random } : {}),
         ...(opts.timing ? { timing: opts.timing } : {}),
       });
@@ -546,6 +551,87 @@ describe("`morndo update tick` on a node — it follows the control plane (§6.7
     await refused.run(["update", "tick"]);
     expect(refused.feed.calls.channels).toEqual(["stable"]);
   }, 60_000);   // three whole worlds, each a signed feed and two unpacked releases (22 s alone on this box)
+});
+
+describe("a node with a control plane's units left over follows its control plane (RL11)", () => {
+  // The fleet answers, as a control plane's own would: only the role holds this machine back.
+  const answering = (): FakeFleetView => { const f = new FakeFleetView(); f.nodesWord = []; return f; };
+  const PLANE_AT_A = { controlPlane: { version: A, commit: null }, rollout: null };
+  const untouched = (w: TickWorld): void => {
+    expect(w.services.tape).toEqual([]);
+    expect(w.current()).toBe(A);
+  };
+
+  it("the tick defers node_ahead while the control plane runs the older Version", async () => {
+    const w = await tickWorld({ leftover: true, fleet: answering() });
+    w.fleet.word = word(PLANE_AT_A);
+    const r = await w.run(["update", "tick"], { timing: SMALL_WALLS });
+    expect(r.code, r.err).toBe(75);
+    expect(stateFile(w.statePath)).toMatchObject({ state: "waiting", version: A, reason: "node_ahead" });
+    untouched(w);
+  }, 120_000);
+
+  it("the tick reads the view its own agent wrote, not a fleet socket nobody serves", async () => {
+    const w = await tickWorld({ leftover: true, ownView: true });
+    const file = join(w.home, ".local/state/morndo-node/fleet-view.json");
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify(word(PLANE_AT_A)));
+    const r = await w.run(["update", "tick"], { timing: SMALL_WALLS });
+    expect(r.code, r.err).toBe(75);
+    expect(stateFile(w.statePath)).toMatchObject({ state: "waiting", reason: "node_ahead" });
+    untouched(w);
+  }, 120_000);
+
+  it("the boot apply is not its: nothing is swapped, the feed is not asked", async () => {
+    const w = await tickWorld({ leftover: true, fleet: answering() });
+    const r = await w.run(["update", "boot"], { timing: SMALL_WALLS });
+    expect(r.code, r.err).toBe(0);
+    expect(w.feed.calls.channels).toEqual([]);
+    untouched(w);
+  }, 120_000);
+
+  it("update --yes, update --to and the apply unit keep the node's gates", async () => {
+    const w = await tickWorld({ leftover: true, fleet: answering() });
+    w.fleet.word = word({ ...PLANE_AT_A, offer: null });
+    const yes = await w.run(["update", "--yes"]);
+    expect(yes.code, yes.err).toBe(75);
+    expect(yes.err).toContain("has not offered");
+    const to = await w.run(["update", "--to", B, "--check"]);
+    expect(to.code, to.err).toBe(75);
+    expect(to.err).toContain("is above the control plane");
+    const bare = await w.run(["update", "apply", "--version", B], { timing: SMALL_WALLS });
+    expect(bare.code, bare.err).toBe(64);
+    const ahead = await w.run(["update", "apply", "--version", B, "--attempt", OFFER.attempt], { timing: SMALL_WALLS });
+    expect(ahead.code, ahead.err).toBe(75);
+    expect(ahead.err).toContain(deferSentence("node_ahead"));
+    untouched(w);
+  }, 120_000);
+
+  it("--status says nothing about the owner path there", async () => {
+    const w = await tickWorld({ leftover: true, fleet: answering() });
+    const r = await w.run(["update", "--status"]);
+    expect(r.code, r.err).toBe(0);
+    expect(r.out).not.toContain("owner path:");
+  });
+
+  it("a service manager that gives no answer holds every door, and each says why", async () => {
+    const w = await tickWorld({ controlPlane: true, fleet: answering() });
+    w.fleet.word = word();
+    w.services.servingFails = true;
+    for (const argv of [["update", "tick"], ["update", "--yes"], ["update", "--to", B, "--check"], ["update", "apply", "--version", B, "--attempt", OFFER.attempt]]) {
+      const r = await w.run(argv, { random: () => 0, timing: SMALL_WALLS });
+      expect(r.code, `${argv.join(" ")}: ${r.err}`).toBe(75);
+      expect(r.err).toContain("cannot tell whether this machine is the control plane or a node");
+      expect(r.err).toContain("the service manager does not answer");
+      if (argv[1] === "tick") {
+        expect(stateFile(w.statePath)).toMatchObject({ state: "waiting", version: A, reason: expect.stringContaining("cannot tell whether") });
+      }
+    }
+    const boot = await w.run(["update", "boot"], { timing: SMALL_WALLS });
+    expect(boot.code, boot.err).toBe(0);
+    expect(boot.out).toContain("cannot tell whether");
+    untouched(w);
+  }, 120_000);
 });
 
 describe("`morndo update apply --version <v> --attempt <id>` on a node (§8.3, §5.4)", () => {

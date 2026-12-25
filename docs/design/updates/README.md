@@ -326,7 +326,7 @@ Recovery runs from `good`, the last committed Version, because that code has pas
 
 Claude Code's promise is that the next start runs the new Version [U1]. For services the next start is usually a reboot. On Linux, `morndo-update-boot.service` runs before the services when a Version is staged, automatic updates are on and there is no pin:
 - It takes the apply lock, fetches the Feed again and runs `admit` (withdrawn, halted, bad here). Without a network it doesn't apply.
-- **Only on a machine that is its own control plane.** A node can't know at boot whether its control plane still runs the target or has halted the Rollout (RL11, RL12): its agent isn't connected yet. So a node applies through the tick, once its agent has connected and the fleet's view is less than 10 minutes old.
+- **Only on a machine that is its own control plane** (section 7 says how the updater tells). A node can't know at boot whether its control plane still runs the target or has halted the Rollout (RL11, RL12): its agent isn't connected yet. So a node applies through the tick, once its agent has connected and the fleet's view is less than 10 minutes old.
 - Skew (section 7) still applies, but the fleet isn't running yet. The control plane's updater keeps the node list from its last successful read of `GET /v1/nodes` (`fleet-nodes.json` in its state directory), and the boot apply decides on that list if it is at most 10 minutes old. With no such list, it applies nothing and leaves the Version to the tick, which runs once the fleet answers.
 - It records the same marks as section 6.2 (`backing_up`, `swapping`, `starting`), writes `hold.json` when RL9 applies, then backs up and swaps while nothing runs: a safe point by construction.
 - The services then start on the new Version. The recovery unit, ordered after them, judges health and commits or rolls back as in section 6.6. With nothing running to read a baseline from, the baseline is the health recorded at the last commit.
@@ -336,6 +336,8 @@ launchd has no ordering, so on macOS the staged Version applies at the first saf
 ## 7. A fleet: order, skew and the protocol window
 
 **Order: the control plane first, then the nodes.** Kubernetes' version skew policy is the precedent: "`kubelet` must not be newer than `kube-apiserver`", and the API server is upgraded first [U21].
+
+**Which machine is the control plane.** The one set up to run both the hub and the fleet: their units are switched on, or running now. The unit files alone don't count, because a node that was a control plane once keeps them, switched off. If the service manager gives no answer, the updater applies nothing and says why.
 
 1. The control plane machine updates first, as one Install: fleet, hub, and its own node together.
 2. Its commit starts the soak: 30 minutes by default.

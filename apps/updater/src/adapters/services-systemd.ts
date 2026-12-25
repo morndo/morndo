@@ -38,6 +38,10 @@ export async function systemdUserManager(run: Run = execFileRun): Promise<boolea
 
 // Morndo's unit names (§5): hub, fleet and node become morndo-<s>.service.
 const unit = (s: UpdateService): string => `morndo-${s}.service`;
+// systemctl(1), is-enabled (systemd 259): the states of a unit nothing starts by itself; and is-active's words for a
+// unit that does not run.
+const OFF = new Set(["disabled", "linked", "linked-runtime", "masked", "masked-runtime"]);
+const STOPPED = new Set(["inactive", "failed", "unknown"]);
 const SERVICE_UNITS = new Set(UPDATE_SCOPE_SERVICES.map(s => unit(s)));
 const isUnitFile = (name: string): boolean => name.endsWith(".service") || name.endsWith(".timer");
 
@@ -102,6 +106,27 @@ export class SystemdServices implements ServiceManager {
       if (state === "active" || state === "activating") out.push(s);
     }
     return out;
+  }
+
+  async serving(): Promise<UpdateService[]> {
+    const out: UpdateService[] = [];
+    for (const s of this.services()) {
+      const enabled = await this.state("is-enabled", s);
+      if (enabled === "not-found") continue;
+      if (!OFF.has(enabled)) { out.push(s); continue; }
+      if (!STOPPED.has(await this.state("is-active", s))) out.push(s);
+    }
+    return out;
+  }
+
+  // systemctl(1): both verbs print the state and exit above zero for "disabled" or "inactive", so the word on
+  // stdout is the answer. No word is no answer.
+  private async state(verb: "is-enabled" | "is-active", s: UpdateService): Promise<string> {
+    const args = ["--user", verb, unit(s)];
+    const done = await this.run("systemctl", args);
+    const word = done.stdout.trim();
+    if (word === "") throw new Error(`systemctl ${args.join(" ")}: ${done.stderr.trim() !== "" ? done.stderr.trim() : `exit ${done.code}`}`);
+    return word;
   }
 
   async stop(s: UpdateService): Promise<void> {

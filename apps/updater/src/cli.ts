@@ -217,6 +217,9 @@ const recoverCode = (o: RecoverOutcome): number =>
 const systemClock = { now: (): number => Date.now() };
 const realSleeper = { sleep: (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms)) };
 
+/** What this machine is to the fleet (RL11), or why that cannot be told. */
+type Role = { ok: true; controlPlane: boolean } | { ok: false; sentence: string };
+
 // The machine's own parts a test replaces wholesale; production builds the real ones below. Used nowhere else.
 export type UpdaterDeps = {
   services?: ServiceManager;
@@ -515,13 +518,28 @@ export async function runUpdater(
       clock: systemClock,
     });
     const nodeFleetView = new FleetStatusView({ path: join(home, ".local/state/morndo-node/fleet-view.json") });
+    // The machine's role (§7, RL11), one answer for every door: a control plane is set up to run the hub and the
+    // fleet. Unit files alone do not make one: a node that was a control plane once keeps them, switched off. With
+    // no answer from the service manager there is no role, and nothing is applied on a guess.
+    let roleMemo: Role | undefined;
+    const roleOf = async (): Promise<Role> => {
+      if (roleMemo !== undefined) return roleMemo;
+      const m = await manager();
+      try {
+        const serving = m === null ? [] : await m.serving();
+        roleMemo = { ok: true, controlPlane: serving.includes("hub") && serving.includes("fleet") };
+      } catch (error) {
+        const why = error instanceof Error ? error.message : String(error);
+        roleMemo = { ok: false, sentence: `cannot tell whether this machine is the control plane or a node: ${why}` };
+      }
+      return roleMemo;
+    };
     let fleetMemo: FleetView | undefined;
     const fleetOf = async (): Promise<FleetView> => {
       if (deps.fleet !== undefined) return deps.fleet;
       if (fleetMemo !== undefined) return fleetMemo;
-      const m = await manager();
-      const running = m === null ? [] : m.services();
-      fleetMemo = running.includes("hub") && running.includes("fleet") ? socketFleetView : nodeFleetView;
+      const role = await roleOf();
+      fleetMemo = role.ok && role.controlPlane ? socketFleetView : nodeFleetView;
       return fleetMemo;
     };
     // §7's machine name — the node name the agent reports, "control-plane" without one — the updater's own state
@@ -627,9 +645,9 @@ export async function runUpdater(
       if (env.MORNDO_DISABLE_UPDATES === "1") return null;
       const layout = installer.layout();
       if (layout.method !== "updater" || layout.current === null || parseVersion(layout.current) === null) return null;
-      const m = await manager();
-      const running = m === null ? [] : m.services();
-      if (running.includes("hub") && running.includes("fleet")) return null;
+      const role = await roleOf();
+      if (!role.ok) { io.err(`${role.sentence}\n`); return EXIT_TEMPFAIL; }
+      if (role.controlPlane) return null;
       const word = await (await fleetOf()).view().catch(() => null);
       const gate = nodeToGate({ word, now: systemClock.now(), target });
       if (gate.ok) return null;
@@ -678,7 +696,7 @@ export async function runUpdater(
       }
       // The owner-path line is text only, and only where the hub runs: a node has no owner path to judge.
       const m = await manager();
-      const runsHub = m !== null && m.services().includes("hub");
+      const runsHub = m !== null && (await m.serving().catch(() => m.services())).includes("hub");
       const ownerOrigin = runsHub ? (env.MORNDO_ORIGIN === undefined ? "unset" : "set") : null;
       io.out(`${formatStatus(s, { ownerOrigin })}\n`);
       return EXIT_OK;
@@ -795,9 +813,10 @@ export async function runUpdater(
       // The attempt the unit runs under (§5.4): the control plane mints its own; a node takes the one the fleet
       // offered it for this Version, and without such an offer applies nothing — a rollback under an id the fleet
       // never issued would halt nothing.
-      const running = m.services();
+      const role = await roleOf();
+      if (!role.ok) { io.err(`${role.sentence}\n`); return EXIT_TEMPFAIL; }
       let attempt = mintAttempt();
-      if (!running.includes("hub") || !running.includes("fleet")) {
+      if (!role.controlPlane) {
         const offer = (await (await fleetOf()).view().catch(() => null))?.offer ?? null;
         if (offer === null || offer.version !== staged.version) {
           io.err(`the fleet has not offered ${staged.version} to this node, so it applies nothing yet; the control plane's Updates page or its rollout moves it\n`);
@@ -902,8 +921,9 @@ export async function runUpdater(
       // control plane at or above the target, and a Rollout not halted — here or in the fleet, all under the
       // attempt id the fleet issued this apply. The soak and the jitter, the fleet's own pacing, are the parts
       // "now" skips. The control plane asks its own skew gate instead (§7) and mints its own id.
-      const runningServices = m.services();
-      if (!runningServices.includes("hub") || !runningServices.includes("fleet")) {
+      const role = await roleOf();
+      if (!role.ok) { io.err(`${role.sentence}\n`); return EXIT_TEMPFAIL; }
+      if (!role.controlPlane) {
         if (attempt === null) {
           io.err("a node applies only under an attempt id the fleet issued (update.apply carries it; §5.4)\n");
           return EXIT_USAGE;
@@ -1051,8 +1071,6 @@ export async function runUpdater(
       if (read.mode === "off") return EXIT_OK;
       if (services !== null) await reconcileShipped({ services, installer, store, clock: systemClock });
       const m = await manager();
-      const running = m === null ? [] : m.services();
-      const controlPlane = running.includes("hub") && running.includes("fleet");
       // The feed itself at most every six hours (§7): between asks the tick still follows the Rollout, so a
       // control plane that committed five minutes ago is not waited out. A check that never carried the feed's
       // word does not count — a fetch that failed an hour ago is retried now, not in six hours.
@@ -1067,8 +1085,14 @@ export async function runUpdater(
       const staged = store.staged();
       if (staged === null || !installer.has(staged.version)) return code;
       if (m === null) { io.err(`${NO_MANAGER}\n`); return EXIT_CONFIG; }
+      const role = await roleOf();
+      if (!role.ok) {
+        stateSink.write({ state: "waiting", version: installer.layout().current ?? staged.version, reason: role.sentence, at: systemClock.now() });
+        io.err(`${role.sentence}; tried again next tick\n`);
+        return EXIT_TEMPFAIL;
+      }
       let attempt: string | undefined;
-      if (!controlPlane) {
+      if (!role.controlPlane) {
         // The node's gate (§6.7, §7, RL11, RL12, §5.4): a fresh fleet view, the control plane at or above the
         // target, the fleet's Rollout of this very Version — committed, past its soak, past this node's own drawn
         // delay, and offered to this node, whose attempt id the Update runs under — and not halted anywhere.
@@ -1124,8 +1148,9 @@ export async function runUpdater(
       if (read.pin !== null) return EXIT_OK;
       const m = needManager();
       if (m === null) return EXIT_OK;                                   // no manager here: the tick decides later
-      const running = m.services();
-      if (!running.includes("hub") || !running.includes("fleet")) return EXIT_OK;   // a node, not a control plane
+      const role = await roleOf();
+      if (!role.ok) { io.out(`the boot apply does not run: ${role.sentence}\n`); return EXIT_OK; }
+      if (!role.controlPlane) return EXIT_OK;                           // a node, not a control plane
       const outcome = await checkOnce({ disableUpdates: false });
       if (outcome.kind !== "staged") {
         io.out(`the boot apply does not run: ${checkLine(outcome)}\n`);
