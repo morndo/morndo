@@ -110,6 +110,15 @@ struct ContractTests {
         try same(Cockpit.DecisionView.self, "decision-d1")
         try same(Cockpit.SettingsView.self, "settings")
         try same(Cockpit.CommandResult.self, "result-send")
+        try same(Cockpit.ThreadView.self, "thread-general-after")
+        try same(Cockpit.LaneView.self, "lane-session")
+    }
+
+    @Test func aNullableFieldOfTheWrongTypeIsStillRefused() throws {
+        var brief = Fixture.json("brief")
+        brief["inWorks"] = 7
+        let data = try JSONSerialization.data(withJSONObject: brief)
+        #expect(throws: DecodingError.self) { try JSONDecoder().decode(Cockpit.BriefView.self, from: data) }
     }
 
     @Test func anAbsentFieldThatCannotBeNullIsStillRefused() throws {
