@@ -76,6 +76,24 @@ describe("an event read together with the snapshot it follows", () => {
     expect(frames()).toEqual(["snapshot 3", "event 4", "event 5", "event 6"]);
   });
 
+  it("a client that has seen everything gets only the joined event and the next ones", async () => {
+    const { fake, daemon, sessionId, frames } = await rig();
+    fake.joinNextSubscribe({ type: "text", text: "four" });
+    await daemon.onFleet(sub(sessionId, 4));
+    fake.push(sessionId, { type: "text", text: "five" });
+    await delay(50);
+    expect(frames()).toEqual(["event 4", "event 5"]);
+  });
+
+  it("an event that came before the answer and is in the snapshot is not handed again", async () => {
+    const { fake, daemon, sessionId, frames } = await rig();
+    fake.beforeNext("session.subscribe", () => { fake.push(sessionId, { type: "text", text: "four" }); });
+    await daemon.onFleet(sub(sessionId));
+    fake.push(sessionId, { type: "text", text: "five" });
+    await delay(50);
+    expect(frames()).toEqual(["snapshot 4", "event 5"]);
+  });
+
   it("a replay hands each event once, the joined one last", async () => {
     const { fake, daemon, sessionId, frames } = await rig();
     fake.joinNextSubscribe({ type: "text", text: "four" });
