@@ -97,6 +97,34 @@ struct ContractTests {
         #expect(object["inWorks"] is NSNull)
     }
 
+    // An older hub leaves out a nullable field that a later minor added.
+    @Test func anAbsentNullableFieldReadsAsNull() throws {
+        func same<T: Codable & Equatable>(_ type: T.Type, _ name: String) throws {
+            let older = try JSONSerialization.data(withJSONObject: Self.withoutNulls(Fixture.json(name)))
+            #expect(try JSONDecoder().decode(type, from: older) == Fixture.decode(type, name), "\(name)")
+        }
+        try same(Cockpit.BriefView.self, "brief")
+        try same(Cockpit.BriefView.self, "brief-lea")
+        try same(Cockpit.SidebarView.self, "sidebar")
+        try same(Cockpit.DecisionQueueView.self, "decisions")
+        try same(Cockpit.DecisionView.self, "decision-d1")
+        try same(Cockpit.SettingsView.self, "settings")
+        try same(Cockpit.CommandResult.self, "result-send")
+    }
+
+    @Test func anAbsentFieldThatCannotBeNullIsStillRefused() throws {
+        var brief = Fixture.json("brief")
+        brief["openCount"] = nil
+        let data = try JSONSerialization.data(withJSONObject: brief)
+        #expect(throws: DecodingError.self) { try JSONDecoder().decode(Cockpit.BriefView.self, from: data) }
+    }
+
+    private static func withoutNulls(_ value: Any) -> Any {
+        if let list = value as? [Any] { return list.map(withoutNulls) }
+        guard let object = value as? [String: Any] else { return value }
+        return object.filter { !($0.value is NSNull) }.mapValues(withoutNulls)
+    }
+
     @Test func aCommandResultDecodes() throws {
         let result = Fixture.decode(Cockpit.CommandResult.self, "result-approve-d2")
         #expect(result.ok)

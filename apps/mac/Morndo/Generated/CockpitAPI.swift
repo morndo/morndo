@@ -6,6 +6,7 @@ enum Cockpit {}
 
 extension Cockpit {
     /// A value the schema lists as required but allows to be null: an Optional that is always written, as null when nil.
+    /// It reads as nil when an older writer left it out.
     @propertyWrapper
     struct Present<Value: Sendable>: Sendable {
         var wrappedValue: Value?
@@ -29,6 +30,13 @@ extension KeyedDecodingContainer {
     func decode(_ type: Cockpit.DefaultTrue.Type, forKey key: Key) throws -> Cockpit.DefaultTrue {
         // Absent reads as true. A key that is there must be a boolean, as in Rust: null is refused.
         contains(key) ? Cockpit.DefaultTrue(wrappedValue: try decode(Bool.self, forKey: key)) : Cockpit.DefaultTrue(wrappedValue: true)
+    }
+}
+
+extension KeyedDecodingContainer {
+    func decode<Value: Codable & Sendable>(_ type: Cockpit.Present<Value>.Type, forKey key: Key) throws -> Cockpit.Present<Value> {
+        // Absent reads as null, as in Rust. A key that is there must hold a value of the type, or null.
+        Cockpit.Present(wrappedValue: try decodeIfPresent(Value.self, forKey: key))
     }
 }
 

@@ -70,10 +70,16 @@ function normalize(shape: Shape, data: unknown): unknown {
   return record ? normalizeProperties(shape, record) : data;
 }
 
+function nullable(shape: Shape): boolean {
+  return Boolean(shape.anyOf?.some(item => item.type === "null")) || (Array.isArray(shape.type) && shape.type.includes("null"));
+}
+
 function normalizeProperties(shape: Shape, record: Record<string, unknown>): Record<string, unknown> {
   const result = { ...record };
   for (const [key, prop] of Object.entries(shape.properties ?? {})) {
     if (Object.hasOwn(record, key)) result[key] = normalize(prop, record[key]);
+    // An older writer left out a field that a later minor added: null, as Rust's Present reads it.
+    else if (shape.required?.includes(key) && nullable(prop)) result[key] = null;
   }
   return result;
 }

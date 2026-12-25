@@ -62,7 +62,7 @@ const addedRequiredBeforeTheCheck = new Set([
   "SharedResource.laneIds", "SharedResource.order", "SharedResource.writers", "SharedResource.readers",
 ]);
 
-/** A property that may be null: a `Present` field. Not held to this rule: Rust's `Present` reads an absent field as null. */
+/** A property that may be null: a `Present` field. Not held to this rule: the readers (Rust, src/reader.ts, Swift) read an absent one as null. Rust alone refuses a lane without `session`. */
 function nullable(shape: Shape | undefined): boolean {
   return Boolean(shape?.anyOf?.some(item => item.type === "null")) || (Array.isArray(shape?.type) && shape.type.includes("null"));
 }
