@@ -367,6 +367,9 @@ it.each(["gtm", "dev"] as const)("serves the complete case for %s", async module
     expect(sections.map(s => s.title)).toEqual(["Why now", "Options compared", "Why the recommendation",
       "Risk and control", "What your approval allows", "Evidence"]);
     const rows = sections[1]!.text.split("\n").filter(line => line.startsWith("|"));
+    const options = result.value.options!;
+    const headings = options.map(o => o.label + (o.recommended ? " · recommended" : ""));
+    expect(rows[0]!.split("|").slice(2, -1).map(s => s.trim()).sort()).toEqual(headings.sort());
     expect(rows).toHaveLength(7);
     expect(rows.every(line => line.split("|").length === 6)).toBe(true);
   } finally { await stop(); }

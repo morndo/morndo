@@ -818,16 +818,18 @@ describe("the case on the decision page", () => {
   it("keeps the ask, the option order, the figures and the terms of approval", () => {
     const b = lintBrief(example(), NOW).brief!;
     const { context, sections } = briefSections(b);
-    expect(context).toBe([b.ask.text, "Alternative: " + b.ask.alternative, "Main uncertainty: " + b.ask.uncertainty].join("\n\n"));
+    expect(context).toBe([b.ask.text, "**Alternative:** " + b.ask.alternative, "**Main uncertainty:** " + b.ask.uncertainty].join("\n\n"));
     expect(context).toContain("**$2,400**");
     expect(sections.map(s => s.title)).toEqual(["Why now", "Options compared", "Why the recommendation",
       "Risk and control", "What your approval allows", "Evidence"]);
     const body = sections.map(s => s.text).join("\n");
-    expect(sections[1]!.text).toContain("| Factor | Keep manual triage | Extend the triage script | Buy a hosted add-on |");
+    expect(sections[1]!.text).toContain("| Factor | Keep manual triage | Extend the triage script · recommended | Buy a hosted add-on |");
     expect(sections[1]!.text).toContain("| Year-one cost | $0 | $2,400 | $2,160 |");
     for (const word of [b.whyNow, b.comparison.note, b.why.text, ...b.why.assumptions, b.why.downside,
       b.changeIf, b.risk.risk, b.risk.control, ...b.authorizes.limits, b.authorizes.freshApproval,
       b.authorizes.reviewPoint, ...b.evidence.map(e => "[" + e.label + "](" + e.url + ")")]) expect(body).toContain(word);
+    for (const label of ["Assumptions", "Downside case", "What would change the recommendation", "Risk", "Control",
+      "Needs fresh approval", "Review point", "Note"]) expect(body).toContain("**" + label + ":**");
     expect(body).not.toContain(b.ifNoAnswer);
   });
 

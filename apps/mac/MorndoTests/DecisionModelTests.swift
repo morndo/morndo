@@ -40,13 +40,24 @@ import Testing
 
     @Test(arguments: [700, 320])
     func wideComparisonScrollsWithinItsColumn(width: Int) {
-        let value = String(repeating: "W", count: 100)
-        let table = "| Factor | First | Second |\n|---|---|---|\n| Time | \(value) | \(value) |"
+        let value = "The next batch takes two hours because each depot still checks every shipment by hand."
+        let table = """
+        | Factor | Keep | Extend · recommended | Replace |
+        |---|---|---|---|
+        | Waiting time | \(value) | \(value) | \(value) |
+        | Internal effort | \(value) | \(value) | \(value) |
+        """
+        let columns = DecisionColumns(available: CGFloat(width), natural: [130, 650, 650, 650])
+        #expect(columns.widths[0] <= CGFloat(width) / 4)
+        #expect(columns.widths.dropFirst().allSatisfy { $0 >= 150 && $0 < 300 })
+        #expect((columns.total > CGFloat(width)) == (width == 320))
+        #expect(DecisionColumns(available: 700, natural: [60, 75, 80]).widths == [60, 75, 80])
         let host = NSHostingController(rootView: DecisionMarkdown(text: table))
         let limit = CGFloat(width)
         let fit = host.sizeThatFits(in: CGSize(width: limit, height: 1000))
         #expect(fit.width <= limit)
-        #expect(fit.height > 0)
+        #expect(fit.height.isFinite && fit.height > 100)
+        #expect(fit.height < 1000)
     }
 
     @Test func decisionWordsKeepEmphasisAndPipesInsideCells() {
