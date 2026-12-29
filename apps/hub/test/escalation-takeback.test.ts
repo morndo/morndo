@@ -9,11 +9,12 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { endpointId, sessionId, type Message } from "@morndo/domain";
 import { Store } from "../src/adapters/store.ts";
 import { ledgerReader } from "../src/adapters/ledger.ts";
+import type { Delivery } from "@morndo/protocol";
 import { fleetDeliveries } from "../src/adapters/fleet-deliveries.ts";
 import { watchDecisions } from "../src/application/cockpit-views/decisions.ts";
 import { EscalationService, type SettleInDoubt, type Watch } from "../src/application/escalation-service.ts";
 import { ManagerQueue } from "../src/application/manager-queue.ts";
-import { SendInDoubt, type SendOutcome } from "../src/application/ports.ts";
+import { SendInDoubt, type Deliveries, type SendOutcome } from "../src/application/ports.ts";
 import type { Authenticated } from "../src/application/access-service.ts";
 import { localNode, memoryBackend, until } from "./helpers/fake-fleet.ts";
 import { fleetRig, type FleetRig } from "./helpers/hub-mode.ts";
@@ -68,8 +69,8 @@ afterEach(async () => {
 
 type Send = (pane: string, text: string, key: string) => Promise<SendOutcome>;
 const accepts: Send = async (_pane, text) => { typed.push(text); return { problem: null, typedAt: clock }; };
-async function start(o: { on?: boolean; send?: Send; settle?: SettleInDoubt } = {}) {
-  const queue = new ManagerQueue({ store, deliveries: fleetDeliveries(rig.client), lane: "manager", on: o.on ?? true, now: () => clock, pollMs: 60_000 });
+async function start(o: { on?: boolean; send?: Send; settle?: SettleInDoubt; deliveries?: Deliveries } = {}) {
+  const queue = new ManagerQueue({ store, deliveries: o.deliveries ?? fleetDeliveries(rig.client), lane: "manager", on: o.on ?? true, now: () => clock, pollMs: 60_000 });
   const svc = new EscalationService({
     watch, ledger: ledgerReader(ledgerPath, () => clock), store, managerName: "manager", now: () => clock,
     send: o.send ?? accepts, queue, ...(o.settle ? { settle: o.settle } : {}),
@@ -353,5 +354,172 @@ describe("an asker that was never told of a take-back", () => {
     again.poll();
     expect(item(again)).toMatchObject({ status: "settled" });
     expect(item(again)?.notice).toBeUndefined();
+  });
+});
+
+const DOUBT = "The hub can't tell yet whether the asker was told. Your answer stands until it knows.";
+const NOT_TOLD = "The asker was not told that you took your answer back. Tell them yourself.";
+type Deliver = Parameters<Deliveries["deliver"]>[0];
+// The fleet, except for the take-back line: what it answers to that one, and what it says of it later, are the test's.
+function untapLine(how: (d: Deliver, hear: (state: Delivery["state"]) => void) => Awaited<ReturnType<Deliveries["deliver"]>>) {
+  const real = fleetDeliveries(rig.client);
+  let listener: (d: Delivery) => void = () => {};
+  const puts: string[] = [];
+  const hear = (state: Delivery["state"]) => listener({
+    id: puts.at(-1)!, node: "pc", target: { lane: "manager" }, state, queuedAt: T0, notAfter: T0 + 86_400_000,
+  });
+  const deliveries: Deliveries = {
+    ...real,
+    deliver: async d => { if (!d.id.startsWith("hub:untap:")) return real.deliver(d); puts.push(d.id); return how(d, hear); },
+    subscribe: (on, onOpen) => { listener = on; return real.subscribe(on, onOpen); },
+    get: async id => (id.startsWith("hub:untap:") ? "unavailable" : real.get(id)),
+  };
+  return { deliveries, hear, puts };
+}
+const inDoubt = () => ({ ok: false as const, inDoubt: true as const });
+async function typedAnswer(svc: EscalationService) {
+  await answer(svc, "ship", "r1");
+  rig.fleet.moveDelivery(ID, { state: "typed", typedAt: T0 + 5 });
+  await until(() => item(svc)?.waiting === "typed");
+  clock = T0 + 5000;
+}
+const answered = (svc: EscalationService) => expect(item(svc)).toMatchObject({ status: "answered", decision: { choice: { key: "ship" } } });
+const takenBack = () => expect(audit("AnswerTakenBack")).toEqual([{ type: "AnswerTakenBack", escalationId: "ny-7", endpointId: "ep1", sessionId: "s1", at: clock }]);
+
+describe("a take-back line in doubt", () => {
+  async function doubted() {
+    const line = untapLine(inDoubt);
+    const svc = await start({ deliveries: line.deliveries });
+    await typedAnswer(svc);
+    expect(await takeBack(svc, "u1")).toEqual({ ok: false, problem: "in_doubt", message: DOUBT });
+    answered(svc);
+    expect(await answer(svc, "hold", "r2")).toMatchObject({ ok: false, problem: "already_answered" });
+    return { svc, line };
+  }
+
+  it("heard as queued: the take-back is completed then, once, and the listeners are told", async () => {
+    const { svc, line } = await doubted();
+    let heard = 0;
+    svc.subscribe(board => { if (board.items.find(i => i.id === "ny-7")?.status === "open") heard++; });
+    line.hear("queued");
+    open(svc);
+    expect(heard).toBeGreaterThan(0);
+    line.hear("typed");
+    line.hear("delivered");
+    svc.poll();
+    open(svc);
+    takenBack();
+    expect(store.decisions()).toEqual([]);
+    see(svc, tapped("m2", T0 + 50_000));
+    open(svc);
+  });
+
+  it("a new undo puts the same line again", async () => {
+    const { svc, line } = await doubted();
+    expect(await takeBack(svc, "u2")).toMatchObject({ ok: false, problem: "in_doubt" });
+    expect(line.puts).toEqual(["hub:untap:ny-7:m1", "hub:untap:ny-7:m1"]);
+    answered(svc);
+  });
+
+  it("given up: nothing was taken back, the answer stays and no notice appears", async () => {
+    const { svc, line } = await doubted();
+    line.hear("given_up");
+    svc.poll();
+    answered(svc);
+    expect(item(svc)?.notice).toBeUndefined();
+    expect(audit("AnswerTakenBack")).toEqual([]);
+  });
+
+  it("a restarted hub completes it when the line is delivered", async () => {
+    const { line } = await doubted();
+    const again = untapLine(inDoubt);
+    const svc = await restart({ deliveries: again.deliveries });
+    answered(svc);
+    again.puts.push(line.puts[0]!);
+    again.hear("delivered");
+    open(svc);
+    takenBack();
+  });
+
+  it("a restarted hub completes it when the line was delivered before the ask was sighted", async () => {
+    await doubted();
+    for (const r of running.splice(0)) { r.queue.stop(); r.svc.stop(); }
+    store.setManagerDeliveryState("hub:untap:ny-7:m1", "delivered", clock);
+    const svc = await start();
+    open(svc);
+    takenBack();
+  });
+
+  it("the asker settled meanwhile: the answer stands, also when the list opens the ask again", async () => {
+    const { svc, line } = await doubted();
+    list(true);
+    svc.poll();
+    line.hear("delivered");
+    expect(item(svc)).toMatchObject({ status: "settled", decision: { choice: { key: "ship" } } });
+    list(false);
+    svc.poll();
+    answered(svc);
+    expect(audit("AnswerTakenBack")).toEqual([]);
+  });
+
+  it("heard inside the running call: completed once", async () => {
+    const line = untapLine((_d, hear) => { hear("queued"); return inDoubt(); });
+    const svc = await start({ deliveries: line.deliveries });
+    await typedAnswer(svc);
+    expect(await takeBack(svc, "u1")).toEqual({ ok: true });
+    svc.poll();
+    open(svc);
+    takenBack();
+    expect(await answer(svc, "ship", "r2")).toMatchObject({ ok: true });
+    svc.poll();
+    answered(svc);
+    takenBack();
+  });
+});
+
+describe("a take-back line that ends uncertain", () => {
+  async function lost(svc: EscalationService) {
+    open(svc);
+    expect(item(svc)?.notice).toBe(NOT_TOLD);
+    see(svc, tapped("m2", T0 + 50_000));
+    open(svc);
+    // A hand tap of the other option is a new answer: no line is waited for.
+    see(svc, tapped("m2", T0 + 50_000), { ...tapped("m3", T0 + 60_000), text: "[tap ny-7] hold (Hold for a day)" });
+    expect(item(svc)).toMatchObject({ status: "answered", decision: { choice: { key: "hold" }, via: "elsewhere" } });
+  }
+
+  it("heard as an event: no line is waited for and the card says the asker was not told", async () => {
+    const svc = await start();
+    await typedAnswer(svc);
+    await takeBack(svc, "u1");
+    rig.fleet.moveDelivery("hub:untap:ny-7:m1", { state: "uncertain" });
+    await until(() => item(svc)?.notice === NOT_TOLD);
+    await lost(svc);
+  });
+
+  it("as the state put returns: the take-back is made, with the same notice", async () => {
+    const line = untapLine(d => ({ ok: true, delivery: { id: d.id, node: "pc", target: { lane: "manager" }, state: "uncertain", queuedAt: T0, notAfter: T0 + 86_400_000 } }));
+    const svc = await start({ deliveries: line.deliveries });
+    await typedAnswer(svc);
+    expect(await takeBack(svc, "u1")).toEqual({ ok: true });
+    await lost(svc);
+  });
+
+  it("the notice goes when the line is read after all, and stays gone", async () => {
+    const svc = await start();
+    await typedAnswer(svc);
+    await takeBack(svc, "u1");
+    rig.fleet.moveDelivery("hub:untap:ny-7:m1", { state: "uncertain" });
+    await until(() => item(svc)?.notice === NOT_TOLD);
+    let told = 0;
+    svc.subscribe(board => { if (board.items.find(i => i.id === "ny-7")?.notice === undefined) told++; });
+    see(svc, tapped("m2", T0 + 50_000), untapped("m3", T0 + 51_000));
+    expect(item(svc)?.notice).toBeUndefined();
+    expect(told).toBeGreaterThan(0);
+    svc.poll();
+    const again = await restart({});
+    see(again, tapped("m2", T0 + 50_000), untapped("m3", T0 + 51_000));
+    expect(item(again)?.notice).toBeUndefined();
+    open(again);
   });
 });
