@@ -132,14 +132,7 @@ final class DecideTests: XCTestCase {
                                "--defaults-suite", "com.morndo.Morndo.ui-tests", "--open", "decision/d1"]
         app.launch()
         let later = app.el("decision.later")
-        waitExists(later)
-        let bar = app.el("decision.bar")
-        XCTAssertLessThanOrEqual(bar.frame.width, 700)
-        for id in ["decision.later", "decision.option.shift", "decision.option.half", "decision.option.keep"] {
-            let button = app.el(id)
-            XCTAssertTrue(button.isHittable)
-            XCTAssertTrue(bar.frame.insetBy(dx: -1, dy: -1).contains(button.frame))
-        }
+        assertButtonsFitPage(["decision.later", "decision.option.shift", "decision.option.half", "decision.option.keep"], in: app)
 
         later.click()
         waitExists(app.menuItems.matching(NSPredicate(format: "label BEGINSWITH %@", "In an hour")).firstMatch)
@@ -161,20 +154,32 @@ final class DecideTests: XCTestCase {
                                "--defaults-suite", "com.morndo.Morndo.ui-tests", "--open", "decision/sample-owner-task--v1"]
         app.launch()
 
-        let bar = app.el("decision.bar")
-        waitExists(bar)
-        XCTAssertLessThanOrEqual(bar.frame.width, 700)
-        for id in ["decision.later", "decision.approve", "decision.change"] {
-            let button = app.el(id)
-            XCTAssertTrue(button.isHittable)
-            XCTAssertTrue(bar.frame.insetBy(dx: -1, dy: -1).contains(button.frame))
-        }
+        assertButtonsFitPage(["decision.later", "decision.approve", "decision.change"], in: app)
 
         for (id, label) in [("decision.section.1", "Why only you"), ("decision.section.2", "Steps"),
                             ("decision.examples", "Examples"), ("decision.section.4", "If you do nothing")] {
             let section = app.el(id)
             waitExists(section)
             XCTAssertEqual(section.label, label)
+        }
+    }
+
+    @MainActor private func assertButtonsFitPage(
+        _ ids: [String], in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        let page = app.el("shell.content")
+        waitExists(page, file: file, line: line)
+        var frames: [(id: String, frame: CGRect)] = []
+        for id in ids {
+            let button = app.el(id)
+            waitExists(button, file: file, line: line)
+            XCTAssertTrue(button.isHittable, "\(id) is hittable", file: file, line: line)
+            let frame = button.frame
+            XCTAssertTrue(page.frame.contains(frame), "\(id) fits inside the page", file: file, line: line)
+            for other in frames {
+                XCTAssertTrue(frame.intersection(other.frame).isEmpty, "\(id) overlaps \(other.id)", file: file, line: line)
+            }
+            frames.append((id, frame))
         }
     }
 
