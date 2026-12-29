@@ -288,5 +288,10 @@
     "skill": null,
     "engine": null,
     "record": null
-  }
+  },
+  "options": [
+    { "key": "approve", "label": "Approve the release", "recommended": true },
+    { "key": "hold", "label": "Hold it for a day", "recommended": false }
+  ],
+  "canUndo": false
 }

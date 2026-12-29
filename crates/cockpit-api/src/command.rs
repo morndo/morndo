@@ -86,6 +86,15 @@ pub enum Command {
         /// Identifier of the associated decision.
         decision_id: DecisionId,
     },
+    #[serde(rename = "decision.choose")]
+    DecisionChoose {
+        /// Identifier of the associated decision.
+        decision_id: DecisionId,
+        /// Key of the option chosen, from the decision's `options`.
+        #[schemars(length(min = 1, max = 200))]
+        #[serde(deserialize_with = "input::name")]
+        option: String,
+    },
     #[serde(rename = "decision.change")]
     DecisionChange {
         /// Identifier of the associated decision.

@@ -224,3 +224,17 @@ fn an_invitation_link_is_optional_on_a_command_result() {
         "246810"
     );
 }
+
+#[test]
+fn a_decision_from_before_1_15_reads_with_no_options_and_nothing_to_take_back() {
+    let mut value: Value = serde_json::from_str(include_str!(
+        "../../../packages/cockpit-api/fixtures/gtm/decisions/d1.json"
+    ))
+    .unwrap();
+    let object = value.as_object_mut().unwrap();
+    object.remove("options");
+    object.remove("canUndo");
+    let read: DecisionView = serde_json::from_value(value).unwrap();
+    assert!(read.options.is_empty());
+    assert!(!read.can_undo);
+}

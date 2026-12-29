@@ -1,0 +1,17 @@
+import { describe, expect, it } from "vitest";
+import { loadFixtures, validate, type DecisionView } from "../src/index.ts";
+
+describe("decision options (1.15.0)", () => {
+  const view = loadFixtures("gtm").find(file => file.path.endsWith("decisions/d1.json"))!.value as DecisionView;
+
+  it("reads a 1.14.0 decision, which has neither options nor canUndo", () => {
+    const { options: _options, canUndo: _canUndo, ...older } = view;
+    expect(validate("DecisionView", older).ok).toBe(true);
+  });
+
+  it("chooses an option by a key of 1 to 200 characters", () => {
+    const choose = { type: "decision.choose", decisionId: "d1", option: "half" };
+    expect(validate("Command", choose).ok).toBe(true);
+    for (const option of ["", "a".repeat(201), undefined]) expect(validate("Command", { ...choose, option }).ok).toBe(false);
+  });
+});
