@@ -45,6 +45,7 @@ struct DecidePage: View {
         .padding(.bottom, Tokens.Space.sp7)
         .frame(maxWidth: .infinity)
         .landmark("decide.page", label: "Decide")
+        .modifier(LaterRefresh(at: model.queue.laterRefreshAt(in: model.workspaceZone), model: model, page: .decide))
         .task(id: model.queue.nextFocus) {
             guard let next = model.queue.nextFocus else { return }
             focused = next
@@ -218,8 +219,7 @@ private struct DecideItem: View {
                             .accessibilityIdentifier("decide.item.\(item.id).approve")
                     }
                     if item.need == .task, let detail = model.queue.detail(for: item.id), DecisionModel.offersLater(detail) {
-                        LaterMenu(offers: detail.laterChoices ?? [], dates: detail.laterDates, zone: model.workspaceZone,
-                                  now: model.brief.hubTime(at: .now) ?? .now) {
+                        LaterMenu(decision: detail, zone: model.workspaceZone, hubNow: briefNow(at:)) {
                             await model.laterFromQueue(item.id, choice: $0)
                         }
                         .disabled(model.brief.acting)
@@ -253,12 +253,43 @@ private struct DecideItem: View {
     }
 }
 
+/// One wake-up for the visible page. When it becomes active again, a deadline
+/// passed in the background is handled before sleeping for another one.
+private struct LaterRefresh: ViewModifier {
+    @State private var activation = 0
+    let at: Date?
+    let model: AppModel
+    let page: Page
+
+    private struct Schedule: Equatable {
+        let page: Page
+        let at: Date?
+        let activation: Int
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in activation += 1 }
+            .task(id: Schedule(page: page, at: at, activation: activation)) {
+                guard let at else { return }
+                let device = Date.now
+                let now = model.hub.now(at: device) ?? device
+                let delay = at.timeIntervalSince(now)
+                if delay > 0 {
+                    do { try await Task.sleep(for: .seconds(delay)) }
+                    catch { return }
+                }
+                guard !Task.isCancelled else { return }
+                await model.refreshLaterOffers(on: page)
+            }
+    }
+}
+
 /// The date bounds and preset instants come from the hub. The picker sends a calendar date in that same zone.
 private struct LaterMenu: View {
-    let offers: [Cockpit.LaterOffer]
-    let dates: Cockpit.LaterDates?
+    let decision: Cockpit.DecisionView
     let zone: TimeZone
-    let now: Date
+    let hubNow: (Date) -> Date
     var height: CGFloat? = nil
     let choose: @MainActor (Cockpit.LaterChoice) async -> Void
     @State private var picking = false
@@ -266,8 +297,11 @@ private struct LaterMenu: View {
 
     var body: some View {
         Menu {
+            let now = hubNow(.now)
+            let offers = (decision.laterChoices ?? []).filter { ($0.until.date ?? .distantPast) > now }
+            let cutoff = decision.dueAt.date?.addingTimeInterval(-60 * Double(max(15, decision.minutes)))
             ForEach(offers, id: \.choice) { offer in
-                Button(Clock.back(offer.until, now: now, zone: zone, menuLabel: offer.label)) {
+                Button(Clock.laterOffer(offer, now: now, zone: zone, cutoff: cutoff)) {
                     Task { await choose(offer.choice) }
                 }
             }
@@ -316,9 +350,10 @@ private struct LaterMenu: View {
     }
 
     private var range: ClosedRange<Date>? {
-        guard let dates, let first = calendarDate(dates.first), let last = calendarDate(dates.last),
-              first <= last else { return nil }
-        return first...last
+        guard let dates = decision.laterDates, let first = calendarDate(dates.first), let last = calendarDate(dates.last),
+              let tomorrow = calendar.dateInterval(of: .day, for: hubNow(.now))?.end else { return nil }
+        let start = max(first, tomorrow)
+        return start <= last ? start...last : nil
     }
 
     private func calendarDate(_ date: String) -> Date? {
@@ -351,6 +386,7 @@ struct DecisionPage: View {
             }
         }
         .landmark("decision.page", label: "Decision")
+        .modifier(LaterRefresh(at: decision.laterRefreshAt(in: model.workspaceZone), model: model, page: decision.page))
     }
 
     /// The mock-up's document (`.doc`): 832 points with 36 at each side, so a 760-point column.
@@ -1108,8 +1144,7 @@ struct DecisionBar: View {
                     .buttonStyle(PillButtonStyle(kind: .quiet, height: Tokens.Size.hCtlL))
                     .accessibilityIdentifier("decision.bringBack")
             } else if decision.offersLater {
-                LaterMenu(offers: view.laterChoices ?? [], dates: view.laterDates, zone: model.workspaceZone,
-                          now: decision.hubNow(at: .now), height: Tokens.Size.hCtlL) {
+                LaterMenu(decision: view, zone: model.workspaceZone, hubNow: decision.hubNow(at:), height: Tokens.Size.hCtlL) {
                     await model.laterFromDecision(decision, choice: $0)
                 }
             }

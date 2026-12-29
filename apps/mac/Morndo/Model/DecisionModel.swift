@@ -7,6 +7,7 @@ final class QueueModel {
     private(set) var view: Cockpit.DecisionQueueView?
     private(set) var failure: String?
     private var details: [Cockpit.DecisionId: Cockpit.DecisionView] = [:]
+    private(set) var offersReadAt: Date?
     var nextFocus: Cockpit.DecisionId?
 
     struct Group: Identifiable {
@@ -38,16 +39,25 @@ final class QueueModel {
     }
 
     func load() async {
+        let requestedAt = Date.now
         do {
             let loaded = try await hub.read(Cockpit.DecisionQueueView.self, "/decisions")
             details = await DecisionModel.readDetails(
                 for: loaded.items.filter { $0.state == .open && $0.laterUntil == nil && $0.canDecide }.map(\.id), hub: hub
             )
             view = loaded
+            offersReadAt = hub.now(at: requestedAt) ?? requestedAt
             failure = nil
         } catch {
             failure = (error as? HubFailure)?.words() ?? "The hub cannot be reached."
         }
+    }
+
+    func laterRefreshAt(in zone: TimeZone) -> Date? {
+        guard let offersReadAt else { return nil }
+        let instants = details.values.filter { $0.need == .task && DecisionModel.offersLater($0) }
+            .flatMap { ($0.laterChoices ?? []).map(\.until) }
+        return Clock.laterRefreshAt(instants, now: offersReadAt, zone: zone)
     }
 
     var items: [Cockpit.QueueItem] { view?.items ?? [] }
@@ -82,6 +92,7 @@ final class DecisionModel {
 
     let id: Cockpit.DecisionId
     let questions: DecisionQuestionsModel
+    private(set) var offersReadAt: Date?
     private let hub: any Hub
     private(set) var view: Cockpit.DecisionView?
     private var readFailure: String?
@@ -98,9 +109,11 @@ final class DecisionModel {
     var page: Page { .decision(id) }
 
     func load() async {
+        let requestedAt = Date.now
         do {
             let loaded = try await hub.read(Cockpit.DecisionView.self, "/decisions/\(id)")
             view = loaded
+            offersReadAt = hubNow(at: requestedAt)
             questions.title = loaded.title
             readFailure = nil
         } catch {
@@ -136,6 +149,11 @@ final class DecisionModel {
     }
 
     var offersLater: Bool { view.map(Self.offersLater) ?? false }
+
+    func laterRefreshAt(in zone: TimeZone) -> Date? {
+        guard offersLater, let offersReadAt else { return nil }
+        return Clock.laterRefreshAt((view?.laterChoices ?? []).map(\.until), now: offersReadAt, zone: zone)
+    }
 
     static func offersLater(_ view: Cockpit.DecisionView) -> Bool {
         guard view.state == .open, view.laterUntil == nil, let choices = view.laterChoices else { return false }

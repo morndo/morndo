@@ -891,6 +891,11 @@ final class AppModel {
         TimeZone(identifier: workspace?.timezone ?? "UTC") ?? .gmt
     }
 
+    func refreshLaterOffers(on shownPage: Page) async {
+        guard page == shownPage else { return }
+        await refresh(page == .decide ? .queue : .decision)
+    }
+
     func laterFromQueue(_ id: Cockpit.DecisionId, choice: Cockpit.LaterChoice) async {
         let session = self.session
         await brief.putLater(id, choice: choice)

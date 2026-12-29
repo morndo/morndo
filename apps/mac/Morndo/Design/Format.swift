@@ -95,24 +95,52 @@ enum Clock {
         namesOnlyTheMoment(timestamp) ? here : TimeZone(secondsFromGMT: offset(timestamp)) ?? .gmt
     }
 
-    /// The same workspace clock for the menu and the return line.
-    static func back(_ until: Cockpit.Timestamp, now: Date, zone: TimeZone, menuLabel: String? = nil) -> String {
+    static func laterRefreshAt(_ offers: [Cockpit.Timestamp], now: Date, zone: TimeZone) -> Date? {
+        var local = calendar
+        local.timeZone = zone
+        let first = offers.compactMap(\.date).filter { $0 > now }.min()
+        let midnight = local.dateInterval(of: .day, for: now)?.end
+        return [first, midnight].compactMap { $0 }.min()
+    }
+
+    /// The queue and menu describe the same instant in the workspace.
+    static func back(_ until: Cockpit.Timestamp, now: Date, zone: TimeZone) -> String {
         guard let instant = until.date else { return "" }
+        let words = laterWords(instant, now: now, zone: zone)
+        return "Back \(words.day) at \(words.time)"
+    }
+
+    static func laterOffer(_ offer: Cockpit.LaterOffer, now: Date, zone: TimeZone, cutoff: Date?) -> String {
+        guard let instant = offer.until.date else { return "" }
+        let words = laterWords(instant, now: now, zone: zone)
+        // The hub names the day for date choices and for an uncut morning.
+        // Equality at the regular morning time still counts as that preset.
+        let namesDay: Bool
+        switch offer.choice {
+        case .date: namesDay = true
+        case .morning:
+            let atCutoff = cutoff.map { abs(instant.timeIntervalSince($0)) < 0.001 } ?? false
+            namesDay = !atCutoff || words.isTomorrowMorning
+        case .hour, .evening: namesDay = false
+        }
+        let detail = words.isToday || namesDay ? words.time : "\(words.day) \(words.time)"
+        return "\(offer.label), \(detail)"
+    }
+
+    private static func laterWords(_ instant: Date, now: Date, zone: TimeZone) -> (day: String, time: String, isToday: Bool, isTomorrowMorning: Bool) {
         var local = calendar
         local.timeZone = zone
         let timeParts = local.dateComponents([.hour, .minute], from: instant)
         let time = String(format: "%02d:%02d", timeParts.hour ?? 0, timeParts.minute ?? 0)
-        if let menuLabel { return "\(menuLabel), \(time)" }
-
         let days = local.dateComponents([.day], from: local.startOfDay(for: now), to: local.startOfDay(for: instant)).day ?? 0
-        let destination: String
+        let day: String
         switch days {
-        case ...0: destination = "today"
-        case 1: destination = "tomorrow"
-        case 2...6: destination = weekdays[local.component(.weekday, from: instant) - 1]
-        default: destination = "\(local.component(.day, from: instant)) \(months[local.component(.month, from: instant) - 1])"
+        case ...0: day = "today"
+        case 1: day = "tomorrow"
+        case 2...6: day = weekdays[local.component(.weekday, from: instant) - 1]
+        default: day = "\(local.component(.day, from: instant)) \(months[local.component(.month, from: instant) - 1])"
         }
-        return "Back \(destination) at \(time)"
+        return (day, time, days == 0, days == 1 && timeParts.hour == 9 && timeParts.minute == 0)
     }
 
     /// When something comes next, short enough to sit under a meter: "14:20" today, "Fri 08:40" in the next six days, "1 Dec"
