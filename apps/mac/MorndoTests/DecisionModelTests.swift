@@ -4,6 +4,27 @@ import Testing
 @testable import Morndo
 
 @MainActor struct DecisionModelTests {
+    @Test func aWiderColumnOnlyDecodesAgainPastTenPercent() {
+        #expect(!DecisionPictureLoad.needsDecode(previous: 320, requested: 352))
+        #expect(DecisionPictureLoad.needsDecode(previous: 320, requested: 353))
+        #expect(!DecisionPictureLoad.needsDecode(previous: 700, requested: 320))
+    }
+
+    @Test(arguments: [CGSize(width: 900, height: 760), CGSize(width: 1360, height: 860)])
+    func largePicturesUseTheParentWindow(window: CGSize) {
+        let chrome = CGSize(width: 48, height: 120)
+        func size(_ w: Int, _ h: Int) -> CGSize {
+            DecisionPicture.sheetSize(width: w, height: h, window: window, chrome: chrome)
+        }
+        #expect(size(80, 60) == CGSize(width: 480, height: 320))
+        let wide = size(3000, 1700)
+        #expect(wide.width == window.width - 80)
+        #expect(wide.height == min(window.height - 80, ceil((wide.width - chrome.width) * 1700 / 3000) + chrome.height))
+        let tall = size(1200, 4000)
+        #expect(tall.height == window.height - 80)
+        #expect(tall.width == 480)
+    }
+
     @Test(arguments: ["markdown", "screen", "future", "missing"])
     func onlyExplicitMarkdownInterpretsTheQuestion(kind: String) async throws {
         let prompt = "rm -rf **/build/** ./__pycache__\n`echo dry` \\*\n# Check the path"

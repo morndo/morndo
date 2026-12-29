@@ -107,6 +107,15 @@ it("restricts PNG GET and HEAD to the owner of the exact decision version", asyn
   }
   const one = await file("");
   const path = one.base + one.picture;
+  const stored = hub.store.brief("d-1")!.brief;
+  const known = stored.blocks![0]!;
+  const future = { kind: "diagram" };
+  hub.store.db.prepare("UPDATE decision_briefs SET brief=? WHERE id='d-1'").run(JSON.stringify({
+    ...stored, blocks: [future, { kind: "comparison", today: future, after: future }, known],
+  }));
+  hub.escalations.poll();
+  const compatible = await readCockpit(hub, one.base.split("/pictures/")[0]!, owner);
+  expect(compatible.body).toMatchObject({ blocks: [known] });
   const get = (url: string, method = "GET", cookie = owner) => fetch(url, { method, headers: { cookie: "__Host-morndo=" + cookie } });
   expect((await fetch(path)).status).toBe(401);
   expect((await get(path, "GET", member)).status).toBe(404);

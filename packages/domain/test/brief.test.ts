@@ -3,7 +3,7 @@
 // §7). The example itself is the fixture; every mutation is one rule broken.
 import { describe, expect, it } from "vitest";
 import {
-  askFromBrief, askVersion, briefMarkdown, briefSections, cardOf, Escalations, escalationId, endpointId, hasMoney, HUB_TTL_MS,
+  askFromBrief, briefPictures, askVersion, briefMarkdown, briefSections, cardOf, Escalations, escalationId, endpointId, hasMoney, HUB_TTL_MS,
   KEEP_SETTLED_MS, lintBrief, refusal, sessionId,
   type Ask, type BriefProblem, type DecisionBrief, type PictureFile, type Sighting, type SourceState,
 } from "../src/index.ts";
@@ -883,4 +883,17 @@ describe("literal blocks", () => {
     expect(lintBrief(draft(Array(6).fill({ ...full, text: "\t".repeat(1999) + "x" })), NOW).problems.some(p => p.where === "brief")).toBe(true);
     expect(lintBrief(draft(Array(6).fill(block)), NOW).brief?.blocks).toHaveLength(6);
   });
+});
+
+it("skips newer example kinds while keeping the readable case", () => {
+  const brief = lintBrief(example(), NOW).brief!;
+  const newer = { kind: "later" };
+  const manager = { kind: "manager", name: "Manager", workerId: null } as const;
+  const before = askFromBrief("d-1", brief, manager, 1, NOW);
+  Object.assign(brief, { blocks: [newer, { kind: "comparison", today: newer, after: newer }] });
+  expect(briefMarkdown(brief)).not.toContain("## Examples");
+  expect(briefPictures(brief)).toEqual([]);
+  expect(briefSections(brief).sections.length).toBeGreaterThan(0);
+  const ask = askFromBrief("d-1", brief, manager, 1, NOW);
+  expect(cardOf({ ...ask, brief }).quickAnswers).toEqual(cardOf({ ...before, brief: { ...brief, blocks: [] } }).quickAnswers);
 });
