@@ -142,7 +142,8 @@ final class DecideTests: XCTestCase {
         }
 
         later.click()
-        waitExists(app.menuItems["Choose a date…"])
+        waitExists(app.menuItems.matching(NSPredicate(format: "label BEGINSWITH %@", "In an hour")).firstMatch)
+        XCTAssertFalse(app.menuItems["Choose a date…"].exists)
         app.typeKey(.escape, modifierFlags: [])
 
         app.el("sidebar.pin.t-decide").click()
@@ -150,6 +151,34 @@ final class DecideTests: XCTestCase {
         let parked = app.el("decide.item.sample-cover--v1")
         waitExists(parked)
         parked.click()
+        waitExists(app.el("decision.bringBack"))
+    }
+
+    @MainActor func testTaskAndLaterPagesShowTheirDueAndTaskWords() async throws {
+        let gtm = try await Pool.fresh("gtm")
+        let app = launchApp(gtm: gtm)
+        app.el("sidebar.pin.t-decide").click()
+        let task = app.el("decide.item.sample-owner-task--v1")
+        waitExists(task)
+        XCTAssertEqual(task.value as? String, "Sample office · 3 min · Due Wednesday")
+        task.click()
+
+        waitText(app.el("decision.state"), contains: "Due Wednesday")
+        waitText(app.el("decision.approve"), contains: "I called")
+        waitText(app.el("decision.change"), contains: "Answer in my own words")
+        waitText(app.el("decision.note"), contains: "If you do nothing: The print slot goes to the next customer.")
+        let field = app.el("decision.questions.field")
+        let content = app.el("shell.content")
+        for _ in 0..<12 where !field.isHittable { content.scroll(byDeltaX: 0, deltaY: -180) }
+        waitExists(field)
+        XCTAssertEqual(field.placeholderValue, "Ask about this task")
+        waitText(app.el("decision.questions.note"), contains: "A question is not an answer. The task stays open.")
+
+        app.el("sidebar.pin.t-decide").click()
+        let parked = app.el("decide.item.sample-cover--v1")
+        waitExists(parked)
+        parked.click()
+        waitText(app.el("decision.state"), contains: "Due Wednesday")
         waitExists(app.el("decision.bringBack"))
     }
 

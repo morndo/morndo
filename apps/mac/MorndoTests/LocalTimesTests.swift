@@ -52,6 +52,24 @@ struct LocalTimesTests {
         #expect(Clock.ahead("2026-12-01T17:00:00+01:00", now: now) == "1 Dec")
     }
 
+    @Test("decision deadlines normalize both wire forms to the workspace clock")
+    func workspaceDueDisplay() throws {
+        let now = try #require(Cockpit.Timestamp("2026-11-16T22:00:00Z").date)
+        for wire: Cockpit.Timestamp in ["2026-11-16T22:30:00.000Z", "2026-11-16T16:30:00-06:00"] {
+            let display = Clock.dueDisplay(wire, now: now, zone: Self.berlin)
+            #expect(display.label == "Due today, 23:30")
+            #expect(display.today)
+        }
+        for wire: Cockpit.Timestamp in ["2026-11-16T23:30:00Z", "2026-11-16T17:30:00-06:00"] {
+            let display = Clock.dueDisplay(wire, now: now, zone: Self.berlin)
+            #expect(display.label == "Due tomorrow")
+            #expect(!display.today)
+        }
+        let none = Clock.dueDisplay("1970-01-01T00:00:00.000Z", now: now, zone: Self.berlin)
+        #expect(none.label == "No deadline")
+        #expect(!none.today)
+    }
+
     @Test("a due time goes on the word Due, and a weekday keeps its capital")
     func due() throws {
         let now = try #require(Cockpit.Timestamp("2026-11-16T08:45:00+01:00").date)      // a Monday

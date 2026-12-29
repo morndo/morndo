@@ -626,6 +626,54 @@ describe("shared Later", () => {
     expect(await s.detail(id)).toMatchObject({ laterUntil: morning });
   });
 
+  it("offers a cut instant once and names it for the deadline", async () => {
+    const s = await start({ items: [{ ...task, deadline: NOW + 35 * 60_000, minutes: 25 }] });
+    const id = await s.idFor(task.title);
+    expect(await s.detail(id)).toMatchObject({
+      laterChoices: [{ choice: { kind: "hour" }, label: "Before it is due", until: "2026-10-01T10:10:00.000Z" }],
+      laterDates: null,
+    });
+    expect((await s.post(later(id, { kind: "date", date: "2026-10-02" }), "sample-outside-cut")).status).toBe(409);
+  });
+
+  it.each([
+    ["2026-10-25T08:15:00Z", "2026-10-25"],
+    ["2026-10-25T08:14:00Z", "2026-10-24"],
+  ])("ends the date picker at the last available local 09:00 for %s", async (due, last) => {
+    const at = Date.parse("2026-10-23T09:00:00Z");
+    const s = await start({ at, items: [{ ...task, addedAt: at, deadline: Date.parse(due) }] });
+    s.started.store.saveSetting("time_zone", "Europe/Berlin");
+    const id = await s.idFor(task.title);
+    expect(await s.detail(id)).toMatchObject({ laterDates: { first: "2026-10-24", last } });
+    accepted(await s.post(later(id, { kind: "date", date: last }), "sample-last-date"));
+    expect(await s.detail(id)).toMatchObject({
+      laterUntil: last === "2026-10-25" ? "2026-10-25T08:00:00.000Z" : "2026-10-24T07:00:00.000Z",
+    });
+    expect((await s.post(later(id, { kind: "date", date: "2026-10-26" }), "sample-next-date")).status).toBe(409);
+  });
+
+  it("keeps the first name when the uncut hour and the cutoff coincide", async () => {
+    const s = await start({ items: [{ ...task, deadline: NOW + HOUR + 15 * 60_000 }] });
+    const id = await s.idFor(task.title);
+    expect(await s.detail(id)).toMatchObject({
+      laterChoices: [{ choice: { kind: "hour" }, label: "In an hour", until: "2026-10-01T11:00:00.000Z" }],
+      laterDates: null,
+    });
+  });
+
+  it("keeps a task's tap options without offering its completion word", async () => {
+    const withOptions = { ...task, doneLabel: "I called", options: [{ key: "small", label: "Small" }, { key: "large", label: "Large" }] };
+    const s = await start({ items: [withOptions] });
+    const id = await s.idFor(task.title);
+    expect(await s.detail(id)).toMatchObject({
+      need: "task", doneLabel: null, options: [{ key: "small" }, { key: "large" }],
+    });
+    expect(await s.queue()).toMatchObject({ items: [{ id, doneLabel: null }] });
+    expect((await s.read("brief")).body).toMatchObject({ decisions: [{ id, doneLabel: null }] });
+    accepted(await s.post({ type: "decision.choose", decisionId: id, option: "large" }, "sample-task-option"));
+    expect(s.sent).toEqual([{ lane: MANAGER, text: "[tap ny-print] large (Large)" }]);
+  });
+
   it("cuts at due minus the estimate and refuses inside the five-minute minimum", async () => {
     const s = await start({ items: [{ ...task, deadline: NOW + 35 * 60_000, minutes: 25 }] });
     const id = await s.idFor(task.title);

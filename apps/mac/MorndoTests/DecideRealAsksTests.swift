@@ -151,6 +151,7 @@ final class DecideRealAsksTests: XCTestCase {
         let decision = DecisionModel(hub: hub, id: "sample-call")
         await decision.load()
         XCTAssertFalse(decision.offersLater)
+        XCTAssertEqual(Set(decision.actions), [.approve, .change])
         hub.reply("/decisions/sample-call", fixture: "decision-d1") { reply in
             reply["id"] = "sample-call"
             reply["state"] = "open"
@@ -167,6 +168,33 @@ final class DecideRealAsksTests: XCTestCase {
         let sent = try XCTUnwrap(hub.sent.last)
         XCTAssertEqual(sent["type"] as? String, "decision.change")
         XCTAssertEqual(sent["text"] as? String, "I called")
+    }
+
+    @MainActor
+    func testTaskOptionsReplaceTheDoneActionAndKeepWords() async throws {
+        let hub = MockHub()
+        hub.reply("/decisions/sample-print", fixture: "decision-d1") { reply in
+            reply["id"] = "sample-print"
+            reply["state"] = "open"
+            reply["canDecide"] = true
+            reply["need"] = "task"
+            reply["doneLabel"] = "I called"
+            reply["options"] = [
+                ["key": "small", "label": "Small", "recommended": true],
+                ["key": "large", "label": "Large", "recommended": false]
+            ]
+        }
+        let decision = DecisionModel(hub: hub, id: "sample-print")
+        await decision.load()
+        XCTAssertEqual(decision.actions, [.change])
+        XCTAssertEqual(decision.options.map(\.key), ["small", "large"])
+        let detail = try XCTUnwrap(decision.view)
+        XCTAssertEqual(DecisionModel.inlineLabel(for: detail), "Small")
+        await decision.completeTask()
+        XCTAssertTrue(hub.sent.isEmpty)
+        await decision.choose(try XCTUnwrap(decision.options.last))
+        XCTAssertEqual(hub.sent.last?["type"] as? String, "decision.choose")
+        XCTAssertEqual(hub.sent.last?["option"] as? String, "large")
     }
 
     func testReturnWordsUseTheWorkspaceClockAcrossDays() throws {
