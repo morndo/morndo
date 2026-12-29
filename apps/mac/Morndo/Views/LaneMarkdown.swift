@@ -373,8 +373,8 @@ struct DecisionColumns {
             widths = natural
             return
         }
-        let factor = min(natural[0], floor(available / 4))
-        let share = (space - factor) / CGFloat(count)
+        let factor = min(natural[0], floor(available / 4), max(90, space - 150 * CGFloat(count)))
+        let share = floor((space - factor) / CGFloat(count))
         var option = max(150, share)
         if share < 150 {
             // If the edge lands in a gutter, widen the visible cells a little.
