@@ -108,7 +108,9 @@ struct DecisionPicture: View {
     @State private var parentSize: CGSize = .zero
 
     private func showLarge() {
-        parentSize = NSApp.keyWindow?.frame.size ?? .zero
+        // Pressed from VoiceOver or in the background, the app has no key window.
+        let window = NSApp.keyWindow ?? NSApp.orderedWindows.first { $0.isVisible && $0.canBecomeMain }
+        parentSize = window?.frame.size ?? .zero
         model.open()
     }
 
