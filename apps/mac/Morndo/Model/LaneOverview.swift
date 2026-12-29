@@ -635,7 +635,7 @@ extension LaneModel {
         for message in messages {
             if let echo = message.delivery?.echoId { byEcho[echo] = message }
             if message.delivery?.echoId == nil, message.delivery?.state != "failed", let tag = message.delivery?.receiptTag {
-                byTag[" ⟨m:\(tag)⟩"] = message
+                byTag[tag] = message
             }
         }
         let row: (Cockpit.Message) -> LaneTranscript.Entry = { message in
@@ -643,15 +643,16 @@ extension LaneModel {
             entry.managerMessage = message
             return entry
         }
-        let tagLength = " ⟨m:⟩".count + 32
         var joined = Set<Cockpit.MessageId>()
         var items = source.map { item in
             guard item.kind == .user, item.parent == nil else { return item }
-            let firstLine = item.text.prefix { $0 != "\n" }
-            let isOwner = item.by.map { $0 == "owner" || $0 == me } ?? false
-            let marked = isOwner ? byTag[String(firstLine.suffix(tagLength))] : nil
-            guard let message = byEcho[item.id] ?? marked, joined.insert(message.id).inserted else { return item }
-            return row(message)
+            if let message = byEcho[item.id], joined.insert(message.id).inserted { return row(message) }
+            guard let tag = item.managerReceiptTag, let message = byTag[tag],
+                  joined.insert(message.id).inserted else { return item }
+            // The relay can arrive before the thread update. Show the echoed entry once, under the send's row id.
+            var echo = item
+            echo.id = message.id.rawValue
+            return echo
         }
         for message in messages where !joined.contains(message.id) {
             guard message.delivery?.state != "arrived" else { continue }

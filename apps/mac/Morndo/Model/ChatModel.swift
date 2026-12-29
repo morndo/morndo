@@ -9,9 +9,17 @@ final class ChatModel {
     private(set) var thread: Cockpit.ThreadView?
     private var expandedNotes: [Cockpit.ThreadId: Set<Cockpit.MessageId>] = [:]
     private var expandedNoteIds: [Cockpit.ThreadId: Set<String>] = [:]
-    private var olderMessages: [Cockpit.Message] = []
-    private var olderCursor: String?
-    private var loadedOlder = false
+    private struct PageStart { let cursor: String? }
+    private var kept: [Cockpit.Message] = []
+    private var pageStarts: [Cockpit.MessageId: PageStart] = [:]
+    private var historyEpoch = 0
+    private var nearBottom = true
+    private var notesByGroup: [Cockpit.MessageId: Set<String>] = [:]
+    private var openGroups = Set<Cockpit.MessageId>()
+    private(set) var messages: [Cockpit.Message] = []
+    #if DEBUG
+    private(set) var mergeCount = 0
+    #endif
     private(set) var paging = false
     private(set) var sentMessage: Cockpit.MessageId?
     private var sendAttempts: [Cockpit.ThreadId: (text: String, key: String)] = [:]
@@ -52,9 +60,8 @@ final class ChatModel {
             place = next
             thread = nil
             sentMessage = nil
-            olderMessages = []
-            olderCursor = nil
-            loadedOlder = false
+            nearBottom = true
+            resetHistory()
             readFailure = nil
             actionFailure = nil
             changing = nil
@@ -106,14 +113,9 @@ final class ChatModel {
             let loaded = try await hub.read(Cockpit.ThreadView.self, "/threads/\(place.threadId)")
             // The answer may arrive after the person moved on.
             if self.place == place {
-                if let before = thread, !before.messages.isEmpty {
-                    if !loadedOlder {
-                        olderCursor = before.nextCursor
-                        loadedOlder = true
-                    }
-                    olderMessages = merge(olderMessages, before.messages)
-                }
+                if !touchesKept(loaded.messages) { resetHistory() }
                 thread = loaded
+                keep(loaded, earlier: false)
                 readFailure = nil
             }
         } catch {
@@ -124,6 +126,7 @@ final class ChatModel {
                 if place.page.kind == .decision, failure?.isNotFound == true, isAnswering {
                     // Standalone asks accept written answers even if the hub has no thread for them.
                     thread = nil
+                    resetHistory()
                     readFailure = nil
                 } else if place.page.kind == .manager, failure?.isNotFound == true {
                     readFailure = "The Manager is not running."
@@ -134,40 +137,88 @@ final class ChatModel {
         }
     }
 
-    var nextCursor: String? { loadedOlder ? olderCursor : thread?.nextCursor }
+    var nextCursor: String? { kept.first.flatMap { pageStarts[$0.id]?.cursor } ?? (kept.isEmpty ? thread?.nextCursor : nil) }
 
     func loadEarlier() async {
         guard let place, let cursor = nextCursor, !paging else { return }
         paging = true
         defer { paging = false }
+        let epoch = historyEpoch
         do {
             var query = URLComponents()
             query.queryItems = [URLQueryItem(name: "cursor", value: cursor)]
             let earlier = try await hub.read(Cockpit.ThreadView.self, "/threads/\(place.threadId)\(query.string ?? "")")
-            guard self.place == place else { return }
-            olderMessages = merge(olderMessages, earlier.messages)
-            loadedOlder = true
-            olderCursor = earlier.nextCursor
+            guard self.place == place, historyEpoch == epoch, nextCursor == cursor else { return }
+            keep(earlier, earlier: true)
+            readFailure = nil
         } catch {
-            if self.place == place { readFailure = (error as? HubFailure)?.words(record: "conversation") ?? "Earlier messages could not be loaded." }
+            guard self.place == place, historyEpoch == epoch, nextCursor == cursor else { return }
+            if (place.threadId.rawValue == "manager" || place.threadId.rawValue == "general"),
+               case .http(status: 400, problem: _) = error as? HubFailure {
+                resetHistory()
+                thread = nil
+                readFailure = nil
+                await load()
+            } else {
+                readFailure = (error as? HubFailure)?.words(record: "conversation") ?? "Earlier messages could not be loaded."
+            }
         }
     }
 
-    private var openNotes: Set<Cockpit.MessageId> {
-        guard let threadId = place?.threadId else { return [] }
-        return expandedNotes[threadId, default: []]
+    private func resetHistory() {
+        historyEpoch += 1
+        kept = []
+        pageStarts = [:]
+        messages = []
+        notesByGroup = [:]
+        openGroups = []
     }
 
-    func notesOpen(_ id: Cockpit.MessageId) -> Bool {
-        guard let threadId = place?.threadId else { return false }
-        let notes = messages.first { $0.id == id }?.notes?.compactMap(\.id) ?? []
-        if !notes.isEmpty { return !(expandedNoteIds[threadId, default: []].isDisjoint(with: notes)) }
-        return openNotes.contains(id)
+    private func touchesKept(_ incoming: [Cockpit.Message]) -> Bool {
+        let ids = Set(kept.map(\.id))
+        let notes = Set(kept.flatMap { $0.notes?.compactMap(\.id) ?? [] })
+        return incoming.contains { ids.contains($0.id) || !notes.isDisjoint(with: $0.notes?.compactMap(\.id) ?? []) }
     }
+
+    func setNearBottom(_ value: Bool) {
+        guard nearBottom != value else { return }
+        nearBottom = value
+        if trimKept() { rebuildRows() }
+    }
+
+    private func keep(_ page: Cockpit.ThreadView, earlier: Bool) {
+        if let first = page.messages.first {
+            pageStarts[first.id] = PageStart(cursor: page.nextCursor)
+        } else if earlier, let first = kept.first {
+            pageStarts[first.id] = PageStart(cursor: page.nextCursor)
+        }
+        let before = kept
+        let first = earlier ? page.messages : kept
+        let last = earlier ? kept : page.messages
+        let fresh = Set(last.map(\.id))
+        let unordered = first.filter { !fresh.contains($0.id) } + last
+        kept = unordered.enumerated().map { (index: $0, message: $1, date: $1.at.date) }.sorted { left, right in
+            if let a = left.date, let b = right.date, a != b { return a < b }
+            return left.index < right.index
+        }.map(\.message)
+        _ = trimKept()
+        if kept != before { rebuildRows() }
+    }
+
+    /// Keep a full page boundary so its cursor always reaches the rows being trimmed.
+    private func trimKept() -> Bool {
+        guard nearBottom, kept.count > 500,
+              let start = kept.indices.dropFirst(kept.count - 500).first(where: { pageStarts[kept[$0].id] != nil }) else { return false }
+        kept.removeFirst(start)
+        let remaining = Set(kept.map(\.id))
+        pageStarts = pageStarts.filter { remaining.contains($0.key) }
+        return true
+    }
+
+    func notesOpen(_ id: Cockpit.MessageId) -> Bool { openGroups.contains(id) }
 
     func toggleNotes(_ id: Cockpit.MessageId) {
-        guard let threadId = place?.threadId else { return }
-        let notes = messages.first { $0.id == id }?.notes?.compactMap(\.id) ?? []
+        guard let threadId = place?.threadId, let notes = notesByGroup[id] else { return }
         if notesOpen(id) {
             expandedNotes[threadId]?.remove(id)
             expandedNoteIds[threadId]?.subtract(notes)
@@ -175,11 +226,19 @@ final class ChatModel {
             expandedNotes[threadId, default: []].insert(id)
             expandedNoteIds[threadId, default: []].formUnion(notes)
         }
+        refreshOpenGroups()
     }
 
-    func shouldFollowNewest(nearBottom: Bool) -> Bool {
-        nearBottom && !messages.contains { $0.notes?.isEmpty == false && notesOpen($0.id) }
+    private func refreshOpenGroups() {
+        guard let threadId = place?.threadId else { return }
+        let rows = expandedNotes[threadId, default: []]
+        let notes = expandedNoteIds[threadId, default: []]
+        openGroups = Set(notesByGroup.compactMap { id, group in
+            (group.isEmpty ? rows.contains(id) : !notes.isDisjoint(with: group)) ? id : nil
+        })
     }
+
+    func shouldFollowNewest(nearBottom: Bool) -> Bool { nearBottom && openGroups.isEmpty }
 
     var managerMessages: [Cockpit.Message] { messages.filter { $0.delivery != nil } }
 
@@ -199,21 +258,14 @@ final class ChatModel {
         if self.place == place { await load() }
     }
 
-    private func merge(_ kept: [Cockpit.Message], _ updated: [Cockpit.Message]) -> [Cockpit.Message] {
-        let fresh = Set(updated.map(\.id))
-        return kept.filter { !fresh.contains($0.id) } + updated
-    }
-
-    /// The latest copy of each row wins. Adjacent runs of notes can meet at a page boundary.
-    var messages: [Cockpit.Message] {
-        guard let thread else { return [] }
-        let ordered = merge(olderMessages, thread.messages).enumerated().sorted { left, right in
-            if let a = left.element.at.date, let b = right.element.at.date, a != b { return a < b }
-            return left.offset < right.offset
-        }.map(\.element)
+    /// Rebuild once per history change, including the indexes a row needs when it draws.
+    private func rebuildRows() {
+        #if DEBUG
+        mergeCount += 1
+        #endif
         var rows: [Cockpit.Message] = []
         var noteIds = Set<String>()
-        for message in ordered {
+        for message in kept {
             guard let notes = message.notes, !notes.isEmpty else {
                 rows.append(message)
                 continue
@@ -238,7 +290,11 @@ final class ChatModel {
                 rows.append(row)
             }
         }
-        return rows
+        messages = rows
+        notesByGroup = Dictionary(uniqueKeysWithValues: rows.compactMap { row in
+            row.notes.map { (row.id, Set($0.compactMap(\.id))) }
+        })
+        refreshOpenGroups()
     }
 
     var pointsToManager: Bool { place?.threadId.rawValue == "general" && thread?.sub == "The Manager answers on its page." }

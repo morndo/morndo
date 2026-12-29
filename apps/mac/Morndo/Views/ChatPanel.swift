@@ -160,6 +160,11 @@ struct ChatPanel: View {
                 .background(NoBounce { scroller.scrollView = $0 })
             }
             .scrollIndicators(.never)
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                geometry.contentSize.height - geometry.visibleRect.maxY <= 120
+            } action: { _, nearBottom in
+                chat.setNearBottom(nearBottom)
+            }
             // To someone else's new message in 180 ms; to the person's own, and to their change request, at once (LD7).
             .onChange(of: chat.messages.last?.id) { previous, last in
                 let mine = chat.newestIsMine(me: model.workspace?.me.id)

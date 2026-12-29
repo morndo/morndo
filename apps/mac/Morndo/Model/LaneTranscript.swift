@@ -20,6 +20,7 @@ struct LaneTranscript {
         /// A turn's closing words that the conversation did not show yet: the agent's words, not a note.
         var turnResult = false
         var managerMessage: Cockpit.Message? = nil
+        var managerReceiptTag: String? = nil
 
         init(id: String, kind: Kind, text: String, parent: String? = nil, truncated: Bool? = nil, by: String? = nil) {
             self.id = id
@@ -34,6 +35,7 @@ struct LaneTranscript {
             switch item {
             case .user(let value):
                 self.init(id: value.itemId, kind: .user, text: value.text, parent: value.parentToolUseId, truncated: value.truncated, by: value.by)
+                managerReceiptTag = value.managerReceiptTag
             case .assistant(let value):
                 self.init(id: value.itemId, kind: .assistant, text: value.text, parent: value.parentToolUseId, truncated: value.truncated)
             case .thinking(let value):
