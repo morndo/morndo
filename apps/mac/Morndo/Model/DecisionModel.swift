@@ -205,8 +205,14 @@ final class DecisionModel {
     nonisolated static func sections(of view: Cockpit.DecisionView) -> [Section] {
         var found: [Section] = []
         if view.context != nil { found.append(.context) }
-        if view.blocks?.isEmpty == false { found.append(.examples) }
-        for index in (view.sections ?? []).indices { found.append(.filed(index)) }
+        let filed = view.sections ?? []
+        let hasExamples = view.blocks?.isEmpty == false
+        let consequence = view.need == .task ? filed.lastIndex(where: { $0.title == "If you do nothing" }) : nil
+        if hasExamples && consequence == nil { found.append(.examples) }
+        for index in filed.indices {
+            if hasExamples && index == consequence { found.append(.examples) }
+            found.append(.filed(index))
+        }
         // A development decision's proof (tests, a fresh review, the staging run, checks), from the decision's own data.
         if let proof = view.proof, !proof.items.isEmpty || !proof.meta.isEmpty || proof.unchecked != nil { found.append(.proof) }
         if !view.numbers.isEmpty { found.append(.numbers) }

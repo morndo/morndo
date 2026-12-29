@@ -3,6 +3,8 @@ import SwiftUI
 
 /// The hub's queue, with each open Ask in its own group and its original card style.
 struct DecidePage: View {
+    static let taskConsequenceLineLimit = 2
+
     let model: AppModel
     @AccessibilityFocusState private var focused: Cockpit.DecisionId?
 
@@ -92,6 +94,7 @@ private struct DecideItem: View {
                         }
                         if item.need == .task, let consequence = DecisionModel.taskConsequence(item.ifNoAnswer) {
                             Text(consequence).style(Styles.prose)
+                                .lineLimit(DecidePage.taskConsequenceLineLimit)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
