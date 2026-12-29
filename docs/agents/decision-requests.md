@@ -262,6 +262,8 @@ morndo-decide show d-12            # where it stands, and the answer once given
 
 - **The answer comes to you** as a line in your conversation: `[tap d-12] b (Extend the triage script)` for an
   option, or `About d-12: …` when the principal answered in words. Act on it, then `morndo-decide settle d-12`.
+- **The answer taken back** arrives as `[untap d-12] …`. Do not act on it; the question is open again.
+- **A question under the decision** is not an answer: reply with the `[reply …]` line it carries, and settle nothing.
 - **The facts changed?** `morndo-decide restate d-12 brief.md`. An answer given to the old version is refused, so
   the principal never approves something you no longer propose.
 - **The question went away?** `morndo-decide withdraw d-12 --why "…"`.
@@ -283,6 +285,8 @@ You ask the principal for a decision with `morndo-decide`. One brief, his format
 - A short question for his phone is a card, not a brief: `morndo-decide card --template`, then `morndo-decide card card.md`. It refuses a card with no recommendation or, with a live Risk named, options not marked stop or continue or a default that is not a stop, warns on ids he can't read (#12, a commit hash, ny-80), and prints the card to post, buttons line last.
 - File it: `morndo-decide new brief.md`. It prints an id, such as `d-12`. `morndo-decide show d-12` says where it stands.
 - The answer arrives in your conversation as `[tap d-12] b (…)` for an option, or `About d-12: …` when he answered in his own words. Act on it, then `morndo-decide settle d-12`.
+- `[untap d-12] …` means he took that answer back. Do not act on it; the question is open again. If you already acted on it, say so at once.
+- A question he asks under a decision is not an answer. Answer it with the `[reply …]` line it gives you, and never settle the decision for it.
 - The facts changed: `morndo-decide restate d-12 brief.md`. An answer to the old version is refused, so he never approves something you no longer propose.
 - The question went away: `morndo-decide withdraw d-12 --why "…"`.
 - A lane's brief is a draft. Read it (`morndo-decide list --drafts`), then `morndo-decide forward d-12` or `morndo-decide decline d-12 --why "…"`. Forwarded, you are the asker: the answer comes to you, and the card says who drafted it.

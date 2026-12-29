@@ -39,7 +39,9 @@ Environment: MORNDO_HUB (the hub's address), MORNDO_AGENT_TOKEN (from \`morndo a
 lane's name; without it, the tmux window's name). With none of them in the environment, the settings are read from
 ~/.config/morndo: agent-hub (the hub's address), agent-node (this machine's name), agent-lanes.token (the token the
 lanes share) and agent-manager.token (used only for the window named manager); an environment setting always wins.
-A worker's brief is a draft until the manager forwards it.`;
+A worker's brief is a draft until the manager forwards it.
+\`[untap <id>]\` in the manager's conversation: the principal took the answer back. Do not act on it; the question is
+open again. A question he writes under a decision is answered with its \`[reply …]\` line, never by settling.`;
 
 const ID = /^[A-Za-z0-9_-]{1,32}$/;
 
