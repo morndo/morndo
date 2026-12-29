@@ -135,7 +135,7 @@ final class DecideTests: XCTestCase {
         assertButtonsFitPage(["decision.later", "decision.option.shift", "decision.option.half", "decision.option.keep"], in: app)
 
         later.click()
-        waitExists(app.menuItems.matching(NSPredicate(format: "label BEGINSWITH %@", "In an hour")).firstMatch)
+        waitExists(app.menuItems.matching(NSPredicate(format: "title BEGINSWITH %@", "In an hour")).firstMatch)
         XCTAssertFalse(app.menuItems["Choose a date…"].exists)
         app.typeKey(.escape, modifierFlags: [])
 
