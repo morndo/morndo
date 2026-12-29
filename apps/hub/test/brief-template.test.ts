@@ -25,6 +25,26 @@ describe("the brief template", () => {
     expect(lint.problems.some(p => p.level === "error")).toBe(true);
   });
 
+  it.each([true, false])("a filled blank passes lint with Examples present: %s", include => {
+    const source = include ? BRIEF_TEMPLATE : BRIEF_TEMPLATE.split("## Examples")[0]!;
+    const fields: Record<string, string> = {
+      "topic: ": "Depot hours", "due: ": "2030-10-12", "minutes: ": "4", "recommend: ": "b",
+      "blocking: ": "false", "project: ": "Posters", "task: ": "T-12", "ref: ": "ny-depot",
+      "# ": "Approve", "# <Verb> option ": "B", "Example: ": "Opening hours",
+      "- [a] ": "Wait", "- [b] ": "Print", "| Factor | A · ": "Wait", "| Factor | A · <label> | B · ": "Print",
+      "- [": "Trial notes",
+    };
+    const filled = source.replace(/<[^>]+>/g, (_, offset: number) => {
+      const prefix = source.slice(source.lastIndexOf("\n", offset) + 1, offset);
+      return fields[prefix] ?? "Print **2** signs by 2030-10-12.";
+    }).replaceAll("| | |", "| None | Two |").replace("https://…", "https://depot.example/trial");
+    const parsed = parseBriefMarkdown(filled);
+    expect(parsed.problems).toEqual([]);
+    const result = lintBrief(parsed.draft, NOW);
+    expect(result.problems).toEqual([]);
+    expect(result.brief?.blocks).toEqual(include ? [{ kind: "example", title: "Opening hours", text: "Print **2** signs by 2030-10-12." }] : undefined);
+  });
+
   it("reads the guide's example with no errors and no warnings", () => {
     const parsed = parseBriefMarkdown(example());
     expect(parsed.problems).toEqual([]);
@@ -67,4 +87,19 @@ describe("the last Examples section", () => {
       expect(errors[0]!.where).toMatch(/blocks\[0\]/);
       expect(errors[0]!.text).not.toContain("\n");
     });
+});
+
+it.each([0, 1, 2, 3])("accepts %i spaces on either fence and preserves four as literal text", indent => {
+  const ticks = "```";
+  const text = ["  first", "    " + ticks, "\tend  "].join("\n");
+  for (const [open, close] of [[indent, 0], [0, indent], [indent, indent]] as const) {
+    const parsed = parseBriefMarkdown([example(), "## Examples", "Example:", " ".repeat(open) + ticks,
+      text, " ".repeat(close) + ticks].join("\n"));
+    expect(parsed.problems).toEqual([]);
+    expect(parsed.draft.blocks).toEqual([{ kind: "example", text }]);
+  }
+});
+
+it("four spaces cannot open an example", () => {
+  expect(parseBriefMarkdown([example(), "## Examples", "Copy:", "    ```", "one", "```"].join("\n")).problems).toHaveLength(1);
 });

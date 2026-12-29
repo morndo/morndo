@@ -101,6 +101,7 @@ describe("filing a brief", () => {
     const result = await readCockpit(hub, "/api/cockpit/decisions/" + id, cookie);
     expect(result.status).toBe(200);
     expect(result.body).toMatchObject({
+      contextKind: "markdown",
       context: [brief.ask.text, "**Alternative:** " + brief.ask.alternative, "**Main uncertainty:** " + brief.ask.uncertainty].join("\n\n"),
       blocks: [{ kind: "example", text: "  **check** [redacted]" }, blocks[1]],
       cardContext: brief.headline, ifNoAnswer: brief.ifNoAnswer,

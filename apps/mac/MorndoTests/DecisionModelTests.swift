@@ -4,6 +4,22 @@ import Testing
 @testable import Morndo
 
 @MainActor struct DecisionModelTests {
+    @Test(arguments: ["markdown", "screen", "future", "missing"])
+    func onlyExplicitMarkdownInterpretsTheQuestion(kind: String) async throws {
+        let prompt = "rm -rf **/build/** ./__pycache__\n`echo dry` \\*\n# Check the path"
+        let hub = MockHub.gtm()
+        hub.reply(Path.decision("d1"), fixture: "decision-d1") {
+            $0["context"] = prompt
+            $0["contextKind"] = kind == "missing" ? nil : kind
+            $0["sections"] = kind == "markdown" ? nil : []
+        }
+        let model = DecisionModel(hub: hub, id: "d1")
+        await model.load()
+        let view = try #require(model.view)
+        #expect(view.context == prompt)
+        #expect(DecisionContext(view) == (kind == "markdown" ? .markdown(prompt) : .screen(prompt)))
+    }
+
     @Test func theQueueListsWhatWaitsAndHowManyOpen() async {
         let hub = MockHub.gtm()
         let model = QueueModel(hub: hub)
@@ -73,7 +89,7 @@ import Testing
         #expect(!DecisionMarkdown.allows(URL(string: "file:///sample")!))
     }
 
-    @Test func examplesFollowContextAndSkipUnfamiliarBlocksAndSides() async {
+    @Test func examplesKeepThePlaceOfEachUnknownPart() async {
         let hub = MockHub.gtm()
         hub.reply(Path.decision("d1"), fixture: "decision-d1") {
             $0["sections"] = [["title": "Reasons", "text": "Due."]]
@@ -87,7 +103,13 @@ import Testing
         let model = DecisionModel(hub: hub, id: "d1")
         await model.load()
         #expect(model.sections.prefix(3).elementsEqual([.context, .examples, .filed(0)]))
-        #expect(model.examples.count == 2)
+        #expect(model.examples.count == 4)
+        guard case .unknown = model.examples.first else { Issue.record("Lost the first example"); return }
+        guard case .comparison(let pair) = model.examples.dropFirst(2).first else { Issue.record("Missing pair"); return }
+        #expect(DecisionExamples.side(pair.today) == .notice)
+        #expect(DecisionExamples.side(.unknown("later")) == .notice)
+        #expect(DecisionExamples.side(pair.after) == .words("Soon"))
+        #expect(DecisionExamples.notice == "This part needs a newer version of Morndo.")
         let labels = await DecisionModel.approvalLabels(for: ["d1"], hub: hub)
         #expect(labels["d1"] == "")
         guard case .copy(let item) = model.examples.last else { Issue.record("Missing copy text"); return }
@@ -95,6 +117,17 @@ import Testing
         #expect(item.title == "Line")
         #expect(DecisionExamples.sideBySide(width: 700))
         #expect(!DecisionExamples.sideBySide(width: 320))
+    }
+
+    @Test func onlyUnknownExamplesStillHaveASection() async {
+        let hub = MockHub.gtm()
+        hub.reply(Path.decision("d1"), fixture: "decision-d1") {
+            $0["blocks"] = [["kind": "later"], ["kind": "another"]]
+        }
+        let model = DecisionModel(hub: hub, id: "d1")
+        await model.load()
+        #expect(model.examples.count == 2)
+        #expect(model.sections.prefix(2).elementsEqual([.context, .examples]))
     }
 
     @Test func approveThenUndoThenDeclineThenUndo() async {

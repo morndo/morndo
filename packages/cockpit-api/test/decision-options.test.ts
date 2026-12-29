@@ -18,8 +18,13 @@ describe("decision options (1.15.0)", () => {
 
 it("reads 1.15 decisions and checks each section of a 1.16 decision", () => {
   const view = loadFixtures("gtm").find(file => file.path.endsWith("decisions/d1.json"))!.value as DecisionView;
-  const { sections: _, blocks: _blocks, ...older } = view;
+  const { sections: _, blocks: _blocks, contextKind: _kind, ...older } = view;
   expect(validate("DecisionView", older).ok).toBe(true);
   expect(validate("DecisionView", { ...older, sections: [{ title: "Details", text: "**Two** days" }] }).ok).toBe(true);
   expect(validate("DecisionView", { ...older, sections: [{ title: "Details" }] }).ok).toBe(false);
+});
+
+it("checks each declared context format", () => {
+  expect(validate("DecisionContextKind", "markdown").ok).toBe(true);
+  expect(validate("DecisionContextKind", "screen").ok).toBe(true);
 });

@@ -247,9 +247,17 @@ fn a_decision_from_1_15_has_no_filed_sections() {
     .unwrap();
     old.as_object_mut().unwrap().remove("sections");
     old.as_object_mut().unwrap().remove("blocks");
+    old.as_object_mut().unwrap().remove("contextKind");
     let view: DecisionView = serde_json::from_value(old).unwrap();
     assert!(view.sections.is_empty());
     assert!(view.blocks.is_empty());
+    assert_eq!(view.context_kind, cockpit_api::DecisionContextKind::Screen);
+}
+
+#[test]
+fn an_unknown_context_kind_cannot_opt_in_to_markdown() {
+    let kind: cockpit_api::DecisionContextKind = serde_json::from_value(json!("future")).unwrap();
+    assert_eq!(kind, cockpit_api::DecisionContextKind::Unknown);
 }
 
 #[test]
