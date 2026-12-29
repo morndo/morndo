@@ -880,10 +880,9 @@ final class AppModel {
 
     /// Approve on the Decide list: the brief's approve (its refusal is said on that decision's item), then the queue is read
     /// again, so a decision settled elsewhere shows as settled and Approve is not left live.
-    func approveFromQueue(_ id: Cockpit.DecisionId, doneLabel: String? = nil) async {
+    func approveFromQueue(_ id: Cockpit.DecisionId) async {
         let session = self.session
-        if let doneLabel { await brief.complete(id, words: doneLabel) }
-        else { await brief.approve(id) }
+        await brief.approve(id, detail: queue.detail(for: id))
         guard self.session == session else { return }
         await refresh(.queue)
     }

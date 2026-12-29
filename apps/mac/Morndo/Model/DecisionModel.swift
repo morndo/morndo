@@ -113,10 +113,10 @@ final class DecisionModel {
 
     /// A next step's "By when", judged by the hub's now: "Done 09:10", "Today, 17:00", "Tomorrow", "Wednesday", "20 Nov",
     /// "Overdue", or "After your answer" when it has no time yet.
-    func dueWords(_ step: Cockpit.NextStep, now: Date) -> String {
-        if let done = step.doneAt { return "Done \(Clock.hourMinute(done) ?? "")" }
+    func dueWords(_ step: Cockpit.NextStep, now: Date, zone: TimeZone? = nil) -> String {
+        if let done = step.doneAt { return "Done \(Clock.hourMinute(done, zone: zone) ?? "")" }
         guard let due = step.dueAt else { return "After your answer" }
-        return Clock.dueWords(due, now: now)
+        return Clock.dueWords(due, now: now, here: zone)
     }
 
     /// The hub's now as this device's clock reads `device`.
@@ -124,9 +124,17 @@ final class DecisionModel {
 
     var title: String { view?.title ?? "" }
     var approveLabel: String {
-        if view?.need == .task { return view?.doneLabel ?? "Done" }
-        return view?.approveLabel ?? "Approve"
+        view.flatMap(Self.completionWord) ?? view?.approveLabel ?? "Approve"
     }
+
+    var questionSubject: String { view?.need == .task ? "task" : "decision" }
+    var changeLabel: String { view?.need == .task || !options.isEmpty ? "Answer in my own words" : "Change something" }
+
+    static func taskConsequence(_ text: String?) -> String? {
+        guard let text, !text.isEmpty else { return nil }
+        return "If you do nothing: \(text)"
+    }
+
     var offersLater: Bool { view.map(Self.offersLater) ?? false }
 
     static func offersLater(_ view: Cockpit.DecisionView) -> Bool {
@@ -151,8 +159,15 @@ final class DecisionModel {
         })
     }
 
+    static func completionWord(for detail: Cockpit.DecisionView) -> String? {
+        guard detail.need == .task, (detail.options ?? []).isEmpty else { return nil }
+        return detail.doneLabel ?? "Done"
+    }
+
     static func inlineLabel(for detail: Cockpit.DecisionView) -> String {
-        if detail.need == .task { return detail.doneLabel ?? "Done" }
+        if let word = completionWord(for: detail) { return word }
+        if detail.need == .task, let options = detail.options,
+           let option = options.first(where: \.recommended) ?? options.first { return option.label }
         return (detail.blocks ?? []).isEmpty ? detail.approveLabel : ""
     }
 
@@ -208,7 +223,7 @@ final class DecisionModel {
     }
 
     var options: [Cockpit.DecisionOption] {
-        guard let view, view.state == .open, view.canDecide, view.need != .task else { return [] }
+        guard let view, view.state == .open, view.canDecide else { return [] }
         return view.options ?? []
     }
 
@@ -228,7 +243,7 @@ final class DecisionModel {
         guard view.canDecide else { return [] }
         switch view.state {
         case .open:
-            if view.need == .task { return [.approve] }
+            if view.need == .task { return options.isEmpty ? [.approve, .change] : [.change] }
             if !options.isEmpty || approveLabel.isEmpty { return [.change] }
             return view.topicId == "owner-asks" ? [.approve, .change] : [.approve, .decline, .change]
         case .approved, .declined: return [.undo]
@@ -247,8 +262,8 @@ final class DecisionModel {
     }
 
     func completeTask() async {
-        guard view?.need == .task else { return }
-        await run(.decisionChange(.init(decisionId: id, text: approveLabel)))
+        guard let view, view.canDecide, view.state == .open, let word = Self.completionWord(for: view) else { return }
+        await run(.decisionChange(.init(decisionId: id, text: word)))
     }
 
     func putLater(_ choice: Cockpit.LaterChoice) async -> Bool {

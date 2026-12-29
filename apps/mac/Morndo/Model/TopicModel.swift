@@ -210,13 +210,16 @@ enum TopicWords {
     }
 
     /// A step's rate against the plan: "21% · plan 15%", or the plan's count and day: "plan 2 by 30 Nov".
-    static func rate(_ step: Cockpit.FunnelStep) -> String? {
+    static func rate(_ step: Cockpit.FunnelStep, zone: TimeZone? = nil) -> String? {
         guard let rate = step.rate else { return nil }
         if let percent = rate.percent {
             return MeasuredWords.number(percent) + "%" + (rate.planPercent.map { " \u{B7} plan \(MeasuredWords.number($0))%" } ?? "")
         }
         if let planned = rate.plannedCount {
-            let day = rate.dueAt.flatMap { Clock.wall($0) }.map { " by \($0.day) \(["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][$0.month - 1])" } ?? ""
+            let deadline = rate.dueAt.flatMap { timestamp in
+                zone.flatMap { zone in timestamp.date.flatMap { Clock.wall($0, in: zone) } } ?? Clock.wall(timestamp)
+            }
+            let day = deadline.map { " by \($0.day) \(["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][$0.month - 1])" } ?? ""
             return "plan \(planned)\(day)"
         }
         return rate.planPercent.map { "plan \(MeasuredWords.number($0))%" }

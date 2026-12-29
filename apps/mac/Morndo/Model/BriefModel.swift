@@ -16,7 +16,7 @@ final class BriefModel {
     var failure: String? { actionFailure?.words ?? readFailure?.words(record: "brief") }
     /// When this device's clock read when the brief was read, to carry the hub's `at` forward as time passes.
     private var readAt = Date()
-    private var approveLabels: [Cockpit.DecisionId: String] = [:]
+    private var details: [Cockpit.DecisionId: Cockpit.DecisionView] = [:]
 
     init(hub: any Hub) {
         self.hub = hub
@@ -26,7 +26,7 @@ final class BriefModel {
         do {
             let loaded = try await hub.read(Cockpit.BriefView.self, "/brief")
             let receivedAt = Date()
-            approveLabels = await DecisionModel.approvalLabels(
+            details = await DecisionModel.readDetails(
                 for: loaded.decisions.filter { $0.state == .open && $0.canDecide && $0.rule == nil }.map(\.id), hub: hub
             )
             view = loaded
@@ -38,7 +38,11 @@ final class BriefModel {
     }
 
     var lede: String { view?.lede ?? "" }
-    func approveLabel(for id: Cockpit.DecisionId) -> String { approveLabels[id] ?? "Approve" }
+    func approveLabel(for id: Cockpit.DecisionId) -> String {
+        if let detail = details[id] { return DecisionModel.inlineLabel(for: detail) }
+        if view?.decisions.contains(where: { $0.id == id && $0.rule == nil }) == true { return "" }
+        return "Approve"
+    }
 
     /// Whether the hub sent a picture for the day.
     static func hasPicture(_ view: Cockpit.BriefView) -> Bool { !view.artwork.src.isEmpty }
@@ -113,16 +117,12 @@ final class BriefModel {
     /// The note the card shows once it is settled: the hub's words for what happens now.
     func doneNote(_ decision: Cockpit.BriefDecision) -> String { decision.doneNote }
 
-    func approve(_ id: Cockpit.DecisionId) async {
-        if let card = view?.decisions.first(where: { $0.id == id }), card.need == .task {
-            await complete(id, words: card.doneLabel ?? "Done")
+    func approve(_ id: Cockpit.DecisionId, detail: Cockpit.DecisionView? = nil) async {
+        if let detail = detail ?? details[id], let word = DecisionModel.completionWord(for: detail) {
+            await run(.decisionChange(.init(decisionId: id, text: word)), at: .decision(id))
         } else {
             await run(.decisionApprove(.init(decisionId: id)), at: .decision(id))
         }
-    }
-
-    func complete(_ id: Cockpit.DecisionId, words: String) async {
-        await run(.decisionChange(.init(decisionId: id, text: words)), at: .decision(id))
     }
 
     func putLater(_ id: Cockpit.DecisionId, choice: Cockpit.LaterChoice) async {
