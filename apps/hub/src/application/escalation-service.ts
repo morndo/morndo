@@ -5,8 +5,8 @@
 // adapters, read through Observation; nothing is decided from them, O4).
 import { createHash } from "node:crypto";
 import {
-  DEFAULT_POLICY, Escalations, TAP_TTL_MS, WORKER_ASK_GRACE_MS, answered, askFromBrief, TAKE_BACK_NOT_TOLD, askIdentity, askVersion, decidedChoice, endpointId, escalationId, mayCommand, refusal, sameDecision, sessionId, takeBackRefusal, viaFor,
-  type AccessPolicy, type AnswerRefusal, type Ask, type Choice, type Decision, type DecisionBrief, type EndpointId, type Escalation, type Message, type Note, type SessionId, type Sighting, type TakeBackRefusal,
+  DEFAULT_POLICY, Escalations, TAP_TTL_MS, WORKER_ASK_GRACE_MS, answered, askFromBrief, isTaskBrief, TAKE_BACK_NOT_TOLD, askIdentity, askVersion, decidedChoice, endpointId, escalationId, mayCommand, refusal, sameDecision, sessionId, takeBackRefusal, viaFor,
+  type AccessPolicy, type AnswerRefusal, type Ask, type Choice, type Decision, type FiledBrief, type EndpointId, type Escalation, type Message, type Note, type SessionId, type Sighting, type TakeBackRefusal,
 } from "@morndo/domain";
 import type { BriefSighting } from "./brief-service.ts";
 import { memoryAsk } from "./memory-asks.ts";
@@ -40,7 +40,7 @@ export type Watch = {
 // open it. Absent for every other ask.
 export type EscalationView = Escalation & {
   answerable: AnswerRefusal | null; version: string; waiting?: string; notice?: string; laneId?: string;
-  brief: DecisionBrief | null; briefVersion: number; draftedBy: string | null;
+  brief: FiledBrief | null; briefVersion: number; draftedBy: string | null;
   // The answer given can still be taken back (E15). Absent: it can't.
   canUndo?: true;
 };
@@ -306,7 +306,10 @@ export class EscalationService {
   // longer say whose it was. The stored record and its provenance are untouched; only the copy for this viewer says
   // it. What the feed and GET /api/escalations send goes through here.
   #forViewer(item: EscalationView, viewer: EndpointId): EscalationView {
-    return item.decision ? { ...item, decision: { ...item.decision, via: viaFor(item.decision, viewer) } } : item;
+    // This wire is shared by the phone and web. Their decision brief schema
+    // stays the same, and a task's instructions already ride in details.
+    const wire = item.brief && isTaskBrief(item.brief) ? { ...item, brief: null } : item;
+    return item.decision ? { ...wire, decision: { ...item.decision, via: viaFor(item.decision, viewer) } } : wire;
   }
   // The board as one endpoint sees it.
   seenBy(viewer: EndpointId, b: Board = this.board()): Board {
@@ -330,7 +333,7 @@ export class EscalationService {
     const workerId = e.asker.workerId;
     return workerId && parseSessionLaneId(workerId) !== null ? { laneId: cockpitLaneId(workerId) } : {};
   }
-  #briefView(id: string): { brief: DecisionBrief | null; briefVersion: number; draftedBy: string | null } {
+  #briefView(id: string): { brief: FiledBrief | null; briefVersion: number; draftedBy: string | null } {
     const b = this.#briefOf.get(id);
     return { brief: b?.brief ?? null, briefVersion: b?.version ?? 0, draftedBy: b?.draftedBy ?? null };
   }
@@ -682,19 +685,21 @@ export class EscalationService {
         : l.open ? { kind: "open" } : { kind: "settled", resolution: l.resolution, at: l.closedAt };
       const filed = this.#briefOf.get(id);
       let shown = ask;
+      const filedTask = filed && isTaskBrief(filed.brief) ? filed.brief : null;
       if (filed?.ref) {
         // The brief's options, short form and version time. tracking stays the list's (E10). The version's own time
         // and a message id make a restate a new ask (DB9): an earlier Decision no longer answers it (E11).
         const from = askFromBrief(id, filed.brief, ask.asker, filed.version, filed.at);
         shown = {
-          ...ask, need: "decision", title: from.title, shortTitle: from.shortTitle, summary: from.summary,
-          minutes: from.minutes, details: from.details, options: from.options, answerBy: "tap",
+          ...ask, need: from.need, title: from.title, shortTitle: from.shortTitle, summary: from.summary,
+          minutes: from.minutes, details: from.details, options: from.options, answerBy: from.answerBy,
+          ...(filedTask ? { context: from.context, contextKind: from.contextKind, link: null, doneLabel: filedTask.doneLabel } : {}),
           recommendation: from.recommendation, ifNoAnswer: from.ifNoAnswer, deadline: from.deadline,
           blocking: from.blocking, project: from.project, askedAt: filed.at, messageId: `brief-v${filed.version}`,
         };
         if (filed.closed) source = { kind: "settled", resolution: filed.closed.resolution, at: filed.closed.at };
       }
-      out.push({ ask: shown, source, answered: this.#ownTapOf(shown, taps.get(id) ?? null) });
+      out.push({ ask: shown, source, answered: filedTask ? null : this.#ownTapOf(shown, taps.get(id) ?? null) });
     }
     return out;
   }
@@ -733,7 +738,7 @@ export class EscalationService {
       out.push({
         ask: shown,
         source: b.closed ? { kind: "settled", resolution: b.closed.resolution, at: b.closed.at } : { kind: "open" },
-        answered: this.#ownTapOf(ask, this.#paneTaps.get(b.id) ?? null),
+        answered: isTaskBrief(b.brief) ? null : this.#ownTapOf(ask, this.#paneTaps.get(b.id) ?? null),
       });
     }
     return out;

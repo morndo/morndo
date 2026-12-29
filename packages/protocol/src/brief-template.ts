@@ -3,9 +3,9 @@
 // is left on the draft so lintBrief reports unknown_section (DB6), and the domain then lints the result. JSON
 // callers skip this adapter. The blank itself is brief-template-text.ts, the guide's fence byte for byte.
 import type { BriefBlock, BriefProblem, BriefSide, PictureFile } from "@morndo/domain";
-import { BRIEF_TEMPLATE } from "./brief-template-text.ts";
+import { BRIEF_TEMPLATE, TASK_TEMPLATE } from "./brief-template-text.ts";
 
-export { BRIEF_TEMPLATE };
+export { BRIEF_TEMPLATE, TASK_TEMPLATE };
 
 export type ParsedTemplate = { draft: Record<string, unknown>; problems: BriefProblem[] };
 
@@ -23,6 +23,9 @@ const ORDER = [
   "Examples",
 ] as const;
 const KNOWN = new Set<string>(ORDER);
+const TASK_HEADINGS = ["Why only you", "Steps", "If you do nothing", "Examples"] as const;
+const TASK_FRONT = new Set(["kind", "topic", "due", "minutes", "done", "blocking", "project", "task", "ref"]);
+
 const FRONT = new Set(["topic", "due", "minutes", "recommend", "blocking", "project", "task", "ref"]);
 const LABEL = /^(Alternative|Main uncertainty|Note|Assumptions|Downside case|Risk|Control|Limits|Needs fresh approval|Review point):\s*(.*)$/;
 const LISTS = new Set(["Assumptions", "Limits"]);
@@ -172,7 +175,10 @@ function frontMatter(text: string, draft: Record<string, unknown>, problems: Bri
     problems.push(problem("missing_section", "front matter", "the --- block is not closed"));
     return text;
   }
-  for (const line of lines.slice(1, end)) {
+  const front = lines.slice(1, end);
+  const task = front.some(line => /^kind:\s*task$/.test(line.trim()));
+  const seen = new Set<string>();
+  for (const line of front) {
     if (!line.trim()) continue;
     const m = /^([A-Za-z][A-Za-z0-9]*):\s*(.*)$/.exec(line.trim());
     if (!m) {
@@ -181,6 +187,14 @@ function frontMatter(text: string, draft: Record<string, unknown>, problems: Bri
     }
     const key = m[1] ?? "";
     const value = (m[2] ?? "").trim();
+    if (task) {
+      if (!TASK_FRONT.has(key)) {
+        problems.push(problem("unknown_section", key, "remove it from the task front matter. Use morndo-decide template --task"));
+        continue;
+      }
+      if (seen.has(key)) problems.push(problem("unknown_section", key, "write this task field once"));
+      seen.add(key);
+    }
     if (!FRONT.has(key)) { draft[key] = value; continue; }   // lint names the unknown key
     if (key === "due") {
       const t = briefDue(value, timeZone);
@@ -224,6 +238,44 @@ export function parseBriefMarkdown(text: string, timeZone = "UTC"): ParsedTempla
   }
   if (current) sections.push(current);
   if (loose.length) draft.preamble = loose.join("\n");
+  if (draft.kind === "task") {
+    const titles = sections.filter(s => s.level === 1);
+    if (titles.length !== 1 || sections[0]?.level !== 1) {
+      problems.push(problem("missing_section", "headline", "start with one # headline that says what to do"));
+    } else {
+      draft.headline = titles[0]!.title;
+      if (titles[0]!.body.trim()) problems.push(problem("unknown_section", "headline", "put the text below its task heading"));
+    }
+    let last = -1;
+    for (const section of sections.filter(s => s.level !== 1)) {
+      const index = TASK_HEADINGS.findIndex(title => title === section.title);
+      if (section.level !== 2 || index < 0 || index <= last) {
+        problems.push(problem("unknown_section", section.title, "use the task template's ## headings once and in order"));
+        continue;
+      }
+      last = index;
+      const body = section.body.trim();
+      switch (section.title) {
+        case "Why only you": draft.whyOnlyYou = body; break;
+        case "If you do nothing": draft.ifNoAnswer = body; break;
+        case "Steps": {
+          const steps: string[] = [];
+          for (const line of body.split("\n").filter(line => line.trim())) {
+            const step = /^ {0,3}\d{1,9}\.\s+(.+)$/.exec(line);
+            if (step) steps.push(step[1]!.trim());
+            else problems.push(problem("bad_steps", "Steps", "write a numbered list, one step per line, like 1. Call the shop"));
+          }
+          draft.steps = steps;
+          break;
+        }
+        case "Examples":
+          if (!body) problems.push(problem("empty_section", "Examples", "add an example or remove this heading"));
+          else draft.blocks = examplesOf(section.body, problems);
+          break;
+      }
+    }
+    return { draft, problems };
+  }
 
   const h1 = sections.filter(s => s.level === 1);
   if (h1.length === 1) draft.headline = h1[0]?.title ?? "";

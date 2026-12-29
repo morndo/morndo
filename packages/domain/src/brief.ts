@@ -40,6 +40,19 @@ export type DecisionBrief<P = BriefPicture> = {
   blocking: boolean; project: string | null; task: string | null; ref: string | null;
 };
 
+export type OwnerTaskBrief<P = BriefPicture> = Pick<DecisionBrief<P>,
+  "blocks" | "topic" | "due" | "minutes" | "headline" | "blocking" | "project" | "task" | "ref"> & {
+  kind: "task";
+  whyOnlyYou: Md;
+  steps: string[];
+  ifNoAnswer: string;
+  doneLabel: string;
+};
+export type FiledBrief<P = BriefPicture> = DecisionBrief<P> | OwnerTaskBrief<P>;
+export function isTaskBrief<P>(brief: FiledBrief<P>): brief is OwnerTaskBrief<P> {
+  return "kind" in brief && brief.kind === "task";
+}
+
 export type BriefProblem = { level: "error" | "warning"; code: string; where: string; text: string };
 
 // The caps (design §4.3), one place: the lint names a field by its place in the brief, never by a count.
@@ -540,6 +553,71 @@ export function lintBrief(draft: unknown, now: number, redact?: (words: string) 
   return { brief, problems: lint.problems };
 }
 
+const TASK_KEYS = new Set(["kind", "topic", "due", "minutes", "headline", "whyOnlyYou", "steps", "ifNoAnswer",
+  "done", "blocks", "blocking", "project", "task", "ref"]);
+const sentences = new Intl.Segmenter("en", { granularity: "sentence" });
+
+export function lintFiledBrief(draft: unknown, now: number, redact?: (words: string) => string):
+  { brief: FiledBrief<PictureFile> | null; problems: BriefProblem[] } {
+  if (!isObj(draft) || !Object.hasOwn(draft, "kind")) return lintBrief(draft, now, redact);
+  const lint = new Lint();
+  if (draft.kind !== "task") {
+    lint.error("bad_kind", "kind", "use kind: task for a task, or omit kind for a decision");
+    return { brief: null, problems: lint.problems };
+  }
+  for (const key of Object.keys(draft)) {
+    if (!TASK_KEYS.has(key)) lint.error("unknown_section", key, "remove it and use the headings and fields from morndo-decide template --task");
+  }
+  const topic = lint.string("topic", draft.topic, CAPS.topic);
+  const headline = lint.string("headline", draft.headline, CAPS.headline);
+  const doneLabel = draft.done === undefined ? "Done" : lint.string("done", draft.done, 24);
+  for (const [where, text] of [["topic", topic], ["headline", headline], ["done", doneLabel]] as const) {
+    if (text !== null) lint.inline(where, text);
+  }
+  const prose = (where: string, value: unknown, limit: number, cap: number) => {
+    const text = lint.string(where, value, cap, true);
+    if (text) {
+      lint.markdown(where, text);
+      if ([...sentences.segment(text.trim())].length > limit) lint.error("too_many_sentences", where, `write one to ${limit} sentences`);
+    }
+    return text;
+  };
+  const whyOnlyYou = prose("Why only you", draft.whyOnlyYou, 3, CAPS.whyText);
+  const ifNoAnswer = prose("If you do nothing", draft.ifNoAnswer, 2, CAPS.line);
+  const steps = lint.strings("Steps", draft.steps, CAPS.item, 1, 9);
+  steps?.forEach((step, index) => lint.listItem(`Steps[${index + 1}]`, step));
+  const { due, minutes } = draft;
+  if (typeof due !== "number" || !Number.isFinite(due) || Math.abs(due) > 8.64e15) {
+    lint.error("bad_due", "due", "give a future date or instant");
+  } else if (due <= now) lint.error("due_past", "due", "pick a due time still ahead");
+  if (typeof minutes !== "number" || !Number.isInteger(minutes) || minutes < 1 || minutes > 240) {
+    lint.error("bad_minutes", "minutes", "give a whole number from 1 to 240");
+  }
+  if (draft.blocking !== undefined && typeof draft.blocking !== "boolean") {
+    lint.error("bad_blocking", "blocking", "write true or false, or omit blocking");
+  }
+  const optional = (key: "project" | "task" | "ref") => draft[key] === undefined || draft[key] === null
+    ? null : lint.string(key, draft[key], CAPS.line);
+  const project = optional("project"), task = optional("task"), ref = optional("ref");
+  const blocks = readBlocks(draft.blocks, lint, redact);
+  if (JSON.stringify(draft).length > CAPS.brief) lint.error("too_long", "brief", `keep the task within ${CAPS.brief} characters`);
+  if (lint.problems.length) return { brief: null, problems: lint.problems };
+
+  const warn = (code: string, where: string, text: string) => lint.problems.push({ level: "warning", code, where, text });
+  if ((due as number) - now < (minutes as number) * 60_000) {
+    warn("due_before_estimate", "minutes", "the task is due in fewer minutes than its estimate. Move the due time or shorten the task");
+  }
+  if (steps!.some(step => /\b(?:password|secret|token)s?\b/i.test(step))) {
+    warn("secret_request", "Steps", "use a secret request (morndo-secrets request) if the agent needs a password, secret or token");
+  }
+  return {
+    brief: { kind: "task", topic: topic!, headline: headline!, whyOnlyYou: whyOnlyYou!, steps: steps!, ifNoAnswer: ifNoAnswer!,
+      doneLabel: doneLabel!, due: due as number, minutes: minutes as number, blocking: draft.blocking === true, project, task, ref,
+      ...(blocks ? { blocks } : {}) },
+    problems: lint.problems,
+  };
+}
+
 // The compact card (design §4.4): what every ask, brief-backed or plain, becomes on the principal's list. Derived from
 // the ask alone, never sent: one derivation for the phone, the desktop and the hub, so they cannot disagree. The
 // clause split of a long title is the phone's own rule (apps/web/src/lib/phone/brief.ts), moved into the domain.
@@ -612,8 +690,15 @@ export function cardOf(item: Ask & { brief: DecisionBrief<Picture> | null }): Co
   };
 }
 
+const numberedSteps = (steps: string[]) => steps.map((step, i) => `${i + 1}. ${step}`).join("\n");
+
 // The full decision page keeps the headline on the card, the answers on the buttons and the deadline in the bar.
-export function briefSections(brief: DecisionBrief<Picture>): { context: string; sections: { title: string; text: string }[] } {
+export function briefSections(brief: FiledBrief<Picture>): { context: string | null; sections: { title: string; text: string }[] } {
+  if (isTaskBrief(brief)) return { context: null, sections: [
+    { title: "Why only you", text: brief.whyOnlyYou },
+    { title: "Steps", text: numberedSteps(brief.steps) },
+    { title: "If you do nothing", text: brief.ifNoAnswer },
+  ] };
   const sections: { title: string; text: string }[] = [];
   function section(title: string, ...paragraphs: string[]) {
     const text = paragraphs.filter(p => p.trim()).join("\n\n");
@@ -688,12 +773,7 @@ export function briefPictures<P extends Picture>(brief: Pick<DecisionBrief<P>, "
   return pictures;
 }
 
-export function briefMarkdown(brief: DecisionBrief<BriefPicture | PictureFile>): string {
-  const table = [
-    `| Factor | ${brief.options.map(o => `${o.key.toUpperCase()} · ${o.label}`).join(" | ")} |`,
-    `|---|${brief.options.map(() => "---").join("|")}|`,
-    ...brief.comparison.rows.map(r => `| ${r.factor} | ${r.cells.join(" | ")} |`),
-  ];
+export function briefMarkdown(brief: FiledBrief<BriefPicture | PictureFile>): string {
   function literal(label: string, text: string, title?: string): string {
     const longest = Math.max(2, ...Array.from(text.matchAll(/`+/g), m => m[0].length));
     const fence = "`".repeat(longest + 1);
@@ -712,6 +792,19 @@ export function briefMarkdown(brief: DecisionBrief<BriefPicture | PictureFile>):
     if (b.kind === "comparison") return [side("Today", b.today, b.title), side("After", b.after)].join("\n");
     return literal(b.kind === "copy" ? "Copy" : "Example", b.text, b.title);
   });
+  if (isTaskBrief(brief)) return [
+    ["---", "kind: task", `topic: ${brief.topic}`, `due: ${new Date(brief.due).toISOString()}`, `minutes: ${brief.minutes}`,
+      `done: ${brief.doneLabel}`, ...(brief.blocking ? ["blocking: true"] : []),
+      ...(["project", "task", "ref"] as const).flatMap(key => brief[key] === null ? [] : [`${key}: ${brief[key]}`]), "---"],
+    [`# ${brief.headline}`],
+    ...briefSections(brief).sections.map(({ title, text }) => [`## ${title}`, text]),
+    ...(examples.length ? [["## Examples", examples.join("\n\n")]] : []),
+  ].map(block => block.join("\n")).join("\n\n");
+  const table = [
+    `| Factor | ${brief.options.map(o => `${o.key.toUpperCase()} · ${o.label}`).join(" | ")} |`,
+    `|---|${brief.options.map(() => "---").join("|")}|`,
+    ...brief.comparison.rows.map(r => `| ${r.factor} | ${r.cells.join(" | ")} |`),
+  ];
   const blocks: string[][] = [
     [`# ${brief.headline}`],
     ["## The ask", brief.ask.text],
@@ -737,7 +830,15 @@ export function briefMarkdown(brief: DecisionBrief<BriefPicture | PictureFile>):
 // The Ask a filed brief becomes (§4.5): everything an app that doesn't know `brief` reads is filled from the brief, so
 // an old phone shows the whole case behind More and an old desktop under "Why the manager asks". The recommended
 // option comes first (the manager's protocol); the hub tracks it (E14). `briefVersion` rides along for the wire.
-export function askFromBrief(id: string, brief: DecisionBrief<BriefPicture | PictureFile>, asker: Asker, version: number, at: number): Ask & { briefVersion: number } {
+export function askFromBrief(id: string, brief: FiledBrief<BriefPicture | PictureFile>, asker: Asker, version: number, at: number): Ask & { briefVersion: number } {
+  if (isTaskBrief(brief)) return {
+    id: escalationId(id), asker, need: "time",
+    title: brief.headline, shortTitle: brief.headline, summary: brief.whyOnlyYou,
+    minutes: brief.minutes, link: null, details: numberedSteps(brief.steps), context: null, contextKind: "markdown",
+    options: [], answerBy: "words", recommendation: null, doneLabel: brief.doneLabel,
+    ifNoAnswer: brief.ifNoAnswer, deadline: brief.due, blocking: brief.blocking, project: brief.project,
+    askedAt: at, messageId: null, tracking: "hub", briefVersion: version,
+  };
   const recommended = brief.options.find(o => o.key === brief.recommend) ?? brief.options[0]!;
   const options = [recommended, ...brief.options.filter(o => o !== recommended)]
     .map(o => ({ key: o.key, label: o.label, detail: null }));

@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { PICTURE_LIMIT, pictureHeader, PICTURE_TOTAL, type BriefBlock, type BriefPicture, type BriefSide, type DecisionBrief, type PictureFile } from "@morndo/domain";
+import { PICTURE_LIMIT, pictureHeader, PICTURE_TOTAL, type BriefBlock, type BriefPicture, type BriefSide, type FiledBrief, type PictureFile } from "@morndo/domain";
 import { stripPictureMetadata } from "./uploads.ts";
 
 export type PictureRow = { picture: BriefPicture; mime: string; bytes: Uint8Array };
 
-export function preparePictures(input: DecisionBrief<PictureFile>, files: unknown) {
+export function preparePictures(input: FiledBrief<PictureFile>, files: unknown) {
   const rows: PictureRow[] = [];
   if (!files || typeof files !== "object" || Array.isArray(files)) throw new Error("supply the pictures named in Examples");
   const supplied = files as Record<string, unknown>;
@@ -32,7 +32,7 @@ export function preparePictures(input: DecisionBrief<PictureFile>, files: unknow
     return part.kind === "picture" ? resolve(part) : part;
   }
   const { blocks, ...fields } = input;
-  const brief: DecisionBrief = fields;
+  const brief: FiledBrief = fields;
   if (blocks) brief.blocks = blocks.map((block, i): BriefBlock => {
     try {
       if (block.kind === "picture") return resolve(block);

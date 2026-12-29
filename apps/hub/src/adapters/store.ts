@@ -14,7 +14,7 @@ import { sealHead, sealMessage } from "./comment-seal.ts";
 import { FINAL_DELIVERY_STATES, type DeliveryState } from "@morndo/protocol";
 import {
   endpointId, pairingTokenId, sessionId, REF_STATES, START_RECORD_HOLD_MS, RECORD_CONFLICT_MS,
-  type AccessEvent, type AccountUsage, type BoardChanged, type DecisionBrief, type EnginesChanged, type EscalationAnswered, type Endpoint, type LinkRequest, type LinkState, type NotificationEvent, type PairingToken, type Person,
+  isTaskBrief, type AccessEvent, type AccountUsage, type BoardChanged, type FiledBrief, type EnginesChanged, type EscalationAnswered, type Endpoint, type LinkRequest, type LinkState, type NotificationEvent, type PairingToken, type Person,
   type RefResult, type Session, type Task, type TaskEvent, type TaskStatus, type Transcription, type UpdateCommanded, type Upload, type MergeRecord,
   type SourceHealth, type UsageNotice, type SeatRecord, type WindowReading, type LaneRecord,
 } from "@morndo/domain";
@@ -52,7 +52,7 @@ export type BriefRecord = {
   id: string; version: number; ref: string | null;
   askerKind: "manager" | "worker"; askerName: string; tokenId: string;
   filedByKind: "manager" | "worker"; filedByName: string;
-  brief: DecisionBrief; state: BriefState; filedAt: number;
+  brief: FiledBrief; state: BriefState; filedAt: number;
   resolution: string | null; draftedBy: string | null; closedAt: number | null;
 };
 
@@ -1279,7 +1279,7 @@ CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF bo
     // occupy space while their retention period runs.
     const usage = this.db.prepare(`
       SELECT COALESCE(SUM(size), 0) AS bytes,
-        COUNT(DISTINCT CASE WHEN b.state='draft' AND b.asker_name=? THEN p.brief_id END) AS drafts
+        COUNT(DISTINCT CASE WHEN b.state IN ('draft', 'task_draft') AND b.asker_name=? THEN p.brief_id END) AS drafts
       FROM brief_pictures p
       LEFT JOIN decision_briefs b ON b.id=p.brief_id AND b.version=p.version
       WHERE p.brief_id IS NOT ?
@@ -1317,7 +1317,7 @@ CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF bo
       NOT EXISTS (SELECT 1 FROM decision_briefs WHERE id=p.brief_id AND version=p.version)
       OR EXISTS (
         SELECT 1 FROM decision_briefs AS b WHERE b.id=p.brief_id AND
-          ((b.version=p.version AND (b.closed_at<=? OR (b.state='draft' AND b.filed_at<=?)))
+          ((b.version=p.version AND (b.closed_at<=? OR (b.state IN ('draft', 'task_draft') AND b.filed_at<=?)))
             OR (b.version=p.version+1 AND b.filed_at<=?))
       )`).run(cutoff, cutoff, cutoff).changes;
   }
@@ -1337,18 +1337,20 @@ CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF bo
     if (n !== this.peekBriefNumber()) throw new Error(`brief number ${n} is not the next one`);
     this.saveSetting("brief_counter", n);
   }
+  // The pictures hub projects open/settled brief rows as option-based asks. Task
+  // states keep words-only rows out of its reader during a rollback.
   insertBrief(r: BriefRecord) {
     this.db.prepare(`INSERT INTO decision_briefs (
       id, version, ref, asker_kind, asker_name, token_id, filed_by_kind, filed_by_name, brief, state, filed_at, resolution, drafted_by, closed_at)
       VALUES (@id, @version, @ref, @askerKind, @askerName, @tokenId, @filedByKind, @filedByName, @brief, @state, @filedAt, @resolution, @draftedBy, @closedAt)`)
-      .run({ ...r, brief: JSON.stringify(r.brief) });
+      .run({ ...r, state: isTaskBrief(r.brief) ? "task_" + r.state : r.state, brief: JSON.stringify(r.brief) });
   }
   setBriefState(id: string, version: number, state: BriefState, resolution: string | null, closedAt: number | null) {
-    this.db.prepare("UPDATE decision_briefs SET state = ?, resolution = ?, closed_at = ? WHERE id = ? AND version = ?").run(state, resolution, closedAt, id, version);
+    this.db.prepare("UPDATE decision_briefs SET state = CASE WHEN substr(state, 1, 5) = 'task_' THEN 'task_' || ? ELSE ? END, resolution = ?, closed_at = ? WHERE id = ? AND version = ?").run(state, state, resolution, closedAt, id, version);
   }
   // Forwarding a draft: the manager becomes the asker, and the card can say who drafted it.
   forwardBrief(id: string, version: number, askerName: string, tokenId: string, draftedBy: string) {
-    this.db.prepare("UPDATE decision_briefs SET state = 'open', asker_kind = 'manager', asker_name = ?, token_id = ?, drafted_by = ?, closed_at = NULL, resolution = NULL WHERE id = ? AND version = ?")
+    this.db.prepare("UPDATE decision_briefs SET state = CASE state WHEN 'task_draft' THEN 'task_open' ELSE 'open' END, asker_kind = 'manager', asker_name = ?, token_id = ?, drafted_by = ?, closed_at = NULL, resolution = NULL WHERE id = ? AND version = ?")
       .run(askerName, tokenId, draftedBy, id, version);
   }
   // Forwarding a draft that names a list item: the open brief's id becomes that ref, so it joins the list item.
@@ -1371,7 +1373,7 @@ CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF bo
       this.movePictures(oldId, version, ref, next);
       return { id: ref, version: next };
     }
-    this.db.prepare(`UPDATE decision_briefs SET id = ?, ref = ?, state = 'open', asker_kind = 'manager', asker_name = ?, token_id = ?, drafted_by = ?, closed_at = NULL, resolution = NULL WHERE id = ? AND version = ?`)
+    this.db.prepare(`UPDATE decision_briefs SET id = ?, ref = ?, state = CASE state WHEN 'task_draft' THEN 'task_open' ELSE 'open' END, asker_kind = 'manager', asker_name = ?, token_id = ?, drafted_by = ?, closed_at = NULL, resolution = NULL WHERE id = ? AND version = ?`)
       .run(ref, ref, askerName, tokenId, draftedBy, oldId, version);
     this.movePictures(oldId, version, ref, version);
     return { id: ref, version };
@@ -1386,7 +1388,7 @@ CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF bo
   }
   openBriefCount(kind: "manager" | "worker", name: string): number {
     const r = this.db.prepare(`SELECT COUNT(*) AS n FROM decision_briefs AS b
-      WHERE state = 'open' AND asker_kind = ? AND asker_name = ?
+      WHERE state IN ('open', 'task_open') AND asker_kind = ? AND asker_name = ?
       AND version = (SELECT MAX(version) FROM decision_briefs WHERE id = b.id)`).get(kind, name) as { n: number };
     return r.n;
   }
@@ -1415,7 +1417,7 @@ const briefFrom = (r: Row): BriefRecord => ({
   id: r.id as string, version: r.version as number, ref: (r.ref as string | null) ?? null,
   askerKind: r.asker_kind as BriefRecord["askerKind"], askerName: r.asker_name as string, tokenId: r.token_id as string,
   filedByKind: r.filed_by_kind as BriefRecord["filedByKind"], filedByName: r.filed_by_name as string,
-  brief: JSON.parse(r.brief as string) as DecisionBrief, state: r.state as BriefState, filedAt: r.filed_at as number,
+  brief: JSON.parse(r.brief as string) as FiledBrief, state: (r.state as string).replace(/^task_/, "") as BriefState, filedAt: r.filed_at as number,
   resolution: (r.resolution as string | null) ?? null, draftedBy: (r.drafted_by as string | null) ?? null,
   closedAt: (r.closed_at as number | null) ?? null,
 });

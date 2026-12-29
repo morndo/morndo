@@ -1,12 +1,12 @@
 // morndo-decide, the agents' way to file a decision brief (ADR-0023): a thin client of the hub's /api/agent/decisions
-// routes, plus `card`, `lint` and `template`, which need no hub: `lint` calls the same lintForFiling the hub does, and
+// routes, plus `card`, `lint` and `template`, which need no hub: `lint` calls the same lintRequestForFiling the hub does, and
 // `card` lints a short card and prints the lines to post. Pure of I/O: `run` takes the arguments, the environment,
 // a fetch, a file reader and a way to learn this lane's name.
 // Exit codes, as morndo-board: 0 done, 1 the hub (or the lint) refused, 2 usage, 3 the hub can't be reached.
 import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import { briefPictures, pictureName, pictureHeader, PICTURE_LIMIT, PICTURE_TOTAL, briefMarkdown, lintCard, cardText, type BriefProblem, type DecisionBrief, type PictureFile } from "@morndo/domain";
-import { lintExamplesForFiling, lintForFiling, BRIEF_TEMPLATE, parseBriefMarkdown, CARD_TEMPLATE, parseCardMarkdown } from "@morndo/protocol";
+import { briefPictures, pictureName, pictureHeader, PICTURE_LIMIT, PICTURE_TOTAL, briefMarkdown, lintCard, cardText, type BriefProblem, type DecisionBrief, type FiledBrief, type PictureFile } from "@morndo/domain";
+import { lintExamplesForFiling, lintRequestForFiling, BRIEF_TEMPLATE, TASK_TEMPLATE, parseBriefMarkdown, CARD_TEMPLATE, parseCardMarkdown } from "@morndo/protocol";
 import { parseArgs } from "./cli.ts";
 import { decidePromptFor } from "./prompt.ts";
 
@@ -23,12 +23,13 @@ export type Env = { MORNDO_HUB?: string | undefined; MORNDO_AGENT_TOKEN?: string
 
 export const HELP = `morndo-decide: a decision brief for the principal.
 
-  template                                print the blank
+  template                                print the decision blank
+  template --task                         print the blank for a task only the principal can do
   lint <file.md|->                        check a brief; files nothing
   card <file.md|->                        check a short card (outcome, 2 to 4 options, a recommendation, a default); prints the card to post
   card --template                         print the blank card
-  new <file.md|-> [--json]                file it; prints the id and any warnings
-  restate <id> <file.md|-> [--json]       the next version; answers to the old one are refused
+  new <file.md|-> [--json] [--dry]         file it and print its id. --dry only checks it
+  restate <id> <file.md|-> [--json] [--dry]  file the next version. Answers to the old one are refused
   show <id> [--json] [--pictures <folder>]     the brief as filed, its status, and the answer once given
   list [--open] [--drafts] [--json]       your requests (the manager: --drafts adds the lanes' drafts)
   forward <id>                            manager: send a lane's draft to the principal
@@ -142,18 +143,18 @@ function answerText(a: Answer): string {
 // Whether this call needs no settings: it prints text or lints a file without asking the hub. Read from the same parse and
 // the same command word the dispatch below uses.
 export function runsOffline(argv: readonly string[]): boolean {
-  const { positional, flags } = parseArgs(argv);
+  const { positional, flags } = parseArgs(argv, ["task", "dry"]);
   const [cmd = "help"] = positional;
   return cmd === "help" || flags.help === true || cmd === "template" || cmd === "prompt" || cmd === "lint" || (cmd === "card" && flags.template === true);
 }
 
 export async function run(argv: readonly string[], env: Env, io: Io): Promise<number> {
-  const { positional, flags } = parseArgs(argv);
+  const { positional, flags } = parseArgs(argv, ["task", "dry"]);
   const [cmd = "help", ...rest] = positional;
   const text = (f: string) => (typeof flags[f] === "string" ? (flags[f] as string) : undefined);
   try {
     if (cmd === "help" || flags.help === true) { io.out(HELP); return 0; }
-    if (cmd === "template") { io.out(BRIEF_TEMPLATE.replace(/\n$/, "")); return 0; }
+    if (cmd === "template") { io.out((flags.task === true ? TASK_TEMPLATE : BRIEF_TEMPLATE).replace(/\n$/, "")); return 0; }
     if (cmd === "prompt") {
       const role = text("role");
       if (role !== "manager" && role !== "worker") throw new Usage("usage: morndo-decide prompt --role manager|worker");
@@ -165,7 +166,7 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
       if (!path) throw new Usage("usage: morndo-decide lint <file.md|->");
       const raw = await io.read(path);
       const parsed = flags.json === true ? { draft: JSON.parse(raw) as unknown, problems: [] as BriefProblem[] } : parseBriefMarkdown(raw, io.timeZone ?? "UTC");
-      const lint = lintForFiling(parsed.draft, (io.now ?? Date.now)());
+      const lint = lintRequestForFiling(parsed.draft, (io.now ?? Date.now)());
       const errors = [...parsed.problems.filter(p => p.level === "error"), ...lint.problems.filter(p => p.level === "error")];
       const warnings = errors.length ? [] : lint.problems.filter(p => p.level === "warning");
       for (const p of [...errors, ...warnings]) io.err(problemLine(p));
@@ -214,6 +215,10 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
     const problemsOf = (data: Record<string, unknown>) => (Array.isArray(data.problems) ? data.problems.filter(isProblem) : []);
     const refused = (data: Record<string, unknown>) => {
       const problems = problemsOf(data);
+      if (problems.some(p => p.where === "kind" && p.code === "unknown_section"
+        && p.text === "the template has no section by that name; check its spelling")) {
+        throw new Refused("This hub does not support owner tasks yet. Update it before filing.");
+      }
       if (problems.length) throw new Refused(problems.map(problemLine).join("\n"));
       throw new Refused(explain(typeof data.error === "string" ? data.error : "refused"));
     };
@@ -239,7 +244,7 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
       if (!Array.isArray(data.warnings)) return;
       for (const p of data.warnings) if (isProblem(p)) io.err(problemLine(p));
     };
-    const showText = (request: Summary & { brief?: DecisionBrief }) => {
+    const showText = (request: Summary & { brief?: FiledBrief }) => {
       if (flags.json === true) { io.out(JSON.stringify(request, null, 2)); return; }
       const drafted = request.draftedBy ? `  drafted by ${request.draftedBy}` : "";
       io.out(`${request.id}  v${request.version}  ${request.status}${drafted}`);
@@ -252,28 +257,29 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
       io.out(`Answer: ${answerText(request.answer)}`);
     };
 
+    const dry = flags.dry === true ? "?dry=1" : "";
     switch (cmd) {
       case "new": {
         const body = await load(rest[0]);
-        const { status, data } = await call("POST", "/api/agent/decisions", body);
+        const { status, data } = await call("POST", "/api/agent/decisions" + dry, body);
         if (status === 422 || !status.toString().startsWith("2")) refused(data);
         warn(data);
-        io.out(asText(data.id));
+        io.out(data.dry === true ? "Would file" : asText(data.id));
         return 0;
       }
       case "restate": {
         const id = idOf(rest[0]);
         const body = await load(rest[1]);
-        const { status, data } = await call("PUT", `/api/agent/decisions/${id}`, body);
+        const { status, data } = await call("PUT", `/api/agent/decisions/${id}${dry}`, body);
         if (status === 422 || !status.toString().startsWith("2")) refused(data);
         warn(data);
-        io.out(`${asText(data.id)}  v${asText(data.version)}`);
+        io.out(data.dry === true ? "Would restate" : `${asText(data.id)}  v${asText(data.version)}`);
         return 0;
       }
       case "show": {
         const { status, data } = await call("GET", `/api/agent/decisions/${idOf(rest[0])}`);
         if (status !== 200) refused(data);
-        const request = data.request as Summary & { brief: DecisionBrief };
+        const request = data.request as Summary & { brief: FiledBrief };
         if (flags.pictures === true || flags.pictures === "") throw new Usage("give an existing folder after --pictures");
         const folder = text("pictures");
         if (folder) {

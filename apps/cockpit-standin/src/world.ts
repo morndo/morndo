@@ -530,8 +530,20 @@ export class World {
       ...example, id: "sample-owner-task--v1", topicId: "owner-asks", topicName: "Sample office",
       title: "Call the sample print shop", shortTitle: "Call the sample print shop", state: "open", dueAt,
       minutes: 3, doneLabel: "I called", need: "task", laterUntil: null, options: [], approveLabel: "",
-      ifNoAnswer: "The print slot goes to the next customer.", context: "Confirm the sample cover is ready.",
-      cardContext: "", contextLine: "", doneNote: "", numbers: [], nextSteps: [], sections: [], blocks: [],
+      ifNoAnswer: "The print slot goes to the next customer.", context: null, contextKind: "markdown",
+      cardContext: "", contextLine: "", doneNote: "", numbers: [], nextSteps: [],
+      sections: [
+        { title: "Why only you", text: "The print shop can confirm the pickup with the person who placed the order." },
+        { title: "Steps", text: "1. Call the sample print shop.\n2. Read the pickup note and ask when the cover will be ready." },
+        { title: "If you do nothing", text: "The print slot goes to the next customer." },
+      ],
+      blocks: [
+        { kind: "copy", title: "Pickup note", text: "Can you confirm when I can collect the sample cover?" },
+        ...(this.module === "gtm" ? [{
+          kind: "picture" as const, id: "sample-pickup.png", caption: "Pickup slip", alt: "The slip shows where to find the pickup step.",
+          width: 560, height: 220,
+        }] : []),
+      ],
       laneId: null, rule: null, release: null, goalChange: null, proposer: null, changeRequest: null,
       opportunity: null, risk: null, suggestion: null, guardrail: null, proof: null, provenance: null,
       whyYours: null, canDecide: true, canUndo: false,
@@ -540,7 +552,7 @@ export class World {
     const parked: DecisionView = {
       ...common, id: "sample-cover--v1", need: "decision", doneLabel: null, minutes: 2,
       title: "Keep the sample cover blue?", shortTitle: "Sample cover", context: null, approveLabel: "Keep blue",
-      ifNoAnswer: "The cover stays blue.", laterUntil: new Date(Date.parse(DEMO_AT) + 60 * 60_000).toISOString(),
+      ifNoAnswer: "The cover stays blue.", sections: [], blocks: [], laterUntil: new Date(Date.parse(DEMO_AT) + 60 * 60_000).toISOString(),
     };
     this.decisions.set(parked.id, parked);
   }
