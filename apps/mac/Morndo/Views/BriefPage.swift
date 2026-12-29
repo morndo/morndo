@@ -9,7 +9,8 @@ struct BriefPage: View {
     @State private var width: CGFloat = 0
 
     private var brief: BriefModel { model.brief }
-    private var narrow: Bool { width > 0 && width <= 860 }
+    private var narrow: Bool { Self.isNarrow(width) }
+    static func isNarrow(_ width: CGFloat) -> Bool { width > 0 && width <= 860 }
 
     var body: some View {
         Group {
@@ -26,7 +27,8 @@ struct BriefPage: View {
     }
 
     private func sheet(_ view: Cockpit.BriefView) -> some View {
-        VStack(spacing: 0) {
+        let words = ScheduledBriefWords.home(view, zone: model.workspaceZone)
+        return VStack(spacing: 0) {
             // The picture, between the date and the time set in vertical rails: the picture is 940 points at most and
             // each rail stands in the middle of the room left beside it, 72 points at least (`.sheet`).
             if BriefModel.hasPicture(view) {
@@ -52,7 +54,11 @@ struct BriefPage: View {
             }
 
             column {
-                under(view)
+                under(view, words: words)
+                if !words.blocks.isEmpty {
+                    WrittenBriefCard(blocks: words.blocks, model: model)
+                        .padding(.top, Tokens.Space.sp5)
+                }
                 // The composer, where the mock-up's frame shows it at rest (its dock floats at the window's foot there,
                 // under the summary): here it stands in the page, so it covers no card and moves with the page.
                 composer
@@ -65,6 +71,11 @@ struct BriefPage: View {
                     if !view.overnight.isEmpty || hasMissingOvernightFailure(view) { overnightCard(view) }
                     if view.drafts.count > 0 { draftsCard(view) }
                     footer(view)
+                    if view.written != nil || (view.nextBriefAt != view.at && view.cadence.isEmpty) {
+                        Button("Earlier briefs") { model.navigate(to: .earlierBriefs) }
+                            .buttonStyle(PillButtonStyle(kind: .quiet))
+                            .accessibilityIdentifier("brief.earlier")
+                    }
                 }
                 .padding(.top, Tokens.Space.sp8)
                 .padding(.bottom, Tokens.Space.sp9)
@@ -95,17 +106,25 @@ struct BriefPage: View {
 
     // MARK: Under the picture
 
-    private func under(_ view: Cockpit.BriefView) -> some View {
+    private func under(_ view: Cockpit.BriefView, words: ScheduledBriefWords.Home) -> some View {
         HStack(alignment: .top, spacing: 32) {
             VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
-                Text(view.lede)
+                Text(words.live == nil ? AttributedString(words.lede) : LaneMarkdown.inline(words.lede))
                     .style(Styles.lede)
                     // Half the extra line space above the first line and below the last, as CSS sets a line box.
                     .padding(.vertical, Styles.lede.lineSpacing / 2)
                     .frame(maxWidth: 430, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("brief.lede")
-                if let next = BriefModel.nextBriefLine(view) {
+                    .environment(\.openURL, OpenURLAction { WrittenBriefLinks.open($0, model: model) })
+                if let live = words.live {
+                    Prose(text: live).accessibilityIdentifier("brief.live")
+                }
+                if let line = words.line {
+                    Text(line).style(Styles.meta).foregroundStyle(Palette.muted)
+                        .accessibilityIdentifier("brief.time")
+                }
+                if let next = words.next {
                     HStack(spacing: 6) {
                         IconView(name: "sun", size: 13)
                         Text(next)

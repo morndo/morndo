@@ -27,6 +27,8 @@ struct LaneMarkdown: View {
     var readingWidth: CGFloat? = nil
     var allowsLink: (URL) -> Bool = { ["https", "http"].contains($0.scheme?.lowercased() ?? "") }
 
+    var followLink: ((URL) -> OpenURLAction.Result)? = nil
+
     static func blocks(_ source: String) -> [Block] {
         let lines = source.components(separatedBy: .newlines)
         var blocks: [Block] = []
@@ -165,7 +167,8 @@ struct LaneMarkdown: View {
         }
         .textSelection(.enabled)
         .environment(\.openURL, OpenURLAction { url in
-            allowsLink(url) ? .systemAction : .discarded
+            if let followLink { return followLink(url) }
+            return allowsLink(url) ? .systemAction : .discarded
         })
     }
 

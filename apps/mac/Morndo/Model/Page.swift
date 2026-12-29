@@ -3,6 +3,8 @@ import Foundation
 /// Where the window is. A target kind this app does not draw yet is `elsewhere`, so a link to it is not lost.
 enum Page: Hashable, Sendable {
     case brief
+    case earlierBriefs
+    case earlierBrief(String)
     case decide
     case decision(Cockpit.DecisionId)
     case drafts
@@ -43,7 +45,7 @@ enum Page: Hashable, Sendable {
             ChatPlace(threadId: Cockpit.ThreadId(thread), page: Cockpit.TargetInput(kind: kind, id: id))
         }
         switch self {
-        case .brief: return place("general", .brief)
+        case .brief, .earlierBriefs, .earlierBrief: return place("general", .brief)
         case .decide: return place("general", .decision)
         case .decision(let id): return place("decision:\(id)", .decision, id.rawValue)
         case .drafts: return place("general", .drafts)
@@ -61,6 +63,7 @@ enum Page: Hashable, Sendable {
     var title: String {
         switch self {
         case .brief: "Brief"
+        case .earlierBriefs, .earlierBrief: "Earlier briefs"
         case .decide: "Decide"
         case .decision: "Decision"
         case .drafts: "Drafts"

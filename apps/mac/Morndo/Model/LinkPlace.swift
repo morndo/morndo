@@ -24,6 +24,7 @@ struct LinkPlace: Equatable, Sendable {
             switch parts[0] {
             case "decision": return LinkPlace(module: module, page: .decision(Cockpit.DecisionId(parts[1])))
             case "lane": return LinkPlace(module: module, page: .lane(Cockpit.LaneId(parts[1])))
+            case "topic": return LinkPlace(module: module, page: .topic(Cockpit.TopicId(parts[1])))
             default: return nil
             }
         default: return nil
@@ -41,6 +42,7 @@ struct LinkPlace: Equatable, Sendable {
         switch page {
         case .decision(let id): "/decisions/\(id)"
         case .lane(let id): "/lanes/\(id)"
+        case .topic(let id): "/topics/\(id)"
         default: nil
         }
     }

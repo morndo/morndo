@@ -441,6 +441,8 @@ final class AppModel {
 
     private var currentOrigin: HubOrigin? { origin(for: module) }
 
+    var briefNoticeAddress: String? { url(for: module)?.absoluteString }
+
     /// Where this Mac stands with the current module's hub.
     var signInState: SignInModel.State { currentOrigin.map { auth.state($0) } ?? .unknown }
 

@@ -45,7 +45,7 @@ struct MorndoApp: App {
                                  pending: KeychainTokenStore(service: Self.keychainService(options) + ".pending-sign-out"),
                                  pins: KeychainPinStore(service: Self.pinService(options)))
         let model = AppModel(options: options, store: store, makeHub: CoreHub.make, signIn: signIn)
-        let attention = LaneAttention()
+        let attention = LaneAttention(store: store)
         attention.prepare(model)
         quitHook = QuitHook(model: model)
         _model = State(initialValue: model)
@@ -64,6 +64,7 @@ struct MorndoApp: App {
                     .motionScope()
                     .onOpenURL { url in Task { await model.open(url: url) } }
                     .onChange(of: model.waitingLanes, initial: true) { _, _ in attention.update(model) }
+                    .onChange(of: model.brief.view?.written, initial: true) { _, _ in attention.updateBrief(model) }
                     .task {
                         #if DEBUG
                         if options.forgetKeychain {
