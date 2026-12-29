@@ -249,6 +249,10 @@ it("refuses a turned JPEG before removing EXIF, on the command and on the hub", 
     const result = await post({ "sample.jpg": jpeg.toString("base64") });
     expect(result.status).toBe(422);
     expect(await result.text()).toContain(why);
+    const upright = Buffer.from(jpeg);
+    if (endian.startsWith("49")) upright.writeUInt16LE(1, 30);
+    else upright.writeUInt16BE(1, 30);
+    expect((await post({ "sample.jpg": upright.toString("base64") })).status).toBe(201);
   }
 });
 
