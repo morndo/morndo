@@ -274,5 +274,11 @@
     "skill": null,
     "engine": null,
     "record": null
-  }
+  },
+  "options": [
+    { "key": "shift", "label": "Move the whole €1,200", "recommended": true },
+    { "key": "half", "label": "Move €600 for now", "recommended": false },
+    { "key": "keep", "label": "Leave the split as it is", "recommended": false }
+  ],
+  "canUndo": false
 }

@@ -58,8 +58,8 @@ const VIEW_STATE = new Set(["prefs.set", "pin.add", "pin.remove", "pin.move", "r
 const ACCESS_COMMANDS = new Set(["access.set", "access.invite", "access.revoke", "access.accept"]);
 // The fleet's lane commands. Sign-in, comments, topic access and a reader's own state have their own effects below.
 const SESSION_COMMANDS = new Set(["lane.file", "lane.act", "lane.undoFile"]);
-const DECISION_COMMANDS = new Set(["decision.approve", "decision.decline", "decision.change", "decision.undo"]);
-type DecisionCommand = Extract<Command, { type: "decision.approve" | "decision.decline" | "decision.change" | "decision.undo" }>;
+const DECISION_COMMANDS = new Set(["decision.approve", "decision.choose", "decision.decline", "decision.change", "decision.undo"]);
+type DecisionCommand = Extract<Command, { type: "decision.approve" | "decision.choose" | "decision.decline" | "decision.change" | "decision.undo" }>;
 const isDecisionCommand = (command: Command): command is DecisionCommand => DECISION_COMMANDS.has(command.type);
 const SWEEP_EVERY_MS = 60_000;
 
@@ -118,7 +118,7 @@ export type CockpitCommandsOptions = {
   now: () => number;
   /** Null when the hub has no fleet: a lane command is then refused as having no session host. */
   sessions: SessionCommands | null;
-  escalations?: Pick<EscalationService, "board" | "answer">;
+  escalations?: Pick<EscalationService, "board" | "answer" | "takeBack">;
   signin?: SignInService | null;
   /** Null when the hub has no fleet: an API-key command is then reported as not having reached a node. */
   apiKeys?: ApiKeyFleet | null;
@@ -449,15 +449,18 @@ export class CockpitCommands {
     const found = askForDecision(escalations.board().items, command.decisionId);
     if (!found) return problem(404, "notFound", "No decision with that id.");
     const { ask, seen } = found;
-    if (command.type === "decision.undo") return problem(409, "conflict", "An answer can't be taken back once it is sent.");
     const changed = () => problem(409, "conflict", "That question changed. Read it again.");
     if (seen !== ask.version) return changed();
+    if (command.type === "decision.undo") return this.#takeBack(caller, escalations, ask.id, seen, command, body, key);
     if (command.type === "decision.decline") return problem(409, "conflict", "Answer it with Approve or in your own words.");
     if (ask.answerBy === "screen") return problem(409, "conflict", "Answer this on the asker's screen.");
 
     let choice: Choice;
     if (command.type === "decision.change") {
       choice = { kind: "words", text: command.text };
+    } else if (command.type === "decision.choose") {
+      if (!ask.options.some(option => option.key === command.option)) return problem(409, "conflict", "This question has no such option. Read it again.");
+      choice = { kind: "option", key: command.option };
     } else {
       const option = recommendedOption(ask);
       if (!option) return problem(409, "conflict", "This question is answered in your own words.");
@@ -481,6 +484,28 @@ export class CockpitCommands {
           return problem(409, "conflict", result.message ?? "An answer may already be on its way. Check the asker's screen before answering again.");
         }
         return problem(409, "conflict", result.message ?? "The hub did not accept the answer.");
+      }
+      const answer = { ok: true, events, receipt: null, laneId: null, message: null } satisfies CommandResult;
+      if (key !== null) this.#commands.finish({ person: caller.person, key, body, status: 200, answer, at: this.#o.now() });
+      return { status: 200, body: answer };
+    } finally { stop(); end(); }
+  }
+
+  // Taking an answer back (E15): the same count in flight and the same stored answer for the key as giving one.
+  async #takeBack(caller: Caller, escalations: NonNullable<CockpitCommandsOptions["escalations"]>, id: string, seen: string,
+    command: Extract<Command, { type: "decision.undo" }>, body: Record<string, unknown>, key: string | null): Promise<Answer> {
+    const end = this.#o.begin({ kind: "cockpit", id: command.type });
+    const events: FeedEvent[] = [];
+    const stop = this.#o.feed.listen(caller.person, frame => {
+      if (frame.type === "decision.changed" && frame.decisionId === command.decisionId) events.push(frame);
+      if (frame.type === "brief.changed" && events.at(-1)?.type === "decision.changed") events.push(frame);
+    });
+    try {
+      const result = await escalations.takeBack(caller, id, cockpitKey(key, caller.person), seen);
+      if (!result.ok) {
+        if (result.problem === "step_up") return problem(403, "step_up_required", result.message);
+        if (result.problem === "unknown") return problem(404, "notFound", result.message);
+        return problem(409, "conflict", result.message);
       }
       const answer = { ok: true, events, receipt: null, laneId: null, message: null } satisfies CommandResult;
       if (key !== null) this.#commands.finish({ person: caller.person, key, body, status: 200, answer, at: this.#o.now() });

@@ -95,5 +95,7 @@
     "skill": null,
     "engine": null,
     "record": null
-  }
+  },
+  "options": [],
+  "canUndo": false
 }

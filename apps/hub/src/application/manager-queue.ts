@@ -174,6 +174,16 @@ export class ManagerQueue {
   answerRow(escalationId: string, queuedAt: number): ManagerDeliveryRow | null { return this.#store.answerDelivery(escalationId, queuedAt); }
   // The answers to one ask still in doubt (`prefix`: "hub:answer:<id>:<ask>:").
   sendingOf(prefix: string): ManagerDeliveryRow[] { return this.#store.managerDeliveriesWithPrefix(prefix).filter(r => r.state === "sending"); }
+  // The lines that tell of a take-back (E15), the latest attempt of each.
+  takeBackLines(): { name: string; row: ManagerDeliveryRow }[] {
+    const latest = new Map<string, { attempt: number; row: ManagerDeliveryRow }>();
+    for (const row of this.#store.managerDeliveriesWithPrefix("hub:untap:")) {
+      const [, name = row.deliveryId, again] = /^hub:(.*?)(?:~(\d+))?$/.exec(row.deliveryId) ?? [];
+      const attempt = Number(again ?? 1);
+      if (attempt > (latest.get(name)?.attempt ?? 0)) latest.set(name, { attempt, row });
+    }
+    return [...latest].map(([name, { row }]) => ({ name, row }));
+  }
   openAnswers(): ManagerDeliveryRow[] { return this.#store.openManagerDeliveries().filter(r => r.kind === "answer"); }
   // Every answer to one escalation id through the queue, oldest first, whatever its ask.
   answersTo(escalationId: string): ManagerDeliveryRow[] { return this.#store.managerDeliveriesWithPrefix(`hub:answer:${escalationId}:`).filter(r => r.kind === "answer"); }

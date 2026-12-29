@@ -9,6 +9,7 @@ export const COMMAND_BODIES: Record<string, unknown> = {
   "comment.resolve": { type: "comment.resolve", commentId: "comment-1" },
   "comment.reopen": { type: "comment.reopen", commentId: "comment-1" },
   "decision.approve": { type: "decision.approve", decisionId: "decision-1" },
+  "decision.choose": { type: "decision.choose", decisionId: "decision-1", option: "ship" },
   "decision.decline": { type: "decision.decline", decisionId: "decision-1" },
   "decision.undo": { type: "decision.undo", decisionId: "decision-1" },
   "decision.change": { type: "decision.change", decisionId: "decision-1", text: "Hold the rename." },

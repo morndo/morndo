@@ -228,7 +228,7 @@ final class LookMotionCaptureTests: XCTestCase {
         app.launchEnvironment["MORNDO_DEBUG_PRESS_MODE"] = mode
         app.launch()
         app.activate()
-        let button = app.el("decision.decline")
+        let button = app.el("decision.option.keep")
         waitExists(button, timeout: 20)
         try await still(app, seconds: 2)
         button.press(forDuration: 3.0)

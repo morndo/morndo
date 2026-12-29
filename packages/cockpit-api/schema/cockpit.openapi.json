@@ -2124,6 +2124,31 @@
                 "$ref": "#/components/schemas/DecisionId",
                 "description": "Identifier of the associated decision."
               },
+              "option": {
+                "description": "Key of the option chosen, from the decision's `options`.",
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": {
+                "const": "decision.choose",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "decisionId",
+              "option"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "decisionId": {
+                "$ref": "#/components/schemas/DecisionId",
+                "description": "Identifier of the associated decision."
+              },
               "text": {
                 "description": "Text shown to the reader.",
                 "maxLength": 4000,
@@ -3973,6 +3998,29 @@
         "pattern": "^[a-z0-9][a-z0-9-]{0,199}$",
         "type": "string"
       },
+      "DecisionOption": {
+        "description": "One answer of a decision, chosen with `decision.choose`.",
+        "properties": {
+          "key": {
+            "description": "What `decision.choose` names.",
+            "type": "string"
+          },
+          "label": {
+            "description": "The words on the button.",
+            "type": "string"
+          },
+          "recommended": {
+            "description": "Whether the asker recommends this one.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "recommended"
+        ],
+        "type": "object"
+      },
       "DecisionPosition": {
         "description": "Position within the decision queue as seen by this reader.",
         "properties": {
@@ -4144,6 +4192,11 @@
             "description": "Whether this reader may decide. The owner always may. A reader with full topic access may\ndecide through a decision right assigned to them for this rule, except on a goal change.\nWhen false, show the decision and name who decides, and hide Approve, Decline and Undo.",
             "type": "boolean"
           },
+          "canUndo": {
+            "default": false,
+            "description": "Whether the answer given can still be taken back with `decision.undo`: it is queued or delivered and the asker\nhas not acted on it. Added in 1.15.0.",
+            "type": "boolean"
+          },
           "cardContext": {
             "description": "The short paragraph on the decision card. The full page uses `context`.",
             "type": "string"
@@ -4259,6 +4312,14 @@
               }
             ],
             "description": "Opportunity for this record."
+          },
+          "options": {
+            "default": [],
+            "description": "Every answer this decision can be given by choosing it, the recommended one first. Empty when it is answered\nanother way. Added in 1.15.0.",
+            "items": {
+              "$ref": "#/components/schemas/DecisionOption"
+            },
+            "type": "array"
           },
           "position": {
             "$ref": "#/components/schemas/DecisionPosition",
@@ -14497,7 +14558,7 @@
   "info": {
     "description": "Every cockpit response carries an HTTP Date header giving the hub's clock (the demo clock in the stand-in). Use it to judge undoUntilAt, due times and relative times such as ‘ago’, rather than the client's clock.",
     "title": "Morndo cockpit API",
-    "version": "1.14.0"
+    "version": "1.15.0"
   },
   "openapi": "3.1.1",
   "paths": {

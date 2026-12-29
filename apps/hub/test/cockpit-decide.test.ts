@@ -255,18 +255,12 @@ describe("cockpit decisions from the escalation board", () => {
     expect(memberFeed.invalid).toEqual([]);
   });
 
-  it("undo is refused with words", async () => {
+  it("undo with no answer given is refused with words", async () => {
     const s = await start();
-    const id = await s.idFor(pricing.shortTitle!);
-    const auth = s.started.access.authenticate(s.owner, false);
-    if (!auth) expect.fail("the owner session did not authenticate");
-    const given = await s.started.escalations.answer(auth, pricing.id, { kind: "option", key: "wait" }, "sample-give-answer");
-    expect(given).toMatchObject({ ok: true, item: { status: "answered" } });
-
-    const got = await s.post({ type: "decision.undo", decisionId: id }, "sample-undo");
-    refused(got, "An answer can't be taken back once it is sent.");
-    expect(s.ask(pricing.id)?.decision).toEqual(given.item?.decision);
-    expect(s.sent).toHaveLength(1);
+    const got = await s.post({ type: "decision.undo", decisionId: await s.idFor(pricing.shortTitle!) }, "sample-undo");
+    refused(got, "There is no answer to take back.");
+    expect(s.ask(pricing.id)).toMatchObject({ status: "open", decision: null });
+    expect(s.sent).toEqual([]);
   });
 
   it.each(["decision.approve", "decision.change", "decision.decline"])("%s refuses the version the owner saw after a restatement", async type => {
@@ -365,5 +359,70 @@ describe("cockpit decisions from the escalation board", () => {
     accepted(await s.post({ type: "decision.approve", decisionId: id }, "answer-before-badge-read"));
     expect(await badge(s.owner)).toMatchObject({ badge: true, badgeCount: 1 });
     expect(await badge(member)).toMatchObject({ badge: false, badgeCount: 0 });
+  });
+});
+
+describe("every option is an answer, and an answer can be taken back", () => {
+  it("a decision carries every option, the recommended one first and marked", async () => {
+    const { idFor, detail } = await start();
+    const view = await detail(await idFor("Pricing page launch"));
+    expect(view.options).toEqual([
+      { key: "wait", label: "Wait a day", recommended: true },
+      { key: "ship", label: "Yes, ship it", recommended: false },
+    ]);
+    expect(view.canUndo).toBe(false);
+  });
+
+  it("choosing an option that is not the recommended one sends that option", async () => {
+    const { idFor, post, ask, sent, detail } = await start();
+    const id = await idFor("Pricing page launch");
+    accepted(await post({ type: "decision.choose", decisionId: id, option: "ship" }, "sample-choose-ship"));
+    expect(sent).toEqual([{ lane: MANAGER, text: "[tap ny-pricing] ship (Yes, ship it)" }]);
+    expect(ask("ny-pricing")?.decision?.choice).toEqual({ kind: "option", key: "ship", label: "Yes, ship it" });
+    const view = await detail(id);
+    expect(view).toMatchObject({ state: "answered", canUndo: true });
+  });
+
+  it("an option the ask does not have is refused and nothing is sent", async () => {
+    const { idFor, post, ask, sent } = await start();
+    const id = await idFor("Pricing page launch");
+    refused(await post({ type: "decision.choose", decisionId: id, option: "later" }, "sample-choose-unknown"),
+      "This question has no such option. Read it again.");
+    expect(sent).toEqual([]);
+    expect(ask("ny-pricing")?.status).toBe("open");
+  });
+
+  it("an answer taken back opens the question again, tells the asker, and the same option can be sent again", async () => {
+    const { started, idFor, post, ask, sent, history, advance } = await start();
+    const id = await idFor("Pricing page launch");
+    accepted(await post({ type: "decision.choose", decisionId: id, option: "ship" }, "sample-first"));
+    // The asker's window shows the hub's own tap line. It must not answer the question again after the take-back.
+    history.push({ id: "sample-tap-echo", at: NOW + 1000, author: { kind: "principal" }, kind: "text",
+      text: "[tap ny-pricing] ship (Yes, ship it)" } as Message);
+    advance(5000);
+    started.escalations.poll();
+    accepted(await post({ type: "decision.undo", decisionId: id }, "sample-undo"));
+    expect(sent.at(-1)).toEqual({ lane: MANAGER,
+      text: "[untap ny-pricing] The answer \"ship (Yes, ship it)\" is taken back. Do not act on it; the question is open again. If you already acted on it, say so now." });
+    started.escalations.poll();
+    expect(ask("ny-pricing")).toMatchObject({ status: "open", decision: null });
+    const again = await idFor("Pricing page launch");
+    accepted(await post({ type: "decision.choose", decisionId: again, option: "ship" }, "sample-second"));
+    expect(sent.filter(line => line.text === "[tap ny-pricing] ship (Yes, ship it)")).toHaveLength(2);
+    expect(ask("ny-pricing")?.decision?.choice).toEqual({ kind: "option", key: "ship", label: "Yes, ship it" });
+  });
+
+  it("an answer cannot be taken back once the asker has acted on it", async () => {
+    const items = [{ ...pricing }, colour];
+    const { started, idFor, post, sent, detail, advance } = await start({ items });
+    const id = await idFor("Pricing page launch");
+    accepted(await post({ type: "decision.choose", decisionId: id, option: "ship" }, "sample-choose"));
+    items[0] = { ...pricing, open: false, resolution: "Shipped", closedAt: NOW + 1000 };
+    advance(2000);
+    started.escalations.poll();
+    refused(await post({ type: "decision.undo", decisionId: id }, "sample-late-undo"),
+      "The asker has already acted on this answer, so it can't be taken back.");
+    expect(sent).toHaveLength(1);
+    expect((await detail(id)).canUndo).toBe(false);
   });
 });

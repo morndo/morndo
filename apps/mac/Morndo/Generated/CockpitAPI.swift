@@ -1025,6 +1025,12 @@ extension Cockpit {
         /// Identifier of the associated decision.
         var decisionId: DecisionId
     }
+    struct CommandDecisionChoose: Codable, Hashable, Sendable {
+        /// Identifier of the associated decision.
+        var decisionId: DecisionId
+        /// Key of the option chosen, from the decision's `options`.
+        var option: String
+    }
     struct CommandDecisionChange: Codable, Hashable, Sendable {
         /// Identifier of the associated decision.
         var decisionId: DecisionId
@@ -1276,6 +1282,7 @@ extension Cockpit {
         case decisionApprove(CommandDecisionApprove)
         case decisionDecline(CommandDecisionDecline)
         case decisionUndo(CommandDecisionUndo)
+        case decisionChoose(CommandDecisionChoose)
         case decisionChange(CommandDecisionChange)
         case agentActionUndo(CommandAgentActionUndo)
         case agentActionRedo(CommandAgentActionRedo)
@@ -1327,6 +1334,7 @@ extension Cockpit {
             case "decision.approve": self = .decisionApprove(try CommandDecisionApprove(from: decoder))
             case "decision.decline": self = .decisionDecline(try CommandDecisionDecline(from: decoder))
             case "decision.undo": self = .decisionUndo(try CommandDecisionUndo(from: decoder))
+            case "decision.choose": self = .decisionChoose(try CommandDecisionChoose(from: decoder))
             case "decision.change": self = .decisionChange(try CommandDecisionChange(from: decoder))
             case "agentAction.undo": self = .agentActionUndo(try CommandAgentActionUndo(from: decoder))
             case "agentAction.redo": self = .agentActionRedo(try CommandAgentActionRedo(from: decoder))
@@ -1392,6 +1400,9 @@ extension Cockpit {
                 try value.encode(to: encoder)
             case .decisionUndo(let value):
                 try container.encode("decision.undo", forKey: .tag)
+                try value.encode(to: encoder)
+            case .decisionChoose(let value):
+                try container.encode("decision.choose", forKey: .tag)
                 try value.encode(to: encoder)
             case .decisionChange(let value):
                 try container.encode("decision.change", forKey: .tag)
@@ -1993,6 +2004,16 @@ extension Cockpit {
         static func < (left: DecisionId, right: DecisionId) -> Bool { left.rawValue < right.rawValue }
     }
 
+    /// One answer of a decision, chosen with `decision.choose`.
+    struct DecisionOption: Codable, Hashable, Sendable {
+        /// What `decision.choose` names.
+        var key: String
+        /// The words on the button.
+        var label: String
+        /// Whether the asker recommends this one.
+        var recommended: Bool
+    }
+
     /// Position within the decision queue as seen by this reader.
     struct DecisionPosition: Codable, Hashable, Sendable {
         /// Index for this record.
@@ -2115,6 +2136,9 @@ extension Cockpit {
         /// decide through a decision right assigned to them for this rule, except on a goal change.
         /// When false, show the decision and name who decides, and hide Approve, Decline and Undo.
         var canDecide: Bool
+        /// Whether the answer given can still be taken back with `decision.undo`: it is queued or delivered and the asker
+        /// has not acted on it. Added in 1.15.0.
+        var canUndo: Bool? = nil
         /// The short paragraph on the decision card. The full page uses `context`.
         var cardContext: String
         /// Change request for this record.
@@ -2143,6 +2167,9 @@ extension Cockpit {
         var numbers: [Stat]
         /// Opportunity for this record.
         @Present var opportunity: Scenario?
+        /// Every answer this decision can be given by choosing it, the recommended one first. Empty when it is answered
+        /// another way. Added in 1.15.0.
+        var options: [DecisionOption]? = nil
         /// Position for this record.
         var position: DecisionPosition
         /// Proof for this record.

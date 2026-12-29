@@ -19,7 +19,7 @@ import { COCKPIT_CONTRACT_VERSION, OWNER_ID, briefView, cockpitErrorCode, cockpi
 import { accountViews, watchAccountViews } from "../application/cockpit-views/accounts.ts";
 import { managerActor, memberActor } from "../application/cockpit-views/actors.ts";
 import { eveningCut } from "../application/cockpit-views/brief.ts";
-import { openAskCount, watchDecisions } from "../application/cockpit-views/decisions.ts";
+import { askForDecision, openAskCount, watchDecisions } from "../application/cockpit-views/decisions.ts";
 import { membersView } from "../application/cockpit-views/members.ts";
 import { draftsView } from "../application/cockpit-views/lists.ts";
 import { laneLead } from "../application/cockpit-views/lane.ts";
@@ -1743,6 +1743,15 @@ export function startHttp(p: {
   const comments = new CockpitComments({
     store: p.store, now: clock, author: principal,
     anchorsReady: () => observation.completeLook,
+    currentPage: page => {
+      if (page.kind !== "decision") return page;
+      const found = askForDecision(escalations.board().items, page.id);
+      return found ? { ...page, id: page.id.replace(/--v[0-9a-f]+$/, `--${found.ask.version}`) } : page;
+    },
+    openDecision: (page, target) => {
+      const id = page.kind === "decision" ? page.id : target.kind !== "section" && target.item.kind === "decision" ? target.item.id : null;
+      return id !== null && askForDecision(escalations.board().items, id)?.ask.status === "open";
+    },
     page: page => redactFeed(commentPage(page)) as CommentPageView | undefined,
     // The lane an item sits on gets its comment, whoever leads the lane; the Manager only when no lane works on it.
     recipient: (page, target, override) => {

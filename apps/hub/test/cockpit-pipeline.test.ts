@@ -130,7 +130,7 @@ describe("the command pipeline answers what it did", () => {
   it("a command the hub does not carry out yet is 400 naming its type, and nothing changes", async () => {
     const s = await start();
     const before = footprint(s);
-    const decisions = new Set(["decision.approve", "decision.decline", "decision.change", "decision.undo"]);
+    const decisions = new Set(["decision.approve", "decision.choose", "decision.decline", "decision.change", "decision.undo"]);
     const later = Object.entries(COMMAND_BODIES).filter(([type]) => !CARRIED_OUT.has(type) && !decisions.has(type));
     expect(later.map(([type]) => type)).toContain("message.send");
     for (const [type, body] of later) {

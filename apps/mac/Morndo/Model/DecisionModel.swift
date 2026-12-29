@@ -36,6 +36,7 @@ final class DecisionModel {
     enum Action: Hashable, Sendable { case approve, decline, change, undo }
 
     let id: Cockpit.DecisionId
+    let questions: DecisionQuestionsModel
     private let hub: any Hub
     private(set) var view: Cockpit.DecisionView?
     private var readFailure: String?
@@ -46,13 +47,16 @@ final class DecisionModel {
     init(hub: any Hub, id: Cockpit.DecisionId) {
         self.hub = hub
         self.id = id
+        questions = DecisionQuestionsModel(hub: hub, id: id, title: "")
     }
 
     var page: Page { .decision(id) }
 
     func load() async {
         do {
-            view = try await hub.read(Cockpit.DecisionView.self, "/decisions/\(id)")
+            let loaded = try await hub.read(Cockpit.DecisionView.self, "/decisions/\(id)")
+            view = loaded
+            questions.title = loaded.title
             readFailure = nil
         } catch {
             if (error as? HubFailure)?.isNotFound == true { view = nil }
@@ -136,16 +140,37 @@ final class DecisionModel {
         part.trimmingCharacters(in: .whitespaces).wholeMatch(of: /#\d+/) != nil || part.firstMatch(of: /\+\d+\s*[\x{2212}-]\d+/) != nil
     }
 
-    /// The buttons the page shows: none for a reader who may not decide; Undo once it is settled.
+    var options: [Cockpit.DecisionOption] {
+        guard let view, view.state == .open, view.canDecide else { return [] }
+        return view.options ?? []
+    }
+
+    var showsBar: Bool {
+        switch view?.state {
+        case .open, .approved, .declined: return true
+        case .answered: return actions.contains(.undo)
+        default: return false
+        }
+    }
+
+    var showsQuestions: Bool { view?.state == .open || view?.state == .answered }
+
     var actions: [Action] {
-        guard let view, view.canDecide else { return [] }
+        guard let view else { return [] }
+        if view.state == .answered { return view.canUndo == true ? [.undo] : [] }
+        guard view.canDecide else { return [] }
         switch view.state {
         case .open:
-            if approveLabel.isEmpty { return [.change] }
+            if !options.isEmpty || approveLabel.isEmpty { return [.change] }
             return view.topicId == "owner-asks" ? [.approve, .change] : [.approve, .decline, .change]
         case .approved, .declined: return [.undo]
         default: return []
         }
+    }
+
+    func choose(_ option: Cockpit.DecisionOption) async {
+        guard options.contains(where: { $0.key == option.key }) else { return }
+        await run(.decisionChoose(.init(decisionId: id, option: option.key)))
     }
 
     func approve() async { await run(.decisionApprove(.init(decisionId: id))) }

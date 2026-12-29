@@ -255,6 +255,17 @@ export type Command =
        */
       decisionId: string;
       /**
+       * Key of the option chosen, from the decision's `options`.
+       */
+      option: string;
+      type: "decision.choose";
+    }
+  | {
+      /**
+       * Identifier of a decision.
+       */
+      decisionId: string;
+      /**
        * Text shown to the reader.
        */
       text: string;
@@ -5182,6 +5193,26 @@ export interface Target6 {
     | "settings";
 }
 /**
+ * One answer of a decision, chosen with `decision.choose`.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "DecisionOption".
+ */
+export interface DecisionOption {
+  /**
+   * What `decision.choose` names.
+   */
+  key: string;
+  /**
+   * The words on the button.
+   */
+  label: string;
+  /**
+   * Whether the asker recommends this one.
+   */
+  recommended: boolean;
+}
+/**
  * Position within the decision queue as seen by this reader.
  *
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
@@ -5547,6 +5578,11 @@ export interface DecisionView {
    */
   canDecide: boolean;
   /**
+   * Whether the answer given can still be taken back with `decision.undo`: it is queued or delivered and the asker
+   * has not acted on it. Added in 1.15.0.
+   */
+  canUndo?: boolean;
+  /**
    * The short paragraph on the decision card. The full page uses `context`.
    */
   cardContext: string;
@@ -5606,6 +5642,11 @@ export interface DecisionView {
    * Opportunity for this record.
    */
   opportunity: Scenario | null;
+  /**
+   * Every answer this decision can be given by choosing it, the recommended one first. Empty when it is answered
+   * another way. Added in 1.15.0.
+   */
+  options?: DecisionOption[];
   position: DecisionPosition1;
   /**
    * Proof for this record.

@@ -216,6 +216,26 @@ pub struct DecisionView {
     pub if_no_answer: Present<String>,
     /// Position for this record.
     pub position: DecisionPosition,
+    /// Every answer this decision can be given by choosing it, the recommended one first. Empty when it is answered
+    /// another way. Added in 1.15.0.
+    #[serde(default)]
+    pub options: Vec<DecisionOption>,
+    /// Whether the answer given can still be taken back with `decision.undo`: it is queued or delivered and the asker
+    /// has not acted on it. Added in 1.15.0.
+    #[serde(default)]
+    pub can_undo: bool,
+}
+
+/// One answer of a decision, chosen with `decision.choose`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DecisionOption {
+    /// What `decision.choose` names.
+    pub key: String,
+    /// The words on the button.
+    pub label: String,
+    /// Whether the asker recommends this one.
+    pub recommended: bool,
 }
 
 /// Which side of the forecast the chart describes.

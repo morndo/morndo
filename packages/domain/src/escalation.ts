@@ -105,6 +105,7 @@ export type Escalation = Ask & {
   resolution: string | null;            // how the asker settled it, in its words
   settledAt: number | null;
   askedAgain: boolean;                  // asked again after an earlier answer
+  takeBacks?: number;                   // E15: how many answers to it were taken back; part of its asking (askIdentity)
 };
 
 export type AnswerRefusal =
@@ -140,9 +141,29 @@ export function askVersion(a: Pick<Ask, "askedAt" | "messageId" | "title" | "con
   return `v${h.toString(16).padStart(8, "0")}${s.length.toString(16)}`;
 }
 
-// Which asking of an Ask an answer was given for: the message that asked it or, with none, when it was asked. Every
-// answer key carries it (the hub's answerKey), so an answer typed for one asking is never taken for the next (E11).
-export const askIdentity = (a: { messageId: string | null; askedAt: number }) => a.messageId ?? `t${a.askedAt}`;
+// Which asking of an Ask an answer was given for: the message that asked it or, with none, when it was asked, and how
+// many answers to it were taken back since (E15). Every answer key carries it (the hub's answerKey), so an answer typed
+// for one asking is never taken for the next (E11), and the same choice given again after a take-back is typed again.
+export const askIdentity = (a: { messageId: string | null; askedAt: number; takeBacks?: number | undefined }) =>
+  `${a.messageId ?? `t${a.askedAt}`}${a.takeBacks ? `+u${a.takeBacks}` : ""}`;
+
+// E15: what the open question says when the line telling the asker of a take-back was given up.
+export const TAKE_BACK_NOT_TOLD = "The asker was not told that you took your answer back. Tell them yourself.";
+
+export type TakeBackRefusal = "unknown" | "acted" | "no_answer" | "not_reversible" | "uncertain" | "cant_check";
+
+// E15: why an answer can't be taken back, or null if it can. Only an answer this hub sent to the manager, still on its
+// way or delivered, and not yet acted on: what was answered at the asker's end, on a screen, or to a worker stays.
+export function takeBackRefusal(e: Escalation | undefined): TakeBackRefusal | null {
+  if (!e) return "unknown";
+  const d = e.decision;
+  if (e.status === "settled" || e.status === "expired") return d ? "acted" : "no_answer";
+  if (!d || e.status !== "answered" || d.via === "elsewhere" || d.endpointId === null) return "no_answer";
+  if (e.asker.kind !== "manager" || e.answerBy === "screen") return "not_reversible";
+  if (d.delivery?.state === "uncertain") return "uncertain";
+  if (e.source === "unreadable") return "cant_check";
+  return null;
+}
 
 // Why a Decision can't be taken now, or null if it can (E8, E10, E11). The choice itself is checked in `check`.
 export function refusal(e: Escalation | undefined, now: number): AnswerRefusal | null {
@@ -179,10 +200,32 @@ export function compareEscalations(a: Escalation, b: Escalation): number {
 export class Escalations {
   #items = new Map<EscalationId, Escalation>();
   #restored = new Map<EscalationId, Decision>();
+  #takeBacks = new Map<EscalationId, number>();
 
   // Decisions this endpoint took before a restart. Applied when their ask is sighted and wasn't asked again since.
   restore(decisions: { id: EscalationId; decision: Decision }[]) {
     for (const d of decisions) this.#restored.set(d.id, d.decision);
+  }
+
+  restoreTakeBacks(counts: { id: EscalationId; count: number }[]) {
+    for (const c of counts) this.#takeBacks.set(c.id, c.count);
+  }
+  takeBacks(id: string): number { return this.#takeBacks.get(id as EscalationId) ?? 0; }
+
+  // E15: the answer `expected` is taken back. The ask is open again, unless it holds another answer or was closed
+  // meanwhile; either way the asking moves on, so nothing typed for the answer taken back counts for the next one.
+  takeBack(id: string, expected: Decision): void {
+    const key = id as EscalationId;
+    const count = this.takeBacks(id) + 1;
+    this.#takeBacks.set(key, count);
+    this.#restored.delete(key);
+    const e = this.#items.get(key);
+    if (!e) return;
+    e.takeBacks = count;
+    if (!sameDecision(e.decision, expected)) return;
+    e.decision = null;
+    e.askedAgain = false;
+    if (e.status === "answered") e.status = "open";
   }
 
   get(id: string): Escalation | undefined { return this.#items.get(id as EscalationId); }
@@ -235,6 +278,8 @@ export class Escalations {
           : s.ask.messageId === null || restored.at >= s.ask.askedAt;
         if (stillAnswers) e.decision = restored;
       }
+      const takenBack = this.takeBacks(e.id);
+      if (takenBack) e.takeBacks = takenBack;
       this.#items.set(e.id, e);
     } else {
       e = known;

@@ -13,7 +13,9 @@ import Testing
     }
 
     @Test func aDecisionPageHasItsFiveSectionsAndItsOwnApproveLabel() async {
-        let model = DecisionModel(hub: MockHub.gtm(), id: "d1")
+        let hub = MockHub.gtm()
+        hub.reply(Path.decision("d1"), fixture: "decision-d1") { $0["options"] = nil }
+        let model = DecisionModel(hub: hub, id: "d1")
         await model.load()
         #expect(model.title == "Move \u{20AC}1,200 a week from LinkedIn to Google Search")
         #expect(model.approveLabel == "Approve the shift")
