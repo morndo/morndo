@@ -371,6 +371,8 @@ type Queued = { seq: number; event: Record<string, unknown>; at: string | undefi
 type LiveSub = {
   subId: string; sessionId: string; credit: number; lastSent: number; active: boolean; queue: Queued[]; queuedBytes: number;
   replaying: boolean; replayReady: boolean; replayUntil: number;
+  // The daemon has not said yet where this subscription starts: its events wait in the queue.
+  opening: boolean;
 };
 
 export type SessionDaemonOptions = {
@@ -684,6 +686,7 @@ export class SessionDaemon {
       const sub: LiveSub = {
         subId: msg.subId, sessionId: msg.sessionId, credit: msg.credit, lastSent: (msg.fromSeq ?? 1) - 1, active: true, queue: [], queuedBytes: 0,
         replaying: msg.fromSeq !== undefined, replayReady: msg.fromSeq === undefined, replayUntil: 0,
+        opening: true,
       };
       this.#subs.set(msg.subId, sub);
       // The fleet connection that asked may end while the daemon is asked: then nothing more is sent for it.
@@ -709,6 +712,9 @@ export class SessionDaemon {
           if (typeof snap?.session?.pendingActions === "number") this.#requests.set(msg.sessionId, snap.session.pendingActions);
           this.#emit({ v: 1, t: "ev.session.snapshot", subId: msg.subId, snapshot: result.snapshot ?? {} });
         }
+        // Events read in the same chunk as the answer came before this line: they go on from the start it named.
+        sub.opening = false;
+        this.#flush(sub);
       } catch (e) {
         if (!current()) return;
         const gone = e instanceof DaemonError && e.kind === "rpc" && e.rpcCode === UNKNOWN_SESSION;
@@ -1133,7 +1139,7 @@ export class SessionDaemon {
     const at = typeof params.at === "string" && params.at.length <= 64 && SESSION_EVENT_AT.test(params.at) ? params.at : undefined;
     if (!this.#replay(sessionId, seq)) this.#lane(sessionId, seq, event);
     for (const sub of this.#subs.values()) {
-      if (sub.sessionId !== sessionId || !sub.active || seq <= sub.lastSent) continue;
+      if (sub.sessionId !== sessionId || !sub.active || (!sub.opening && seq <= sub.lastSent)) continue;
       const bytes = Buffer.byteLength(JSON.stringify(event));
       if (sub.queue.length >= 2000 || sub.queuedBytes + bytes > LIMITS.eventsBufferBytes) {
         sub.queue = [];
@@ -1149,6 +1155,7 @@ export class SessionDaemon {
   }
 
   #flush(sub: LiveSub): void {
+    if (sub.opening) return;
     sub.queue.sort((a, b) => a.seq - b.seq);
     while (sub.credit > 0 && sub.queue.length > 0) {
       const next = sub.queue[0];
