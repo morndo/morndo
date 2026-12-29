@@ -30,24 +30,45 @@ const clock = () => Date.now();
 function conversation(files?: NonNullable<ConstructorParameters<typeof ObservationService>[3]>["files"]) {
   let bytes = Buffer.alloc(0);
   let count = 0;
+  let reads = 0;
+  let sizes = 0;
+  let lookups = 0;
+  let unavailable = false;
+  let nextRead: Promise<void> | undefined;
+  let sessionId = "orchard-session";
   return {
+    reads: () => reads,
+    sizes: () => sizes,
+    lookups: () => lookups,
+    failReads: (flag: boolean) => { unavailable = flag; },
+    blockNextRead: (gate: Promise<void>) => { nextRead = gate; },
+    rebuild() { bytes = Buffer.alloc(0); },
+    newSession() { bytes = Buffer.alloc(0); sessionId = "spruce-session"; },
     add(type: "user" | "assistant", words: string, extra: Record<string, unknown> = {}) {
       const content = type === "assistant" ? [{ type: "text", text: words }] : words;
       const line = { uuid: `line-${++count}`, type, timestamp: new Date(clock() + count).toISOString(), message: { content }, ...extra };
       bytes = Buffer.concat([bytes, Buffer.from(JSON.stringify(line) + "\n")]);
       return line.uuid;
     },
-    observe(machineTags: ReadonlySet<string> = new Set()) {
+    observe(machineTags: ReadonlySet<string> = new Set(), now = clock) {
       return new ObservationService({
         listWorkers: async () => [{ id: pane, name: "manager", location: "Orchard", node: "spruce", offline: false }],
         captureMany: async () => new Map([[pane, "❯ "]]),
-      }, 60_000, clock, {
+      }, 60_000, now, {
         machineTags, ...(files ? { files } : {}),
-        sessions: { byPane: async () => new Map([[pane, { sessionId: "orchard-session", name: null, pane, cwd: "/example/orchard", version: null, pid: 24, status: null }]]) },
+        sessions: { byPane: async () => new Map([[pane, { sessionId, name: null, pane, cwd: "/example/orchard", version: null, pid: 24, status: null }]]) },
         transcripts: {
-          size: async () => bytes.length,
-          read: async (_id, offset, max) => ({ bytes: bytes.subarray(offset, offset + max), eof: offset + max >= bytes.length }),
+          size: async () => { sizes++; return bytes.length; },
+          read: async (_id, offset, max) => {
+            reads++;
+            const gate = nextRead;
+            nextRead = undefined;
+            await gate;
+            if (unavailable) throw new Error("The orchard transcript is temporarily unavailable.");
+            return { bytes: bytes.subarray(offset, offset + max), eof: offset + max >= bytes.length };
+          },
           locate: async (_id, needle) => {
+            lookups++;
             const at = bytes.indexOf(needle);
             return at < 0 ? null : bytes.lastIndexOf(10, at) + 1;
           },
@@ -391,4 +412,94 @@ it("general points to a session Manager and the session relay keeps receipt mark
     { kind: "user", text: `Check the gate. ⟨m:${"1".repeat(32)}⟩` },
   ] } } });
   expect(result).toEqual({ result: { mode: "snapshot", snapshot: { items: [{ kind: "user", text: "Check the gate." }] } } });
+});
+
+function addTools(log: ReturnType<typeof conversation>, prefix: string, count: number) {
+  for (let i = 0; i < count; i++) log.add("assistant", "", { message: { content: [
+    { type: "tool_use", id: `${prefix}-${i}`, name: "Bash", input: {} },
+  ] } });
+}
+
+it("newest pages reuse backfill and retain messages as the live window moves", async () => {
+  let now = clock();
+  const log = conversation();
+  log.add("user", "Check the orchard.");
+  log.add("assistant", "The gate is ready.");
+  addTools(log, "orchard-tool", 600);
+  const observation = log.observe(new Set(), () => now);
+  const who = await start(observation);
+  const before = log.sizes();
+  const first = await thread(who);
+  expect(first.messages.map(row => row.text)).toEqual(["Check the orchard.", "The gate is ready.", "600 notes between agents"]);
+  expect(log.sizes() - before).toBe(1);
+  for (let i = 0; i < 20; i++) {
+    addTools(log, `spruce-tool-${i}`, 1);
+    await observation.poll();
+    const counts = [log.reads(), log.lookups()];
+    const manager = await thread(who);
+    const general = await thread(who, "general");
+    expect([log.reads(), log.lookups()]).toEqual(counts);
+    expect(manager.messages.map(row => row.text)).toEqual(["Check the orchard.", "The gate is ready.", `${601 + i} notes between agents`]);
+    expect(general.messages).toEqual(manager.messages);
+  }
+  const short = await thread(who, "manager", "?limit=1");
+  expect(short.nextCursor).toBeTruthy();
+  const earlier = await thread(who, "manager", `?cursor=${encodeURIComponent(short.nextCursor!)}`);
+  expect(earlier.messages.map(row => row.text)).toEqual(["Check the orchard."]);
+
+  log.newSession();
+  log.add("assistant", "The spruce path is open.");
+  addTools(log, "spruce-tool", 600);
+  now += 11_000;
+  await observation.poll();
+  const next = await thread(who);
+  expect(next.messages.map(row => row.text)).toEqual(["The spruce path is open.", "600 notes between agents"]);
+  log.rebuild();
+  log.add("assistant", "The spruce path was checked again.");
+  await observation.poll();
+  expect((await thread(who)).messages.map(row => row.text)).toEqual(["The spruce path was checked again."]);
+});
+
+it("simultaneous newest pages share a single transcript backfill", async () => {
+  const log = conversation();
+  log.add("assistant", "The orchard is ready.");
+  addTools(log, "orchard-tool", 600);
+  const who = await start(log.observe());
+  let release: (() => void) | undefined;
+  log.blockNextRead(new Promise<void>(resolve => { release = resolve; }));
+  const counts = [log.reads(), log.sizes()];
+  const manager = thread(who);
+  const general = thread(who, "general");
+  const together = Promise.all([manager, general]);
+  try {
+    await expect.poll(log.reads).toBeGreaterThan(counts[0]!);
+    // Leave the first read blocked while the other HTTP request joins it.
+    await new Promise(resolve => setTimeout(resolve, 50));
+  } finally { release?.(); }
+  const [a, b] = await together;
+  expect(a.messages).toEqual(b.messages);
+  expect(log.sizes()).toBe(counts[1]! + 1);
+  const after = log.reads();
+  await thread(who);
+  expect(log.reads()).toBe(after);
+});
+
+it("failed backfill is retried only after the cooldown", async () => {
+  let now = clock();
+  const log = conversation();
+  log.add("assistant", "The orchard is ready.");
+  addTools(log, "orchard-tool", 600);
+  const who = await start(log.observe(new Set(), () => now));
+  log.failReads(true);
+  const before = log.reads();
+  const first = await thread(who);
+  expect(first.nextCursor).toBeTruthy();
+  expect(log.reads()).toBe(before + 1);
+  now += 29_999;
+  await thread(who, "general");
+  expect(log.reads()).toBe(before + 1);
+  now++;
+  log.failReads(false);
+  expect((await thread(who)).messages[0]?.text).toBe("The orchard is ready.");
+  expect(log.reads()).toBeGreaterThan(before + 1);
 });
