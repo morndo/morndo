@@ -521,7 +521,7 @@ describe("shared Later", () => {
     const s = await start({ items: [card] });
     const id = await s.idFor(card.shortTitle!);
     const manager = { kind: "manager" as const, name: "sample-manager", token: "sample-agent" };
-    const made = s.started.board.create({ title: "Print mock covers" }, manager);
+    const made = s.started.board.create({ title: "Print mock covers", assignee: "sample-worker" }, manager);
     expect(made.ok).toBe(true);
     expect(s.started.board.act("T-1", {
       action: "move", to: "blocked", reason: "Wait for the owner", waits: [card.id],

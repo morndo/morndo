@@ -312,7 +312,7 @@ it("recomputes a declined decision and requires the explicit decision right", as
     const lane = await read<LaneView>(url, "/lanes/halden-offer");
     expect(lane).toMatchObject({ stateWord: "Declined", next: null, yours: null });
     const sidebar = await read<SidebarView>(url, "/sidebar");
-    expect(sidebar.pins.find(pin => pin.id === "t-decide")?.badgeCount).toBe(3);
+    expect(sidebar.pins.find(pin => pin.id === "t-decide")?.badgeCount).toBe(4);
     expect(sidebar.groups.flatMap(group => group.lanes).find(item => item.id === lane.id)?.stateWord).toBe("Declined");
     expect((await read<{ summary: string }>(url, "/manager")).summary).not.toBe(earlier.summary);
     await act(url, { type: "decision.undo", ...decision }, delegate);

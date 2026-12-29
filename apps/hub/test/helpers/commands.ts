@@ -9,6 +9,8 @@ export const COMMAND_BODIES: Record<string, unknown> = {
   "comment.resolve": { type: "comment.resolve", commentId: "comment-1" },
   "comment.reopen": { type: "comment.reopen", commentId: "comment-1" },
   "decision.approve": { type: "decision.approve", decisionId: "decision-1" },
+  "decision.later": { type: "decision.later", decisionId: "sample-ask--v1", choice: { kind: "hour" } },
+  "decision.bringBack": { type: "decision.bringBack", decisionId: "sample-ask--v1" },
   "decision.choose": { type: "decision.choose", decisionId: "decision-1", option: "ship" },
   "decision.decline": { type: "decision.decline", decisionId: "decision-1" },
   "decision.undo": { type: "decision.undo", decisionId: "decision-1" },
@@ -69,6 +71,7 @@ export const CARRIED_OUT = new Set([
   "access.set", "access.invite", "access.revoke", "access.accept",
   "account.signIn.start", "account.signIn.code", "account.signIn.cancel",
   "account.apiKey.transport", "account.apiKey.transfer",
+  "decision.later", "decision.bringBack",
 ]);
 // A reader's own view state: a valid session is enough for these, no fresh passkey (H5).
 export const VIEW_STATE = ["prefs.set", "pin.add", "pin.remove", "pin.move", "recent.visit", "topic.seen", "since.edit", "module.switch"] as const;

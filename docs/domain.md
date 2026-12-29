@@ -106,7 +106,7 @@ A Decision is a Command under Access (AC7). It is recorded only after the asker 
 **Decision or task, and the short form (2026-10-04, ADR-0009).**
 - **Decision or task:** the manager's list decides by its kind. `tap` is a decision; `time` is a task, an Ask for his time or hands, never "decided". A button message alone asks a decision.
 - **The short form:** an Ask may carry the asker's own short form: `shortTitle` (a few words), `summary` (one sentence), `minutes`, `link` (http(s) only) and `details`. The list's own `options` make it answerable by a tap, under E9 like any option.
-- **A task's Done** is an answer in words ("Done") under E8 to E12. Its Later is this device's memory only (C6).
+- **A task's Done** is an answer in the task's words ("Done" when it has none) under E8 to E12. Cockpit Later is shared owner view state (C6).
 
 ### Decision briefs: the case for one decision
 
@@ -326,12 +326,12 @@ Added 2026-10-04 by [ADR-0009](adr/0009-phone-catch-up-and-horizon.md); code in 
 
 | # | Invariant |
 |---|---|
-| C1 | Every open Ask that waits for his call has a card, whatever he read or muted. It leaves the stack only by being answered, settled or expired; "later" takes it out of one run only. A decision card is never marked read. A Secret request is an Ask: its card is the insert-secret card ([ADR-0022](adr/0022-secret-requests.md)). |
+| C1 | Every open Ask that waits for his call has a card, whatever he read or muted. It leaves the stack by being answered, settled or expired. Catch-up Later skips one run. Cockpit Later moves an open card into its shared Later group and leaves it answerable. A decision card is never marked read. A Secret request is an Ask: its card is the insert-secret card ([ADR-0022](adr/0022-secret-requests.md)). |
 | C2 | A Conversation has an update card when it isn't muted and has a message after its Read mark. Two panes with one name share one card, as they share one Read mark (O7). |
 | C3 | Decisions come first: blocking, then the earliest due or default time, then the oldest. Then updates: needs you, then "says done", then the most recent. Cards that join during a run take their place among those still to come; the card on top and the ones passed don't move. |
 | C4 | A muted Conversation gets no card; its unread messages are only counted, so the end of the run can say how many were skipped. An Ask from it still has its card (as in N2). Amended by ADR-0011: on the phone's decisions-only run no lane's updates are shown, so nothing is counted as skipped and the end shows no "muted, skipped". |
 | C5 | An update card shows what came after the Read mark: the newest messages and the whole of it in counts. "Mark as read" moves the mark to the last message shown, never further. "Says done" is the worker's own word (its last answer led with STATUS: DONE), never a Verdict (V1). |
-| C6 | Catch-up grants and starts nothing, as O8 and N5: marking read, keeping unread, later and last caught up never answer, settle or delay an Ask and start no timer. Keeping unread and later stay on the Endpoint. An answer from a card is a Decision under E8 to E11 and AC7, sent only after a 5-second window in which Undo sends nothing; offline it is refused, not queued. A card that carries a value (an insert-secret card, ADR-0022) has no such window and keeps nothing on the Endpoint: Store sends at once, after its fresh check (SR5), and the value is cleared. A reply from a card is a Command in the Outbox (S4 to S8). |
+| C6 | Catch-up grants and starts nothing, as O8 and N5: marking read, keeping unread, later and last caught up never answer, settle or delay an Ask and start no timer. Keeping unread and Catch-up Later stay on the Endpoint. Cockpit Later has its own return time and ends when brought back, restated, answered, settled, expired or due to return. It sends nothing to the asker and changes neither delivery nor any Ask clock. An answer from a card is a Decision under E8 to E11 and AC7, sent only after a 5-second window in which Undo sends nothing; offline it is refused, not queued. A card that carries a value (an insert-secret card, ADR-0022) has no such window and keeps nothing on the Endpoint: Store sends at once, after its fresh check (SR5), and the value is cleared. A reply from a card is a Command in the Outbox (S4 to S8). |
 | C7 | Last caught up only moves forward and is clamped to the hub's clock, as a Read mark (O7). Nothing is decided from it. |
 
 Events: none in the audit. Last caught up is a preference kept as its current state and told to every device; its history is not kept.

@@ -32,6 +32,8 @@ import type { SignInService } from "./signin-service.ts";
 import type { TopicAccess } from "./topic-access.ts";
 import type { EscalationService } from "./escalation-service.ts";
 import { memberActor } from "./cockpit-views/actors.ts";
+import { laterEvents } from "@morndo/cockpit-api";
+import type { DecisionLater } from "./decision-later.ts";
 import { askForDecision, recommendedOption } from "./cockpit-views/decisions.ts";
 import { cockpitLaneId, cockpitProblem, leadForEngine, owner, OWNER_ID, timeZoneOf } from "./cockpit.ts";
 import type { CockpitFeed, NewEvent } from "./cockpit-feed.ts";
@@ -53,7 +55,7 @@ const updateHold = (): Answer => ({
 
 // A reader's own view state: a valid session is enough, no fresh passkey (H5). So is accepting one's own invitation: the passkey
 // that paired the device is the person's, and a pairing carries no step-up credit (AC12) for the invitee to have.
-const VIEW_STATE = new Set(["prefs.set", "pin.add", "pin.remove", "pin.move", "recent.visit", "topic.seen", "since.edit", "module.switch", "access.accept"]);
+const VIEW_STATE = new Set(["prefs.set", "pin.add", "pin.remove", "pin.move", "recent.visit", "topic.seen", "since.edit", "module.switch", "access.accept", "decision.later", "decision.bringBack"]);
 // Topic access (S9): the owner's four commands, and the invitee's one.
 const ACCESS_COMMANDS = new Set(["access.set", "access.invite", "access.revoke", "access.accept"]);
 // The fleet's lane commands. Sign-in, comments, topic access and a reader's own state have their own effects below.
@@ -61,6 +63,8 @@ const SESSION_COMMANDS = new Set(["lane.file", "lane.act", "lane.undoFile"]);
 const DECISION_COMMANDS = new Set(["decision.approve", "decision.choose", "decision.decline", "decision.change", "decision.undo"]);
 type DecisionCommand = Extract<Command, { type: "decision.approve" | "decision.choose" | "decision.decline" | "decision.change" | "decision.undo" }>;
 const isDecisionCommand = (command: Command): command is DecisionCommand => DECISION_COMMANDS.has(command.type);
+type LaterCommand = Extract<Command, { type: "decision.later" | "decision.bringBack" }>;
+const STALE_DECISION = "That question changed. Read it again.";
 const SWEEP_EVERY_MS = 60_000;
 
 const problem = (status: number, code: ErrorCode, detail: string, errors: FieldError[] = []): Answer => ({ status, body: { ...cockpitProblem(status, code, detail), errors } });
@@ -118,7 +122,8 @@ export type CockpitCommandsOptions = {
   now: () => number;
   /** Null when the hub has no fleet: a lane command is then refused as having no session host. */
   sessions: SessionCommands | null;
-  escalations?: Pick<EscalationService, "board" | "answer" | "takeBack">;
+  escalations?: Pick<EscalationService, "board" | "answer" | "takeBack"> & Partial<Pick<EscalationService, "poll">>;
+  decisionLater?: DecisionLater;
   signin?: SignInService | null;
   /** Null when the hub has no fleet: an API-key command is then reported as not having reached a node. */
   apiKeys?: ApiKeyFleet | null;
@@ -198,6 +203,13 @@ export class CockpitCommands {
     const apiKey = isApiKeyCommand(command);
     const decision = isDecisionCommand(command);
     const escalations = this.#o.escalations;
+    if ((command.type === "decision.later" || command.type === "decision.bringBack") && escalations && this.#o.decisionLater) {
+      const later = this.#o.decisionLater;
+      const result = await this.#localEffect(caller, body, key, true,
+        () => this.#later(escalations, later, command), () => escalations.poll?.());
+      if (result.status === 200) later.arm();
+      return result;
+    }
     if (signIn && caller.person !== OWNER_ID) return problem(403, "forbidden", "Only the owner can sign in a CLI account.");
     if (apiKey && caller.person !== OWNER_ID) return problem(403, "forbidden", API_KEY_OWNER);
     if (!signIn && !apiKey && !(decision && escalations) && !comment && !own && !access && type !== "lane.move" && type !== "topic.seen" && !SESSION_COMMANDS.has(type)) return problem(400, "badRequest", `The hub does not carry out ${type} yet.`);
@@ -258,7 +270,7 @@ export class CockpitCommands {
     const person = caller.person;
     const reader = this.rights.reader(person);
     if (!reader) return problem(403, "forbidden", "This person is no longer in the workspace.");
-    if (DECISION_COMMANDS.has(type) && reader.kind !== "owner") return problem(404, "notFound", "No decision with that id.");
+    if ((DECISION_COMMANDS.has(type) || type === "decision.later" || type === "decision.bringBack") && reader.kind !== "owner") return problem(404, "notFound", "No decision with that id.");
     const role: TopicRole = reader.kind === "owner" ? "owner" : "none";
     const answer = (verdict: RightsVerdict, what: "topic" | "lane"): Answer | null => {
       if (verdict === "full" || verdict === "own") return null;
@@ -329,7 +341,7 @@ export class CockpitCommands {
   // Local writes and the key's answer share a transaction. The frames go out after commit, with the caller-only
   // audience for view state, including topic.seen (H5).
   async #localEffect(
-    caller: Caller, body: Record<string, unknown>, key: string | null, onlyCaller: boolean, effect: () => LocalEffect,
+    caller: Caller, body: Record<string, unknown>, key: string | null, onlyCaller: boolean, effect: () => LocalEffect, refresh?: () => void,
   ): Promise<Answer> {
     if (key !== null && key !== "") {
       const running = this.#running.get(`${caller.person}\u0000${key}`);
@@ -339,6 +351,7 @@ export class CockpitCommands {
     }
     const refusal = this.#rights(caller, String(body.type), body);
     if (refusal) return refusal;
+    refresh?.();
     // The frames are numbered inside the transaction and sent after it commits: a command that fails (the effect, the
     // sealing of the answer, the commit) sends nothing and uses no sequence number. The answer lists the frames it sent.
     const staged: { frames: Staged | null } = { frames: null };
@@ -445,11 +458,27 @@ export class CockpitCommands {
     } finally { end(); }
   }
 
+  #later(escalations: NonNullable<CockpitCommandsOptions["escalations"]>, later: DecisionLater, command: LaterCommand): LocalEffect {
+    const found = askForDecision(escalations.board().items, command.decisionId);
+    if (!found) return { ok: false, status: 404, code: "notFound", detail: "No decision with that id." };
+    if (found.seen !== found.ask.version) return { ok: false, status: 409, code: "conflict", detail: STALE_DECISION };
+    if (found.ask.status !== "open" || found.ask.decision !== null || (found.ask.answerable !== null && found.ask.answerable !== "on_screen")) {
+      return { ok: false, status: 409, code: "conflict", detail: "This decision is no longer open." };
+    }
+    if (command.type === "decision.bringBack") {
+      return { ok: true, events: laterEvents(later.remove(found.ask.id) ? [command.decisionId] : []) };
+    }
+    if (!later.set(found.ask, command.choice)) {
+      return { ok: false, status: 409, code: "conflict", detail: "That time is no longer available." };
+    }
+    return { ok: true, events: laterEvents([command.decisionId]) };
+  }
+
   async #decide(caller: Caller, escalations: NonNullable<CockpitCommandsOptions["escalations"]>, command: DecisionCommand, body: Record<string, unknown>, key: string | null): Promise<Answer> {
     const found = askForDecision(escalations.board().items, command.decisionId);
     if (!found) return problem(404, "notFound", "No decision with that id.");
     const { ask, seen } = found;
-    const changed = () => problem(409, "conflict", "That question changed. Read it again.");
+    const changed = () => problem(409, "conflict", STALE_DECISION);
     if (seen !== ask.version) return changed();
     if (command.type === "decision.undo") return this.#takeBack(caller, escalations, ask.id, seen, command, body, key);
     if (command.type === "decision.decline") return problem(409, "conflict", "Answer it with Approve or in your own words.");

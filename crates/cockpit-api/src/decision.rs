@@ -20,6 +20,55 @@ pub enum DecisionState {
     Unknown,
 }
 
+/// What the owner is being asked for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(extend("$comment" = "cockpit-reader:enum"))]
+pub enum DecisionNeed {
+    #[default]
+    Decision,
+    Task,
+    #[serde(other)]
+    #[schemars(skip)]
+    Unknown,
+}
+
+impl DecisionNeed {
+    pub(crate) fn is_decision(&self) -> bool {
+        matches!(self, Self::Decision)
+    }
+}
+
+/// A local calendar date or one of the owner's presets.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum LaterChoice {
+    Hour {},
+    Evening {},
+    Morning {},
+    Date {
+        #[schemars(regex(pattern = r"^\d{4}-\d{2}-\d{2}$"))]
+        date: String,
+    },
+}
+
+/// A preset that the hub can currently accept and when it actually returns.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LaterOffer {
+    pub choice: LaterChoice,
+    pub label: String,
+    pub until: Timestamp,
+}
+
+/// Inclusive bounds for a date choice, in the workspace zone.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LaterDates {
+    pub first: String,
+    pub last: String,
+}
+
 /// Stat for the cockpit.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -116,6 +165,21 @@ pub struct Provenance {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct QueueItem {
+    /// Older hubs had one queue of decisions.
+    #[serde(default, skip_serializing_if = "DecisionNeed::is_decision")]
+    pub need: DecisionNeed,
+    /// When this owner's row returns to the active queue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub later_until: Option<Timestamp>,
+    /// The word an owner task sends as its answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due_at: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minutes: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub if_no_answer: Option<String>,
     /// Whether this reader may decide. The owner always may. A reader with full topic access may
     /// decide through a decision right assigned to them for this rule, except on a goal change.
     /// When false, show the decision and name who decides, and hide Approve, Decline and Undo.
@@ -165,6 +229,20 @@ pub enum DecisionContextKind {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DecisionView {
+    /// Older hubs had one queue of decisions.
+    #[serde(default, skip_serializing_if = "DecisionNeed::is_decision")]
+    pub need: DecisionNeed,
+    /// When this owner's row returns to the active queue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub later_until: Option<Timestamp>,
+    /// The word an owner task sends as its answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done_label: Option<String>,
+    /// Absent on hubs that do not support shared Later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub later_choices: Option<Vec<LaterOffer>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub later_dates: Option<LaterDates>,
     /// Whether this reader may decide. The owner always may. A reader with full topic access may
     /// decide through a decision right assigned to them for this rule, except on a goal change.
     /// When false, show the decision and name who decides, and hide Approve, Decline and Undo.

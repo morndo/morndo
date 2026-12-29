@@ -3,13 +3,15 @@ import type { BriefDecision, DecisionQueueView, DecisionState, DecisionView, Eve
 import { briefPictures, briefSections, readableBlocks, TAKE_BACK_NOT_TOLD, type Ask } from "@morndo/domain";
 import type { EscalationService, EscalationView } from "../escalation-service.ts";
 import { cockpitLaneId, stamp } from "./common.ts";
+import { laterOffers } from "@morndo/cockpit-api";
+import type { DecisionLater } from "../decision-later.ts";
 
 function decisionBase(id: string): string {
   // Leave room for the version. Legacy menus and tool ids can contain underscores.
   return /^[a-z0-9][a-z0-9-]{0,159}$/.test(id) ? id : `ask-${createHash("sha256").update(id).digest("hex")}`;
 }
 
-function decisionIdOf(ask: EscalationView): string {
+export function decisionIdOf(ask: { id: string; version: string }): string {
   return `${decisionBase(ask.id)}--${ask.version}`;
 }
 
@@ -41,15 +43,26 @@ function awaitsOwner(ask: EscalationView): boolean {
   return isDecisionAsk(ask) && ask.status === "open" && (ask.answerable === null || ask.answerable === "on_screen");
 }
 
-function orderedOpen(asks: readonly EscalationView[]): EscalationView[] {
-  // EscalationService.board already orders open asks by urgency. Use the same
-  // comparison across all cockpit asks, including ones whose need is time.
-  return asks.filter(awaitsOwner).sort((a, b) => Number(b.blocking) - Number(a.blocking)
-    || (a.deadline ?? Infinity) - (b.deadline ?? Infinity) || a.askedAt - b.askedAt);
+export type LaterFor = (ask: EscalationView) => number | null;
+const noLater: LaterFor = () => null;
+
+function orderedOpen(asks: readonly EscalationView[], later: LaterFor): EscalationView[] {
+  return asks.filter(awaitsOwner).sort((a, b) => {
+    const aLater = later(a), bLater = later(b);
+    const group = (ask: EscalationView, until: number | null) => until !== null ? 2 : ask.need === "time" ? 1 : 0;
+    return group(a, aLater) - group(b, bLater)
+      || (aLater ?? 0) - (bLater ?? 0)
+      || Number(b.blocking) - Number(a.blocking)
+      || (a.deadline ?? Infinity) - (b.deadline ?? Infinity)
+      || a.askedAt - b.askedAt;
+  });
 }
 
-function openCard(ask: EscalationView) {
+function openCard(ask: EscalationView, until: number | null) {
   return {
+    need: ask.need === "time" ? "task" as const : "decision" as const,
+    laterUntil: until === null ? null : stamp(until),
+    doneLabel: ask.need === "time" && ask.answerBy !== "screen" ? (ask.doneLabel ?? "Done") : null,
     id: decisionIdOf(ask),
     title: ask.shortTitle ?? ask.title,
     topicName: ask.project ?? ask.asker.name,
@@ -71,22 +84,22 @@ function cardDetails(ask: EscalationView) {
   };
 }
 
-export function decisionsView(asks: readonly EscalationView[]): DecisionQueueView {
-  const items = orderedOpen(asks).map(ask => {
-    const card = openCard(ask);
-    return { ...card, target: { kind: "decision" as const, id: card.id }, goalChange: null };
+export function decisionsView(asks: readonly EscalationView[], later: LaterFor = noLater): DecisionQueueView {
+  const items = orderedOpen(asks, later).map(ask => {
+    const card = openCard(ask, later(ask));
+    return { ...card, dueAt: ask.deadline === null ? null : stamp(ask.deadline), minutes: ask.minutes, ifNoAnswer: ask.ifNoAnswer, target: { kind: "decision" as const, id: card.id }, goalChange: null };
   });
-  return { items, open: items.length, total: items.length };
+  return { items, open: items.filter(item => item.laterUntil === null).length, total: items.length };
 }
 
-export function briefDecisions(asks: readonly EscalationView[]): BriefDecision[] {
-  return orderedOpen(asks).map(ask => ({ ...openCard(ask), ...cardDetails(ask), doneNote: "", context: ask.summary ?? ask.context ?? "" }));
+export function briefDecisions(asks: readonly EscalationView[], later: LaterFor = noLater): BriefDecision[] {
+  return orderedOpen(asks.filter(ask => later(ask) === null), noLater).map(ask => ({ ...openCard(ask, null), ...cardDetails(ask), doneNote: "", context: ask.summary ?? ask.context ?? "" }));
 }
 
 const dueWords = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "UTC" });
 
-function decisionView(open: readonly EscalationView[], index: number, ask: EscalationView): DecisionView {
-  const card = openCard(ask);
+function decisionView(open: readonly EscalationView[], index: number, ask: EscalationView, now: number, later: LaterFor, zone: string): DecisionView {
+  const card = openCard(ask, index >= 0 ? later(ask) : null);
   const detail = cardDetails(ask);
   const context = ask.context ?? ask.summary;
   const details = ask.details?.trim();
@@ -96,7 +109,7 @@ function decisionView(open: readonly EscalationView[], index: number, ask: Escal
   };
   const due = ask.deadline === null ? "No deadline" : `Due ${dueWords.format(ask.deadline)} UTC`;
   return {
-    ...card, ...detail, shortTitle: card.title, state: decisionState(ask),
+    ...card, ...detail, ...(index >= 0 ? laterOffers(ask, now, zone) : {}), shortTitle: card.title, state: decisionState(ask),
     canDecide: card.canDecide && ask.decision === null, doneNote: answerNote(ask),
     position: { index: index + 1, of: open.length, open: open.length },
     ...body, contextKind: ask.brief ? "markdown" : ask.contextKind,
@@ -129,6 +142,7 @@ export function watchDecisions(
   board: Pick<EscalationService, "board" | "subscribe">,
   now: () => number,
   publish: (events: Event[]) => void,
+  later?: DecisionLater,
 ) {
   // Keep an answered version reachable if the source disappears or asks again.
   const answered = new Map<string, EscalationView>();
@@ -147,14 +161,18 @@ export function watchDecisions(
     }
     return new Map([...open, ...answered]);
   };
-  let before = snapshot(board.board().items);
+  const initial = board.board().items;
+  let before = snapshot(initial);
+  let previouslySeen = new Set(initial.map(ask => String(ask.id)));
   const stop = board.subscribe(({ items }) => {
+    later?.reconcile(items, previouslySeen);
+    previouslySeen = new Set(items.map(ask => String(ask.id)));
     const after = snapshot(items);
     const events: Event[] = [];
     for (const [id, ask] of after) {
       const previous = before.get(id);
       if (previous && decisionState(previous) === decisionState(ask) && answerNote(previous) === answerNote(ask) && previous.canUndo === ask.canUndo && previous.notice === ask.notice
-        && previous.blocking === ask.blocking && previous.project === ask.project
+        && previous.need === ask.need && previous.blocking === ask.blocking && previous.project === ask.project
         && previous.context === ask.context && previous.laneId === ask.laneId && previous.answerBy === ask.answerBy
         && previous.asker.name === ask.asker.name && previous.asker.workerId === ask.asker.workerId) continue;
       events.push({ type: "decision.changed", decisionId: id, state: decisionState(ask) });
@@ -167,17 +185,19 @@ export function watchDecisions(
   });
   // An answered decision may outlive its board entry. Both reads resolve the same exact version.
   function find(id: string) {
-    const open = orderedOpen(board.board().items);
+    const at = now();
+    const until = later?.read() ?? noLater;
+    const open = orderedOpen(board.board().items, until);
     const index = open.findIndex(item => decisionIdOf(item) === id);
     const previous = answered.get(id);
-    const source = open[index] ?? (previous && isRecent(previous, now()) ? previous : null);
-    return source && { open, index, source };
+    const source = open[index] ?? (previous && isRecent(previous, at) ? previous : null);
+    return source && { open, index, source, at, later: until };
   }
   return {
     stop,
     read: (id: string) => {
       const match = find(id);
-      return match && decisionView(match.open, match.index, match.source);
+      return match && decisionView(match.open, match.index, match.source, match.at, match.later, later?.zone() ?? "UTC");
     },
     picture(id: string, picture: string) {
       const match = find(id);
@@ -189,6 +209,6 @@ export function watchDecisions(
   };
 }
 
-export function openAskCount(asks: readonly EscalationView[]): number {
-  return asks.filter(awaitsOwner).length;
+export function openAskCount(asks: readonly EscalationView[], later: LaterFor = noLater): number {
+  return asks.filter(ask => awaitsOwner(ask) && later(ask) === null).length;
 }

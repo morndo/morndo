@@ -80,7 +80,7 @@ function typeOf(shape: Shape, where: string): { type: string; nullable: boolean 
   }
   if (Array.isArray(shape.type)) {
     const rest = shape.type.filter(item => item !== "null");
-    if (rest.length === 1) return { type: scalar({ ...shape, type: rest[0]! }, where), nullable: true };
+    if (rest.length === 1) return { type: typeOf({ ...shape, type: rest[0]! }, where).type, nullable: true };
     throw new Error(`${where}: type list ${JSON.stringify(shape.type)}`);
   }
   if (shape.type === "array") {

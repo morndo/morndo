@@ -736,6 +736,19 @@ export const MIGRATIONS: readonly Migration[] = [
       );
     `),
   },
+  {
+    version: 49,
+    name: "shared Later for owner asks",
+    compat: "additive",
+    up: db => db.exec(`
+      CREATE TABLE decision_later (
+        ask_id TEXT PRIMARY KEY NOT NULL,
+        version TEXT NOT NULL,
+        until_at INTEGER NOT NULL,
+        set_at INTEGER NOT NULL
+      );
+    `),
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

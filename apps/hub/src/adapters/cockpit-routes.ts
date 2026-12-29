@@ -9,6 +9,7 @@ import { validDeviceId, type CockpitPrefs } from "../application/cockpit-prefs.t
 import type { CockpitComments } from "../application/cockpit-comments.ts";
 import type { CockpitRights } from "../application/cockpit-rights.ts";
 import type { Answer } from "../application/cockpit-commands.ts";
+import type { LaterFor } from "../application/cockpit-views/decisions.ts";
 import type { EscalationView } from "../application/escalation-service.ts";
 import {
   COCKPIT_CONTRACT_VERSION, briefView, cockpitProblem, decisionsView, modelsView, officeNameOf, skillsView,
@@ -51,6 +52,7 @@ export type CockpitHttp = {
   lane: (id: string, person: string) => LaneView | null;
   signIn: (id: string) => Promise<SignInState | null>;
   asks: () => readonly EscalationView[];
+  later?: () => LaterFor;
   /** The topics, lanes and history the reader may see, by the topic page's own rule. */
   briefFacts: (person: string, since: number) => BriefFacts;
   decisionPicture: (id: string, picture: string) => { mime: string; bytes: Uint8Array } | null;
@@ -211,12 +213,12 @@ function one(
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for the brief.");
     const now = http.now();
     const asks = reader.kind === "owner" ? http.asks() : [];
-    const view = briefView(asks, now, http.briefFacts(http.person(who), eveningCut(now, zone)));
+    const view = briefView(asks, now, http.briefFacts(http.person(who), eveningCut(now, zone)), http.later?.());
     return send(res, http.headers, 200, reader.kind === "owner" ? view : { ...view, lede: "Nothing waits for you." });
   }
   if (head === "decisions") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for decisions.");
-    return send(res, http.headers, 200, decisionsView(reader.kind === "owner" ? http.asks() : []));
+    return send(res, http.headers, 200, decisionsView(reader.kind === "owner" ? http.asks() : [], http.later?.()));
   }
   if (head === "models") {
     if (!read) return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for models.");

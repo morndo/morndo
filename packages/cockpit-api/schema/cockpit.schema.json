@@ -1388,6 +1388,13 @@
           "description": "Context for this record.",
           "type": "string"
         },
+        "doneLabel": {
+          "description": "The word an owner task sends as its answer.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "doneNote": {
           "description": "Done note for this record.",
           "type": "string"
@@ -1411,10 +1418,25 @@
           ],
           "description": "Identifier of the associated lane."
         },
+        "laterUntil": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When this owner's row returns to the active queue."
+        },
         "minutes": {
           "description": "Minutes for this record.",
           "format": "int64",
           "type": "integer"
+        },
+        "need": {
+          "$ref": "#/$defs/DecisionNeed",
+          "description": "Older hubs had one queue of decisions."
         },
         "proposer": {
           "anyOf": [
@@ -2059,6 +2081,44 @@
           "required": [
             "type",
             "commentId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "choice": {
+              "$ref": "#/$defs/LaterChoice"
+            },
+            "decisionId": {
+              "$ref": "#/$defs/DecisionId"
+            },
+            "type": {
+              "const": "decision.later",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "decisionId",
+            "choice"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "decisionId": {
+              "$ref": "#/$defs/DecisionId"
+            },
+            "type": {
+              "const": "decision.bringBack",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "decisionId"
           ],
           "type": "object"
         },
@@ -4134,6 +4194,15 @@
       "pattern": "^[a-z0-9][a-z0-9-]{0,199}$",
       "type": "string"
     },
+    "DecisionNeed": {
+      "$comment": "cockpit-reader:enum",
+      "description": "What the owner is being asked for.",
+      "enum": [
+        "decision",
+        "task"
+      ],
+      "type": "string"
+    },
     "DecisionOption": {
       "description": "One answer of a decision, chosen with `decision.choose`.",
       "properties": {
@@ -4460,6 +4529,13 @@
           "description": "Context line for this record.",
           "type": "string"
         },
+        "doneLabel": {
+          "description": "The word an owner task sends as its answer.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "doneNote": {
           "description": "Done note for this record.",
           "type": "string"
@@ -4516,10 +4592,45 @@
           ],
           "description": "Identifier of the associated lane."
         },
+        "laterChoices": {
+          "description": "Absent on hubs that do not support shared Later.",
+          "items": {
+            "$ref": "#/$defs/LaterOffer"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "laterDates": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LaterDates"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "laterUntil": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When this owner's row returns to the active queue."
+        },
         "minutes": {
           "description": "Minutes for this record.",
           "format": "int64",
           "type": "integer"
+        },
+        "need": {
+          "$ref": "#/$defs/DecisionNeed",
+          "description": "Older hubs had one queue of decisions."
         },
         "nextSteps": {
           "description": "Next steps for this record.",
@@ -8738,6 +8849,104 @@
       ],
       "type": "object"
     },
+    "LaterChoice": {
+      "description": "A local calendar date or one of the owner's presets.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "hour",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "evening",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "morning",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "date": {
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+              "type": "string"
+            },
+            "kind": {
+              "const": "date",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "date"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "LaterDates": {
+      "description": "Inclusive bounds for a date choice, in the workspace zone.",
+      "properties": {
+        "first": {
+          "type": "string"
+        },
+        "last": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "first",
+        "last"
+      ],
+      "type": "object"
+    },
+    "LaterOffer": {
+      "description": "A preset that the hub can currently accept and when it actually returns.",
+      "properties": {
+        "choice": {
+          "$ref": "#/$defs/LaterChoice"
+        },
+        "label": {
+          "type": "string"
+        },
+        "until": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "choice",
+        "label",
+        "until"
+      ],
+      "type": "object"
+    },
     "Layout": {
       "description": "Layout for the cockpit.",
       "properties": {
@@ -10788,6 +10997,23 @@
           "description": "Whether this reader may decide. The owner always may. A reader with full topic access may\ndecide through a decision right assigned to them for this rule, except on a goal change.\nWhen false, show the decision and name who decides, and hide Approve, Decline and Undo.",
           "type": "boolean"
         },
+        "doneLabel": {
+          "description": "The word an owner task sends as its answer.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dueAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "goalChange": {
           "anyOf": [
             {
@@ -10802,6 +11028,34 @@
         "id": {
           "$ref": "#/$defs/DecisionId",
           "description": "Stable identifier for this record."
+        },
+        "ifNoAnswer": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "laterUntil": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When this owner's row returns to the active queue."
+        },
+        "minutes": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "need": {
+          "$ref": "#/$defs/DecisionNeed",
+          "description": "Older hubs had one queue of decisions."
         },
         "proposer": {
           "anyOf": [
@@ -14797,5 +15051,5 @@
   },
   "$id": "urn:morndo:cockpit-api:1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "x-contract-version": "1.17.0"
+  "x-contract-version": "1.18.0"
 }

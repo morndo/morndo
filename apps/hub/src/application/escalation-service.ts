@@ -658,6 +658,7 @@ export class EscalationService {
         shortTitle: words?.shortTitle ?? null,
         summary: words?.summary ?? null,
         minutes: words?.minutes ?? null,
+        ...(words?.doneLabel === undefined ? {} : { doneLabel: words.doneLabel }),
         link: words?.link ?? null,
         details: words?.details ?? null,
         context: b?.body.trim() ? b.body : null,

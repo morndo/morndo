@@ -51,3 +51,5 @@ export * from "./pool.ts";
 export * from "./key-pool.ts";
 export * from "./memory.ts";
 export * from "./signin.ts";
+
+export * from "./workspace-clock.ts";
