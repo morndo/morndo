@@ -50,6 +50,8 @@ type Options = {
   anchorsReady?: () => boolean;
   /** Whether this comment is about a decision that is still open. */
   openDecision?: (page: CommentPage, target: CommentTarget) => boolean;
+  /** A page as a client names it now: a decision's id moves with each restatement. Stored rows keep their own. */
+  currentPage?: (page: CommentPage) => CommentPage;
   recipient: (page: CommentPage, target: CommentTarget, override?: string | null) => CommentDestination | undefined;
   deliver: (delivery: CommentDelivery) => Promise<CommentDelivered>;
   startDelivery?: () => (() => void) | null;
@@ -107,7 +109,7 @@ export class CockpitComments {
       : (this.#options.store.db.prepare("SELECT * FROM cockpit_comments WHERE substr(page_key, 1, @length) = @stem ORDER BY rowid DESC")
         .all({ length: stem.length, stem }) as (CommentRow & { page_key: string })[])
         .filter(row => /^v[0-9a-f]+$/.test(row.page_key.slice(stem.length)))) as CommentRow[];
-    return { page, items: rows.map(row => this.#view(row)).sort(compareComments) };
+    return { page, items: rows.map(row => ({ ...this.#view(row), page })).sort(compareComments) };
   }
 
   read(id: string): CommentView | null {
@@ -378,7 +380,7 @@ export class CockpitComments {
       SELECT * FROM cockpit_comment_messages WHERE comment_id = ? AND position <= ? ORDER BY position
     `).all(row.id, saved?.position ?? Number.MAX_SAFE_INTEGER) as StoredMessage[];
     return {
-      ...record, messages: messages.map(m => this.#message(m)),
+      ...record, page: this.#current(record.page), messages: messages.map(m => this.#message(m)),
       state: (saved?.resolved ?? row.resolved) ? "resolved" : "open",
       wordsChanged: saved ? Boolean(saved.words_changed) : Boolean(row.words_changed) || this.#wordsChanged(record, row.source_hash),
     };
@@ -409,7 +411,9 @@ export class CockpitComments {
     return source !== undefined && source.slice(start, end) !== quote;
   }
 
+  #current(page: CommentPage): CommentPage { return this.#options.currentPage?.(page) ?? page; }
+
   #changed(comment: StoredComment): void {
-    this.#options.publish({ type: "comment.changed", commentId: comment.id, page: comment.page });
+    this.#options.publish({ type: "comment.changed", commentId: comment.id, page: this.#current(comment.page) });
   }
 }

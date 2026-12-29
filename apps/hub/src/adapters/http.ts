@@ -1743,6 +1743,11 @@ export function startHttp(p: {
   const comments = new CockpitComments({
     store: p.store, now: clock, author: principal,
     anchorsReady: () => observation.completeLook,
+    currentPage: page => {
+      if (page.kind !== "decision") return page;
+      const found = askForDecision(escalations.board().items, page.id);
+      return found ? { ...page, id: page.id.replace(/--v[0-9a-f]+$/, `--${found.ask.version}`) } : page;
+    },
     openDecision: (page, target) => {
       const id = page.kind === "decision" ? page.id : target.kind !== "section" && target.item.kind === "decision" ? target.item.id : null;
       return id !== null && askForDecision(escalations.board().items, id)?.ask.status === "open";
