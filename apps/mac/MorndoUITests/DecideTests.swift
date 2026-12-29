@@ -70,7 +70,11 @@ final class DecideTests: XCTestCase {
 
         let field = app.el("decision.questions.field")
         let content = app.el("shell.content")
-        for _ in 0..<16 where !field.isHittable { content.scroll(byDeltaX: 0, deltaY: -230) }
+        // A field below the window still counts as hittable, and the bar floats over the end of the page.
+        let bar = app.el("decision.option.half")
+        for _ in 0..<40 where !field.isHittable || field.frame.maxY > bar.frame.minY - 60 {
+            content.scroll(byDeltaX: 0, deltaY: -230)
+        }
         waitExists(field)
         XCTAssertEqual(field.placeholderValue, "Ask about this decision")
         field.click()
