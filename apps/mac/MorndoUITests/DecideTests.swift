@@ -154,6 +154,30 @@ final class DecideTests: XCTestCase {
         waitExists(app.el("decision.bringBack"))
     }
 
+    @MainActor func testFiledTaskSectionsAndActionsFitANarrowDecisionColumn() async throws {
+        let gtm = try await Pool.fresh("gtm")
+        let app = XCUIApplication()
+        app.launchArguments = ["--hub-url", gtm.absoluteString, "--window-size", "960x700", "--reset-state",
+                               "--defaults-suite", "com.morndo.Morndo.ui-tests", "--open", "decision/sample-owner-task--v1"]
+        app.launch()
+
+        let bar = app.el("decision.bar")
+        waitExists(bar)
+        XCTAssertLessThanOrEqual(bar.frame.width, 700)
+        for id in ["decision.later", "decision.approve", "decision.change"] {
+            let button = app.el(id)
+            XCTAssertTrue(button.isHittable)
+            XCTAssertTrue(bar.frame.insetBy(dx: -1, dy: -1).contains(button.frame))
+        }
+
+        for (id, label) in [("decision.section.1", "Why only you"), ("decision.section.2", "Steps"),
+                            ("decision.examples", "Examples"), ("decision.section.4", "If you do nothing")] {
+            let section = app.el(id)
+            waitExists(section)
+            XCTAssertEqual(section.label, label)
+        }
+    }
+
     @MainActor func testTaskAndLaterPagesShowTheirDueAndTaskWords() async throws {
         let gtm = try await Pool.fresh("gtm")
         let app = launchApp(gtm: gtm)

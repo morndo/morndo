@@ -122,13 +122,18 @@ async function gtm() {
     ok(by(u?.keys, "name", "Anthropic API")?.lanes === 0, "Anthropic API key stands by with 0 lanes");
 
     const b = await view(url, "/brief", "BriefView");
-    ok((b?.decisions ?? []).map((d: any) => d.id).join(",") === "d1,d2,d3,d4", "brief lists decisions d1-d4");
+    ok((b?.decisions ?? []).map((d: any) => d.id).join(",") === "d1,d2,d3,d4,sample-owner-task--v1",
+      "brief lists the four decisions and the active owner task");
     ok(typeof b?.nextBriefAt === "string" && new Date(b.nextBriefAt).toLocaleTimeString("en-GB", { timeZone: "Europe/Berlin", hour: "2-digit", minute: "2-digit" }) === "13:00", "next brief at 13:00 Berlin time");
     ok((b?.overnight ?? []).length === 5, "five things done while you slept");
     ok(b?.drafts?.count === 4, "four drafts waiting");
     ok((b?.topics ?? []).length === 6, "the strip shows six topics");
 
     await view(url, "/decisions", "DecisionQueueView");
+    const task = await view(url, "/decisions/sample-owner-task--v1", "DecisionView");
+    ok(task?.need === "task" && task?.doneLabel === "I called"
+      && task.sections?.map((part: { title: string }) => part.title).join(",") === "Why only you,Steps,If you do nothing"
+      && task.blocks?.some((block: { kind: string }) => block.kind === "copy"), "the owner task has its full form");
     const d1 = await view(url, "/decisions/d1", "DecisionView");
     ok(d1?.title === "Move €1,200 a week from LinkedIn to Google Search", "d1 title");
     ok(/nothing changes/i.test(d1?.ifNoAnswer ?? ""), "d1 says nothing changes without an answer");
@@ -181,7 +186,9 @@ async function gtm() {
     ok(res.status === 200, `approve d1 → 200 (got ${res.status})`);
     valid("CommandResult", res.body, "approve d1 result");
     ok((await get(url, "/decisions/d1")).body?.state === "approved", "d1 is approved");
-    ok(((await get(url, "/brief")).body?.decisions ?? []).filter((d: any) => d.state === "open").length === 3, "three decisions stay open");
+    const waiting = ((await get(url, "/brief")).body?.decisions ?? []).filter((d: any) => d.state === "open");
+    ok(waiting.map((d: any) => d.id).join(",") === "d2,d3,d4,sample-owner-task--v1",
+      "three decisions and the owner task stay open");
     res = await act(url, { type: "decision.undo", decisionId: "d1" });
     ok(res.status === 200 && (await get(url, "/decisions/d1")).body?.state === "open", "undo reopens d1");
 

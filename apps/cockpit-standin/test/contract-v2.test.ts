@@ -841,3 +841,20 @@ it("serves the illustrated case only inside its own decision in both modules", a
     expect((await fetch(url + path.replace("/d1/", "/d2/"))).status).toBe(404);
   });
 });
+
+it.each(["dev", "gtm"] as const)("shows a complete owner task in %s", async module => {
+  await withCockpit(module, async url => {
+    const path = "/decisions/sample-owner-task--v1";
+    const view = await read<DecisionView>(url, path);
+    expect(view).toMatchObject({
+      need: "task", doneLabel: "I called", minutes: 3, options: [], context: null,
+      sections: [{ title: "Why only you" }, { title: "Steps" }, { title: "If you do nothing" }],
+      blocks: expect.arrayContaining([expect.objectContaining({ kind: "copy", title: "Pickup note" })]),
+    });
+    if (module === "gtm") {
+      const picture = view.blocks?.find(block => block.kind === "picture");
+      if (picture?.kind !== "picture") throw new Error("expected a task picture");
+      expect((await fetch(url + path + "/pictures/" + picture.id)).headers.get("content-type")).toBe("image/png");
+    }
+  });
+});

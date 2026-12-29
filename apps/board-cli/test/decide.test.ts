@@ -317,3 +317,104 @@ it("removes JPEG location and binds bytes to the picture row", async () => {
   hub.store.db.exec("UPDATE brief_pictures SET bytes = (SELECT bytes FROM brief_pictures WHERE position=2) WHERE position=1");
   expect((await read()).status).toBe(404);
 });
+
+const ownerTask = () => `---
+kind: task
+topic: Sample cover pickup
+due: 2026-10-02T18:00:00Z
+minutes: 3
+---
+# Call the print shop
+
+## Why only you
+The shop needs to hear from the person who placed the order.
+
+## Steps
+1. Call the shop.
+2. Read the pickup note.
+
+## If you do nothing
+The shop gives the slot away.
+
+## Examples
+Copy: Pickup note
+\`\`\`
+Please hold the sample cover.
+\`\`\`
+`;
+
+it("prints a task template and forwards a worker task with its default done word", async () => {
+  expect((await cli(["template", "--task"], null)).out).toContain("## Why only you");
+  const source = ownerTask();
+  expect(await cli(["new", "task.md", "--dry"], manager, { files: { "task.md": source } }))
+    .toMatchObject({ code: 0, out: "Would file" });
+  expect(hub.store.currentBriefs()).toEqual([]);
+  const draft = await cli(["new", "task.md"], workers, { lane: "builder", files: { "task.md": source } });
+  expect(draft).toMatchObject({ code: 0, out: "d-1" });
+  expect((await cli(["list"], manager)).out).not.toContain("d-1");
+  expect((await cli(["forward", "d-1"], manager)).code).toBe(0);
+  const shown = await cli(["show", "d-1"], manager);
+  expect(shown.out).toContain("done: Done");
+  expect(shown.out).toContain("Copy: Pickup note");
+  const lint = await cli(["lint", "task.md"], null, { files: { "task.md": ownerTask().replace("Call the shop.", "Send the password.") } });
+  expect(lint.code).toBe(0);
+  expect(lint.err).toContain("secret request");
+});
+
+it.each([
+  ["kind: task", "kind: other", /task.*decision/],
+  ["topic: Sample cover pickup\n", "", /topic/],
+  ["due: 2026-10-02T18:00:00Z\n", "", /due/],
+  ["minutes: 3", "minutes: 0", /minutes/],
+  ["minutes: 3", "minutes: 241", /minutes/],
+  ["minutes: 3", "minutes: 3\ndone: ", /done/],
+  ["minutes: 3", "minutes: 3\ndone: A word that is much too long", /done/],
+  ["minutes: 3", "minutes: 3\nrecommend: a", /recommend/],
+  ["# Call the print shop", "", /headline/],
+  ["# Call the print shop", "# Call the print shop\n\n## Options compared\nChoose one.", /Options compared/],
+  ["# Call the print shop", "# Call the print shop\n\n## Options\nChoose one.", /Options/],
+  ["## Why only you", "## Notes", /Notes/],
+  ["The shop needs to hear from the person who placed the order.", "", /why/i],
+  ["The shop needs to hear from the person who placed the order.", "One. Two. Three. Four.", /why/i],
+  ["## Steps", "## Instructions", /Steps/],
+  ["1. Call the shop.\n2. Read the pickup note.", "", /Steps/i],
+  ["1. Call the shop.", "- Call the shop.", /numbered/],
+  ["2. Read the pickup note.", Array.from({ length: 10 }, (_, n) => `${n + 2}. Check the sample.`).join("\n"), /steps/i],
+  ["## If you do nothing", "## Fallback", /If you do nothing/],
+  ["The shop gives the slot away.", "", /if you do nothing/i],
+  ["The shop gives the slot away.", "One. Two. Three.", /if you do nothing/i],
+  [ownerTask().split("## Examples")[1]!, "\n", /Examples/],
+])("refuses malformed task content at %j", async (from, to, message) => {
+  const result = await cli(["lint", "task.md"], null, { files: { "task.md": ownerTask().replace(from, to) } });
+  expect(result.code).toBe(1);
+  expect(result.err).toMatch(message);
+});
+
+it("warns when the owner has less time than the task needs", async () => {
+  const due = new Date(NOW + 60_000).toISOString();
+  const lint = await cli(["lint", "task.md"], null, {
+    files: { "task.md": ownerTask().replace("2026-10-02T18:00:00Z", due) },
+  });
+  expect(lint).toMatchObject({ code: 0, err: expect.stringMatching(/warning .*minutes/i) });
+});
+
+it("leaves decision filing bytes unchanged and shows an older hub's task refusal", async () => {
+  const err: string[] = [];
+  let body: RequestInit["body"];
+  const io: Io = {
+    fetch: async (_url, init) => {
+      body = init?.body;
+      return body === example() ? Response.json({ id: "d-1" }) : Response.json({
+        problems: [{ level: "error", code: "unknown_section", where: "kind", text: "the template has no section by that name; check its spelling" }],
+      }, { status: 422 });
+    },
+    lane: async () => null, read: async path => path === "task.md" ? ownerTask() : example(),
+    now: () => NOW, out: () => {}, err: line => err.push(line),
+  };
+  const env = { MORNDO_HUB: hub.base, MORNDO_AGENT_TOKEN: manager };
+  expect(await run(["new", "decision.md"], env, io)).toBe(0);
+  expect(body).toBe(example());
+  expect(await run(["new", "task.md"], env, io)).toBe(1);
+  expect(body).toBe(ownerTask());
+  expect(err).toEqual(["This hub does not support owner tasks yet. Update it before filing."]);
+});

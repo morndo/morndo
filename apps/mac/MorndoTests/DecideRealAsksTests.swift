@@ -197,6 +197,37 @@ final class DecideRealAsksTests: XCTestCase {
         XCTAssertEqual(hub.sent.last?["option"] as? String, "large")
     }
 
+    @MainActor
+    func testFiledTaskPlacesExamplesBetweenStepsAndConsequence() async throws {
+        let hub = MockHub()
+        hub.reply("/decisions/sample-call", fixture: "decision-d1") { reply in
+            reply["id"] = "sample-call"
+            reply["need"] = "task"
+            reply["doneLabel"] = "I called"
+            reply["context"] = NSNull()
+            reply["numbers"] = []
+            reply["opportunity"] = NSNull()
+            reply["risk"] = NSNull()
+            reply["suggestion"] = NSNull()
+            reply["nextSteps"] = []
+            reply["sections"] = [
+                ["title": "Why only you", "text": "You placed the order."],
+                ["title": "Steps", "text": "1. Call the shop."],
+                ["title": "If you do nothing", "text": "The shop gives the slot away."]
+            ]
+            reply["blocks"] = [["kind": "copy", "text": "Hold the sample cover."]]
+        }
+        let decision = DecisionModel(hub: hub, id: "sample-call")
+        await decision.load()
+        XCTAssertEqual(decision.sections, [.filed(0), .filed(1), .examples, .filed(2)])
+        XCTAssertEqual(DecisionModel.inlineLabel(for: try XCTUnwrap(decision.view)), "I called")
+    }
+
+    @MainActor
+    func testTaskQueueConsequenceUsesTwoLines() {
+        XCTAssertEqual(DecidePage.taskConsequenceLineLimit, 2)
+    }
+
     func testReturnWordsUseTheWorkspaceClockAcrossDays() throws {
         let zone = try XCTUnwrap(TimeZone(identifier: "Europe/Berlin"))
         let now = try XCTUnwrap(Cockpit.Timestamp("2026-10-01T21:30:00Z").date)

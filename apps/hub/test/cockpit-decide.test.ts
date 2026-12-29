@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BriefView, CommandResult, DecisionQueueView, DecisionView, FeedEvent, SidebarView } from "@morndo/cockpit-api";
 import { validate } from "@morndo/cockpit-api";
+import { DecisionItemSchema } from "@morndo/protocol";
 import { STEP_UP_CHOICES, type Message } from "@morndo/domain";
 import type { LedgerItem } from "../src/adapters/ledger.ts";
 import { cockpitLaneId } from "../src/application/cockpit-views/common.ts";
@@ -683,4 +684,109 @@ describe("shared Later", () => {
     expect(await s.detail(id)).toMatchObject({ laterChoices: [], laterDates: null });
     expect((await s.post(later(id), "sample-close")).status).toBe(409);
   });
+});
+
+it("files an illustrated owner task to both readers, restates it, and answers in words with take-back", async () => {
+  const s = await start();
+  const token = s.started.agents.issue("manager", "manager").secret;
+  const title = "Call the sample print shop";
+  const markdown = `---
+kind: task
+topic: Sample cover pickup
+due: 2026-10-02T18:00:00Z
+minutes: 3
+done: I called
+ref: ny-pricing
+---
+# ${title}
+
+## Why only you
+The shop needs the person who placed the order.
+
+## Steps
+1. Call the shop.
+2. Read the pickup note.
+
+## If you do nothing
+The shop gives the slot away.
+
+## Examples
+Copy: Pickup note
+\`\`\`
+Please hold the sample cover.
+\`\`\`
+
+Picture: sample.png | Order slip | One mark
+`;
+  const picture = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  const file = (path = "", method = "POST", text = markdown, attachments: Record<string, string> = { "sample.png": picture }) =>
+    fetch(s.started.base + "/api/agent/decisions" + path, {
+      method, headers: { authorization: "Bearer " + token, "content-type": "application/vnd.morndo.brief+json" },
+      body: JSON.stringify({ brief: { markdown: text }, pictures: attachments }),
+    });
+  expect((await file("?dry=1")).status).toBe(200);
+  expect(s.started.store.currentBriefs()).toEqual([]);
+  const filed = await file();
+  expect(filed.status, await filed.clone().text()).toBe(201);
+  const oldSightings = s.started.store.db.prepare(
+    "SELECT id FROM decision_briefs WHERE state = 'open' OR (asker_kind = 'manager' AND state IN ('withdrawn', 'settled'))",
+  ).all();
+  expect(oldSightings).toEqual([]);
+  expect(await s.queue()).toMatchObject({ open: 2, total: 2, items: [
+    { title: colour.title }, { title, need: "task", doneLabel: "I called", minutes: 3, ifNoAnswer: "The shop gives the slot away." },
+  ] });
+  const first = await s.idFor(title);
+  const sections = [{ title: "Why only you", text: "The shop needs the person who placed the order." },
+    { title: "Steps", text: "1. Call the shop.\n2. Read the pickup note." },
+    { title: "If you do nothing", text: "The shop gives the slot away." }];
+  const firstDetail = await s.detail(first);
+  expect(firstDetail).toMatchObject({
+    need: "task", doneLabel: "I called", options: [], sections,
+    blocks: [{ kind: "copy", text: "Please hold the sample cover." }, { kind: "picture", caption: "Order slip" }],
+  });
+  const originalPicture = firstDetail.blocks?.find(block => block.kind === "picture");
+  if (originalPicture?.kind !== "picture") expect.fail("Owner task has no picture");
+  const readPicture = (id: string, pictureId: string) => fetch(s.started.base + `/api/cockpit/decisions/${id}/pictures/${pictureId}`, {
+    headers: { cookie: `__Host-morndo=${s.owner}` },
+  });
+  expect((await readPicture(first, originalPicture.id)).status).toBe(200);
+  const legacy = await readCockpit(s.started, "/api/escalations", s.owner);
+  const card = (legacy.body as { items: { id: string }[] }).items.find(item => item.id === "ny-pricing");
+  expect(DecisionItemSchema.parse(card)).toMatchObject({ need: "time", title, details: sections[1]!.text, options: [], brief: null });
+
+  accepted(await s.post(later(first), "sample-task-later"));
+  expect(s.sent).toEqual([]);
+  s.advance(1000);
+  expect((await file("/ny-pricing", "PUT", markdown, {})).status).toBe(422);
+  expect((await s.detail(first)).laterUntil).toBeTruthy();
+  expect((await file("/ny-pricing", "PUT", markdown.replace("Read the pickup note.", "Read the new pickup note."))).status).toBe(201);
+  const id = await s.idFor(title);
+  expect(id).not.toBe(first);
+  refused(await s.post(later(first), "sample-task-old-version"), "That question changed. Read it again.");
+  const detail = await s.detail(id);
+  expect(detail).toMatchObject({ laterUntil: null, sections: [sections[0], { text: "1. Call the shop.\n2. Read the new pickup note." }, sections[2]] });
+  const replacement = detail.blocks?.find(block => block.kind === "picture");
+  if (replacement?.kind !== "picture") expect.fail("Restated task has no picture");
+  expect(replacement.id).not.toBe(originalPicture.id);
+  expect((await readPicture(id, originalPicture.id)).status).toBe(404);
+  expect((await readPicture(id, replacement.id)).status).toBe(200);
+
+  const question = await s.post({
+    type: "comment.create", page: { kind: "decision", id },
+    target: { kind: "section", sectionId: "questions", label: "Your questions" },
+    text: "Which order number should I use?",
+  }, "sample-task-question");
+  expect(question.body).toMatchObject({ ok: true, comment: { recipient: { id: "manager" } } });
+  expect(s.ask("ny-pricing")).toMatchObject({ status: "open", decision: null });
+
+  const answer = { type: "decision.change", decisionId: id, text: "I called" };
+  accepted(await s.post(answer, "sample-task-done"));
+  accepted(await s.post(answer, "sample-task-done"));
+  accepted(await s.post({ type: "decision.undo", decisionId: id }, "sample-task-undo"));
+  accepted(await s.post({ ...answer, decisionId: await s.idFor(title) }, "sample-task-done-again"));
+  expect(s.sent.map(line => line.text)).toEqual([
+    "About ny-pricing: I called",
+    expect.stringMatching(/^\[untap ny-pricing\]/),
+    "About ny-pricing: I called",
+  ]);
 });
