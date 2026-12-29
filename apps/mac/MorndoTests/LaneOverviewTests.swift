@@ -5,6 +5,7 @@
 
 import AppKit
 import Foundation
+import SwiftUI
 import Testing
 @testable import Morndo
 
@@ -142,7 +143,7 @@ struct LaneOverviewTests {
         let ran = try item(#"{"kind":"toolResult","itemId":"r1","toolUseId":"tool-b","isError":false,"text":"12 prices checked"}"#)
         #expect(LaneOverview(inputs([try ask, bash, ran])).status.detail == "Ran npm run check-prices.")
         let thinking = try item(#"{"kind":"thinking","itemId":"t1","complete":false,"text":"Which partner"}"#)
-        #expect(LaneOverview(inputs([try ask, bash, ran, thinking])).status.detail == "Thinking.")
+        #expect(LaneOverview(inputs([try ask, bash, ran, thinking])).status.detail == "Ran npm run check-prices.")
         let words = try item(#"{"kind":"assistant","itemId":"a1","complete":false,"text":"The plan is"}"#)
         #expect(LaneOverview(inputs([try ask, bash, ran, words])).status.detail == "Writing its answer.")
         let outcome = LaneTranscript.Entry(id: "outcome-1", kind: .notice, text: "Allowed by Mara.")
@@ -151,6 +152,92 @@ struct LaneOverviewTests {
         transcript.recordOutcome(outcome.text, marker: LaneTranscript.outcomeMarker, about: nil)
         #expect(LaneOverview.latestStep(transcript.items, folder: Self.folder) == "Editing notes/plan.md.", "an answer's note is not a step")
         #expect(LaneOverview(inputs([try ask], state: .waiting)).status.kind == .working, "waiting with no open ask is working")
+    }
+
+    @Test func thinkingKeepsTheCallUntilSomeoneSpeaks() throws {
+        let message = try ask
+        let thought = try item(#"{"kind":"thinking","itemId":"idea","complete":false,"text":"Check the fruit"}"#)
+        let call = try item(#"{"kind":"toolUse","itemId":"check","toolUseId":"check-fruit","toolName":"Bash","input":{"command":"count pears"}}"#)
+        let answer = try item(#"{"kind":"assistant","itemId":"reply","complete":true,"text":"Six pears."}"#)
+        let followUp = try item(#"{"kind":"user","itemId":"more","text":"And apples?"}"#)
+
+        #expect(LaneOverview(inputs([message, thought])).status.detail == "Thinking.")
+        #expect(LaneOverview(inputs([message, call, thought])).status.detail == "Running count pears.")
+        #expect(LaneOverview(inputs([message, call, answer, thought])).status.detail == "Thinking.")
+        #expect(LaneOverview(inputs([message, call, followUp, thought])).status.detail == "Thinking.")
+    }
+
+    private struct Frame: Decodable {
+        let event: SessionAPI.Event?
+
+        private enum Keys: CodingKey { case event, type }
+
+        init(from decoder: any Decoder) throws {
+            let frame = try decoder.container(keyedBy: Keys.self)
+            let payload = try frame.superDecoder(forKey: .event)
+            let fields = try payload.container(keyedBy: Keys.self)
+            // The recording omits usage on turn completion, after the last step.
+            let type = try fields.decode(String.self, forKey: .type)
+            event = type == "turn.completed" ? nil : try SessionAPI.Event(from: payload)
+        }
+    }
+
+    @Test func recordedStepsNeverGoBackWhileWorking() throws {
+        let recording = Fixture.decode([Frame].self, "lane-chat-burst")
+        var transcript = LaneTranscript()
+        var running = false
+        var sawTool = false
+        var calls = 0
+        var previous: String?
+        var shown = Set<String>()
+        for (index, frame) in recording.enumerated() {
+            guard let event = frame.event else { continue }
+            if case .state(let state) = event { running = state.state == .running }
+            transcript.apply(event, at: "2026-01-01T00:00:00.000Z")
+            guard running else { continue }
+            if case .itemCompleted(let completed) = event, case .toolUse = completed.item {
+                sawTool = true
+                calls += 1
+            }
+            let step = try #require(LaneOverview.latestStep(transcript.items, folder: Self.folder))
+            if step == "Thinking." {
+                #expect(!sawTool, "Thinking displaced a tool at event \(index)")
+            }
+            guard step != previous else { continue }
+            // The agent writes twice. Each answer starts a new stretch of work.
+            if step == "Writing its answer." {
+                shown.removeAll()
+                sawTool = false
+            }
+            #expect(shown.insert(step).inserted, "Returned to \(step) at event \(index)")
+            previous = step
+        }
+        #expect(calls == 12)
+        #expect(previous == "Writing its answer.")
+    }
+
+    @Test func workingAgentCardKeepsItsHeight() throws {
+        let rect = NSRect(x: 0, y: 0, width: 220, height: 400)
+        let window = NSWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+
+        func height(_ card: LaneOverview.Card) -> CGFloat {
+            let host = NSHostingView(rootView: PersonCard(card: card)
+                .frame(width: rect.width).fixedSize(horizontal: false, vertical: true))
+            host.frame = rect
+            window.contentView = host
+            host.layoutSubtreeIfNeeded()
+            return host.fittingSize.height
+        }
+
+        let call = try item(#"{"kind":"toolUse","itemId":"check","toolUseId":"check-fruit","toolName":"Bash","input":{"command":"count pears apples plums cherries peaches apricots grapes figs and berries"}}"#)
+        let message = try ask
+        let short = try #require(LaneOverview(inputs([message])).cards.first)
+        let long = try #require(LaneOverview(inputs([message, call])).cards.first)
+        let shortHeight = height(short)
+        try #require(shortHeight > 0)
+        #expect(height(long) == shortHeight)
     }
 
     @Test func waitingSaysTheAskInOneLineAndOffersTheChat() throws {
