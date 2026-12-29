@@ -86,6 +86,16 @@ function deliveryText(comment: StoredComment, message: CommentMessage): string {
   return `Comment on ${anchor} (page ${commentPageKey(comment.page)}).${question}\n\n${message.author.name}:\n${message.text}\n\nTo answer in the comment thread, include this line in your own reply, followed by your answer on the same line:\n[reply ${comment.id}] [to ${message.id}]`;
 }
 
+// A comment as served under `page`. A decision's id ends in the version of its ask, so a target item that names another
+// version of that same decision is named as the page is: a client matches a comment on both.
+const decisionStem = (id: string) => id.replace(/--v[0-9a-f]+$/, "");
+function onPage(view: CommentView, page: CommentPage): CommentView {
+  const { target } = view;
+  if (page.kind !== "decision" || target.kind === "section" || target.item.kind !== "decision"
+    || decisionStem(target.item.id) !== decisionStem(page.id)) return { ...view, page };
+  return { ...view, page, target: { ...target, item: { ...target.item, id: page.id } } };
+}
+
 export class CockpitComments {
   readonly #options: Options;
   #flushing: Promise<void> | undefined;
@@ -109,7 +119,7 @@ export class CockpitComments {
       : (this.#options.store.db.prepare("SELECT * FROM cockpit_comments WHERE substr(page_key, 1, @length) = @stem ORDER BY rowid DESC")
         .all({ length: stem.length, stem }) as (CommentRow & { page_key: string })[])
         .filter(row => /^v[0-9a-f]+$/.test(row.page_key.slice(stem.length)))) as CommentRow[];
-    return { page, items: rows.map(row => ({ ...this.#view(row), page })).sort(compareComments) };
+    return { page, items: rows.map(row => onPage(this.#view(row), page)).sort(compareComments) };
   }
 
   read(id: string): CommentView | null {
@@ -379,11 +389,12 @@ export class CockpitComments {
     const messages = this.#options.store.db.prepare(`
       SELECT * FROM cockpit_comment_messages WHERE comment_id = ? AND position <= ? ORDER BY position
     `).all(row.id, saved?.position ?? Number.MAX_SAFE_INTEGER) as StoredMessage[];
-    return {
-      ...record, page: this.#current(record.page), messages: messages.map(m => this.#message(m)),
+    const view: CommentView = {
+      ...record, messages: messages.map(m => this.#message(m)),
       state: (saved?.resolved ?? row.resolved) ? "resolved" : "open",
       wordsChanged: saved ? Boolean(saved.words_changed) : Boolean(row.words_changed) || this.#wordsChanged(record, row.source_hash),
     };
+    return onPage(view, this.#current(record.page));
   }
 
   /** The digest kept of the field the words came from: keyed by the record key (a plain hash of short sealed text can be guessed),
