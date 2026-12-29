@@ -136,7 +136,7 @@ struct DecisionPicture: View {
                     Color.clear.frame(width: box.width, height: box.height)
                 }
             }
-            .frame(maxWidth: .infinity, minHeight: box.height)
+            .frame(maxWidth: .infinity, minHeight: box.height, alignment: .leading)
             caption
         }
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
