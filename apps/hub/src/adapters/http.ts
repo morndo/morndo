@@ -1618,7 +1618,6 @@ export function startHttp(p: {
   const decisionLater = new DecisionLater(p.store, clock, rows =>
     publishDecisions(laterEvents(rows.map(row => decisionIdOf({ id: row.ask_id, version: row.version })))), p.laterTimers);
   const cockpitDecisions = watchDecisions(escalations, clock, publishDecisions, decisionLater);
-  decisionLater.arm();
   const readAccountViews = (usage?: readonly AccountUsage[]) => accountViews({
     now: clock(), nodes: p.signin?.latestAccounts() ?? [], usage: usage ?? p.usage?.view().accounts ?? [],
     statusLineUsage: account => p.usage?.statusLineUsage(account),

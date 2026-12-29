@@ -554,8 +554,7 @@ export function lintBrief(draft: unknown, now: number, redact?: (words: string) 
 }
 
 const TASK_KEYS = new Set(["kind", "topic", "due", "minutes", "headline", "whyOnlyYou", "steps", "ifNoAnswer",
-  "done", "blocks", "blocking", "project", "task", "ref"]);
-const sentences = new Intl.Segmenter("en", { granularity: "sentence" });
+  "done", "doneLabel", "blocks", "blocking", "project", "task", "ref"]);
 
 export function lintFiledBrief(draft: unknown, now: number, redact?: (words: string) => string):
   { brief: FiledBrief<PictureFile> | null; problems: BriefProblem[] } {
@@ -570,20 +569,21 @@ export function lintFiledBrief(draft: unknown, now: number, redact?: (words: str
   }
   const topic = lint.string("topic", draft.topic, CAPS.topic);
   const headline = lint.string("headline", draft.headline, CAPS.headline);
-  const doneLabel = draft.done === undefined ? "Done" : lint.string("done", draft.done, 24);
-  for (const [where, text] of [["topic", topic], ["headline", headline], ["done", doneLabel]] as const) {
+  if (draft.done !== undefined && draft.doneLabel !== undefined && draft.done !== draft.doneLabel) {
+    lint.error("conflicting_done", "done / doneLabel", "give one done word or use the same words in done and doneLabel");
+  }
+  const doneField = draft.doneLabel !== undefined ? "doneLabel" : "done";
+  const doneLabel = draft[doneField] === undefined ? "Done" : lint.string(doneField, draft[doneField], 24);
+  for (const [where, text] of [["topic", topic], ["headline", headline], [doneField, doneLabel]] as const) {
     if (text !== null) lint.inline(where, text);
   }
-  const prose = (where: string, value: unknown, limit: number, cap: number) => {
+  const prose = (where: string, value: unknown, cap: number) => {
     const text = lint.string(where, value, cap, true);
-    if (text) {
-      lint.markdown(where, text);
-      if ([...sentences.segment(text.trim())].length > limit) lint.error("too_many_sentences", where, `write one to ${limit} sentences`);
-    }
+    if (text) lint.markdown(where, text);
     return text;
   };
-  const whyOnlyYou = prose("Why only you", draft.whyOnlyYou, 3, CAPS.whyText);
-  const ifNoAnswer = prose("If you do nothing", draft.ifNoAnswer, 2, CAPS.line);
+  const whyOnlyYou = prose("Why only you", draft.whyOnlyYou, CAPS.whyText);
+  const ifNoAnswer = prose("If you do nothing", draft.ifNoAnswer, CAPS.line);
   const steps = lint.strings("Steps", draft.steps, CAPS.item, 1, 9);
   steps?.forEach((step, index) => lint.listItem(`Steps[${index + 1}]`, step));
   const { due, minutes } = draft;

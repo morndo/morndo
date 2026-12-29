@@ -207,7 +207,7 @@ export class CockpitCommands {
       const later = this.#o.decisionLater;
       const result = await this.#localEffect(caller, body, key, true,
         () => this.#later(escalations, later, command), () => escalations.poll?.());
-      if (result.status === 200) later.arm();
+      if (result.status === 200) later.reconcile(escalations.board().items);
       return result;
     }
     if (signIn && caller.person !== OWNER_ID) return problem(403, "forbidden", "Only the owner can sign in a CLI account.");

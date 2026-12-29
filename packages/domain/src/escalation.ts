@@ -135,7 +135,10 @@ export function askVersion(a: Pick<Ask, "askedAt" | "messageId" | "title" | "con
   const form = [a.shortTitle ?? null, a.summary ?? null, a.minutes ?? null, a.link ?? null, a.details ?? null];
   const short = form.some(x => x !== null && x !== "") ? form : [];
   const shown = [a.askedAt, a.messageId, a.title, a.context, a.options.map(o => [o.key, o.label]), a.recommendation, a.ifNoAnswer, a.deadline, ...short];
-  if (a.need === "time") shown.push("time", a.doneLabel ?? null);
+  // Existing time asks keep the same version as a pending answer on an older hub.
+  if (a.need === "time" && (a.doneLabel !== undefined || a.briefVersion !== undefined)) {
+    shown.push("time", a.doneLabel ?? null);
+  }
   if (a.briefVersion !== undefined) shown.push(a.briefVersion);
   const s = JSON.stringify(shown);
   let h = 0x811c9dc5;
@@ -291,6 +294,7 @@ export class Escalations {
       // An answer given before the new ask doesn't answer it (the asker asked again on purpose).
       const reopened = newer && (e.decision !== null || e.status === "settled" || e.status === "expired") && s.source.kind !== "settled";
       Object.assign(e, s.ask);
+      if (s.ask.doneLabel === undefined) delete e.doneLabel;
       if (reopened) {
         e.askedAgain = e.decision !== null;
         e.decision = null; e.status = "open"; e.resolution = null; e.settledAt = null;

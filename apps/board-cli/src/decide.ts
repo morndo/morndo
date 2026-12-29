@@ -115,6 +115,15 @@ function explain(error: string): string {
 }
 
 const problemLine = (p: BriefProblem) => `${p.level} ${p.code} (${p.where}): ${p.text}`;
+// A task's show output includes the brief and its read-only request status.
+function filingJson(raw: string): unknown {
+  const value = JSON.parse(raw) as { id?: unknown; version?: unknown; brief?: { kind?: unknown } } | null;
+  if (typeof value?.id === "string" && typeof value.version === "number" && value.brief?.kind === "task") {
+    return value.brief;
+  }
+  return value;
+}
+
 const asText = (v: unknown) => typeof v === "string" || typeof v === "number" ? String(v) : "";
 
 class Usage extends Error {}
@@ -165,7 +174,7 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
       const path = rest[0];
       if (!path) throw new Usage("usage: morndo-decide lint <file.md|->");
       const raw = await io.read(path);
-      const parsed = flags.json === true ? { draft: JSON.parse(raw) as unknown, problems: [] as BriefProblem[] } : parseBriefMarkdown(raw, io.timeZone ?? "UTC");
+      const parsed = flags.json === true ? { draft: filingJson(raw), problems: [] as BriefProblem[] } : parseBriefMarkdown(raw, io.timeZone ?? "UTC");
       const lint = lintRequestForFiling(parsed.draft, (io.now ?? Date.now)());
       const errors = [...parsed.problems.filter(p => p.level === "error"), ...lint.problems.filter(p => p.level === "error")];
       const warnings = errors.length ? [] : lint.problems.filter(p => p.level === "warning");
@@ -230,7 +239,7 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
       if (!path) throw new Usage("which file? give a path, or - for stdin");
       const raw = await io.read(path);
       if (flags.json === true) {
-        const json: unknown = JSON.parse(raw);
+        const json = filingJson(raw);
         const pictures = picturesOf(json, path);
         return pictures ? { json, pictures } : { json };
       }

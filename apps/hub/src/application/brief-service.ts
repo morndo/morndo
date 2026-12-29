@@ -35,7 +35,7 @@ export type BriefSighting = {
   at: number;
   asker: Asker;
   draftedBy: string | null;
-  closed: { resolution: string | null; at: number } | null;
+  closed: { state: "withdrawn" | "settled"; resolution: string | null; at: number } | null;
 };
 
 type Filer = { kind: "manager" | "worker"; name: string; token: string };
@@ -111,7 +111,7 @@ export class BriefService {
       ? { kind: "manager", name: "Manager", workerId: this.#managerWorkerId() }
       : { kind: "worker", name: row.askerName, workerId: null };
     const closed = row.state === "withdrawn" || row.state === "settled"
-      ? { resolution: row.resolution, at: row.closedAt ?? row.filedAt }
+      ? { state: row.state, resolution: row.resolution, at: row.closedAt ?? row.filedAt }
       : null;
     return {
       id: row.id, ref: row.ref, brief: row.brief, version: row.version, at: row.filedAt, asker,

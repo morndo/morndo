@@ -164,10 +164,9 @@ export function watchDecisions(
   };
   const initial = board.board().items;
   let before = snapshot(initial);
-  let previouslySeen = new Set(initial.map(ask => String(ask.id)));
+  later?.reconcile(initial);
   const stop = board.subscribe(({ items }) => {
-    later?.reconcile(items, previouslySeen);
-    previouslySeen = new Set(items.map(ask => String(ask.id)));
+    later?.reconcile(items);
     const after = snapshot(items);
     const events: Event[] = [];
     for (const [id, ask] of after) {

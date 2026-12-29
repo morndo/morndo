@@ -383,7 +383,10 @@ export class EscalationService {
     const now = this.#now();
     const ledger = this.#ledger ? this.#ledger() : null;
     this.#lastLedger = ledger;
-    this.#briefOf = new Map((this.#briefs?.() ?? []).map(b => [b.id, b]));
+    const openLedger = new Set(ledger?.ok ? ledger.items.filter(item => item.open).map(item => item.id) : []);
+    const briefs = (this.#briefs?.() ?? []).filter(b =>
+      !(b.ref !== null && b.closed?.state === "withdrawn" && isTaskBrief(b.brief) && openLedger.has(b.ref)));
+    this.#briefOf = new Map(briefs.map(b => [b.id, b]));
     const sightings = [...this.#managerSightings(ledger, now), ...this.#workerSightings(now), ...this.#hubSightings(), ...this.#memorySightings(), ...this.#signinSightings()];
     const changed = this.#x.reconcile(sightings, now, ledger?.ok ?? true);
     for (const id of this.#buttons.keys()) if (!this.#x.get(id)) this.#buttons.delete(id);   // kept as long as its ask
