@@ -294,11 +294,12 @@ export class World {
   private signInSerial = 0;
   private serial = 0;
   private messageSerial = 0;
-  private now = DEMO_AT;
+  private now: string;
   private readonly origin: () => string;
   private readonly newLaneId: () => string;
 
-  constructor(module: Module, origin = () => "https://status.example.test", newLaneId?: () => string) {
+  constructor(module: Module, origin = () => "https://status.example.test", newLaneId?: () => string, initialAt = DEMO_AT) {
+    this.now = initialAt;
     this.origin = origin;
     this.newLaneId = newLaneId ?? (() => `new-${++this.serial}`);
     this.module = module;
@@ -379,7 +380,12 @@ export class World {
     }
     this.prepareRecords();
     repairAgents(this);
+    // Keep the seed conversation before new messages even when the demo opens earlier than the fixture clock.
+    const shift = Date.parse(DEMO_AT) - Date.parse(initialAt);
     for (const thread of this.threads.values()) {
+      if (shift > 0) thread.messages = thread.messages.map(message => ({
+        ...message, at: new Date(Date.parse(message.at) - shift).toISOString(),
+      }));
       for (const message of thread.messages) this.fixtureMessageIds.add(message.id);
     }
   }
@@ -1381,6 +1387,7 @@ export class World {
   private brief(viewer: Actor): BriefView {
     const prefs = this.prefsOf(viewer);
     const view = structuredClone(this.briefBase);
+    view.at = this.now;
     view.decisions = [...this.decisions.values()].filter(d => this.hasDecisionRight(d, viewer) && (viewer.id !== this.owner.id || !d.laterUntil)).map(d => ({
       id: d.id, topicId: d.topicId, topicName: d.topicName, title: d.title, dueAt: d.dueAt, whyYours: d.whyYours ?? "",
       context: this.decisionDetail(d, viewer, d.cardContext), minutes: d.minutes, doneNote: d.doneNote, laneId: d.laneId, state: d.state, rule: d.rule, proposer: d.proposer,
@@ -1466,23 +1473,28 @@ export class World {
   private writtenBrief(): NonNullable<BriefView["written"]> {
     const hours = this.briefTimes(this.prefsOf(this.owner).briefsPerDay);
     const dueAt = hours.map(hour => this.occurrence(hour, "last")).sort().at(-1)!;
+    const lane = this.module === "dev" ? "rate-limit-fix" : "brand-list";
     return {
       slot: dueAt.slice(0, 16), dueAt, state: "here", filedAt: dueAt, updatedAt: null,
       lede: this.module === "dev" ? "The sample preview is ready." : "The sample brochure is ready to print.",
       blocks: [
-        { heading: "Since the last brief", markdown: "- Checked the sample with the team." },
+        { heading: "Since the last brief", markdown: `- Checked the [sample work](morndo://lane/${lane}).
+- Reviewed the [open decision](morndo://decision/d1).` },
         { heading: "Next", markdown: "- Send the sample for a final check." },
       ],
     };
   }
 
   private earlierBriefs(): NonNullable<BriefView["written"]>[] {
-    const earlier = this.atTime(this.localDay(-1), "18:00");
+    const current = this.writtenBrief();
+    const evening = this.atTime(this.localDay(-1), "18:00");
+    const earlier = evening === current.dueAt ? this.atTime(this.localDay(-1), "08:00") : evening;
     const missed = this.atTime(this.localDay(-1), "13:00");
-    return [
-      { ...this.writtenBrief(), slot: earlier.slice(0, 16), dueAt: earlier, filedAt: earlier, lede: "The sample is ready for review." },
+    const items: NonNullable<BriefView["written"]>[] = [
+      { ...current, slot: earlier.slice(0, 16), dueAt: earlier, filedAt: earlier, lede: "The sample is ready for review." },
       { slot: missed.slice(0, 16), dueAt: missed, state: "unknown", filedAt: null, updatedAt: null, lede: "", blocks: [] },
     ];
+    return items.sort((a, b) => b.slot.localeCompare(a.slot));
   }
 
   private briefTimes(count: number): string[] {

@@ -19,7 +19,10 @@ type Edition = Slot & {
   asked_at: number | null; filed_at: number | null; updated_at: number | null;
   published_at: number | null; facts_at: number | null; covered_at: number | null; sealed_text: string | null; quiet: number;
 };
-type Schedule = { since: number; checked: number; count: number; zone: string };
+type Schedule = {
+  since: number; checked: number; count: number; zone: string;
+  refused?: { slot: string; at: number };
+};
 export type BriefFact = { rank: number; text: string; link: string };
 type Options = {
   store: Store; now: () => number; count: () => number; zone: () => string;
@@ -124,29 +127,49 @@ export class ScheduledBriefs {
         this.#o.store.saveSetting(SETTING, { ...prior, checked: Math.max(now, prior.checked), zone, count });
         boundary ||= zone !== prior.zone || count !== prior.count;
       }
-      const upcoming = this.#near(now).filter(s => s.due_at >= now);
+      const upcoming = this.#near(now).filter(s => s.due_at > now);
       const slot = upcoming[0];
       if (!slot || now < slot.due_at - LEAD) return null;
       this.#ensure(slot);
       const row = this.#row(slot.slot)!;
-      if (row.asked_at !== null || row.sealed_text !== null || row.quiet) return null;
+      if (row.sealed_text !== null || row.quiet) return null;
+      const retry = row.asked_at !== null;
+      if (retry && this.#retryAt(row, prior) > now) return null;
       const since = this.#coverage(slot, now);
-      if (this.#o.facts(since, now).length === 0) {
+      if (!retry && this.#o.facts(since, now).length === 0) {
         const copy: BriefCopy = { lede: `Nothing new since ${hourMinute(since, zone)}.`, blocks: [] };
         this.#o.store.db.prepare("UPDATE brief_editions SET quiet = 1, sealed_text = ?, covered_at = ? WHERE slot = ?")
           .run(this.#o.store.seals.seal(JSON.stringify({ copy }), context(slot.slot)), now, slot.slot);
         return null;
       }
       this.#o.store.db.prepare("UPDATE brief_editions SET asked_at = ? WHERE slot = ?").run(now, slot.slot);
-      const due = slot.slot.slice(-5), until = hourMinute(upcoming[1]!.due_at - LEAD, zone);
+      const due = slot.slot.slice(-5);
+      const cutoff = upcoming[1]!.due_at - LEAD;
+      const tomorrow = zonedStamp(cutoff, zone).slice(0, 10) !== zonedStamp(slot.due_at, zone).slice(0, 10);
+      const until = `${tomorrow ? "tomorrow " : ""}${hourMinute(cutoff, zone)}`;
       return {
-        id: `brief:${slot.slot}`, lane: this.#o.lane, ttlMs: upcoming[1]!.due_at - LEAD - now,
-        text: `[brief-timer] The ${due} brief is due. Facts: morndo-board brief facts. File it by ${due}: morndo-board brief file <file>. It counts until ${until}.`,
+        slot,
+        delivery: {
+          id: `brief:${slot.slot}`, lane: this.#o.lane, ttlMs: cutoff - now,
+          text: `[brief-timer] The ${due} brief is due. Facts: morndo-board brief facts. File it by ${due}: morndo-board brief file <file>. It counts until ${until}.`,
+        },
       };
     }, "immediate");
     if (boundary) this.#o.publish("brief.changed");
     this.#publishDue(now);
-    if (request) await this.#o.send(request);
+    if (!request || await this.#o.send(request.delivery)) return;
+    // A restart after the claim or an uncertain result cannot reopen the slot.
+    // Only a confirmed non-send grants a new attempt on the same delivery id.
+    const plan = this.#schedule();
+    if (plan?.since === prior.since && this.#o.now() < request.slot.due_at
+      && this.#row(request.slot.slot)?.asked_at === now) {
+      this.#o.store.saveSetting(SETTING, { ...plan, refused: { slot: request.slot.slot, at: now } });
+    }
+  }
+
+  #retryAt(row: Edition, plan: Schedule): number {
+    return plan.refused?.slot === row.slot && plan.refused.at === row.asked_at
+      ? plan.refused.at + MINUTE : Infinity;
   }
 
   #publishDue(now: number) {
@@ -163,7 +186,10 @@ export class ScheduledBriefs {
     const now = this.#o.now();
     const next = this.#near(now).find(s => s.due_at > now);
     if (!next) return null;
-    return next.due_at - LEAD > now ? next.due_at - LEAD : next.due_at;
+    if (next.due_at - LEAD > now) return next.due_at - LEAD;
+    const plan = this.#schedule(), row = this.#row(next.slot);
+    const retry = plan && row && row.sealed_text === null ? this.#retryAt(row, plan) : Infinity;
+    return retry > now ? Math.min(next.due_at, retry) : next.due_at;
   }
 
   next(): string | null {
@@ -251,10 +277,12 @@ export class ScheduledBriefs {
   }
 
   current(): WrittenBrief | null {
+    if (!this.#schedule()) return null;
     const now = this.#o.now();
-    const slot = this.#near(now).filter(s => s.due_at <= now).at(-1);
-    const today = zonedStamp(now, safeZone(this.#o.zone())).slice(0, 10);
-    return slot?.slot.startsWith(today) ? this.#view(slot) : null;
+    const slot = this.#near(now).filter(s => s.due_at <= now).at(-1)
+      ?? (this.#o.store.db.prepare("SELECT slot, due_at FROM brief_editions WHERE due_at <= ? ORDER BY due_at DESC LIMIT 1")
+        .get(now) as Slot | undefined);
+    return slot ? this.#view(slot) : null;
   }
 
   list(): WrittenBrief[] {

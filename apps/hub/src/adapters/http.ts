@@ -22,7 +22,7 @@ import { eveningCut } from "../application/cockpit-views/brief.ts";
 import { laterEvents } from "@morndo/cockpit-api";
 import { ScheduledBriefs } from "../application/scheduled-briefs.ts";
 import { scheduledFacts } from "../application/scheduled-brief-facts.ts";
-import { fleetDeliverText, type DeliverText } from "../application/board-inbox.ts";
+import type { DeliverText } from "../application/board-inbox.ts";
 import { fleetDeliveries } from "./fleet-deliveries.ts";
 import { DecisionLater } from "../application/decision-later.ts";
 import { askForDecision, decisionIdOf, openAskCount, watchDecisions } from "../application/cockpit-views/decisions.ts";
@@ -1722,11 +1722,15 @@ export function startHttp(p: {
     tasks: () => [...p.store.tasksInProgress(), ...p.store.tasksIn("review")],
   });
   const deliverBrief = config.fleetSocket
-    ? fleetDeliverText(fleetDeliveries(new FleetClient(config.fleetSocket, { log }), clock))
+    ? fleetDeliveries(new FleetClient(config.fleetSocket, { log }), clock)
     : null;
   const sendBrief: DeliverText = async message => {
     if (heldNow() || !deliverBrief) return false;
-    return deliverBrief(message);
+    const id = `hub:${message.id}`;
+    const outcome = await deliverBrief.deliver({ ...message, id });
+    if (outcome.ok) return true;
+    if ("refused" in outcome || deliverBrief.unstored?.(id)) return false;
+    throw new Error("The fleet did not confirm the brief request.");
   };
   const briefZone = () => timeZoneOf(p.store.setting("time_zone"));
   const scheduled = new ScheduledBriefs({
@@ -1740,13 +1744,26 @@ export function startHttp(p: {
   });
   let briefBoundary: ReturnType<typeof setTimeout> | undefined;
   let briefClockStarted = !p.deferBriefSchedule;
+  const briefPassFailed = (error: unknown) => {
+    // The pass sends only the clock notice. It never gives edition copy to the transport or to the logger.
+    const detail = error instanceof Error ? `${error.name}: ${error.message}` : "Unknown error";
+    log.error(`scheduled brief pass failed: ${detail}`);
+  };
+  const armBriefs = () => {
+    clearTimeout(briefBoundary);
+    if (draining || !briefClockStarted) return;
+    try {
+      const next = scheduled.nextCheck();
+      if (next !== null) briefBoundary = setTimeout(() => { void tickBriefs(); }, Math.max(1, next - clock())).unref();
+    } catch (error) {
+      briefPassFailed(error);
+    }
+  };
   const tickBriefs = () => {
     if (draining || !briefClockStarted) return;
-    const pass = scheduled.tick().catch(() => log.error("scheduled brief pass failed"));
-    clearTimeout(briefBoundary);
-    const next = scheduled.nextCheck();
-    if (next !== null) briefBoundary = setTimeout(() => { void tickBriefs(); }, Math.max(1, next - clock())).unref();
-    return pass;
+    const pass = scheduled.tick().catch(briefPassFailed);
+    armBriefs();
+    return pass.finally(armBriefs);
   };
   const briefTimer = setInterval(() => { void tickBriefs(); }, 60_000).unref();
   // A topic the console wrote from its own process reaches the feed too (it publishes nothing itself).
@@ -2435,6 +2452,7 @@ export function startHttp(p: {
       stopCockpitRoster();
       cockpitDecisions.stop();
       decisionLater.stop();
+      briefClockStarted = false;
       clearInterval(briefTimer);
       clearTimeout(briefBoundary);
       stopAccountWatch?.();
