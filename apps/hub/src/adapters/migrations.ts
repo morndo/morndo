@@ -696,7 +696,7 @@ export const MIGRATIONS: readonly Migration[] = [
     compat: "additive",
     // Per ask: how many answers were taken back and when, and what keeps their tap lines from answering it again: the
     // messages that carried one, the askings whose [untap] line was accepted, those of them that ended uncertain, how
-    // many lines are owed a reading and how many were read when that was set, the
+    // many lines are owed a reading and how many were read when the latest answer was given, the
     // [untap] lines already read, the tap lines taken back, and whether the asker was never told. The previous release
     // never reads the table.
     up: db => db.exec(`

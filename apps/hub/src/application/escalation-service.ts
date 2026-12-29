@@ -131,7 +131,6 @@ function decisionOf(row: ManagerDeliveryRow): Decision {
 // line read after a second take-back counts for the newer one (accepted).
 const linesRead = (back: TakeBack) => Math.max(...back.untaps.map(ids => ids.length));
 const awaited = (back: TakeBack) => Math.max(0, back.owed - (linesRead(back) - back.readBefore));
-const owing = (back: TakeBack, more: number) => ({ owed: awaited(back) + more, readBefore: linesRead(back) });
 const takeBacksOf = (row: ManagerDeliveryRow): number => (JSON.parse(row.choice ?? "{}") as StoredChoice).takeBacks ?? 0;
 const wordsOf = (row: ManagerDeliveryRow) => {
   const c = JSON.parse(row.choice ?? "{}") as StoredChoice;
@@ -922,6 +921,10 @@ export class EscalationService {
       const judged = await this.#settleEarlier(a, id, choice, e, k, key);
       if ("refused" in judged) return judged.refused;
       e = judged.e;
+      // A new answer: its take-back's line may be read before the hub hears it was accepted, so what is read from here on
+      // counts for it.
+      const back = this.#takenBack.get(e.id);
+      if (back) this.#keep({ ...back, owed: awaited(back), readBefore: linesRead(back) });
       // A Memory note's Ask (ADR-0031 round 2): answered in the app, decided by Memory itself; never typed, never queued.
       if (e.id.startsWith("mem-")) return this.#answerMemory(a, e, choice, key);
       if (e.id.startsWith("signin-")) return { ok: false, problem: "bad_option", item: this.#view(id, a.endpoint.id) };
@@ -1062,7 +1065,7 @@ export class EscalationService {
 
   // A line accepted for the asker is owed a reading, once per asking.
   #countLine(back: TakeBack, asking: string): void {
-    if (!back.told.includes(asking)) this.#keep({ ...back, told: [...back.told, asking], ...owing(back, 1) });
+    if (!back.told.includes(asking)) this.#keep({ ...back, told: [...back.told, asking], owed: back.owed + 1 });
   }
   // The Decision goes, here and in the store, and the ask is open again. `told`: the asking whose line says so, on its way
   // to the asker (a queued answer that was cancelled typed nothing, and has none).
@@ -1073,7 +1076,7 @@ export class EscalationService {
     const line = decision.choice.kind === "option" ? [tapLine(id, decision.choice)] : [];
     const record: TakeBack = {
       ...back, count: this.#x.takeBacks(id), at, untold: false,
-      ...owing(back, Number(told !== undefined && !back.told.includes(told))),
+      owed: back.owed + Number(told !== undefined && !back.told.includes(told)),
       told: [...new Set([...back.told, ...told === undefined ? [] : [told]])],
       taps: [...new Set([...back.taps, ...this.#tapMessages.get(id) ?? []])], lines: [...new Set([...back.lines, ...line])],
     };

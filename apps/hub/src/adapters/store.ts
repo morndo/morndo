@@ -37,8 +37,8 @@ export type TakeBack = {
   lines: string[];                      // the tap lines taken back
   told: string[];                       // askings whose [untap] line was accepted for the asker, or counted as standing
   lost: string[];                       // those whose delivery ended uncertain: not waited for
-  owed: number;                         // lines still to be read when this was last set
-  readBefore: number;                   // how many lines had been read then
+  owed: number;                         // lines still to be read, counted from `readBefore`
+  readBefore: number;                   // how many lines had been read when the latest answer was given
   untaps: [string[], string[]];         // the ones read, per conversation source (window, session)
   untold: boolean;                      // one was given up or ended uncertain, and no answer was given since
   blocked: boolean;                     // one is not waited for: `lines` count only after a later [untap] line
