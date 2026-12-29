@@ -571,7 +571,8 @@ export function cardOf(item: Ask & { brief: DecisionBrief<Picture> | null }): Co
   const { brief } = item;
   if (brief) {
     // Money and examples both call for a read before deciding. The badge reports spend alone.
-    const spend = stringsOf(brief).some(hasMoney);
+    const blocks = readableBlocks(brief);
+    const spend = stringsOf({ ...brief, blocks }).some(hasMoney);
     const recommended = brief.options.find(o => o.key === brief.recommend) ?? null;
     const ordered = recommended ? [recommended, ...brief.options.filter(o => o !== recommended)] : brief.options;
     return {
@@ -579,7 +580,7 @@ export function cardOf(item: Ask & { brief: DecisionBrief<Picture> | null }): Co
       recommended: recommended?.label ?? null,
       due: brief.due, minutes: brief.minutes,
       spend,
-      quickAnswers: spend || brief.blocks?.length ? [] : ordered.map(o => ({ key: o.key, label: o.label })),
+      quickAnswers: spend || blocks.length ? [] : ordered.map(o => ({ key: o.key, label: o.label })),
       hasBrief: true,
     };
   }
@@ -640,9 +641,36 @@ export function pictureName(n: number, p: BriefPicture) {
   return "picture-" + n + (p.id.endsWith(".jpg") ? ".jpg" : ".png");
 }
 
+// A stored case can come from a newer writer. Filing stays strict. Keep
+// a readable half of a comparison with its label when its partner is new.
+export function readableBlocks<P extends Picture>(brief: DecisionBrief<P>): BriefBlock<P>[] {
+  const blocks: BriefBlock<P>[] = [];
+  for (const block of brief.blocks ?? []) {
+    switch (block.kind) {
+      case "example": case "copy": case "picture":
+        blocks.push(block);
+        break;
+      case "comparison": {
+        const known = (part: BriefSide<P>) => part?.kind === "text" || part?.kind === "picture";
+        const today = known(block.today);
+        const after = known(block.after);
+        if (today && after) blocks.push(block);
+        else if (today || after) {
+          const label = today ? "Today" : "After";
+          const part = today ? block.today : block.after;
+          if (part.kind === "text") blocks.push({ kind: "example", title: label, text: part.text });
+          else blocks.push({ ...part, caption: label + ": " + part.caption });
+        }
+        break;
+      }
+    }
+  }
+  return blocks;
+}
+
 export function briefPictures<P extends Picture>(brief: DecisionBrief<P>): P[] {
   const pictures: P[] = [];
-  for (const block of brief.blocks ?? []) {
+  for (const block of readableBlocks(brief)) {
     if (block.kind === "picture") pictures.push(block);
     if (block.kind === "comparison") {
       if (block.today.kind === "picture") pictures.push(block.today);
@@ -671,7 +699,7 @@ export function briefMarkdown(brief: DecisionBrief<BriefPicture | PictureFile>):
   function side(label: string, part: BriefSide<BriefPicture | PictureFile>, title?: string) {
     return part.kind === "picture" ? label + ":" + (title ? " " + title : "") + "\n" + picture(part) : literal(label, part.text, title);
   }
-  const examples = (brief.blocks ?? []).map(b => {
+  const examples = readableBlocks(brief).map(b => {
     if (b.kind === "picture") return picture(b);
     if (b.kind === "comparison") return [side("Today", b.today, b.title), side("After", b.after)].join("\n");
     return literal(b.kind === "copy" ? "Copy" : "Example", b.text, b.title);

@@ -896,4 +896,7 @@ it("skips newer example kinds while keeping the readable case", () => {
   expect(briefSections(brief).sections.length).toBeGreaterThan(0);
   const ask = askFromBrief("d-1", brief, manager, 1, NOW);
   expect(cardOf({ ...ask, brief }).quickAnswers).toEqual(cardOf({ ...before, brief: { ...brief, blocks: [] } }).quickAnswers);
+  Object.assign(brief, { blocks: [{ kind: "comparison", today: newer, after: { kind: "text", text: "One stop" } }] });
+  expect(briefMarkdown(brief)).toContain("Example: After");
+  expect(briefMarkdown(brief)).toContain("One stop");
 });

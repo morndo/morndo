@@ -114,8 +114,12 @@ it("restricts PNG GET and HEAD to the owner of the exact decision version", asyn
     ...stored, blocks: [future, { kind: "comparison", today: future, after: future }, known],
   }));
   hub.escalations.poll();
-  const compatible = await readCockpit(hub, one.base.split("/pictures/")[0]!, owner);
+  const queue = await readCockpit(hub, "/api/cockpit/decisions", owner);
+  const current = (queue.body as { items: { id: string }[] }).items[0]!.id;
+  const compatible = await readCockpit(hub, "/api/cockpit/decisions/" + current, owner);
   expect(compatible.body).toMatchObject({ blocks: [known] });
+  hub.store.db.prepare("UPDATE decision_briefs SET brief=? WHERE id='d-1'").run(JSON.stringify(stored));
+  hub.escalations.poll();
   const get = (url: string, method = "GET", cookie = owner) => fetch(url, { method, headers: { cookie: "__Host-morndo=" + cookie } });
   expect((await fetch(path)).status).toBe(401);
   expect((await get(path, "GET", member)).status).toBe(404);
