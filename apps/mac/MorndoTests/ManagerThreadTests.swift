@@ -24,7 +24,7 @@ struct ManagerThreadTests {
         let hub = MockHub()
         let chat = ChatModel(hub: hub)
         var row = try message("orchard-send", "Check the gate.")
-        row["delivery"] = ["state": "waiting", "at": NSNull(), "reason": NSNull()]
+        row["delivery"] = ["state": "waiting", "at": NSNull(), "reason": NSNull(), "echoId": NSNull()]
         hub.scriptGet("/threads/manager", thread([row]))
         chat.open(.manager)
         chat.draft = "Check the gate."
@@ -36,11 +36,16 @@ struct ManagerThreadTests {
         #expect(chat.messages.map(\.text) == ["Check the gate."])
         #expect(chat.messages.first?.delivery?.state == "waiting")
 
-        row["delivery"] = ["state": "arrived", "at": "2026-01-01T09:41:00.000Z", "reason": NSNull()]
+        row["delivery"] = ["state": "arrived", "at": "2026-01-01T09:41:00.000Z", "reason": NSNull(), "echoId": "orchard-echo"]
         hub.scriptGet("/threads/manager", thread([row]))
         await chat.load()
         #expect(chat.messages.map(\.id.rawValue) == ["orchard-send"])
         #expect(chat.messages.first?.delivery?.state == "arrived")
+        let session = LaneModel.withManagerSends([
+            .init(id: "other-input", kind: .user, text: "Check the gate.", by: "owner"),
+            .init(id: "orchard-echo", kind: .user, text: "Check the gate.", by: "owner"),
+        ], messages: chat.managerMessages, me: "owner")
+        #expect(session.map(\.id) == ["other-input", "orchard-send"])
     }
 
     @Test func foldedNotesOpenInPlaceAndKeepTheReadingPosition() async throws {
@@ -76,5 +81,11 @@ struct ManagerThreadTests {
         #expect(chat.messages.first?.notes == nil)
         #expect(chat.messages.first?.delivery == nil)
         #expect(chat.readFailure == nil)
+        chat.draft = "Check the latch."
+        #expect(await chat.sendReporting())
+        let command = try #require(hub.commands.first)
+        let fields = try #require(JSONSerialization.jsonObject(with: command) as? [String: Any])
+        #expect(fields["retryMessageId"] == nil)
+        #expect(fields["uploadIds"] == nil)
     }
 }

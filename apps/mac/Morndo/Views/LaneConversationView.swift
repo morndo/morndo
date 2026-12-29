@@ -46,6 +46,7 @@ struct ConversationTurn: View, Equatable {
     let folder: String?
     /// Whether the turn is the newest and the lane still works on it.
     let live: Bool
+    var managerChat: ChatModel? = nil
 
     nonisolated static func == (lhs: ConversationTurn, rhs: ConversationTurn) -> Bool {
         lhs.lane === rhs.lane && lhs.live == rhs.live && lhs.folder == rhs.folder && lhs.group == rhs.group
@@ -69,7 +70,7 @@ struct ConversationTurn: View, Equatable {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(group.blocks.enumerated()), id: \.element.id) { index, block in
                     ConversationBlock(block: block, lane: lane, folder: folder,
-                                      live: live && index == group.blocks.count - 1)
+                                      live: live && index == group.blocks.count - 1, managerChat: managerChat)
                         .padding(.top, index == 0 ? 0 : Self.gap(group.blocks[index - 1], block))
                 }
             }
@@ -99,6 +100,7 @@ struct ConversationBlock: View {
     let lane: LaneModel
     let folder: String?
     let live: Bool
+    var managerChat: ChatModel? = nil
 
     var body: some View {
         switch block {
@@ -113,6 +115,9 @@ struct ConversationBlock: View {
                 ShowAll(entry: entry, lane: lane)
             }
             .landmark("lane.item.\(entry.id)", label: words)
+            if let message = entry.managerMessage, let delivery = message.delivery, let managerChat {
+                ChatDeliveryLine(delivery: delivery, sending: managerChat.sending) { Task { await managerChat.retry(message) } }
+            }
         case .waiting(let entry, let note):
             let words = LanePaths.scrub(entry.text, folder: folder)
             VStack(alignment: .leading, spacing: 6) {
@@ -719,6 +724,40 @@ struct ThinkingLine: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.leading, 7).padding(.vertical, 4)
                 ShowAll(entry: entry, lane: lane)
+            }
+        }
+    }
+}
+
+/// A run of notes from the Manager's window, using the lane chat disclosure row.
+struct ManagerNotesRow: View {
+    let message: Cockpit.Message
+    let notes: [Cockpit.ManagerChatNote]
+    let open: Bool
+    let toggle: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button(action: toggle) {
+                QuietRow(icon: .symbol("text.alignleft"), open: open) {
+                    Text(message.text).foregroundStyle(Palette.muted)
+                }
+            }
+            .buttonStyle(.plain)
+            .help(open ? "Hide notes" : "Show notes")
+            .accessibilityIdentifier("chat.notes.\(message.id.rawValue)")
+            if open {
+                ForEach(Array(notes.enumerated()), id: \.offset) { _, note in
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text([note.sender, note.kind, Clock.local(note.at)].compactMap { $0 }.joined(separator: " · "))
+                            .font(Fonts.sans(Tokens.FontSize.fsSm)).foregroundStyle(Palette.muted)
+                        Text(verbatim: note.text)
+                            .font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.text2)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                    }
+                    .padding(.leading, 24)
+                }
             }
         }
     }

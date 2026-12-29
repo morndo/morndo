@@ -584,17 +584,17 @@ extension LaneModel {
 
     /// The conversation as the chat draws it, its authors named as the workspace names them; the one built last while
     /// nothing it is built from changed (typing in the composer draws the chat again, and builds nothing).
-    func conversation(me: Cockpit.Actor?, people: PersonNames) -> LaneConversation {
+    func conversation(me: Cockpit.Actor?, people: PersonNames, managerMessages: [Cockpit.Message] = []) -> LaneConversation {
         let inputs = ConversationInputs(revision: transcript.revision, me: me, people: people, view: view, folder: folder,
                                         active: state == .running || state == .waiting, times: times.count, older: older,
-                                        started: session?.createdAt, waiting: waitingNotes.map(\.id))
+                                        started: session?.createdAt, waiting: waitingNotes.map(\.id), managerMessages: managerMessages)
         if let kept = conversationKept, kept.inputs == inputs { return kept.conversation }
-        let built = buildConversation(me: me, people: people)
+        let built = buildConversation(me: me, people: people, managerMessages: managerMessages)
         conversationKept = (inputs, built)
         return built
     }
 
-    private func buildConversation(me: Cockpit.Actor?, people: PersonNames) -> LaneConversation {
+    private func buildConversation(me: Cockpit.Actor?, people: PersonNames, managerMessages: [Cockpit.Message]) -> LaneConversation {
         let agent = self.agent
         let names = PersonNames(me: me, members: [], more: (view?.crew ?? []) + [view?.waitsFor].compactMap { $0 })
         let requester: ConversationAuthor = {
@@ -616,11 +616,42 @@ extension LaneModel {
             if let by, PersonNames.looksLikePerson(by) { return .person(people.name(by)) }
             return requester
         }
-        return LaneConversation(transcript.items, folder: folder, agent: agent, person: author,
-                                time: { [weak self] entry in self?.time(of: entry).map(Clock.localTime) },
+        let items = Self.withManagerSends(transcript.items, messages: managerMessages, me: me?.id.rawValue)
+        return LaneConversation(items, folder: folder, agent: agent, person: author,
+                                time: { [weak self] entry in (entry.managerMessage?.at.date ?? self?.time(of: entry)).map(Clock.localTime) },
                                 active: state == .running || state == .waiting, summaries: toolSummaries,
                                 waiting: waitingNotes.map { note in
                                     (LaneTranscript.Entry(id: note.id, kind: .user, text: note.text, by: note.by ?? me?.id.rawValue), note.note)
                                 })
+    }
+
+    /// The hub owns the row for each send. The relay continues to supply the surrounding conversation.
+    static func withManagerSends(_ source: [LaneTranscript.Entry], messages: [Cockpit.Message], me: String?) -> [LaneTranscript.Entry] {
+        guard !messages.isEmpty else { return source }
+        var byEcho: [String: Cockpit.Message] = [:]
+        var byTag: [String: Cockpit.Message] = [:]
+        for message in messages {
+            if let echo = message.delivery?.echoId { byEcho[echo] = message }
+            if message.delivery?.echoId == nil, message.delivery?.state != "failed", let tag = message.delivery?.receiptTag {
+                byTag[" ⟨m:\(tag)⟩"] = message
+            }
+        }
+        let row: (Cockpit.Message) -> LaneTranscript.Entry = { message in
+            var entry = LaneTranscript.Entry(id: message.id.rawValue, kind: .user, text: message.text, by: me)
+            entry.managerMessage = message
+            return entry
+        }
+        let tagLength = " ⟨m:⟩".count + 32
+        var joined = Set<Cockpit.MessageId>()
+        var items = source.map { item in
+            guard item.kind == .user, item.parent == nil else { return item }
+            let firstLine = item.text.prefix { $0 != "\n" }
+            let isOwner = item.by.map { $0 == "owner" || $0 == me } ?? false
+            let marked = isOwner ? byTag[String(firstLine.suffix(tagLength))] : nil
+            guard let message = byEcho[item.id] ?? marked, joined.insert(message.id).inserted else { return item }
+            return row(message)
+        }
+        items.append(contentsOf: messages.filter { !joined.contains($0.id) }.map(row))
+        return items
     }
 }

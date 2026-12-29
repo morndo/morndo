@@ -460,6 +460,7 @@ struct ConversationInputs: Equatable {
     let started: SessionAPI.Timestamp?
     /// The sent messages still waiting for the conversation.
     let waiting: [String]
+    var managerMessages: [Cockpit.Message] = []
 }
 
 /// A class (look round 07): a view that holds one compares it by identity, not group by group, and a lane keeps the

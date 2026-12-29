@@ -47,7 +47,7 @@ final class ManagerChatTests: XCTestCase {
         composer.click()
         composer.typeText(said)
         app.el("lane.send").click()
-        // The words are in the thread at once, marked as waiting: the person never sees a message vanish into a queue.
+        // The hub receipt stays with the words in the session conversation.
         var shown = false
         for _ in 0..<40 {
             shown = app.all(prefix: "lane.item.").contains { $0.label.contains(said) }
@@ -55,7 +55,7 @@ final class ManagerChatTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(250))
         }
         XCTAssertTrue(shown, "the sent words “\(said)” are visible in the Manager's thread")
-        waitText(app.el("lane.waiting"), contains: "Waiting for the Manager")
+        waitText(app.el("chat.delivery"), contains: "Arrived")
         XCTAssertEqual(app.all(prefix: "lane.item.").filter { $0.label.contains(said) }.count, 1, "shown once")
         var count = 0
         for _ in 0..<40 {
@@ -74,20 +74,28 @@ final class ManagerChatTests: XCTestCase {
         let gtm = try await Pool.fresh("gtm")
         let app = launchApp(gtm: gtm)
         openManagerChat(app)
-        let disclosure = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "chat.notes.")).firstMatch
+        let disclosure = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "chat.notes.", "1 note between agents")).firstMatch
+        let detail = app.staticTexts["I left the checklist with Orchard."]
         waitExists(disclosure)
         disclosure.click()
-        waitExists(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Orchard")).firstMatch)
+        waitExists(detail)
         disclosure.click()
+        waitGone(detail)
         let words = "Check the orchard gate."
         let composer = app.el("chat.composer")
         composer.click()
         composer.typeText(words)
         app.el("chat.send").click()
-        let row = app.all(prefix: "chat.message.").first { $0.label.contains(words) }
-        XCTAssertNotNil(row)
         waitText(app.el("chat.delivery"), contains: "Arrived")
-        waitExists(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "I’ll check the orchard gate.")).firstMatch)
+        XCTAssertEqual(app.all(prefix: "chat.message.").filter { $0.label == "You: \(words)" }.count, 1)
+        let thread = try await Standin(base: gtm).get("/threads/manager")
+        let rows = try XCTUnwrap(thread["messages"] as? [[String: Any]])
+        let sent = try XCTUnwrap(rows.firstIndex { ($0["text"] as? String) == words })
+        let answer = try XCTUnwrap(rows.dropFirst(sent + 1).first?["text"] as? String)
+        let answerRow = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "chat.message.", answer
+        )).firstMatch
+        waitExists(answerRow)
     }
 
     /// The Manager as a window: the chat is the hub's thread, as it was.

@@ -6,6 +6,13 @@ final class ChatModel {
     private let hub: any Hub
     private(set) var place: ChatPlace?
     private(set) var thread: Cockpit.ThreadView?
+    private var expandedNotes: [Cockpit.ThreadId: Set<Cockpit.MessageId>] = [:]
+    private var olderMessages: [Cockpit.Message] = []
+    private var olderCursor: String?
+    private var loadedOlder = false
+    private(set) var paging = false
+    private var sendAttempts: [Cockpit.ThreadId: (text: String, key: String)] = [:]
+    private var retryKeys: [Cockpit.MessageId: String] = [:]
     private(set) var readFailure: String?
     private(set) var actionFailure: String?
     var failure: String? { actionFailure ?? readFailure }
@@ -41,6 +48,9 @@ final class ChatModel {
         if next != place {
             place = next
             thread = nil
+            olderMessages = []
+            olderCursor = nil
+            loadedOlder = false
             readFailure = nil
             actionFailure = nil
             changing = nil
@@ -113,10 +123,67 @@ final class ChatModel {
         }
     }
 
+    var nextCursor: String? { loadedOlder ? olderCursor : thread?.nextCursor }
+
+    func loadEarlier() async {
+        guard let place, let cursor = nextCursor, !paging else { return }
+        paging = true
+        defer { paging = false }
+        do {
+            var query = URLComponents()
+            query.queryItems = [URLQueryItem(name: "cursor", value: cursor)]
+            let earlier = try await hub.read(Cockpit.ThreadView.self, "/threads/\(place.threadId)\(query.string ?? "")")
+            guard self.place == place else { return }
+            olderMessages = earlier.messages + olderMessages
+            loadedOlder = true
+            olderCursor = earlier.nextCursor
+        } catch {
+            if self.place == place { readFailure = (error as? HubFailure)?.words(record: "conversation") ?? "Earlier messages could not be loaded." }
+        }
+    }
+
+    private var openNotes: Set<Cockpit.MessageId> {
+        guard let threadId = place?.threadId else { return [] }
+        return expandedNotes[threadId, default: []]
+    }
+
+    func notesOpen(_ id: Cockpit.MessageId) -> Bool { openNotes.contains(id) }
+
+    func toggleNotes(_ id: Cockpit.MessageId) {
+        guard let threadId = place?.threadId else { return }
+        if notesOpen(id) { expandedNotes[threadId]?.remove(id) }
+        else { expandedNotes[threadId, default: []].insert(id) }
+    }
+
+    func shouldFollowNewest(nearBottom: Bool) -> Bool {
+        nearBottom && (openNotes.isEmpty || !messages.contains { notesOpen($0.id) })
+    }
+
+    var managerMessages: [Cockpit.Message] { messages.filter { $0.delivery != nil } }
+
+    func retry(_ message: Cockpit.Message) async {
+        guard let place, message.delivery?.state == "failed", !sending else { return }
+        sending = true
+        defer { sending = false }
+        actionFailure = nil
+        let key = retryKeys[message.id] ?? hub.actionKeys.fresh()
+        retryKeys[message.id] = key
+        do {
+            try await hub.send(.messageSend(.init(page: place.page, retryMessageId: message.id, text: message.text, threadId: place.threadId)), key: key)
+            retryKeys[message.id] = nil
+        } catch {
+            if self.place == place { actionFailure = (error as? HubFailure)?.words() ?? "The hub cannot be reached." }
+        }
+        if self.place == place { await load() }
+    }
+
     /// Oldest first.
     var messages: [Cockpit.Message] {
         guard let thread else { return [] }
-        return thread.messages.enumerated().sorted { left, right in
+        let current = Set(thread.messages.map(\.id))
+        var seen = Set<Cockpit.MessageId>()
+        let combined = olderMessages.filter { !current.contains($0.id) && seen.insert($0.id).inserted } + thread.messages
+        return combined.enumerated().sorted { left, right in
             if let a = left.element.at.date, let b = right.element.at.date, a != b { return a < b }
             return left.offset < right.offset
         }.map(\.element)
@@ -145,11 +212,15 @@ final class ChatModel {
         let wentOut = draft
         let key = self.key
         let decision = changing
+        let isManager = place.threadId.rawValue == "manager" || place.threadId.rawValue == "general"
+        let attempt = isManager && decision == nil ? (sendAttempts[place.threadId].flatMap { $0.text == text ? $0.key : nil } ?? hub.actionKeys.fresh()) : nil
+        if let attempt { sendAttempts[place.threadId] = (text, attempt) }
         do {
             if let decision {
                 try await hub.send(.decisionChange(.init(decisionId: decision, text: text)))
             } else {
-                try await hub.send(.messageSend(.init(model: engine, page: place.page, text: text, threadId: place.threadId)))
+                try await hub.send(.messageSend(.init(model: engine, page: place.page, text: text, threadId: place.threadId)), key: attempt)
+                sendAttempts[place.threadId] = nil
             }
         } catch {
             if self.place == place {

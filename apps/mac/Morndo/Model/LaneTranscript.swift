@@ -19,6 +19,7 @@ struct LaneTranscript {
         var answers: String? = nil
         /// A turn's closing words that the conversation did not show yet: the agent's words, not a note.
         var turnResult = false
+        var managerMessage: Cockpit.Message? = nil
 
         init(id: String, kind: Kind, text: String, parent: String? = nil, truncated: Bool? = nil, by: String? = nil) {
             self.id = id

@@ -120,8 +120,16 @@ struct ChatPanel: View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 17) {
+                    if chat.nextCursor != nil {
+                        Button(chat.paging ? "Loading…" : "Show earlier") {
+                            if let first = chat.messages.first { scroller.keepReading(at: first.id) }
+                            Task { await chat.loadEarlier() }
+                        }
+                        .buttonStyle(PillButtonStyle(kind: .quiet, small: true))
+                        .disabled(chat.paging)
+                    }
                     ForEach(chat.messages, id: \.id) { message in
-                        MessageRow(message: message, mine: message.author.id == model.workspace?.me.id)
+                        messageRow(message)
                             .id(message.id)
                             .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(ChatScroller.space)).maxY } action: {
                                 scroller.row(message.id, bottom: $0)
@@ -143,8 +151,8 @@ struct ChatPanel: View {
             }
             .scrollIndicators(.never)
             // To someone else's new message in 180 ms; to the person's own, and to their change request, at once (LD7).
-            .onChange(of: chat.messages.last?.id) { _, last in
-                guard let last else { return }
+            .onChange(of: chat.messages.last?.id) { previous, last in
+                guard let last, previous == nil || chat.shouldFollowNewest(nearBottom: scroller.nearBottom) else { return }
                 scroller.scroll(to: last, .scroll(toOwn: chat.newestIsMine(me: model.workspace?.me.id)), motion)
             }
             .onChange(of: changeRequest) { _, request in
@@ -152,6 +160,22 @@ struct ChatPanel: View {
             }
         }
         .frame(maxHeight: .infinity)
+    }
+
+    @ViewBuilder private func messageRow(_ message: Cockpit.Message) -> some View {
+        if let notes = message.notes, !notes.isEmpty {
+            ManagerNotesRow(message: message, notes: notes, open: chat.notesOpen(message.id)) {
+                scroller.keepReading()
+                chat.toggleNotes(message.id)
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 5) {
+                MessageRow(message: message, mine: message.author.id == model.workspace?.me.id)
+                if let delivery = message.delivery {
+                    ChatDeliveryLine(delivery: delivery, sending: chat.sending) { Task { await chat.retry(message) } }
+                }
+            }
+        }
     }
 
     /// The open decision's change request, shown in its chat after the messages.
@@ -276,7 +300,9 @@ struct LaneChat: View {
             }
             if lane.stepUpWaiting { StepUpLine(lane: lane).clipShape(RoundedRectangle(cornerRadius: Tokens.Radius.rLg)) }
             if lane.attached {
-                LaneTimeline(lane: lane, conversation: lane.conversation(me: model.workspace?.me, people: model.people))
+                let chat = asManager ? model.chat : nil
+                LaneTimeline(lane: lane, conversation: lane.conversation(me: model.workspace?.me, people: model.people,
+                                                                         managerMessages: chat?.managerMessages ?? []), managerChat: chat)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ProgressView().controlSize(.small)
@@ -370,11 +396,7 @@ struct LaneDock: View {
 
     private func send() {
         if let manager {
-            // What is written goes through the hub's queue, which may hold it until the Manager is free: until the
-            // conversation has it the thread shows it as waiting, so the person never sees a message vanish.
-            let words = manager.draft.trimmingCharacters(in: .whitespacesAndNewlines)
-            let before = lane.arrivedCount(of: words)
-            Task { if await manager.sendReporting() { lane.noteSent(words, waiting: "Waiting for the Manager", by: nil, before: before) } }
+            Task { await manager.send() }
         } else {
             Task { await lane.send() }
         }
@@ -557,6 +579,39 @@ private struct MessageRow: View {
     }
 }
 
+/// The same receipt under a window chat message and a session chat message.
+struct ChatDeliveryLine: View {
+    let delivery: Cockpit.ManagerChatDelivery
+    let sending: Bool
+    let retry: () -> Void
+
+    private var words: String {
+        switch delivery.state {
+        case "waiting": "Waiting for the Manager"
+        case "arrived": delivery.at.flatMap { Clock.hourMinute($0) }.map { "Arrived \($0)" } ?? "Arrived"
+        case "failed": "Could not be sent"
+        default: "Arrival not confirmed"
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 8) {
+                Text(words)
+                    .accessibilityIdentifier("chat.delivery")
+                if delivery.state == "failed" {
+                    Button("Try again", action: retry)
+                        .buttonStyle(PillButtonStyle(kind: .quiet, small: true))
+                        .disabled(sending)
+                }
+            }
+            if delivery.state == "failed", let reason = delivery.reason { Text(reason) }
+        }
+        .font(Fonts.sans(Tokens.FontSize.fsSm))
+        .foregroundStyle(Palette.muted)
+    }
+}
+
 /// The chat's own scroll to its newest message (LD7): to someone else's in 180 ms on the strong ease-out, to the person's
 /// own at once, both through `Motion.scroll`. It waits until the new message's row is laid out, then brings the row's
 /// bottom to the bottom of what shows, where `scrollTo(_:anchor: .bottom)` brought it. The scroll view is the one under
@@ -570,11 +625,43 @@ private struct MessageRow: View {
     }
     private var bottoms: [Cockpit.MessageId: CGFloat] = [:]
     private var pending: (id: Cockpit.MessageId, kind: Motion.Kind, setting: Motion.Setting)?
+    private var anchor: (id: Cockpit.MessageId, bottom: CGFloat, origin: CGFloat)?
+
+    var nearBottom: Bool {
+        guard let scrollView, let document = scrollView.documentView else { return true }
+        return document.frame.height - scrollView.documentVisibleRect.maxY <= 120
+    }
+
+    /// Opening a visible disclosure keeps the top of the viewport, including when a scroll was pending.
+    func keepReading() {
+        pending = nil
+        guard let scrollView else { return }
+        let y = scrollView.contentView.bounds.origin.y
+        DispatchQueue.main.async { [weak scrollView] in
+            guard let scrollView else { return }
+            Motion.scroll(scrollView, toY: y, .sentScroll, .on)
+        }
+    }
+
+    /// Older rows enter above the first visible message. Keep that message at its prior offset.
+    func keepReading(at id: Cockpit.MessageId) {
+        guard let bottom = bottoms[id], let scrollView else { return }
+        pending = nil
+        anchor = (id, bottom, scrollView.contentView.bounds.origin.y)
+    }
 
     /// A message's row was laid out: where its bottom is in the content.
     func row(_ id: Cockpit.MessageId, bottom: CGFloat) {
         if bottoms.count > 400 { bottoms.removeAll() }
         bottoms[id] = bottom
+        if let anchor, anchor.id == id, let scrollView, anchor.bottom != bottom {
+            self.anchor = nil
+            let y = anchor.origin + bottom - anchor.bottom
+            DispatchQueue.main.async { [weak scrollView] in
+                guard let scrollView else { return }
+                Motion.scroll(scrollView, toY: y, .sentScroll, .on)
+            }
+        }
         if pending?.id == id { startSoon() }
     }
 

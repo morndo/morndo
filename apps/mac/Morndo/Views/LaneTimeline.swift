@@ -95,6 +95,7 @@ enum TimelineWindow {
 struct LaneTimeline: View {
     let lane: LaneModel
     let conversation: LaneConversation
+    var managerChat: ChatModel? = nil
     @State private var position = ScrollPosition()
     @State private var followsEnd = true
     @State private var userScrolling = false
@@ -179,7 +180,8 @@ struct LaneTimeline: View {
                 }
                 ForEach(conversation.groups[span.start..<span.end]) { group in
                     ConversationTurn(group: group, lane: lane, folder: lane.folder,
-                                     live: group.id == conversation.groups.last?.id && (lane.state == .running || lane.state == .waiting))
+                                     live: group.id == conversation.groups.last?.id && (lane.state == .running || lane.state == .waiting),
+                                     managerChat: managerChat)
                         .equatable()
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { scroll.heights[group.id] = $0 }
                 }
