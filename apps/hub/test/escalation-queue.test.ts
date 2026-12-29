@@ -13,6 +13,9 @@ import { endpointId, sessionId, type Message } from "@morndo/domain";
 import { Store } from "../src/adapters/store.ts";
 import { ledgerReader } from "../src/adapters/ledger.ts";
 import { fleetDeliveries } from "../src/adapters/fleet-deliveries.ts";
+import { BriefService } from "../src/application/brief-service.ts";
+import { watchDecisions } from "../src/application/cockpit-views/decisions.ts";
+import { DecisionLater } from "../src/application/decision-later.ts";
 import { EscalationService, type SettleInDoubt, type Watch } from "../src/application/escalation-service.ts";
 import { ManagerQueue } from "../src/application/manager-queue.ts";
 import type { Authenticated } from "../src/application/access-service.ts";
@@ -65,12 +68,14 @@ afterEach(async () => {
 });
 
 // A hub start, as main.ts builds one with a fleet: the queue (on, unless the switch is off), then the escalations on it.
-async function start(o: { on?: boolean; deliveries?: Deliveries; settle?: SettleInDoubt } = {}) {
+async function start(o: { on?: boolean; deliveries?: Deliveries; settle?: SettleInDoubt; filed?: { service?: BriefService } } = {}) {
   const queue = new ManagerQueue({ store, deliveries: o.deliveries ?? fleetDeliveries(rig.client), lane: "manager", on: o.on ?? true, now: () => clock, pollMs: 60_000 });
   const svc = new EscalationService({
     watch, ledger: ledgerReader(ledgerPath, () => clock), store, managerName: "manager", now: () => clock,
     send: (pane, text, key) => rig.ports.tmux.send(pane, text, key), queue, ...(o.settle ? { settle: o.settle } : {}),
+    ...(o.filed && { briefs: () => o.filed?.service?.sightings() ?? [] }),
   });
+  if (o.filed) o.filed.service = new BriefService({ store, escalations: svc, managerName: "manager", hasLedger: true, now: () => clock });
   await queue.start();
   svc.poll();
   running.push({ queue, svc });
@@ -539,4 +544,105 @@ it("keeps a main-version time answer queued across a hub restart", async () => {
   await until(() => store.managerDelivery(id)?.state === "delivered");
   expect(rig.fleet.cancels).toEqual([]);
   expect(answers()).toHaveLength(1);
+});
+
+describe("withdrawn owner tasks whose items are still on the list", () => {
+  it.each([
+    { name: "a queued answer", queued: true, parked: false, restart: false },
+    { name: "a Later item", queued: false, parked: true, restart: false },
+    { name: "a queued answer and a Later item after restart", queued: true, parked: true, restart: true },
+  ])("preserves $name through an unreadable list", async ({ queued, parked, restart }) => {
+    const queuedAsk = { id: "ny-7", kind: "time", question: "Call the sample shop" };
+    const parkedAsk = { id: "ny-8", kind: "time", question: "Collect the sample cover" };
+    const asks = [...(queued ? [queuedAsk] : []), ...(parked ? [parkedAsk] : [])];
+    const list = JSON.stringify({ needsYou: asks });
+    writeFileSync(ledgerPath, list);
+    manager = [];
+    const filed: { service?: BriefService } = {};
+    let svc = await start({ filed });
+    const actor = { kind: "manager" as const, name: "manager", token: "sample-manager" };
+    const briefs = filed.service!;
+    for (const ask of asks) {
+      expect(briefs.file({ kind: "markdown", text: `---
+kind: task
+topic: Sample cover pickup
+due: 2026-10-10
+minutes: 3
+done: I called
+ref: ${ask.id}
+---
+# Confirm the sample pickup
+
+## Why only you
+You placed the order.
+
+## Steps
+1. Call the shop.
+
+## If you do nothing
+The shop gives the slot away.
+` }, actor, false).ok).toBe("filed");
+      expect(briefs.withdraw(actor, ask.id, "The list has the current instructions.").ok).toBe(true);
+      expect(item(svc, ask.id)).toMatchObject({ title: ask.question, status: "open" });
+    }
+
+    let later = new DecisionLater(store, () => clock, () => {});
+    let watcher = watchDecisions(svc, () => clock, () => {}, later);
+    try {
+      if (queued) {
+        expect(await svc.answer(auth, queuedAsk.id, { kind: "words", text: "Called." }, "sample-call")).toMatchObject({ ok: true });
+        expect(item(svc, queuedAsk.id)).toMatchObject({ status: "answered", decision: { delivery: { state: "queued" } } });
+      }
+      const deliveryId = rig.fleet.deliveryCalls[0]?.id;
+      const untilAt = T0 + 60 * 60_000;
+      if (parked) {
+        expect(later.set(item(svc, parkedAsk.id)!, { kind: "hour" })).toBe(true);
+        later.reconcile(svc.board().items);
+        expect(later.read()(item(svc, parkedAsk.id)!)).toBe(untilAt);
+      }
+      const before = svc.board().items;
+      const laterRows = () => store.db.prepare("SELECT ask_id, version, until_at FROM decision_later").all();
+      const savedLater = laterRows();
+
+      writeFileSync(ledgerPath, "{ half-written");
+      if (restart) {
+        watcher.stop();
+        later.stop();
+        for (const active of running.splice(0)) { active.queue.stop(); active.svc.stop(); }
+        store.close();
+        store = new Store(dir);
+        svc = await start({ filed });
+        later = new DecisionLater(store, () => clock, () => {});
+        watcher = watchDecisions(svc, () => clock, () => {}, later);
+        // A failed first read cannot establish which list items exist.
+        expect(svc.board().items).toEqual([]);
+      } else {
+        svc.poll();
+        expect(svc.board().items).toEqual(before.map(({ canUndo: _canUndo, ...ask }) => ({
+          ...ask, source: "unreadable", answerable: ask.status === "open" ? "cant_check" : ask.answerable,
+        })));
+        if (parked) expect(later.read()(item(svc, parkedAsk.id)!)).toBe(untilAt);
+      }
+      expect(svc.board().ledger.ok).toBe(false);
+      expect(laterRows()).toEqual(savedLater);
+      if (deliveryId) expect(store.managerDelivery(deliveryId)?.state).toBe("queued");
+
+      writeFileSync(ledgerPath, list);
+      svc.poll();
+      expect(svc.board().ledger.ok).toBe(true);
+      expect(svc.board().items).toEqual(before);
+      expect(laterRows()).toEqual(savedLater);
+      if (parked) expect(later.read()(item(svc, parkedAsk.id)!)).toBe(untilAt);
+      if (deliveryId) {
+        expect(store.managerDelivery(deliveryId)?.state).toBe("queued");
+        rig.fleet.moveDelivery(deliveryId, { state: "delivered", deliveredAt: T0 + 1000 });
+        await until(() => store.managerDelivery(deliveryId)?.state === "delivered");
+        expect(answers()).toHaveLength(1);
+      }
+      expect(rig.fleet.cancels).toEqual([]);
+    } finally {
+      watcher.stop();
+      later.stop();
+    }
+  });
 });
