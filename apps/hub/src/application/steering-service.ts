@@ -11,6 +11,7 @@ import { DEFAULT_POLICY, attachable, commandText, endpointId, hubAnswerAfterRest
 import type { SendProblem } from "@morndo/node-ops";
 import { LIMITS, type ErrorCode, type QueuedCommand } from "@morndo/protocol";
 import { ownerFileNote } from "../adapters/attachment-note.ts";
+import { markManagerSend } from "../adapters/claude-sessions.ts";
 import { localUploads } from "../adapters/local-node.ts";
 import type { Inbox } from "../adapters/uploads.ts";
 import type { Store } from "../adapters/store.ts";
@@ -74,6 +75,8 @@ export function keepInDoubt(store: Pick<Store, "setSendStore">, key: string, e: 
 
 const MAX_TEXT = LIMITS.maxMessageText;
 
+type ManagerSessionSend = { id: string; send: (text: string, key: string) => Promise<SendResult> };
+
 export class SteeringService {
   #store: Store;
   #tmux: Pick<Tmux, "send">;
@@ -119,7 +122,7 @@ export class SteeringService {
   // attempt under the same request id. A plain repeat is a status read and never queues anything.
   // `hubStore`: the hub store the device stamped the Command with, the one it saw before its first attempt (RL10,
   // §11.5). Absent (an older app, or a record written before any answer): as before.
-  async send(a: Authenticated, workerId: string, text: string, requestId: string, uploads: string[] = [], seen?: string, name?: string, createdAt?: number, again = false, hubStore?: string): Promise<SendResult> {
+  async send(a: Authenticated, workerId: string, text: string, requestId: string, uploads: string[] = [], seen?: string, name?: string, createdAt?: number, again = false, hubStore?: string, receipt?: string): Promise<SendResult> {
     const now = this.#now();
     const key = `${a.endpoint.id}:${requestId}`;
     // A repeat first: it may come after the window or the worker moved on, and must still learn what became of it.
@@ -166,7 +169,7 @@ export class SteeringService {
     }
     // Registered before the first await (the node asked about a send in doubt, the images staged), so a repeat arriving
     // meanwhile waits for this one: two repeats of a send in doubt at once paste it at most once.
-    const job = this.#judge(a, key, workerId, text, uploads, now, known?.state === "started", seen, name, createdAt);
+    const job = this.#judge(a, key, workerId, text, uploads, now, known?.state === "started", seen, name, createdAt, receipt);
     this.#typing.set(key, job);
     try { return await job; }
     finally { this.#typing.delete(key); }
@@ -177,11 +180,30 @@ export class SteeringService {
   // which holds it on the node that last had it until a window of that name is back (fleet-clients §4.1, §10). With the
   // queue off, or without a fleet, nothing can hold it: no_pane. Files go onto the manager's machine, so none while it has
   // no window. Written to the role, not to a window: neither the question it waited on nor the window's name is checked.
-  async sendToManager(a: Authenticated, text: string, requestId: string, uploads: string[] = [], createdAt?: number, again = false, hubStore?: string): Promise<SendResult> {
+  async sendToManager(a: Authenticated, text: string, requestId: string, uploads: string[] = [], createdAt?: number, again = false, hubStore?: string, options?: { session?: ManagerSessionSend; receipt?: string }): Promise<SendResult> {
+    const { session, receipt } = options ?? {};
+    if (session) {
+      const now = this.#now();
+      const refused = this.#maySend(a, session.id, now);
+      if (refused) return refused;
+      if (uploads.length) return { ok: false, problem: "no_pane" };
+      const body = pasteText(text);
+      if (!body.trim()) return { ok: false, problem: "empty" };
+      const key = `${a.endpoint.id}:${requestId}`;
+      const known = this.#store.send(key);
+      if (known?.state === "done") return { ok: false, problem: "duplicate", at: known.typedAt ?? known.at };
+      if (known !== null || !this.#store.startSend(key, now)) return { ok: false, problem: "uncertain" };
+      const result = await session.send(markManagerSend(body, receipt), key);
+      if (result.ok) {
+        this.#store.finishSend(key, result.at);
+        this.#store.record([this.#commandSent(a, session.id, body, 0, now)]);
+      } else if (result.problem !== "uncertain") this.#store.dropSend(key);
+      return result;
+    }
     const pane = this.#managerPane();
-    if (pane !== null) return this.send(a, pane, text, requestId, uploads, undefined, undefined, createdAt, again, hubStore);
+    if (pane !== null) return this.send(a, pane, text, requestId, uploads, undefined, undefined, createdAt, again, hubStore, receipt);
     if (!this.#manager?.queue.on || uploads.length) return { ok: false, problem: "no_pane" };
-    return this.send(a, this.#absent, text, requestId, [], undefined, undefined, createdAt, again, hubStore);
+    return this.send(a, this.#absent, text, requestId, [], undefined, undefined, createdAt, again, hubStore, receipt);
   }
   // Whether a message to the manager can wait for it while it has no window (the app's `manager` frame).
   get managerQueue(): boolean { return this.#manager?.queue.on === true; }
@@ -206,7 +228,7 @@ export class SteeringService {
   }
 
   // A send in doubt is settled with its node first; then the send is judged on arrival and typed.
-  async #judge(a: Authenticated, key: string, workerId: string, text: string, uploads: string[], now: number, inDoubt: boolean, seen?: string, name?: string, createdAt?: number): Promise<SendResult> {
+  async #judge(a: Authenticated, key: string, workerId: string, text: string, uploads: string[], now: number, inDoubt: boolean, seen?: string, name?: string, createdAt?: number, receipt?: string): Promise<SendResult> {
     if (inDoubt) {
       // Typed there after all: audited now (ADR-0006, every send), as its first attempt couldn't be (it was in doubt). Its
       // body is the repeat's text; the notes naming its images, if any, aren't known again, so only their count is.
@@ -216,7 +238,7 @@ export class SteeringService {
     }
     const refused = this.#maySend(a, workerId, now, seen, name);
     if (refused) return refused;
-    return this.#stageAndType(a, key, workerId, text, uploads, now, createdAt);
+    return this.#stageAndType(a, key, workerId, text, uploads, now, createdAt, receipt);
   }
 
   // The checks every path runs before anything is typed: a recent verification, the question the command was written
@@ -300,13 +322,13 @@ export class SteeringService {
   }
 
   // A refusal from #prepare writes no row, so a retry may type it. To the manager with the queue on: queued, not typed.
-  async #stageAndType(a: Authenticated, key: string, workerId: string, text: string, uploads: string[], now: number, createdAt?: number): Promise<SendResult> {
+  async #stageAndType(a: Authenticated, key: string, workerId: string, text: string, uploads: string[], now: number, createdAt?: number, receipt?: string): Promise<SendResult> {
     const prepared = await this.#prepare(a, workerId, text, uploads, now);
     if (!prepared.ok) return prepared;
-    if (this.#manager?.queue.on && (workerId === this.#absent || this.#manager.isManager(workerId))) return this.#queueCommand(a, key, workerId, prepared.body, uploads.length, now, createdAt);
+    if (this.#manager?.queue.on && (workerId === this.#absent || this.#manager.isManager(workerId))) return this.#queueCommand(a, key, workerId, prepared.body, uploads.length, now, createdAt, undefined, receipt);
     if (!this.#store.startSend(key, now)) return { ok: false, problem: "uncertain" };
     const audit = (): AccessEvent => this.#commandSent(a, workerId, prepared.body, uploads.length, now);
-    return this.#type(key, workerId, prepared.body, audit);
+    return this.#type(key, workerId, markManagerSend(prepared.body, receipt), audit);
   }
 
   // A message to the manager through the fleet's queue (fleet-clients §9.1), under the key a direct send types it under
@@ -316,7 +338,7 @@ export class SteeringService {
   // from when he wrote it (ruling 83: busy, at a menu, behind his draft; no two-minute deadline): `createdAt`, unless that
   // time can't be right (ahead of this clock, or past the 24 hours), when they count from its arrival.
   // `deliveryId`: the attempt's own id; the first is `hub:<key>`, a Send again's the next one (ManagerQueue.idFor).
-  async #queueCommand(a: Authenticated, key: string, workerId: string, body: string, attachments: number, now: number, createdAt?: number, deliveryId = `hub:${key}`): Promise<SendResult> {
+  async #queueCommand(a: Authenticated, key: string, workerId: string, body: string, attachments: number, now: number, createdAt?: number, deliveryId = `hub:${key}`, receipt?: string): Promise<SendResult> {
     const queue = (this.#manager as { queue: ManagerQueue }).queue;
     const requestId = key.slice(a.endpoint.id.length + 1);
     const first = queue.row(deliveryId) === null;
@@ -325,7 +347,7 @@ export class SteeringService {
     const r = await queue.put({
       deliveryId, kind: "command", escalationId: null, ask: null, choice: null,
       endpointId: a.endpoint.id, sessionId: a.session.id, requestId, queuedAt: now,
-    }, body, ttlMs);
+    }, markManagerSend(body, receipt), ttlMs);
     if (first && (r.ok || r.problem === "uncertain")) this.#store.record([this.#commandSent(a, workerId, body, attachments, now)]);
     if (!r.ok) {
       log.warn(`send to ${workerId} not queued for the manager: ${r.problem}`);   // never the text

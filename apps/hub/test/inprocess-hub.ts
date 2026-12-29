@@ -140,7 +140,8 @@ export async function startInProcessHub(o: {
     ...(o.readingsGate ? { usageReadingsGate: o.readingsGate } : {}),
     ...(o.fleetSocket ? { fleetSocket: o.fleetSocket } : {}),
   };
-  let n = 0;
+  const paired = store.db.prepare("SELECT count(*) AS n FROM endpoints").get() as { n: number };
+  let n = paired.n * 1000;
   const passkeys: Passkeys = o.passkeys ?? {
     registrationOptions: async () => ({ challenge: `reg-${++n}` }) as never,
     verifyRegistration: async () => ({ credential: { id: `cred-${++n}`, publicKey: new Uint8Array([1]), counter: 1, transports: [] }, userVerified: true }),

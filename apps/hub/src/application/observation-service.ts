@@ -47,6 +47,7 @@ type Listing = Awaited<ReturnType<Tmux["listWorkers"]>>;
 // Where the service reads from besides tmux. Each is optional: a hub without a Claude config dir follows no transcripts.
 // `nodeWaitMs`: how long a poll waits for its nodes before it goes on without the slow ones (main.ts: the poll interval).
 export type ObservationSources = {
+  machineTags?: ReadonlySet<string>;
   sessions?: Sessions | null;
   transcripts?: TranscriptSource | null;
   files?: RemoteFiles | null;
@@ -74,6 +75,7 @@ export class ObservationService {
   #files: RemoteFiles | null;
   #nodeStates: NodeStates | null;
   #nodeWaitMs: number;
+  #machineTags: ReadonlySet<string>;
   #followed = new Map<string, Followed>();             // worker ID → its session's conversation
   #panes = new Map<string, SessionInfo>();
   #panesAt = 0;
@@ -98,6 +100,7 @@ export class ObservationService {
     this.#born = now();
     this.#sessions = o.sessions ?? null;
     this.#transcripts = o.transcripts ?? null;
+    this.#machineTags = o.machineTags ?? new Set();
     this.#files = o.files ?? null;
     this.#nodeStates = o.nodeStates ?? null;
     this.#nodeWaitMs = o.nodeWaitMs ?? 1000;
@@ -122,12 +125,12 @@ export class ObservationService {
   // unknown worker, a message not in its transcript, or a transcript that can't be read now: not the beginning (L1).
   // A source that can't answer now (SourceUnavailable) is `missing` too: the app says it couldn't load the page and
   // offers Try again, and the follow is untouched, so paging works again once the node answers.
-  async older(id: string, before: string): Promise<OlderResult> {
+  async older(id: string, before: string, limit?: number): Promise<OlderResult> {
     const f = this.#followed.get(id);
     const name = this.nameOf(id);
     if (!f || name === null || !this.#transcripts) return MISSING;
     try {
-      const page = await olderPage(this.#bytes(this.#transcripts, f.sessionId), name, before);
+      const page = await olderPage(this.#bytes(this.#transcripts, f.sessionId), name, before, { machineTags: this.#machineTags, ...(limit === undefined ? {} : { limit }) });
       // A copy made already comes back at once; one still being made goes out pending, and the watcher is told once it
       // lands (only then: what landed while waiting goes out with the page).
       const shown = { now: false };
@@ -364,7 +367,7 @@ export class ObservationService {
       try { size = await transcripts.size(info.sessionId); }
       catch { return { rebuilt: false }; }        // can't be asked now: try again next poll
       if (size === null) return { rebuilt: false };   // no transcript (yet): try again next poll
-      f = { sessionId: info.sessionId, cursor: { offset: 0, pending: new Set() }, conversation: new Conversation(), title: null };
+      f = { sessionId: info.sessionId, cursor: { offset: 0, pending: new Set(), machineTags: this.#machineTags }, conversation: new Conversation(), title: null };
       this.#followed.set(id, f);
       rebuilt = true;                              // its first read is the whole tail again, never new messages (O5)
     }

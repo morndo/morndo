@@ -390,6 +390,10 @@ export type Command =
        */
       recipientId?: PersonId | null;
       /**
+       * Failed Manager message to retry as the same row.
+       */
+      retryMessageId?: MessageId | null;
+      /**
        * Stage to post in when the thread covers several stages.
        */
       stage?: string | null;
@@ -402,6 +406,10 @@ export type Command =
        */
       threadId: string;
       type: "message.send";
+      /**
+       * IDs returned by the existing upload route, for Manager window messages.
+       */
+      uploadIds?: string[] | null;
     }
   | {
       /**
@@ -409,7 +417,7 @@ export type Command =
        */
       label: "question" | "request" | "done" | "decision" | "goalChange";
       /**
-       * Identifier of the associated message.
+       * Identifier of a message.
        */
       messageId: string;
       type: "message.relabel";
@@ -811,6 +819,13 @@ export type LaterChoice =
  * via the `definition` "ModelId".
  */
 export type ModelId = string;
+/**
+ * Identifier of a message.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "MessageId".
+ */
+export type MessageId = string;
 /**
  * Chat mode for the cockpit.
  *
@@ -2098,13 +2113,6 @@ export type MessageAudience =
        */
       stage: string;
     };
-/**
- * Identifier of a message.
- *
- * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
- * via the `definition` "MessageId".
- */
-export type MessageId = string;
 /**
  * Availability of an engine in the model picker.
  *
@@ -4913,7 +4921,11 @@ export interface Message {
    */
   decisionId: DecisionId | null;
   /**
-   * Stable identifier for this record.
+   * Delivery of an owner message in Manager chat. Added in 1.20.0.
+   */
+  delivery?: ManagerChatDelivery | null;
+  /**
+   * Identifier of a message.
    */
   id: string;
   /**
@@ -4924,6 +4936,10 @@ export interface Message {
    * Model for this record.
    */
   model: ModelId | null;
+  /**
+   * The notes behind a folded Manager chat row. Added in 1.20.0.
+   */
+  notes?: ManagerChatNote[] | null;
   /**
    * Page for this record.
    */
@@ -5030,6 +5046,34 @@ export interface Actor3 {
   word: string | null;
 }
 /**
+ * Delivery of an owner message in Manager chat.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "ManagerChatDelivery".
+ */
+export interface ManagerChatDelivery {
+  /**
+   * Time the message arrived, when confirmed.
+   */
+  at: Timestamp | null;
+  /**
+   * The observed item that confirmed arrival, when available.
+   */
+  echoId: string | null;
+  /**
+   * Reason for a failed send.
+   */
+  reason: string | null;
+  /**
+   * Paste marker from the hub send record, for joining a live session echo.
+   */
+  receiptTag?: string | null;
+  /**
+   * Waiting, arrived, failed or uncertain.
+   */
+  state: string;
+}
+/**
  * Message label for the cockpit.
  *
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
@@ -5048,6 +5092,30 @@ export interface MessageLabel {
    * Pinned for this record.
    */
   pinned: boolean;
+}
+/**
+ * One source entry in a folded Manager chat row.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "ManagerChatNote".
+ */
+export interface ManagerChatNote {
+  /**
+   * A point in time with an RFC 3339 UTC offset.
+   */
+  at: string;
+  /**
+   * Kind recorded by the transcript reader.
+   */
+  kind: string;
+  /**
+   * Display name of the sender.
+   */
+  sender: string;
+  /**
+   * Original text of the note.
+   */
+  text: string;
 }
 /**
  * Read back for the cockpit.
@@ -5170,7 +5238,11 @@ export interface Message1 {
    */
   decisionId: DecisionId | null;
   /**
-   * Stable identifier for this record.
+   * Delivery of an owner message in Manager chat. Added in 1.20.0.
+   */
+  delivery?: ManagerChatDelivery | null;
+  /**
+   * Identifier of a message.
    */
   id: string;
   /**
@@ -5181,6 +5253,10 @@ export interface Message1 {
    * Model for this record.
    */
   model: ModelId | null;
+  /**
+   * The notes behind a folded Manager chat row. Added in 1.20.0.
+   */
+  notes?: ManagerChatNote[] | null;
   /**
    * Page for this record.
    */
@@ -6423,7 +6499,11 @@ export interface Message2 {
    */
   decisionId: DecisionId | null;
   /**
-   * Stable identifier for this record.
+   * Delivery of an owner message in Manager chat. Added in 1.20.0.
+   */
+  delivery?: ManagerChatDelivery | null;
+  /**
+   * Identifier of a message.
    */
   id: string;
   /**
@@ -6434,6 +6514,10 @@ export interface Message2 {
    * Model for this record.
    */
   model: ModelId | null;
+  /**
+   * The notes behind a folded Manager chat row. Added in 1.20.0.
+   */
+  notes?: ManagerChatNote[] | null;
   /**
    * Page for this record.
    */

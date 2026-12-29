@@ -1,3 +1,4 @@
+import { ManagerChat, managerThreads, type ManagerThread } from "../application/manager-chat.ts";
 // HTTP + WebSocket adapter. Translates requests into application-service calls; holds no domain rules itself.
 // Hardening per ADR-0004: Origin checks on every state change and upgrade, __Host- cookie, proxy identity gate,
 // CSP with hashes of the app's inline scripts, small bodies, rate limits on the passkey endpoints.
@@ -40,7 +41,7 @@ import { CockpitPrefs } from "../application/cockpit-prefs.ts";
 import { CockpitRights } from "../application/cockpit-rights.ts";
 import { TopicAccess } from "../application/topic-access.ts";
 import { CockpitComments } from "../application/cockpit-comments.ts";
-import { SessionCommands } from "../application/session-commands.ts";
+import { cockpitKey, SessionCommands } from "../application/session-commands.ts";
 import { SessionLanes } from "../application/session-lanes.ts";
 import { FleetClient } from "@morndo/fleet-client";
 import { apiKeyFleet } from "./api-key-fleet.ts";
@@ -307,6 +308,7 @@ export function startHttp(p: {
     client: new FleetClient(config.fleetSocket, { log }), now: clock, managerWindow: config.managerWindow,
     onLine: (lane, line) => {
       if (line.role === "agent") ingestCommentText(lane.laneId, lane.title, line.text, line.at, line.id);
+      if (lane.title === config.managerWindow) managerChat.observeSession(line);
     },
   }) : null;
   let laneAccounts: () => readonly AccountItem[] = () => [];
@@ -1048,6 +1050,7 @@ export function startHttp(p: {
         topic: officeViews.topic,
         history: officeViews.history,
         manager: officeViews.manager,
+        managerThread: readManagerThread,
         lane: cockpitLaneView,
         signIn: id => readSignIn(p.signin, id),
         command: async (who, body, key) => {
@@ -1809,6 +1812,64 @@ export function startHttp(p: {
     const lanes = observation.snapshot().workers.filter(lane => lane.name === config.managerWindow);
     return lanes.length === 1 && lanes[0] && !observation.conflicted(lanes[0].id) ? lanes[0] : undefined;
   };
+  let managerChange: NodeJS.Immediate | null = null;
+  const managerChanged = () => {
+    if (draining || managerChange !== null) return;
+    managerChange = setImmediate(() => {
+      managerChange = null;
+      cockpitFeed.publish(managerThreads.map(threadId => ({ type: "thread.changed", threadId })), { actor: OWNER_ID, audience: [OWNER_ID] });
+    }).unref();
+  };
+  const managerChat = new ManagerChat({
+    store: p.store, queue: p.queue, now: clock, changed: managerChanged,
+    attachmentURL: fileId => `${config.origin}/api/files/${encodeURIComponent(fileId)}`,
+    sendToManager: (caller, text, key, uploads, receipt) => {
+      const lane = namedManager();
+      const session = lane && parseSessionLaneId(lane.id);
+      const target = session && lane ? {
+        id: lane.id,
+        send: async (words: string, receiptKey: string): Promise<SendResult> => {
+          const sent = await sessionLanes?.op(session.node, "session.send", { sessionId: session.sessionId, text: words },
+            { key: cockpitKey(receiptKey, caller.person), person: caller.person });
+          if (sent?.ok) return { ok: true, at: clock() };
+          if (sent?.executed === "maybe" || sent?.code === "uncertain") return { ok: false, problem: "uncertain" };
+          if (sent?.code === "node_offline" || sent?.code === "unavailable") return { ok: false, problem: "node_offline" };
+          return { ok: false, problem: sent?.code === "denied" ? "denied" : "no_pane" };
+        },
+      } : undefined;
+      return steering.sendToManager(caller, text, key, uploads, undefined, false, undefined, { receipt, ...(target ? { session: target } : {}) });
+    },
+  });
+  const stopManagerQueue = p.queue?.subscribe(({ row }) => {
+    if (row.kind === "command") managerChat.queueChanged(row.endpointId, row.requestId);
+  });
+  const windowManager = () => {
+    const lane = namedManager();
+    return lane && !parseSessionLaneId(lane.id) ? lane.id : null;
+  };
+  const readManagerThread = async (id: ManagerThread, cursor: string | null, limit: number | null) => {
+    const worker = windowManager();
+    const session = worker ? observation.session(worker)?.sessionId ?? null : null;
+    const sub = namedManager() ? "Your chief of staff. It knows every topic and every lane." : "The Manager is not running.";
+    const encode = (before: string | undefined) => before ? Buffer.from(JSON.stringify([worker, session, before])).toString("base64url") : null;
+    if (cursor === null) {
+      const count = limit ?? 150;
+      const entries = worker ? observation.history(worker, count) : [];
+      return managerChat.view(id, entries, sub, entries.length === count ? encode(entries[0]?.id) : null, true);
+    }
+    if (!worker || !session) return null;
+    let before: string;
+    try {
+      const decoded: unknown = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));
+      if (!Array.isArray(decoded) || decoded.length !== 3 || decoded[0] !== worker || decoded[1] !== session || typeof decoded[2] !== "string") return null;
+      before = decoded[2];
+    } catch { return null; }
+    const older = await observation.older(worker, before, limit ?? 100);
+    if (older.missing) return null;
+    return managerChat.view(id, older.messages, sub, older.done ? null : encode(older.messages[0]?.id), false);
+  };
+  let previousManager = namedManager()?.id ?? null;
+  let previousWindowSession = previousManager ? observation.session(previousManager)?.sessionId ?? null : null;
   const heldReplies: { workerId: string | null; text: string; at: number; source: string; laneId: string; priorWindow: boolean }[] = [];
   function ingestCommentText(id: string, name: string, text: string, at: number, messageId: string) {
     if (!text.includes("[reply ")) return;
@@ -1957,7 +2018,7 @@ export function startHttp(p: {
     store: p.store, now: clock, sessions: sessionCommands, signin: p.signin ?? null,
     apiKeys: config.fleetSocket ? apiKeyFleet(new FleetClient(config.fleetSocket), principalSigner(identity)) : null,
     comments, feed: cockpitFeed, prefs: cockpitPrefs, work, rights, access: topicAccess,
-    escalations, decisionLater, laneAvailabilityChanged: () => accountsChanged(),
+    escalations, decisionLater, managerChat, laneAvailabilityChanged: () => accountsChanged(),
     lane: id => {
       const lane = cockpitLane(id);
       return lane ? { identity: lane.entry, lead: laneLead(lane.session, ownerToOthers), placeable: officeViews.placeable(lane.entry), node: lane.entry.node } : null;
@@ -2005,6 +2066,11 @@ export function startHttp(p: {
   const stopCockpitRoster = observation.subscribe({
     events: (events) => {
       try {
+        const id = namedManager()?.id ?? null;
+        const session = id ? observation.session(id)?.sessionId ?? null : null;
+        if (id !== previousManager || session !== previousWindowSession) managerChanged();
+        previousManager = id;
+        previousWindowSession = session;
         for (const { body } of events) {
           if (body.type === "WorkerAppeared") work.lanes.paneAppeared(body.worker.id);
         }
@@ -2028,12 +2094,17 @@ export function startHttp(p: {
     messages: () => {},
     history: () => {},
     transcript: (id, messages) => {
+      if (id === windowManager()) {
+        managerChat.observe(messages);
+        managerChanged();
+      }
       const lane = observation.snapshot().workers.find(worker => worker.id === id);
       if (!lane) return;
       for (const message of messages) {
         if (message.author.kind === "agent" && message.kind === "text") ingestCommentText(id, lane.name, message.text, message.at, message.id);
       }
     },
+    attachments: id => { if (id === windowManager()) managerChanged(); },
     watching: () => null,
   });
 
@@ -2450,6 +2521,9 @@ export function startHttp(p: {
     close: () => new Promise<void>(resolve => {
       watch.stop();
       stopCockpitRoster();
+      stopManagerQueue?.();
+      managerChat.stop();
+      if (managerChange) clearImmediate(managerChange);
       cockpitDecisions.stop();
       decisionLater.stop();
       briefClockStarted = false;

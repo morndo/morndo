@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import type { ThreadView } from "@morndo/cockpit-api";
+import { machineTagsOf } from "../src/config.ts";
 import { ObservationService } from "../src/application/observation-service.ts";
 import { SendInDoubt, type SendOutcome } from "../src/application/ports.ts";
 import { SteeringService } from "../src/application/steering-service.ts";
@@ -31,16 +32,20 @@ function conversation() {
       const line = { uuid: `line-${++count}`, type, timestamp: new Date(clock() + count).toISOString(), message: { content }, ...extra };
       bytes = Buffer.concat([bytes, Buffer.from(JSON.stringify(line) + "\n")]);
     },
-    observe() {
+    observe(machineTags: ReadonlySet<string> = new Set()) {
       return new ObservationService({
         listWorkers: async () => [{ id: pane, name: "manager", location: "Orchard", node: "spruce", offline: false }],
         captureMany: async () => new Map([[pane, "❯ "]]),
       }, 60_000, clock, {
+        machineTags,
         sessions: { byPane: async () => new Map([[pane, { sessionId: "orchard-session", name: null, pane, cwd: "/example/orchard", version: null, pid: 24, status: null }]]) },
         transcripts: {
           size: async () => bytes.length,
           read: async (_id, offset, max) => ({ bytes: bytes.subarray(offset, offset + max), eof: offset + max >= bytes.length }),
-          locate: async (_id, needle) => { const at = bytes.indexOf(needle); return at < 0 ? null : at; },
+          locate: async (_id, needle) => {
+            const at = bytes.indexOf(needle);
+            return at < 0 ? null : bytes.lastIndexOf(10, at) + 1;
+          },
         },
       });
     },
@@ -58,8 +63,8 @@ async function start(observation?: ObservationService, type?: (words: string) =>
   return { hub, cookie: await signedCookie(hub) };
 }
 
-async function thread(who: { hub: InProcessHub; cookie: string }, id = "manager") {
-  const result = await readCockpit(who.hub, `/api/cockpit/threads/${id}`, who.cookie);
+async function thread(who: { hub: InProcessHub; cookie: string }, id = "manager", query = "") {
+  const result = await readCockpit(who.hub, `/api/cockpit/threads/${id}${query}`, who.cookie);
   return expectContract<ThreadView>("ThreadView", result.status, result.body);
 }
 
@@ -86,26 +91,42 @@ it("manager_thread_serves_the_window_conversation_to_the_owner_only", async () =
   }
   expect((await send({ hub: who.hub, cookie: member.cookie }, "member-one", "Open the gate.")).status).toBeGreaterThanOrEqual(400);
   expect((await send(who, "topic-one", "Open the gate.", "topic:orchard")).status).toBeGreaterThanOrEqual(400);
+  const recent = await thread(who, "manager", "?limit=1");
+  expect(recent.messages.map(item => item.text)).toEqual(["The gate is ready."]);
+  expect(recent.nextCursor).toBeTruthy();
+  const older = await thread(who, "manager", `?limit=1&cursor=${encodeURIComponent(recent.nextCursor!)}`);
+  expect(older.messages.map(item => item.text)).toEqual(["Check the orchard."]);
+  expect(older.nextCursor).toBeNull();
   const feed = await openFeed(who.hub, "/api/cockpit/feed", who.cookie);
   try {
     log.add("assistant", "The latch is ready.");
     log.add("assistant", "The gate is open.");
     await observation.poll();
     const changes = await heard(feed, 2, ["thread.changed"]);
-    expect(changes.map(item => "threadId" in item ? item.threadId : null).sort()).toEqual(["general", "manager"]);
+    expect(changes.map(item => "threadId" in item ? item.threadId : null).sort((a, b) => String(a).localeCompare(String(b)))).toEqual(["general", "manager"]);
   } finally { feed.ws.terminate(); }
 });
 
 it("same_words_twice_and_from_a_peer_stay_three_rows", async () => {
   const log = conversation();
   const said = "Check the orchard.";
-  log.add("user", said);
-  log.add("user", said, { origin: { kind: "human" } });
+  const observation = log.observe();
+  const who = await start(observation, async words => {
+    log.add("user", words, { origin: { kind: "human" } });
+    return { problem: null, typedAt: clock() };
+  });
+  expect((await send(who, "same-one", said)).status).toBe(200);
+  expect((await send(who, "same-two", said)).status).toBe(200);
   log.add("user", `<cross-session-message from-name="Forge">${said}</cross-session-message>`, { origin: { kind: "peer" } });
-  const result = await thread(await start(log.observe()));
+  await observation.poll();
+  const result = await thread(who);
   expect(result.messages).toHaveLength(3);
   expect(new Set(result.messages.map(item => item.id)).size).toBe(3);
   expect(result.messages.map(item => item.text)).toEqual([said, said, "1 note between agents"]);
+  expect(result.messages.slice(0, 2)).toMatchObject([
+    { delivery: { state: "arrived", echoId: "line-1" } },
+    { delivery: { state: "arrived", echoId: "line-2" } },
+  ]);
   expect(result.messages[2]).toMatchObject({ notes: [{ sender: "Forge", kind: "peer", text: said }] });
 });
 
@@ -139,12 +160,15 @@ it("notes_between_agents_fold_with_their_count_and_text", async () => {
   log.add("assistant", "I will check.");
   log.add("user", "[lane-event] A report from Forge.");
   log.add("user", "[brief-timer] File the brief.");
+  log.add("user", "[orchard-report] Checked the path.");
   log.add("assistant", "The gate is ready.");
-  const result = await thread(await start(log.observe()));
-  expect(result.messages.map(item => item.text)).toEqual(["I will check.", "2 notes between agents", "The gate is ready."]);
+  expect(() => machineTagsOf("[orchard-report], untidy")).toThrow("MORNDO_MACHINE_TAGS");
+  const result = await thread(await start(log.observe(machineTagsOf("[orchard-report]"))));
+  expect(result.messages.map(item => item.text)).toEqual(["I will check.", "3 notes between agents", "The gate is ready."]);
   expect(result.messages[1]).toMatchObject({ notes: [
     { sender: "Fleet", kind: "lane-event", at: expect.any(String), text: "[lane-event] A report from Forge." },
     { sender: "brief-timer", kind: "system", at: expect.any(String), text: "[brief-timer] File the brief." },
+    { sender: "orchard-report", kind: "system", at: expect.any(String), text: "[orchard-report] Checked the path." },
   ] });
 });
 

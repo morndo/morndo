@@ -349,6 +349,20 @@ export class World {
         }
       }
     }
+    const manager = this.threads.get("manager");
+    const general = this.threads.get("general");
+    if (manager && general) {
+      const sender = blankActor("Manager");
+      const first = this.message(sender, "2 notes between agents", null);
+      first.notes = [
+        { sender: "Orchard", kind: "peer", at: this.now, text: "The gate latch is ready." },
+        { sender: "Fleet", kind: "lane-event", at: this.now, text: "Orchard finished its check." },
+      ];
+      const second = this.message(sender, "1 note between agents", null);
+      second.notes = [{ sender: "Forge", kind: "peer", at: this.now, text: "I left the checklist with Orchard." }];
+      manager.messages.push(first, this.message(sender, "The orchard gate is ready to check.", null), second);
+      general.messages = manager.messages;
+    }
     this.seedOwnerAsks();
     for (const thread of this.threads.values()) {
       if (!thread.id.startsWith("topic:")) continue;
@@ -1920,7 +1934,10 @@ export class World {
     const stored = requireRecord(this.threads.get(id), "thread");
     const scope = threadScope(id);
     if (scope?.kind === "lane" && this.removed.has(scope.id)) throw missing("thread");
-    if (!this.canReadThread(id, viewer)) throw new Problem("forbidden", "This reader cannot see that conversation.");
+    if (!this.canReadThread(id, viewer)) {
+      if (id === "manager" || id === "general") throw missing("thread");
+      throw new Problem("forbidden", "This reader cannot see that conversation.");
+    }
     const associatedTopic = this.threadTopic(id);
     const view = structuredClone(stored);
     if (associatedTopic) view.messages = view.messages.filter(message => this.seesAudience(associatedTopic, message.audience, viewer, id));
@@ -3494,6 +3511,10 @@ export class World {
       sent.decisionId = thread.pinned?.decisionId ?? [...this.decisions.values()].find(item => item.topicId === topic.id && item.state === "open")?.id ?? null;
       reply = this.message(blankActor(`${topic.name} manager`), "Noted as a decision and pinned for the team.", null);
       reply.decisionId = sent.decisionId;
+    }
+    if (scope.kind === "manager" || scope.kind === "general") {
+      sent.delivery = { state: "arrived", at: this.now, reason: null, echoId: null };
+      reply ??= this.message(blankActor("Manager"), "I’ll check that.", null);
     }
     if (reply) reply.audience = sent.audience;
     for (const message of reply ? [sent, reply] : [sent]) {

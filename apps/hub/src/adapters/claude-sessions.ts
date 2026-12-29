@@ -99,13 +99,25 @@ const unwrapped = (text: string) => PASTED.exec(text)?.[2]?.trim() ?? text;
 // The manager's inbox (ADR-0010) types a line that carries no id of its own with a short visible one at the end of its
 // first line (" ⟨m:7f3a9c⟩"), so it can tell its line in the transcript from a look-alike. The conversation shows the
 // line as it was written, so its echo matches the Command that sent it (S8).
-const INBOX_MARK = / ⟨m:[0-9a-f]{6}⟩(?=\n|$)/;
+const INBOX_MARK = / ⟨m:([0-9a-f]{32}|[0-9a-f]{6})⟩(?=\n|$)/;
+export function markManagerSend(text: string, receipt: string | undefined): string {
+  // Slash commands have their own input grammar. A marker would become part of the command's arguments.
+  if (!receipt || text.trimStart().startsWith("/")) return text;
+  const line = text.indexOf("\n");
+  const end = line < 0 ? text.length : line;
+  return text.slice(0, end) + ` ⟨m:${receipt}⟩` + text.slice(end);
+}
+export const managerEchoId = (body: string) => INBOX_MARK.exec(unwrapped(body.trim()))?.[1] ?? null;
 const unmarked = (text: string) => text.replace(INBOX_MARK, "");
+
+type ChatSource = { kind?: string; text?: string; receipt?: string };
+const sources = new WeakMap<Message, ChatSource>();
+export const managerChatSource = (message: Message): ChatSource | undefined => sources.get(message);
 
 // One transcript line → entries. `agent` names the worker (its channel), `pendingQuestions` tracks AskUserQuestion IDs,
 // `sends` the `lanes sendfile` calls still waiting for their output (their captions), `notBefore` the latest time among
 // the lines read before this one (for a prompt taken into a running turn, below).
-export function parseLine(line: Line, agent: string, pendingQuestions: Set<string>, sends: Map<string, (string | null)[]> = new Map(), notBefore = 0): Parsed {
+export function parseLine(line: Line, agent: string, pendingQuestions: Set<string>, sends: Map<string, (string | null)[]> = new Map(), notBefore = 0, machineTags?: ReadonlySet<string>): Parsed {
   const out: ConversationEntry[] = [];
   const files: FileRef[] = [];
   let title: string | null = null;
@@ -115,32 +127,44 @@ export function parseLine(line: Line, agent: string, pendingQuestions: Set<strin
 
   // A prompt, whoever sent it: a turn of its own (a user line) or one taken into a running turn (below). Its author
   // comes from the source's own fields, then from the prefixes this box's typists use.
-  const prompt = (raw: string, source: unknown, isMeta: boolean, isCompactSummary: boolean, when = at) => {
+  const prompt = (raw: string, source: unknown, isMeta: boolean, isCompactSummary: boolean, when = at, messageId = id) => {
     const origin = (source ?? {}) as { kind?: string };
-    const text = unmarked(unwrapped(raw.trim()));
-    const say = (author: Author, body: string, kind: "text" | "event" = "text") => out.push({ id, at: when, author, kind, text: body });
-    const tag = MACHINE_TAGS.exec(text)?.[1];
-    if (isCompactSummary) say({ kind: "system", name: "Morndo" }, "The conversation was compacted.", "event");
+    const original = unwrapped(raw.trim());
+    const text = unmarked(original);
+    const mark = managerEchoId(raw);
+    const say = (author: Author, body: string, kind: "text" | "event" = "text", noteKind?: string) => {
+      const entry: Message = { id: messageId, at: when, author, kind, text: body };
+      const receipt = !isMeta && !isCompactSummary && mark?.length === 32
+        && (origin.kind === undefined || origin.kind === "human") ? mark : undefined;
+      if (noteKind || receipt) sources.set(entry, {
+        ...(noteKind ? { kind: noteKind, text: noteKind === "peer" ? body : original } : {}),
+        ...(receipt ? { receipt } : {}),
+      });
+      out.push(entry);
+    };
+    const custom = /^\[([a-z0-9][a-z0-9_-]*)\]/.exec(text)?.[1];
+    const tag = MACHINE_TAGS.exec(text)?.[1] ?? (custom && machineTags?.has(custom) ? custom : undefined);
+    if (isCompactSummary) say({ kind: "system", name: "Morndo" }, "The conversation was compacted.", "event", "compaction");
     else if (origin.kind === "peer") {
       const from = /from-name="([^"]+)"/.exec(text)?.[1] ?? "another session";
-      say({ kind: "peer", name: from }, between(text, "cross-session-message") ?? text);
+      say({ kind: "peer", name: from }, between(text, "cross-session-message") ?? text, "text", "peer");
     } else if (isMeta) { /* system reminders and similar: not part of the conversation */ }
-    else if (origin.kind === "task-notification") say({ kind: "system", name: "Background task" }, between(text, "summary") ?? "A background task changed state.", "event");
-    else if (text.startsWith("[lane-event]")) say({ kind: "system", name: "kira" }, "Lane events arrived.", "event");
+    else if (origin.kind === "task-notification") say({ kind: "system", name: "Background task" }, between(text, "summary") ?? "A background task changed state.", "event", "task-notification");
+    else if (text.startsWith("[lane-event]")) say({ kind: "system", name: "kira" }, "Lane events arrived.", "event", "lane-event");
     // These are the notices this box's machines type (a Mac session's heads-up; an allowlist of machine tags),
     // filed as the system's like lane events.
     // A plain one-word tag such as [reminder] or [tap …] stays the owner's.
-    else if (/^\[From the owner'?s? Mac session\b/.test(text)) say({ kind: "system", name: "Mac session" }, text, "event");
-    else if (tag) say({ kind: "system", name: tag }, text, "event");
-    else if (text.startsWith("<command-name>")) say({ kind: "principal", name: "You" }, between(text, "command-name") ?? text, "event");
+    else if (/^\[From the owner'?s? Mac session\b/.test(text)) say({ kind: "system", name: "Mac session" }, text, "event", "system");
+    else if (tag) say({ kind: "system", name: tag }, text, "event", "system");
+    else if (text.startsWith("<command-name>")) say({ kind: "principal", name: "You" }, between(text, "command-name") ?? text, "event", "command");
     else if (text.startsWith("<local-command") || text.startsWith("<bash-")) { /* local command output */ }
-    else if (/^Manager:\s/.test(text)) say({ kind: "peer", name: "Manager" }, text.replace(/^Manager:\s*/, ""));
+    else if (/^Manager:\s/.test(text)) say({ kind: "peer", name: "Manager" }, text.replace(/^Manager:\s*/, ""), "text", "peer");
     else if (origin.kind === "channel") say({ kind: "principal", name: "You" }, between(text, "channel") ?? text);
     else if (text) {
       say({ kind: "principal", name: "You" }, text);
       const owned = [...text.matchAll(OWNER_FILE)].map(m => (m[1] ?? "").trim()).filter(Boolean);
       const last = out.at(-1);
-      if (owned.length && last && last.kind !== "answer") { last.attachments = owned.map(p => attachment(p, null)); files.push({ messageId: id, paths: owned }); }
+      if (owned.length && last && last.kind !== "answer") { last.attachments = owned.map(p => attachment(p, null)); files.push({ messageId, paths: owned }); }
     }
   };
 
@@ -186,7 +210,7 @@ export function parseLine(line: Line, agent: string, pendingQuestions: Set<strin
           files.push({ messageId: mid, paths });
         }
       } else if (b.type === "text" && typeof b.text === "string" && b.text.trim() && !line.isMeta) {
-        out.push({ id: `${id}:${i}`, at, author: { kind: "principal", name: "You" }, kind: "text", text: b.text.trim() });
+        prompt(b.text, line.origin, false, Boolean(line.isCompactSummary), at, `${id}:${i}`);
       }
     }
   }
@@ -205,7 +229,10 @@ export function parseLine(line: Line, agent: string, pendingQuestions: Set<strin
         } else {
           const command = text((b.input as { command?: unknown } | undefined)?.command);
           if (name === "Bash" && SENDFILE.test(command)) sends.set(b.id, sendfileCaptions(command));
-          out.push({ id: b.id, at, author: me, kind: "activity", text: name, tools: [name] });
+          const entry: Message = { id: b.id, at, author: me, kind: "activity", text: name, tools: [name] };
+          const input = JSON.stringify(b.input);
+          sources.set(entry, { kind: "activity", text: input === undefined ? name : `${name}\n${input}` });
+          out.push(entry);
         }
       }
     }
@@ -248,7 +275,7 @@ const merge = (into: Parsed, p: Parsed) => { into.entries.push(...p.entries); in
 // MAX_LINE_BYTES (`shown`: it becomes a message too large to show). `latest`: the latest time among the lines read so
 // far (parseLine's `notBefore`).
 export type TranscriptCursor = {
-  offset: number; pending: Set<string>; sends?: Map<string, (string | null)[]>; latest?: number;
+  offset: number; pending: Set<string>; machineTags?: ReadonlySet<string>; sends?: Map<string, (string | null)[]>; latest?: number;
   carry?: Uint8Array[]; skip?: { from: number; shown: boolean };
 };
 
@@ -273,7 +300,7 @@ export function feedTranscript(cursor: TranscriptCursor, bytes: Uint8Array, agen
     } else {
       const line = lineJson(carried.length ? Buffer.concat([...carried, bytes.subarray(from, nl)]) : bytes.subarray(from, nl));
       if (!line) continue;
-      merge(out, parseLine(line, agent, cursor.pending, cursor.sends, cursor.latest ?? 0));
+      merge(out, parseLine(line, agent, cursor.pending, cursor.sends, cursor.latest ?? 0, cursor.machineTags));
       cursor.latest = Math.max(cursor.latest ?? 0, reached(line));
     }
   }
@@ -339,7 +366,7 @@ export async function followTranscript(src: TranscriptBytes, cursor: TranscriptC
 // saves the search). A window that holds no message at all (a line longer than the window lies there) gives one
 // message too large to show, so a reader moves on past it instead of asking for the same page again.
 export type OlderPage = { messages: Message[]; done: boolean; files: FileRef[]; missing?: true; resume?: { id: string; end: number } };
-export type OlderOptions = { limit?: number; from?: number | undefined; window?: number; chunk?: number; maxLine?: number };
+export type OlderOptions = { machineTags?: ReadonlySet<string>; limit?: number; from?: number | undefined; window?: number; chunk?: number; maxLine?: number };
 // Where a message's line is. A text's id is `<line uuid>:<block>` and a prompt's is the line's uuid; an activity's or a
 // question's is the tool call's id (the assistant line holding that tool_use); a file's is `<call id>:files` (the line
 // holding that call's result). `needles` are searched in turn; `holds` says whether a line is the one.
@@ -390,7 +417,7 @@ async function readLine(src: TranscriptBytes, start: number, chunk: number, maxL
 // next page's window holds it), and so is a last line without its newline. `anchored`: the page ends before
 // `beforeId`, whose line is the window's last; else it ends at the window's end (a message too large to show asked
 // for it). null: that line isn't there, or the message isn't in it.
-function pageOf(bytes: Uint8Array, at: number, agent: string, beforeId: string, limit: number, anchored: boolean): OlderPage | null {
+function pageOf(bytes: Uint8Array, at: number, agent: string, beforeId: string, limit: number, anchored: boolean, machineTags?: ReadonlySet<string>): OlderPage | null {
   const lines: { line: Line; start: number; end: number }[] = [];
   let from = 0;
   if (at > 0) { const nl = bytes.indexOf(0x0a); from = nl === -1 ? bytes.length : nl + 1; }
@@ -408,7 +435,7 @@ function pageOf(bytes: Uint8Array, at: number, agent: string, beforeId: string, 
   const sends = new Map<string, (string | null)[]>();
   let latest = 0;                                                     // as the live read keeps it, from this window's start
   for (let i = 0; i <= target && i < lines.length; i++) {
-    const p = parseLine(lines[i]?.line ?? {}, agent, pending, sends, latest);
+    const p = parseLine(lines[i]?.line ?? {}, agent, pending, sends, latest, machineTags);
     latest = Math.max(latest, reached(lines[i]?.line ?? {}));
     for (const e of p.entries) if (e.kind !== "answer") { messages.push(e); lineOf.set(e.id, i); }
     files.push(...p.files);
@@ -440,7 +467,7 @@ async function olderSteps(src: TranscriptBytes, agent: string, beforeId: string,
     const end = Number(big[1]);
     if (end > size) return missing();
     const start = Math.max(0, end - window);
-    return pageOf(await readRange(src, start, end, chunk), start, agent, beforeId, limit, false) ?? missing();
+    return pageOf(await readRange(src, start, end, chunk), start, agent, beforeId, limit, false, o.machineTags) ?? missing();
   }
   const anchor = anchorOf(beforeId);
   const isWanted = (l: Uint8Array | null) => l !== null && anchor.holds(lineJson(l.subarray(0, l.length - 1)) ?? {});
@@ -459,7 +486,7 @@ async function olderSteps(src: TranscriptBytes, agent: string, beforeId: string,
   }
   const from = Math.max(0, start - window);
   const before = await readRange(src, from, start, chunk);
-  return pageOf(Buffer.concat([before, line ?? new Uint8Array(0)]), from, agent, beforeId, limit, true) ?? missing();
+  return pageOf(Buffer.concat([before, line ?? new Uint8Array(0)]), from, agent, beforeId, limit, true, o.machineTags) ?? missing();
 }
 
 export function olderPage(src: TranscriptBytes, agent: string, beforeId: string, o: OlderOptions = {}): Promise<OlderPage> {

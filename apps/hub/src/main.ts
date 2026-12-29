@@ -115,6 +115,7 @@ const HELP = `morndo: your agents, on your phone.
 Settings (environment): MORNDO_ORIGIN (the URL your browser opens), MORNDO_HOME, MORNDO_PORT,
 MORNDO_REQUIRE_PROXY_IDENTITY=1, MORNDO_PRINCIPAL_LOGIN, MORNDO_TMUX_SOCKET, MORNDO_TMUX_SESSION,
 MORNDO_CLAUDE_DIR, MORNDO_MANAGER_WINDOW (default "manager"), MORNDO_LEDGER (the manager's needs-you list),
+MORNDO_MACHINE_TAGS (extra bracketed notice tags, comma-separated),
 MORNDO_PANE_LOCK (the lock file other typists into the manager's pane take), MORNDO_VNC (host:port of the desktop's
 VNC server), MORNDO_VNC_PASSWORD_FILE, MORNDO_FLEET_SOCKET (the fleet service's client socket; unset, this
 machine's tmux and Claude Code directly), MORNDO_ENGINE_SESSIONS (engine-lane registry directory; off unless set),
@@ -292,6 +293,7 @@ switch (cmd) {
     if (engineLanes.notice) log.info(engineLanes.notice);
     // A poll waits for its nodes at most one poll interval, and skips a node that isn't online (fleet core §3.1).
     const observation = new ObservationService(ports.tmux, config.quietAfterMs, Date.now, {
+      ...(config.machineTags ? { machineTags: config.machineTags } : {}),
       sessions: ports.sessions, transcripts: ports.transcripts, files: ports.files, nodeStates: ports.nodeStates, nodeWaitMs: config.pollMs,
       lanes: engineLanes.lanes, engineNode: engineLanes.engineNode,
     });
