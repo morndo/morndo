@@ -155,11 +155,8 @@ struct LaneMarkdown: View {
         let blocks = Self.blocks(source)
         VStack(alignment: .leading, spacing: size * 0.75) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
-                if readingWidth != nil, case .table = block {
-                    ScrollView(.horizontal) {
-                        view(block).fixedSize(horizontal: true, vertical: false)
-                    }
-                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                if readingWidth != nil, case .table(let rows) = block {
+                    comparison(rows)
                 } else {
                     view(block).frame(maxWidth: readingWidth, alignment: .leading)
                         .padding(.top, index > 0 && Self.isHeading(block) ? size * 0.4 : 0)
@@ -170,6 +167,50 @@ struct LaneMarkdown: View {
         .environment(\.openURL, OpenURLAction { url in
             allowsLink(url) ? .systemAction : .discarded
         })
+    }
+
+    @State private var pageWidth: CGFloat = 0
+
+    private func comparison(_ rows: [[String]]) -> some View {
+        let font = Fonts.nsFont(Fonts.sansRegular, size: size - 2, weight: 600, optical: false)
+        var natural = Array(repeating: CGFloat.zero, count: rows.map(\.count).max() ?? 0)
+        for row in rows {
+            for (index, cell) in row.enumerated() {
+                let words = String(Self.inline(cell).characters) as NSString
+                natural[index] = max(natural[index], ceil(words.size(withAttributes: [.font: font]).width))
+            }
+        }
+        let columns = DecisionColumns(available: pageWidth, natural: natural)
+        return ScrollView(.horizontal) {
+            table(rows, widths: columns.widths)
+        }
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
+    }
+
+    private func table(_ rows: [[String]], widths: [CGFloat]? = nil) -> some View {
+        Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 8) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { row, cells in
+                GridRow(alignment: widths == nil ? .center : .top) {
+                    ForEach(Array(cells.enumerated()), id: \.offset) { column, cell in
+                        let label = styled(cell, at: size - 2)
+                            .font(Fonts.sans(size - 2, weight: row == 0 ? 600 : 400))
+                            .foregroundStyle(row == 0 ? Palette.text : Palette.text2)
+                        if let widths {
+                            label.fixedSize(horizontal: false, vertical: true)
+                                .frame(width: widths[column], alignment: .leading)
+                        } else {
+                            label
+                        }
+                    }
+                }
+                if row < rows.count - 1 {
+                    Rectangle().fill(row == 0 ? Palette.line : Palette.lineSoft).frame(height: 1).gridCellUnsizedAxes(.horizontal)
+                }
+            }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 12)
+        .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.rLg).stroke(Palette.line, lineWidth: 1).allowsHitTesting(false))
     }
 
     private static func isHeading(_ block: Block) -> Bool {
@@ -191,22 +232,7 @@ struct LaneMarkdown: View {
         case .code(let language, let text):
             CodeBlock(language: language, text: text, size: size)
         case .table(let rows):
-            Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 8) {
-                ForEach(Array(rows.enumerated()), id: \.offset) { row, cells in
-                    GridRow {
-                        ForEach(Array(cells.enumerated()), id: \.offset) { _, cell in
-                            styled(cell, at: size - 2)
-                                .font(Fonts.sans(size - 2, weight: row == 0 ? 600 : 400))
-                                .foregroundStyle(row == 0 ? Palette.text : Palette.text2)
-                        }
-                    }
-                    if row < rows.count - 1 {
-                        Rectangle().fill(row == 0 ? Palette.line : Palette.lineSoft).frame(height: 1).gridCellUnsizedAxes(.horizontal)
-                    }
-                }
-            }
-            .padding(.horizontal, 16).padding(.vertical, 12)
-            .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.rLg).stroke(Palette.line, lineWidth: 1).allowsHitTesting(false))
+            table(rows)
         case .list(let items):
             VStack(alignment: .leading, spacing: size * 0.35) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
@@ -330,5 +356,31 @@ struct QuietChipStyle: ButtonStyle {
                 .background(RoundedRectangle(cornerRadius: Tokens.Radius.rSm).fill(hovering || configuration.isPressed ? Palette.fill : .clear))
                 .contentShape(Rectangle())
         }
+    }
+}
+
+/// Keep the grid's 16-point insets and 18-point gutters. Leave a glimpse of the next choice when scrolling.
+struct DecisionColumns {
+    let widths: [CGFloat]
+    var total: CGFloat { widths.reduce(32, +) + 18 * CGFloat(max(0, widths.count - 1)) }
+
+    init(available: CGFloat, natural: [CGFloat]) {
+        let count = natural.count - 1
+        let space = available - 32 - CGFloat(count) * 18
+        guard count > 0, natural.reduce(0, +) > space else {
+            widths = natural
+            return
+        }
+        let factor = min(natural[0], floor(available / 4))
+        let share = (space - factor) / CGFloat(count)
+        var option = max(150, share)
+        if share < 150 {
+            // If the edge lands in a gutter, widen the visible cells a little.
+            let room = available - 16 - factor
+            let visible = floor(room / (option + 18))
+            let peek = room - visible * (option + 18)
+            if visible > 0 && peek < 32 { option += (peek + 48) / visible }
+        }
+        widths = [factor] + Array(repeating: option, count: count)
     }
 }

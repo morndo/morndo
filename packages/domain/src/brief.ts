@@ -529,20 +529,20 @@ export function briefSections(brief: DecisionBrief): { context: string; sections
   const cell = (value: string) => value.replace(/\r\n?|\n|\u0085|\u2028|\u2029/g, " ").replaceAll("|", "&#124;");
   const row = (cells: string[]) => "| " + cells.map(cell).join(" | ") + " |";
   const { ask, why, comparison, risk, authorizes } = brief;
-  const context = [ask.text, "Alternative: " + ask.alternative, "Main uncertainty: " + ask.uncertainty].join("\n\n");
+  const context = [ask.text, "**Alternative:** " + ask.alternative, "**Main uncertainty:** " + ask.uncertainty].join("\n\n");
   section("Why now", brief.whyNow);
   const table = [
-    row(["Factor", ...brief.options.map(o => o.label)]),
+    row(["Factor", ...brief.options.map(o => o.key === brief.recommend ? o.label + " · recommended" : o.label)]),
     row(["---", ...brief.options.map(() => "---")]),
     ...comparison.rows.map(r => row([r.factor, ...r.cells])),
   ];
-  section("Options compared", table.join("\n"), "Note: " + comparison.note);
+  section("Options compared", table.join("\n"), "**Note:** " + comparison.note);
   section("Why the recommendation", why.text,
-    why.assumptions.length ? "Assumptions:\n" + list(why.assumptions) : "",
-    "Downside case: " + why.downside, "What would change the recommendation: " + brief.changeIf);
-  section("Risk and control", "Risk: " + risk.risk, "Control: " + risk.control);
+    why.assumptions.length ? "**Assumptions:**\n" + list(why.assumptions) : "",
+    "**Downside case:** " + why.downside, "**What would change the recommendation:** " + brief.changeIf);
+  section("Risk and control", "**Risk:** " + risk.risk, "**Control:** " + risk.control);
   section("What your approval allows", list(authorizes.limits),
-    "Needs fresh approval: " + authorizes.freshApproval, "Review point: " + authorizes.reviewPoint);
+    "**Needs fresh approval:** " + authorizes.freshApproval, "**Review point:** " + authorizes.reviewPoint);
   section("Evidence", list(brief.evidence.map(e => '[' + e.label + '](' + e.url + ')')));
   return { context, sections };
 }

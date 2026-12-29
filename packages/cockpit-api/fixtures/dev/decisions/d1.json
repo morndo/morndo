@@ -27,19 +27,19 @@
     },
     {
       "title": "Options compared",
-      "text": "| Factor | Keep the old export | Release in stages | Release to everyone |\n|---|---|---|---|\n| First group | None | 10% | All accounts |\n| Start | No change | 22:00 | 22:00 |\n| Watch time | None | 30 min | 30 min |\n| Rollback | None | 2 min | 2 min |\n| Exposure | 14 accounts still blocked | One group at first | All accounts at once |\n\nNote: Times include the first checks after release."
+      "text": "| Factor | Hold it for a day | Approve the release · recommended | Release to everyone |\n|---|---|---|---|\n| First group | None | 10% | All accounts |\n| Start | No change | 22:00 | 22:00 |\n| Watch time | None | 30 min | 30 min |\n| Rollback | None | 2 min | 2 min |\n| Exposure | 14 accounts still blocked | One group at first | All accounts at once |\n\n**Note:** Times include the first checks after release."
     },
     {
       "title": "Why the recommendation",
-      "text": "A small group can confirm that large files finish before everyone gets the change.\n\nAssumptions:\n- The first group includes a large export.\n\nDownside case: A slower job delays the batch.\n\nWait if the first group cannot run a large export."
+      "text": "A small group can confirm that large files finish before everyone gets the change.\n\n**Assumptions:**\n- The first group includes a large export.\n\n**Downside case:** A slower job delays the batch.\n\nWait if the first group cannot run a large export."
     },
     {
       "title": "Risk and control",
-      "text": "Risk: A file could lose rows.\n\nControl: Compare row counts before expanding the release."
+      "text": "**Risk:** A file could lose rows.\n\n**Control:** Compare row counts before expanding the release."
     },
     {
       "title": "What your approval allows",
-      "text": "- Release in stages tonight.\n- Stop if a count differs.\n\nNeeds fresh approval: Changing the file format.\n\nReview point: Check the failure count tomorrow."
+      "text": "- Release in stages tonight.\n- Stop if a count differs.\n\n**Needs fresh approval:** Changing the file format.\n\n**Review point:** Check the failure count tomorrow."
     },
     {
       "title": "Evidence",
@@ -317,7 +317,8 @@
   },
   "options": [
     { "key": "approve", "label": "Approve the release", "recommended": true },
-    { "key": "hold", "label": "Hold it for a day", "recommended": false }
+    { "key": "hold", "label": "Hold it for a day", "recommended": false },
+    { "key": "all", "label": "Release to everyone", "recommended": false }
   ],
   "canUndo": false
 }
