@@ -1123,6 +1123,75 @@ export type ConnectionState = "connected" | "signedIn" | "addKey" | "signIn";
  */
 export type Decider = "you" | "agent";
 /**
+ * A literal part of the decision case. Added in 1.16.0.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "DecisionBlock".
+ */
+export type DecisionBlock =
+  | {
+      kind: "example";
+      /**
+       * Selectable plain text.
+       */
+      text: string;
+      /**
+       * Optional heading for this block.
+       */
+      title?: string | null;
+    }
+  | {
+      kind: "copy";
+      /**
+       * The exact words put on the pasteboard.
+       */
+      text: string;
+      /**
+       * Optional heading for this block.
+       */
+      title?: string | null;
+    }
+  | {
+      /**
+       * The proposed words.
+       */
+      after: {
+        kind: "text";
+        /**
+         * Plain text, with whitespace intact.
+         */
+        text: string;
+      };
+      kind: "comparison";
+      /**
+       * Optional heading for this block.
+       */
+      title?: string | null;
+      /**
+       * The current words.
+       */
+      today: {
+        kind: "text";
+        /**
+         * Plain text, with whitespace intact.
+         */
+        text: string;
+      };
+    };
+/**
+ * One side of a Today and After comparison. Added in 1.16.0.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "DecisionSide".
+ */
+export type DecisionSide = {
+  kind: "text";
+  /**
+   * Plain text, with whitespace intact.
+   */
+  text: string;
+};
+/**
  * Decision state for the cockpit.
  *
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
@@ -5587,6 +5656,10 @@ export interface DecisionView {
    * Approve label for this record.
    */
   approveLabel: string;
+  /**
+   * Literal examples, in filing order, directly after Context. Added in 1.16.0.
+   */
+  blocks?: DecisionBlock[];
   /**
    * Whether this reader may decide. The owner always may. A reader with full topic access may
    * decide through a decision right assigned to them for this rule, except on a goal change.

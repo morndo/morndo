@@ -533,6 +533,11 @@ describe("the compact card, derived for every Ask (§4.4)", () => {
       recommended: "Extend the triage script", due: DUE, minutes: 4, spend: true, quickAnswers: [], hasBrief: true,
     });
   });
+  it("an example needs a read even when the words carry no money", () => {
+    const b = noMoney();
+    b.blocks = [{ kind: "example", text: "Two shipments fit." }];
+    expect(cardOf({ ...ask(), brief: b })).toMatchObject({ spend: false, quickAnswers: [] });
+  });
   it("a brief without spend: the quick answers are its options, the recommended one first", () => {
     expect(cardOf({ ...ask(), brief: noMoney() })).toEqual({
       topic: "Support inbox triage", headline: "Approve option B: extend the in-house triage script",
@@ -875,7 +880,7 @@ describe("literal blocks", () => {
     }
     const full = { ...block, title: "a".repeat(80), text: "a".repeat(2000) };
     expect(lintBrief(draft([full]), NOW).brief).not.toBeNull();
-    expect(lintBrief(draft(Array(6).fill(full)), NOW).problems.some(p => p.where === "brief")).toBe(true);
+    expect(lintBrief(draft(Array(6).fill({ ...full, text: "\t".repeat(1999) + "x" })), NOW).problems.some(p => p.where === "brief")).toBe(true);
     expect(lintBrief(draft(Array(6).fill(block)), NOW).brief?.blocks).toHaveLength(6);
   });
 });

@@ -53,7 +53,7 @@ describe("the last Examples section", () => {
     const first = lintBrief({ ...parseBriefMarkdown(example()).draft, blocks }, NOW).brief!;
     const printed = briefMarkdown(first);
     expect(printed).toContain("## Examples");
-    const parsed = parseBriefMarkdown(printed.replaceAll("\n", "\r\n"));
+    const parsed = parseBriefMarkdown((example().split("# ")[0] + printed).replaceAll("\n", "\r\n"));
     expect(parsed.problems).toEqual([]);
     expect(parsed.draft.blocks).toEqual(blocks);
     expect(lintBrief(parsed.draft, NOW).brief?.blocks).toEqual(blocks);

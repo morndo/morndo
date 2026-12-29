@@ -1,10 +1,10 @@
 // morndo-decide, the agents' way to file a decision brief (ADR-0023): a thin client of the hub's /api/agent/decisions
-// routes, plus `card`, `lint` and `template`, which need no hub: `lint` calls the same lintBrief the hub does, and
+// routes, plus `card`, `lint` and `template`, which need no hub: `lint` calls the same lintForFiling the hub does, and
 // `card` lints a short card and prints the lines to post. Pure of I/O: `run` takes the arguments, the environment,
 // a fetch, a file reader and a way to learn this lane's name.
 // Exit codes, as morndo-board: 0 done, 1 the hub (or the lint) refused, 2 usage, 3 the hub can't be reached.
-import { lintBrief, briefMarkdown, lintCard, cardText, type BriefProblem, type DecisionBrief } from "@morndo/domain";
-import { BRIEF_TEMPLATE, parseBriefMarkdown, CARD_TEMPLATE, parseCardMarkdown } from "@morndo/protocol";
+import { briefMarkdown, lintCard, cardText, type BriefProblem, type DecisionBrief } from "@morndo/domain";
+import { lintForFiling, BRIEF_TEMPLATE, parseBriefMarkdown, CARD_TEMPLATE, parseCardMarkdown } from "@morndo/protocol";
 import { parseArgs } from "./cli.ts";
 import { decidePromptFor } from "./prompt.ts";
 
@@ -39,6 +39,7 @@ Environment: MORNDO_HUB (the hub's address), MORNDO_AGENT_TOKEN (from \`morndo a
 lane's name; without it, the tmux window's name). With none of them in the environment, the settings are read from
 ~/.config/morndo: agent-hub (the hub's address), agent-node (this machine's name), agent-lanes.token (the token the
 lanes share) and agent-manager.token (used only for the window named manager); an environment setting always wins.
+After Evidence add optional ## Examples with literal Example:, Today: and After:, or Copy: blocks.
 A worker's brief is a draft until the manager forwards it.
 \`[untap <id>]\` in the manager's conversation: the principal took the answer back. Do not act on it; the question is
 open again. A question he writes under a decision is answered with its \`[reply …]\` line, never by settling.`;
@@ -117,7 +118,7 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
       if (!path) throw new Usage("usage: morndo-decide lint <file.md|->");
       const raw = await io.read(path);
       const parsed = flags.json === true ? { draft: JSON.parse(raw) as unknown, problems: [] as BriefProblem[] } : parseBriefMarkdown(raw, io.timeZone ?? "UTC");
-      const lint = lintBrief(parsed.draft, (io.now ?? Date.now)());
+      const lint = lintForFiling(parsed.draft, (io.now ?? Date.now)());
       const errors = [...parsed.problems.filter(p => p.level === "error"), ...lint.problems.filter(p => p.level === "error")];
       const warnings = errors.length ? [] : lint.problems.filter(p => p.level === "warning");
       for (const p of [...errors, ...warnings]) io.err(problemLine(p));

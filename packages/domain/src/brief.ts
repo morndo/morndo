@@ -11,7 +11,13 @@ export type Md = string;              // prose in the brief's markdown subset (D
 
 export type BriefOption = { key: string; label: string };            // the manager protocol's grammar, so a tap line answers
 
+export type BriefSide = { kind: "text"; text: string };
+export type BriefBlock =
+  | { kind: "example" | "copy"; title?: string; text: string }
+  | { kind: "comparison"; title?: string; today: BriefSide; after: BriefSide };
+
 export type DecisionBrief = {
+  blocks?: BriefBlock[];
   topic: string;                      // ≤ 60, one line
   due: number;                        // ms; the template adapter reads a date alone as the end of that day
   minutes: number;                    // 1–30: time to read and decide
@@ -148,7 +154,7 @@ class Lint {
 // The brief's own keys, and each fixed object's parts (DB6: an unknown section is refused, so a misspelt heading never
 // drops its text). Checked before the sections, so a typo is named first. Array items are checked where they are read.
 const KNOWN = new Set(["topic", "due", "minutes", "headline", "recommend", "ask", "whyNow", "options", "comparison", "why",
-  "changeIf", "risk", "authorizes", "ifNoAnswer", "evidence", "blocking", "project", "task", "ref"]);
+  "changeIf", "risk", "authorizes", "ifNoAnswer", "evidence", "blocks", "blocking", "project", "task", "ref"]);
 const FIXED: Record<string, readonly string[]> = {
   ask: ["text", "alternative", "uncertainty"], why: ["text", "assumptions", "downside"],
   risk: ["risk", "control"], authorizes: ["limits", "freshApproval", "reviewPoint"], comparison: ["rows", "note"],
@@ -165,7 +171,54 @@ function unknownKeys(lint: Lint, draft: Record<string, unknown>) {
   }
 }
 
-export function lintBrief(draft: unknown, now: number): { brief: DecisionBrief | null; problems: BriefProblem[] } {
+// Literal text is never interpreted as markdown. Keep its exact whitespace and report paths
+// without echoing any content, including field names supplied by a JSON caller.
+function readBlocks(raw: unknown, lint: Lint, redact?: (words: string) => string): BriefBlock[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw) || !raw.length || raw.length > 6) {
+    lint.error("block_count", "blocks", "write 1 to 6 blocks or omit Examples");
+    return;
+  }
+  const blocks: BriefBlock[] = [];
+  for (const [i, block] of raw.entries()) {
+    const path = `blocks[${i}]`;
+    const fail = (why: string) => lint.error("bad_block", path, why);
+    if (!isObj(block)) { fail("write an example, a comparison or a copy block"); continue; }
+    const kind = block.kind;
+    const allowed = kind === "comparison" ? ["kind", "title", "today", "after"] : ["kind", "title", "text"];
+    if (Object.keys(block).some(k => !allowed.includes(k))) { fail("unexpected field on this block"); continue; }
+    const title = block.title === undefined ? undefined : lint.string(path + ".title", block.title, 80);
+    if (title === null) continue;
+    const heading = title === undefined ? {} : { title };
+    if (kind === "comparison") {
+      const side = (name: "today" | "after"): BriefSide | null => {
+        const part = block[name];
+        if (!isObj(part) || part.kind !== "text" || Object.keys(part).some(k => k !== "kind" && k !== "text")) {
+          fail("the " + name + " side needs a text block");
+          return null;
+        }
+        const text = lint.string(path + "." + name + ".text", part.text, 2000, true);
+        return text === null ? null : { kind: "text", text };
+      };
+      const today = side("today");
+      const after = side("after");
+      if (today && after) blocks.push({ kind, ...heading, today, after });
+    } else if (kind === "copy" || kind === "example") {
+      const text = lint.string(path + ".text", block.text, 2000, true);
+      if (text === null) continue;
+      if (kind === "copy" && redact && redact(text) !== text) {
+        lint.error("copy_redacted", path + ".text", "the hub would hide part of this copy text; remove sensitive material");
+        continue;
+      }
+      blocks.push({ kind, ...heading, text });
+    } else {
+      fail("choose example, comparison or copy");
+    }
+  }
+  return blocks;
+}
+
+export function lintBrief(draft: unknown, now: number, redact?: (words: string) => string): { brief: DecisionBrief | null; problems: BriefProblem[] } {
   const lint = new Lint();
   if (!isObj(draft)) {
     lint.error("missing_section", "root", "a brief is one object with the template's sections");
@@ -388,6 +441,8 @@ export function lintBrief(draft: unknown, now: number): { brief: DecisionBrief |
     if (label !== null && url !== null) evidence.push({ label, url });
   }
 
+  const blocks = readBlocks(draft.blocks, lint, redact);
+
   // DB5: a money figure anywhere in the brief needs at least one stated assumption. When the assumptions are missing
   // outright, that is named where they belong; this fires when they are there and empty.
   if (assumptions !== null && assumptions.length === 0 && stringsOf(draft).some(hasMoney)) {
@@ -436,6 +491,7 @@ export function lintBrief(draft: unknown, now: number): { brief: DecisionBrief |
     risk: { risk: riskText!, control: control! },
     authorizes: { limits: limits ?? [], freshApproval: freshApproval!, reviewPoint: reviewPoint! },
     ifNoAnswer,
+    ...(blocks ? { blocks } : {}),
     evidence,
     blocking: draft.blocking === true,
     project: isText(draft.project) ? draft.project : null,
@@ -483,8 +539,7 @@ export type CompactCard = {
 export function cardOf(item: Ask & { brief: DecisionBrief | null }): CompactCard {
   const { brief } = item;
   if (brief) {
-    // A brief with a money figure in it asks for a read and a decision, not a tap (owner decision Q2's default);
-    // without one, its own options are the quick answers, the recommended one first.
+    // Money and examples both call for a read before deciding. The badge reports spend alone.
     const spend = stringsOf(brief).some(hasMoney);
     const recommended = brief.options.find(o => o.key === brief.recommend) ?? null;
     const ordered = recommended ? [recommended, ...brief.options.filter(o => o !== recommended)] : brief.options;
@@ -493,7 +548,7 @@ export function cardOf(item: Ask & { brief: DecisionBrief | null }): CompactCard
       recommended: recommended?.label ?? null,
       due: brief.due, minutes: brief.minutes,
       spend,
-      quickAnswers: spend ? [] : ordered.map(o => ({ key: o.key, label: o.label })),
+      quickAnswers: spend || brief.blocks?.length ? [] : ordered.map(o => ({ key: o.key, label: o.label })),
       hasBrief: true,
     };
   }
@@ -556,6 +611,15 @@ export function briefMarkdown(brief: DecisionBrief): string {
     `|---|${brief.options.map(() => "---").join("|")}|`,
     ...brief.comparison.rows.map(r => `| ${r.factor} | ${r.cells.join(" | ")} |`),
   ];
+  function literal(label: string, text: string, title?: string): string {
+    const longest = Math.max(2, ...Array.from(text.matchAll(/`+/g), m => m[0].length));
+    const fence = "`".repeat(longest + 1);
+    return [label + ":" + (title ? " " + title : ""), fence, text, fence].join("\n");
+  }
+  const examples = (brief.blocks ?? []).map(b => {
+    if (b.kind === "comparison") return [literal("Today", b.today.text, b.title), literal("After", b.after.text)].join("\n");
+    return literal(b.kind === "copy" ? "Copy" : "Example", b.text, b.title);
+  });
   const blocks: string[][] = [
     [`# ${brief.headline}`],
     ["## The ask", brief.ask.text],
@@ -573,6 +637,7 @@ export function briefMarkdown(brief: DecisionBrief): string {
     ...(brief.ifNoAnswer !== null ? [["## If no decision by the due date", brief.ifNoAnswer]] : []),
     ["## Decision", ...brief.options.map(o => `- [${o.key}] ${o.label}`)],
     ...(brief.evidence.length > 0 ? [["## Evidence", ...brief.evidence.map(e => `- [${e.label}](${e.url})`)]] : []),
+    ...(examples.length ? [["## Examples", examples.join("\n\n")]] : []),
   ];
   return blocks.map(b => b.join("\n")).join("\n\n");
 }

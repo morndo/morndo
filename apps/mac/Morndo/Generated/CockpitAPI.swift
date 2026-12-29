@@ -1992,6 +1992,66 @@ extension Cockpit {
         }
     }
 
+    /// An example shown as written.
+    struct DecisionBlockExample: Codable, Hashable, Sendable {
+        /// Selectable plain text.
+        var text: String
+        /// Optional heading for this block.
+        var title: String? = nil
+    }
+    /// A passage to paste elsewhere.
+    struct DecisionBlockCopy: Codable, Hashable, Sendable {
+        /// The exact words put on the pasteboard.
+        var text: String
+        /// Optional heading for this block.
+        var title: String? = nil
+    }
+    /// One change, in reading order.
+    struct DecisionBlockComparison: Codable, Hashable, Sendable {
+        /// The proposed words.
+        var after: DecisionSide
+        /// Optional heading for this block.
+        var title: String? = nil
+        /// The current words.
+        var today: DecisionSide
+    }
+    /// A literal part of the decision case. Added in 1.16.0.
+    enum DecisionBlock: Codable, Hashable, Sendable {
+        case example(DecisionBlockExample)
+        case copy(DecisionBlockCopy)
+        case comparison(DecisionBlockComparison)
+        /// A tag a newer hub sends that this reader does not know.
+        case unknown(String)
+
+        private enum TagKey: String, CodingKey { case tag = "kind" }
+
+        init(from decoder: any Decoder) throws {
+            let tag = try decoder.container(keyedBy: TagKey.self).decode(String.self, forKey: .tag)
+            switch tag {
+            case "example": self = .example(try DecisionBlockExample(from: decoder))
+            case "copy": self = .copy(try DecisionBlockCopy(from: decoder))
+            case "comparison": self = .comparison(try DecisionBlockComparison(from: decoder))
+            default: self = .unknown(tag)
+            }
+        }
+
+        func encode(to encoder: any Encoder) throws {
+            var container = encoder.container(keyedBy: TagKey.self)
+            switch self {
+            case .example(let value):
+                try container.encode("example", forKey: .tag)
+                try value.encode(to: encoder)
+            case .copy(let value):
+                try container.encode("copy", forKey: .tag)
+                try value.encode(to: encoder)
+            case .comparison(let value):
+                try container.encode("comparison", forKey: .tag)
+                try value.encode(to: encoder)
+            case .unknown(let tag): try container.encode(tag, forKey: .tag)
+            }
+        }
+    }
+
     /// Identifier of a decision.
     struct DecisionId: RawRepresentable, Codable, Hashable, Sendable, Comparable, ExpressibleByStringLiteral, CustomStringConvertible {
         var rawValue: String
@@ -2099,6 +2159,38 @@ extension Cockpit {
         var title: String
     }
 
+    /// A literal passage.
+    struct DecisionSideText: Codable, Hashable, Sendable {
+        /// Plain text, with whitespace intact.
+        var text: String
+    }
+    /// One side of a Today and After comparison. Added in 1.16.0.
+    enum DecisionSide: Codable, Hashable, Sendable {
+        case text(DecisionSideText)
+        /// A tag a newer hub sends that this reader does not know.
+        case unknown(String)
+
+        private enum TagKey: String, CodingKey { case tag = "kind" }
+
+        init(from decoder: any Decoder) throws {
+            let tag = try decoder.container(keyedBy: TagKey.self).decode(String.self, forKey: .tag)
+            switch tag {
+            case "text": self = .text(try DecisionSideText(from: decoder))
+            default: self = .unknown(tag)
+            }
+        }
+
+        func encode(to encoder: any Encoder) throws {
+            var container = encoder.container(keyedBy: TagKey.self)
+            switch self {
+            case .text(let value):
+                try container.encode("text", forKey: .tag)
+                try value.encode(to: encoder)
+            case .unknown(let tag): try container.encode(tag, forKey: .tag)
+            }
+        }
+    }
+
     /// Decision state for the cockpit.
     enum DecisionState: Codable, Hashable, Sendable {
         case open
@@ -2140,6 +2232,8 @@ extension Cockpit {
         var id: DecisionId
         /// Approve label for this record.
         var approveLabel: String
+        /// Literal examples, in filing order, directly after Context. Added in 1.16.0.
+        var blocks: [DecisionBlock]? = nil
         /// Whether this reader may decide. The owner always may. A reader with full topic access may
         /// decide through a decision right assigned to them for this rule, except on a goal change.
         /// When false, show the decision and name who decides, and hide Approve, Decline and Undo.

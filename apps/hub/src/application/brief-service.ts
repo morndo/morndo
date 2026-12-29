@@ -3,10 +3,10 @@
 // service sights (`tracking: "hub"`, or the list item a `ref` names). The audit records the id, version, asker and
 // token, never the text. A refusal is a log line of its codes, not an audit row.
 import {
-  HUB_TTL_MS, KEEP_SETTLED_MS, lintBrief,
+  HUB_TTL_MS, KEEP_SETTLED_MS,
   type Asker, type BoardActor, type BriefProblem, type DecisionBrief,
 } from "@morndo/domain";
-import { parseBriefMarkdown } from "../adapters/brief-template.ts";
+import { lintForFiling, parseBriefMarkdown } from "../adapters/brief-template.ts";
 import { log } from "../adapters/log.ts";
 import type { BriefAudit, BriefRecord, BriefState, Store } from "../adapters/store.ts";
 import type { EscalationService } from "./escalation-service.ts";
@@ -133,7 +133,7 @@ export class BriefService {
 
   #accept(draft: unknown, adapterProblems: BriefProblem[], who: Filer, dry: boolean, previous: BriefRecord | null): FileResult {
     const now = this.#now();
-    const lint = lintBrief(draft, now);
+    const lint = lintForFiling(draft, now);
     const errors = [...adapterProblems.filter(p => p.level === "error"), ...lint.problems.filter(p => p.level === "error")];
     if (errors.length || !lint.brief) {
       log.info(`brief refused (${errors.length}): ${[...new Set(errors.map(p => p.code))].join(", ")}`);
@@ -217,7 +217,7 @@ export class BriefService {
     if (!row) return { ok: false, problem: "unknown" };
     if (row.state !== "draft") return { ok: false, problem: "not_open" };
     const now = this.#now();
-    if (lintBrief(row.brief, now).problems.some(p => p.code === "due_past")) return { ok: false, problem: "due_past" };
+    if (lintForFiling(row.brief, now).problems.some(p => p.code === "due_past")) return { ok: false, problem: "due_past" };
     const ref = row.brief.ref;
     if (ref !== null && !REF.test(ref)) return { ok: false, problem: "bad_ref" };
     if (ref !== null && !this.#hasLedger) return { ok: false, problem: "no_ledger" };

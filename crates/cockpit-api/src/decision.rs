@@ -201,6 +201,9 @@ pub struct DecisionView {
     /// The filed case after Context, in reading order. Empty on older hubs. Added in 1.16.0.
     #[serde(default)]
     pub sections: Vec<DecisionSection>,
+    /// Literal examples, in filing order, directly after Context. Added in 1.16.0.
+    #[serde(default)]
+    pub blocks: Vec<DecisionBlock>,
     /// Numbers for this record.
     pub numbers: Vec<Stat>,
     /// Proof for this record.
@@ -227,6 +230,57 @@ pub struct DecisionView {
     /// has not acted on it. Added in 1.15.0.
     #[serde(default)]
     pub can_undo: bool,
+}
+
+/// A literal part of the decision case. Added in 1.16.0.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+#[schemars(extend("$comment" = "cockpit-reader:tag:kind"))]
+pub enum DecisionBlock {
+    /// An example shown as written.
+    Example {
+        /// Optional heading for this block.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        /// Selectable plain text.
+        text: String,
+    },
+    /// A passage to paste elsewhere.
+    Copy {
+        /// Optional heading for this block.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        /// The exact words put on the pasteboard.
+        text: String,
+    },
+    /// One change, in reading order.
+    Comparison {
+        /// Optional heading for this block.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        /// The current words.
+        today: DecisionSide,
+        /// The proposed words.
+        after: DecisionSide,
+    },
+    #[serde(other)]
+    #[schemars(skip)]
+    Unknown,
+}
+
+/// One side of a Today and After comparison. Added in 1.16.0.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+#[schemars(extend("$comment" = "cockpit-reader:tag:kind"))]
+pub enum DecisionSide {
+    /// A literal passage.
+    Text {
+        /// Plain text, with whitespace intact.
+        text: String,
+    },
+    #[serde(other)]
+    #[schemars(skip)]
+    Unknown,
 }
 
 /// A numbered part of the case on the decision page. Added in 1.16.0.

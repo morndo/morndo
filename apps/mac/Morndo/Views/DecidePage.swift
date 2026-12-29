@@ -239,6 +239,12 @@ struct DecisionPage: View {
                 }
             }
             .landmark("decision.section.context", label: "Context")
+        case .examples:
+            VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
+                SectionLabel(number: number, title: "Examples")
+                DecisionExamples(blocks: decision.examples)
+            }
+            .landmark("decision.examples", label: "Examples")
         case .filed(let index):
             if let part = view.sections?[index] {
                 VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
@@ -308,6 +314,66 @@ struct DecisionPage: View {
             }
             .landmark("decision.section.nextSteps", label: "Next steps")
         }
+    }
+}
+
+struct DecisionExamples: View {
+    let blocks: [Cockpit.DecisionBlock]
+    private static let gap = Tokens.Space.sp4
+    @State private var width: CGFloat = 0
+
+    static func sideBySide(width: CGFloat) -> Bool { width >= 2 * 280 + gap }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Self.gap) {
+            ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
+                switch block {
+                case .example(let example):
+                    words(example.text, title: example.title)
+                        .landmark("decision.example.\(index)", label: example.title ?? "Example")
+                case .copy(let copy):
+                    CodeBlock(language: nil, text: copy.text, title: copy.title, literal: true)
+                        .landmark("decision.example.\(index)", label: copy.title ?? "Text to copy")
+                case .comparison(let pair):
+                    if case .text(let today) = pair.today, case .text(let after) = pair.after {
+                        VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
+                            if let title = pair.title { heading(title) }
+                            let layout = Self.sideBySide(width: width)
+                                ? AnyLayout(HStackLayout(alignment: .top, spacing: Self.gap))
+                                : AnyLayout(VStackLayout(alignment: .leading, spacing: Self.gap))
+                            layout {
+                                words(today.text, title: "Today")
+                                words(after.text, title: "After")
+                            }
+                        }
+                        .landmark("decision.example.\(index)", label: pair.title ?? "Today and After")
+                    }
+                case .unknown:
+                    EmptyView()
+                }
+            }
+        }
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .textSelection(.enabled)
+    }
+
+    private func heading(_ title: String) -> some View {
+        Text(verbatim: title).style(Styles.itemTitle)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func words(_ text: String, title: String?) -> some View {
+        VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
+            if let title { heading(title) }
+            Text(verbatim: text).style(Styles.prose)
+                .lineBox(size: Tokens.FontSize.fsLg, multiple: Tokens.LineHeight.lhRead)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        .padding(Tokens.Space.sp4)
+        .background(BoxGround())
+        .accessibilityElement(children: .contain)
     }
 }
 

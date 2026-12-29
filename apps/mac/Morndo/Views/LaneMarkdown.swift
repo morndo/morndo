@@ -293,17 +293,19 @@ struct CodeBlock: View {
     let language: String?
     let text: String
     var size: CGFloat = Tokens.FontSize.fsLg
+    var title: String? = nil
+    var literal = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
-                Text(language?.lowercased() ?? "code")
+                Text(verbatim: literal ? (title ?? "Text") : (language?.lowercased() ?? "code"))
                     .font(Fonts.mono(Tokens.FontSize.fs2xs)).foregroundStyle(Palette.muted)
                 Spacer(minLength: 8)
-                CopyButton(text: text, label: "Copy code")
+                CopyButton(text: text, label: literal ? "Copy " + (title ?? "text") : "Copy code")
             }
             .padding(.leading, 14).padding(.trailing, 6)
-            .frame(height: 34)
+            .frame(minHeight: 34)
             Rectangle().fill(Palette.line).frame(height: 1)
             ScrollView(.horizontal) {
                 Text(verbatim: text)

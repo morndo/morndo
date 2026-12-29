@@ -117,6 +117,12 @@ Review point: <when and on what you report back>
 
 ## Evidence
 - [<label>](https://…)
+
+## Examples
+Example: <optional title, drop this last section if unused>
+  ```
+<literal text>
+  ```
 ```
 
 ## An example
@@ -250,6 +256,52 @@ Options:
 - merge: Merge now | continue
 Default: hold
 Risk: the migration has no rollback yet
+```
+
+## Examples in a decision
+
+Add one optional `## Examples` at the very end after Evidence. Drop that section from the template if unused.
+
+A real `Example:` beats a description. Show `Today:` and `After:` together for a change in how something looks or reads.
+Use `Copy:` for words the owner will paste elsewhere.
+
+````markdown
+## Examples
+Example: A pickup notice
+```
+  Shelf C    Box 4
+```
+Today: The first line
+```
+Your parcel is ready.
+```
+After:
+```
+Shelf C · Pickup code 4821
+```
+Copy: The message to the depot
+```
+Please hold box 4 on shelf C until Friday.
+```
+````
+
+Write one to six blocks in order. A pair counts as one. Use one optional title of up to 80 characters per block.
+Put a fence of at least three backticks on its own line before and after each text. Close with the same count.
+Use a longer fence if the text contains a fence. Keep each text to 2,000 characters, with some visible text.
+Spaces, tabs, blank lines and markdown stay literal. Line endings become LF. An extra blank line before the closing
+fence gives a final newline. The whole brief still has a 16,384 character JSON cap. Money still needs an assumption.
+Use invented or scrubbed examples. The hub refuses Copy if redaction would change the text.
+
+For JSON add an optional top-level `blocks` array to the brief. The same three blocks look like this.
+
+```json
+[
+  { "kind": "example", "title": "A pickup notice", "text": "  Shelf C    Box 4" },
+  { "kind": "comparison", "title": "The first line",
+    "today": { "kind": "text", "text": "Your parcel is ready." },
+    "after": { "kind": "text", "text": "Shelf C · Pickup code 4821" } },
+  { "kind": "copy", "title": "The message to the depot", "text": "Please hold box 4 on shelf C until Friday." }
+]
 ```
 
 ## Filing and after

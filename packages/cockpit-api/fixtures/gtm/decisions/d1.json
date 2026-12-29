@@ -20,6 +20,30 @@
     "checkedAt": "2026-11-16T07:05:00+01:00"
   },
   "context": "In the last 14 days LinkedIn brought 24 leads and Google Search brought 40, for less money. Search leads also take a sales call more often. The weekly budget is €4,000: €2,400 on LinkedIn and €1,600 on Search.",
+  "blocks": [
+    {
+      "kind": "example",
+      "title": "A request from the form",
+      "text": "We have two depots. Can we book one call for both?"
+    },
+    {
+      "kind": "comparison",
+      "title": "First line of the form",
+      "today": {
+        "kind": "text",
+        "text": "Tell us about your business."
+      },
+      "after": {
+        "kind": "text",
+        "text": "How many depots will use the service?"
+      }
+    },
+    {
+      "kind": "copy",
+      "title": "Reply to the depot",
+      "text": "One call covers both depots.\nPlease send two times that work for you."
+    }
+  ],
   "sections": [
     {
       "title": "Why now",

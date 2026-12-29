@@ -2,7 +2,7 @@
 // GFM table. It reads only that template, by hand. It is not a general markdown parser. A heading it doesn't know
 // is left on the draft so lintBrief reports unknown_section (DB6), and the domain then lints the result. JSON
 // callers skip this adapter. The blank itself is brief-template-text.ts, the guide's fence byte for byte.
-import type { BriefProblem } from "@morndo/domain";
+import type { BriefBlock, BriefProblem } from "@morndo/domain";
 import { BRIEF_TEMPLATE } from "./brief-template-text.ts";
 
 export { BRIEF_TEMPLATE };
@@ -20,6 +20,7 @@ const ORDER = [
   "If no decision by the due date",
   "Decision",
   "Evidence",
+  "Examples",
 ] as const;
 const KNOWN = new Set<string>(ORDER);
 const FRONT = new Set(["topic", "due", "minutes", "recommend", "blocking", "project", "task", "ref"]);
@@ -207,6 +208,11 @@ export function parseBriefMarkdown(text: string, timeZone = "UTC"): ParsedTempla
   let current: Section | null = null;
   const loose: string[] = [];
   for (const line of lines) {
+    // Examples is last. Its own reader handles every following line, even a heading inside a fence.
+    if (current?.level === 2 && current.title === "Examples") {
+      current.body += line + "\n";
+      continue;
+    }
     const h = /^(#{1,6})\s+(.*)$/.exec(line);
     if (h) {
       if (current) sections.push(current);
@@ -253,6 +259,65 @@ function labelsFor(title: string): ReadonlySet<string> {
   return NO_LABELS;
 }
 
+// Consume exactly one physical line for each label and delimiter. Interior lines
+// never pass through the prose reader, which trims and folds continuations.
+function examplesOf(raw: string, problems: BriefProblem[]) {
+  const lines = raw.split("\n");
+  const blocks: BriefBlock[] = [];
+  let at = 0;
+  let error = false;
+  function fail(text: string, index = blocks.length) {
+    problems.push(problem("bad_block", "blocks[" + index + "]", text));
+    error = true;
+  }
+  function skipBlank() {
+    while (at < lines.length && !lines[at]!.trim()) at++;
+  }
+  function words(label: string): string {
+    skipBlank();
+    const fence = lines[at++]?.trim();
+    if (!fence || !/^`{3,}$/.test(fence)) {
+      fail(label + " needs a fence of at least three backticks on its own line");
+      return "";
+    }
+    const from = at;
+    while (at < lines.length && lines[at]!.trimEnd() !== fence) at++;
+    if (at === lines.length) {
+      fail("close " + label + " with the same number of backticks");
+      return "";
+    }
+    return lines.slice(from, at++).join("\n");
+  }
+  skipBlank();
+  while (at < lines.length) {
+    const label = /^(Example|Copy|Today|After):[ \t]*(.*)$/.exec(lines[at++]!);
+    if (!label || label[1] === "After") {
+      const previous = blocks.at(-1);
+      if (label && previous?.kind === "comparison") fail("this pair already has an After side", blocks.length - 1);
+      else fail(label ? "After needs Today first" : "start with Example:, Copy: or Today: followed by After:");
+      break;
+    }
+    let title = label[2]!.trim();
+    const text = words(label[1]!);
+    if (error) break;
+    if (label[1] === "Today") {
+      skipBlank();
+      const after = /^After:[ \t]*(.*)$/.exec(lines[at++] ?? "");
+      if (!after) { fail("Today needs one After side immediately after it"); break; }
+      if (title && after[1]!.trim()) { fail("give the pair only one title"); break; }
+      title ||= after[1]!.trim();
+      const next = words("After");
+      if (error) break;
+      blocks.push({ kind: "comparison", ...(title ? { title } : {}),
+        today: { kind: "text", text }, after: { kind: "text", text: next } });
+    } else {
+      blocks.push({ kind: label[1] === "Copy" ? "copy" : "example", ...(title ? { title } : {}), text });
+    }
+    skipBlank();
+  }
+  return error ? undefined : blocks;
+}
+
 function fill(draft: Record<string, unknown>, title: string, raw: string, problems: BriefProblem[]): void {
   if (title === "Options compared") {
     const table = parseTable(raw);
@@ -267,6 +332,11 @@ function fill(draft: Record<string, unknown>, title: string, raw: string, proble
   }
   if (title === "Decision") {
     draft.options = decisionOptions(raw);
+    return;
+  }
+  if (title === "Examples") {
+    const blocks = examplesOf(raw, problems);
+    if (blocks) draft.blocks = blocks;
     return;
   }
   if (title === "Evidence") {

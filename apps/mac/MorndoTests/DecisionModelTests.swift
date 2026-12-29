@@ -24,6 +24,8 @@ import Testing
         #expect(model.sections == [.context, .numbers, .scenarios, .suggestion, .nextSteps])
         #expect(model.canDecide)
         #expect(model.actions == [.approve, .decline, .change])
+        let labels = await DecisionModel.approvalLabels(for: ["d1"], hub: hub)
+        #expect(labels["d1"] == model.approveLabel)
     }
 
     @Test func theCaseStartsAtTwoAndMovesTheNumbersToFour() async {
@@ -86,6 +88,8 @@ import Testing
         await model.load()
         #expect(model.sections.prefix(3).elementsEqual([.context, .examples, .filed(0)]))
         #expect(model.examples.count == 2)
+        let labels = await DecisionModel.approvalLabels(for: ["d1"], hub: hub)
+        #expect(labels["d1"] == "")
         guard case .copy(let item) = model.examples.last else { Issue.record("Missing copy text"); return }
         #expect(item.text == "  Keep\tthis\n")
         #expect(item.title == "Line")

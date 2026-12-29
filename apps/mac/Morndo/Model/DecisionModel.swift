@@ -32,7 +32,7 @@ final class QueueModel {
 
 @MainActor @Observable
 final class DecisionModel {
-    enum Section: Hashable, Sendable { case context, filed(Int), proof, numbers, scenarios, suggestion, nextSteps }
+    enum Section: Hashable, Sendable { case context, examples, filed(Int), proof, numbers, scenarios, suggestion, nextSteps }
     enum Action: Hashable, Sendable { case approve, decline, change, undo }
 
     let id: Cockpit.DecisionId
@@ -95,7 +95,9 @@ final class DecisionModel {
             for id in ids {
                 group.addTask {
                     let decision = try? await hub.read(Cockpit.DecisionView.self, "/decisions/\(id)")
-                    return (id, decision?.approveLabel)
+                    // Both card lists use an empty label to offer only Open. The page keeps every option.
+                    guard let decision else { return (id, "") }
+                    return (id, (decision.blocks ?? []).isEmpty ? decision.approveLabel : "")
                 }
             }
             var labels: [Cockpit.DecisionId: String] = [:]
@@ -122,9 +124,24 @@ final class DecisionModel {
     /// The sections this decision has, in the order the page shows them.
     var sections: [Section] { view.map(Self.sections(of:)) ?? [] }
 
+    var examples: [Cockpit.DecisionBlock] { view.map(Self.examples(of:)) ?? [] }
+
+    nonisolated static func examples(of view: Cockpit.DecisionView) -> [Cockpit.DecisionBlock] {
+        (view.blocks ?? []).filter { block in
+            switch block {
+            case .example, .copy: return true
+            case .comparison(let pair):
+                guard case .text = pair.today, case .text = pair.after else { return false }
+                return true
+            case .unknown: return false
+            }
+        }
+    }
+
     nonisolated static func sections(of view: Cockpit.DecisionView) -> [Section] {
         var found: [Section] = []
         if view.context != nil { found.append(.context) }
+        if !examples(of: view).isEmpty { found.append(.examples) }
         for index in (view.sections ?? []).indices { found.append(.filed(index)) }
         // A development decision's proof (tests, a fresh review, the staging run, checks), from the decision's own data.
         if let proof = view.proof, !proof.items.isEmpty || !proof.meta.isEmpty || proof.unchecked != nil { found.append(.proof) }

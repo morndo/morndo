@@ -20,6 +20,30 @@
     "checkedAt": "2026-11-16T07:05:00+01:00"
   },
   "context": "Exports for accounts with more than 200,000 shipments stop after 30 seconds. Fenwick Freight reported it on Thursday. 14 accounts are affected, and 23 of about 580 exports failed yesterday. The fix writes the file in chunks of 5,000 rows instead of building it in memory.",
+  "blocks": [
+    {
+      "kind": "example",
+      "title": "Export log",
+      "text": "  18:04   3 rows\n  18:05   9 rows"
+    },
+    {
+      "kind": "comparison",
+      "title": "Export status",
+      "today": {
+        "kind": "text",
+        "text": "Preparing file"
+      },
+      "after": {
+        "kind": "text",
+        "text": "9 rows written. 12 remain."
+      }
+    },
+    {
+      "kind": "copy",
+      "title": "Reply to the trial group",
+      "text": "Your export is ready. Please check the row count before importing."
+    }
+  ],
   "sections": [
     {
       "title": "Why now",
