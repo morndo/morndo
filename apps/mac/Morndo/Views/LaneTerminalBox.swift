@@ -12,7 +12,7 @@ struct TerminalLanePage: View {
     var body: some View {
         let metrics = OverviewMetrics(width: width)
         VStack(alignment: .leading, spacing: 28) {
-            LaneHeader(lane: lane, topic: topic, narrow: metrics.narrow, closeLane: closeLane)
+            LaneHeader(lane: lane, topic: topic, width: metrics.width, closeLane: closeLane)
             TerminalBox(lane: lane)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }

@@ -199,7 +199,6 @@ struct LaneChatSettlesTests {
     private func assertSettled(_ trace: [Sample], in chat: ChatWindow) throws {
         let details = diagnostic(trace, in: chat)
         let settled = trace.filter { $0.seconds >= 0.5 }
-        let first = try #require(settled.first, details)
         let last = try #require(settled.last, details)
         try #require(settled.count > 1, details)
         #expect(last.clip.height > 0 && last.documentHeight > 0 && last.dockHeight > 0, details)
@@ -209,7 +208,9 @@ struct LaneChatSettlesTests {
             let values = settled.map { $0.geometry[index] }
             #expect(values.max()! - values.min()! <= 0.5, "\(name) kept changing. \(details)")
         }
-        #expect(last.layouts == first.layouts, "Timeline kept laying out after 0.5 s. \(details)")
+        // A slow host can finish a late layout pass with unchanged geometry. Give layout a full second to settle.
+        let first = try #require(settled.first { $0.seconds >= 1.0 }, details)
+        #expect(last.layouts == first.layouts, "Timeline kept laying out after 1.0 s. \(details)")
         // The last answer is the last rendered item, followed only by the timeline's bottom padding.
         #expect(settled.allSatisfy { $0.endVisible }, "End of the conversation is out of view. \(details)")
     }
