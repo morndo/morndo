@@ -98,6 +98,90 @@ final class DecideRealAsksTests: XCTestCase {
         XCTAssertEqual(BriefModel.headline(open: 1, minutes: 2), "1 open · about 2 minutes")
     }
 
+    @MainActor
+    func testQueueGroupsKeepHubOrderAndCounts() async {
+        let hub = MockHub()
+        hub.reply(Path.decisions, fixture: "decisions") { reply in
+            var task = queueItem(id: "sample-call", title: "Call the sample shop")
+            task["need"] = "task"
+            var waiting = queueItem(id: "sample-cover", title: "Pick the sample cover")
+            waiting["need"] = "decision"
+            waiting["laterUntil"] = "2026-10-02T07:00:00Z"
+            reply["items"] = [queueItem(id: "sample-print", title: "Print the sample?"), task, waiting]
+            reply["open"] = 2
+            reply["total"] = 3
+        }
+        let queue = QueueModel(hub: hub)
+        await queue.load()
+        XCTAssertEqual(queue.groups.map(\.kind.rawValue), ["decisions", "tasks", "later"])
+        XCTAssertEqual(queue.groups.map(\.count), [1, 1, 1])
+        XCTAssertTrue(queue.showsGroupHeadings)
+        XCTAssertEqual(queue.openCount, 2)
+    }
+
+    @MainActor
+    func testOlderHubAndSingleDecisionKindKeepTheOriginalQueue() async {
+        let hub = MockHub()
+        hub.reply(Path.decisions, fixture: "decisions") { reply in
+            reply["items"] = [queueItem(id: "sample-cover", title: "Pick the cover")]
+            reply["open"] = 1
+        }
+        serveAsk(on: hub, id: "sample-cover", title: "Pick the cover", label: "Keep blue")
+        let queue = QueueModel(hub: hub)
+        await queue.load()
+        XCTAssertEqual(queue.groups.map(\.kind.rawValue), ["decisions"])
+        XCTAssertFalse(queue.showsGroupHeadings)
+        let decision = DecisionModel(hub: hub, id: "sample-cover")
+        await decision.load()
+        XCTAssertFalse(decision.offersLater)
+    }
+
+    @MainActor
+    func testMenuUsesOnlyOfferedChoicesAndTaskSendsItsOwnWords() async throws {
+        let hub = MockHub()
+        hub.reply("/decisions/sample-call", fixture: "decision-d1") { reply in
+            reply["id"] = "sample-call"
+            reply["state"] = "open"
+            reply["canDecide"] = true
+            reply["need"] = "task"
+            reply["doneLabel"] = "I called"
+            reply["laterChoices"] = []
+            reply["laterDates"] = NSNull()
+        }
+        let decision = DecisionModel(hub: hub, id: "sample-call")
+        await decision.load()
+        XCTAssertFalse(decision.offersLater)
+        hub.reply("/decisions/sample-call", fixture: "decision-d1") { reply in
+            reply["id"] = "sample-call"
+            reply["state"] = "open"
+            reply["canDecide"] = true
+            reply["need"] = "task"
+            reply["doneLabel"] = "I called"
+            reply["laterChoices"] = [["choice": ["kind": "evening"], "label": "This evening", "until": "2026-10-01T16:00:00Z"]]
+            reply["laterDates"] = ["first": "2026-10-02", "last": "2026-11-02"]
+        }
+        await decision.load()
+        XCTAssertTrue(decision.offersLater)
+        XCTAssertEqual(decision.view?.laterChoices?.map(\.label), ["This evening"])
+        await decision.completeTask()
+        let sent = try XCTUnwrap(hub.sent.last)
+        XCTAssertEqual(sent["type"] as? String, "decision.change")
+        XCTAssertEqual(sent["text"] as? String, "I called")
+    }
+
+    func testReturnWordsUseTheWorkspaceClockAcrossDays() throws {
+        let zone = try XCTUnwrap(TimeZone(identifier: "Europe/Berlin"))
+        let now = try XCTUnwrap(Cockpit.Timestamp("2026-10-01T21:30:00Z").date)
+        for (until, expected) in [
+            ("2026-10-01T21:55:00Z", "Back today at 23:55"),
+            ("2026-10-02T07:00:00Z", "Back tomorrow at 09:00"),
+            ("2026-10-05T07:00:00Z", "Back Monday at 09:00"),
+            ("2026-11-02T08:00:00Z", "Back 2 Nov at 09:00")
+        ] {
+            XCTAssertEqual(Clock.back(Cockpit.Timestamp(until), now: now, zone: zone), expected)
+        }
+    }
+
     private func queueItem(id: String, title: String) -> [String: Any] {
         [
             "id": id, "title": title, "state": "open", "topicName": "Sample storefront",

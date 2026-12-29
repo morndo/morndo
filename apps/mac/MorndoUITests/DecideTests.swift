@@ -124,4 +124,33 @@ final class DecideTests: XCTestCase {
         try await hub.act(["type": "decision.approve", "decisionId": "d4"])
         waitText(app.el("decision.state"), contains: "Approved", timeout: 6)
     }
+
+    @MainActor func testSharedLaterAndOptionsFitANarrowDecisionColumn() async throws {
+        let gtm = try await Pool.fresh("gtm")
+        let app = XCUIApplication()
+        app.launchArguments = ["--hub-url", gtm.absoluteString, "--window-size", "960x700", "--reset-state",
+                               "--defaults-suite", "com.morndo.Morndo.ui-tests", "--open", "decision/d1"]
+        app.launch()
+        let later = app.el("decision.later")
+        waitExists(later)
+        let bar = app.el("decision.bar")
+        XCTAssertLessThanOrEqual(bar.frame.width, 700)
+        for id in ["decision.later", "decision.option.shift", "decision.option.half", "decision.option.keep"] {
+            let button = app.el(id)
+            XCTAssertTrue(button.isHittable)
+            XCTAssertTrue(bar.frame.insetBy(dx: -1, dy: -1).contains(button.frame))
+        }
+
+        later.click()
+        waitExists(app.menuItems["Choose a date…"])
+        app.typeKey(.escape, modifierFlags: [])
+
+        app.el("sidebar.pin.t-decide").click()
+        for kind in ["decisions", "tasks", "later"] { waitExists(app.el("decide.group.\(kind)")) }
+        let parked = app.el("decide.item.sample-cover--v1")
+        waitExists(parked)
+        parked.click()
+        waitExists(app.el("decision.bringBack"))
+    }
+
 }
