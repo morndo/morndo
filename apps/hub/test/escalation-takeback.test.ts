@@ -602,5 +602,58 @@ describe("lines counted over several take-backs", () => {
     see(svc, ...read, tapped("hand", T0 + 90_000));
     expect(item(svc)).toMatchObject({ status: "answered", decision: { via: "elsewhere" } });
   });
-});
 
+  // The second take-back's line shows in the conversation before the hub hears it was accepted.
+  const L1_READ = [tapped("m2", T0 + 50_000), untapped("m3", T0 + 51_000)];
+  const BOTH_READ = [...L1_READ, tapped("m4", T0 + 60_000), untapped("m5", T0 + 61_000)];
+  function handTapAnswers(svc: EscalationService) {
+    open(svc);
+    see(svc, ...BOTH_READ, { ...tapped("m6", T0 + 90_000), text: "[tap ny-7] hold (Hold for a day)" });
+    expect(item(svc)).toMatchObject({ status: "answered", decision: { choice: { key: "hold" }, via: "elsewhere" } });
+  }
+
+  it("typed directly, the line read while the call still runs", async () => {
+    let svc: EscalationService;
+    let lines = 0;
+    const send: Send = async (pane, text, key) => {
+      if (text === UNTAP && ++lines === 2) see(svc, ...BOTH_READ);
+      return accepts(pane, text, key);
+    };
+    svc = await start({ on: false, send });
+    await answer(svc, "ship", "r1");
+    expect(await takeBack(svc, "u1")).toEqual({ ok: true });
+    see(svc, ...L1_READ);
+    await answer(svc, "ship", "r2");
+    expect(await takeBack(svc, "u2")).toEqual({ ok: true });
+    handTapAnswers(svc);
+  });
+
+  const queuedThenDoubt = () => untapLine(d => d.id === L2 ? inDoubt()
+    : { ok: true, delivery: { id: d.id, node: "pc", target: { lane: "manager" }, state: "queued", queuedAt: T0, notAfter: T0 + 86_400_000 } });
+  async function readInDoubt() {
+    const line = queuedThenDoubt();
+    const svc = await start({ deliveries: line.deliveries });
+    await typedAnswer(svc);
+    expect(await takeBack(svc, "u1")).toEqual({ ok: true });
+    see(svc, ...L1_READ);
+    await answerAgain(svc, "r2", "m1+u1");
+    expect(await takeBack(svc, "u2")).toMatchObject({ ok: false, problem: "in_doubt" });
+    see(svc, ...BOTH_READ);
+    return { svc, line };
+  }
+
+  it("through the queue, in doubt, the line read, then heard as delivered", async () => {
+    const { svc, line } = await readInDoubt();
+    line.hear("delivered");
+    handTapAnswers(svc);
+  });
+
+  it("through the queue, with a restart between reading and hearing", async () => {
+    await readInDoubt();
+    const again = queuedThenDoubt();
+    const svc = await restart({ deliveries: again.deliveries });
+    again.puts.push(L2);
+    again.hear("delivered");
+    handTapAnswers(svc);
+  });
+});
