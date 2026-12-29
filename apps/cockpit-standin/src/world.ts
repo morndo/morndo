@@ -260,6 +260,8 @@ export class World {
   private readonly filed = new Map<string, Receipt>();
   private readonly filedEngines = new Map<string, SessionEngine>();
   private readonly decisions = new Map<string, DecisionView>();
+  /** The decisions answered with `decision.choose`, with the note each had while open. */
+  private readonly chosen = new Map<string, string>();
   private readonly comments = new Map<string, { thread: CommentView; source?: string }>();
   private readonly commentAnswers: { id: string; due: number; text: string }[] = [];
   private readonly threads = new Map<string, ThreadView>();
@@ -559,6 +561,7 @@ export class World {
       case "decision.approve": return this.setDecision(command.decisionId, "approved", viewer);
       case "decision.decline": return this.setDecision(command.decisionId, "declined", viewer);
       case "decision.undo": return this.setDecision(command.decisionId, "open", viewer);
+      case "decision.choose": return this.choose(command.decisionId, command.option, viewer);
       case "decision.change": {
         this.requireOwner(viewer);
         const decision = requireRecord(this.decisions.get(command.decisionId), "decision");
@@ -3130,9 +3133,33 @@ export class World {
     return events;
   }
 
+  /** Any option of an open decision, the recommended one included. */
+  private choose(id: string, key: string, viewer: Actor): Effect {
+    const decision = requireRecord(this.decisions.get(id), "decision");
+    this.requireDecisionRight(decision, viewer);
+    const option = decision.options?.find(item => item.key === key);
+    if (!option) throw new Problem("conflict", "This question has no such option. Read it again.");
+    if (decision.state !== "open") throw new Problem("conflict", "The decision is already settled.");
+    const note = decision.doneNote;
+    Object.assign(decision, { state: "answered", doneNote: `Sent: ${option.label}`, canUndo: true });
+    this.chosen.set(id, note);
+    return done(this.decisionEvents(decision));
+  }
+
+  /** A chosen option taken back: the decision is open again, with the note it had. */
+  private takeBackChoice(id: string, note: string, viewer: Actor): Effect {
+    const decision = requireRecord(this.decisions.get(id), "decision");
+    this.requireDecisionRight(decision, viewer);
+    Object.assign(decision, { state: "open", doneNote: note, canUndo: false });
+    this.chosen.delete(id);
+    return done(this.decisionEvents(decision));
+  }
+
   private setDecision(id: string, state: "approved" | "declined" | "open", viewer: Actor): Effect {
     const decision = requireRecord(this.decisions.get(id), "decision");
     this.requireDecisionRight(decision, viewer);
+    const note = this.chosen.get(id);
+    if (state === "open" && note !== undefined) return this.takeBackChoice(id, note, viewer);
     if (decision.state === state) return done();
     if (decision.state === "expired" || (state !== "open" && decision.state !== "open")) {
       throw new Problem("conflict", "The decision is already settled.");

@@ -338,3 +338,19 @@ describe("cockpit stand-in", () => {
     }
   });
 });
+
+describe("choosing an option in the stand-in", () => {
+  it("answers with any of the three options and takes the answer back", async () => {
+    const { url, stop } = await boot("gtm");
+    try {
+      const open = (await get(url, "/decisions/d1")).body;
+      expect(open.options).toHaveLength(3);
+      const unknown = await act(url, { type: "decision.choose", decisionId: "d1", option: "later" });
+      expect(unknown.status).toBe(409);
+      expect((await act(url, { type: "decision.choose", decisionId: "d1", option: "half" })).status).toBe(200);
+      expect((await get(url, "/decisions/d1")).body).toMatchObject({ state: "answered", doneNote: "Sent: Move €600 for now", canUndo: true });
+      expect((await act(url, { type: "decision.undo", decisionId: "d1" })).status).toBe(200);
+      expect((await get(url, "/decisions/d1")).body).toMatchObject({ state: "open", doneNote: open.doneNote, canUndo: false });
+    } finally { await stop(); }
+  });
+});
