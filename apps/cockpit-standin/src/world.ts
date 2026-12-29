@@ -1379,8 +1379,9 @@ export class World {
       context: this.decisionDetail(d, viewer, d.cardContext), minutes: d.minutes, doneNote: d.doneNote, laneId: d.laneId, state: d.state, rule: d.rule, proposer: d.proposer,
       canDecide: true, need: d.need ?? "decision", laterUntil: null, doneLabel: d.doneLabel ?? null,
     }));
-    view.openCount = view.decisions.filter(d => d.state === "open").length;
-    view.minutes = view.decisions.filter(d => d.state === "open").reduce((total, d) => total + d.minutes, 0);
+    const open = view.decisions.filter(d => d.state === "open");
+    view.openCount = open.length;
+    view.minutes = open.reduce((total, d) => total + d.minutes, 0);
     view.burns = view.burns.flatMap(burn => {
       const lane = this.lane(burn.laneId);
       const topic = lane?.topicId ? this.topics.get(lane.topicId) : undefined;
@@ -1409,10 +1410,16 @@ export class World {
       return lane && this.sharedLane(lane, viewer) && viewer.id === this.owner.id;
     });
     if (view.settledBurns.length && view.burns.length === 0) view.burnsSub = "Nothing else is stuck.";
-    const key = (["no", "one", "two", "three", "four"] as const)[view.openCount] ?? String(view.openCount);
+    const countWord = (count: number) => ["no", "one", "two", "three", "four"][count] ?? String(count);
+    const tasks = open.filter(d => d.need === "task").length;
+    const decisionCount = open.length - tasks;
+    const waiting: string[] = [];
+    if (decisionCount > 0 || tasks === 0) waiting.push(`${countWord(decisionCount)} ${decisionCount === 1 ? "decision" : "decisions"}`);
+    if (tasks > 0) waiting.push(`${countWord(tasks)} ${tasks === 1 ? "task" : "tasks"}`);
+    const lead = waiting.join(" and ");
     const burns = view.burns.length === 0 ? "" : view.burns.length === 1
       ? this.module === "dev" ? " and main is red in the web app" : " and one thing is stuck" : ` and ${view.burns.length} things are stuck`;
-    const decisions = `${key[0]?.toUpperCase() ?? ""}${key.slice(1)} ${view.openCount === 1 ? "decision needs" : "decisions need"} you`;
+    const decisions = `${lead.charAt(0).toUpperCase()}${lead.slice(1)} ${open.length === 1 ? "needs" : "need"} you`;
     view.lede = `${decisions}${burns}. ${this.module === "dev" ? "Everything else was built, reviewed and shipped while you slept." : "Everything else moved on its own while you slept."}`;
     view.nextBriefAt = this.nextBrief(prefs.briefsPerDay);
     const publishedToday = this.briefTimes(prefs.briefsPerDay).filter(time => Date.parse(this.atTime(this.localDay(), time)) <= Date.parse(this.now)).length;

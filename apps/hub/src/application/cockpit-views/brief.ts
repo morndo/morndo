@@ -7,10 +7,13 @@ import type { SessionLaneListing } from "../ports.ts";
 import { cockpitLaneId, stamp } from "./common.ts";
 import { briefDecisions, type LaterFor } from "./decisions.ts";
 
-export function lede(openAsks: number): string {
+export function lede(questions: number, tasks = 0): string {
+  const openAsks = questions + tasks;
   if (!Number.isInteger(openAsks) || openAsks <= 0) return "Nothing waits for you.";
-  if (openAsks === 1) return "1 question waits for you.";
-  return `${openAsks} questions wait for you.`;
+  const waiting: string[] = [];
+  if (questions > 0) waiting.push(`${questions} ${questions === 1 ? "question" : "questions"}`);
+  if (tasks > 0) waiting.push(`${tasks} ${tasks === 1 ? "task" : "tasks"}`);
+  return `${waiting.join(" and ")} ${openAsks === 1 ? "waits" : "wait"} for you.`;
 }
 
 const NO_ARTWORK = { src: "", glass: "", position: "", index: 0, total: 0, title: "", manner: "", alt: "", credit: "" };
@@ -66,9 +69,10 @@ export type BriefFacts = {
 export function briefView(asks: readonly EscalationView[], now: number, office?: BriefFacts, later?: LaterFor): BriefView {
   const at = stamp(now);
   const decisions = briefDecisions(asks, later);
+  const tasks = decisions.filter(decision => decision.need === "task").length;
   const cut = office?.overnightSinceAt ?? now;
   return {
-    lede: lede(decisions.length),
+    lede: lede(decisions.length - tasks, tasks),
     decisions,
     openCount: decisions.length,
     minutes: decisions.reduce((sum, decision) => sum + decision.minutes, 0),
