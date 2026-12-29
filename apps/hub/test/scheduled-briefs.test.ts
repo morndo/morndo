@@ -316,7 +316,10 @@ it.each([
   ["2026-03-29T08:00:00+02:00", "2026-03-29T13:00:00+02:00", "08:00"],
   ["2026-03-29T18:00:00+02:00", "2026-03-30T08:00:00+02:00", "yesterday 18:00"],
   ["2026-03-27T18:00:00+01:00", "2026-03-30T08:00:00+02:00", "Friday 18:00"],
-])("labels quiet by an earlier edition's due slot", async (earlier, current, expected) => {
+  ["2026-12-02T08:00:00+01:00", "2026-12-08T08:00:00+01:00", "Wednesday 08:00"],
+  ["2026-12-02T08:00:00+01:00", "2026-12-09T08:00:00+01:00", "Wednesday 2 December, 08:00"],
+  ["2026-03-27T08:00:00+01:00", "2026-04-03T08:00:00+02:00", "Friday 27 March, 08:00"],
+])("labels quiet by an earlier edition's due slot from %s to %s", async (earlier, current, expected) => {
   const f = rig(new Date(Date.parse(earlier) - 5 * 60_000).toISOString());
   f.service.start();
   f.service.facts();

@@ -1,6 +1,43 @@
 import { spawnSync } from "node:child_process";
 import { expect, it } from "vitest";
-import { checkBriefCopy } from "../src/application/brief-copy.ts";
+import { briefFactLine, checkBriefCopy } from "../src/application/brief-copy.ts";
+
+const factLink = "morndo://lane/sample-cover";
+const fileFact = (line: string) => checkBriefCopy(
+  `Ready.\n## Since the last brief\n${line}\n## Next\n- Check the cover.`,
+);
+
+it.each([
+  ["Fix Promise<Result<Option<Item>>> decoding", "Fix Promise Result Option Item decoding"],
+  ["Open: List<Set<Item>>", "Open: List Set Item"],
+  ["Keep <span>sample</span>", "Keep span sample /span"],
+  ["Keep \\<span\\>sample", "Keep span sample"],
+  ["Check List<Item", "Check List Item"],
+])("preserves the words in the fact title %s", (title, label) => {
+  const line = briefFactLine(title, factLink);
+  expect(line).toBe(`- [${label}](${factLink})`);
+  expect(fileFact(line)).toMatchObject({ ok: true });
+});
+
+it("files fact bullets built from 2,000 seeded titles", () => {
+  const parts = [
+    "<", ">", "[", "]", "(", ")", "![", "|", "\\", "`", "&lt;", "&gt;", "&amp;", "&#62;",
+    '"', "'", "https://sample.example.test", factLink, "\u0000", "\n", "\t", "\r", "\u007f",
+    "<item>", "<<<", ">>>", "sample", "print", " cover ", "fix",
+  ];
+  let seed = 12_573;
+  const pick = (limit: number) => {
+    seed = (Math.imul(seed, 1_664_525) + 1_013_904_223) >>> 0;
+    return Math.floor(seed * limit / 2 ** 32);
+  };
+  for (let i = 0; i < 2_000; i++) {
+    const title = Array.from({ length: pick(100) }, () => parts[pick(parts.length)]).join("");
+    const line = briefFactLine(title, factLink);
+    const example = `Sample ${i}: ${JSON.stringify(title)}`;
+    expect(line, example).not.toMatch(/[<>]/);
+    expect(fileFact(line), example).toMatchObject({ ok: true });
+  }
+});
 
 it("keeps ordinary punctuation, comparisons, inline code and wrapped bullets", () => {
   const raw = [
