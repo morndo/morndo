@@ -5105,6 +5105,10 @@ export interface ManagerChatNote {
    */
   at: string;
   /**
+   * Stable identifier of the observed note.
+   */
+  id?: string | null;
+  /**
    * Kind recorded by the transcript reader.
    */
   kind: string;

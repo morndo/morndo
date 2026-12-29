@@ -15,7 +15,7 @@ import { SourceUnavailable, type LaneReport, type LaneStatuses, type NodeStates,
 // How many of one node's transcripts are asked at once: each is a round trip to the node through the fleet.
 const FOLLOW_PARALLEL = 4;
 
-type Followed = { sessionId: string; cursor: TranscriptCursor; conversation: Conversation; title: string | null };
+type Followed = { sessionId: string; cursor: TranscriptCursor; conversation: Conversation; title: string | null; evicted?: boolean };
 
 // What one node's round brought: its screens, the messages its transcripts added (with the follow they went into, so a
 // follow rebuilt meanwhile doesn't take another's), and the follows that are new this round.
@@ -114,6 +114,14 @@ export class ObservationService {
   get completeLook(): boolean { return this.#completeLook; }
 
   history(id: string, n = 150): Message[] { return this.#followed.get(id)?.conversation.latest(n) ?? []; }
+  managerTail(id: string): OlderResult & { before?: string } {
+    const follow = this.#followed.get(id);
+    const start = follow?.cursor.skippedHeadAt;
+    return {
+      messages: follow?.conversation.latest() ?? [], done: start === undefined && !follow?.evicted,
+      ...(start === undefined ? {} : { before: `too-large-${start}` }),
+    };
+  }
   // A session lane is not transcript-followed: the board reads its open actions from the session lanes themselves.
   openQuestions(id: string): Message[] { return this.#followed.get(id)?.conversation.openQuestionMessages() ?? []; }
   sessionOf(id: string): SessionLaneListing | null { return this.#sessionMeta.get(id) ?? null; }
@@ -375,7 +383,9 @@ export class ObservationService {
       const parsed = await followTranscript(this.#bytes(transcripts, f.sessionId), f.cursor, name);
       if (parsed.title) f.title = parsed.title;
       void this.#attachCopies(id, parsed.entries, parsed.files);      // in the background: the round doesn't wait
+      const before = f.conversation.latest().length;
       const fresh = f.conversation.add(parsed.entries);
+      if (before + fresh.length > f.conversation.latest().length) f.evicted = true;
       return fresh.length ? { rebuilt, added: { follow: f, messages: fresh } } : { rebuilt };
     } catch (e) {
       // Can't be read now (SourceUnavailable: its node offline, the fleet slow): the follow keeps its place and its

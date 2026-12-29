@@ -189,11 +189,13 @@ export class SteeringService {
       if (uploads.length) return { ok: false, problem: "no_pane" };
       const body = pasteText(text);
       if (!body.trim()) return { ok: false, problem: "empty" };
+      const marked = markManagerSend(body, receipt);
+      if (marked.length > MAX_TEXT) return { ok: false, problem: "too_long" };
       const key = `${a.endpoint.id}:${requestId}`;
       const known = this.#store.send(key);
       if (known?.state === "done") return { ok: false, problem: "duplicate", at: known.typedAt ?? known.at };
       if (known !== null || !this.#store.startSend(key, now)) return { ok: false, problem: "uncertain" };
-      const result = await session.send(markManagerSend(body, receipt), key);
+      const result = await session.send(marked, key);
       if (result.ok) {
         this.#store.finishSend(key, result.at);
         this.#store.record([this.#commandSent(a, session.id, body, 0, now)]);
@@ -325,10 +327,12 @@ export class SteeringService {
   async #stageAndType(a: Authenticated, key: string, workerId: string, text: string, uploads: string[], now: number, createdAt?: number, receipt?: string): Promise<SendResult> {
     const prepared = await this.#prepare(a, workerId, text, uploads, now);
     if (!prepared.ok) return prepared;
+    const marked = markManagerSend(prepared.body, receipt);
+    if (marked.length > MAX_TEXT) return { ok: false, problem: "too_long" };
     if (this.#manager?.queue.on && (workerId === this.#absent || this.#manager.isManager(workerId))) return this.#queueCommand(a, key, workerId, prepared.body, uploads.length, now, createdAt, undefined, receipt);
     if (!this.#store.startSend(key, now)) return { ok: false, problem: "uncertain" };
     const audit = (): AccessEvent => this.#commandSent(a, workerId, prepared.body, uploads.length, now);
-    return this.#type(key, workerId, markManagerSend(prepared.body, receipt), audit);
+    return this.#type(key, workerId, marked, audit);
   }
 
   // A message to the manager through the fleet's queue (fleet-clients §9.1), under the key a direct send types it under

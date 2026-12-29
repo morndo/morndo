@@ -101,14 +101,13 @@ const unwrapped = (text: string) => PASTED.exec(text)?.[2]?.trim() ?? text;
 // line as it was written, so its echo matches the Command that sent it (S8).
 const INBOX_MARK = / ⟨m:([0-9a-f]{32}|[0-9a-f]{6})⟩(?=\n|$)/;
 export function markManagerSend(text: string, receipt: string | undefined): string {
-  // Slash commands have their own input grammar. A marker would become part of the command's arguments.
-  if (!receipt || text.trimStart().startsWith("/")) return text;
+  if (!receipt) return text;
   const line = text.indexOf("\n");
   const end = line < 0 ? text.length : line;
   return text.slice(0, end) + ` ⟨m:${receipt}⟩` + text.slice(end);
 }
 export const managerEchoId = (body: string) => INBOX_MARK.exec(unwrapped(body.trim()))?.[1] ?? null;
-const unmarked = (text: string) => text.replace(INBOX_MARK, "");
+export const stripManagerMark = (text: string) => text.replace(/ ?⟨m:[0-9a-f]{32}⟩/g, "").replace(INBOX_MARK, "");
 
 type ChatSource = { kind?: string; text?: string; receipt?: string };
 const sources = new WeakMap<Message, ChatSource>();
@@ -130,7 +129,7 @@ export function parseLine(line: Line, agent: string, pendingQuestions: Set<strin
   const prompt = (raw: string, source: unknown, isMeta: boolean, isCompactSummary: boolean, when = at, messageId = id) => {
     const origin = (source ?? {}) as { kind?: string };
     const original = unwrapped(raw.trim());
-    const text = unmarked(original);
+    const text = stripManagerMark(original);
     const mark = managerEchoId(raw);
     const say = (author: Author, body: string, kind: "text" | "event" = "text", noteKind?: string) => {
       const entry: Message = { id: messageId, at: when, author, kind, text: body };
@@ -156,7 +155,7 @@ export function parseLine(line: Line, agent: string, pendingQuestions: Set<strin
     // A plain one-word tag such as [reminder] or [tap …] stays the owner's.
     else if (/^\[From the owner'?s? Mac session\b/.test(text)) say({ kind: "system", name: "Mac session" }, text, "event", "system");
     else if (tag) say({ kind: "system", name: tag }, text, "event", "system");
-    else if (text.startsWith("<command-name>")) say({ kind: "principal", name: "You" }, between(text, "command-name") ?? text, "event", "command");
+    else if (text.startsWith("<command-name>")) say({ kind: "principal", name: "You" }, between(text, "command-name") ?? text, "event");
     else if (text.startsWith("<local-command") || text.startsWith("<bash-")) { /* local command output */ }
     else if (/^Manager:\s/.test(text)) say({ kind: "peer", name: "Manager" }, text.replace(/^Manager:\s*/, ""), "text", "peer");
     else if (origin.kind === "channel") say({ kind: "principal", name: "You" }, between(text, "channel") ?? text);
@@ -230,8 +229,6 @@ export function parseLine(line: Line, agent: string, pendingQuestions: Set<strin
           const command = text((b.input as { command?: unknown } | undefined)?.command);
           if (name === "Bash" && SENDFILE.test(command)) sends.set(b.id, sendfileCaptions(command));
           const entry: Message = { id: b.id, at, author: me, kind: "activity", text: name, tools: [name] };
-          const input = JSON.stringify(b.input);
-          sources.set(entry, { kind: "activity", text: input === undefined ? name : `${name}\n${input}` });
           out.push(entry);
         }
       }
@@ -275,7 +272,7 @@ const merge = (into: Parsed, p: Parsed) => { into.entries.push(...p.entries); in
 // MAX_LINE_BYTES (`shown`: it becomes a message too large to show). `latest`: the latest time among the lines read so
 // far (parseLine's `notBefore`).
 export type TranscriptCursor = {
-  offset: number; pending: Set<string>; machineTags?: ReadonlySet<string>; sends?: Map<string, (string | null)[]>; latest?: number;
+  offset: number; pending: Set<string>; skippedHeadAt?: number; machineTags?: ReadonlySet<string>; sends?: Map<string, (string | null)[]>; latest?: number;
   carry?: Uint8Array[]; skip?: { from: number; shown: boolean };
 };
 
@@ -325,8 +322,8 @@ async function followSteps(src: TranscriptBytes, cursor: TranscriptCursor, agent
   const out: Parsed = { entries: [], title: null, files: [] };
   const size = await src.size();
   if (size === null) throw gone();
-  if (size < cursor.offset) { cursor.offset = 0; cursor.latest = 0; delete cursor.carry; delete cursor.skip; }   // truncated or replaced
-  if (cursor.offset === 0 && size > tail) { cursor.offset = size - tail; cursor.skip = { from: cursor.offset, shown: false }; }
+  if (size < cursor.offset) { cursor.offset = 0; delete cursor.skippedHeadAt; cursor.latest = 0; delete cursor.carry; delete cursor.skip; }   // truncated or replaced
+  if (cursor.offset === 0 && size > tail) { cursor.offset = size - tail; cursor.skippedHeadAt = cursor.offset; cursor.skip = { from: cursor.offset, shown: false }; }
   for (let got = 0; cursor.offset < size && got < budget;) {
     const r = await src.read(cursor.offset, Math.min(chunk, budget - got));
     if (r === null) throw gone();
@@ -351,7 +348,7 @@ export async function followTranscript(src: TranscriptBytes, cursor: TranscriptC
   try {
     return await followSteps(src, cursor, agent, o);
   } catch (e) {
-    delete cursor.sends; delete cursor.latest; delete cursor.carry; delete cursor.skip;
+    delete cursor.skippedHeadAt; delete cursor.sends; delete cursor.latest; delete cursor.carry; delete cursor.skip;
     Object.assign(cursor, before);
     throw e;
   }

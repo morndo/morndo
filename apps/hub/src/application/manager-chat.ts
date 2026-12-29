@@ -1,16 +1,18 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Command, CommandResult, ManagerChatDelivery, ManagerChatNote, Message, ThreadView } from "@morndo/cockpit-api";
+import { redactKeyMaterial } from "@morndo/protocol";
 import type { Message as ObservedMessage } from "@morndo/domain";
-import { managerChatSource, managerEchoId } from "../adapters/claude-sessions.ts";
+import { managerChatSource, managerEchoId, stripManagerMark } from "../adapters/claude-sessions.ts";
+import { redactFeed } from "../adapters/view-redact.ts";
 import type { Store } from "../adapters/store.ts";
 import type { PersonSession } from "./access-service.ts";
 import { managerActor, owner } from "./cockpit-views/actors.ts";
 import { cockpitProblem } from "./cockpit-views/problem.ts";
 import { stamp } from "./cockpit-views/common.ts";
 import { CommandStore } from "./command-store.ts";
-import type { ManagerQueue } from "./manager-queue.ts";
+import { pasteText, type SendResult } from "./steering-service.ts";
+import type { ManagerQueue, QueueChange } from "./manager-queue.ts";
 import type { Answer } from "./cockpit-commands.ts";
-import type { SendResult } from "./steering-service.ts";
 
 export const managerThreads = ["manager", "general"] as const;
 export type ManagerThread = typeof managerThreads[number];
@@ -19,12 +21,18 @@ type Send = Extract<Command, { type: "message.send" }>;
 type Delivery = ManagerChatDelivery & { state: "waiting" | "arrived" | "failed" | "uncertain" };
 type Row = {
   id: string; receipt: string; endpoint: string; request: string; text: string; uploads: string[];
-  at: number; attemptedAt: number; delivery: Delivery;
+  at: number; attemptedAt: number; confirmedAt?: number; delivery: Delivery;
 };
 const PREFIX = "manager.chat.message.";
 const ECHO_WAIT_MS = 60_000;
-const requestKey = (key: string) => "manager.chat.request." + createHash("sha256").update(key).digest("hex");
-const receiptKey = (id: string) => "manager.chat.receipt." + id;
+const CONFIRMED_WAIT_MS = 15 * ECHO_WAIT_MS;
+const REQUEST_PREFIX = "manager.chat.request.";
+const RECEIPT_PREFIX = "manager.chat.receipt.";
+export const MANAGER_PAGE_MESSAGES = 50;
+export const MANAGER_PAGE_ENTRIES = 900;
+export const SESSION_MANAGER_POINTER = "The Manager answers on its page.";
+const requestKey = (key: string) => REQUEST_PREFIX + createHash("sha256").update(key).digest("hex");
+const receiptKey = (id: string) => RECEIPT_PREFIX + id;
 const seal = (row: string) => ({ table: "settings", row, column: "value" });
 const wireId = (id: string) => "m" + BigInt("0x" + createHash("sha256").update(id).digest("hex").slice(0, 32)).toString();
 const waiting: Delivery = { state: "waiting", at: null, reason: null, echoId: null };
@@ -47,13 +55,18 @@ const reasons: Readonly<Record<string, string>> = {
   denied: "The Manager’s node refused the send.",
   cancelled: "The send was cancelled.",
 };
+const slashCommand = /^\/[\p{L}\p{N}_:-]+(?:\s|$)/u;
+const noteKind = (entry: ObservedMessage) => managerChatSource(entry)?.kind
+  ?? (entry.author.kind === "system" || entry.author.kind === "peer" || entry.kind === "activity" ? entry.kind : null);
+export const managerMessageCount = (entry: ObservedMessage) =>
+  noteKind(entry) ? 0 : entry.kind === "file" ? entry.attachments?.length ?? 0 : 1;
 const reasonOf = (problem: string) => reasons[problem] ?? "The Manager could not receive the message.";
 
 const base = {
   audience: { kind: "owner" as const }, decisionId: null, attachment: null, model: null, page: null,
   label: null, threadCard: null, readBack: null, actions: [], addressee: null,
 };
-const sent = (row: Row): Message => ({ ...base, id: row.id, author: owner("You"), at: stamp(row.at), text: row.text, delivery: { ...row.delivery, receiptTag: row.receipt } });
+const sent = (row: Row): Message => ({ ...base, id: row.id, author: owner("You"), at: stamp(row.at), text: row.text, delivery: { ...row.delivery, ...(row.delivery.state === "waiting" || row.delivery.state === "uncertain" ? { receiptTag: row.receipt } : {}) } });
 const response = (row: Row): Answer => ({
   status: 200,
   body: { ok: row.delivery.state === "waiting" || row.delivery.state === "arrived", message: sent(row), events: [], receipt: null, laneId: null } satisfies CommandResult,
@@ -81,7 +94,7 @@ export class ManagerChat {
   constructor(options: ManagerChatOptions) {
     this.#o = options;
     this.#commands = new CommandStore(options.store);
-    for (const row of this.#recent()) this.#awaitEcho(row);
+    for (const row of storedRows(this.#o.store)) this.#awaitEcho(this.#current(row));
   }
 
   stop() {
@@ -90,6 +103,9 @@ export class ManagerChat {
   }
 
   async send(caller: PersonSession, command: Send, key: string | null): Promise<Answer> {
+    if (slashCommand.test(pasteText(command.text).trimStart())) {
+      return refuse(400, "badRequest", "Commands that start with / work only in the Manager's own window.");
+    }
     if (!key) return refuse(400, "badRequest", "This message needs an Idempotency-Key.");
     const body = command as Record<string, unknown>;
     const index = requestKey(key);
@@ -112,7 +128,7 @@ export class ManagerChat {
     const receipt = randomUUID().replaceAll("-", "");
     const row: Row = {
       id: retry?.id ?? wireId(receipt), receipt, endpoint: caller.endpoint.id, request: key,
-      at: retry?.at ?? this.#o.now(), attemptedAt: this.#o.now(), text: retry?.text ?? command.text,
+      at: retry?.at ?? this.#o.now(), attemptedAt: this.#o.now(), text: retry?.text ?? stripManagerMark(command.text),
       uploads: retry?.uploads ?? command.uploadIds ?? [], delivery: waiting,
     };
     this.#o.store.transaction(() => {
@@ -131,14 +147,15 @@ export class ManagerChat {
     const result = await this.#o.sendToManager(caller, row.text, row.request, row.uploads, row.receipt)
       .catch((): SendResult => ({ ok: false, problem: "uncertain" }));
     const current = this.#read(row.id) ?? row;
-    if (current.delivery.state === "arrived") return response(current);
+    if (current.delivery.state !== "waiting") return response(current);
     let delivery: Delivery = waiting;
     if ("delivery" in result && result.delivery?.state === "given_up") delivery = failed(reasonOf(result.delivery.why ?? ""));
     else if ("delivery" in result && result.delivery?.state === "uncertain") delivery = uncertain;
     else if (!result.ok && result.problem !== "duplicate") {
       delivery = result.problem === "uncertain" || result.problem === "not_submitted" ? uncertain : failed(reasonOf(result.problem));
     }
-    const saved = { ...current, delivery };
+    const confirmedAt = "at" in result && !result.delivery ? result.at : current.confirmedAt;
+    const saved: Row = { ...current, delivery, ...(confirmedAt === undefined ? {} : { confirmedAt }) };
     this.#write(saved);
     this.#awaitEcho(saved);
     this.#o.changed();
@@ -172,35 +189,38 @@ export class ManagerChat {
     return { row: arrived, changed: true };
   }
 
-  queueChanged(endpoint: string, request: string) {
-    const index = this.#o.store.setting<{ id: string }>(requestKey(request));
+  queueChanged({ row: queued, view }: QueueChange) {
+    const index = this.#o.store.setting<{ id: string }>(requestKey(queued.requestId));
     const row = index && this.#read(index.id);
-    if (row?.endpoint === endpoint && row.request === request) {
-      this.#awaitEcho(row);
-      this.#o.changed();
-    }
+    if (!row || row.endpoint !== queued.endpointId || row.request !== queued.requestId) return;
+    this.#awaitEcho(this.#current(row, view));
+    this.#o.changed();
   }
 
-  #current(row: Row): Row {
-    if (row.delivery.state !== "waiting") return row;
+  #current(row: Row, event?: QueueChange["view"]): Row {
+    if (row.delivery.state === "arrived" || row.delivery.state === "failed") return row;
     const queued = this.#o.queue?.byRequest(row.endpoint, row.request);
-    const view = queued && this.#o.queue?.view(queued.deliveryId);
-    if (view?.state === "given_up") return { ...row, delivery: failed(reasonOf(view.why ?? "")) };
-    if (view?.state === "uncertain") return { ...row, delivery: uncertain };
-    // A submit confirmation is not an echo. If a direct/window send never appears, say what the hub knows.
-    if (!this.#running.has(row.receipt) && !queued && !this.#o.store.send(`${row.endpoint}:${row.request}`)) {
-      return { ...row, delivery: uncertain };
+    const view = event ?? (queued && this.#o.queue?.view(queued.deliveryId));
+    const submission = this.#o.store.send(`${row.endpoint}:${row.request}`);
+    const confirmedAt = row.confirmedAt ?? (submission?.state === "done" ? submission.typedAt ?? submission.at : undefined)
+      ?? (view && (view.state === "typed" || view.state === "held" || view.state === "delivered") ? view.at ?? queued?.updatedAt : undefined);
+    let delivery = row.delivery;
+    if (view?.state === "given_up") delivery = failed(reasonOf(view.why ?? ""));
+    else if (view?.state === "uncertain" && confirmedAt === undefined) delivery = uncertain;
+    else if (delivery.state === "waiting" && !this.#running.has(row.receipt)) {
+      const deadline = this.#echoDeadline({ ...row, ...(confirmedAt === undefined ? {} : { confirmedAt }) });
+      if (deadline !== null && this.#o.now() >= deadline) delivery = uncertain;
     }
-    const deadline = this.#echoDeadline(row);
-    if (!this.#running.has(row.receipt) && deadline !== null && this.#o.now() >= deadline) return { ...row, delivery: uncertain };
-    return row;
+    if (delivery === row.delivery && confirmedAt === row.confirmedAt) return row;
+    const saved = { ...row, delivery, ...(confirmedAt === undefined ? {} : { confirmedAt }) };
+    this.#write(saved);
+    return saved;
   }
 
   #echoDeadline(row: Row): number | null {
+    if (row.confirmedAt !== undefined) return row.confirmedAt + CONFIRMED_WAIT_MS;
     const queued = this.#o.queue?.byRequest(row.endpoint, row.request);
-    if (!queued) return row.attemptedAt + ECHO_WAIT_MS;
-    const state = this.#o.queue?.view(queued.deliveryId);
-    return state?.state === "delivered" ? (state.at ?? queued.updatedAt) + ECHO_WAIT_MS : null;
+    return queued ? null : row.attemptedAt + ECHO_WAIT_MS;
   }
 
   #awaitEcho(row: Row) {
@@ -209,6 +229,8 @@ export class ManagerChat {
     if (deadline === null || deadline <= this.#o.now()) return;
     this.#echoTimers.set(row.receipt, setTimeout(() => {
       this.#echoTimers.delete(row.receipt);
+      const current = this.#read(row.id);
+      if (current) this.#awaitEcho(this.#current(current));
       this.#o.changed();
     }, deadline - this.#o.now()).unref());
   }
@@ -227,15 +249,14 @@ export class ManagerChat {
     this.#o.store.saveSetting(key, this.#o.store.seals.seal(JSON.stringify(row), seal(key)));
   }
 
-  #read(id: string): Row | null {
-    const key = PREFIX + id;
-    const sealed = this.#o.store.setting<string>(key);
-    if (sealed === null) return null;
-    try { return JSON.parse(this.#o.store.seals.open(sealed, seal(key))) as Row; }
-    catch { return null; }
+  #read(id: string): Row | null { return readRow(this.#o.store, PREFIX + id); }
+
+  pendingRows(entries: readonly ObservedMessage[]): number {
+    const echoes = new Set(entries.map(entry => managerChatSource(entry)?.receipt));
+    return this.#recent().filter(row => row.delivery.state !== "arrived" && !echoes.has(row.receipt)).length;
   }
 
-  view(id: ManagerThread, entries: readonly ObservedMessage[], sub: string, nextCursor: string | null, includeSends: boolean): ThreadView {
+  view(id: ManagerThread, entries: readonly ObservedMessage[], sub: string, nextCursor: string | null, includeSends: boolean, limit = MANAGER_PAGE_MESSAGES): ThreadView {
     // At most the same number of send rows as recent transcript entries. Older matched rows travel with their echo.
     const recent = includeSends ? this.#recent() : [];
     const rows = new Map<string, Row>();
@@ -245,7 +266,10 @@ export class ManagerChat {
       if (row) rows.set(entry.id, row.row);
     }
     const used = new Set([...rows.values()].map(row => row.id));
-    const unjoined = recent.filter(row => !used.has(row.id)).map(row => this.#current(row));
+    const room = Math.max(0, limit - entries.reduce((sum, entry) => sum + managerMessageCount(entry), 0));
+    const candidates = recent.filter(row => !used.has(row.id) && (row.delivery.state !== "arrived" || (!entries.length && id === "manager")))
+      .map(row => this.#current(row));
+    const unjoined = room ? candidates.sort((a, b) => Number(a.delivery.state !== "arrived") - Number(b.delivery.state !== "arrived")).slice(-room) : [];
     const combined = [
       ...entries.map(entry => ({ at: entry.at, entry, row: rows.get(entry.id) })),
       ...unjoined.map(row => ({ at: row.at, entry: null, row })),
@@ -256,10 +280,13 @@ export class ManagerChat {
       if (row) { messages.push(sent(row)); group = undefined; continue; }
       if (!entry) continue;
       const source = managerChatSource(entry);
-      const note = source?.kind ?? (entry.author.kind === "system" || entry.author.kind === "peer" || entry.kind === "activity" ? entry.kind : null);
+      const note = noteKind(entry);
       if (note) {
         const sender = note === "lane-event" ? "Fleet" : entry.author.kind === "agent" ? "Manager" : entry.author.name;
-        const item: ManagerChatNote = { sender, kind: note, at: stamp(entry.at), text: source?.text ?? entry.text };
+        const item: ManagerChatNote = {
+          id: wireId("source:" + entry.id), sender: clip(sender, 64), kind: note, at: stamp(entry.at),
+          text: redactKeyMaterial(source?.text ?? entry.text),
+        };
         if (!group) {
           group = { ...base, id: wireId("note:" + entry.id), author: managerActor(), at: item.at, text: "", notes: [] };
           messages.push(group);
@@ -269,16 +296,100 @@ export class ManagerChat {
         group.text = `${count} ${count === 1 ? "note" : "notes"} between agents`;
       } else {
         group = undefined;
-        const file = entry.attachments?.find(item => item.id);
-        messages.push({
-          ...base, id: wireId("item:" + entry.id), author: entry.author.kind === "principal" ? owner("You") : managerActor(),
-          at: stamp(entry.at), text: entry.text, attachment: file?.id ? { name: file.name.slice(0, 200), url: this.#o.attachmentURL(file.id) } : null,
-        });
+        const actor = entry.author.kind === "principal" ? owner("You") : managerActor();
+        if (entry.kind === "file") {
+          for (const [i, file] of (entry.attachments ?? []).entries()) {
+            const name = file.name.slice(0, 200);
+            messages.push({
+              ...base, id: wireId(`file:${entry.id}:${i}`), author: actor, at: stamp(entry.at),
+              text: file.caption ? `${name} — ${file.caption}` : name,
+              attachment: file.id ? { name, url: this.#o.attachmentURL(file.id) } : null,
+            });
+          }
+        } else {
+          const file = entry.attachments?.find(item => item.id);
+          messages.push({
+            ...base, id: wireId("item:" + entry.id), author: actor, at: stamp(entry.at), text: entry.text,
+            attachment: file?.id ? { name: file.name.slice(0, 200), url: this.#o.attachmentURL(file.id) } : null,
+          });
+        }
       }
     }
-    return {
+    return bounded({
       id, title: "Manager", sub, scope: "manager", placeholder: "Tell the Manager what to do",
       reading: null, since: null, pinned: null, agents: null, suggestions: [], messages, nextCursor,
-    };
+    });
   }
+}
+
+function readRow(store: Store, key: string): Row | null {
+  const sealed = store.setting<string>(key);
+  if (sealed === null) return null;
+  try { return JSON.parse(store.seals.open(sealed, seal(key))) as Row; }
+  catch { return null; }
+}
+
+const keys = (store: Store, prefix: string) => (store.db.prepare("SELECT key FROM settings WHERE key GLOB ?").all(prefix + "*") as { key: string }[]);
+function storedRows(store: Store): Row[] {
+  return keys(store, PREFIX).flatMap(({ key }) => {
+    const row = readRow(store, key);
+    return row ? [row] : [];
+  });
+}
+
+export function pruneManagerChat(store: Store, now: number) {
+  const before = now - 30 * 24 * 3_600_000;
+  const expired = new Set(storedRows(store).filter(row => row.attemptedAt < before && row.delivery.state !== "waiting").map(row => row.id));
+  if (!expired.size) return;
+  const drop = store.db.prepare("DELETE FROM settings WHERE key = ?");
+  store.transaction(() => {
+    for (const id of expired) drop.run(PREFIX + id);
+    for (const { key } of keys(store, REQUEST_PREFIX)) {
+      const request = store.setting<{ id: string }>(key);
+      if (request && expired.has(request.id)) drop.run(key);
+    }
+    for (const { key } of keys(store, RECEIPT_PREFIX)) {
+      const id = store.setting<string>(key);
+      if (id && expired.has(id)) drop.run(key);
+    }
+  }, "immediate");
+}
+
+const PAGE_BYTES = 256 * 1024;
+const NOTE_BYTES = 8 * 1024;
+const jsonBytes = (text: string) => Buffer.byteLength(JSON.stringify(text)) - 2;
+function clip(text: string, budget: number): string {
+  if (jsonBytes(text) <= budget) return text;
+  const characters = Array.from(text);
+  let low = 0, high = characters.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    const candidate = characters.slice(0, mid).join("") + `… ${characters.length - mid} more characters`;
+    if (jsonBytes(candidate) <= budget) low = mid;
+    else high = mid - 1;
+  }
+  return characters.slice(0, low).join("") + `… ${characters.length - low} more characters`;
+}
+
+function bounded(view: ThreadView): ThreadView {
+  const clean = redactFeed(view) as ThreadView;
+  const fields = clean.messages.flatMap<{ row: { text: string }; max: number }>(row => row.notes?.length
+    ? row.notes.map(note => ({ row: note, max: NOTE_BYTES }))
+    : [{ row, max: PAGE_BYTES }]);
+  const originals = fields.map(({ row }) => {
+    const text = row.text;
+    row.text = "";
+    return text;
+  });
+  const budget = PAGE_BYTES - Buffer.byteLength(JSON.stringify(clean));
+  const costs = originals.map(jsonBytes);
+  let low = 0, high = PAGE_BYTES;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    const used = costs.reduce((total, cost, i) => total + Math.min(cost, fields[i]?.max ?? PAGE_BYTES, mid), 0);
+    if (used <= budget) low = mid;
+    else high = mid - 1;
+  }
+  fields.forEach(({ row, max }, i) => { row.text = clip(originals[i] ?? "", Math.min(max, Math.max(32, low))); });
+  return clean;
 }

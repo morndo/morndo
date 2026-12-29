@@ -355,11 +355,11 @@ export class World {
       const sender = blankActor("Manager");
       const first = this.message(sender, "2 notes between agents", null);
       first.notes = [
-        { sender: "Orchard", kind: "peer", at: this.now, text: "The gate latch is ready." },
-        { sender: "Fleet", kind: "lane-event", at: this.now, text: "Orchard finished its check." },
+        { id: "orchard-latch", sender: "Orchard", kind: "peer", at: this.now, text: "The gate latch is ready." },
+        { id: "orchard-check", sender: "Fleet", kind: "lane-event", at: this.now, text: "Orchard finished its check." },
       ];
       const second = this.message(sender, "1 note between agents", null);
-      second.notes = [{ sender: "Forge", kind: "peer", at: this.now, text: "I left the checklist with Orchard." }];
+      second.notes = [{ id: "orchard-checklist", sender: "Forge", kind: "peer", at: this.now, text: "I left the checklist with Orchard." }];
       manager.messages.push(first, this.message(sender, "The orchard gate is ready to check.", null), second);
       general.messages = manager.messages;
     }
@@ -1940,6 +1940,9 @@ export class World {
     }
     const associatedTopic = this.threadTopic(id);
     const view = structuredClone(stored);
+    if (id === "general" && this.managerSessionLane && !this.removed.has(this.managerSessionLane)) {
+      return { ...view, sub: "The Manager answers on its page.", messages: [], nextCursor: null };
+    }
     if (associatedTopic) view.messages = view.messages.filter(message => this.seesAudience(associatedTopic, message.audience, viewer, id));
     const role = associatedTopic ? this.role(associatedTopic, viewer) : "owner";
     if (associatedTopic && scope?.kind === "topic" && (role === "stages" || role === "view")) {

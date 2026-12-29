@@ -4729,6 +4729,8 @@ extension Cockpit {
     struct ManagerChatNote: Codable, Hashable, Sendable {
         /// Kind recorded by the transcript reader.
         var kind: String
+        /// Stable identifier of the observed note.
+        var id: String? = nil
         /// Time of the source entry.
         var at: Timestamp
         /// Display name of the sender.

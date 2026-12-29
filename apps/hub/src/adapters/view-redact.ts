@@ -12,7 +12,9 @@
 // other view keeps redactKeyMaterial.
 import { parseSessionLaneId, redactKeyMaterial, redactLiteralKeyMaterial } from "@morndo/protocol";
 
-const blank = (v: unknown): unknown => (typeof v === "string" ? redactKeyMaterial(v) : v);
+import { stripManagerMark } from "./claude-sessions.ts";
+
+const blank = (v: unknown): unknown => (typeof v === "string" ? redactKeyMaterial(stripManagerMark(v)) : v);
 const blankLiteral = (v: unknown): unknown => (typeof v === "string" ? redactLiteralKeyMaterial(v) : v);
 const OPAQUE = new Set(["publicKey", "signature", "challenge"]);
 

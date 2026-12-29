@@ -9267,6 +9267,10 @@
             "$ref": "#/components/schemas/Timestamp",
             "description": "Time of the source entry."
           },
+          "id": {
+            "description": "Stable identifier of the observed note.",
+            "type": ["string", "null"]
+          },
           "kind": {
             "description": "Kind recorded by the transcript reader.",
             "type": "string"

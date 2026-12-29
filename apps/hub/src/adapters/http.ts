@@ -1,4 +1,4 @@
-import { ManagerChat, managerThreads, type ManagerThread } from "../application/manager-chat.ts";
+import { ManagerChat, managerThreads, managerMessageCount, MANAGER_PAGE_ENTRIES, MANAGER_PAGE_MESSAGES, SESSION_MANAGER_POINTER, type ManagerThread } from "../application/manager-chat.ts";
 // HTTP + WebSocket adapter. Translates requests into application-service calls; holds no domain rules itself.
 // Hardening per ADR-0004: Origin checks on every state change and upgrade, __Host- cookie, proxy identity gate,
 // CSP with hashes of the app's inline scripts, small bodies, rate limits on the passkey endpoints.
@@ -1031,6 +1031,15 @@ export function startHttp(p: {
       if (appLink) return answerAppLink(req, res, appLink[1] ?? "", appLink[2] === "cancel");
       if (path === "/api/cockpit/auth/step-up" && method === "POST") return startAppStepUp(req, res);
       if (path === "/api/cockpit/auth/sign-out" && method === "POST") return signOutApp(req, res);
+      const chatFile = /^\/api\/cockpit\/files\/([0-9a-f]{32})$/.exec(path);
+      if (chatFile && (method === "GET" || method === "HEAD")) {
+        const caller = cockpitCaller(req);
+        if (!caller || caller.person !== OWNER_ID) {
+          const status = caller ? 404 : 401;
+          return json(res, status, cockpitProblem(status, caller ? "notFound" : "unauthorized", "The file could not be opened."));
+        }
+        return serveFile(res, method, chatFile[1]!, true);
+      }
       return handleCockpit(req, res, path, {
         caller: () => cockpitCaller(req),
         originOk: presentedBearer(req) !== undefined || originOk(req),
@@ -1291,13 +1300,7 @@ export function startHttp(p: {
     // A file an agent sent or the principal attached: the hub's copy, by id only (files.ts), never as a page of this origin.
     const file = /^\/api\/files\/([0-9a-f]{32})$/.exec(path);
     if (file && (method === "GET" || method === "HEAD")) {
-      const f = files?.get(file[1] ?? "");
-      if (!f) return json(res, 404, { error: "no_such_file" });
-      const download = new URL(req.url ?? "/", "http://hub").searchParams.get("download") === "1";
-      res.writeHead(200, { ...secureHeaders(), ...servingHeaders(f.meta, download) });
-      if (method === "HEAD") return res.end();
-      createReadStream(f.file).on("error", () => res.destroy()).pipe(res);
-      return;
+      return serveFile(res, method, file[1]!, new URL(req.url ?? "/", "http://hub").searchParams.get("download") === "1");
     }
     // An image the principal pasted or attached (S1): saved for a worker to open; sending it is a separate Command.
     if (path === "/api/uploads" && method === "POST") {
@@ -1820,6 +1823,14 @@ export function startHttp(p: {
       cockpitFeed.publish(managerThreads.map(threadId => ({ type: "thread.changed", threadId })), { actor: OWNER_ID, audience: [OWNER_ID] });
     }).unref();
   };
+  function serveFile(res: ServerResponse, method: string, id: string, download: boolean) {
+    const file = files?.get(id);
+    if (!file) return json(res, 404, { error: "no_such_file" });
+    res.writeHead(200, { ...secureHeaders(), ...servingHeaders(file.meta, download) });
+    if (method === "HEAD") return res.end();
+    createReadStream(file.file).on("error", () => res.destroy()).pipe(res);
+  }
+
   const managerChat = new ManagerChat({
     store: p.store, queue: p.queue, now: clock, changed: managerChanged,
     attachmentURL: fileId => `${config.origin}/api/files/${encodeURIComponent(fileId)}`,
@@ -1840,33 +1851,63 @@ export function startHttp(p: {
       return steering.sendToManager(caller, text, key, uploads, undefined, false, undefined, { receipt, ...(target ? { session: target } : {}) });
     },
   });
-  const stopManagerQueue = p.queue?.subscribe(({ row }) => {
-    if (row.kind === "command") managerChat.queueChanged(row.endpointId, row.requestId);
+  const stopManagerQueue = p.queue?.subscribe(change => {
+    if (change.row.kind === "command") managerChat.queueChanged(change);
   });
   const windowManager = () => {
     const lane = namedManager();
     return lane && !parseSessionLaneId(lane.id) ? lane.id : null;
   };
   const readManagerThread = async (id: ManagerThread, cursor: string | null, limit: number | null) => {
+    const manager = namedManager();
     const worker = windowManager();
     const session = worker ? observation.session(worker)?.sessionId ?? null : null;
-    const sub = namedManager() ? "Your chief of staff. It knows every topic and every lane." : "The Manager is not running.";
-    const encode = (before: string | undefined) => before ? Buffer.from(JSON.stringify([worker, session, before])).toString("base64url") : null;
-    if (cursor === null) {
-      const count = limit ?? 150;
-      const entries = worker ? observation.history(worker, count) : [];
-      return managerChat.view(id, entries, sub, entries.length === count ? encode(entries[0]?.id) : null, true);
+    const sub = manager ? "Your chief of staff. It knows every topic and every lane." : "The Manager is not running.";
+    const count = Math.min(limit ?? MANAGER_PAGE_MESSAGES, MANAGER_PAGE_MESSAGES);
+    if (!worker || !session) {
+      if (cursor !== null) return null;
+      const sessionManager = manager && parseSessionLaneId(manager.id);
+      if (sessionManager && id === "general") return managerChat.view(id, [], SESSION_MANAGER_POINTER, null, false);
+      return managerChat.view(id, [], sub, null, !manager || !!sessionManager, count);
     }
-    if (!worker || !session) return null;
-    let before: string;
-    try {
-      const decoded: unknown = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));
-      if (!Array.isArray(decoded) || decoded.length !== 3 || decoded[0] !== worker || decoded[1] !== session || typeof decoded[2] !== "string") return null;
-      before = decoded[2];
-    } catch { return null; }
-    const older = await observation.older(worker, before, limit ?? 100);
-    if (older.missing) return null;
-    return managerChat.view(id, older.messages, sub, older.done ? null : encode(older.messages[0]?.id), false);
+    const encode = (before: string | undefined) => before ? Buffer.from(JSON.stringify([worker, session, before])).toString("base64url") : null;
+    let page = observation.managerTail(worker);
+    if (cursor !== null) {
+      try {
+        const decoded: unknown = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));
+        if (!Array.isArray(decoded) || decoded.length !== 3 || decoded[0] !== worker || decoded[1] !== session || typeof decoded[2] !== "string") return null;
+        const older = await observation.older(worker, decoded[2], MANAGER_PAGE_ENTRIES);
+        if (older.missing) return null;
+        page = older;
+      } catch { return null; }
+    }
+    let entries = page.messages;
+    let done = page.done;
+    const emptyAnchor = page.before;
+    let earlierBudget = MANAGER_PAGE_ENTRIES - entries.length;
+    let words = entries.reduce((sum, entry) => sum + managerMessageCount(entry), 0);
+    while (!done && words <= count && earlierBudget > 0) {
+      const before = entries[0]?.id ?? emptyAnchor;
+      if (!before) break;
+      const older = await observation.older(worker, before, earlierBudget);
+      if (older.missing || !older.messages.length) break;
+      entries = [...older.messages, ...entries];
+      done = older.done;
+      words += older.messages.reduce((sum, entry) => sum + managerMessageCount(entry), 0);
+      earlierBudget -= older.messages.length;
+    }
+    const reserve = cursor === null ? Math.min(count - 1, managerChat.pendingRows(entries)) : 0;
+    let first = entries.length;
+    let shown = 0;
+    while (first > 0) {
+      const entry = entries[first - 1]!;
+      const wordsInEntry = managerMessageCount(entry);
+      if (shown + wordsInEntry > count - reserve && first < entries.length) break;
+      shown += wordsInEntry;
+      first--;
+    }
+    const kept = entries.slice(first);
+    return managerChat.view(id, kept, sub, done && first === 0 ? null : encode(kept[0]?.id ?? emptyAnchor), cursor === null, count);
   };
   let previousManager = namedManager()?.id ?? null;
   let previousWindowSession = previousManager ? observation.session(previousManager)?.sessionId ?? null : null;
@@ -2105,7 +2146,7 @@ export function startHttp(p: {
       }
     },
     attachments: id => { if (id === windowManager()) managerChanged(); },
-    watching: () => null,
+    watching: windowManager,
   });
 
   server.on("upgrade", (req, socket, head) => {

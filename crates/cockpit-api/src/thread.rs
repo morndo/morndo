@@ -77,6 +77,9 @@ pub struct MessageAction {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ManagerChatNote {
+    /// Stable identifier of the observed note.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     /// Display name of the sender.
     pub sender: String,
     /// Kind recorded by the transcript reader.
