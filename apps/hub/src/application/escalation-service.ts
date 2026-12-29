@@ -127,8 +127,11 @@ function decisionOf(row: ManagerDeliveryRow): Decision {
     endpointId: endpointId(row.endpointId), sessionId: sessionId(row.sessionId), delivery: { state: "queued", at: null },
   };
 }
-// [untap] lines accepted and still to be read in the asker's conversation.
-const awaited = (back: TakeBack) => Math.max(0, back.told.length - Math.max(...back.untaps.map(ids => ids.length)) - (back.lost.length - back.found));
+// [untap] lines read in the asker's conversation, and those still to be read. With an earlier line lost and unread, a
+// line read after a second take-back counts for the newer one (accepted).
+const linesRead = (back: TakeBack) => Math.max(...back.untaps.map(ids => ids.length));
+const awaited = (back: TakeBack) => Math.max(0, back.owed - (linesRead(back) - back.readBefore));
+const owing = (back: TakeBack, more: number) => ({ owed: awaited(back) + more, readBefore: linesRead(back) });
 const takeBacksOf = (row: ManagerDeliveryRow): number => (JSON.parse(row.choice ?? "{}") as StoredChoice).takeBacks ?? 0;
 const wordsOf = (row: ManagerDeliveryRow) => {
   const c = JSON.parse(row.choice ?? "{}") as StoredChoice;
@@ -477,17 +480,17 @@ export class EscalationService {
           this.#takenBackNow({ endpointId: endpointId(row.endpointId), sessionId: sessionId(row.sessionId) }, id, { ...e.decision }, asking);
         } else if (e.status === "settled" || e.status === "expired") {
           const back = this.#takeBackRecord(id);
-          this.#keep({ ...back, told: [...back.told, asking] });
+          this.#countLine(back, asking);
         }
       }
       const back = this.#takenBack.get(id);
       if (!back?.told.includes(asking)) continue;
       if (row.state === "given_up") {
-        this.#keep({ ...back, told: back.told.filter(other => other !== asking), untold: true, blocked: true });
+        this.#keep({ ...back, told: back.told.filter(other => other !== asking), owed: back.owed - 1, untold: true, blocked: true });
         this.#notify();
       } else if (row.state === "uncertain" && !back.lost.includes(asking)) {
         const unread = awaited(back) > 0;
-        this.#keep({ ...back, lost: [...back.lost, asking], blocked: true, ...(unread ? { untold: true } : { found: back.found + 1 }) });
+        this.#keep({ ...back, lost: [...back.lost, asking], ...(unread ? { owed: back.owed - 1, untold: true, blocked: true } : {}) });
         this.#notify();
       }
     }
@@ -569,11 +572,10 @@ export class EscalationService {
       const untaps = back.untaps.map((known, at) => [...new Set([...known, ...read.get(id)?.[at] ?? []])]) as TakeBack["untaps"];
       if (taps.length === back.taps.length && untaps.every((ids, at) => ids.length === back.untaps[at]!.length)) continue;
       // A line that was given no more wait, read after all: the asker was told.
-      const gained = Math.max(...untaps.map(ids => ids.length)) - Math.max(...back.untaps.map(ids => ids.length));
-      const found = Math.min(back.lost.length, back.found + Math.max(0, gained));
-      const told = back.untold && found > back.found && found === back.lost.length;
+      const next = { ...back, taps, untaps };
+      const told = back.untold && back.lost.length > 0 && linesRead(next) > linesRead(back);
       if (told) this.#noticeRead = true;
-      this.#keep({ ...back, taps, untaps, found, ...(told ? { untold: false } : {}) });
+      this.#keep({ ...next, ...(told ? { untold: false } : {}) });
     }
     return { followed };
   }
@@ -1002,8 +1004,7 @@ export class EscalationService {
       const now = this.#x.get(id);
       // Settled while the line was on its way: the asker acted first, and the answer stands. The line is still to be read.
       if (now && askIdentity(now) === asking && (now.status === "settled" || now.status === "expired")) {
-        const back = this.#takeBackRecord(id);
-        if (!back.told.includes(asking)) this.#keep({ ...back, told: [...back.told, asking] });
+        this.#countLine(this.#takeBackRecord(id), asking);
         return takeBackRefused("acted");
       }
       return this.#takenBackNow(by, id, decision, asking);
@@ -1056,20 +1057,24 @@ export class EscalationService {
   }
 
   #takeBackRecord(id: string): TakeBack {
-    return this.#takenBack.get(id) ?? { id, count: 0, at: 0, taps: [], lines: [], untaps: [[], []], untold: false, blocked: false, told: [], lost: [], found: 0 };
+    return this.#takenBack.get(id) ?? { id, count: 0, at: 0, taps: [], lines: [], untaps: [[], []], untold: false, blocked: false, told: [], lost: [], owed: 0, readBefore: 0 };
   }
 
+  // A line accepted for the asker is owed a reading, once per asking.
+  #countLine(back: TakeBack, asking: string): void {
+    if (!back.told.includes(asking)) this.#keep({ ...back, told: [...back.told, asking], ...owing(back, 1) });
+  }
   // The Decision goes, here and in the store, and the ask is open again. `told`: the asking whose line says so, on its way
-  // to the asker (a queued answer that was cancelled typed nothing, and has none). Lines no longer waited for are done
-  // with from here on.
+  // to the asker (a queued answer that was cancelled typed nothing, and has none).
   #takenBackNow(by: { endpointId: EndpointId; sessionId: SessionId }, id: string, decision: Decision, told?: string): TakeBackResult {
     const at = this.#now();
     this.#x.takeBack(id, decision);
     const back = this.#takeBackRecord(id);
     const line = decision.choice.kind === "option" ? [tapLine(id, decision.choice)] : [];
     const record: TakeBack = {
-      ...back, count: this.#x.takeBacks(id), at, untold: false, found: back.lost.length,
-      told: [...new Set([...back.told.filter(asking => !back.lost.includes(asking)), ...told === undefined ? [] : [told]])],
+      ...back, count: this.#x.takeBacks(id), at, untold: false,
+      ...owing(back, Number(told !== undefined && !back.told.includes(told))),
+      told: [...new Set([...back.told, ...told === undefined ? [] : [told]])],
       taps: [...new Set([...back.taps, ...this.#tapMessages.get(id) ?? []])], lines: [...new Set([...back.lines, ...line])],
     };
     this.#takenBack.set(id, record);
