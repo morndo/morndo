@@ -188,6 +188,9 @@ struct DecisionPage: View {
             ForEach(Array(decision.sections.enumerated()), id: \.offset) { index, section in
                 sectionView(section, view: view, number: index + 1)
             }
+            if decision.showsQuestions {
+                DecisionQuestionsSection(decision: decision, me: model.workspace?.me.id, number: decision.sections.count + 1)
+            }
         }
         .frame(maxWidth: DecisionLayout.column, alignment: .leading)
         .padding(.horizontal, DecisionLayout.side)
@@ -294,6 +297,56 @@ struct DecisionPage: View {
             .landmark("decision.section.nextSteps", label: "Next steps")
         }
     }
+}
+
+private struct DecisionQuestionsSection: View {
+    let decision: DecisionModel
+    let me: Cockpit.PersonId?
+    let number: Int
+    @FocusState private var field: Bool
+
+    var body: some View {
+        @Bindable var questions = decision.questions
+        VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
+            SectionLabel(number: number, title: "Your questions")
+            let messages = questions.messages
+            if !messages.isEmpty {
+                TimelineView(.periodic(from: .now, by: 30)) { context in
+                    let now = decision.hubNow(at: context.date)
+                    VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
+                        ForEach(messages, id: \.id) { message in
+                            CommentMessageRow(message: message, me: me, now: now)
+                        }
+                    }
+                }
+            }
+            CommentComposer(
+                placeholder: "Ask about this decision", draft: $questions.draft, field: $field,
+                fieldLabel: "Ask about this decision", fieldID: "decision.questions.field", onSubmit: send
+            ) {
+                EmptyView()
+            } tools: {
+                HStack(spacing: 6) {
+                    Spacer(minLength: 4)
+                    Text("\u{21B5} to send").font(Fonts.sans(Tokens.FontSize.fs2xs)).foregroundStyle(Palette.muted)
+                        .accessibilityHidden(true)
+                    RoundSendButton(state: .send(enabled: questions.canSend), diameter: 30,
+                                    sendID: "decision.questions.send", stopID: "decision.questions.stop",
+                                    onSend: send, onStop: {})
+                }
+            }
+            Text("A question is not an answer. The decision stays open.")
+                .font(Fonts.sans(Tokens.FontSize.fsXs)).foregroundStyle(Palette.muted)
+                .fixedSize(horizontal: false, vertical: true)
+            if let failure = questions.failure {
+                Text(failure).font(Fonts.sans(Tokens.FontSize.fsXs)).foregroundStyle(Palette.warn)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .landmark("decision.questions", label: "Your questions")
+    }
+
+    private func send() { Task { await decision.questions.send() } }
 }
 
 /// One number (`.box.stat`): its label and value each on one line, the line under them wrapping, each on the mock-up's
@@ -621,7 +674,7 @@ struct DecisionBar: View {
     let placement: DecisionLayout.BarPlacement
 
     var body: some View {
-        if let view = decision.view, view.state != .answered {
+        if let view = decision.view, decision.showsBar {
             VStack(spacing: 8) {
                 // A command the hub refused or that failed: said at the bar, and the page is what the hub holds.
                 if let failure = decision.actionFailure {
@@ -653,8 +706,10 @@ struct DecisionBar: View {
                         .buttonStyle(PillButtonStyle(kind: .quiet, height: Tokens.Size.hCtlL))
                         .accessibilityIdentifier("decision.lane")
                 }
-            } else {
+            } else if decision.options.isEmpty {
                 actionRows(words)
+            } else {
+                optionRows(words)
             }
         }
         .disabled(decision.acting)
@@ -665,6 +720,49 @@ struct DecisionBar: View {
         .overlay(RoundedRectangle(cornerRadius: Self.radius).stroke(Palette.rim, lineWidth: 1).allowsHitTesting(false))
         .shadow(color: .black.opacity(0.5), radius: 22, y: 14)
         .landmark("decision.bar")
+    }
+
+    @ViewBuilder private func optionRows(_ words: String) -> some View {
+        if placement.layout == .oneRow, !words.isEmpty {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 16) {
+                    sentence(words).frame(minWidth: 220, idealWidth: 220, maxWidth: .infinity, alignment: .leading)
+                        .padding(.leading, 10)
+                    optionButtons.fixedSize(horizontal: true, vertical: false)
+                }
+                wrappedOptions(words)
+            }
+        } else {
+            wrappedOptions(words)
+        }
+    }
+
+    private func wrappedOptions(_ words: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if !words.isEmpty { sentence(words).padding(.horizontal, 10).padding(.top, 4) }
+            optionButtons.frame(maxWidth: .infinity, alignment: placement.layout == .threeRows ? .leading : .trailing)
+        }
+    }
+
+    private var optionButtons: some View {
+        FlowLayout(spacing: 8, wrapLabels: true, alignTrailing: placement.layout != .threeRows) {
+            button(.change)
+            ForEach(decision.options.filter { !$0.recommended }, id: \.key) { optionButton($0) }
+            ForEach(decision.options.filter(\.recommended), id: \.key) { optionButton($0) }
+        }
+    }
+
+    private func optionButton(_ option: Cockpit.DecisionOption) -> some View {
+        Button { Task { await decision.choose(option) } } label: {
+            HStack(spacing: 7) {
+                if option.recommended { IconView(name: "check") }
+                Text(option.label).lineLimit(2).truncationMode(.tail)
+            }
+        }
+        .buttonStyle(PillButtonStyle(kind: option.recommended ? .ink : .quiet, height: Tokens.Size.hCtlL, sides: buttonSides))
+        .help(option.label)
+        .accessibilityLabel(option.label)
+        .accessibilityIdentifier("decision.option.\(option.key)")
     }
 
     @ViewBuilder private func actionRows(_ words: String) -> some View {
@@ -719,18 +817,21 @@ struct DecisionBar: View {
         Text(words)
             .font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.muted)
             .fixedSize(horizontal: false, vertical: true)
-            .accessibilityIdentifier(decision.canDecide ? "decision.note" : "decision.whoDecides")
+            .accessibilityIdentifier(decision.canDecide || decision.view?.state == .answered ? "decision.note" : "decision.whoDecides")
     }
 
     private func note(_ view: Cockpit.DecisionView) -> String {
+        if view.state == .answered { return view.doneNote }
         if !decision.canDecide { return decision.whoDecides }
         return view.state == .open ? (view.ifNoAnswer ?? "") : ""
     }
 
+    private var buttonSides: CGFloat { placement.layout == .oneRow ? 17 : 14 }
+
     /// One of the bar's buttons (`.btn`, 38 points high, 17 at the sides, 14 once the bar wraps). With `fill`, it takes
     /// its share of the row.
     @ViewBuilder private func button(_ action: DecisionModel.Action, fill: Bool = false) -> some View {
-        let sides: CGFloat = placement.layout == .oneRow ? 17 : 14
+        let sides = buttonSides
         let quiet = PillButtonStyle(kind: .quiet, height: Tokens.Size.hCtlL, sides: sides)
         switch action {
         case .approve:
@@ -748,7 +849,9 @@ struct DecisionBar: View {
                 .fixedSize(horizontal: !fill, vertical: false)
                 .accessibilityIdentifier("decision.decline")
         case .change:
-            Button { model.changeSomething(on: decision) } label: { label("Change something", fill: fill) }
+            Button { model.changeSomething(on: decision) } label: {
+                label(decision.options.isEmpty ? "Change something" : "Answer in my own words", fill: fill)
+            }
                 .buttonStyle(quiet)
                 .fixedSize(horizontal: !fill, vertical: false)
                 .accessibilityIdentifier("decision.change")

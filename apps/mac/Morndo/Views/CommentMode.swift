@@ -996,22 +996,16 @@ struct CommentBox: View {
     private func compose(thread: Cockpit.CommentView?) -> some View {
         @Bindable var comments = comments
         let to = comments.recipientName
-        return VStack(alignment: .leading, spacing: 4) {
+        return CommentComposer(
+            placeholder: thread == nil ? "Comment for \(to)" : "Reply to \(to)",
+            draft: $comments.draft, field: $field,
+            fieldLabel: thread == nil ? "Comment" : "Reply", fieldID: "comment.box.field",
+            onSubmit: { Task { await comments.submit() } }
+        ) {
             if choosing, thread == nil {
                 recipientList
             }
-            TextField(thread == nil ? "Comment for \(to)" : "Reply to \(to)", text: $comments.draft, axis: .vertical)
-                .textFieldStyle(.plain)
-                .font(Fonts.sans(Tokens.FontSize.fsMd))
-                .foregroundStyle(Palette.text)
-                .lineLimit(2...6)
-                .focused($field)
-                .caretAtEnd(focused: field, text: comments.draft)
-                .onSubmit { Task { await comments.submit() } }
-                .padding(.horizontal, 2).padding(.top, 6).padding(.bottom, 4)
-                .frame(minHeight: 44, alignment: .topLeading)
-                .accessibilityLabel(thread == nil ? "Comment" : "Reply")
-                .accessibilityIdentifier("comment.box.field")
+        } tools: {
             HStack(spacing: 6) {
                 toChip(to: to, changeable: thread == nil)
                 Spacer(minLength: 4)
@@ -1023,9 +1017,6 @@ struct CommentBox: View {
                     .accessibilityLabel("Send to \(to)")
             }
         }
-        .padding(.leading, 10).padding(.trailing, 6).padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: Tokens.Radius.rLg).fill(Palette.field))
-        .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.rLg).strokeBorder(field ? Palette.edge : Palette.rim, lineWidth: 1).allowsHitTesting(false))
         .padding(.horizontal, 8).padding(.bottom, 8)
         .padding(.top, thread == nil ? 0 : 8)
     }
@@ -1110,8 +1101,43 @@ struct CommentAvatar: View {
     }
 }
 
+/// The comment field and its controls (`.cm-compose`).
+struct CommentComposer<Header: View, Tools: View>: View {
+    let placeholder: String
+    @Binding var draft: String
+    let field: FocusState<Bool>.Binding
+    let fieldLabel: String
+    let fieldID: String
+    let onSubmit: () -> Void
+    @ViewBuilder var header: Header
+    @ViewBuilder var tools: Tools
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            header
+            TextField(placeholder, text: $draft, axis: .vertical)
+                .textFieldStyle(.plain)
+                .font(Fonts.sans(Tokens.FontSize.fsMd))
+                .foregroundStyle(Palette.text)
+                .lineLimit(2...6)
+                .focused(field)
+                .caretAtEnd(focused: field.wrappedValue, text: draft)
+                .onSubmit(onSubmit)
+                .padding(.horizontal, 2).padding(.top, 6).padding(.bottom, 4)
+                .frame(minHeight: 44, alignment: .topLeading)
+                .accessibilityLabel(fieldLabel)
+                .accessibilityIdentifier(fieldID)
+            tools
+        }
+        .padding(.leading, 10).padding(.trailing, 6).padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: Tokens.Radius.rLg).fill(Palette.field))
+        .overlay(RoundedRectangle(cornerRadius: Tokens.Radius.rLg)
+            .strokeBorder(field.wrappedValue ? Palette.edge : Palette.rim, lineWidth: 1).allowsHitTesting(false))
+    }
+}
+
 /// One message of a thread: who and when, then the words (`.cm-msg`).
-private struct CommentMessageRow: View {
+struct CommentMessageRow: View {
     let message: Cockpit.CommentMessage
     let me: Cockpit.PersonId?
     let now: Date

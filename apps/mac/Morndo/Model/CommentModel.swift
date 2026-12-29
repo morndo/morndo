@@ -41,6 +41,12 @@ enum CommentSurface: Hashable, Sendable {
     case box, bar, panel
 }
 
+/// Keep the command with its key so a retry can send exactly what the hub may already hold.
+struct CommentCommandAttempt {
+    let command: Cockpit.Command
+    let key: String
+}
+
 @MainActor @Observable
 final class CommentModel {
     enum Box: Equatable, Sendable {
@@ -130,7 +136,7 @@ final class CommentModel {
     /// to (a new comment's box, a reply's thread, a resolve or a reopen's thread): pressing the same again sends the same
     /// key (the hub files it once), whatever other comment commands ran between; other words are a new key. A command
     /// that went through, or was refused for certain, is done with its key.
-    private var keptKeys: [String: (command: Data, key: String)] = [:]
+    private var keptKeys: [String: CommentCommandAttempt] = [:]
 
     init(hub: any Hub) {
         self.hub = hub
@@ -622,14 +628,12 @@ final class CommentModel {
             let thread = slot[slot.index(after: dot)...]
             for other in ["resolve.\(thread)", "reopen.\(thread)"] where other != slot { keptKeys[other] = nil }
         }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        let encoded = try? encoder.encode(command)
-        let key = encoded.flatMap { data in keptKeys[slot].flatMap { $0.command == data ? $0.key : nil } } ?? hub.actionKeys.fresh()
-        keptKeys[slot] = nil
+        let previous = keptKeys.removeValue(forKey: slot)
+        let key = previous.flatMap { $0.command == command ? $0.key : nil } ?? hub.actionKeys.fresh()
+        let attempt = CommentCommandAttempt(command: command, key: key)
         func here() -> Bool { origin != nil && box == origin && source?.page == page }
         do {
-            let result = try await hub.send(command, key: key)
+            let result = try await hub.send(attempt.command, key: attempt.key)
             if let comment = result?.comment {
                 merge(comment)
                 done(comment, here())
@@ -639,7 +643,7 @@ final class CommentModel {
             }
         } catch {
             // In doubt (the hub may have it): the same press again is the same key.
-            if let encoded, Self.inDoubt(error) { keptKeys[slot] = (encoded, key) }
+            if Self.inDoubt(error) { keptKeys[slot] = attempt }
             let words = (error as? HubFailure)?.words(record: "comment") ?? "The hub cannot be reached."
             // Said where the person is looking: in the box the press was made in, else a note on the page.
             if here() { failure = words } else if source?.page == page { note = words }

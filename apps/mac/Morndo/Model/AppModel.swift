@@ -789,6 +789,7 @@ final class AppModel {
             // A comment's change: the page in front reads its comments again when it is that comment's page.
             if case .event(let event) = frame, case .commentChanged(let change) = event.body {
                 await comments.changed(page: change.page)
+                if let decision, decision.showsQuestions { await decision.questions.changed(page: change.page) }
             } else {
                 await refresh(FeedRouter.affected(by: frame))
             }
@@ -840,7 +841,11 @@ final class AppModel {
         if views.contains(.settings), page == .settings { tasks.append(request(.settings) { await self.settings.load() }) }
         if views.contains(.usage), page == .usage { tasks.append(request(.usage) { await self.usage.load() }) }
         if views.contains(.accounts), page == .accounts { tasks.append(request(.accounts) { await self.accounts.load() }) }
-        if views.contains(.decision), decision != nil { tasks.append(request(.decision) { await self.decision?.load() }) }
+        if views.contains(.decision), decision != nil { tasks.append(request(.decision) {
+            guard let decision = self.decision else { return }
+            await decision.load()
+            if self.decision === decision, decision.showsQuestions { await decision.questions.load() }
+        }) }
         if views.contains(.thread), chatOpen { tasks.append(request(.thread) { await self.chat.load() }) }
         if views.contains(.workspace) { tasks.append(request(.workspace) { await self.loadWorkspace() }) }
         for task in tasks { await task.value }
