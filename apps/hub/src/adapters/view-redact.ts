@@ -94,8 +94,21 @@ export function redactFeed(frame: unknown): unknown {
 // object) is redacted like any string, as are a screen's text and every item, action and history page. What a session
 // streams in pieces (a text delta) is redacted piece by piece: a key cut across two pieces reaches the client in those
 // two pieces, and is blanked in the snapshot and the completed item.
-export function redactSessionFrame(frame: unknown): unknown {
-  return walkSession(frame, isRecord(frame) ? terminalBytesAt(frame) : null, isRecord(frame) ? approvalInputsAt(frame) : []);
+export function redactSessionFrame(frame: unknown, receiptForItem?: (item: Record<string, unknown>) => string | undefined): unknown {
+  if (!isRecord(frame)) return walkSession(frame, null, [], new Map());
+  const receipts = new Map<Record<string, unknown>, string | undefined>();
+  const user = (item: unknown) => {
+    if (isRecord(item) && item.kind === "user") receipts.set(item, receiptForItem?.(item));
+  };
+  if (frame.method === "session.event" && isRecord(frame.params) && isRecord(frame.params.event)
+      && frame.params.event.type === "item.completed") user(frame.params.event.item);
+  if (isRecord(frame.result)) {
+    const result = frame.result;
+    user(result.item);
+    if (Array.isArray(result.items)) result.items.forEach(user);
+    if (result.mode === "snapshot" && isRecord(result.snapshot) && Array.isArray(result.snapshot.items)) result.snapshot.items.forEach(user);
+  }
+  return walkSession(frame, terminalBytesAt(frame), approvalInputsAt(frame), receipts);
 }
 
 // The paths in this frame of a pending action's input, shown for approval (round 09): an action.requested event's,
@@ -134,12 +147,13 @@ function terminalBytesAt(frame: Record<string, unknown>): readonly string[] | nu
 }
 
 // `keep`: the rest of that path from here. `approve`: the rest of each approval path from here.
-function walkSession(v: unknown, keep: readonly string[] | null, approve: readonly (readonly string[])[] = []): unknown {
+function walkSession(v: unknown, keep: readonly string[] | null, approve: readonly (readonly string[])[],
+                     receipts: ReadonlyMap<Record<string, unknown>, string | undefined>): unknown {
   if (Array.isArray(v)) {
     let same = true;
     const next = v.map(item => {
       const { paths, ends } = nextPaths(approve, "", true);
-      const n = ends ? walkLiteral(item) : walkSession(item, null, paths);
+      const n = ends ? walkLiteral(item) : walkSession(item, null, paths, receipts);
       if (n !== item) same = false;
       return n;
     });
@@ -149,6 +163,7 @@ function walkSession(v: unknown, keep: readonly string[] | null, approve: readon
     let same = true;
     const next: Record<string, unknown> = {};
     for (const [name, val] of Object.entries(v)) {
+      if (name === "managerReceiptTag" && receipts.has(v)) { same = false; continue; }
       const rest = keep !== null && keep[0] === name ? keep.slice(1) : null;
       if (rest !== null && rest.length === 0 && typeof val === "string") {
         next[name] = val;
@@ -161,10 +176,12 @@ function walkSession(v: unknown, keep: readonly string[] | null, approve: readon
         next[name] = n;
         continue;
       }
-      const n = walkSession(val, rest !== null && rest.length > 0 ? rest : null, paths);
+      const n = walkSession(val, rest !== null && rest.length > 0 ? rest : null, paths, receipts);
       if (n !== val) same = false;
       next[name] = n;
     }
+    const receipt = receipts.get(v);
+    if (receipt) { next.managerReceiptTag = receipt; same = false; }
     return same ? v : next;
   }
   return blank(v);

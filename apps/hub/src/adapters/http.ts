@@ -1868,7 +1868,7 @@ export function startHttp(p: {
       if (cursor !== null) return null;
       const sessionManager = manager && parseSessionLaneId(manager.id);
       if (sessionManager && id === "general") return managerChat.view(id, [], SESSION_MANAGER_POINTER, null, false);
-      return managerChat.view(id, [], sub, null, !manager || !!sessionManager, count);
+      return managerChat.view(id, [], sub, null, true, count, !!sessionManager);
     }
     const encode = (before: string | undefined) => before ? Buffer.from(JSON.stringify([worker, session, before])).toString("base64url") : null;
     let page: Awaited<ReturnType<ObservationService["managerTail"]>>;
@@ -2230,6 +2230,8 @@ export function startHttp(p: {
       return relayWss.handleUpgrade(req, socket, head, ws => {
         const relay = relayCockpitSessions(ws, {
           lanes: sessionLanes, pingMs: cockpitPingMs, version: productStamp().version, held: heldNow,
+          receiptForItem: (sessionId, item) => who.person === OWNER_ID && sessionLanes?.lane(sessionId)?.title === config.managerWindow
+            ? managerChat.relayReceipt(item) : undefined,
           begin: method => flight.begin({ kind: "relay", id: method }),
           caller: {
             check: touch => access.authenticate(secret, touch),

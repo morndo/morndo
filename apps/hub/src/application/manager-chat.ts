@@ -103,9 +103,6 @@ export class ManagerChat {
   }
 
   async send(caller: PersonSession, command: Send, key: string | null): Promise<Answer> {
-    if (slashCommand.test(pasteText(command.text).trimStart())) {
-      return refuse(400, "badRequest", "Commands that start with / work only in the Manager's own window.");
-    }
     if (!key) return refuse(400, "badRequest", "This message needs an Idempotency-Key.");
     const body = command as Record<string, unknown>;
     const index = requestKey(key);
@@ -124,11 +121,15 @@ export class ManagerChat {
     if (command.retryMessageId && (!retry || this.#current(retry).delivery.state !== "failed" || this.#running.has(retry.receipt))) {
       return refuse(400, "badRequest", "Only a message that could not be sent can be tried again.");
     }
+    const text = stripManagerMark(pasteText(retry?.text ?? command.text));
+    if (slashCommand.test(text.trimStart())) {
+      return refuse(400, "badRequest", "Commands that start with / work only in the Manager's own window.");
+    }
     if (command.attachment) return refuse(400, "badRequest", "Upload the file before sending it to the Manager.");
     const receipt = randomUUID().replaceAll("-", "");
     const row: Row = {
       id: retry?.id ?? wireId(receipt), receipt, endpoint: caller.endpoint.id, request: key,
-      at: retry?.at ?? this.#o.now(), attemptedAt: this.#o.now(), text: retry?.text ?? stripManagerMark(command.text),
+      at: retry?.at ?? this.#o.now(), attemptedAt: this.#o.now(), text,
       uploads: retry?.uploads ?? command.uploadIds ?? [], delivery: waiting,
     };
     this.#o.store.transaction(() => {
@@ -172,8 +173,22 @@ export class ManagerChat {
 
   observeSession(item: { id: string; at: number; role: string; by?: string; text: string }) {
     if (item.role !== "principal" || item.by !== "owner") return;
-    const receipt = managerEchoId(item.text);
-    if (receipt && this.#join(receipt, item.id, item.at)?.changed) this.#o.changed();
+    this.#joinSession(item.id, item.text, item.at);
+  }
+
+  /** The relay sends the recorded receipt alongside the entry, never embedded in the person's words. */
+  relayReceipt(item: Record<string, unknown>): string | undefined {
+    if (item.kind !== "user" || item.by !== "owner" || item.parentToolUseId != null
+        || typeof item.itemId !== "string" || typeof item.text !== "string") return;
+    return this.#joinSession(item.itemId, item.text, this.#o.now());
+  }
+
+  #joinSession(id: string, text: string, at: number): string | undefined {
+    const receipt = managerEchoId(text);
+    if (!receipt) return;
+    const joined = this.#join(receipt, id, at);
+    if (joined?.changed) this.#o.changed();
+    return joined ? receipt : undefined;
   }
 
   #join(receipt: string, echoId: string, at: number): { row: Row; changed: boolean } | null {
@@ -256,7 +271,7 @@ export class ManagerChat {
     return this.#recent().filter(row => row.delivery.state !== "arrived" && !echoes.has(row.receipt)).length;
   }
 
-  view(id: ManagerThread, entries: readonly ObservedMessage[], sub: string, nextCursor: string | null, includeSends: boolean, limit = MANAGER_PAGE_MESSAGES): ThreadView {
+  view(id: ManagerThread, entries: readonly ObservedMessage[], sub: string, nextCursor: string | null, includeSends: boolean, limit = MANAGER_PAGE_MESSAGES, includeArrived = false): ThreadView {
     // At most the same number of send rows as recent transcript entries. Older matched rows travel with their echo.
     const recent = includeSends ? this.#recent() : [];
     const rows = new Map<string, Row>();
@@ -267,7 +282,7 @@ export class ManagerChat {
     }
     const used = new Set([...rows.values()].map(row => row.id));
     const room = Math.max(0, limit - entries.reduce((sum, entry) => sum + managerMessageCount(entry), 0));
-    const candidates = recent.filter(row => !used.has(row.id) && (row.delivery.state !== "arrived" || (!entries.length && id === "manager")))
+    const candidates = recent.filter(row => !used.has(row.id) && (row.delivery.state !== "arrived" || includeArrived))
       .map(row => this.#current(row));
     const unjoined = room ? candidates.sort((a, b) => Number(a.delivery.state !== "arrived") - Number(b.delivery.state !== "arrived")).slice(-room) : [];
     const combined = [

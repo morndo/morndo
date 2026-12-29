@@ -528,6 +528,7 @@ impl ClaudeEngine {
                         text,
                         by,
                         parent_tool_use_id: None,
+                        manager_receipt_tag: None,
                         truncated: false,
                     },
                 });
@@ -1049,6 +1050,7 @@ impl ClaudeEngine {
                     text: strip_command_tags(&text),
                     by: None,
                     parent_tool_use_id: parent.clone(),
+                    manager_receipt_tag: None,
                     truncated: false,
                 }
             } else if let Some((compaction_id, trigger)) = self

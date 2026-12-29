@@ -56,6 +56,9 @@ pub enum Item {
         /// The client name of the connection that sent it; null for a subagent's prompt and anything else Claude
         /// Code wrote. It comes from the connection's own identity, never from a parameter.
         by: Option<String>,
+        /// The hub's send receipt for an owner message echoed through the Manager session relay.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        manager_receipt_tag: Option<String>,
         /// The tool call it happened under.
         parent_tool_use_id: Option<String>,
         /// Whether the text was cut.

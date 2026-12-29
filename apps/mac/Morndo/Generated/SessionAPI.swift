@@ -765,6 +765,8 @@ extension SessionAPI {
         var by: String? = nil
         /// The item's id.
         var itemId: String
+        /// The hub's send receipt for an owner message echoed through the Manager session relay.
+        var managerReceiptTag: String? = nil
         /// The tool call it happened under.
         var parentToolUseId: String? = nil
         /// The message.
