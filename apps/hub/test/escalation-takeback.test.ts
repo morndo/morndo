@@ -537,3 +537,70 @@ describe("a take-back line that ends uncertain", () => {
     open(again);
   });
 });
+
+describe("lines counted over several take-backs", () => {
+  const L2 = "hub:untap:ny-7:m1+u1";
+  const line = (id: string) => (svc: EscalationService) => { rig.fleet.moveDelivery(id, { state: "uncertain" }); return until(() => item(svc)?.notice === NOT_TOLD); };
+  async function answerAgain(svc: EscalationService, request: string, asking: string) {
+    expect(await answer(svc, "ship", request)).toMatchObject({ ok: true });
+    const id = `hub:answer:ny-7:${asking}:option:ship`;
+    rig.fleet.moveDelivery(id, { state: "typed", typedAt: T0 + 5 });
+    await until(() => item(svc)?.waiting === "typed");
+  }
+  // The first line is read, before or after its delivery ends uncertain; then a second take-back is accepted.
+  async function twice(readFirst: boolean) {
+    const svc = await start();
+    await typedAnswer(svc);
+    expect(await takeBack(svc, "u1")).toEqual({ ok: true });
+    const read = [tapped("m2", T0 + 50_000), untapped("m3", T0 + 51_000)];
+    if (readFirst) {
+      see(svc, ...read);
+      rig.fleet.moveDelivery("hub:untap:ny-7:m1", { state: "uncertain" });
+      await until(() => rig.fleet.deliveries.get("hub:untap:ny-7:m1")?.delivery.state === "uncertain"
+        && store.managerDeliveriesWithPrefix("hub:untap:")[0]?.state === "uncertain");
+      expect(item(svc)?.notice).toBeUndefined();
+    } else {
+      await line("hub:untap:ny-7:m1")(svc);
+      see(svc, ...read);
+      expect(item(svc)?.notice).toBeUndefined();
+    }
+    await answerAgain(svc, "r2", "m1+u1");
+    expect(await takeBack(svc, "u2")).toEqual({ ok: true });
+    return { svc, read };
+  }
+
+  for (const readFirst of [false, true]) {
+    it(`a second line that ends uncertain shows the notice, the first read ${readFirst ? "before" : "after"} its own end`, async () => {
+      const { svc } = await twice(readFirst);
+      await line(L2)(svc);
+      open(svc);
+      const again = await restart({});
+      open(again);
+      expect(item(again)?.notice).toBe(NOT_TOLD);
+    });
+  }
+
+  it("a late tap line answers nothing until the second line is read", async () => {
+    const { svc, read } = await twice(true);
+    const late = [...read, tapped("m4", T0 + 60_000)];
+    see(svc, ...late);
+    open(svc);
+    see(svc, ...late, untapped("m5", T0 + 61_000), tapped("m6", T0 + 70_000));
+    expect(item(svc)).toMatchObject({ status: "answered", decision: { via: "elsewhere" } });
+  });
+
+  it("three take-backs with every line read: nothing is awaited and a hand tap counts", async () => {
+    const svc = await start();
+    const read: Message[] = [];
+    for (const [n, asking] of ["m1", "m1+u1", "m1+u2"].entries()) {
+      await answerAgain(svc, `r${n}`, asking);
+      expect(await takeBack(svc, `u${n}`)).toEqual({ ok: true });
+      read.push(tapped(`t${n}`, T0 + 1000 * n + 1), untapped(`n${n}`, T0 + 1000 * n + 2));
+      see(svc, ...read);
+      open(svc);
+    }
+    see(svc, ...read, tapped("hand", T0 + 90_000));
+    expect(item(svc)).toMatchObject({ status: "answered", decision: { via: "elsewhere" } });
+  });
+});
+
