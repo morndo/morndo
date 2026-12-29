@@ -279,6 +279,19 @@ pub enum DecisionBlock {
         /// The proposed words.
         after: DecisionSide,
     },
+    /// One still image. Fetch its bytes inside this decision. Added in 1.17.0.
+    Picture {
+        /// The opaque picture id.
+        id: String,
+        /// Why the picture matters.
+        caption: String,
+        /// What the reader learns from it.
+        alt: String,
+        /// Original width in pixels.
+        width: u32,
+        /// Original height in pixels.
+        height: u32,
+    },
     #[serde(other)]
     #[schemars(skip)]
     Unknown,
@@ -293,6 +306,19 @@ pub enum DecisionSide {
     Text {
         /// Plain text, with whitespace intact.
         text: String,
+    },
+    /// One still image. Fetch its bytes inside this decision. Added in 1.17.0.
+    Picture {
+        /// The opaque picture id.
+        id: String,
+        /// Why the picture matters.
+        caption: String,
+        /// What the reader learns from it.
+        alt: String,
+        /// Original width in pixels.
+        width: u32,
+        /// Original height in pixels.
+        height: u32,
     },
     #[serde(other)]
     #[schemars(skip)]

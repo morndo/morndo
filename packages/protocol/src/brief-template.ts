@@ -309,7 +309,7 @@ function examplesOf(raw: string, problems: BriefProblem[]) {
     if (!label || label[1] === "After") {
       const previous = blocks.at(-1);
       if (label && previous?.kind === "comparison") fail("this pair already has an After side", blocks.length - 1);
-      else fail(label ? "After needs Today first" : "start with Example:, Copy: or Today: followed by After:");
+      else fail(label ? "After needs Today first" : "start with Example:, Copy:, Picture: or Today: followed by After:");
       break;
     }
     let title = label[2]!.trim();

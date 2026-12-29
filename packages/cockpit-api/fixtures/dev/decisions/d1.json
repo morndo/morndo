@@ -43,6 +43,34 @@
       "kind": "copy",
       "title": "Reply to the trial group",
       "text": "Your export is ready. Please check the row count before importing."
+    },
+    {
+      "kind": "picture",
+      "id": "sample-dev-preview",
+      "caption": "The last step needs one action.",
+      "alt": "One wide button fills the row.",
+      "width": 560,
+      "height": 220
+    },
+    {
+      "kind": "comparison",
+      "title": "Confirming the choice",
+      "today": {
+        "kind": "picture",
+        "id": "sample-dev-today",
+        "caption": "A second step slows the handoff.",
+        "alt": "Two buttons sit side by side under Two steps.",
+        "width": 560,
+        "height": 220
+      },
+      "after": {
+        "kind": "picture",
+        "id": "sample-dev-after",
+        "caption": "One step finishes the handoff.",
+        "alt": "One wide button sits under One step.",
+        "width": 560,
+        "height": 220
+      }
     }
   ],
   "sections": [

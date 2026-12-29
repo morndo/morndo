@@ -710,11 +710,14 @@ export function startHttp(p: {
     problem === "unknown" ? 404 : problem === "not_allowed" ? 403 : problem === "ref_taken" || problem === "too_many_open" ? 409 : 400;
   async function readBriefBody(req: IncomingMessage): Promise<Filing> {
     const type = req.headers["content-type"] ?? "";
-    if (type.split(";")[0]?.trim() === "application/vnd.morndo.brief+json") {
+    if (type.split(";")[0]?.trim().toLowerCase() === "application/vnd.morndo.brief+json") {
       const raw = await readRaw(req, 12 * 1024 * 1024);
       try {
-        const { brief, pictures } = JSON.parse(raw.toString("utf8"));
-        if (pictures === undefined || Object.keys(brief).length !== 1) throw new Error();
+        const envelope = JSON.parse(raw.toString("utf8"));
+        if (!envelope || typeof envelope !== "object" || Object.keys(envelope).length !== 2) throw new Error();
+        const { brief, pictures } = envelope;
+        if (!brief || typeof brief !== "object" || Object.keys(brief).length !== 1) throw new Error();
+        if (!pictures || typeof pictures !== "object" || Array.isArray(pictures)) throw new Error();
         if (typeof brief.markdown === "string") return { kind: "markdown", text: brief.markdown, pictures };
         if (Object.hasOwn(brief, "json")) return { kind: "json", value: brief.json, pictures };
       } catch { throw new HttpError(400, "send a brief and its pictures"); }
@@ -1028,6 +1031,10 @@ export function startHttp(p: {
         asks: () => escalations.board().items,
         briefFacts: officeViews.briefFacts,
         decision: cockpitDecisions.read,
+        decisionPicture: (id, picture) => {
+          const ref = cockpitDecisions.picture(id, picture);
+          return ref && p.store.briefPicture(ref.id, ref.version, picture);
+        },
         headers: secureHeaders(),
       });
     }

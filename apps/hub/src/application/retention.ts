@@ -6,12 +6,15 @@
 import type { Store } from "../adapters/store.ts";
 
 const DAY = 24 * 3_600_000;
-export const RETENTION = { tokensMs: 30 * DAY, sessionsMs: 90 * DAY, linksMs: DAY, everyMs: DAY } as const;
+export const RETENTION = { picturesMs: 30 * DAY, tokensMs: 30 * DAY, sessionsMs: 90 * DAY, linksMs: DAY, everyMs: DAY } as const;
 
 export type Pruned = { tokens: number; sessions: number; sends: number; links: number };
 
-export function pruneOnce(store: Pick<Store, "pruneTokens" | "pruneSessions" | "pruneSends" | "pruneLinks"> & Partial<Pick<Store, "pruneBriefPictures">>, now: number): Pruned {
-  store.pruneBriefPictures?.(now - 30 * DAY);
+type RetentionStore = Pick<Store, "pruneTokens" | "pruneSessions" | "pruneSends" | "pruneLinks" | "pruneBriefPictures">;
+
+export function pruneOnce(store: RetentionStore, now: number): Pruned {
+  // Picture bytes leave 30 days after the version closes or is replaced. Its text stays.
+  store.pruneBriefPictures(now - RETENTION.picturesMs);
   return {
     tokens: store.pruneTokens(now - RETENTION.tokensMs),
     sessions: store.pruneSessions(now - RETENTION.sessionsMs),
@@ -23,7 +26,7 @@ export function pruneOnce(store: Pick<Store, "pruneTokens" | "pruneSessions" | "
 // Prunes now and every day after; returns the stop function. `done` hears each run's counts (for the log); a run that
 // fails (a locked database, say) is reported to `failed` and tried again the next day, never thrown (review L1).
 export function startRetention(
-  store: Pick<Store, "pruneTokens" | "pruneSessions" | "pruneSends" | "pruneLinks"> & Partial<Pick<Store, "pruneBriefPictures">>, now: () => number = Date.now,
+  store: RetentionStore, now: () => number = Date.now,
   done: (r: Pruned) => void = () => {}, failed: (e: unknown) => void = () => {},
 ): () => void {
   const run = () => {

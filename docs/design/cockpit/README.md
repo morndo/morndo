@@ -18,6 +18,8 @@ Contract 1.16.0 adds `DecisionView.sections` after Context. Each has a title and
 
 The same version adds optional `DecisionView.blocks`. Examples, Today and After pairs and copy text are literal. A missing list is empty. The Mac app shows a muted upgrade notice in place of each unfamiliar block or side. The other side stays visible.
 
+Contract 1.17.0 lets an example or either side of a comparison carry a picture. The decision names the picture and its dimensions. Only an authorized reader of that version can fetch its PNG or JPEG with GET or HEAD.
+
 Contract 1.15.0 is additive over 1.14.0. `DecisionView.options` lists every answer a decision can be given by choosing it (`key`, `label`, `recommended`), the recommended one first, and the command `decision.choose` sends one of them. `DecisionView.canUndo` says whether the answer given can still be taken back with `decision.undo`: it is on its way or delivered, and the asker has not acted on it. Both fields are optional on the wire, so a 1.14.0 `DecisionView` still decodes, with no options and nothing to take back. A comment on an open decision reaches the asker as a question, not as an answer, and stays with the decision when it is restated.
 
 Open the mockups in any browser. Each is one self-contained file:

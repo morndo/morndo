@@ -238,7 +238,8 @@ struct DecisionPage: View {
         case .examples:
             VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
                 SectionLabel(number: number, title: "Examples")
-                DecisionExamples(blocks: decision.examples)
+                DecisionExamples(blocks: decision.examples, hub: model.hub, decision: view.id)
+                    .id(view.id)
             }
             .landmark("decision.examples", label: "Examples")
         case .filed(let index):
@@ -313,8 +314,17 @@ struct DecisionPage: View {
     }
 }
 
+private extension Cockpit.DecisionSide {
+    var pictureCount: Int {
+        if case .picture = self { return 1 }
+        return 0
+    }
+}
+
 struct DecisionExamples: View {
     let blocks: [Cockpit.DecisionBlock]
+    let hub: any Hub
+    let decision: Cockpit.DecisionId
     private static let gap = Tokens.Space.sp4
     @State private var width: CGFloat = 0
 
@@ -328,7 +338,8 @@ struct DecisionExamples: View {
     static func side(_ value: Cockpit.DecisionSide) -> Side {
         switch value {
         case .text(let text): .words(text.text)
-        case .unknown: .notice
+        // A picture draws itself and does not come here.
+        case .picture, .unknown: .notice
         }
     }
 
@@ -344,15 +355,19 @@ struct DecisionExamples: View {
                 case .copy(let copy):
                     CodeBlock(language: nil, text: copy.text, title: copy.title, literal: true)
                         .landmark("decision.example.\(index)", label: copy.title ?? "Text to copy")
+                case .picture(let item):
+                    DecisionPicture(item, label: nil, number: number(before: index), hub: hub, decision: decision)
                 case .comparison(let pair):
+                    let first = number(before: index)
                     VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
                         if let title = pair.title { heading(title) }
                         let layout = Self.sideBySide(width: width)
                             ? AnyLayout(HStackLayout(alignment: .top, spacing: Self.gap))
                             : AnyLayout(VStackLayout(alignment: .leading, spacing: Self.gap))
+                        let column: CGFloat? = Self.sideBySide(width: width) ? (width - Self.gap) / 2 : nil
                         layout {
-                            words(Self.side(pair.today), title: "Today")
-                            words(Self.side(pair.after), title: "After")
+                            side(pair.today, label: "Today", number: first).frame(width: column)
+                            side(pair.after, label: "After", number: first + pair.today.pictureCount).frame(width: column)
                         }
                     }
                     .landmark("decision.example.\(index)", label: pair.title ?? "Today and After")
@@ -365,6 +380,24 @@ struct DecisionExamples: View {
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .textSelection(.enabled)
+    }
+
+    private func number(before index: Int) -> Int {
+        blocks.prefix(index).reduce(1) { count, block in
+            switch block {
+            case .picture: count + 1
+            case .comparison(let pair): count + pair.today.pictureCount + pair.after.pictureCount
+            default: count
+            }
+        }
+    }
+
+    @ViewBuilder private func side(_ part: Cockpit.DecisionSide, label: String, number: Int) -> some View {
+        if case .picture(let item) = part {
+            DecisionPicture(item, label: label, number: number, hub: hub, decision: decision)
+        } else {
+            words(Self.side(part), title: label)
+        }
     }
 
     private func heading(_ title: String) -> some View {

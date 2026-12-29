@@ -43,6 +43,8 @@ directory, a disk image) therefore holds words people wrote, in the clear.
    page fail. Text is redacted on the way out like every cockpit body, never on the way in. Field-level sealing was chosen
    over a SQLite cipher: no new native dependency, older hubs still open the file, the updater's backup and floors do
    not change.
+   Decision pictures use the same sealer and key id tracking. The BLOB in `brief_pictures.bytes` is bound to the picture id.
+
 5. **The keyring** is `~/.config/morndo/record-keys.json` (`MORNDO_RECORD_KEYS` names another path): `{current, keys}`,
    mode 0600 in a folder of mode 0700, written atomically, made at first start. It is never inside the data directory,
    never in the database, a log line or an error message. A rotation adds a key; old keys stay to open old values. A
@@ -55,7 +57,6 @@ directory, a disk image) therefore holds words people wrote, in the clear.
    same environment as its data folder, and is refused with that path named when it is not there, so it never seals under
    a key the hub lacks. Tests, the e2e hubs and the demo office set `MORNDO_RECORD_KEYS` to a file in their own temporary
    folder; a test run that would open the real path is refused.
-   Decision pictures use the same sealer and key id tracking. The BLOB in `brief_pictures.bytes` is bound to the picture id.
 
 6. **A missing key.** The ids of the keys the sealed values name are kept in one settings row. While one of them is not in
    the keyring, the hub starts with the keys it has (a new one, when the file was gone), and every start logs one line that

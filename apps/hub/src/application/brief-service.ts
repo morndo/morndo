@@ -240,10 +240,11 @@ export class BriefService {
       if (taken && this.#holdsRef(taken)) return { ok: false, problem: "ref_taken" };
     }
     if (this.#openCount("manager", this.#managerName) >= MAX_OPEN) return { ok: false, problem: "too_many_open" };
-    const claimed = this.#store.transaction(() => ref === null
-      ? { id, version: row.version }
-      : this.#store.claimForward(id, row.version, ref, this.#managerName, who.token, row.askerName));
-    if (ref === null) this.#store.forwardBrief(id, row.version, this.#managerName, who.token, row.askerName);
+    const claimed = this.#store.transaction(() => {
+      if (ref !== null) return this.#store.claimForward(id, row.version, ref, this.#managerName, who.token, row.askerName);
+      this.#store.forwardBrief(id, row.version, this.#managerName, who.token, row.askerName);
+      return { id, version: row.version };
+    });
     this.#audit("BriefForwarded", { ...row, id: claimed.id, version: claimed.version }, who, this.#now());
     this.#refresh();
     return { ok: true, id: claimed.id, version: claimed.version, status: "open" };

@@ -3,8 +3,9 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { realpathSync } from "node:fs";
 import type { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { commandErrors, contractVersion, isCommentCommand, validate, type Command, type UploadInput } from "@morndo/cockpit-api";
+import { commandErrors, contractVersion, isCommentCommand, validate, type Command, type DecisionView, type UploadInput } from "@morndo/cockpit-api";
 import { WebSocketServer } from "ws";
+import { pictureBytes } from "./pictures.ts";
 import { image } from "./artwork.ts";
 import { StandinAuth } from "./auth.ts";
 import { Feed } from "./feed.ts";
@@ -281,6 +282,17 @@ export async function start(
           "x-content-type-options": "nosniff", "cockpit-contract": contractVersion,
         });
         res.end(file.bytes);
+      } else if (route.path === BASE + "/decisions/{id}/pictures/{picture}") {
+        const [id, picture] = route.parameters;
+        const view = world.read("DecisionView", id, url.searchParams, viewer) as DecisionView;
+        const bytes = pictureBytes(view, picture);
+        if (!bytes) throw missing("picture");
+        res.writeHead(200, {
+          "content-type": "image/png", "content-length": bytes.length, "cockpit-contract": contractVersion,
+          "x-content-type-options": "nosniff", "cache-control": "private, no-store",
+          "content-security-policy": "default-src 'none'; sandbox",
+        });
+        res.end(method === "head" ? undefined : bytes);
       } else if (definition) {
         respond(res, 200, definition, world.read(definition, route.parameters[0], url.searchParams, viewer));
       } else {

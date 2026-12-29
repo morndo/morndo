@@ -363,7 +363,7 @@ it.each(["gtm", "dev"] as const)("serves the complete case for %s", async module
     expect(status).toBe(200);
     const result = validate<DecisionView>("DecisionView", body);
     if (!result.ok) throw new Error(result.errors.join(", "));
-    expect(result.value.blocks?.map(block => block.kind)).toEqual(["example", "comparison", "copy"]);
+    expect(result.value.blocks?.map(block => block.kind)).toEqual(["example", "comparison", "copy", "picture", "comparison"]);
     expect(result.value.blocks?.[1]).toMatchObject({ today: { kind: "text" }, after: { kind: "text" } });
     const sections = result.value.sections ?? [];
     expect(sections.map(s => s.title)).toEqual(["Why now", "Options compared", "Why the recommendation",

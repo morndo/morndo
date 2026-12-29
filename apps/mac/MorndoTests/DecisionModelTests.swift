@@ -30,7 +30,10 @@ import Testing
         #expect(DecisionPicture.size(width: 8193, height: 1, column: w) == .zero)
         #expect(DecisionPicture.size(width: 5000, height: 3400, column: w) == .zero)
         let hub = MockHub.gtm()
-        let examples = DecisionExamples(blocks: [], hub: hub, decision: "d1")
+        let today = Cockpit.DecisionSidePicture(id: "first", alt: "Two controls", caption: "Two steps", height: 700, width: 1400)
+        let after = Cockpit.DecisionSidePicture(id: "last", alt: "One control", caption: "One step", height: 700, width: 1400)
+        let pair = Cockpit.DecisionBlockComparison(after: .picture(after), title: "Choice", today: .picture(today))
+        let examples = DecisionExamples(blocks: [.comparison(pair)], hub: hub, decision: "d1")
         let host = NSHostingController(rootView: examples)
         #expect(host.sizeThatFits(in: CGSize(width: w, height: 2000)).width <= w)
         #expect(hub.reads.isEmpty)
@@ -38,7 +41,14 @@ import Testing
 
     @Test func picturesLoadOnlyInTheCaseAndCancelledVersionsCannotReappear() async throws {
         let hub = MockHub.gtm()
+        hub.reply(Path.decision("d1"), fixture: "decision-d1") {
+            $0["blocks"] = [["kind": "picture", "id": "sample", "caption": "First pass", "alt": "A dot", "width": 1, "height": 1]]
+        }
         await QueueModel(hub: hub).load()
+        #expect(!hub.reads.contains { $0.contains("/pictures/") })
+        let page = DecisionModel(hub: hub, id: "d1")
+        await page.load()
+        #expect(page.examples.count == 1)
         #expect(!hub.reads.contains { $0.contains("/pictures/") })
         let path = "/decisions/d1/pictures/sample"
         let model = DecisionPictureLoad()
@@ -53,12 +63,17 @@ import Testing
         #expect(model.large)
         model.close()
         #expect(!model.large)
+        model.reset()
         hub.readDelay = .milliseconds(50)
         let task = Task { await model.load(hub: hub, path: path, width: 1, height: 1, pixels: 1) }
         while hub.reads.filter({ $0 == path }).count < 3 { await Task.yield() }
         task.cancel()
         await task.value
         #expect(!model.failed && model.image == nil)
+        hub.bytes(path, dot.prefix(20))
+        await model.load(hub: hub, path: path, width: 1, height: 1, pixels: 1)
+        #expect(model.failed)
+        hub.bytes(path, dot)
         await model.load(hub: hub, path: path, width: 2, height: 1, pixels: 1)
         #expect(model.failed)
     }

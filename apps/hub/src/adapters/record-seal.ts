@@ -1,7 +1,7 @@
-// Sealing text (H35, ADR-0047). AES-256-GCM from node:crypto (createCipheriv with getAuthTag, setAAD; createDecipheriv
+// Sealing text and picture bytes (H35, ADR-0047). AES-256-GCM from node:crypto (createCipheriv with getAuthTag, setAAD; createDecipheriv
 // with setAuthTag; https://nodejs.org/api/crypto.html), a fresh random 96-bit nonce per value, and additional data that
 // binds the table, the row id, the column and the key id, so a value moved to another place, or re-labelled with another
-// key id, does not open. The stored form is one text value `s1.<keyId>.<nonce>.<ciphertext and tag>`, base64url.
+// key id, does not open. The stored form is one ASCII envelope (a BLOB for pictures) `s1.<keyId>.<nonce>.<ciphertext and tag>`, base64url.
 // NIST SP 800-38D: random 96-bit nonces, rotate long before 2^32 seals under one key.
 import { createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes } from "node:crypto";
 import { Keyring, KeyNotFound } from "./record-keys.ts";
@@ -43,7 +43,7 @@ export class Sealer {
   /** The text, or a SealError: "no-key" when the key is not in the keyring, "changed" when the value or its place is not
    * the one sealed. */
   open(value: string, ctx: SealContext): string {
-    return this.openBytes(Buffer.from(value), ctx).toString("utf8");
+    return this.openBytes(Buffer.from(value, "utf8"), ctx).toString("utf8");
   }
 
   openBytes(value: Uint8Array, ctx: SealContext): Buffer {

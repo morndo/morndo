@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { BriefDecision, DecisionQueueView, DecisionState, DecisionView, Event } from "@morndo/cockpit-api";
-import { briefSections, TAKE_BACK_NOT_TOLD, type Ask } from "@morndo/domain";
+import { briefPictures, briefSections, TAKE_BACK_NOT_TOLD, type Ask } from "@morndo/domain";
 import type { EscalationService, EscalationView } from "../escalation-service.ts";
 import { cockpitLaneId, stamp } from "./common.ts";
 
@@ -85,11 +85,7 @@ export function briefDecisions(asks: readonly EscalationView[]): BriefDecision[]
 
 const dueWords = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "UTC" });
 
-function decisionView(asks: readonly EscalationView[], id: string, answered: EscalationView | undefined): DecisionView | null {
-  const open = orderedOpen(asks);
-  const index = open.findIndex(ask => decisionIdOf(ask) === id);
-  const ask = open[index] ?? answered;
-  if (!ask) return null;
+function decisionView(open: readonly EscalationView[], index: number, ask: EscalationView): DecisionView {
   const card = openCard(ask);
   const detail = cardDetails(ask);
   const context = ask.context ?? ask.summary;
@@ -104,12 +100,7 @@ function decisionView(asks: readonly EscalationView[], id: string, answered: Esc
     canDecide: card.canDecide && ask.decision === null, doneNote: answerNote(ask),
     position: { index: index + 1, of: open.length, open: open.length },
     ...body, contextKind: ask.brief ? "markdown" : ask.contextKind,
-    blocks: (ask.brief?.blocks ?? []).flatMap((b): NonNullable<DecisionView["blocks"]> => {
-      if (b.kind === "picture") return [];
-      if (b.kind !== "comparison") return [b];
-      if (b.today.kind !== "text" || b.after.kind !== "text") return [];
-      return [{ ...b, today: b.today, after: b.after }];
-    }), cardContext: ask.summary ?? ask.context ?? "",
+    blocks: ask.brief?.blocks ?? [], cardContext: ask.summary ?? ask.context ?? "",
     contextLine: `${card.topicName} · ${due}`,
     // The cockpit shows no notice of its own: this one goes where the decision's bar is read.
     ifNoAnswer: ask.notice === TAKE_BACK_NOT_TOLD ? [ask.notice, ask.ifNoAnswer].filter(Boolean).join(" ") : ask.ifNoAnswer,
@@ -174,11 +165,26 @@ export function watchDecisions(
     before = after;
     if (events.length > 0) publish([...events, { type: "brief.changed" }]);
   });
+  // An answered decision may outlive its board entry. Both reads resolve the same exact version.
+  function find(id: string) {
+    const open = orderedOpen(board.board().items);
+    const index = open.findIndex(item => decisionIdOf(item) === id);
+    const previous = answered.get(id);
+    const source = open[index] ?? (previous && isRecent(previous, now()) ? previous : null);
+    return source && { open, index, source };
+  }
   return {
     stop,
     read: (id: string) => {
-      const ask = answered.get(id);
-      return decisionView(board.board().items, id, ask && isRecent(ask, now()) ? ask : undefined);
+      const match = find(id);
+      return match && decisionView(match.open, match.index, match.source);
+    },
+    picture(id: string, picture: string) {
+      const match = find(id);
+      if (!match) return null;
+      const { source } = match;
+      if (!source.brief || !briefPictures(source.brief).some(p => p.id === picture)) return null;
+      return { id: source.id, version: source.briefVersion };
     },
   };
 }

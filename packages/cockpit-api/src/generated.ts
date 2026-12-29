@@ -1155,13 +1155,37 @@ export type DecisionBlock =
       /**
        * The proposed words.
        */
-      after: {
-        kind: "text";
-        /**
-         * Plain text, with whitespace intact.
-         */
-        text: string;
-      };
+      after:
+        | {
+            kind: "text";
+            /**
+             * Plain text, with whitespace intact.
+             */
+            text: string;
+          }
+        | {
+            /**
+             * What the reader learns from it.
+             */
+            alt: string;
+            /**
+             * Why the picture matters.
+             */
+            caption: string;
+            /**
+             * Original height in pixels.
+             */
+            height: number;
+            /**
+             * The opaque picture id.
+             */
+            id: string;
+            kind: "picture";
+            /**
+             * Original width in pixels.
+             */
+            width: number;
+          };
       kind: "comparison";
       /**
        * Optional heading for this block.
@@ -1170,13 +1194,60 @@ export type DecisionBlock =
       /**
        * The current words.
        */
-      today: {
-        kind: "text";
-        /**
-         * Plain text, with whitespace intact.
-         */
-        text: string;
-      };
+      today:
+        | {
+            kind: "text";
+            /**
+             * Plain text, with whitespace intact.
+             */
+            text: string;
+          }
+        | {
+            /**
+             * What the reader learns from it.
+             */
+            alt: string;
+            /**
+             * Why the picture matters.
+             */
+            caption: string;
+            /**
+             * Original height in pixels.
+             */
+            height: number;
+            /**
+             * The opaque picture id.
+             */
+            id: string;
+            kind: "picture";
+            /**
+             * Original width in pixels.
+             */
+            width: number;
+          };
+    }
+  | {
+      /**
+       * What the reader learns from it.
+       */
+      alt: string;
+      /**
+       * Why the picture matters.
+       */
+      caption: string;
+      /**
+       * Original height in pixels.
+       */
+      height: number;
+      /**
+       * The opaque picture id.
+       */
+      id: string;
+      kind: "picture";
+      /**
+       * Original width in pixels.
+       */
+      width: number;
     };
 /**
  * How to display the question. An unrecognized or missing format must preserve every character.
@@ -1191,13 +1262,37 @@ export type DecisionContextKind = "markdown" | "screen";
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
  * via the `definition` "DecisionSide".
  */
-export type DecisionSide = {
-  kind: "text";
-  /**
-   * Plain text, with whitespace intact.
-   */
-  text: string;
-};
+export type DecisionSide =
+  | {
+      kind: "text";
+      /**
+       * Plain text, with whitespace intact.
+       */
+      text: string;
+    }
+  | {
+      /**
+       * What the reader learns from it.
+       */
+      alt: string;
+      /**
+       * Why the picture matters.
+       */
+      caption: string;
+      /**
+       * Original height in pixels.
+       */
+      height: number;
+      /**
+       * The opaque picture id.
+       */
+      id: string;
+      kind: "picture";
+      /**
+       * Original width in pixels.
+       */
+      width: number;
+    };
 /**
  * Decision state for the cockpit.
  *

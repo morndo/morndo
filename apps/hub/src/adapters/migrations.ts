@@ -717,11 +717,12 @@ export const MIGRATIONS: readonly Migration[] = [
     `),
   },
   {
+    // Each byte value is sealed under its own row id. Only a forward can change its brief id.
     version: 48,
     name: "decision brief pictures",
     compat: "additive",
     up: db => db.exec(`
-      CREATE TABLE brief_pictures (
+      CREATE TABLE IF NOT EXISTS brief_pictures (
         id TEXT PRIMARY KEY NOT NULL,
         brief_id TEXT NOT NULL,
         version INTEGER NOT NULL,

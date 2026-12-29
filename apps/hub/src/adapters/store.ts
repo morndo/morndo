@@ -286,7 +286,11 @@ CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF bo
   private learnKeyIds(): void {
     if (this.setting<string[]>(KEY_IDS) !== null) return;
     const ids = new Set<string>();
-    for (const r of this.db.prepare("SELECT DISTINCT substr(text,1,80) FROM record_entries UNION SELECT DISTINCT CAST(substr(bytes,1,80) AS TEXT) FROM brief_pictures").pluck().all() as string[]) {
+    const prefixes = this.db.prepare(`
+      SELECT DISTINCT substr(text, 1, 80) FROM record_entries
+      UNION SELECT DISTINCT CAST(substr(bytes, 1, 80) AS TEXT) FROM brief_pictures
+    `).pluck().all() as string[];
+    for (const r of prefixes) {
       const id = /^s1\.([A-Za-z0-9_-]+)\./.exec(r)?.[1];
       if (id) ids.add(id);
     }

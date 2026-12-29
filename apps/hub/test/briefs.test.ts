@@ -11,6 +11,7 @@ import { parseBriefMarkdown } from "../src/adapters/brief-template.ts";
 import { ledgerReader } from "../src/adapters/ledger.ts";
 import { EscalationService, type Watch } from "../src/application/escalation-service.ts";
 import { ORIGIN, startInProcessHub, type InProcessHub } from "./inprocess-hub.ts";
+import { addPerson, PEOPLE } from "./helpers/rights.ts";
 import { readCockpit, signedCookie } from "./helpers/cockpit.ts";
 import { frameText } from "./http-crash-fixture.ts";
 import type { RawData, WebSocket } from "ws";
@@ -82,7 +83,6 @@ const briefJson = () => {
   return lint.brief;
 };
 
-import { addPerson, PEOPLE } from "./helpers/rights.ts";
 
 it("restricts PNG GET and HEAD to the owner of the exact decision version", async () => {
   await boot();
@@ -125,6 +125,13 @@ it("restricts PNG GET and HEAD to the owner of the exact decision version", asyn
   expect((await get(two.base + two.picture)).status).toBe(200);
   expect((await agent(token).call("POST", "/api/agent/decisions", { markdown: example() })).status).toBe(201);
   expect((await get(path.replace("d-1--", "d-2--"))).status).toBe(404);
+  // Simulate a key that is no longer in the keyring.
+  const row = hub.store.db.prepare("SELECT bytes FROM brief_pictures WHERE id = ?").get(two.picture) as { bytes: Buffer };
+  const lost = row.bytes.toString("ascii").replace(/^s1\.[^.]+/, "s1.absent");
+  hub.store.db.prepare("UPDATE brief_pictures SET bytes = ? WHERE id = ?").run(Buffer.from(lost), two.picture);
+  const missing = await get(two.base + two.picture);
+  expect(missing.status).toBe(404);
+  expect(await missing.text()).not.toContain(two.picture);
 });
 
 describe("filing a brief", () => {

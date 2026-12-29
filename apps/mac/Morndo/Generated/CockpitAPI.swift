@@ -2015,11 +2015,25 @@ extension Cockpit {
         /// The current words.
         var today: DecisionSide
     }
+    /// One still image. Fetch its bytes inside this decision. Added in 1.17.0.
+    struct DecisionBlockPicture: Codable, Hashable, Sendable {
+        /// The opaque picture id.
+        var id: String
+        /// What the reader learns from it.
+        var alt: String
+        /// Why the picture matters.
+        var caption: String
+        /// Original height in pixels.
+        var height: UInt32
+        /// Original width in pixels.
+        var width: UInt32
+    }
     /// A literal part of the decision case. Added in 1.16.0.
     enum DecisionBlock: Codable, Hashable, Sendable {
         case example(DecisionBlockExample)
         case copy(DecisionBlockCopy)
         case comparison(DecisionBlockComparison)
+        case picture(DecisionBlockPicture)
         /// A tag a newer hub sends that this reader does not know.
         case unknown(String)
 
@@ -2031,6 +2045,7 @@ extension Cockpit {
             case "example": self = .example(try DecisionBlockExample(from: decoder))
             case "copy": self = .copy(try DecisionBlockCopy(from: decoder))
             case "comparison": self = .comparison(try DecisionBlockComparison(from: decoder))
+            case "picture": self = .picture(try DecisionBlockPicture(from: decoder))
             default: self = .unknown(tag)
             }
         }
@@ -2046,6 +2061,9 @@ extension Cockpit {
                 try value.encode(to: encoder)
             case .comparison(let value):
                 try container.encode("comparison", forKey: .tag)
+                try value.encode(to: encoder)
+            case .picture(let value):
+                try container.encode("picture", forKey: .tag)
                 try value.encode(to: encoder)
             case .unknown(let tag): try container.encode(tag, forKey: .tag)
             }
@@ -2190,9 +2208,23 @@ extension Cockpit {
         /// Plain text, with whitespace intact.
         var text: String
     }
+    /// One still image. Fetch its bytes inside this decision. Added in 1.17.0.
+    struct DecisionSidePicture: Codable, Hashable, Sendable {
+        /// The opaque picture id.
+        var id: String
+        /// What the reader learns from it.
+        var alt: String
+        /// Why the picture matters.
+        var caption: String
+        /// Original height in pixels.
+        var height: UInt32
+        /// Original width in pixels.
+        var width: UInt32
+    }
     /// One side of a Today and After comparison. Added in 1.16.0.
     enum DecisionSide: Codable, Hashable, Sendable {
         case text(DecisionSideText)
+        case picture(DecisionSidePicture)
         /// A tag a newer hub sends that this reader does not know.
         case unknown(String)
 
@@ -2202,6 +2234,7 @@ extension Cockpit {
             let tag = try decoder.container(keyedBy: TagKey.self).decode(String.self, forKey: .tag)
             switch tag {
             case "text": self = .text(try DecisionSideText(from: decoder))
+            case "picture": self = .picture(try DecisionSidePicture(from: decoder))
             default: self = .unknown(tag)
             }
         }
@@ -2211,6 +2244,9 @@ extension Cockpit {
             switch self {
             case .text(let value):
                 try container.encode("text", forKey: .tag)
+                try value.encode(to: encoder)
+            case .picture(let value):
+                try container.encode("picture", forKey: .tag)
                 try value.encode(to: encoder)
             case .unknown(let tag): try container.encode(tag, forKey: .tag)
             }

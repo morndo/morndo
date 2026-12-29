@@ -218,6 +218,10 @@ it("removes JPEG location and binds bytes to the picture row", async () => {
   expect(response.status).toBe(201);
   const { id } = await response.json() as { id: string };
   const read = () => fetch(hub.base + "/api/agent/decisions/" + id + "/pictures/1", { headers: { authorization: "Bearer " + manager } });
+  const other = await fetch(hub.base + "/api/agent/decisions/" + id + "/pictures/1", {
+    headers: { authorization: "Bearer " + workers, "x-morndo-lane": "fern" },
+  });
+  expect(other.status).toBe(404);
   const clean = await read();
   expect(clean.status).toBe(200);
   expect(clean.headers.get("content-type")).toBe("image/jpeg");

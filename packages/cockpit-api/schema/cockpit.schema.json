@@ -4075,6 +4075,48 @@
             "after"
           ],
           "type": "object"
+        },
+        {
+          "description": "One still image. Fetch its bytes inside this decision. Added in 1.17.0.",
+          "properties": {
+            "alt": {
+              "description": "What the reader learns from it.",
+              "type": "string"
+            },
+            "caption": {
+              "description": "Why the picture matters.",
+              "type": "string"
+            },
+            "height": {
+              "description": "Original height in pixels.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "id": {
+              "description": "The opaque picture id.",
+              "type": "string"
+            },
+            "kind": {
+              "const": "picture",
+              "type": "string"
+            },
+            "width": {
+              "description": "Original width in pixels.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "caption",
+            "alt",
+            "width",
+            "height"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -4300,6 +4342,48 @@
           "required": [
             "kind",
             "text"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "One still image. Fetch its bytes inside this decision. Added in 1.17.0.",
+          "properties": {
+            "alt": {
+              "description": "What the reader learns from it.",
+              "type": "string"
+            },
+            "caption": {
+              "description": "Why the picture matters.",
+              "type": "string"
+            },
+            "height": {
+              "description": "Original height in pixels.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "id": {
+              "description": "The opaque picture id.",
+              "type": "string"
+            },
+            "kind": {
+              "const": "picture",
+              "type": "string"
+            },
+            "width": {
+              "description": "Original width in pixels.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "caption",
+            "alt",
+            "width",
+            "height"
           ],
           "type": "object"
         }
@@ -14713,5 +14797,5 @@
   },
   "$id": "urn:morndo:cockpit-api:1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "x-contract-version": "1.16.0"
+  "x-contract-version": "1.17.0"
 }
