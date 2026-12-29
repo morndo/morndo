@@ -294,6 +294,9 @@ struct LaneChatSettlesTests {
 
         func layoutIfNeeded() {
             // Service pending layout only. Forcing a fresh pass here would keep a settled view laying out.
+            // Seen on a hosted runner: the first window went back to the Mac's own scroller style after it had mounted.
+            // Hold the style under test. If the view itself kept changing it, the layout count would keep rising.
+            if timeline.scrollerStyle != viewport.style { timeline.scrollerStyle = viewport.style }
             counter.observe(timeline.contentView)
             if let document = timeline.documentView { counter.observe(document) }
             host.layoutSubtreeIfNeeded()
