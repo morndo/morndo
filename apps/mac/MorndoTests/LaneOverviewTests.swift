@@ -216,28 +216,86 @@ struct LaneOverviewTests {
         #expect(previous == "Writing its answer.")
     }
 
-    @Test func workingAgentCardKeepsItsHeight() throws {
-        let rect = NSRect(x: 0, y: 0, width: 220, height: 400)
+    private func height(of view: some View, width: CGFloat) -> CGFloat {
+        let rect = NSRect(x: 0, y: 0, width: width, height: 400)
         let window = NSWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
         defer { window.close() }
 
-        func height(_ card: LaneOverview.Card) -> CGFloat {
-            let host = NSHostingView(rootView: PersonCard(card: card)
-                .frame(width: rect.width).fixedSize(horizontal: false, vertical: true))
-            host.frame = rect
-            window.contentView = host
-            host.layoutSubtreeIfNeeded()
-            return host.fittingSize.height
-        }
+        let host = NSHostingView(rootView: view.frame(width: width).fixedSize(horizontal: false, vertical: true))
+        host.frame = rect
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        return host.fittingSize.height
+    }
 
+    @Test func workingAgentCardKeepsItsHeight() throws {
         let call = try item(#"{"kind":"toolUse","itemId":"check","toolUseId":"check-fruit","toolName":"Bash","input":{"command":"count pears apples plums cherries peaches apricots grapes figs and berries"}}"#)
         let message = try ask
         let short = try #require(LaneOverview(inputs([message])).cards.first)
         let long = try #require(LaneOverview(inputs([message, call])).cards.first)
-        let shortHeight = height(short)
+        let shortHeight = height(of: PersonCard(card: short), width: 220)
         try #require(shortHeight > 0)
-        #expect(height(long) == shortHeight)
+        #expect(height(of: PersonCard(card: long), width: 220) == shortHeight)
+    }
+
+    private func standingHeight(_ status: LaneOverview.Status, width: CGFloat) -> CGFloat {
+        let card = StatusCard(status: status, buttonBeside: OverviewMetrics(width: width).buttonBeside, button: nil)
+        return height(of: card, width: width)
+    }
+
+    private var longStep: String {
+        String(repeating: "Count the pears and apples in each row of the orchard. ", count: 6)
+    }
+
+    @Test(arguments: [260, 320, 700])
+    func workingStatusKeepsItsHeight(width: Int) throws {
+        var status = LaneOverview(inputs([try ask])).status
+        try #require(status.kind == .working)
+        status.detail = "Thinking."
+        let short = standingHeight(status, width: CGFloat(width))
+        try #require(short > 0)
+        status.detail = longStep
+        #expect(standingHeight(status, width: CGFloat(width)) == short)
+    }
+
+    @Test func doneStatusStillWraps() throws {
+        let reply = try item(#"{"kind":"assistant","itemId":"count","complete":true,"text":"Done. Six pears."}"#)
+        var status = LaneOverview(inputs([try ask, reply], state: .idle)).status
+        try #require(status.kind == .done)
+        let short = standingHeight(status, width: 320)
+        try #require(short > 0)
+        status.detail = longStep
+        #expect(standingHeight(status, width: 320) > short)
+    }
+
+    @Test func narrowHeaderKeepsEachStateOnOneLine() async throws {
+        let hub = MockHub()
+        hub.reply("/lanes/lane-orchard-call", fixture: "lane-session") { lane in
+            lane["id"] = "lane-orchard-call"
+            lane["title"] = "Pear count"
+        }
+        let lane = LaneModel(hub: hub, id: "lane-orchard-call")
+        defer { lane.close() }
+        await lane.load()
+        try #require(lane.view != nil)
+
+        let permission = try action(#"{"actionId":"req-fruit","kind":"permission","toolName":"Bash","toolUseId":"check-fruit","title":"Bash","requestedAt":"2026-11-16T08:20:00.000Z","input":{}}"#)
+        let reply = try item(#"{"kind":"assistant","itemId":"count","complete":true,"text":"Done. Six pears."}"#)
+        let states = [
+            inputs([]), inputs([], state: .waiting, actions: [permission]), inputs([], state: .starting),
+            inputs([], state: .exited), inputs([try ask, reply], state: .idle), inputs([], state: .idle),
+            inputs([], state: .failed),
+        ].map { LaneOverview($0) }
+        #expect(states.map { $0.status.word } == ["Working", "Waits for you", "Starting", "Stopped", "Done", "Idle", "Failed"])
+        for overview in states {
+            let header = LaneHeader(lane: lane, topic: "Orchard harvest planning and fruit deliveries",
+                                    overview: overview, narrow: true, closeLane: {})
+            // The short title fits. Keep the opened date's own row in both measurements.
+            let oneLine = height(of: header.lineLimit(1), width: 320)
+            try #require(oneLine > 0)
+            #expect(height(of: header, width: 320) == oneLine, "\(overview.status.word) wrapped")
+        }
     }
 
     @Test func waitingSaysTheAskInOneLineAndOffersTheChat() throws {
