@@ -318,6 +318,20 @@ struct DecisionExamples: View {
     private static let gap = Tokens.Space.sp4
     @State private var width: CGFloat = 0
 
+    static let notice = "This part needs a newer version of Morndo."
+
+    enum Side: Equatable {
+        case words(String)
+        case notice
+    }
+
+    static func side(_ value: Cockpit.DecisionSide) -> Side {
+        switch value {
+        case .text(let text): .words(text.text)
+        case .unknown: .notice
+        }
+    }
+
     static func sideBySide(width: CGFloat) -> Bool { width >= 2 * 280 + gap }
 
     var body: some View {
@@ -325,27 +339,26 @@ struct DecisionExamples: View {
             ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
                 switch block {
                 case .example(let example):
-                    words(example.text, title: example.title)
+                    words(.words(example.text), title: example.title)
                         .landmark("decision.example.\(index)", label: example.title ?? "Example")
                 case .copy(let copy):
                     CodeBlock(language: nil, text: copy.text, title: copy.title, literal: true)
                         .landmark("decision.example.\(index)", label: copy.title ?? "Text to copy")
                 case .comparison(let pair):
-                    if case .text(let today) = pair.today, case .text(let after) = pair.after {
-                        VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
-                            if let title = pair.title { heading(title) }
-                            let layout = Self.sideBySide(width: width)
-                                ? AnyLayout(HStackLayout(alignment: .top, spacing: Self.gap))
-                                : AnyLayout(VStackLayout(alignment: .leading, spacing: Self.gap))
-                            layout {
-                                words(today.text, title: "Today")
-                                words(after.text, title: "After")
-                            }
+                    VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
+                        if let title = pair.title { heading(title) }
+                        let layout = Self.sideBySide(width: width)
+                            ? AnyLayout(HStackLayout(alignment: .top, spacing: Self.gap))
+                            : AnyLayout(VStackLayout(alignment: .leading, spacing: Self.gap))
+                        layout {
+                            words(Self.side(pair.today), title: "Today")
+                            words(Self.side(pair.after), title: "After")
                         }
-                        .landmark("decision.example.\(index)", label: pair.title ?? "Today and After")
                     }
+                    .landmark("decision.example.\(index)", label: pair.title ?? "Today and After")
                 case .unknown:
-                    EmptyView()
+                    unavailable
+                        .landmark("decision.example.\(index)", label: Self.notice)
                 }
             }
         }
@@ -359,12 +372,22 @@ struct DecisionExamples: View {
             .accessibilityAddTraits(.isHeader)
     }
 
-    private func words(_ text: String, title: String?) -> some View {
+    private var unavailable: some View {
+        Text(verbatim: Self.notice).style(Styles.meta)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func words(_ content: Side, title: String?) -> some View {
         VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
             if let title { heading(title) }
-            Text(verbatim: text).style(Styles.prose)
-                .lineBox(size: Tokens.FontSize.fsLg, multiple: Tokens.LineHeight.lhRead)
-                .fixedSize(horizontal: false, vertical: true)
+            switch content {
+            case .words(let text):
+                Text(verbatim: text).style(Styles.prose)
+                    .lineBox(size: Tokens.FontSize.fsLg, multiple: Tokens.LineHeight.lhRead)
+                    .fixedSize(horizontal: false, vertical: true)
+            case .notice:
+                unavailable
+            }
         }
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .padding(Tokens.Space.sp4)
