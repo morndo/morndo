@@ -34,9 +34,10 @@ import Testing
             DecisionPicture.sheetSize(width: w, height: h, window: window, chrome: chrome)
         }
         #expect(size(80, 60) == CGSize(width: 480, height: 320))
-        let wide = size(3000, 1700)
-        #expect(wide.width == window.width - 80)
-        #expect(wide.height == min(window.height - 80, ceil((wide.width - chrome.width) * 1700 / 3000) + chrome.height))
+        #expect(size(600, 400) == CGSize(width: 648, height: 520))
+        // The narrow window limits the width. The wider one limits the height.
+        let wide = window.width == 900 ? CGSize(width: 820, height: 558) : CGSize(width: 1213, height: 780)
+        #expect(size(3000, 1700) == wide)
         let tall = size(1200, 4000)
         #expect(tall.height == window.height - 80)
         #expect(tall.width == 480)

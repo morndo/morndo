@@ -4,7 +4,7 @@ import SwiftUI
 @MainActor @Observable
 final class DecisionPictureLoad {
     private(set) var image: CGImage?
-    @ObservationIgnored private var data: Data?
+    @ObservationIgnored private(set) var data: Data?
     @ObservationIgnored private var decodedPixels = 0
     var failed = false
     var large = false
@@ -46,7 +46,7 @@ final class DecisionPictureLoad {
         }
     }
 
-    private func decode(_ bytes: Data, width: Int, height: Int, pixels: Int) async {
+    func decode(_ bytes: Data, width: Int, height: Int, pixels: Int) async {
         guard !Task.isCancelled else { return }
         let task = Task.detached(priority: .userInitiated) {
             Self.thumbnail(bytes, width: width, height: height, pixels: pixels)
@@ -105,6 +105,12 @@ struct DecisionPicture: View {
     @State private var attempt = 0
     @State private var column: CGFloat = 0
     @FocusState private var focused: Bool
+    @State private var parentSize: CGSize = .zero
+
+    private func showLarge() {
+        parentSize = NSApp.keyWindow?.frame.size ?? .zero
+        model.open()
+    }
 
     init(_ item: some Illustrated, label: String?, number: Int, hub: any Hub, decision: Cockpit.DecisionId) {
         self.item = item
@@ -116,6 +122,15 @@ struct DecisionPicture: View {
 
     nonisolated static func valid(_ width: Int, _ height: Int) -> Bool {
         (1...8192).contains(width) && (1...8192).contains(height) && width * height <= 16_000_000
+    }
+
+    nonisolated static func sheetSize(width: Int, height: Int, window: CGSize, chrome: CGSize) -> CGSize {
+        let limit = CGSize(width: max(480, window.width - 80), height: max(320, window.height - 80))
+        let w = CGFloat(width)
+        let h = CGFloat(height)
+        let ratio = max(0, min(1, (limit.width - chrome.width) / w, (limit.height - chrome.height) / h))
+        return CGSize(width: min(limit.width, max(480, ceil(w * ratio) + chrome.width)),
+                      height: min(limit.height, max(320, ceil(h * ratio) + chrome.height)))
     }
 
     nonisolated static func size(width: Int, height: Int, column: CGFloat) -> CGSize {
@@ -143,13 +158,13 @@ struct DecisionPicture: View {
                 if model.failed {
                     unavailable
                 } else if let image = model.image {
-                    Button { model.open() } label: {
+                    Button { showLarge() } label: {
                         Image(decorative: image, scale: scale).resizable()
                             .frame(width: box.width, height: box.height)
                     }
                     .buttonStyle(.plain)
                     .focused($focused)
-                    .onKeyPress(.return) { model.open(); return .handled }
+                    .onKeyPress(.return) { showLarge(); return .handled }
                     .accessibilityLabel(Text(verbatim: title))
                     .accessibilityAddTraits(.isImage)
                 } else {
@@ -176,7 +191,9 @@ struct DecisionPicture: View {
             await model.grow(width: width, height: height, pixels: pixels)
         }
         .sheet(isPresented: $load.large, onDismiss: { focused = true }) {
-            DecisionLargePicture(hub: hub, path: path, width: width, height: height, alt: title, caption: item.caption)
+            if let bytes = model.data {
+                DecisionLargePicture(bytes: bytes, window: parentSize, width: width, height: height, alt: title, caption: item.caption)
+            }
         }
     }
 
@@ -190,8 +207,8 @@ struct DecisionPicture: View {
 }
 
 private struct DecisionLargePicture: View {
-    let hub: any Hub
-    let path: String
+    let bytes: Data
+    let window: CGSize
     let width: Int
     let height: Int
     let alt: String
@@ -200,38 +217,51 @@ private struct DecisionLargePicture: View {
     @Environment(\.displayScale) private var scale
     @State private var model = DecisionPictureLoad()
     @State private var full = false
+    @State private var footerHeight: CGFloat = 0
     @State private var attempt = 0
 
     var body: some View {
-        VStack(spacing: Tokens.Space.sp4) {
+        let gap = Tokens.Space.sp4
+        let chrome = CGSize(width: 2 * gap, height: 3 * gap + footerHeight)
+        let sheet = DecisionPicture.sheetSize(width: width, height: height, window: window, chrome: chrome)
+        let action = Text(verbatim: full ? "Fit to window" : "Show full size")
+        VStack(spacing: gap) {
             GeometryReader { area in
                 let ratio = full ? 1 : min(1, area.size.width / CGFloat(width), area.size.height / CGFloat(height))
                 let size = CGSize(width: CGFloat(width) * ratio, height: CGFloat(height) * ratio)
                 ScrollView(full ? [.horizontal, .vertical] : []) {
-                    if let image = model.image {
-                        Button { full.toggle() } label: {
-                            Image(decorative: image, scale: scale).resizable().frame(width: size.width, height: size.height)
+                    VStack(spacing: gap) {
+                        if let image = model.image {
+                            Button { full.toggle() } label: {
+                                Image(decorative: image, scale: scale).resizable().frame(width: size.width, height: size.height)
+                            }
+                            .buttonStyle(.plain)
+                            .help(action)
+                            .accessibilityHint(action)
+                            .accessibilityLabel(Text(verbatim: alt))
+                            .accessibilityAddTraits(.isImage)
+                        } else if model.failed {
+                            Text(verbatim: alt).style(Styles.prose)
+                            Text("Picture not available").style(Styles.itemTitle)
+                            Button("Try again") { model.reset(); attempt += 1 }.buttonStyle(LinkButtonStyle())
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(Text(verbatim: alt))
-                        .accessibilityAddTraits(.isImage)
-                    } else if model.failed {
-                        Text(verbatim: alt).style(Styles.prose)
-                        Text("Picture not available").style(Styles.itemTitle)
-                        Button("Try again") { model.reset(); attempt += 1 }.buttonStyle(LinkButtonStyle())
                     }
+                    .frame(minWidth: area.size.width, minHeight: area.size.height, alignment: .center)
                 }
                 .frame(width: area.size.width, height: area.size.height)
                 .task(id: "\(attempt)-\(size)") {
                     guard size.width > 0, size.height > 0 else { return }
-                    await model.load(hub: hub, path: path, width: width, height: height, pixels: Int(ceil(max(size.width, size.height) * scale)))
+                    await model.decode(bytes, width: width, height: height, pixels: Int(ceil(max(size.width, size.height) * scale)))
                 }
             }
-            Text(verbatim: caption).style(Styles.prose)
-            Button("Close") { dismiss() }.buttonStyle(PillButtonStyle(kind: .quiet)).keyboardShortcut(.cancelAction)
+            VStack(spacing: gap) {
+                Text(verbatim: caption).style(Styles.prose).fixedSize(horizontal: false, vertical: true)
+                Button("Close") { dismiss() }.buttonStyle(PillButtonStyle(kind: .quiet)).keyboardShortcut(.cancelAction)
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { footerHeight = $0 }
         }
-        .padding(Tokens.Space.sp4)
-        .frame(minWidth: Tokens.Size.wRead, minHeight: 420)
+        .padding(gap)
+        .frame(width: sheet.width, height: sheet.height)
         .onDisappear { model.reset() }
         .landmark("decision.picture.large", label: alt)
     }
