@@ -2,7 +2,8 @@ import { safeZone, utcAtLocal, zonedClock } from "@morndo/domain";
 import type { WrittenBrief } from "@morndo/cockpit-api";
 import type { Store } from "../adapters/store.ts";
 import type { DeliverText } from "./board-inbox.ts";
-import { checkBriefCopy, type BriefCopy } from "./brief-copy.ts";
+import { briefFactLine, checkBriefCopy, type BriefCopy } from "./brief-copy.ts";
+import { briefHour as hourMinute, briefSince } from "./brief-time.ts";
 
 const MINUTE = 60_000;
 const LEAD = 10 * MINUTE;
@@ -10,10 +11,6 @@ const KEEP = 30 * 24 * 60 * MINUTE;
 const SETTING = "brief.schedule";
 const HOURS = [[8], [8, 18], [8, 13, 18]];
 const pad = (n: number) => String(n).padStart(2, "0");
-const hourMinute = (at: number, zone: string) => {
-  const local = zonedClock(at, zone);
-  return `${pad(local.hour)}:${pad(local.minute)}`;
-};
 type Slot = { slot: string; due_at: number };
 type Edition = Slot & {
   asked_at: number | null; filed_at: number | null; updated_at: number | null;
@@ -98,12 +95,29 @@ export class ScheduledBriefs {
 
   #coverage(slot: Slot, now: number): number {
     const row = this.#o.store.db.prepare(
-      "SELECT MAX(covered_at) AS at FROM brief_editions WHERE due_at < ? AND published_at IS NOT NULL",
+      "SELECT MAX(covered_at) AS at FROM brief_editions WHERE due_at < ? AND sealed_text IS NOT NULL",
     ).get(slot.due_at) as { at: number | null };
     if (row.at !== null) return row.at;
     const earlier = slots(slot.due_at, safeZone(this.#o.zone()), this.#o.count(), 1)
       .filter(s => s.due_at < slot.due_at).at(-1);
     return earlier?.due_at ?? now - 24 * 60 * MINUTE;
+  }
+
+  #quietSince(slot: Slot, coverage: number, zone: string): string {
+    const earlier = this.#o.store.db.prepare(
+      "SELECT due_at FROM brief_editions WHERE due_at < ? AND sealed_text IS NOT NULL ORDER BY due_at DESC LIMIT 1",
+    ).get(slot.due_at) as { due_at: number } | undefined;
+    return earlier ? briefSince(earlier.due_at, slot.due_at, zone) : hourMinute(coverage, zone);
+  }
+
+  #filingWindow(now: number): { slot: Slot; cutoff: number } | null {
+    const near = this.#near(now);
+    const at = near.findIndex(slot => slot.due_at > now);
+    if (at < 0) return null;
+    const next = near[at]!;
+    const index = next.due_at - LEAD <= now ? at : at - 1;
+    const slot = near[index], after = near[index + 1];
+    return slot && after ? { slot, cutoff: after.due_at - LEAD } : null;
   }
 
   async tick(): Promise<void> {
@@ -127,41 +141,43 @@ export class ScheduledBriefs {
         this.#o.store.saveSetting(SETTING, { ...prior, checked: Math.max(now, prior.checked), zone, count });
         boundary ||= zone !== prior.zone || count !== prior.count;
       }
-      const upcoming = this.#near(now).filter(s => s.due_at > now);
-      const slot = upcoming[0];
-      if (!slot || now < slot.due_at - LEAD) return null;
-      this.#ensure(slot);
-      const row = this.#row(slot.slot)!;
-      if (row.sealed_text !== null || row.quiet) return null;
-      const retry = row.asked_at !== null;
-      if (retry && this.#retryAt(row, prior) > now) return null;
+      const window = this.#filingWindow(now);
+      if (!window) return null;
+      const { slot, cutoff } = window;
+      const row = this.#row(slot.slot);
+      if (row?.sealed_text || row?.quiet) return null;
+      const retryAt = row?.asked_at == null ? -Infinity : this.#retryAt(row, prior);
+      if (retryAt === Infinity) return null;
       const since = this.#coverage(slot, now);
-      if (!retry && this.#o.facts(since, now).length === 0) {
-        const copy: BriefCopy = { lede: `Nothing new since ${hourMinute(since, zone)}.`, blocks: [] };
+      if (this.#o.facts(since, now).length === 0) {
+        if (now < slot.due_at) return null;
+        this.#ensure(slot);
+        const copy: BriefCopy = { lede: `Nothing new since ${this.#quietSince(slot, since, zone)}.`, blocks: [] };
         this.#o.store.db.prepare("UPDATE brief_editions SET quiet = 1, sealed_text = ?, covered_at = ? WHERE slot = ?")
           .run(this.#o.store.seals.seal(JSON.stringify({ copy }), context(slot.slot)), now, slot.slot);
         return null;
       }
+      if (retryAt > now) return null;
+      this.#ensure(slot);
       this.#o.store.db.prepare("UPDATE brief_editions SET asked_at = ? WHERE slot = ?").run(now, slot.slot);
       const due = slot.slot.slice(-5);
-      const cutoff = upcoming[1]!.due_at - LEAD;
       const tomorrow = zonedStamp(cutoff, zone).slice(0, 10) !== zonedStamp(slot.due_at, zone).slice(0, 10);
       const until = `${tomorrow ? "tomorrow " : ""}${hourMinute(cutoff, zone)}`;
       return {
-        slot,
+        slot, cutoff,
         delivery: {
           id: `brief:${slot.slot}`, lane: this.#o.lane, ttlMs: cutoff - now,
-          text: `[brief-timer] The ${due} brief is due. Facts: morndo-board brief facts. File it by ${due}: morndo-board brief file <file>. It counts until ${until}.`,
+          text: `[brief-timer] The ${due} brief is due. Facts: morndo-board brief facts. File it ${now < slot.due_at ? `by ${due}` : "now"}: morndo-board brief file <file>. It counts until ${until}.`,
         },
       };
     }, "immediate");
     if (boundary) this.#o.publish("brief.changed");
     this.#publishDue(now);
-    if (!request || await this.#o.send(request.delivery)) return;
+    if (!request || this.#o.now() >= request.cutoff || await this.#o.send(request.delivery)) return;
     // A restart after the claim or an uncertain result cannot reopen the slot.
     // Only a confirmed non-send grants a new attempt on the same delivery id.
     const plan = this.#schedule();
-    if (plan?.since === prior.since && this.#o.now() < request.slot.due_at
+    if (plan?.since === prior.since && this.#o.now() < request.cutoff
       && this.#row(request.slot.slot)?.asked_at === now) {
       this.#o.store.saveSetting(SETTING, { ...plan, refused: { slot: request.slot.slot, at: now } });
     }
@@ -186,10 +202,12 @@ export class ScheduledBriefs {
     const now = this.#o.now();
     const next = this.#near(now).find(s => s.due_at > now);
     if (!next) return null;
-    if (next.due_at - LEAD > now) return next.due_at - LEAD;
-    const plan = this.#schedule(), row = this.#row(next.slot);
-    const retry = plan && row && row.sealed_text === null ? this.#retryAt(row, plan) : Infinity;
-    return retry > now ? Math.min(next.due_at, retry) : next.due_at;
+    const boundary = next.due_at - LEAD > now ? next.due_at - LEAD : next.due_at;
+    const plan = this.#schedule(), window = this.#filingWindow(now);
+    const row = window && this.#row(window.slot.slot);
+    if (!plan || !window || row?.sealed_text) return boundary;
+    const check = !row || row.asked_at === null ? now + MINUTE : this.#retryAt(row, plan);
+    return check > now && check < window.cutoff ? Math.min(check, boundary) : boundary;
   }
 
   next(): string | null {
@@ -198,17 +216,10 @@ export class ScheduledBriefs {
     return next ? zonedStamp(next.due_at, safeZone(this.#o.zone())) : null;
   }
 
-  #filingSlot(now: number): Slot | undefined {
-    const near = this.#near(now);
-    const next = near.find(s => s.due_at > now);
-    if (next && next.due_at - LEAD <= now) return next;
-    return near.filter(s => s.due_at <= now).at(-1);
-  }
-
   facts() {
     const now = this.#o.now();
     const near = this.#near(now);
-    const filing = this.#filingSlot(now);
+    const filing = this.#filingWindow(now)?.slot;
     const slot = filing ?? near.find(s => s.due_at > now);
     const since = slot ? this.#coverage(slot, now) : now - 24 * 60 * MINUTE;
     const facts = this.#o.facts(since, now).sort((a, b) => a.rank - b.rank);
@@ -216,16 +227,13 @@ export class ScheduledBriefs {
       this.#ensure(filing);
       this.#o.store.db.prepare("UPDATE brief_editions SET facts_at = ? WHERE slot = ?").run(now, filing.slot);
     }
-    const lines = facts.slice(0, 24).map(({ text, link }) => {
-      const label = text.replace(/[\r\n]+/g, " ").replace(/[\][<>\\]/g, " ").trim();
-      return `- [${label}](${link})`;
-    });
+    const lines = facts.slice(0, 24).map(({ text, link }) => briefFactLine(text, link));
     return { since: zonedStamp(since, safeZone(this.#o.zone())), slot: slot?.slot ?? null, next: this.next(), lines, more: Math.max(0, facts.length - lines.length) };
   }
 
   file(raw: string) {
     const now = this.#o.now(), zone = safeZone(this.#o.zone());
-    const slot = this.#filingSlot(now);
+    const slot = this.#filingWindow(now)?.slot;
     if (!slot) {
       const near = this.#near(now);
       const next = near.find(s => s.due_at > now);
@@ -277,11 +285,12 @@ export class ScheduledBriefs {
   }
 
   current(): WrittenBrief | null {
-    if (!this.#schedule()) return null;
+    const plan = this.#schedule();
+    if (!plan) return null;
     const now = this.#o.now();
     const slot = this.#near(now).filter(s => s.due_at <= now).at(-1)
-      ?? (this.#o.store.db.prepare("SELECT slot, due_at FROM brief_editions WHERE due_at <= ? ORDER BY due_at DESC LIMIT 1")
-        .get(now) as Slot | undefined);
+      ?? (this.#o.store.db.prepare("SELECT slot, due_at FROM brief_editions WHERE due_at BETWEEN ? AND ? ORDER BY due_at DESC LIMIT 1")
+        .get(plan.since, now) as Slot | undefined);
     return slot ? this.#view(slot) : null;
   }
 

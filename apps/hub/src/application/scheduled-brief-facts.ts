@@ -1,4 +1,4 @@
-import { zonedClock } from "@morndo/domain";
+import { factTime } from "./brief-time.ts";
 import { briefView, type BriefFacts } from "./cockpit-views/brief.ts";
 import { decisionIdOf, type LaterFor } from "./cockpit-views/decisions.ts";
 import type { EscalationView } from "./escalation-service.ts";
@@ -10,10 +10,6 @@ export function scheduledFacts(
 ): BriefFact[] {
   const view = briefView(asks, now, office, later);
   const rows: BriefFact[] = [];
-  const time = (at: number) => {
-    const { hour, minute } = zonedClock(at, zone);
-    return `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
-  };
   const link = (kind: string, id: string, topic?: string) => {
     const module = topic ? moduleOf(topic) : undefined;
     return `morndo://${module ? module + "/" : ""}${kind}/${id}`;
@@ -24,8 +20,8 @@ export function scheduledFacts(
     const title = ask.shortTitle ?? ask.title;
     const until = later(ask);
     if (ask.status === "open" && (ask.answerable === null || ask.answerable === "on_screen")) {
-      const due = ask.deadline === null ? "" : `, due ${time(ask.deadline)}`;
-      rows.push({ rank: 0, text: until === null ? `Open: ${title}${due}` : `Put off until ${time(until)}: ${title}${due}`, link: target });
+      const due = ask.deadline === null ? "" : `, due ${factTime(ask.deadline, now, zone)}`;
+      rows.push({ rank: 0, text: until === null ? `Open: ${title}${due}` : `Put off until ${factTime(until, now, zone)}: ${title}${due}`, link: target });
     }
     const answered = ask.decision?.at;
     if (answered != null && answered > since && answered <= now) {
