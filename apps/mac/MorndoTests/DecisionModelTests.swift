@@ -10,6 +10,23 @@ import Testing
         #expect(!DecisionPictureLoad.needsDecode(previous: 700, requested: 320))
     }
 
+    @Test func growingUsesTheOriginalPictureWithoutAnotherRead() async throws {
+        let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 700, pixelsHigh: 350,
+            bitsPerSample: 8, samplesPerPixel: 3, hasAlpha: false, isPlanar: false, colorSpaceName: .deviceRGB,
+            bytesPerRow: 0, bitsPerPixel: 0))
+        let hub = MockHub.gtm()
+        let path = "/decisions/d1/pictures/sample"
+        hub.bytes(path, try #require(bitmap.representation(using: .png, properties: [:])))
+        let model = DecisionPictureLoad()
+        await model.load(hub: hub, path: path, width: 700, height: 350, pixels: 320)
+        #expect(model.image?.width == 320)
+        await model.grow(width: 700, height: 350, pixels: 352)
+        #expect(model.image?.width == 320)
+        await model.grow(width: 700, height: 350, pixels: 700)
+        #expect(model.image?.width == 700)
+        #expect(hub.reads == [path])
+    }
+
     @Test(arguments: [CGSize(width: 900, height: 760), CGSize(width: 1360, height: 860)])
     func largePicturesUseTheParentWindow(window: CGSize) {
         let chrome = CGSize(width: 48, height: 120)

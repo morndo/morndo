@@ -5,6 +5,7 @@ import SwiftUI
 final class DecisionPictureLoad {
     private(set) var image: CGImage?
     @ObservationIgnored private var data: Data?
+    @ObservationIgnored private var decodedPixels = 0
     var failed = false
     var large = false
 
@@ -12,12 +13,22 @@ final class DecisionPictureLoad {
 
     func reset() {
         data = nil
+        decodedPixels = 0
         image = nil
         failed = false
         large = false
     }
 
     func close() { large = false }
+
+    nonisolated static func needsDecode(previous: Int, requested: Int) -> Bool {
+        requested > previous + previous / 10
+    }
+
+    func grow(width: Int, height: Int, pixels: Int) async {
+        guard let data, Self.needsDecode(previous: decodedPixels, requested: min(pixels, max(width, height))) else { return }
+        await decode(data, width: width, height: height, pixels: pixels)
+    }
 
     func load(hub: any Hub, path: String, width: Int, height: Int, pixels: Int) async {
         failed = false
@@ -29,17 +40,25 @@ final class DecisionPictureLoad {
             } else {
                 bytes = try await hub.get(path)
             }
-            try Task.checkCancellation()
-            let decode = Task.detached(priority: .userInitiated) {
-                Self.thumbnail(bytes, width: width, height: height, pixels: pixels)
-            }
-            let result = await withTaskCancellationHandler { await decode.value } onCancel: { decode.cancel() }
-            try Task.checkCancellation()
-            image = result
-            failed = result == nil
-            data = result == nil ? nil : bytes
+            await decode(bytes, width: width, height: height, pixels: pixels)
         } catch {
             if !Task.isCancelled { failed = true; image = nil }
+        }
+    }
+
+    private func decode(_ bytes: Data, width: Int, height: Int, pixels: Int) async {
+        guard !Task.isCancelled else { return }
+        let task = Task.detached(priority: .userInitiated) {
+            Self.thumbnail(bytes, width: width, height: height, pixels: pixels)
+        }
+        let result = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+        guard !Task.isCancelled else { return }
+        if let result {
+            data = bytes
+            image = result
+            decodedPixels = max(result.width, result.height)
+        } else if image == nil {
+            failed = true
         }
     }
 
@@ -117,6 +136,7 @@ struct DecisionPicture: View {
     var body: some View {
         @Bindable var load = model
         let box = Self.size(width: width, height: height, column: column)
+        let pixels = Int(ceil(max(box.width, box.height) * scale))
         VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
             if let label { Text(verbatim: label).style(Styles.itemTitle).accessibilityAddTraits(.isHeader) }
             Group {
@@ -149,7 +169,11 @@ struct DecisionPicture: View {
             guard column > 0 else { return }
             // The id is a single path component supplied by the hub.
             guard item.id.wholeMatch(of: /[A-Za-z0-9_-]+(?:\.(?:jpg|png))?/) != nil else { model.failed = true; return }
-            await model.load(hub: hub, path: path, width: width, height: height, pixels: Int(ceil(max(box.width, box.height) * scale)))
+            await model.load(hub: hub, path: path, width: width, height: height, pixels: pixels)
+        }
+        // Keep the first request alive through a resize, then catch up from memory.
+        .task(id: model.image == nil ? nil : pixels) {
+            await model.grow(width: width, height: height, pixels: pixels)
         }
         .sheet(isPresented: $load.large, onDismiss: { focused = true }) {
             DecisionLargePicture(hub: hub, path: path, width: width, height: height, alt: title, caption: item.caption)
