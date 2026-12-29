@@ -7,6 +7,7 @@ import type { ThreadView } from "@morndo/cockpit-api";
 import { redactSessionFrame } from "../src/adapters/view-redact.ts";
 import { machineTagsOf } from "../src/config.ts";
 import { ObservationService } from "../src/application/observation-service.ts";
+import { ManagerChat } from "../src/application/manager-chat.ts";
 import { ManagerQueue } from "../src/application/manager-queue.ts";
 import { pruneOnce } from "../src/application/retention.ts";
 import { SendInDoubt, type Deliveries, type SendOutcome } from "../src/application/ports.ts";
@@ -36,6 +37,7 @@ function conversation(files?: NonNullable<ConstructorParameters<typeof Observati
   let unavailable = false;
   let nextRead: Promise<void> | undefined;
   let sessionId = "orchard-session";
+  let knownSession = true;
   return {
     reads: () => reads,
     sizes: () => sizes,
@@ -44,6 +46,7 @@ function conversation(files?: NonNullable<ConstructorParameters<typeof Observati
     blockNextRead: (gate: Promise<void>) => { nextRead = gate; },
     rebuild() { bytes = Buffer.alloc(0); },
     newSession() { bytes = Buffer.alloc(0); sessionId = "spruce-session"; },
+    forgetSession() { knownSession = false; },
     add(type: "user" | "assistant", words: string, extra: Record<string, unknown> = {}) {
       const content = type === "assistant" ? [{ type: "text", text: words }] : words;
       const line = { uuid: `line-${++count}`, type, timestamp: new Date(clock() + count).toISOString(), message: { content }, ...extra };
@@ -56,7 +59,7 @@ function conversation(files?: NonNullable<ConstructorParameters<typeof Observati
         captureMany: async () => new Map([[pane, "❯ "]]),
       }, 60_000, now, {
         machineTags, ...(files ? { files } : {}),
-        sessions: { byPane: async () => new Map([[pane, { sessionId, name: null, pane, cwd: "/example/orchard", version: null, pid: 24, status: null }]]) },
+        sessions: { byPane: async () => knownSession ? new Map([[pane, { sessionId, name: null, pane, cwd: "/example/orchard", version: null, pid: 24, status: null }]]) : new Map() },
         transcripts: {
           size: async () => { sizes++; return bytes.length; },
           read: async (_id, offset, max) => {
@@ -502,4 +505,89 @@ it("failed backfill is retried only after the cooldown", async () => {
   log.failReads(false);
   expect((await thread(who)).messages[0]?.text).toBe("The orchard is ready.");
   expect(log.reads()).toBeGreaterThan(before + 1);
+});
+
+it("a restarting Manager window still serves both threads' send outcomes", async () => {
+  let now = clock();
+  const log = conversation();
+  log.add("assistant", "The orchard is ready.");
+  const observation = log.observe(new Set(), () => now);
+  const who = await start(observation, async words => {
+    if (words.startsWith("Spruce")) return { problem: "draft_present", typedAt: now };
+    if (words.startsWith("Forge")) throw new SendInDoubt(null, "No answer from the window.");
+    return { problem: null, typedAt: now };
+  }, { now: () => now });
+  log.forgetSession();
+  now += 11_000;
+  await observation.poll();
+  await send(who, "orchard-wait", "Orchard is waiting.");
+  await send(who, "spruce-failed", "Spruce needs a reply.");
+  await send(who, "forge-uncertain", "Forge is ready.");
+  for (const id of ["manager", "general"]) {
+    expect((await thread(who, id)).messages).toMatchObject([
+      { text: "Orchard is waiting.", delivery: { state: "waiting" } },
+      { text: "Spruce needs a reply.", delivery: { state: "failed", reason: "There is a draft in the Manager’s window." } },
+      { text: "Forge is ready.", delivery: { state: "uncertain" } },
+    ]);
+  }
+});
+
+it("checks actual send text for slash commands after stripping a mark, including retries", async () => {
+  let typed = 0;
+  const who = await start(conversation().observe(), async () => {
+    typed++;
+    return { problem: null, typedAt: clock() };
+  });
+  const marked = `⟨m:${"1".repeat(32)}⟩/clear`;
+  const denied = await send(who, "orchard-marked-command", marked);
+  expect(denied).toMatchObject({ status: 400, body: { detail: "Commands that start with / work only in the Manager's own window." } });
+
+  const row = { id: "m112", receipt: "2".repeat(32), endpoint: "orchard-endpoint", request: "old-send",
+    at: clock(), attemptedAt: clock(), text: marked, uploads: [],
+    delivery: { state: "failed", at: null, reason: "It could not be sent.", echoId: null } };
+  const key = `manager.chat.message.${row.id}`;
+  const store = who.hub.store;
+  store.saveSetting(key, store.seals.seal(JSON.stringify(row), { table: "settings", row: key, column: "value" }));
+  const retry = await readCockpit(who.hub, "/api/cockpit/actions", who.cookie, {
+    method: "POST",
+    headers: { origin: ORIGIN, "content-type": "application/json", "idempotency-key": "orchard-retry-marked-command" },
+    body: JSON.stringify({ type: "message.send", threadId: "manager", text: "A harmless replacement.", retryMessageId: row.id }),
+  });
+  expect(retry).toMatchObject({ status: 400, body: { detail: "Commands that start with / work only in the Manager's own window." } });
+  expect(typed).toBe(0);
+});
+
+it("session echoes carry a verified receipt and settle each equal send by relay id", async () => {
+  const who = await start();
+  const caller = who.hub.access.authenticate(who.cookie)!;
+  const sent: string[] = [];
+  let now = clock();
+  const chat = new ManagerChat({
+    store: who.hub.store, queue: null, now: () => now, changed: () => {}, attachmentURL: id => id,
+    sendToManager: async (_caller, _text, _request, _uploads, receipt) => { sent.push(receipt); return { ok: true, at: clock() }; },
+  });
+  try {
+    const command = { type: "message.send", threadId: "manager", text: "Check the gate." } as const;
+    await chat.send(caller, command, "orchard-first");
+    now++;
+    await chat.send(caller, command, "orchard-second");
+    const echo = (id: string, receipt: string) => ({
+      kind: "user", itemId: id, by: "owner", parentToolUseId: null, text: `Check the gate. ⟨m:${receipt}⟩`,
+    });
+    const first = echo("orchard-echo", sent[0]!);
+    const second = echo("spruce-echo", sent[1]!);
+    // The second echo goes out first, before the next thread read.
+    const shaped = redactSessionFrame({ method: "session.event", params: { event: { type: "item.completed", item: second } } },
+      item => chat.relayReceipt(item));
+    expect(shaped).toMatchObject({ params: { event: { item: { text: "Check the gate.", managerReceiptTag: sent[1] } } } });
+    expect(chat.view("manager", [], "", null, true, 50, true).messages.map(row => row.delivery?.echoId)).toEqual([null, "spruce-echo"]);
+    chat.observeSession({ id: first.itemId, at: clock(), role: "principal", by: "owner", text: first.text });
+    expect(chat.view("manager", [], "", null, true, 50, true).messages.map(row => row.delivery?.echoId)).toEqual(["orchard-echo", "spruce-echo"]);
+    const snapshot = redactSessionFrame({ result: { mode: "snapshot", snapshot: { items: [
+      first, { ...second, itemId: "wrong-echo", managerReceiptTag: sent[1] },
+    ] } } }, item => chat.relayReceipt(item)) as { result: { snapshot: { items: Record<string, unknown>[] } } };
+    expect(snapshot.result.snapshot.items[0]?.managerReceiptTag).toBe(sent[0]);
+    expect(snapshot.result.snapshot.items[1]).not.toHaveProperty("managerReceiptTag");
+    expect(JSON.stringify(snapshot)).not.toContain("⟨m:");
+  } finally { chat.stop(); }
 });

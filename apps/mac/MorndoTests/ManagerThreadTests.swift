@@ -125,4 +125,132 @@ struct ManagerThreadTests {
         })
         #expect(timeline.map(\.id) == ["old-note", "waiting-orchard", "new-reply"])
     }
+
+    private func page(_ range: ClosedRange<Int>, cursor: String? = nil, withNotes: Bool = false) throws -> [String: Any] {
+        let start = Date(timeIntervalSince1970: 1_767_260_000)
+        let formatter = ISO8601DateFormatter()
+        let rows = try range.map { n in
+            var row = try message("orchard-\(n)", "Gate \(n)")
+            let at = formatter.string(from: start.addingTimeInterval(Double(n)))
+            row["at"] = at
+            if withNotes && n.isMultiple(of: 2) {
+                row["notes"] = [["id": "orchard-note-\(n)", "sender": "Forge", "kind": "peer", "at": at, "text": "The latch is ready."]]
+            }
+            return row
+        }
+        var result = thread(rows)
+        result["nextCursor"] = cursor as Any? ?? NSNull()
+        return result
+    }
+
+    @Test(arguments: [false, true])
+    func reopeningAcrossAGapUsesTheNewPageAndItsCursor(firstHadCursor: Bool) async throws {
+        let hub = MockHub()
+        let chat = ChatModel(hub: hub)
+        hub.scriptGet("/threads/manager", try page(11...60, cursor: firstHadCursor ? "old-page" : nil))
+        chat.open(.manager)
+        await chat.load()
+        chat.open(.manager)
+        hub.scriptGet("/threads/manager", try page(71...120, cursor: "new-page"))
+        await chat.load()
+        #expect(chat.messages.map(\.id.rawValue) == (71...120).map { "orchard-\($0)" })
+        #expect(chat.nextCursor == "new-page")
+        hub.scriptGet("/threads/manager?cursor=new-page", try page(21...70, cursor: "gap-filled"))
+        await chat.loadEarlier()
+        #expect(chat.messages.count == 100)
+        #expect(chat.messages.first?.id.rawValue == "orchard-21")
+        #expect(chat.nextCursor == "gap-filled")
+    }
+
+    @Test func anUnchangedPageKeepsTheOldestCursorAndARefusedCursorStartsAgain() async throws {
+        let hub = MockHub()
+        let chat = ChatModel(hub: hub)
+        hub.scriptGet("/threads/manager", try page(51...100, cursor: "current"))
+        hub.scriptGet("/threads/manager?cursor=current", try page(1...50, cursor: "oldest"))
+        chat.open(.manager)
+        await chat.load()
+        await chat.loadEarlier()
+        await chat.load()
+        #expect(chat.messages.count == 100)
+        #expect(chat.nextCursor == "oldest")
+        hub.fail("/threads/manager?cursor=oldest", HubFailure.http(status: 400, problem: nil))
+        hub.scriptGet("/threads/manager", try page(101...135, cursor: "spruce"))
+        await chat.loadEarlier()
+        #expect(chat.messages.first?.id.rawValue == "orchard-101")
+        #expect(chat.nextCursor == "spruce")
+        #expect(chat.readFailure == nil)
+    }
+
+    @Test func oneSharedNoteKeepsTheOldestPageEvenWhenGroupIdsChange() async throws {
+        let hub = MockHub()
+        let chat = ChatModel(hub: hub)
+        var old = try message("old-group", "1 note between agents", second: 2)
+        old["notes"] = [["id": "shared-note", "sender": "Forge", "kind": "peer",
+                         "at": "2026-01-01T09:41:02.000Z", "text": "The latch is ready."]]
+        var initial = thread([try message("old-orchard", "Check the gate.", second: 1), old])
+        initial["nextCursor"] = "oldest"
+        hub.scriptGet("/threads/manager", initial)
+        chat.open(.manager)
+        await chat.load()
+        var changed = old
+        changed["id"] = "new-group"
+        var next = thread([changed, try message("new-orchard", "The gate is ready.", second: 3)])
+        next["nextCursor"] = "different"
+        hub.scriptGet("/threads/manager", next)
+        await chat.load()
+        #expect(chat.messages.map(\.text) == ["Check the gate.", "1 note between agents", "The gate is ready."])
+        #expect(chat.nextCursor == "oldest")
+    }
+
+    @Test func aDrawReusesOneMergeAndTrimsOnlyNearTheBottom() async throws {
+        let hub = MockHub()
+        let chat = ChatModel(hub: hub)
+        let first = try page(1...50, withNotes: true)
+        hub.scriptGet("/threads/manager", first)
+        chat.open(.manager)
+        await chat.load()
+        chat.setNearBottom(false)
+        for lower in stride(from: 50, through: 950, by: 50) {
+            hub.scriptGet("/threads/manager", try page(lower...(lower + 50), cursor: "before-\(lower)", withNotes: true))
+            await chat.load()
+        }
+        #expect(chat.messages.count == 1_000)
+        #expect(chat.nextCursor == nil)
+        let merges = chat.mergeCount
+        for row in chat.messages { _ = chat.notesOpen(row.id) }
+        _ = chat.shouldFollowNewest(nearBottom: true)
+        #expect(chat.mergeCount == merges)
+        chat.setNearBottom(true)
+        #expect(chat.messages.count <= 500)
+        #expect(chat.messages.last?.id.rawValue == "orchard-1000")
+        #expect(chat.nextCursor == "before-550")
+        #expect(chat.messages.first?.id.rawValue == "orchard-550")
+    }
+
+    @Test func relayFirstAndThreadFirstJoinOnlyTheirOwnEqualSend() throws {
+        func send(_ id: String, tag: String, echo: String? = nil) throws -> Cockpit.Message {
+            var row = try message(id, "Check the gate.")
+            row["delivery"] = ["state": echo == nil ? "waiting" : "arrived", "at": NSNull(), "reason": NSNull(),
+                               "echoId": echo as Any? ?? NSNull(), "receiptTag": tag]
+            return try JSONDecoder().decode(Cockpit.Message.self, from: JSONSerialization.data(withJSONObject: row))
+        }
+        let first = try send("orchard-send", tag: "orchard-receipt")
+        let second = try send("spruce-send", tag: "spruce-receipt")
+        let relayData = Data("""
+            {"kind":"user","by":"owner","itemId":"spruce-echo","text":"Check the gate.","managerReceiptTag":"spruce-receipt"}
+            """.utf8)
+        let relay = try #require(LaneTranscript.Entry(try JSONDecoder().decode(SessionAPI.Item.self, from: relayData)))
+        let other = LaneTranscript.Entry(id: "other-input", kind: .user, text: "Check the gate.", by: "owner")
+        let earlyRelay = LaneModel.withManagerSends([other, relay], messages: [first, second], me: "owner")
+        #expect(earlyRelay.map(\.id) == ["other-input", "spruce-send", "orchard-send"])
+        #expect(earlyRelay[1].managerMessage == nil)
+        let confirmedSecond = try send("spruce-send", tag: "spruce-receipt", echo: "spruce-echo")
+        let confirmedFirst = try send("orchard-send", tag: "orchard-receipt", echo: "orchard-echo")
+        let threadFirst = LaneModel.withManagerSends([other, relay], messages: [confirmedFirst, confirmedSecond], me: "owner")
+        #expect(threadFirst.map(\.id) == ["other-input", "spruce-send"])
+        #expect(threadFirst.last?.managerMessage?.delivery?.echoId == "spruce-echo")
+        let firstRelay = LaneTranscript.Entry(id: "orchard-echo", kind: .user, text: "Check the gate.", by: "owner")
+        let both = LaneModel.withManagerSends([other, relay, firstRelay], messages: [confirmedFirst, confirmedSecond], me: "owner")
+        #expect(both.map(\.id) == ["other-input", "spruce-send", "orchard-send"])
+    }
 }
