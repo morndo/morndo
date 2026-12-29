@@ -59,10 +59,11 @@ function orderedOpen(asks: readonly EscalationView[], later: LaterFor): Escalati
 }
 
 function openCard(ask: EscalationView, until: number | null) {
+  const hasOptions = ask.answerBy === "tap" && ask.options.length > 0;
   return {
     need: ask.need === "time" ? "task" as const : "decision" as const,
     laterUntil: until === null ? null : stamp(until),
-    doneLabel: ask.need === "time" && ask.answerBy !== "screen" ? (ask.doneLabel ?? "Done") : null,
+    doneLabel: ask.need === "time" && ask.answerBy !== "screen" && !hasOptions ? (ask.doneLabel ?? "Done") : null,
     id: decisionIdOf(ask),
     title: ask.shortTitle ?? ask.title,
     topicName: ask.project ?? ask.asker.name,
