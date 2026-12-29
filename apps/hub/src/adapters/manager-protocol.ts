@@ -51,6 +51,10 @@ export const tapLine = (id: string, o: ButtonOption) => `[tap ${id}] ${o.key} ($
 export const untapLine = (id: string, choice: { kind: "option"; key: string; label: string } | { kind: "words" }) =>
   `[untap ${id}] The answer "${choice.kind === "option" ? `${choice.key} (${choice.label})` : "your owner's words"}" is taken back. Do not act on it; the question is open again. If you already acted on it, say so now.`;
 
+// The ids whose [untap] line a message carries. Line by line: a busy asker may record several waiting lines as one.
+export const parseUntaps = (text: string): string[] =>
+  text.split("\n").flatMap(line => /^\[untap\s+([A-Za-z0-9_-]{1,32})\]/.exec(line.trim())?.[1] ?? []);
+
 // The principal's answer in words to a list item: the manager files items by id, so the id leads.
 export const wordsLine = (id: string, text: string) => `About ${id}: ${text.trim()}`;
 

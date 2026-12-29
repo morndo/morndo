@@ -147,6 +147,9 @@ export function askVersion(a: Pick<Ask, "askedAt" | "messageId" | "title" | "con
 export const askIdentity = (a: { messageId: string | null; askedAt: number; takeBacks?: number | undefined }) =>
   `${a.messageId ?? `t${a.askedAt}`}${a.takeBacks ? `+u${a.takeBacks}` : ""}`;
 
+// E15: what the open question says when the line telling the asker of a take-back was given up.
+export const TAKE_BACK_NOT_TOLD = "The asker was not told that you took your answer back. Tell them yourself.";
+
 export type TakeBackRefusal = "unknown" | "acted" | "no_answer" | "not_reversible" | "uncertain" | "cant_check";
 
 // E15: why an answer can't be taken back, or null if it can. Only an answer this hub sent to the manager, still on its

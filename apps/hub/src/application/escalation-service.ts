@@ -5,14 +5,14 @@
 // adapters, read through Observation; nothing is decided from them, O4).
 import { createHash } from "node:crypto";
 import {
-  DEFAULT_POLICY, Escalations, TAP_TTL_MS, WORKER_ASK_GRACE_MS, answered, askFromBrief, askIdentity, askVersion, decidedChoice, endpointId, escalationId, mayCommand, refusal, sameDecision, sessionId, takeBackRefusal, viaFor,
+  DEFAULT_POLICY, Escalations, TAP_TTL_MS, WORKER_ASK_GRACE_MS, answered, askFromBrief, TAKE_BACK_NOT_TOLD, askIdentity, askVersion, decidedChoice, endpointId, escalationId, mayCommand, refusal, sameDecision, sessionId, takeBackRefusal, viaFor,
   type AccessPolicy, type AnswerRefusal, type Ask, type Choice, type Decision, type DecisionBrief, type EndpointId, type Escalation, type Message, type Note, type SessionId, type Sighting, type TakeBackRefusal,
 } from "@morndo/domain";
 import type { BriefSighting } from "./brief-service.ts";
 import { memoryAsk } from "./memory-asks.ts";
 import { menuEscalationId, parseSessionLaneId } from "@morndo/protocol";
 import type { LedgerItem, LedgerRead } from "../adapters/ledger.ts";
-import { isLedgerId, parseAnswer, parseTap, tapLine, untapLine, wordsLine, type ButtonOption } from "../adapters/manager-protocol.ts";
+import { isLedgerId, parseAnswer, parseTap, parseUntaps, tapLine, untapLine, wordsLine, type ButtonOption } from "../adapters/manager-protocol.ts";
 import type { ManagerDeliveryRow, SendRow, Store, TakeBack } from "../adapters/store.ts";
 import { menuIdentity, menuOnScreen, type SendProblem } from "@morndo/node-ops";
 import type { Authenticated } from "./access-service.ts";
@@ -328,11 +328,13 @@ export class EscalationService {
     const b = this.#briefOf.get(id);
     return { brief: b?.brief ?? null, briefVersion: b?.version ?? 0, draftedBy: b?.draftedBy ?? null };
   }
-  // A sentence on an open card (E13), from the latest answer to it through the queue: given up for this ask (never typed,
+  // A sentence on an open card (E15, E13). The first: the asker was never told of a take-back. The others, from the latest answer to it through the queue: given up for this ask (never typed,
   // so it reached no one) says Not delivered; delivered after the ask was asked anew, for the earlier one, says so. Read
   // from the rows, so a restart still says it; it goes once he answers again or the ask closes (#29's notices).
   #notice(e: Escalation): { notice?: string } {
-    if (!this.#queue || e.status !== "open" || e.asker.kind !== "manager") return {};
+    if (e.status !== "open") return {};
+    if (this.#takenBack.get(e.id)?.untold) return { notice: TAKE_BACK_NOT_TOLD };
+    if (!this.#queue || e.asker.kind !== "manager") return {};
     const last = this.#queue.answersTo(e.id).at(-1);
     if (!last || takeBacksOf(last) !== (e.takeBacks ?? 0)) return {};
     const ask = e.messageId ?? `t${e.askedAt}`;
@@ -404,6 +406,7 @@ export class EscalationService {
   // is kept and applied once that answer returns (#queueAnswer), so an older delivery is recorded even when this ask
   // holds that Decision no more.
   #onDelivery(row: ManagerDeliveryRow, view: QueueView) {
+    if (row.deliveryId.startsWith("hub:untap:")) { if (view.state === "given_up") this.#untold(row.deliveryId.split(":")[2] ?? ""); return; }
     if (row.kind !== "answer" || row.escalationId === null) return;
     if (this.#inFlight.has(row.escalationId)) { this.#held.push({ row, view }); return; }
     this.#applyDelivery(row, view);
@@ -451,7 +454,27 @@ export class EscalationService {
     const q = this.#x.queue(id, choice, { endpointId: endpointId(row.endpointId), sessionId: sessionId(row.sessionId) }, expected.at);
     if (q.ok) this.#store.saveDecision(id, q.value);
   }
-  #notify() { const b = this.board(); for (const l of this.#listeners) l(b); }
+  // The line that tells the asker of a take-back was given up: none is coming, the card says so, and the lines taken
+  // back keep answering nothing.
+  #untold(id: string): void {
+    const back = this.#takenBack.get(id);
+    if (!back) return;
+    this.#keep({ ...back, told: Math.max(0, back.told - 1), untold: true, blocked: true });
+    this.#notify();
+  }
+  #keep(back: TakeBack): void {
+    this.#takenBack.set(back.id, back);
+    this.#store.saveTakeBack(back);
+  }
+  // A new answer, or the ask closed: that the asker was not told no longer matters.
+  #clearUntold(): void {
+    for (const back of this.#takenBack.values()) {
+      const e = back.untold ? this.#x.get(back.id) : undefined;
+      if (e && (e.decision || e.status === "settled" || e.status === "expired")) this.#keep({ ...back, untold: false });
+    }
+  }
+
+  #notify() { this.#clearUntold(); const b = this.board(); for (const l of this.#listeners) l(b); }
 
   #since(key: string, fallback: number) {
     const t = this.#firstSeen.get(key);
@@ -486,6 +509,48 @@ export class EscalationService {
     return earlier;
   }
 
+  // E15: the [untap] lines in the asker's conversation, in its order. A tap before one of its id was typed before that
+  // take-back, however late it is read; `followed` are the taps after one. What was read is kept, so it counts after a
+  // restart and once the lines have left the window.
+  #readTakeBacks(sources: readonly (readonly Message[])[]): { followed: Set<string> } {
+    const followed = new Set<string>();
+    const passed = new Map<string, Set<string>>();
+    const read = new Map<string, string[][]>();
+    sources.forEach((source, at) => {
+      const before = new Map<string, string[]>();
+      const untapped = new Set<string>();
+      for (const m of source) {
+        if (m.author.kind !== "principal") continue;
+        parseUntaps(m.text).forEach((id, line) => {
+          passed.set(id, new Set([...passed.get(id) ?? [], ...before.get(id) ?? []]));
+          const ids = read.get(id) ?? sources.map(() => []);
+          ids[at]!.push(`${m.id}#${line}`);
+          read.set(id, ids);
+          untapped.add(id);
+        });
+        const t = parseTap(m.text);
+        if (!t) continue;
+        before.set(t.id, [...before.get(t.id) ?? [], m.id]);
+        if (untapped.has(t.id)) followed.add(m.id);
+      }
+    });
+    for (const [id, back] of this.#takenBack) {
+      const taps = [...new Set([...back.taps, ...passed.get(id) ?? []])];
+      const untaps = back.untaps.map((known, at) => [...new Set([...known, ...read.get(id)?.[at] ?? []])]) as TakeBack["untaps"];
+      if (taps.length !== back.taps.length || untaps.some((ids, at) => ids.length !== back.untaps[at]!.length)) this.#keep({ ...back, taps, untaps });
+    }
+    return { followed };
+  }
+  // Whether this tap line answers nothing because an answer was taken back.
+  #takenBackTap(id: string, m: Message, order: { followed: ReadonlySet<string> }): boolean {
+    const back = this.#takenBack.get(id);
+    if (!back) return false;
+    if (back.taps.includes(m.id)) return true;
+    // An [untap] line still unread comes after whatever is in view.
+    if (back.told > Math.max(...back.untaps.map(ids => ids.length))) return true;
+    return !order.followed.has(m.id) && (m.at <= back.at || (back.blocked && back.lines.includes(m.text.trim())));
+  }
+
   // The manager's asks: button messages in its conversation joined with its list, by id.
   #managerSightings(ledger: LedgerRead | null, now: number): Sighting[] {
     const managerId = managerOf(this.#watch.workers(), this.#managerName);
@@ -506,15 +571,14 @@ export class EscalationService {
     // ADR-0010 H1 (reconciliation ruling 27): an answer queued for an older ask of the same id, typed before its
     // withdrawal could stop it, answers that ask: its echo is never a tap on the newer one.
     const echoes = this.#echoesOfOlderAsks(messages, buttons);
+    const order = this.#readTakeBacks([pane, session]);
     const tapMessages = new Map<string, string[]>();
     for (const m of messages) {
       if (m.author.kind !== "principal" || echoes.has(m.id)) continue;
       const t = parseTap(m.text);
       if (!t) continue;
       tapMessages.set(t.id, [...tapMessages.get(t.id) ?? [], m.id]);
-      // E15: typed by the time an answer was taken back, so it answers nothing now.
-      const back = this.#takenBack.get(t.id);
-      if (back && (m.at <= back.at || back.taps.includes(m.id))) continue;
+      if (this.#takenBackTap(t.id, m, order)) continue;
       taps.set(t.id, { key: t.key, label: t.label, at: m.at });
     }
     this.#tapMessages = tapMessages;
@@ -898,9 +962,12 @@ export class EscalationService {
       if (!told.ok) return told;
       this.poll();
       const now = this.#x.get(id);
-      // Settled while the line was on its way: the asker acted first, and the answer stands.
-      if (now && askIdentity(now) === asking && (now.status === "settled" || now.status === "expired")) return takeBackRefused("acted");
-      return this.#takenBackNow(a, id, decision);
+      // Settled while the line was on its way: the asker acted first, and the answer stands. The line is still to be read.
+      if (now && askIdentity(now) === asking && (now.status === "settled" || now.status === "expired")) {
+        this.#keep({ ...this.#takeBackRecord(id), told: this.#takeBackRecord(id).told + 1 });
+        return takeBackRefused("acted");
+      }
+      return this.#takenBackNow(a, id, decision, true);
     } finally { this.#release(id); }
   }
 
@@ -945,14 +1012,23 @@ export class EscalationService {
     return { ok: true };
   }
 
-  // The Decision goes, here and in the store, and the ask is open again.
-  #takenBackNow(a: Authenticated, id: string, decision: Decision): TakeBackResult {
+  #takeBackRecord(id: string): TakeBack {
+    return this.#takenBack.get(id) ?? { id, count: 0, at: 0, taps: [], lines: [], told: 0, untaps: [[], []], untold: false, blocked: false };
+  }
+
+  // The Decision goes, here and in the store, and the ask is open again. `told`: a line that says so is on its way to the
+  // asker (a queued answer that was cancelled typed nothing, and has none).
+  #takenBackNow(a: Authenticated, id: string, decision: Decision, told = false): TakeBackResult {
     const at = this.#now();
     this.#x.takeBack(id, decision);
-    const taps = [...new Set([...this.#takenBack.get(id)?.taps ?? [], ...this.#tapMessages.get(id) ?? []])];
-    const record: TakeBack = { id, count: this.#x.takeBacks(id), at, taps };
+    const back = this.#takeBackRecord(id);
+    const line = decision.choice.kind === "option" ? [tapLine(id, decision.choice)] : [];
+    const record: TakeBack = {
+      ...back, count: this.#x.takeBacks(id), at, told: back.told + Number(told), untold: false,
+      taps: [...new Set([...back.taps, ...this.#tapMessages.get(id) ?? []])], lines: [...new Set([...back.lines, ...line])],
+    };
     this.#takenBack.set(id, record);
-    this.#store.saveTakeBack(record);
+    this.#store.takeBack(record);
     this.#store.record([{ type: "AnswerTakenBack", escalationId: id, endpointId: a.endpoint.id, sessionId: a.session.id, at }]);
     log.info(`answer to ${id} taken back`);
     this.poll();

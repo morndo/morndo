@@ -31,7 +31,15 @@ export type SignInAudit = {
 };
 // E15: an answer the principal took back, never its words.
 export type TakeBackAudit = { type: "AnswerTakenBack"; escalationId: string; endpointId: string; sessionId: string; at: number };
-export type TakeBack = { id: string; count: number; at: number; taps: string[] };
+export type TakeBack = {
+  id: string; count: number; at: number;
+  taps: string[];                       // tap messages that answer nothing
+  lines: string[];                      // the tap lines taken back
+  told: number;                         // [untap] lines accepted for the asker
+  untaps: [string[], string[]];         // the ones read, per conversation source (window, session)
+  untold: boolean;                      // one was given up, and no answer was given since
+  blocked: boolean;                     // one was given up: `lines` count only after a later [untap] line
+};
 export type AuditEvent = TakeBackAudit | AccessEvent | NotificationEvent | (EscalationAnswered & { length?: number; digest?: string }) | EnginesChanged | BoardChanged | BriefAudit | UpdateCommanded | SignInAudit | PersonChange;
 
 export type BriefState = "draft" | "open" | "withdrawn" | "settled" | "expired" | "declined";
@@ -444,16 +452,24 @@ CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF bo
   }
 
   // Answers taken back (E15, migration 47). The stored Decision goes in the same step, so no restart brings it back.
-  saveTakeBack(t: TakeBack) {
+  takeBack(t: TakeBack) {
     this.transaction(() => {
-      this.db.prepare("INSERT INTO answer_takebacks (escalation_id, count, at, taps) VALUES (?, ?, ?, ?) ON CONFLICT(escalation_id) DO UPDATE SET count = excluded.count, at = excluded.at, taps = excluded.taps")
-        .run(t.id, t.count, t.at, JSON.stringify(t.taps));
+      this.saveTakeBack(t);
       this.db.prepare("DELETE FROM decisions WHERE escalation_id = ?").run(t.id);
     });
   }
+  saveTakeBack(t: TakeBack) {
+    this.db.prepare(`INSERT OR REPLACE INTO answer_takebacks (escalation_id, count, at, taps, lines, told, untaps, untold, blocked)
+      VALUES (@id, @count, @at, @taps, @lines, @told, @untaps, @untold, @blocked)`).run({
+      ...t, taps: JSON.stringify(t.taps), lines: JSON.stringify(t.lines), untaps: JSON.stringify(t.untaps), untold: Number(t.untold), blocked: Number(t.blocked),
+    });
+  }
   takeBacks(): TakeBack[] {
-    return (this.db.prepare("SELECT escalation_id, count, at, taps FROM answer_takebacks").all() as Row[])
-      .map(r => ({ id: r.escalation_id as string, count: r.count as number, at: r.at as number, taps: JSON.parse(r.taps as string) as string[] }));
+    return (this.db.prepare("SELECT * FROM answer_takebacks").all() as Row[]).map(r => ({
+      id: r.escalation_id as string, count: r.count as number, at: r.at as number, told: r.told as number,
+      taps: JSON.parse(r.taps as string) as string[], lines: JSON.parse(r.lines as string) as string[],
+      untaps: JSON.parse(r.untaps as string) as [string[], string[]], untold: r.untold === 1, blocked: r.blocked === 1,
+    }));
   }
 
   // The manager's deliveries (fleet-clients §9.1, migration 18), written before the fleet is asked, so a hub that stops

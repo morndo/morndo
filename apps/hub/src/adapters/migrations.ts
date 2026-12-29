@@ -694,14 +694,20 @@ export const MIGRATIONS: readonly Migration[] = [
     version: 47,
     name: "answers taken back (E15)",
     compat: "additive",
-    // Per ask: how many answers were taken back, when the last one was, and the tap messages seen by then, so none of
-    // them answers it again. The previous release never reads the table.
+    // Per ask: how many answers were taken back and when, and what keeps their tap lines from answering it again: the
+    // messages that carried one, how many [untap] lines the asker is still to record, the ones already read, the tap
+    // lines taken back, and whether the asker was never told. The previous release never reads the table.
     up: db => db.exec(`
       CREATE TABLE answer_takebacks (
         escalation_id TEXT PRIMARY KEY NOT NULL,
         count INTEGER NOT NULL,
         at INTEGER NOT NULL,
-        taps TEXT NOT NULL
+        taps TEXT NOT NULL,
+        lines TEXT NOT NULL,
+        told INTEGER NOT NULL,
+        untaps TEXT NOT NULL,
+        untold INTEGER NOT NULL CHECK (untold IN (0, 1)),
+        blocked INTEGER NOT NULL CHECK (blocked IN (0, 1))
       );
     `),
   },

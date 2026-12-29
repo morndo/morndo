@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { BriefDecision, DecisionQueueView, DecisionState, DecisionView, Event } from "@morndo/cockpit-api";
-import type { Ask } from "@morndo/domain";
+import { TAKE_BACK_NOT_TOLD, type Ask } from "@morndo/domain";
 import type { EscalationService, EscalationView } from "../escalation-service.ts";
 import { cockpitLaneId, stamp } from "./common.ts";
 
@@ -98,7 +98,9 @@ function decisionView(asks: readonly EscalationView[], id: string, answered: Esc
     canDecide: card.canDecide && ask.decision === null, doneNote: answerNote(ask),
     position: { index: index + 1, of: open.length, open: open.length },
     context: ask.context ?? ask.summary, cardContext: ask.summary ?? ask.context ?? "",
-    contextLine: `${card.topicName} · ${due}`, ifNoAnswer: ask.ifNoAnswer,
+    contextLine: `${card.topicName} · ${due}`,
+    // The cockpit shows no notice of its own: this one goes where the decision's bar is read.
+    ifNoAnswer: ask.notice === TAKE_BACK_NOT_TOLD ? [ask.notice, ask.ifNoAnswer].filter(Boolean).join(" ") : ask.ifNoAnswer,
     approveLabel: recommendedOption(ask)?.label ?? "", options: choices(ask), canUndo: ask.canUndo === true,
     goalChange: null, release: null, changeRequest: null, provenance: null,
     numbers: [], proof: null, opportunity: null, risk: null, suggestion: null, guardrail: null, nextSteps: [],
@@ -148,7 +150,7 @@ export function watchDecisions(
     const events: Event[] = [];
     for (const [id, ask] of after) {
       const previous = before.get(id);
-      if (previous && decisionState(previous) === decisionState(ask) && answerNote(previous) === answerNote(ask) && previous.canUndo === ask.canUndo
+      if (previous && decisionState(previous) === decisionState(ask) && answerNote(previous) === answerNote(ask) && previous.canUndo === ask.canUndo && previous.notice === ask.notice
         && previous.blocking === ask.blocking && previous.project === ask.project
         && previous.context === ask.context && previous.laneId === ask.laneId && previous.answerBy === ask.answerBy
         && previous.asker.name === ask.asker.name && previous.asker.workerId === ask.asker.workerId) continue;
