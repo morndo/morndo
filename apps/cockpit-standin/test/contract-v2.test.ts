@@ -825,3 +825,19 @@ it("propagates an approved goal change to related topics and rolls it back on Un
     expect((await read<TopicView>(url, "/topics/paid")).appliedGoalChanges).toEqual([]);
   });
 });
+
+it("serves the illustrated case only inside its own decision in both modules", async () => {
+  for (const module of ["dev", "gtm"] as const) await withCockpit(module, async url => {
+    const view = await read<DecisionView>(url, "/decisions/d1");
+    const examples = (view.blocks ?? []).slice(-2);
+    expect(examples).toMatchObject([{ kind: "picture" }, { kind: "comparison", today: { kind: "picture" }, after: { kind: "picture" } }]);
+    const picture = examples[0]!;
+    if (picture.kind !== "picture") throw new Error("expected a picture");
+    const path = "/decisions/d1/pictures/" + picture.id;
+    const get = await fetch(url + path);
+    expect(get.headers.get("content-type")).toBe("image/png");
+    expect((await get.arrayBuffer()).byteLength).toBeLessThan(20000);
+    expect((await fetch(url + path, { method: "HEAD" })).status).toBe(200);
+    expect((await fetch(url + path.replace("/d1/", "/d2/"))).status).toBe(404);
+  });
+});

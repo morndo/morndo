@@ -82,6 +82,51 @@ const briefJson = () => {
   return lint.brief;
 };
 
+import { addPerson, PEOPLE } from "./helpers/rights.ts";
+
+it("restricts PNG GET and HEAD to the owner of the exact decision version", async () => {
+  await boot();
+  const token = manager();
+  const owner = await signedCookie(hub);
+  const member = await addPerson(hub, { ...PEOPLE.ben, grants: {} });
+  async function file(path: string) {
+    const encoded = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    const part = { kind: "picture", file: "dot", caption: "First pass", alt: "A dot" };
+    const response = await fetch(hub.base + "/api/agent/decisions" + path, {
+      method: path ? "PUT" : "POST", headers: { authorization: "Bearer " + token, "content-type": "application/vnd.morndo.brief+json" },
+      body: JSON.stringify({ brief: { json: { ...briefJson(), blocks: [part, { kind: "comparison", today: part, after: part }] } }, pictures: { dot: encoded } }),
+    });
+    expect(response.status).toBe(201);
+    hub.escalations.poll();
+    const queue = await readCockpit(hub, "/api/cockpit/decisions", owner);
+    const id = (queue.body as { items: { id: string }[] }).items.find(i => i.id.startsWith((path.slice(1) || "d-1") + "--"))!.id;
+    const detail = await readCockpit(hub, "/api/cockpit/decisions/" + id, owner);
+    expect(detail.body).toMatchObject({ blocks: [{ kind: "picture" }, { today: { kind: "picture" }, after: { kind: "picture" } }] });
+    const first = (detail.body as { blocks: { id: string }[] }).blocks[0]!;
+    return { base: hub.base + "/api/cockpit/decisions/" + id + "/pictures/", picture: first.id };
+  }
+  const one = await file("");
+  const path = one.base + one.picture;
+  const get = (url: string, method = "GET", cookie = owner) => fetch(url, { method, headers: { cookie: "__Host-morndo=" + cookie } });
+  expect((await fetch(path)).status).toBe(401);
+  expect((await get(path, "GET", member)).status).toBe(404);
+  const head = await get(path, "HEAD");
+  expect(head.status).toBe(200);
+  expect(head.headers.get("content-type")).toBe("image/png");
+  expect(head.headers.get("cockpit-contract")).toBe("1.17.0");
+  expect(head.headers.get("cache-control")).toBe("private, no-store");
+  expect(head.headers.get("x-content-type-options")).toBe("nosniff");
+  expect(head.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox");
+  expect((await head.arrayBuffer()).byteLength).toBe(0);
+  expect((await (await get(path)).arrayBuffer()).byteLength).toBeGreaterThan(0);
+  const two = await file("/d-1");
+  expect((await get(path)).status).toBe(404);
+  expect((await get(two.base + one.picture)).status).toBe(404);
+  expect((await get(two.base + two.picture)).status).toBe(200);
+  expect((await agent(token).call("POST", "/api/agent/decisions", { markdown: example() })).status).toBe(201);
+  expect((await get(path.replace("d-1--", "d-2--"))).status).toBe(404);
+});
+
 describe("filing a brief", () => {
   it("opens the whole case, redacts the new words and leaves the headline on the card", async () => {
     await boot();

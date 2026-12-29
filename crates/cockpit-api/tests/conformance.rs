@@ -268,3 +268,20 @@ fn unknown_blocks_and_sides_leave_the_rest_readable() {
     assert_eq!(block, cockpit_api::DecisionBlock::Unknown);
     assert_eq!(side, cockpit_api::DecisionSide::Unknown);
 }
+
+#[test]
+fn words_from_1_16_and_both_picture_positions_decode() {
+    let mut old: Value = serde_json::from_str(include_str!(
+        "../../../packages/cockpit-api/fixtures/gtm/decisions/d1.json"
+    ))
+    .unwrap();
+    let text = json!({"kind": "text", "text": "Ready"});
+    old["blocks"] = json!([{"kind": "comparison", "today": text, "after": text}]);
+    let read: DecisionView = serde_json::from_value(old).unwrap();
+    assert_eq!(read.blocks.len(), 1);
+    let sample = json!({"kind":"picture", "id":"sample", "caption":"Fewer steps", "alt":"One step", "width":400, "height":200});
+    let block: cockpit_api::DecisionBlock = serde_json::from_value(sample.clone()).unwrap();
+    let side: cockpit_api::DecisionSide = serde_json::from_value(sample.clone()).unwrap();
+    assert_eq!(serde_json::to_value(block).unwrap(), sample);
+    assert_eq!(serde_json::to_value(side).unwrap(), sample);
+}

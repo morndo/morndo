@@ -66,6 +66,10 @@ final class MockHub: Hub, @unchecked Sendable {
         lock.withLock { actReplies = encoded }
     }
 
+    func bytes(_ path: String, _ data: Data) {
+        lock.withLock { replies[path] = [.success(data)] }
+    }
+
     func scriptGet(_ path: String, _ body: [String: Any]) {
         let data = try! JSONSerialization.data(withJSONObject: body)
         lock.withLock { replies[path] = [.success(data)] }

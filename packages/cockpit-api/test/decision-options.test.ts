@@ -28,3 +28,14 @@ it("checks each declared context format", () => {
   expect(validate("DecisionContextKind", "markdown").ok).toBe(true);
   expect(validate("DecisionContextKind", "screen").ok).toBe(true);
 });
+
+it("reads 1.16 text and 1.17 pictures, including mixed sides", () => {
+  const view = loadFixtures("gtm").find(f => f.path.endsWith("decisions/d1.json"))!.value;
+  const text = { kind: "text", text: "One stop" };
+  const picture = { kind: "picture", id: "stop", caption: "Fewer stops", alt: "Two stops", width: 400, height: 200 };
+  const pair = { kind: "comparison", today: text, after: text };
+  for (const blocks of [[pair], [picture, { ...pair, today: picture }]]) {
+    expect(validate("DecisionView", { ...view as DecisionView, blocks }).ok).toBe(true);
+  }
+  expect(validate("DecisionBlock", { ...picture, alt: undefined }).ok).toBe(false);
+});

@@ -20,6 +20,49 @@ import Testing
         #expect(DecisionContext(view) == (kind == "markdown" ? .markdown(prompt) : .screen(prompt)))
     }
 
+    @Test(arguments: [700, 320])
+    func picturesReserveTheirHeightBeforeLoading(width: Int) {
+        let w = CGFloat(width)
+        let size = DecisionPicture.size(width: 1400, height: 700, column: w)
+        #expect(size == CGSize(width: w, height: w / 2))
+        #expect(DecisionPicture.size(width: 70, height: 30, column: w).width == 70)
+        #expect(DecisionPicture.size(width: 500, height: 1000, column: w).height == 420)
+        #expect(DecisionPicture.size(width: 8193, height: 1, column: w) == .zero)
+        #expect(DecisionPicture.size(width: 5000, height: 3400, column: w) == .zero)
+        let hub = MockHub.gtm()
+        let examples = DecisionExamples(blocks: [], hub: hub, decision: "d1")
+        let host = NSHostingController(rootView: examples)
+        #expect(host.sizeThatFits(in: CGSize(width: w, height: 2000)).width <= w)
+        #expect(hub.reads.isEmpty)
+    }
+
+    @Test func picturesLoadOnlyInTheCaseAndCancelledVersionsCannotReappear() async throws {
+        let hub = MockHub.gtm()
+        await QueueModel(hub: hub).load()
+        #expect(!hub.reads.contains { $0.contains("/pictures/") })
+        let path = "/decisions/d1/pictures/sample"
+        let model = DecisionPictureLoad()
+        #expect(!model.failed && model.image == nil)
+        await model.load(hub: hub, path: path, width: 1, height: 1, pixels: 1)
+        #expect(model.failed)
+        let dot = try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
+        hub.bytes(path, dot)
+        await model.load(hub: hub, path: path, width: 1, height: 1, pixels: 1)
+        #expect(!model.failed && model.image?.width == 1)
+        model.open()
+        #expect(model.large)
+        model.close()
+        #expect(!model.large)
+        hub.readDelay = .milliseconds(50)
+        let task = Task { await model.load(hub: hub, path: path, width: 1, height: 1, pixels: 1) }
+        while hub.reads.filter({ $0 == path }).count < 3 { await Task.yield() }
+        task.cancel()
+        await task.value
+        #expect(!model.failed && model.image == nil)
+        await model.load(hub: hub, path: path, width: 2, height: 1, pixels: 1)
+        #expect(model.failed)
+    }
+
     @Test func theQueueListsWhatWaitsAndHowManyOpen() async {
         let hub = MockHub.gtm()
         let model = QueueModel(hub: hub)
