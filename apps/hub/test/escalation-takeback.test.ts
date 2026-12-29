@@ -1,0 +1,225 @@
+// Taking an answer back (E15): one still queued is withdrawn and nothing is typed; one typed is followed by a line that
+// says so, on the same route, and the question opens only once that line is accepted. Each asking after that types its
+// answer again, and no restart or late word from the queue brings the old answer back. Over the fake fleet on a real Unix
+// socket; a synthetic list and conversation.
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { endpointId, sessionId, type Message } from "@morndo/domain";
+import { Store } from "../src/adapters/store.ts";
+import { ledgerReader } from "../src/adapters/ledger.ts";
+import { fleetDeliveries } from "../src/adapters/fleet-deliveries.ts";
+import { EscalationService, type SettleInDoubt, type Watch } from "../src/application/escalation-service.ts";
+import { ManagerQueue } from "../src/application/manager-queue.ts";
+import { SendInDoubt, type SendOutcome } from "../src/application/ports.ts";
+import type { Authenticated } from "../src/application/access-service.ts";
+import { localNode, memoryBackend, until } from "./helpers/fake-fleet.ts";
+import { fleetRig, type FleetRig } from "./helpers/hub-mode.ts";
+
+const T0 = Date.UTC(2026, 9, 8, 9);
+const MANAGER = "pc.aaaaaaaa.0";
+const ID = "hub:answer:ny-7:m1:option:ship";
+const UNTAP = "[untap ny-7] The answer \"ship (Ship it)\" is taken back. Do not act on it; the question is open again. If you already acted on it, say so now.";
+let dir: string;
+let store: Store;
+let ledgerPath: string;
+let rig: FleetRig;
+let clock: number;
+let manager: Message[];
+let typed: string[];
+let running: { queue: ManagerQueue; svc: EscalationService }[] = [];
+
+const auth: Authenticated = {
+  session: { id: sessionId("s1"), endpointId: endpointId("ep1"), startedAt: T0, lastSeenAt: T0, verifiedAt: T0 + 1e9, endedAt: null, endReason: null },
+  endpoint: { id: endpointId("ep1"), name: "Mac", credential: { id: "c", publicKey: new Uint8Array([1]), counter: 0, transports: [] }, pairedAt: 0, pairedWith: "t" as never, lastSeenAt: T0, revokedAt: null },
+};
+const buttons: Message = { id: "m1", at: T0 - 60_000, author: { kind: "agent", name: "manager" }, kind: "text", text: "Ready to ship.\n\n[buttons ny-7] ship=Ship it | hold=Hold for a day" };
+const tapped = (id: string, at: number): Message => ({ id, at, author: { kind: "principal", name: "You" }, kind: "text", text: "[tap ny-7] ship (Ship it)" });
+const watch: Watch = {
+  workers: () => [{ id: MANAGER, name: "manager" }],
+  history: id => (id === MANAGER ? manager : []),
+  openQuestions: () => [],
+  screen: () => undefined,
+};
+const list = (closed: boolean) => writeFileSync(ledgerPath, JSON.stringify(closed
+  ? { needsYou: [], needsYouClosed: [{ id: "ny-7", kind: "tap", question: "Ship the demo release tonight?", closedAt: new Date(T0).toISOString(), resolution: "Shipped" }] }
+  : { needsYou: [{ id: "ny-7", kind: "tap", question: "Ship the demo release tonight?",
+    options: [{ key: "ship", label: "Ship it" }, { key: "hold", label: "Hold for a day" }] }], needsYouClosed: [] }));
+
+beforeEach(async () => {
+  clock = T0;
+  dir = mkdtempSync(join(tmpdir(), "morndo-takeback-"));
+  store = new Store(dir);
+  ledgerPath = join(dir, "ledger.json");
+  list(false);
+  manager = [buttons];
+  typed = [];
+  rig = await fleetRig([localNode("pc", "aaaaaaaa", memoryBackend({ "%0": { name: "manager", cwd: "/w/manager", screen: "❯ ", sessionId: "s-manager" } }))]);
+});
+afterEach(async () => {
+  for (const r of running.splice(0)) { r.queue.stop(); r.svc.stop(); }
+  await rig.close();
+  store.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+type Send = (pane: string, text: string, key: string) => Promise<SendOutcome>;
+const accepts: Send = async (_pane, text) => { typed.push(text); return { problem: null, typedAt: clock }; };
+async function start(o: { on?: boolean; send?: Send; settle?: SettleInDoubt } = {}) {
+  const queue = new ManagerQueue({ store, deliveries: fleetDeliveries(rig.client), lane: "manager", on: o.on ?? true, now: () => clock, pollMs: 60_000 });
+  const svc = new EscalationService({
+    watch, ledger: ledgerReader(ledgerPath, () => clock), store, managerName: "manager", now: () => clock,
+    send: o.send ?? accepts, queue, ...(o.settle ? { settle: o.settle } : {}),
+  });
+  await queue.start();
+  svc.poll();
+  running.push({ queue, svc });
+  return svc;
+}
+const item = (svc: EscalationService) => svc.board().items.find(i => i.id === "ny-7");
+const audit = (type: string) => store.audit(50).filter(a => a.type === type).map(a => a.body);
+const answer = (svc: EscalationService, key: string, request: string) => svc.answer(auth, "ny-7", { kind: "option", key }, request);
+const takeBack = (svc: EscalationService, request: string) => svc.takeBack(auth, "ny-7", request);
+const calls = () => rig.fleet.deliveryCalls.map(c => [c.id, c.text]);
+
+describe("through the manager's queue", () => {
+  it("an answer still queued is cancelled: nothing is typed or said, and the same option goes again under a new key", async () => {
+    const svc = await start();
+    await answer(svc, "ship", "r1");
+    expect(item(svc)?.canUndo).toBe(true);
+    expect(await takeBack(svc, "u1")).toEqual({ ok: true });
+    expect(rig.fleet.deliveries.get(ID)?.delivery.state).toBe("given_up");
+    expect(calls()).toEqual([[ID, "[tap ny-7] ship (Ship it)"]]);
+    expect(item(svc)).toMatchObject({ status: "open", decision: null });
+    expect(item(svc)?.notice).toBeUndefined();
+    expect(item(svc)?.canUndo).toBeUndefined();
+    expect(await answer(svc, "ship", "r2")).toMatchObject({ ok: true, item: { status: "answered" } });
+    expect(calls().at(-1)).toEqual(["hub:answer:ny-7:m1+u1:option:ship", "[tap ny-7] ship (Ship it)"]);
+  });
+
+  it("an answer delivered is followed by one take-back line on the same route", async () => {
+    const svc = await start();
+    await answer(svc, "ship", "r1");
+    rig.fleet.moveDelivery(ID, { state: "delivered", deliveredAt: T0 + 9 });
+    await until(() => item(svc)?.decision?.delivery?.state === "delivered");
+    expect(await takeBack(svc, "u1")).toEqual({ ok: true });
+    expect(calls()).toEqual([[ID, "[tap ny-7] ship (Ship it)"], ["hub:untap:ny-7:m1", UNTAP]]);
+    expect(typed).toEqual([]);
+    expect(item(svc)).toMatchObject({ status: "open", decision: null });
+    expect(await takeBack(svc, "u2")).toMatchObject({ ok: false, problem: "no_answer", message: "There is no answer to take back." });
+    expect(calls()).toHaveLength(2);
+    expect(audit("AnswerTakenBack")).toEqual([{ type: "AnswerTakenBack", escalationId: "ny-7", endpointId: "ep1", sessionId: "s1", at: T0 }]);
+  });
+
+  it("an answer in words is named, never quoted", async () => {
+    const svc = await start();
+    await svc.answer(auth, "ny-7", { kind: "words", text: "After the smoke test" }, "r1");
+    rig.fleet.moveDelivery(calls()[0]![0]!, { state: "delivered", deliveredAt: T0 + 9 });
+    await until(() => item(svc)?.decision?.delivery?.state === "delivered");
+    await takeBack(svc, "u1");
+    expect(calls().at(-1)?.[1]).toContain("The answer \"your owner's words\" is taken back.");
+  });
+
+  it("an answer typed already is told, and its later delivery neither answers again nor goes unrecorded", async () => {
+    const svc = await start();
+    await answer(svc, "ship", "r1");
+    rig.fleet.moveDelivery(ID, { state: "typed", typedAt: T0 + 5 });
+    await until(() => item(svc)?.waiting === "typed");
+    expect(await takeBack(svc, "u1")).toEqual({ ok: true });
+    expect(calls().at(-1)?.[1]).toBe(UNTAP);
+    rig.fleet.moveDelivery(ID, { state: "delivered", deliveredAt: T0 + 9 });
+    await until(() => audit("EscalationAnswered").length === 1);
+    svc.poll();
+    expect(item(svc)).toMatchObject({ status: "open", decision: null });
+    expect(store.decisions()).toEqual([]);
+  });
+
+  it("an answer whose delivery is uncertain stays", async () => {
+    const svc = await start();
+    await answer(svc, "ship", "r1");
+    rig.fleet.moveDelivery(ID, { state: "uncertain" });
+    await until(() => item(svc)?.decision?.delivery?.state === "uncertain");
+    expect(item(svc)?.canUndo).toBeUndefined();
+    expect(await takeBack(svc, "u1")).toMatchObject({ ok: false, problem: "uncertain" });
+    expect(item(svc)).toMatchObject({ status: "answered", decision: { choice: { key: "ship" } } });
+    expect(calls()).toHaveLength(1);
+  });
+});
+
+describe("typed directly", () => {
+  it("A, taken back, B, taken back, A: every answer is typed, and only the last one stands", async () => {
+    const svc = await start({ on: false });
+    for (const [key, request] of [["ship", "r1"], ["hold", "r2"], ["ship", "r3"]] as const) {
+      expect(await answer(svc, key, request)).toMatchObject({ ok: true, item: { status: "answered" } });
+      if (request !== "r3") expect(await takeBack(svc, `undo-${request}`)).toEqual({ ok: true });
+    }
+    expect(typed.map(line => line.startsWith("[untap ") ? "untap" : line.split(" ")[2])).toEqual(["ship", "untap", "hold", "untap", "ship"]);
+    expect(item(svc)).toMatchObject({ status: "answered", decision: { choice: { key: "ship" } } });
+  });
+
+  it("a restarted hub shows the question open, though the old tap line is still in the pane", async () => {
+    const svc = await start({ on: false });
+    await answer(svc, "ship", "r1");
+    manager = [buttons, tapped("m2", T0 + 1)];
+    clock = T0 + 5000;
+    await takeBack(svc, "u1");
+    for (const r of running.splice(0)) { r.queue.stop(); r.svc.stop(); }
+    // A pane read anew may stamp its old lines again: the line seen before the take-back still answers nothing.
+    manager = [buttons, tapped("m2", T0 + 60_000)];
+    clock = T0 + 120_000;
+    const after = await start({ on: false });
+    expect(item(after)).toMatchObject({ status: "open", decision: null });
+    // A tap typed by hand after the take-back is a new answer.
+    manager = [...manager, tapped("m3", T0 + 90_000)];
+    after.poll();
+    expect(item(after)).toMatchObject({ status: "answered", decision: { via: "elsewhere" } });
+    expect(item(after)?.canUndo).toBeUndefined();
+  });
+
+  it("a take-back line that may not have arrived leaves the answer; its node's word settles it, typed once", async () => {
+    let lose = true;
+    const send: Send = async (pane, text, key) => {
+      if (text.startsWith("[untap") && lose) { lose = false; typed.push(text); throw new SendInDoubt("store-1", "lost", { storeSeq: 1 }); }
+      return accepts(pane, text, key);
+    };
+    const svc = await start({ on: false, send, settle: async () => ({ ok: false, problem: "duplicate", at: T0 }) });
+    await answer(svc, "ship", "r1");
+    expect(await takeBack(svc, "u1")).toMatchObject({ ok: false, problem: "not_told" });
+    expect(item(svc)).toMatchObject({ status: "answered", decision: { choice: { key: "ship" } } });
+    expect(await takeBack(svc, "u2")).toEqual({ ok: true });
+    expect(typed.filter(line => line === UNTAP)).toHaveLength(1);
+    expect(item(svc)).toMatchObject({ status: "open", decision: null });
+  });
+
+  it("a refused line leaves the answer in place", async () => {
+    const send: Send = async (pane, text, key) => text.startsWith("[untap") ? { problem: "busy" } as SendOutcome : accepts(pane, text, key);
+    const svc = await start({ on: false, send });
+    await answer(svc, "ship", "r1");
+    expect(await takeBack(svc, "u1")).toMatchObject({ ok: false, problem: "not_told" });
+    expect(item(svc)).toMatchObject({ status: "answered", canUndo: true });
+    expect(audit("AnswerTakenBack")).toEqual([]);
+  });
+
+  it("while a take-back is being typed, a second one and a new answer are refused", async () => {
+    let release = () => {};
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const send: Send = async (pane, text, key) => { if (text.startsWith("[untap")) await gate; return accepts(pane, text, key); };
+    const svc = await start({ on: false, send });
+    await answer(svc, "ship", "r1");
+    const first = takeBack(svc, "u1");
+    expect(await takeBack(svc, "u2")).toMatchObject({ ok: false, problem: "in_progress" });
+    expect(await answer(svc, "hold", "r2")).toMatchObject({ ok: false, problem: "in_progress" });
+    release();
+    expect(await first).toEqual({ ok: true });
+    expect(typed.filter(line => line === UNTAP)).toHaveLength(1);
+  });
+
+  it("an asker that settles while the line is on its way keeps the answer", async () => {
+    const send: Send = async (pane, text, key) => { if (text.startsWith("[untap")) list(true); return accepts(pane, text, key); };
+    const svc = await start({ on: false, send });
+    await answer(svc, "ship", "r1");
+    expect(await takeBack(svc, "u1")).toMatchObject({ ok: false, problem: "acted" });
+    expect(item(svc)).toMatchObject({ status: "settled", decision: { choice: { key: "ship" } } });
+  });
+});

@@ -255,18 +255,12 @@ describe("cockpit decisions from the escalation board", () => {
     expect(memberFeed.invalid).toEqual([]);
   });
 
-  it("undo is refused with words", async () => {
+  it("undo with no answer given is refused with words", async () => {
     const s = await start();
-    const id = await s.idFor(pricing.shortTitle!);
-    const auth = s.started.access.authenticate(s.owner, false);
-    if (!auth) expect.fail("the owner session did not authenticate");
-    const given = await s.started.escalations.answer(auth, pricing.id, { kind: "option", key: "wait" }, "sample-give-answer");
-    expect(given).toMatchObject({ ok: true, item: { status: "answered" } });
-
-    const got = await s.post({ type: "decision.undo", decisionId: id }, "sample-undo");
-    refused(got, "An answer can't be taken back once it is sent.");
-    expect(s.ask(pricing.id)?.decision).toEqual(given.item?.decision);
-    expect(s.sent).toHaveLength(1);
+    const got = await s.post({ type: "decision.undo", decisionId: await s.idFor(pricing.shortTitle!) }, "sample-undo");
+    refused(got, "There is no answer to take back.");
+    expect(s.ask(pricing.id)).toMatchObject({ status: "open", decision: null });
+    expect(s.sent).toEqual([]);
   });
 
   it.each(["decision.approve", "decision.change", "decision.decline"])("%s refuses the version the owner saw after a restatement", async type => {

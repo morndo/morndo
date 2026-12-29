@@ -29,7 +29,10 @@ export type BriefAudit = {
 export type SignInAudit = {
   type: "SignIn"; kind: string; node: string; runtime: string; account: string; id: string; phase: string; by: string; at: number;
 };
-export type AuditEvent = AccessEvent | NotificationEvent | (EscalationAnswered & { length?: number; digest?: string }) | EnginesChanged | BoardChanged | BriefAudit | UpdateCommanded | SignInAudit | PersonChange;
+// E15: an answer the principal took back, never its words.
+export type TakeBackAudit = { type: "AnswerTakenBack"; escalationId: string; endpointId: string; sessionId: string; at: number };
+export type TakeBack = { id: string; count: number; at: number; taps: string[] };
+export type AuditEvent = TakeBackAudit | AccessEvent | NotificationEvent | (EscalationAnswered & { length?: number; digest?: string }) | EnginesChanged | BoardChanged | BriefAudit | UpdateCommanded | SignInAudit | PersonChange;
 
 export type BriefState = "draft" | "open" | "withdrawn" | "settled" | "expired" | "declined";
 // One version of a filed brief. A restate is the next row; the earlier JSON stays.
@@ -438,6 +441,19 @@ CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF bo
   decisions(menuWindowMs = 7 * 24 * 3_600_000): { id: string; decision: unknown }[] {
     return (this.db.prepare("SELECT escalation_id, body FROM decisions WHERE substr(escalation_id, 1, 5) <> 'menu-' OR at >= ?").all(Date.now() - menuWindowMs) as Row[])
       .map(r => ({ id: r.escalation_id as string, decision: JSON.parse(r.body as string) as unknown }));
+  }
+
+  // Answers taken back (E15, migration 47). The stored Decision goes in the same step, so no restart brings it back.
+  saveTakeBack(t: TakeBack) {
+    this.transaction(() => {
+      this.db.prepare("INSERT INTO answer_takebacks (escalation_id, count, at, taps) VALUES (?, ?, ?, ?) ON CONFLICT(escalation_id) DO UPDATE SET count = excluded.count, at = excluded.at, taps = excluded.taps")
+        .run(t.id, t.count, t.at, JSON.stringify(t.taps));
+      this.db.prepare("DELETE FROM decisions WHERE escalation_id = ?").run(t.id);
+    });
+  }
+  takeBacks(): TakeBack[] {
+    return (this.db.prepare("SELECT escalation_id, count, at, taps FROM answer_takebacks").all() as Row[])
+      .map(r => ({ id: r.escalation_id as string, count: r.count as number, at: r.at as number, taps: JSON.parse(r.taps as string) as string[] }));
   }
 
   // The manager's deliveries (fleet-clients §9.1, migration 18), written before the fleet is asked, so a hub that stops

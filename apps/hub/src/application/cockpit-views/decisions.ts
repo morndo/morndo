@@ -29,6 +29,14 @@ export function recommendedOption(ask: Pick<Ask, "recommendation" | "options">) 
     ?? ask.options[0];
 }
 
+// Every option a tap can choose, the recommended one first (the one `decision.approve` sends).
+function choices(ask: EscalationView): NonNullable<DecisionView["options"]> {
+  const recommended = recommendedOption(ask);
+  if (ask.answerBy !== "tap" || !recommended) return [];
+  return [recommended, ...ask.options.filter(option => option !== recommended)]
+    .map(option => ({ key: option.key, label: option.label, recommended: option === recommended }));
+}
+
 function awaitsOwner(ask: EscalationView): boolean {
   return isDecisionAsk(ask) && ask.status === "open" && (ask.answerable === null || ask.answerable === "on_screen");
 }
@@ -91,7 +99,7 @@ function decisionView(asks: readonly EscalationView[], id: string, answered: Esc
     position: { index: index + 1, of: open.length, open: open.length },
     context: ask.context ?? ask.summary, cardContext: ask.summary ?? ask.context ?? "",
     contextLine: `${card.topicName} · ${due}`, ifNoAnswer: ask.ifNoAnswer,
-    approveLabel: recommendedOption(ask)?.label ?? "",
+    approveLabel: recommendedOption(ask)?.label ?? "", options: choices(ask), canUndo: ask.canUndo === true,
     goalChange: null, release: null, changeRequest: null, provenance: null,
     numbers: [], proof: null, opportunity: null, risk: null, suggestion: null, guardrail: null, nextSteps: [],
   };
@@ -140,7 +148,7 @@ export function watchDecisions(
     const events: Event[] = [];
     for (const [id, ask] of after) {
       const previous = before.get(id);
-      if (previous && decisionState(previous) === decisionState(ask) && answerNote(previous) === answerNote(ask)
+      if (previous && decisionState(previous) === decisionState(ask) && answerNote(previous) === answerNote(ask) && previous.canUndo === ask.canUndo
         && previous.blocking === ask.blocking && previous.project === ask.project
         && previous.context === ask.context && previous.laneId === ask.laneId && previous.answerBy === ask.answerBy
         && previous.asker.name === ask.asker.name && previous.asker.workerId === ask.asker.workerId) continue;

@@ -690,6 +690,21 @@ export const MIGRATIONS: readonly Migration[] = [
       );
     `),
   },
+  {
+    version: 47,
+    name: "answers taken back (E15)",
+    compat: "additive",
+    // Per ask: how many answers were taken back, when the last one was, and the tap messages seen by then, so none of
+    // them answers it again. The previous release never reads the table.
+    up: db => db.exec(`
+      CREATE TABLE answer_takebacks (
+        escalation_id TEXT PRIMARY KEY NOT NULL,
+        count INTEGER NOT NULL,
+        at INTEGER NOT NULL,
+        taps TEXT NOT NULL
+      );
+    `),
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

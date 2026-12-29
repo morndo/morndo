@@ -5,15 +5,15 @@
 // adapters, read through Observation; nothing is decided from them, O4).
 import { createHash } from "node:crypto";
 import {
-  DEFAULT_POLICY, Escalations, TAP_TTL_MS, WORKER_ASK_GRACE_MS, answered, askFromBrief, askIdentity, askVersion, decidedChoice, endpointId, escalationId, mayCommand, refusal, sameDecision, sessionId, viaFor,
-  type AccessPolicy, type AnswerRefusal, type Ask, type Choice, type Decision, type DecisionBrief, type EndpointId, type Escalation, type Message, type Note, type SessionId, type Sighting,
+  DEFAULT_POLICY, Escalations, TAP_TTL_MS, WORKER_ASK_GRACE_MS, answered, askFromBrief, askIdentity, askVersion, decidedChoice, endpointId, escalationId, mayCommand, refusal, sameDecision, sessionId, takeBackRefusal, viaFor,
+  type AccessPolicy, type AnswerRefusal, type Ask, type Choice, type Decision, type DecisionBrief, type EndpointId, type Escalation, type Message, type Note, type SessionId, type Sighting, type TakeBackRefusal,
 } from "@morndo/domain";
 import type { BriefSighting } from "./brief-service.ts";
 import { memoryAsk } from "./memory-asks.ts";
 import { menuEscalationId, parseSessionLaneId } from "@morndo/protocol";
 import type { LedgerItem, LedgerRead } from "../adapters/ledger.ts";
-import { isLedgerId, parseAnswer, parseTap, tapLine, wordsLine, type ButtonOption } from "../adapters/manager-protocol.ts";
-import type { ManagerDeliveryRow, SendRow, Store } from "../adapters/store.ts";
+import { isLedgerId, parseAnswer, parseTap, tapLine, untapLine, wordsLine, type ButtonOption } from "../adapters/manager-protocol.ts";
+import type { ManagerDeliveryRow, SendRow, Store, TakeBack } from "../adapters/store.ts";
 import { menuIdentity, menuOnScreen, type SendProblem } from "@morndo/node-ops";
 import type { Authenticated } from "./access-service.ts";
 import { SendInDoubt, type SendOutcome, type SendRefused } from "./ports.ts";
@@ -41,6 +41,8 @@ export type Watch = {
 export type EscalationView = Escalation & {
   answerable: AnswerRefusal | null; version: string; waiting?: string; notice?: string; laneId?: string;
   brief: DecisionBrief | null; briefVersion: number; draftedBy: string | null;
+  // The answer given can still be taken back (E15). Absent: it can't.
+  canUndo?: true;
 };
 type ButtonMessage = { message: Message; body: string; options: ButtonOption[] };
 // A tap line read in the manager's pane.
@@ -51,6 +53,23 @@ export type Board = { items: EscalationView[]; ledger: { configured: boolean; ok
 export type AnswerResult =
   | { ok: true; item: EscalationView | null; duplicate?: true; at?: number }
   | { ok: false; problem: AnswerRefusal | SendProblem | SendRefused | "node_offline" | "lane_conflict" | "step_up" | "in_progress" | "too_long" | "changed" | "uncertain" | "answer_in_doubt" | "not_delivered"; item: EscalationView | null; rpcCode?: number; message?: string };
+export type TakeBackResult =
+  | { ok: true }
+  | { ok: false; problem: TakeBackRefusal | "step_up" | "in_progress" | "changed" | "not_withdrawn" | "not_told"; message: string };
+const TAKE_BACK_WORDS: Record<TakeBackRefusal | "step_up" | "in_progress" | "changed" | "not_withdrawn" | "not_told", string> = {
+  unknown: "This decision is no longer available.",
+  acted: "The asker has already acted on this answer, so it can't be taken back.",
+  no_answer: "There is no answer to take back.",
+  not_reversible: "This answer can't be taken back once it is sent.",
+  uncertain: "The hub can't tell whether this answer arrived, so it can't be taken back.",
+  cant_check: "The list can't be read now, so the hub can't tell whether the asker acted on this answer.",
+  step_up: "This command needs a fresh passkey.",
+  in_progress: "Something else is being done with this answer. Try again in a moment.",
+  changed: "That question changed. Read it again.",
+  not_withdrawn: "The queued answer could not be withdrawn, so it stands. Try again.",
+  not_told: "The hub can't tell whether the asker was told, so the answer stands. Try again.",
+};
+const takeBackRefused = (problem: Extract<TakeBackResult, { ok: false }>["problem"]): TakeBackResult => ({ ok: false, problem, message: TAKE_BACK_WORDS[problem] });
 // How a row in doubt is settled with its node: SteeringService's settle (a duplicate, uncertain, or null: the node never
 // started it, so it is judged anew). Without a fleet nobody else knows: uncertain.
 export type SettleInDoubt = (key: string, workerId: string) => Promise<SendResult | null>;
@@ -95,7 +114,10 @@ const LATE_ANSWER = "This reached the manager late, as an answer to the earlier 
 const digest = (words: string) => createHash("sha256").update(words.trim()).digest("hex").slice(0, 16);
 // An answer's choice in its queue row (manager_deliveries.choice): its option as decided, or its words' length and digest
 // (E9: never the words).
-type StoredChoice = { kind: "option"; key: string; label: string; version?: string } | { kind: "words"; length: number; digest: string; version?: string };
+type StoredChoice = ({ kind: "option"; key: string; label: string } | { kind: "words"; length: number; digest: string }) & {
+  version?: string;
+  takeBacks?: number;                     // E15: the ask's count when this was queued
+};
 // The Decision an answer's row was queued as (A1: who answered, when, with what): what the queue's word on it moves.
 function decisionOf(row: ManagerDeliveryRow): Decision {
   const c = JSON.parse(row.choice ?? "{}") as StoredChoice;
@@ -104,6 +126,7 @@ function decisionOf(row: ManagerDeliveryRow): Decision {
     endpointId: endpointId(row.endpointId), sessionId: sessionId(row.sessionId), delivery: { state: "queued", at: null },
   };
 }
+const takeBacksOf = (row: ManagerDeliveryRow): number => (JSON.parse(row.choice ?? "{}") as StoredChoice).takeBacks ?? 0;
 const wordsOf = (row: ManagerDeliveryRow) => {
   const c = JSON.parse(row.choice ?? "{}") as StoredChoice;
   return c.kind === "words" ? { length: c.length, digest: c.digest } : {};
@@ -141,8 +164,8 @@ export function managerOf(workers: readonly { id: string; name: string; conflict
 const choicePart = (choice: Choice) => (choice.kind === "option" ? `option:${choice.key}` : `words:${digest(choice.text)}`);
 // One ask of one escalation (the message that asked it, or its time: askIdentity): every answer key to it starts so,
 // whatever the choice.
-export const askPrefix = (id: string, ask: { messageId: string | null; askedAt: number }) => `answer:${id}:${askIdentity(ask)}:`;
-export const answerKey = (id: string, ask: { messageId: string | null; askedAt: number }, choice: Choice) =>
+export const askPrefix = (id: string, ask: { messageId: string | null; askedAt: number; takeBacks?: number | undefined }) => `answer:${id}:${askIdentity(ask)}:`;
+export const answerKey = (id: string, ask: { messageId: string | null; askedAt: number; takeBacks?: number | undefined }, choice: Choice) =>
   `${askPrefix(id, ask)}${choicePart(choice)}`;
 // Whether an answer key holds this choice for this escalation, in whichever version of its ask it was given.
 const holdsChoice = (key: string, id: string, choice: Choice) => key.startsWith(`answer:${id}:`) && key.endsWith(`:${choicePart(choice)}`);
@@ -187,6 +210,9 @@ export class EscalationService {
   #briefs: (() => BriefSighting[]) | null;
   #briefOf = new Map<string, BriefSighting>();
   #paneTaps = new Map<string, PaneTap>();
+  // The tap messages in view per id, and the answers taken back (E15): a tap typed by then never answers that ask again.
+  #tapMessages = new Map<string, string[]>();
+  #takenBack = new Map<string, TakeBack>();
   // Memory's pending Notes, when the hub has Memory (ADR-0031): their Asks ride the board like any hub-held ask.
   #memory: (() => MemoryAsks | null) | null;
   // Sign-in cards (ADR-0039): signed-out accounts and agent requests, held until the account works again.
@@ -240,6 +266,8 @@ export class EscalationService {
       return { id: d.id, decision: decision as Decision };
     });
     this.#x.restore(saved.map(d => ({ id: escalationId(d.id), decision: d.decision })));
+    this.#takenBack = new Map(this.#store.takeBacks().map(t => [t.id, t]));
+    this.#x.restoreTakeBacks([...this.#takenBack.values()].map(t => ({ id: escalationId(t.id), count: t.count })));
     // A Decision #29's manager inbox left queued has no delivery row here: that inbox may still type it, so it may have
     // been delivered. It stays given and is never asked again (E13, ruling 82), and the hub never types it.
     for (const d of saved) {
@@ -263,7 +291,7 @@ export class EscalationService {
     const now = this.#now();
     const l = this.#lastLedger;
     return {
-      items: this.#x.list().map(e => ({ ...e, answerable: refusal(e, now), version: this.#version(e), ...this.#waiting(e), ...this.#notice(e), ...this.#lane(e), ...this.#briefView(e.id) })),
+      items: this.#x.list().map(e => ({ ...e, answerable: refusal(e, now), version: this.#version(e), ...this.#waiting(e), ...this.#notice(e), ...this.#lane(e), ...this.#undo(e), ...this.#briefView(e.id) })),
       ledger: { configured: this.#ledger !== null, ok: l?.ok ?? false, at: l?.at ?? null },
     };
   }
@@ -281,8 +309,15 @@ export class EscalationService {
   #view(id: string, viewer: EndpointId): EscalationView | null {
     const e = this.#x.get(id);
     if (!e) return null;
-    return this.#forViewer({ ...e, answerable: refusal(e, this.#now()), version: this.#version(e), ...this.#waiting(e), ...this.#notice(e), ...this.#lane(e), ...this.#briefView(e.id) }, viewer);
+    return this.#forViewer({ ...e, answerable: refusal(e, this.#now()), version: this.#version(e), ...this.#waiting(e), ...this.#notice(e), ...this.#lane(e), ...this.#undo(e), ...this.#briefView(e.id) }, viewer);
   }
+  #takeBackRefusal(e: Escalation | undefined): TakeBackRefusal | null {
+    const why = takeBackRefusal(e);
+    // A session's own question, a Memory note's and a sign-in card take no answer back: nothing types to them.
+    if (why === null && e && (this.#sessionAsks.has(e.id) || e.id.startsWith("mem-") || e.id.startsWith("signin-"))) return "not_reversible";
+    return why;
+  }
+  #undo(e: Escalation): { canUndo?: true } { return this.#takeBackRefusal(e) === null ? { canUndo: true } : {}; }
   // A session ask keeps its lane for as long as the card does, including once it has settled or closed. The lane id
   // is the asker's worker id, which the escalation keeps; it does not depend on the action still being open.
   #lane(e: Escalation): { laneId?: string } {
@@ -299,7 +334,7 @@ export class EscalationService {
   #notice(e: Escalation): { notice?: string } {
     if (!this.#queue || e.status !== "open" || e.asker.kind !== "manager") return {};
     const last = this.#queue.answersTo(e.id).at(-1);
-    if (!last) return {};
+    if (!last || takeBacksOf(last) !== (e.takeBacks ?? 0)) return {};
     const ask = e.messageId ?? `t${e.askedAt}`;
     if (last.state === "given_up" && last.ask === ask) return { notice: NOT_DELIVERED };
     if (last.state === "delivered" && last.ask !== ask && last.updatedAt >= e.askedAt) return { notice: LATE_ANSWER };
@@ -382,6 +417,12 @@ export class EscalationService {
     const id = row.escalationId;
     if (id === null || row.choice === null) return;
     const expected = decisionOf(row);
+    // An answer taken back (E15) is no Decision any more, whatever the queue says of it later. One that did reach the
+    // manager is still recorded.
+    if (takeBacksOf(row) < this.#x.takeBacks(id)) {
+      if (view.state === "delivered") this.#store.record([{ ...answered(escalationId(id), { ...expected, delivery: { state: "delivered", at: view.at ?? this.#now() } }), ...wordsOf(row) }]);
+      return;
+    }
     // A put that went in doubt took no Decision (the row stayed "sending"). The queue's later word is that answer:
     // typed or held, it counts as given; delivered, it is recorded; uncertain, it stays given. A second choice is not queued.
     if (view.state === "delivered" || view.state === "typed" || view.state === "held" || view.state === "uncertain") this.#takeInDoubt(id, row, expected);
@@ -404,7 +445,7 @@ export class EscalationService {
   // The ask is still the one this row was queued for, and it holds no Decision: take this one, at the row's own time.
   #takeInDoubt(id: string, row: ManagerDeliveryRow, expected: Decision) {
     const e = this.#x.get(id);
-    if (!e || e.decision || (e.messageId ?? `t${e.askedAt}`) !== row.ask) return;
+    if (!e || e.decision || (e.messageId ?? `t${e.askedAt}`) !== row.ask || takeBacksOf(row) !== (e.takeBacks ?? 0)) return;
     const c = JSON.parse(row.choice ?? "{}") as StoredChoice;
     const choice: Choice = c.kind === "option" ? { kind: "option", key: c.key } : { kind: "words", text: "x" };
     const q = this.#x.queue(id, choice, { endpointId: endpointId(row.endpointId), sessionId: sessionId(row.sessionId) }, expected.at);
@@ -465,11 +506,18 @@ export class EscalationService {
     // ADR-0010 H1 (reconciliation ruling 27): an answer queued for an older ask of the same id, typed before its
     // withdrawal could stop it, answers that ask: its echo is never a tap on the newer one.
     const echoes = this.#echoesOfOlderAsks(messages, buttons);
+    const tapMessages = new Map<string, string[]>();
     for (const m of messages) {
       if (m.author.kind !== "principal" || echoes.has(m.id)) continue;
       const t = parseTap(m.text);
-      if (t) taps.set(t.id, { key: t.key, label: t.label, at: m.at });
+      if (!t) continue;
+      tapMessages.set(t.id, [...tapMessages.get(t.id) ?? [], m.id]);
+      // E15: typed by the time an answer was taken back, so it answers nothing now.
+      const back = this.#takenBack.get(t.id);
+      if (back && (m.at <= back.at || back.taps.includes(m.id))) continue;
+      taps.set(t.id, { key: t.key, label: t.label, at: m.at });
     }
+    this.#tapMessages = tapMessages;
     // The taps as read; whether one is this hub's own answer's paste, each ask's sighting judges for its own version
     // (#ownTapOf). The pane keeps every tap line for as long as the history window holds it, across ask versions.
     this.#paneTaps = taps;
@@ -567,7 +615,7 @@ export class EscalationService {
   // no paste of this one, and still refuses it (E8, round 3.1).
   #ownTapOf(ask: Ask, tap: PaneTap | null): Sighting["answered"] {
     if (tap === null) return null;
-    const k = answerKey(ask.id, ask, { kind: "option", key: tap.key });
+    const k = answerKey(ask.id, { ...ask, takeBacks: this.#x.takeBacks(ask.id) }, { kind: "option", key: tap.key });
     const row = this.#store.send(k);
     if (row !== null && (row.state === "done" || row.store !== null || this.#inFlight.get(ask.id) === k)) return null;
     return { key: tap.key, label: tap.label, at: tap.at };
@@ -812,13 +860,104 @@ export class EscalationService {
         return { ok: false, problem: outcome.problem, item: this.#view(id, a.endpoint.id) };
       }
       return this.#delivered(a, id, choice, key, option?.label ?? null);
-    } finally {
-      this.#inFlight.delete(id);
-      const held = this.#held.filter(c => c.row.escalationId === id);
-      if (held.length > 0) this.#held = this.#held.filter(c => c.row.escalationId !== id);
-      for (const c of held) this.#applyDelivery(c.row, c.view);
-      if (held.length > 0) this.#notify();
+    } finally { this.#release(id); }
+  }
+
+  // The answer in flight for this ask is done: what the queue said meanwhile is applied now.
+  #release(id: string): void {
+    this.#inFlight.delete(id);
+    const held = this.#held.filter(c => c.row.escalationId === id);
+    if (held.length > 0) this.#held = this.#held.filter(c => c.row.escalationId !== id);
+    for (const c of held) this.#applyDelivery(c.row, c.view);
+    if (held.length > 0) this.#notify();
+  }
+
+  // The principal takes his answer back (E15), under the same access policy and one-at-a-time guard as an answer. One
+  // still queued is withdrawn, so nothing was typed and nothing is said. One typed is followed by a line that says so,
+  // on the answer's own route, and the ask opens only once that line is accepted: until then the answer stands.
+  async takeBack(a: Authenticated, id: string, requestId: string, seen?: string): Promise<TakeBackResult> {
+    if (!mayCommand(a.session, this.#now(), this.#policy())) return takeBackRefused("step_up");
+    if (this.#inFlight.has(id)) return takeBackRefused("in_progress");
+    this.#inFlight.set(id, null);
+    try {
+      this.poll();                                       // the list may have closed it a moment ago
+      const e = this.#x.get(id);
+      if (e && seen !== undefined && seen !== this.#version(e)) return takeBackRefused("changed");
+      const why = this.#takeBackRefusal(e);
+      if (why || !e?.decision) return takeBackRefused(why ?? "no_answer");
+      const decision = { ...e.decision };
+      if (decision.delivery?.state === "queued") {
+        const row = this.#queue?.answerRow(id, decision.at) ?? null;
+        if (!this.#queue || !row) return takeBackRefused("not_withdrawn");
+        const cancelled = await this.#queue.cancel(row.deliveryId);
+        if (cancelled.ok && cancelled.view.state === "given_up") return this.#takenBackNow(a, id, decision);
+        if (cancelled.ok || cancelled.problem !== "already_typed") return takeBackRefused("not_withdrawn");
+      }
+      const asking = askIdentity(e);
+      const told = await this.#tellTakenBack(a, e, decision, requestId);
+      if (!told.ok) return told;
+      this.poll();
+      const now = this.#x.get(id);
+      // Settled while the line was on its way: the asker acted first, and the answer stands.
+      if (now && askIdentity(now) === asking && (now.status === "settled" || now.status === "expired")) return takeBackRefused("acted");
+      return this.#takenBackNow(a, id, decision);
+    } finally { this.#release(id); }
+  }
+
+  async #tellTakenBack(a: Authenticated, e: Escalation, decision: Decision, requestId: string): Promise<TakeBackResult> {
+    const id = e.id as string;
+    const line = untapLine(id, decision.choice);
+    const name = `untap:${id}:${askIdentity(e)}`;
+    if (this.#queue?.on) {
+      // Its row names no escalation: it is no answer, so nothing that follows answers touches it.
+      const r = await this.#queue.put({
+        deliveryId: this.#queue.idFor(name), kind: "answer", escalationId: null, ask: null, choice: null,
+        endpointId: a.endpoint.id, sessionId: a.session.id, requestId, queuedAt: this.#now(),
+      }, line);
+      if (!r.ok || r.view.state === "given_up") {
+        log.warn(`answer to ${id} not taken back: the manager's queue did not take the line that says so`);
+        return takeBackRefused("not_told");
+      }
+      return { ok: true };
     }
+    const workerId = e.asker.workerId;
+    if (!workerId) return takeBackRefused("not_told");
+    const earlier = this.#store.send(name);
+    if (earlier) {
+      if (earlier.state === "done") return { ok: true };
+      // In doubt: only its node can say. Typed there, the asker knows; never started, it is typed now.
+      const settled = earlier.workerId === null ? { ok: false as const, problem: "uncertain" as const } : await this.#settle(name, earlier.workerId);
+      if (settled !== null) return !settled.ok && settled.problem === "duplicate" ? { ok: true } : takeBackRefused("not_told");
+    }
+    if (!this.#store.startAnswer(name, this.#now(), { workerId, request: `${a.endpoint.id}:${requestId}`, session: a.session.id })) return takeBackRefused("not_told");
+    let outcome: SendOutcome;
+    try { outcome = await this.#send(workerId, line, name); }
+    catch (err) {
+      if (err instanceof SendInDoubt) keepInDoubt(this.#store, name, err);
+      log.warn(`answer to ${id} not taken back: the line that says so may or may not have been typed`, err);
+      return takeBackRefused("not_told");
+    }
+    settleOutcome(this.#store, name, outcome);
+    if (outcome.problem) {
+      log.warn(`answer to ${id} not taken back: ${outcome.problem}`);
+      return takeBackRefused("not_told");
+    }
+    return { ok: true };
+  }
+
+  // The Decision goes, here and in the store, and the ask is open again.
+  #takenBackNow(a: Authenticated, id: string, decision: Decision): TakeBackResult {
+    const at = this.#now();
+    this.#x.takeBack(id, decision);
+    const taps = [...new Set([...this.#takenBack.get(id)?.taps ?? [], ...this.#tapMessages.get(id) ?? []])];
+    const record: TakeBack = { id, count: this.#x.takeBacks(id), at, taps };
+    this.#takenBack.set(id, record);
+    this.#store.saveTakeBack(record);
+    this.#store.record([{ type: "AnswerTakenBack", escalationId: id, endpointId: a.endpoint.id, sessionId: a.session.id, at }]);
+    log.info(`answer to ${id} taken back`);
+    this.poll();
+    this.#notify();
+    return { ok: true };
   }
 
   // A session lane's ask, answered with session.answer as the principal (hub relay R6, R6a). The answer fits the
@@ -897,8 +1036,9 @@ export class EscalationService {
     const option = choice.kind === "option" ? e.options.find(o => o.key === choice.key) : undefined;
     const line = option ? tapLine(e.id, option) : wordsLine(e.id, choice.kind === "words" ? choice.text : "");
     const version = this.#version(e);
-    const stored: StoredChoice = option ? { kind: "option", key: option.key, label: option.label, version }
-      : { kind: "words", length: choice.kind === "words" ? choice.text.trim().length : 0, digest: digest(choice.kind === "words" ? choice.text : ""), version };
+    const asked = { version, ...(e.takeBacks ? { takeBacks: e.takeBacks } : {}) };
+    const stored: StoredChoice = option ? { kind: "option", key: option.key, label: option.label, ...asked }
+      : { kind: "words", length: choice.kind === "words" ? choice.text.trim().length : 0, digest: digest(choice.kind === "words" ? choice.text : ""), ...asked };
     const r = await queue.put({
       deliveryId, kind: "answer", escalationId: id, ask: e.messageId ?? `t${e.askedAt}`, choice: JSON.stringify(stored),
       endpointId: a.endpoint.id, sessionId: a.session.id, requestId, queuedAt: this.#now(),
