@@ -41,7 +41,7 @@ struct BriefPage: View {
                         .frame(minWidth: 72, maxWidth: .infinity)
                 }
                 .padding(.top, 14)
-                .landmark("brief.masthead", label: "\(view.title), \(Clock.dayMonthYear(view.at) ?? "") \(Clock.twelveHour(view.at) ?? "")\(view.edition.map { ", edition \($0.used) of \($0.of)" } ?? "")")
+                .landmark("brief.masthead", label: ScheduledBriefWords.mastheadLabel(view))
             } else {
                 // A hub with no picture for the day (phase 1): the day's name is the head, and no empty frame stands in.
                 column {

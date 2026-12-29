@@ -534,7 +534,7 @@ async function gtmReads(url: string) {
   const brief = await view("E4", url, "/brief", "BriefView");
   const settings = await view("E4", url, "/settings", "SettingsView");
   const e = brief?.edition;
-  ok(e && e.of === settings?.briefsPerDay && e.used >= 1 && e.used <= e.of, `E4 gtm brief edition is n of briefsPerDay (got ${short(e)}, ${settings?.briefsPerDay} a day)`);
+  ok(e && e.of === settings?.briefsPerDay && e.used >= 0 && e.used <= e.of, `E4 gtm brief edition is n of briefsPerDay (got ${short(e)}, ${settings?.briefsPerDay} a day)`);
 
   // E2 connection scopes
   const skills = await view("E2", url, "/skills", "SkillsView");
@@ -688,7 +688,7 @@ async function devReads(url: string) {
   const owner: string = w.body?.me?.id;
   const brief = await view("E4", url, "/brief", "BriefView");
   const settings = await view("E4", url, "/settings", "SettingsView");
-  ok(brief?.edition && brief.edition.of === settings?.briefsPerDay && brief.edition.used >= 1 && brief.edition.used <= brief.edition.of,
+  ok(brief?.edition && brief.edition.of === settings?.briefsPerDay && brief.edition.used >= 0 && brief.edition.used <= brief.edition.of,
     `E4 dev brief edition is n of briefsPerDay (got ${short(brief?.edition)})`);
   const skills = await view("E2", url, "/skills", "SkillsView");
   const conns: any[] = skills?.connections ?? [];

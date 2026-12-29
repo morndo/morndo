@@ -1,6 +1,14 @@
 import Foundation
 
 @MainActor enum ScheduledBriefWords {
+    static func mastheadLabel(_ view: Cockpit.BriefView) -> String {
+        let day = Clock.dayMonthYear(view.at) ?? ""
+        let time = Clock.twelveHour(view.at) ?? ""
+        let titleAndTime = "\(view.title), \(day) \(time)"
+        guard let edition = view.edition, edition.used > 0 else { return titleAndTime }
+        return titleAndTime + ", edition \(edition.used) of \(edition.of)"
+    }
+
     struct Home {
         var lede: String
         var live: String?
