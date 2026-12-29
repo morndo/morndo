@@ -24,6 +24,7 @@ const newDir = () => {
 
 function rig(at = "2026-03-29T12:45:00+02:00") {
   let now = Date.parse(at), count = 3;
+  let outcome: boolean | Error = true;
   const dir = newDir();
   let store: Store;
   const sent: { id: string; text: string; lane: string }[] = [];
@@ -35,7 +36,7 @@ function rig(at = "2026-03-29T12:45:00+02:00") {
     return new ScheduledBriefs({
       store, now: () => now, zone: () => "Europe/Berlin", count: () => count,
       lane: "sample-manager", facts: () => facts,
-      send: async message => { sent.push(message); return true; },
+      send: async message => { sent.push(message); if (outcome instanceof Error) throw outcome; return outcome; },
       publish: type => { events.push(type); },
     });
   };
@@ -45,6 +46,7 @@ function rig(at = "2026-03-29T12:45:00+02:00") {
     get store() { return store; },
     dir, sent, events,
     move: (stamp: string) => { now = Date.parse(stamp); },
+    outcome: (value: boolean | Error) => { outcome = value; },
     count: (value: number) => { count = value; },
     facts: (value: BriefFact[]) => { facts = value; },
     restart: () => { store.close(); stores.delete(store); service = open(); },
@@ -138,7 +140,11 @@ it("files early, publishes once, accepts late updates, dedupes and seals the bod
 });
 
 it.each([
-  ["", "line 1"], ["No punctuation", "line 1"],
+  ["", "line 1"],
+  [text.replace("The sample cover is ready.", "word ".repeat(41)), "40 words"],
+  [text.replace("The sample cover is ready.", "- The cover is ready."), "line 1"],
+  [text.replace("- Printed", "    - Printed"), "line 4"],
+  [text.replace("- Printed", "  > Printed"), "line 4"],
   [text.replace("## Next", "## Plans"), "line 6"],
   [text.replace("- Printed", "<b>Printed</b>"), "line 4"],
   [text.replace("- Printed", "- ![Cover](https://sample.example.test/cover)"), "line 4"],
@@ -211,4 +217,68 @@ it("a late filing keeps the end of the facts the manager read", () => {
   expect(f.service.file(text)).toMatchObject({ ok: true });
   f.move("2026-03-29T17:51:00+02:00");
   expect(f.service.facts().since).toBe("2026-03-29T12:52:00+02:00");
+});
+
+it("keeps the previous edition through midnight until a new slot is due", async () => {
+  const f = rig("2026-03-29T17:49:00+02:00");
+  f.service.start();
+  f.move("2026-03-29T18:00:00+02:00");
+  expect(f.service.file(text)).toMatchObject({ ok: true, slot: "2026-03-29T18:00" });
+  f.move("2026-03-30T00:01:00+02:00");
+  f.restart();
+  expect(f.service.current()).toMatchObject({ slot: "2026-03-29T18:00", state: "here" });
+  expect(f.service.list()).toEqual([]);
+  f.move("2026-03-30T08:00:00+02:00");
+  expect(f.service.current()).toMatchObject({ slot: "2026-03-30T08:00", state: "waiting", lede: "" });
+  expect(f.service.list()[0]).toMatchObject({ slot: "2026-03-29T18:00", state: "here" });
+});
+
+it("retries a definite non-send after a minute with the same id, even after restart", async () => {
+  const f = rig("2026-03-29T12:50:00+02:00");
+  f.service.start();
+  f.outcome(false);
+  await f.service.tick();
+  f.restart();
+  f.move("2026-03-29T12:50:59+02:00");
+  await f.service.tick();
+  expect(f.sent).toHaveLength(1);
+  f.move("2026-03-29T12:51:00+02:00");
+  f.outcome(true);
+  await Promise.all([f.service.tick(), f.service.tick()]);
+  f.move("2026-03-29T12:52:00+02:00");
+  await f.service.tick();
+  expect(f.sent).toHaveLength(2);
+  expect(f.sent[1]).toEqual(expect.objectContaining({ id: f.sent[0]!.id, text: f.sent[0]!.text }));
+});
+
+it.each([false, new Error("Sample transport did not reply")])("does not reattempt a missed or uncertain send after its window", async outcome => {
+  const f = rig("2026-03-29T12:59:00+02:00");
+  f.service.start();
+  f.outcome(outcome);
+  if (outcome instanceof Error) await expect(f.service.tick()).rejects.toThrow(outcome.message);
+  else await f.service.tick();
+  f.restart();
+  f.move("2026-03-29T13:00:00+02:00");
+  await f.service.tick();
+  f.move("2026-03-29T13:01:00+02:00");
+  await f.service.tick();
+  expect(f.sent).toHaveLength(1);
+});
+
+it("never retries an uncertain send inside the advance window", async () => {
+  const f = rig("2026-03-29T12:50:00+02:00");
+  f.service.start();
+  f.outcome(new Error("Sample transport did not reply"));
+  await expect(f.service.tick()).rejects.toThrow();
+  f.restart();
+  f.move("2026-03-29T12:51:00+02:00");
+  await f.service.tick();
+  expect(f.sent).toHaveLength(1);
+});
+
+it("names tomorrow when an evening request counts into the next day", async () => {
+  const f = rig("2026-03-29T17:50:00+02:00");
+  f.service.start();
+  await f.service.tick();
+  expect(f.sent[0]?.text).toContain("It counts until tomorrow 07:50.");
 });

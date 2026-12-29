@@ -56,16 +56,48 @@ import Testing
         #expect(ScheduledBriefWords.home(older, zone: zone).lede == older.lede)
     }
 
-    @Test("an older result never appears under a new time")
+    @Test("the evening result survives midnight and the next waiting slot takes its place")
     func olderEdition() {
         var old = view()
-        old.at = .init("2026-03-30T06:05:00Z")
-        old.nextBriefAt = .init("2026-03-30T13:00:00+02:00")
+        old.written?.dueAt = .init("2026-03-29T18:00:00+02:00")
+        old.written?.filedAt = nil
+        old.written?.slot = "2026-03-29T18:00"
+        old.at = .init("2026-03-29T22:01:00Z")
+        old.nextBriefAt = .init("2026-03-30T08:00:00+02:00")
+        let midnight = ScheduledBriefWords.home(old, zone: zone)
+        #expect(midnight.lede == "The sample is ready.")
+        #expect(midnight.line == "Yesterday, 18:00 brief")
+        #expect(midnight.next == "Next brief at 08:00")
+
+        var friday = old
+        friday.written?.dueAt = .init("2026-03-27T18:00:00+01:00")
+        friday.written?.slot = "2026-03-27T18:00"
+        #expect(ScheduledBriefWords.home(friday, zone: zone).line == "Friday, 18:00 brief")
+
+        old.at = old.nextBriefAt
         #expect(ScheduledBriefWords.home(old, zone: zone).lede == old.lede)
-        #expect(ScheduledBriefWords.home(old, zone: zone).blocks.isEmpty)
-        var evening = view()
-        evening.nextBriefAt = .init("2026-03-30T08:00:00+02:00")
-        #expect(ScheduledBriefWords.home(evening, zone: zone).next == "Next brief tomorrow at 08:00")
+        old.written?.dueAt = old.at
+        old.written?.state = .waiting
+        old.nextBriefAt = .init("2026-03-30T13:00:00+02:00")
+        let waiting = ScheduledBriefWords.home(old, zone: zone)
+        #expect(waiting.line == "The 08:00 brief is not here yet.")
+        #expect(waiting.blocks.isEmpty)
+    }
+
+    @Test("earlier briefs have one day group with newest times first")
+    func archiveDays() {
+        let afternoon = view(.unknown).written!
+        var later = afternoon
+        later.slot = "2026-03-29T18:00"
+        later.dueAt = .init("2026-03-29T18:00:00+02:00")
+        later.state = .here
+        var yesterday = later
+        yesterday.slot = "2026-03-28T18:00"
+        yesterday.dueAt = .init("2026-03-28T18:00:00+01:00")
+        let groups = ScheduledBriefWords.archiveDays([afternoon, yesterday, later])
+        #expect(groups.map(\.id) == ["2026-03-29", "2026-03-28"])
+        #expect(groups.first?.editions.map(\.slot) == [later.slot, afternoon.slot])
+        #expect(ScheduledBriefWords.missing(afternoon) == "There was no 13:00 brief.")
     }
 
     @Test("brief notices honor freshness, page visibility and a persisted slot")

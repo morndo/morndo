@@ -48,3 +48,23 @@ describe("the hub's clock", () => {
   });
 
 });
+
+it.each(["dev", "gtm"] as const)("shows the last due written slot with readable links in %s", async module => {
+  let now = "2026-11-16T07:15:00+01:00";
+  const server = await start(module, 0, () => now);
+  servers.push(server);
+  const base = `http://127.0.0.1:${server.port}/api/cockpit`;
+  const read = async () => (await fetch(base + "/brief")).json() as Promise<import("@morndo/cockpit-api").BriefView>;
+  const before = await read();
+  expect(before.at).toBe(now);
+  expect(before.written).toMatchObject({ slot: "2026-11-15T18:00", state: "here" });
+  const bullets = before.written!.blocks.flatMap(block => block.markdown.split("\n")).filter(line => line.startsWith("- "));
+  expect(bullets).toHaveLength(3);
+  const links = bullets.flatMap(line => [...line.matchAll(/\]\(morndo:\/\/(lane|decision)\/([a-z0-9-]+)\)/g)]);
+  expect(links.map(link => link[1]!).sort((a, b) => a.localeCompare(b))).toEqual(["decision", "lane"]);
+  for (const [, kind, id] of links) expect((await fetch(`${base}/${kind}s/${id}`)).status).toBe(200);
+  const archive = (await (await fetch(base + "/briefs")).json()) as import("@morndo/cockpit-api").BriefArchive;
+  expect(archive.items.some(item => item.slot === before.written!.slot)).toBe(false);
+  now = "2026-11-16T08:00:00+01:00";
+  expect((await read()).written).toMatchObject({ slot: "2026-11-16T08:00", state: "here" });
+});
