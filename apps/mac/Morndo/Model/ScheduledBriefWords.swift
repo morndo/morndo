@@ -32,9 +32,14 @@ import Foundation
         var calendar = Calendar(identifier: .gregorian)
         calendar.locale = Locale(identifier: "en_US_POSIX")
         calendar.timeZone = zone
-        if calendar.isDate(due, inSameDayAs: now) { return "" }
-        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
-           calendar.isDate(due, inSameDayAs: yesterday) { return "Yesterday, " }
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: due), to: calendar.startOfDay(for: now)).day
+        if days == 0 { return "" }
+        if days == 1 { return "Yesterday, " }
+        if let days, days > 6 {
+            let day = calendar.component(.day, from: due)
+            let month = calendar.monthSymbols[calendar.component(.month, from: due) - 1]
+            return "\(day) \(month), "
+        }
         return calendar.weekdaySymbols[calendar.component(.weekday, from: due) - 1] + ", "
     }
 
