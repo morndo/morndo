@@ -16,7 +16,11 @@ import { stableCommand } from "./session-commands.ts";
 
 /** The comment as stored. `managerLane` is the lane a Manager comment was sent to (never served): only a session lane
  * with that id may answer it as the Manager. */
-type StoredComment = Omit<CommentView, "state" | "wordsChanged" | "messages"> & { managerLane?: string };
+type StoredComment = Omit<CommentView, "state" | "wordsChanged" | "messages"> & {
+  managerLane?: string;
+  /** The messages written while the decision they are about was open: each is delivered as a question (never served). */
+  questions?: string[];
+};
 type CommentRow = {
   id: string; body: string; worker_id: string | null; worker_name: string | null; source_hash: string | null; resolved: number; words_changed: number;
 };
@@ -44,6 +48,8 @@ type Options = {
   author: Actor;
   page: (page: CommentPage) => CommentPageView | undefined;
   anchorsReady?: () => boolean;
+  /** Whether this comment is about a decision that is still open. */
+  openDecision?: (page: CommentPage, target: CommentTarget) => boolean;
   recipient: (page: CommentPage, target: CommentTarget, override?: string | null) => CommentDestination | undefined;
   deliver: (delivery: CommentDelivery) => Promise<CommentDelivered>;
   startDelivery?: () => (() => void) | null;
@@ -73,7 +79,9 @@ function capAnswer(body: string): string {
 function deliveryText(comment: StoredComment, message: CommentMessage): string {
   const label = JSON.stringify(commentTargetLabel(comment.target));
   const anchor = comment.target.kind === "words" ? `${label}, words ${JSON.stringify(comment.target.words.quote)}` : label;
-  return `Comment on ${anchor} (page ${commentPageKey(comment.page)}).\n\n${message.author.name}:\n${message.text}\n\nTo answer in the comment thread, include this line in your own reply, followed by your answer on the same line:\n[reply ${comment.id}] [to ${message.id}]`;
+  // A comment under an open decision must not be taken for its answer: the agent replies, and settles nothing.
+  const question = comment.questions?.includes(message.id) ? "\nThis is a question about an open decision, not an answer to it." : "";
+  return `Comment on ${anchor} (page ${commentPageKey(comment.page)}).${question}\n\n${message.author.name}:\n${message.text}\n\nTo answer in the comment thread, include this line in your own reply, followed by your answer on the same line:\n[reply ${comment.id}] [to ${message.id}]`;
 }
 
 export class CockpitComments {
@@ -90,8 +98,15 @@ export class CockpitComments {
   #message(row: StoredMessage): CommentMessage { return JSON.parse(openMessage(row.body, row.id, this.#options.store.seals)) as CommentMessage; }
 
   list(page: CommentPage): CommentsView {
-    const rows = this.#options.store.db.prepare("SELECT * FROM cockpit_comments WHERE page_key = ? ORDER BY rowid DESC")
-      .all(commentPageKey(page)) as CommentRow[];
+    const key = commentPageKey(page);
+    // A decision's id ends in the version of its ask. Its comments stay with it through every restatement, so they are
+    // read by the part before the version.
+    const stem = page.kind === "decision" ? /^(.+--)v[0-9a-f]+$/.exec(key)?.[1] : undefined;
+    const rows = (stem === undefined
+      ? this.#options.store.db.prepare("SELECT * FROM cockpit_comments WHERE page_key = ? ORDER BY rowid DESC").all(key)
+      : (this.#options.store.db.prepare("SELECT * FROM cockpit_comments WHERE substr(page_key, 1, @length) = @stem ORDER BY rowid DESC")
+        .all({ length: stem.length, stem }) as (CommentRow & { page_key: string })[])
+        .filter(row => /^v[0-9a-f]+$/.test(row.page_key.slice(stem.length)))) as CommentRow[];
     return { page, items: rows.map(row => this.#view(row)).sort(compareComments) };
   }
 
@@ -123,6 +138,11 @@ export class CockpitComments {
       if (command.type === "comment.create" || command.type === "comment.reply") {
         if (row.resolved) return refused(409, "conflict", "Reopen the comment before replying.");
         const message = this.#append(row.id, this.#options.author, at, command.text);
+        const { page, target, questions = [] } = this.#comment(row);
+        if (this.#options.openDecision?.(page, target)) {
+          store.db.prepare("UPDATE cockpit_comments SET body = json_set(body, '$.questions', json(?)) WHERE id = ?")
+            .run(JSON.stringify([...questions, message.id]), row.id);
+        }
         store.db.prepare("INSERT INTO cockpit_comment_outbox (message_id, endpoint_id, session_id, created_at) VALUES (?, ?, ?, ?)")
           .run(message.id, caller.endpoint.id, caller.session.id, at);
         changed = true;
@@ -353,7 +373,7 @@ export class CockpitComments {
   }
 
   #view(row: CommentRow, saved?: SavedCommand): CommentView {
-    const { managerLane: _unserved, ...record } = this.#comment(row);
+    const { managerLane: _lane, questions: _questions, ...record } = this.#comment(row);
     const messages = this.#options.store.db.prepare(`
       SELECT * FROM cockpit_comment_messages WHERE comment_id = ? AND position <= ? ORDER BY position
     `).all(row.id, saved?.position ?? Number.MAX_SAFE_INTEGER) as StoredMessage[];
