@@ -77,9 +77,7 @@ pub enum Command {
         choice: crate::decision::LaterChoice,
     },
     #[serde(rename = "decision.bringBack")]
-    DecisionBringBack {
-        decision_id: DecisionId,
-    },
+    DecisionBringBack { decision_id: DecisionId },
     #[serde(rename = "decision.approve")]
     DecisionApprove {
         /// Identifier of the associated decision.
