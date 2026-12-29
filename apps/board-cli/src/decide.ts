@@ -6,7 +6,7 @@
 import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { briefPictures, pictureName, pictureHeader, PICTURE_LIMIT, PICTURE_TOTAL, briefMarkdown, lintCard, cardText, type BriefProblem, type DecisionBrief, type PictureFile } from "@morndo/domain";
-import { lintForFiling, BRIEF_TEMPLATE, parseBriefMarkdown, CARD_TEMPLATE, parseCardMarkdown } from "@morndo/protocol";
+import { lintExamplesForFiling, lintForFiling, BRIEF_TEMPLATE, parseBriefMarkdown, CARD_TEMPLATE, parseCardMarkdown } from "@morndo/protocol";
 import { parseArgs } from "./cli.ts";
 import { decidePromptFor } from "./prompt.ts";
 
@@ -49,17 +49,13 @@ A worker's brief is a draft until the manager forwards it.
 \`[untap <id>]\` in the manager's conversation: the principal took the answer back. Do not act on it; the question is
 open again. A question he writes under a decision is answered with its \`[reply …]\` line, never by settling.`;
 
-function picturesOf(draft: unknown, path: string, now: number) {
-  if (!draft || typeof draft !== "object" || !Object.hasOwn(draft, "blocks")) return;
-  const input = (draft as { blocks?: unknown }).blocks;
-  if (Array.isArray(input) && !input.some(part => part?.kind === "picture"
-    || part?.today?.kind === "picture" || part?.after?.kind === "picture")) return;
-  const { brief, problems } = lintForFiling(draft, now);
-  if (!brief) throw new Refused(problems.map(problemLine).join("\n"));
-  return readPictures(brief, path);
+function picturesOf(draft: unknown, path: string) {
+  const { blocks, problems } = lintExamplesForFiling(draft);
+  if (problems.length) throw new Refused(problems.map(problemLine).join("\n"));
+  if (blocks) return readPictures({ blocks }, path);
 }
 
-function readPictures(brief: DecisionBrief<PictureFile>, path: string) {
+function readPictures(brief: Pick<DecisionBrief<PictureFile>, "blocks">, path: string) {
   const pictures: Record<string, string> = Object.create(null);
   let total = 0;
   for (const picture of briefPictures(brief)) {
@@ -228,17 +224,15 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
     const load = async (path: string | undefined) => {
       if (!path) throw new Usage("which file? give a path, or - for stdin");
       const raw = await io.read(path);
-      const now = (io.now ?? Date.now)();
       if (flags.json === true) {
         const json: unknown = JSON.parse(raw);
-        const pictures = picturesOf(json, path, now);
+        const pictures = picturesOf(json, path);
         return pictures ? { json, pictures } : { json };
       }
       const parsed = parseBriefMarkdown(raw, io.timeZone ?? "UTC");
-      if (parsed.problems.some(p => p.level === "error" && p.where.startsWith("blocks"))) {
-        throw new Refused(parsed.problems.map(problemLine).join("\n"));
-      }
-      const pictures = picturesOf(parsed.draft, path, now);
+      const errors = parsed.problems.filter(p => p.level === "error" && p.where.startsWith("blocks"));
+      if (errors.length) throw new Refused(errors.map(problemLine).join("\n"));
+      const pictures = picturesOf(parsed.draft, path);
       return pictures ? { markdown: raw, pictures } : { markdown: raw };
     };
     const warn = (data: Record<string, unknown>) => {

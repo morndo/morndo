@@ -264,10 +264,11 @@ it("leaves date-only deadlines to the hub on both new and restate", async () => 
   writeFileSync(join(hub.dir, "sample.jpg"), png);
   const log: string[] = [];
   for (const args of [["new", path], ["restate", "d-1", path]]) {
-    await run(args, { MORNDO_HUB: hub.base, MORNDO_AGENT_TOKEN: manager }, {
+    const code = await run(args, { MORNDO_HUB: hub.base, MORNDO_AGENT_TOKEN: manager }, {
       fetch: async (url, init) => { log.push(init!.method!); return fetch(url, init); },
       lane: async () => null, now: () => Date.UTC(2026, 9, 2, 1), read: async () => source, out: () => {}, err: () => {},
     });
+    expect(code).toBe(0);
   }
   expect(log).toEqual(["POST", "PUT"]);
 });

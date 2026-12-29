@@ -249,6 +249,14 @@ function readBlocks(raw: unknown, lint: Lint, redact?: (words: string) => string
   return blocks;
 }
 
+// A filing client only needs Examples to resolve local attachments.
+// The hub owns the remaining checks, including date-only deadlines.
+export function lintExamples(draft: unknown, redact?: (words: string) => string) {
+  const lint = new Lint();
+  const blocks = readBlocks(isObj(draft) ? draft.blocks : undefined, lint, redact);
+  return { blocks, problems: lint.problems };
+}
+
 export function lintBrief(draft: unknown, now: number, redact?: (words: string) => string): { brief: DecisionBrief<PictureFile> | null; problems: BriefProblem[] } {
   const lint = new Lint();
   if (!isObj(draft)) {
@@ -643,7 +651,7 @@ export function pictureName(n: number, p: BriefPicture) {
 
 // A stored case can come from a newer writer. Filing stays strict. Keep
 // a readable half of a comparison with its label when its partner is new.
-export function readableBlocks<P extends Picture>(brief: DecisionBrief<P>): BriefBlock<P>[] {
+export function readableBlocks<P extends Picture>(brief: Pick<DecisionBrief<P>, "blocks">): BriefBlock<P>[] {
   const blocks: BriefBlock<P>[] = [];
   for (const block of brief.blocks ?? []) {
     switch (block.kind) {
@@ -668,7 +676,7 @@ export function readableBlocks<P extends Picture>(brief: DecisionBrief<P>): Brie
   return blocks;
 }
 
-export function briefPictures<P extends Picture>(brief: DecisionBrief<P>): P[] {
+export function briefPictures<P extends Picture>(brief: Pick<DecisionBrief<P>, "blocks">): P[] {
   const pictures: P[] = [];
   for (const block of readableBlocks(brief)) {
     if (block.kind === "picture") pictures.push(block);
