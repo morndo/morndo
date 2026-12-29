@@ -1,9 +1,11 @@
 // The cockpit mapping the route tests do not reach: id derivation, state-word precedence, and the lede's count.
 import { describe, expect, it } from "vitest";
-import { workerId } from "@morndo/domain";
+import { escalationId, workerId } from "@morndo/domain";
 import { validate } from "@morndo/cockpit-api";
 import { CockpitFeed, sidebarWorkerIds } from "../src/application/cockpit-feed.ts";
 import { cockpitLaneId, cockpitProblem, lede, stateWord, timeZoneOf } from "../src/application/cockpit.ts";
+import { briefView } from "../src/application/cockpit-views/brief.ts";
+import type { EscalationView } from "../src/application/escalation-service.ts";
 
 const COCKPIT_ID = /^[a-z0-9][a-z0-9-]{0,199}$/;
 
@@ -49,6 +51,29 @@ describe("cockpit lede", () => {
     expect(lede(0)).toBe("Nothing waits for you.");
     expect(lede(1)).toBe("1 question waits for you.");
     expect(lede(3)).toBe("3 questions wait for you.");
+  });
+
+  it.each([
+    [4, 1, "4 questions and 1 task wait for you."],
+    [0, 1, "1 task waits for you."],
+    [1, 1, "1 question and 1 task wait for you."],
+    [0, 2, "2 tasks wait for you."],
+  ])("counts %i questions and %i tasks from the cards in the brief", (questions, tasks, expected) => {
+    const ask = (id: string, need: EscalationView["need"]): EscalationView => ({
+      id: escalationId(id), need, asker: { kind: "manager", name: "Sample manager", workerId: null },
+      title: "Check the sample order", shortTitle: null, summary: null, minutes: 3, link: null, details: null,
+      context: null, contextKind: "markdown", options: [], answerBy: "words", recommendation: null,
+      ifNoAnswer: null, deadline: null, blocking: false, project: null, askedAt: 1, messageId: null,
+      tracking: "hub", status: "open", source: "open", decision: null, resolution: null, settledAt: null,
+      askedAgain: false, answerable: null, version: "v1", brief: null, briefVersion: 0, draftedBy: null,
+    });
+    const asks = [
+      ...Array.from({ length: questions }, (_, i) => ask(`sample-question-${i}`, "decision")),
+      ...Array.from({ length: tasks }, (_, i) => ask(`sample-task-${i}`, "time")),
+      ask("sample-task-later", "time"),
+    ];
+    expect(briefView(asks, 2, undefined, item => item.id === "sample-task-later" ? 3 : null))
+      .toMatchObject({ lede: expected, openCount: questions + tasks });
   });
 });
 
