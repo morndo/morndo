@@ -35,12 +35,11 @@ final class LookDecisionCaptureTests: XCTestCase {
             throw XCTSkip("Set TEST_RUNNER_MORNDO_LOOK_DIR to capture a settled decision")
         }
         let capture = DecisionCapture(folder: URL(fileURLWithPath: folder), test: self)
-        let app = launch("--hub-url", try await Pool.fresh("gtm"), open: "decision/d1")
-        if capture.find(app, "decision.approve", for: "decision-approved", timeout: 20) != nil {
-            app.el("decision.approve").click()
-            if capture.find(app, "decision.undo", for: "decision-approved", timeout: 8) != nil {
-                try await capture.take(app, "decision-approved", settle: 1.5)
-            }
+        let gtm = try await Pool.fresh("gtm")
+        try await Standin(base: gtm).act(["type": "decision.approve", "decisionId": "d1"])
+        let app = launch("--hub-url", gtm, open: "decision/d1")
+        if capture.find(app, "decision.undo", for: "decision-approved", timeout: 20) != nil {
+            try await capture.take(app, "decision-approved", settle: 1.5)
         }
         app.terminate()
         capture.finish()

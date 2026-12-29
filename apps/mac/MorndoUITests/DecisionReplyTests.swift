@@ -24,7 +24,7 @@ final class DecisionReplyTests: XCTestCase {
         XCTAssertEqual(composer.placeholderValue, "What should change?")
         waitExists(app.el("chat.change"))
 
-        for id in ["decision.decline", "decision.change", "decision.approve"] {
+        for id in ["decision.change", "decision.option.half", "decision.option.keep", "decision.option.shift"] {
             let button = app.el(id)
             XCTAssertTrue(button.isHittable, "\(id) can be pressed with the chat open")
             XCTAssertFalse(button.frame.intersects(panel.frame), "\(id) is not under the chat (\(button.frame) and \(panel.frame))")
@@ -59,7 +59,7 @@ final class DecisionReplyTests: XCTestCase {
         try await waitFocused(composer)
         XCTAssertEqual(composer.placeholderValue, "What should change?")
         let panel = app.el("chat.panel")
-        for id in ["decision.decline", "decision.change", "decision.approve"] {
+        for id in ["decision.change", "decision.option.half", "decision.option.keep", "decision.option.shift"] {
             XCTAssertTrue(app.el(id).isHittable, "\(id) can be pressed")
             XCTAssertFalse(app.el(id).frame.intersects(panel.frame), "\(id) is beside the chat, not under it")
         }

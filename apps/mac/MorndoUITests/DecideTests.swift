@@ -5,7 +5,7 @@ import XCTest
 final class DecideTests: XCTestCase {
     override func setUp() { continueAfterFailure = false }
 
-    /// The Decide pin opens the queue; a decision opens its page with the five sections and its buttons.
+    /// The Decide pin opens the queue; a decision opens its page with its sections and option buttons.
     @MainActor func testQueueAndDecisionPage() async throws {
         let gtm = try await Pool.fresh("gtm")
         let hub = Standin(base: gtm)
@@ -23,10 +23,10 @@ final class DecideTests: XCTestCase {
         for section in ["context", "numbers", "scenarios", "suggestion", "nextSteps"] {
             waitExists(app.el("decision.section.\(section)"))
         }
-        waitExists(app.el("decision.approve"))
-        waitExists(app.el("decision.decline"))
-        waitExists(app.el("decision.change"))
-        XCTAssertTrue(app.el("decision.approve").label.contains(d1["approveLabel"] as? String ?? "Approve"), "Approve carries the decision's own label")
+        waitExists(app.el("decision.option.shift"))
+        waitExists(app.el("decision.option.half"))
+        waitExists(app.el("decision.option.keep"))
+        waitText(app.el("decision.change"), contains: "Answer in my own words")
         waitText(app.el("shell.breadcrumb"), contains: "Decide")
     }
 
@@ -36,23 +36,52 @@ final class DecideTests: XCTestCase {
         let hub = Standin(base: gtm)
         let app = launchApp(gtm: gtm)
         app.el("sidebar.pin.t-decide").click()
-        app.el("decide.item.d1").click()
+        app.el("decide.item.d2").click()
         waitExists(app.el("decision.approve"))
         app.el("decision.approve").click()
         waitExists(app.el("decision.undo"))
         waitText(app.el("decision.state"), contains: "Approved")
-        let approved = try await hub.get("/decisions/d1")["state"] as? String
+        let approved = try await hub.get("/decisions/d2")["state"] as? String
         XCTAssertEqual(approved, "approved")
         app.el("decision.undo").click()
         waitExists(app.el("decision.approve"))
-        let reopened = try await hub.get("/decisions/d1")["state"] as? String
+        let reopened = try await hub.get("/decisions/d2")["state"] as? String
         XCTAssertEqual(reopened, "open")
         app.el("decision.decline").click()
         waitText(app.el("decision.state"), contains: "Declined")
-        let declined = try await hub.get("/decisions/d1")["state"] as? String
+        let declined = try await hub.get("/decisions/d2")["state"] as? String
         XCTAssertEqual(declined, "declined")
         app.el("decision.undo").click()
         waitExists(app.el("decision.approve"))
+    }
+
+    @MainActor func testChooseUndoAndAskAQuestion() async throws {
+        let gtm = try await Pool.fresh("gtm")
+        let app = launchApp(gtm: gtm, open: "decision/d1")
+        let second = app.el("decision.option.half")
+        waitExists(second)
+        second.click()
+        waitText(app.el("decision.note"), contains: "Sent: Move €600 for now")
+        waitGone(second)
+        let undo = app.el("decision.undo")
+        waitExists(undo)
+        undo.click()
+        for option in ["shift", "half", "keep"] { waitExists(app.el("decision.option.\(option)")) }
+
+        let field = app.el("decision.questions.field")
+        let content = app.el("shell.content")
+        for _ in 0..<16 where !field.isHittable { content.scroll(byDeltaX: 0, deltaY: -230) }
+        waitExists(field)
+        XCTAssertEqual(field.placeholderValue, "Ask about this decision")
+        field.click()
+        let question = "What would we learn from moving half?"
+        field.typeText(question)
+        let send = app.el("decision.questions.send")
+        XCTAssertTrue(send.isEnabled)
+        app.typeKey(.return, modifierFlags: [])
+        let messages = app.el("decision.questions").descendants(matching: .any)
+        waitExists(messages.matching(NSPredicate(format: "label CONTAINS %@", question)).firstMatch)
+        for option in ["shift", "half", "keep"] { waitExists(app.el("decision.option.\(option)")) }
     }
 
     /// A teammate who may read a decision but not decide it sees who decides, and no Approve, Decline or Undo. A

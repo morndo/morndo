@@ -127,6 +127,7 @@ final class DecideRealAsksTests: XCTestCase {
             reply["laneId"] = lane.map { $0 as Any } ?? NSNull()
             reply["canDecide"] = canDecide
             reply["approveLabel"] = label
+            reply["options"] = nil
             reply["numbers"] = [] as [String]
             reply["nextSteps"] = [] as [String]
         }
