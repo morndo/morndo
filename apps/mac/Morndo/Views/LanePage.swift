@@ -28,7 +28,7 @@ struct LanePage: View {
             if lane.stepUpWaiting, !chatShowsLane { StepUpLine(lane: lane) }
             if let view = lane.view, view.session == nil {
                 OverviewScroll { metrics in
-                    LaneHeader(lane: lane, topic: topic, narrow: metrics.narrow, closeLane: closeLane)
+                    LaneHeader(lane: lane, topic: topic, width: metrics.width, closeLane: closeLane)
                     PlannedLane(view: view, metrics: metrics)
                 }
             } else if lane.view != nil, lane.terminal {
@@ -36,7 +36,7 @@ struct LanePage: View {
             } else if lane.view != nil {
                 let overview = lane.overview(me: me, people: people)
                 OverviewScroll { metrics in
-                    LaneHeader(lane: lane, topic: topic, overview: overview, narrow: metrics.narrow, closeLane: closeLane)
+                    LaneHeader(lane: lane, topic: topic, overview: overview, width: metrics.width, closeLane: closeLane)
                     SessionOverview(overview: overview, metrics: metrics, answer: answer)
                 }
             } else {
@@ -114,6 +114,88 @@ private struct OverviewScroll<Content: View>: View {
     }
 }
 
+/// Measure the strings independently of SwiftUI's layout passes. Only the column width varies during a resize.
+struct LaneHeaderLayout: Equatable {
+    let topic: String
+    let state: String
+    let mark: LaneOverview.Mark
+    var lead: String?
+    var engine: String?
+    var program: String?
+    var opened: String?
+    var controls = true
+
+    enum Shape { case oneLine, openedBelow, withoutLead, shortTopic }
+
+    struct Fit: Equatable {
+        let shape: Shape
+        let programWidth: CGFloat
+    }
+
+    struct Measurements {
+        let fixed: CGFloat
+        let topic: CGFloat
+        let lead: CGFloat
+        let opened: CGFloat
+        let programWidth: CGFloat
+        let ellipsis: CGFloat
+
+        func fit(width: CGFloat) -> Fit {
+            guard width > 0 else { return Fit(shape: .oneLine, programWidth: programWidth) }
+            let available = OverviewMetrics(width: width).columnWidth - fixed
+            // The program yields first. Leave room for its middle ellipsis when other labels need the space.
+            let minimum = min(ellipsis, programWidth)
+            let shape: Shape
+            if topic + lead + opened + minimum <= available {
+                shape = .oneLine
+            } else if topic + lead + minimum <= available {
+                shape = .openedBelow
+            } else if topic + minimum <= available {
+                shape = .withoutLead
+            } else {
+                shape = .shortTopic
+            }
+            let remaining = available - topic - lead - (shape == .oneLine ? opened : 0)
+            return Fit(shape: shape, programWidth: min(programWidth, max(minimum, remaining)))
+        }
+    }
+
+    static let spacing: CGFloat = 7
+    static let programSize = Tokens.FontSize.fsXs * 0.94
+    static let tracking: CGFloat = -0.12
+
+    func measured() -> Measurements {
+        let size = Tokens.FontSize.fsXs
+        let regular = Fonts.nsFont(Fonts.sansRegular, size: size, weight: 400, optical: false)
+        let medium = Fonts.nsFont(Fonts.sansRegular, size: size, weight: 500, optical: false)
+        let mono = NSFont.monospacedSystemFont(ofSize: Self.programSize, weight: .regular)
+        func width(_ text: String, _ font: NSFont, tracking: CGFloat = 0) -> CGFloat {
+            NSAttributedString(string: text, attributes: [.font: font, .kern: tracking]).size().width.rounded(.up)
+        }
+        let separator = 2 * Self.spacing + width("\u{B7}", regular)
+        func field(_ text: String?) -> CGFloat {
+            text.map { separator + width($0, regular) } ?? 0
+        }
+
+        // Small quiet pill: two 11-point sides, the xmark and its label gap. The menu is 26 wide.
+        let symbol = NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: size, weight: .regular))
+        let iconWidth = symbol?.size.width ?? CGFloat(size)
+        let close = 22 + iconWidth + 6 + width("Close lane", medium)
+        let actions = controls ? 3 * 8 + close + 26 : 0
+        let markWidth: CGFloat = switch mark {
+        case .dot, .hollow: 7
+        case .ring: 9
+        case .check, .flame: 14
+        }
+        let stateGroup = markWidth + 6 + width(state, regular)
+        let fixed = actions + Self.spacing + stateGroup + field(engine) + (program == nil ? 0 : separator)
+        return Measurements(fixed: fixed, topic: width(topic, medium) + 2 * 9, lead: field(lead), opened: field(opened),
+                            programWidth: program.map { width($0, mono, tracking: Self.tracking) } ?? 0,
+                            ellipsis: width("\u{2026}", mono, tracking: Self.tracking))
+    }
+}
+
 /// The mock-up's lane header (`drawLane`): the topic chip, the state with its mark, who leads, when it opened, the quiet
 /// Close button and lane actions, then the title in serif.
 struct LaneHeader: View {
@@ -121,27 +203,13 @@ struct LaneHeader: View {
     let topic: String?
     /// A coding-agent lane's overview: its state word and mark come from the session.
     var overview: LaneOverview?
-    var narrow = false
+    var width: CGFloat = 0
     let closeLane: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
             HStack(alignment: .top, spacing: 8) {
-                // The chips row (`.meta`) on one line, or where the page is too narrow on two, as the mock-up's
-                // flex row wraps: when it was opened goes to the second line.
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 7) {
-                        who
-                        if let opened {
-                            Text("\u{B7}")
-                            openedText(opened)
-                        }
-                    }
-                    VStack(alignment: .leading, spacing: 7) {
-                        HStack(spacing: 7) { who }
-                        if let opened { openedText(opened).frame(height: 15, alignment: .leading) }
-                    }
-                }
+                Metadata(labels: labels, width: width).equatable()
                 Spacer(minLength: 0)
                 if lane.view != nil {
                     Button(action: closeLane) { Label("Close lane", systemImage: "xmark") }
@@ -153,52 +221,70 @@ struct LaneHeader: View {
                 }
             }
             .font(Fonts.sans(Tokens.FontSize.fsXs)).foregroundStyle(Palette.muted)
-            PageTitle(text: lane.title, narrow: narrow)
+            PageTitle(text: lane.title, narrow: OverviewMetrics(width: width).narrow)
                 .accessibilityIdentifier("lane.title")
         }
     }
 
-    /// The topic chip, the state with its mark, and who leads (or a terminal lane's engine).
-    @ViewBuilder private var who: some View {
-        Text(topic ?? "With the Manager")
-            .font(Fonts.sans(Tokens.FontSize.fsXs, weight: 500)).foregroundStyle(Palette.text)
-            .padding(.horizontal, 9).frame(height: 22)
-            .background(Capsule().fill(Palette.fill))
-        if let overview {
-            HStack(spacing: 6) {
-                StateMark(mark: overview.status.mark)
-                Text(overview.status.word).landmark("lane.state", label: overview.status.word)
+    /// Terminal screen updates with the same labels and width can skip both measurement and layout selection.
+    private struct Metadata: View, Equatable {
+        let labels: LaneHeaderLayout
+        let width: CGFloat
+
+        var body: some View {
+            let fit = labels.measured().fit(width: width)
+            VStack(alignment: .leading, spacing: LaneHeaderLayout.spacing) {
+                HStack(spacing: LaneHeaderLayout.spacing) {
+                    Text(labels.topic)
+                        .lineLimit(1).truncationMode(.tail).help(labels.topic)
+                        .font(Fonts.sans(Tokens.FontSize.fsXs, weight: 500)).foregroundStyle(Palette.text)
+                        .padding(.horizontal, 9).frame(height: 22)
+                        .background(Capsule().fill(Palette.fill))
+                    HStack(spacing: 6) {
+                        StateMark(mark: labels.mark)
+                        Text(labels.state).landmark("lane.state", label: labels.state)
+                    }
+                    .fixedSize()
+                    if let lead = labels.lead, fit.shape == .oneLine || fit.shape == .openedBelow {
+                        Text("\u{B7}")
+                        Text(lead).lineLimit(1).accessibilityIdentifier("lane.lead")
+                    }
+                    if let engine = labels.engine {
+                        Text("\u{B7}")
+                        Text(engine).lineLimit(1).accessibilityIdentifier("lane.engine")
+                    }
+                    if let program = labels.program {
+                        Text("\u{B7}")
+                        Text(verbatim: program)
+                            .font(Fonts.mono(LaneHeaderLayout.programSize)).tracking(LaneHeaderLayout.tracking)
+                            .lineLimit(1).truncationMode(.middle)
+                            .frame(maxWidth: fit.programWidth)
+                            .help(program)
+                            .accessibilityIdentifier("lane.terminal.title")
+                    }
+                    if let opened = labels.opened, fit.shape == .oneLine {
+                        Text("\u{B7}")
+                        openedText(opened)
+                    }
+                }
+                if let opened = labels.opened, fit.shape != .oneLine {
+                    openedText(opened).frame(height: 15, alignment: .leading)
+                }
             }
-            Text("\u{B7}")
-            Text("\(overview.agent) leads").lineLimit(1).accessibilityIdentifier("lane.lead")
-        } else {
-            HStack(spacing: 6) {
-                Dot(color: tone)
-                Text(lane.stateWord).landmark("lane.state", label: lane.stateWord)
-            }
-            if let engine {
-                Text("\u{B7}")
-                Text(engine).accessibilityIdentifier("lane.engine")
-            }
-            if let terminalTitle {
-                // The title the terminal's program set, in the mono face as the mock-up sets code-shaped words (`.mono`).
-                Text("\u{B7}")
-                Text(verbatim: terminalTitle)
-                    .font(Fonts.mono(Tokens.FontSize.fsXs * 0.94)).tracking(-0.12)
-                    .lineLimit(1).truncationMode(.middle)
-                    .help(terminalTitle)
-                    .accessibilityIdentifier("lane.terminal.title")
-            }
-            if engine == nil, let lead = lane.view?.lead, !lead.name.isEmpty {
-                // A lane without a session says who leads it, as the mock-up's does ("Sender leads").
-                Text("\u{B7}")
-                Text("\(lead.name) leads")
-            }
+        }
+
+        private func openedText(_ opened: String) -> some View {
+            Text(opened).lineLimit(1).accessibilityIdentifier("lane.opened")
         }
     }
 
-    private func openedText(_ opened: String) -> some View {
-        Text(opened).lineLimit(1).accessibilityIdentifier("lane.opened")
+    private var labels: LaneHeaderLayout {
+        let engine = overview == nil ? self.engine : nil
+        let leader = overview?.agent ?? (engine == nil ? lane.view?.lead.name : nil)
+        return LaneHeaderLayout(topic: topic ?? "With the Manager", state: overview?.status.word ?? lane.stateWord,
+                                mark: overview?.status.mark ?? .dot(tone),
+                                lead: leader.flatMap { $0.isEmpty ? nil : "\($0) leads" },
+                                engine: engine, program: terminalTitle, opened: opened, controls: lane.view != nil)
     }
 
     /// A terminal lane names its engine where a lane without a session names its lead.
@@ -219,20 +305,20 @@ struct LaneHeader: View {
     }
 
     /// The state's colour: working, waiting for someone, stopped; else what the hub says.
-    private var tone: Color {
+    private var tone: LaneOverview.Tone {
         if lane.attached, let state = lane.state {
             switch state {
-            case .running: return Palette.ok
-            case .waiting: return lane.actions.isEmpty ? Palette.ok : Palette.warn
-            case .exited, .failed: return Palette.bad
+            case .running: return .ok
+            case .waiting: return lane.actions.isEmpty ? .ok : .warn
+            case .exited, .failed: return .bad
             default: break
             }
         }
         switch lane.view?.state {
-        case .ok?: return Palette.ok
-        case .warn?: return Palette.warn
-        case .bad?: return Palette.bad
-        default: return Palette.muted
+        case .ok?: return .ok
+        case .warn?: return .warn
+        case .bad?: return .bad
+        default: return .muted
         }
     }
 
@@ -315,8 +401,7 @@ struct SessionOverview: View {
             }
             VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
                 SectionLabel(number: 2, title: "Where it stands")
-                StatusCard(mark: overview.status.mark, headline: overview.status.headline, detail: overview.status.detail,
-                           buttonBeside: metrics.buttonBeside,
+                StatusCard(status: overview.status, buttonBeside: metrics.buttonBeside,
                            button: overview.status.answers ? .init(title: "Answer in the chat", id: "lane.answer",
                                                                     help: "Open the chat at what \(overview.agent) asks", action: answer) : nil)
                 if let checklist = overview.checklist {
@@ -454,7 +539,7 @@ private struct AskedBox: View {
 
 /// Where it stands, in one box (`.wait`): the mark, the sentence (its first part bold), and an answer beside it, or under
 /// it where the words would keep less than their 300 points.
-private struct StatusCard: View {
+struct StatusCard: View {
     struct Action {
         var title: String
         var id: String
@@ -467,6 +552,7 @@ private struct StatusCard: View {
     let detail: String?
     let buttonBeside: Bool
     var button: Action?
+    var working = false
 
     var body: some View {
         Group {
@@ -489,7 +575,7 @@ private struct StatusCard: View {
         .padding(.leading, 18).padding(.trailing, 16).padding(.vertical, 14)
         .background(RoundedRectangle(cornerRadius: Tokens.Radius.rLg).fill(Palette.surface))
         .accessibilityElement(children: .contain)
-        .accessibilityLabel([headline, detail].compactMap { $0 }.joined(separator: " "))
+        .accessibilityLabel(fullText)
         .accessibilityIdentifier("lane.standing")
     }
 
@@ -501,14 +587,30 @@ private struct StatusCard: View {
             .accessibilityIdentifier(button.id)
     }
 
-    private var words: some View {
+    private var fullText: String {
+        [headline, detail].compactMap { $0 }.joined(separator: " ")
+    }
+
+    @ViewBuilder private var words: some View {
         let bold = Text(headline).font(Fonts.sans(Tokens.FontSize.fsMd, weight: 600)).foregroundStyle(Palette.text)
         let rest = Text(detail ?? "").font(Fonts.sans(Tokens.FontSize.fsMd)).foregroundStyle(Palette.prose)
-        return Text(detail == nil ? "\(bold)" : "\(bold) \(rest)")
+        let sentence = Text(detail == nil ? "\(bold)" : "\(bold) \(rest)")
             .lineBox(size: Tokens.FontSize.fsMd, multiple: Tokens.LineHeight.lhBody)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityIdentifier("lane.standing.words")
+        if working {
+            sentence.lineLimit(1).truncationMode(.tail).help(fullText).accessibilityLabel(fullText)
+        } else {
+            sentence
+        }
+    }
+}
+
+extension StatusCard {
+    init(status: LaneOverview.Status, buttonBeside: Bool, button: Action?) {
+        self.init(mark: status.mark, headline: status.headline, detail: status.detail,
+                  buttonBeside: buttonBeside, button: button, working: status.kind == .working)
     }
 }
 
@@ -591,7 +693,7 @@ private struct CardGrid<Card: View>: View {
 
 /// Someone on a coding-agent lane, as a card (`.agent`): who, their state, what they do now, the agent's engine and
 /// model or a person's role.
-private struct PersonCard: View {
+struct PersonCard: View {
     let card: LaneOverview.Card
 
     var body: some View {
@@ -609,8 +711,14 @@ private struct PersonCard: View {
                 }
             }
             if let text = card.text {
-                Text(text).font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.text2)
-                    .lineBox(size: Tokens.FontSize.fsUi, multiple: Tokens.LineHeight.lhUi).fixedSize(horizontal: false, vertical: true)
+                let line = Text(text).font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.text2)
+                    .lineBox(size: Tokens.FontSize.fsUi, multiple: Tokens.LineHeight.lhUi)
+                    .fixedSize(horizontal: false, vertical: true)
+                if card.showsWorkingStep {
+                    line.lineLimit(1).truncationMode(.tail).help(text).accessibilityLabel(text)
+                } else {
+                    line
+                }
             }
             if let footer = card.footer, !footer.isEmpty {
                 Text(footer).font(Fonts.sans(Tokens.FontSize.fs2xs)).foregroundStyle(Palette.muted)

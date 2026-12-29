@@ -5,6 +5,7 @@
 
 import AppKit
 import Foundation
+import SwiftUI
 import Testing
 @testable import Morndo
 
@@ -142,7 +143,7 @@ struct LaneOverviewTests {
         let ran = try item(#"{"kind":"toolResult","itemId":"r1","toolUseId":"tool-b","isError":false,"text":"12 prices checked"}"#)
         #expect(LaneOverview(inputs([try ask, bash, ran])).status.detail == "Ran npm run check-prices.")
         let thinking = try item(#"{"kind":"thinking","itemId":"t1","complete":false,"text":"Which partner"}"#)
-        #expect(LaneOverview(inputs([try ask, bash, ran, thinking])).status.detail == "Thinking.")
+        #expect(LaneOverview(inputs([try ask, bash, ran, thinking])).status.detail == "Ran npm run check-prices.")
         let words = try item(#"{"kind":"assistant","itemId":"a1","complete":false,"text":"The plan is"}"#)
         #expect(LaneOverview(inputs([try ask, bash, ran, words])).status.detail == "Writing its answer.")
         let outcome = LaneTranscript.Entry(id: "outcome-1", kind: .notice, text: "Allowed by Mara.")
@@ -151,6 +152,190 @@ struct LaneOverviewTests {
         transcript.recordOutcome(outcome.text, marker: LaneTranscript.outcomeMarker, about: nil)
         #expect(LaneOverview.latestStep(transcript.items, folder: Self.folder) == "Editing notes/plan.md.", "an answer's note is not a step")
         #expect(LaneOverview(inputs([try ask], state: .waiting)).status.kind == .working, "waiting with no open ask is working")
+    }
+
+    @Test func thinkingKeepsTheCallUntilSomeoneSpeaks() throws {
+        let message = try ask
+        let thought = try item(#"{"kind":"thinking","itemId":"idea","complete":false,"text":"Check the fruit"}"#)
+        let call = try item(#"{"kind":"toolUse","itemId":"check","toolUseId":"check-fruit","toolName":"Bash","input":{"command":"count pears"}}"#)
+        let answer = try item(#"{"kind":"assistant","itemId":"reply","complete":true,"text":"Six pears."}"#)
+        let followUp = try item(#"{"kind":"user","itemId":"more","text":"And apples?"}"#)
+
+        #expect(LaneOverview(inputs([message, thought])).status.detail == "Thinking.")
+        #expect(LaneOverview(inputs([message, call, thought])).status.detail == "Running count pears.")
+        #expect(LaneOverview(inputs([message, call, answer, thought])).status.detail == "Thinking.")
+        #expect(LaneOverview(inputs([message, call, followUp, thought])).status.detail == "Thinking.")
+    }
+
+    private struct Frame: Decodable {
+        let event: SessionAPI.Event?
+
+        private enum Keys: CodingKey { case event, type }
+
+        init(from decoder: any Decoder) throws {
+            let frame = try decoder.container(keyedBy: Keys.self)
+            let payload = try frame.superDecoder(forKey: .event)
+            let fields = try payload.container(keyedBy: Keys.self)
+            // The recording omits usage on turn completion, after the last step.
+            let type = try fields.decode(String.self, forKey: .type)
+            event = type == "turn.completed" ? nil : try SessionAPI.Event(from: payload)
+        }
+    }
+
+    @Test func recordedStepsNeverGoBackWhileWorking() throws {
+        let recording = Fixture.decode([Frame].self, "lane-chat-burst")
+        var transcript = LaneTranscript()
+        var running = false
+        var sawTool = false
+        var calls = 0
+        var previous: String?
+        var shown = Set<String>()
+        for (index, frame) in recording.enumerated() {
+            guard let event = frame.event else { continue }
+            if case .state(let state) = event { running = state.state == .running }
+            transcript.apply(event, at: "2026-01-01T00:00:00.000Z")
+            guard running else { continue }
+            if case .itemCompleted(let completed) = event, case .toolUse = completed.item {
+                sawTool = true
+                calls += 1
+            }
+            let step = try #require(LaneOverview.latestStep(transcript.items, folder: Self.folder))
+            if step == "Thinking." {
+                #expect(!sawTool, "Thinking displaced a tool at event \(index)")
+            }
+            guard step != previous else { continue }
+            // The agent writes twice. Each answer starts a new stretch of work.
+            if step == "Writing its answer." {
+                shown.removeAll()
+                sawTool = false
+            }
+            #expect(shown.insert(step).inserted, "Returned to \(step) at event \(index)")
+            previous = step
+        }
+        #expect(calls == 12)
+        #expect(previous == "Writing its answer.")
+    }
+
+    private func height(of view: some View, width: CGFloat) -> CGFloat {
+        let rect = NSRect(x: 0, y: 0, width: width, height: 400)
+        let window = NSWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+
+        let host = NSHostingView(rootView: view.frame(width: width).fixedSize(horizontal: false, vertical: true))
+        host.frame = rect
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        return host.fittingSize.height
+    }
+
+    @Test func workingAgentCardKeepsItsHeight() throws {
+        let call = try item(#"{"kind":"toolUse","itemId":"check","toolUseId":"check-fruit","toolName":"Bash","input":{"command":"count pears apples plums cherries peaches apricots grapes figs and berries"}}"#)
+        let message = try ask
+        let short = try #require(LaneOverview(inputs([message])).cards.first)
+        let long = try #require(LaneOverview(inputs([message, call])).cards.first)
+        let shortHeight = height(of: PersonCard(card: short), width: 220)
+        try #require(shortHeight > 0)
+        #expect(height(of: PersonCard(card: long), width: 220) == shortHeight)
+    }
+
+    private func standingHeight(_ status: LaneOverview.Status, width: CGFloat) -> CGFloat {
+        let card = StatusCard(status: status, buttonBeside: OverviewMetrics(width: width).buttonBeside, button: nil)
+        return height(of: card, width: width)
+    }
+
+    private var longStep: String {
+        String(repeating: "Count the pears and apples in each row of the orchard. ", count: 6)
+    }
+
+    @Test(arguments: [260, 320, 700])
+    func workingStatusKeepsItsHeight(width: Int) throws {
+        var status = LaneOverview(inputs([try ask])).status
+        try #require(status.kind == .working)
+        status.detail = "Thinking."
+        let short = standingHeight(status, width: CGFloat(width))
+        try #require(short > 0)
+        status.detail = longStep
+        #expect(standingHeight(status, width: CGFloat(width)) == short)
+    }
+
+    @Test func doneStatusStillWraps() throws {
+        let reply = try item(#"{"kind":"assistant","itemId":"count","complete":true,"text":"Done. Six pears."}"#)
+        var status = LaneOverview(inputs([try ask, reply], state: .idle)).status
+        try #require(status.kind == .done)
+        let short = standingHeight(status, width: 320)
+        try #require(short > 0)
+        status.detail = longStep
+        #expect(standingHeight(status, width: 320) > short)
+    }
+
+    @Test func laneHeaderUsesNoFittingCandidates() throws {
+        let page = try #require(MotionGuard.sources().first { $0.path == "Views/LanePage.swift" })
+        let start = try #require(page.text.range(of: "struct LaneHeader: View"))
+        let end = try #require(page.text[start.upperBound...].range(of: "\n}"))
+        let header = page.text[start.lowerBound..<end.upperBound]
+        #expect(!header.contains("ViewThatFits"), "Nested fitting passes multiplied the cost of opening terminal lanes.")
+    }
+
+    @Test func headerShapesFollowTheAvailableColumn() {
+        let opened = "Opened today at 09:12"
+        let agent = LaneHeaderLayout(topic: "Harvest planning", state: "Working", mark: .dot(.ok),
+                                     lead: "Notetaker leads", opened: opened)
+        let planned = LaneHeaderLayout(topic: "Pears", state: "Idle", mark: .dot(.muted),
+                                       lead: "Orchard coordinator leads", opened: opened)
+        let terminal = LaneHeaderLayout(topic: "Harvest planning", state: "Working", mark: .dot(.ok),
+                                        engine: "Terminal", program: String(repeating: "pear-count ", count: 30),
+                                        opened: opened)
+        let widths: [CGFloat] = [260, 320, 700, 860, 1100]
+        for lane in [agent, planned, terminal] {
+            let measured = lane.measured()
+            #expect(measured.fit(width: 0).shape == .oneLine)
+            let expected: [LaneHeaderLayout.Shape] = [
+                .shortTopic, lane == planned ? .withoutLead : .shortTopic, .oneLine, .oneLine, .oneLine,
+            ]
+            #expect(widths.map { measured.fit(width: $0).shape } == expected)
+            let shapes = (240...1200).map { measured.fit(width: CGFloat($0)).shape }
+            let runs = shapes.indices.filter { $0 == 0 || shapes[$0] != shapes[$0 - 1] }.map { shapes[$0] }
+            #expect(Set(runs).count == runs.count, "A header shape returned as the page grew: \(runs)")
+            if lane != terminal {
+                #expect(runs == [.shortTopic, .withoutLead, .openedBelow, .oneLine])
+            }
+        }
+        let measured = terminal.measured()
+        let at700 = measured.fit(width: 700)
+        #expect(at700.programWidth > 0)
+        #expect(at700.programWidth < measured.programWidth)
+        #expect(measured.fit(width: 860).programWidth > at700.programWidth)
+        #expect(measured.fit(width: 1100) == measured.fit(width: 860), "The column stops growing at its maximum.")
+    }
+
+    @Test func narrowHeaderKeepsEachStateOnOneLine() async throws {
+        let hub = MockHub()
+        hub.reply("/lanes/lane-orchard-call", fixture: "lane-session") { lane in
+            lane["id"] = "lane-orchard-call"
+            lane["title"] = "Pear count"
+        }
+        let lane = LaneModel(hub: hub, id: "lane-orchard-call")
+        defer { lane.close() }
+        await lane.load()
+        try #require(lane.view != nil)
+
+        let permission = try action(#"{"actionId":"req-fruit","kind":"permission","toolName":"Bash","toolUseId":"check-fruit","title":"Bash","requestedAt":"2026-11-16T08:20:00.000Z","input":{}}"#)
+        let reply = try item(#"{"kind":"assistant","itemId":"count","complete":true,"text":"Done. Six pears."}"#)
+        let states = [
+            inputs([]), inputs([], state: .waiting, actions: [permission]), inputs([], state: .starting),
+            inputs([], state: .exited), inputs([try ask, reply], state: .idle), inputs([], state: .idle),
+            inputs([], state: .failed),
+        ].map { LaneOverview($0) }
+        #expect(states.map { $0.status.word } == ["Working", "Waits for you", "Starting", "Stopped", "Done", "Idle", "Failed"])
+        for overview in states {
+            let header = LaneHeader(lane: lane, topic: "Orchard harvest planning and fruit deliveries",
+                                    overview: overview, width: 320, closeLane: {})
+            // The short title fits. Keep the opened date's own row in both measurements.
+            let oneLine = height(of: header.lineLimit(1), width: 320)
+            try #require(oneLine > 0)
+            #expect(height(of: header, width: 320) == oneLine, "\(overview.status.word) wrapped")
+        }
     }
 
     @Test func waitingSaysTheAskInOneLineAndOffersTheChat() throws {
