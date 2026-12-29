@@ -217,6 +217,24 @@ it("hides a chat action once its lane has settled", async () => {
   });
 });
 
+it("names tasks separately from decisions in the brief lede", async () => {
+  await withCockpit("gtm", async url => {
+    const task = "sample-owner-task--v1";
+    const suffix = " and one thing is stuck. Everything else moved on its own while you slept.";
+    const lede = async () => (await read<BriefView>(url, "/brief")).lede;
+    expect(await lede()).toBe("Four decisions and one task need you" + suffix);
+    for (const id of ["d1", "d2", "d3"]) await act(url, { type: "decision.approve", decisionId: id });
+    expect(await lede()).toBe("One decision and one task need you" + suffix);
+    await act(url, { type: "decision.approve", decisionId: "d4" });
+    expect(await lede()).toBe("One task needs you" + suffix);
+    await act(url, { type: "decision.undo", decisionId: "d4" });
+    await act(url, { type: "decision.change", decisionId: task, text: "I called" });
+    expect(await lede()).toBe("One decision needs you" + suffix);
+    await act(url, { type: "decision.approve", decisionId: "d4" });
+    expect(await lede()).toBe("No decisions need you" + suffix);
+  });
+});
+
 it("expires decisions, publishes scheduled briefs, and pages stable thread records", async () => {
   await withCockpit("gtm", async (url, setClock) => {
     const feed = subscribe(url);
@@ -312,7 +330,7 @@ it("recomputes a declined decision and requires the explicit decision right", as
     const lane = await read<LaneView>(url, "/lanes/halden-offer");
     expect(lane).toMatchObject({ stateWord: "Declined", next: null, yours: null });
     const sidebar = await read<SidebarView>(url, "/sidebar");
-    expect(sidebar.pins.find(pin => pin.id === "t-decide")?.badgeCount).toBe(3);
+    expect(sidebar.pins.find(pin => pin.id === "t-decide")?.badgeCount).toBe(4);
     expect(sidebar.groups.flatMap(group => group.lanes).find(item => item.id === lane.id)?.stateWord).toBe("Declined");
     expect((await read<{ summary: string }>(url, "/manager")).summary).not.toBe(earlier.summary);
     await act(url, { type: "decision.undo", ...decision }, delegate);
@@ -839,5 +857,22 @@ it("serves the illustrated case only inside its own decision in both modules", a
     expect((await get.arrayBuffer()).byteLength).toBeLessThan(20000);
     expect((await fetch(url + path, { method: "HEAD" })).status).toBe(200);
     expect((await fetch(url + path.replace("/d1/", "/d2/"))).status).toBe(404);
+  });
+});
+
+it.each(["dev", "gtm"] as const)("shows a complete owner task in %s", async module => {
+  await withCockpit(module, async url => {
+    const path = "/decisions/sample-owner-task--v1";
+    const view = await read<DecisionView>(url, path);
+    expect(view).toMatchObject({
+      need: "task", doneLabel: "I called", minutes: 3, options: [], context: null,
+      sections: [{ title: "Why only you" }, { title: "Steps" }, { title: "If you do nothing" }],
+      blocks: expect.arrayContaining([expect.objectContaining({ kind: "copy", title: "Pickup note" })]),
+    });
+    if (module === "gtm") {
+      const picture = view.blocks?.find(block => block.kind === "picture");
+      if (picture?.kind !== "picture") throw new Error("expected a task picture");
+      expect((await fetch(url + path + "/pictures/" + picture.id)).headers.get("content-type")).toBe("image/png");
+    }
   });
 });

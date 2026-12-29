@@ -101,7 +101,7 @@ describe("cockpit stand-in", () => {
       expect((await get(url, "/decisions/d1")).body.state).toBe("approved");
       const brief = await get(url, "/brief");
       const open = (brief.body.decisions as { state: string }[]).filter((item) => item.state === "open");
-      expect(open).toHaveLength(3);
+      expect(open).toHaveLength(4);
       const paid = await get(url, "/topics/paid");
       const shift = (paid.body.lanes as { id: string; stateWord: string }[]).find((lane) => lane.id === "search-budget");
       expect(shift?.stateWord).toBe("Working");

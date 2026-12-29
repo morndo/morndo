@@ -19,7 +19,9 @@ import { COCKPIT_CONTRACT_VERSION, OWNER_ID, briefView, cockpitErrorCode, cockpi
 import { accountViews, watchAccountViews } from "../application/cockpit-views/accounts.ts";
 import { managerActor, memberActor } from "../application/cockpit-views/actors.ts";
 import { eveningCut } from "../application/cockpit-views/brief.ts";
-import { askForDecision, openAskCount, watchDecisions } from "../application/cockpit-views/decisions.ts";
+import { laterEvents } from "@morndo/cockpit-api";
+import { DecisionLater } from "../application/decision-later.ts";
+import { askForDecision, decisionIdOf, openAskCount, watchDecisions } from "../application/cockpit-views/decisions.ts";
 import { membersView } from "../application/cockpit-views/members.ts";
 import { draftsView } from "../application/cockpit-views/lists.ts";
 import { laneLead } from "../application/cockpit-views/lane.ts";
@@ -272,6 +274,7 @@ export function startHttp(p: {
   reading?: ReadingService | null;
   updates?: { schema?: number; holdPath?: string; now?: () => number };
   presence?: PresenceService | null;                                        // ADR-0011: his last activity per device
+  laterTimers?: Pick<typeof globalThis, "setTimeout" | "clearTimeout">;
   push?: { publicKey: Buffer; notifications: NotificationService } | null;   // web push (phase F); null: off
   engines?: EnginesService | null;                                          // ADR-0013: the Engines page; null: not connected
   updatesService?: UpdatesService | null;                                   // updates §8.1 (PR 6c): every machine's Version; null: no fleet and no CLI
@@ -1029,6 +1032,7 @@ export function startHttp(p: {
         command: (who, body, key) => cockpitCommands.run(who, body, key),
         comments,
         asks: () => escalations.board().items,
+        later: () => decisionLater.read(),
         briefFacts: officeViews.briefFacts,
         decision: cockpitDecisions.read,
         decisionPicture: (id, picture) => {
@@ -1608,9 +1612,12 @@ export function startHttp(p: {
   const rights = new CockpitRights({ store: p.store, laneTopic: laneTopicOf });
   const forWhom = (event: Event) => rights.audience(event);
   const cockpitFeed = new CockpitFeed(clock, undefined, undefined, (person, frame) => rights.sees(person, frame));
-  const cockpitDecisions = watchDecisions(escalations, clock, events => {
+  const publishDecisions = (events: Event[]) => {
     cockpitFeed.publish(events, { actor: OWNER_ID, audience: [OWNER_ID] });
-  });
+  };
+  const decisionLater = new DecisionLater(p.store, clock, rows =>
+    publishDecisions(laterEvents(rows.map(row => decisionIdOf({ id: row.ask_id, version: row.version })))), p.laterTimers);
+  const cockpitDecisions = watchDecisions(escalations, clock, publishDecisions, decisionLater);
   const readAccountViews = (usage?: readonly AccountUsage[]) => accountViews({
     now: clock(), nodes: p.signin?.latestAccounts() ?? [], usage: usage ?? p.usage?.view().accounts ?? [],
     statusLineUsage: account => p.usage?.statusLineUsage(account),
@@ -1678,7 +1685,7 @@ export function startHttp(p: {
   const cockpitPersonOf = (who: PersonSession): string => who.person;
   const cockpitPrefs = new CockpitPrefs({
     store: p.store, now: clock, laneTitle: id => cockpitLaneView(id)?.title ?? null, rights,
-    decisionsOpen: person => person === OWNER_ID ? openAskCount(escalations.board().items) : 0,
+    decisionsOpen: person => person === OWNER_ID ? openAskCount(escalations.board().items, decisionLater.read()) : 0,
   });
   const officeViews = workViews({
     work, prefs: cockpitPrefs, rights, people: id => p.store.person(id), ownerName: ownerToOthers, managerWindow: config.managerWindow,
@@ -1758,9 +1765,9 @@ export function startHttp(p: {
     if (page.kind === "brief") {
       const now = clock();
       const zone = timeZoneOf(p.store.setting<unknown>("time_zone"));
-      return briefView(escalations.board().items, now, officeViews.briefFacts(OWNER_ID, eveningCut(now, zone)));
+      return briefView(escalations.board().items, now, officeViews.briefFacts(OWNER_ID, eveningCut(now, zone)), decisionLater.read());
     }
-    if (page.kind === "decisions") return decisionsView(escalations.board().items);
+    if (page.kind === "decisions") return decisionsView(escalations.board().items, decisionLater.read());
     if (page.kind === "topic") return officeViews.topic(page.id, OWNER_ID) ?? undefined;
     if (page.kind === "manager") return officeViews.manager();
     if (page.kind === "drafts") return draftsView();
@@ -1878,7 +1885,7 @@ export function startHttp(p: {
     store: p.store, now: clock, sessions: sessionCommands, signin: p.signin ?? null,
     apiKeys: config.fleetSocket ? apiKeyFleet(new FleetClient(config.fleetSocket), principalSigner(identity)) : null,
     comments, feed: cockpitFeed, prefs: cockpitPrefs, work, rights, access: topicAccess,
-    escalations, laneAvailabilityChanged: () => accountsChanged(),
+    escalations, decisionLater, laneAvailabilityChanged: () => accountsChanged(),
     lane: id => {
       const lane = cockpitLane(id);
       return lane ? { identity: lane.entry, lead: laneLead(lane.session, ownerToOthers), placeable: officeViews.placeable(lane.entry), node: lane.entry.node } : null;
@@ -2370,6 +2377,7 @@ export function startHttp(p: {
       watch.stop();
       stopCockpitRoster();
       cockpitDecisions.stop();
+      decisionLater.stop();
       stopAccountWatch?.();
       stopLaneTasks?.();
       clearInterval(commentRetry);

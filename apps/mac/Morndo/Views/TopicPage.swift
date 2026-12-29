@@ -53,7 +53,7 @@ private struct GoalTopicPage: View {
                 DealsSection(model: model, goal: goal)
                 NeedsYouBox(model: model, topic: topic, view: view, goal: goal)
             }
-            if let funnel = goal.funnel, !funnel.steps.isEmpty { FunnelSection(funnel: funnel, comments: model.comments) }
+            if let funnel = goal.funnel, !funnel.steps.isEmpty { FunnelSection(funnel: funnel, comments: model.comments, zone: model.workspaceZone) }
             if !meters.isEmpty {
                 VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
                     PageSectionHead(title: "Guardrails", note: TopicWords.guardrailsSub(goal, meters: meters),
@@ -878,6 +878,7 @@ struct QuietLinkStyle: ButtonStyle {
 private struct FunnelSection: View {
     let funnel: Cockpit.Funnel
     let comments: CommentModel
+    let zone: TimeZone
 
     var body: some View {
         let shares = TopicWords.funnelShares(funnel.steps)
@@ -904,7 +905,7 @@ private struct FunnelSection: View {
                         Text(step.what).font(Fonts.sans(Tokens.FontSize.fsSm)).foregroundStyle(Palette.text2)
                             .cssLine(size: Tokens.FontSize.fsSm, multiple: Tokens.LineHeight.lhUi)
                             .fixedSize(horizontal: false, vertical: true)
-                        if let rate = TopicWords.rate(step) {
+                        if let rate = TopicWords.rate(step, zone: zone) {
                             HStack(spacing: 5) {
                                 if warn { Dot(color: Palette.warn) }
                                 Text(rate)

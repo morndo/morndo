@@ -15,6 +15,7 @@ export type LedgerItem = {
   title: string;                    // the question as the list words it, often long
   shortTitle: string | null;        // the list's own title, a few words
   summary: string | null;           // one sentence: what he does or decides
+  doneLabel?: string;
   minutes: number | null;           // how long it takes him
   options: ButtonOption[];          // the list's own options, the recommended first; none when it gives none
   link: string | null;              // an http(s) address to open
@@ -72,6 +73,7 @@ function item(x: Record<string, unknown>, closedList: boolean): LedgerItem | nul
   const id = str(x.id, 40);
   if (!id || !/^[A-Za-z0-9_-]{1,32}$/.test(id)) return null;
   const status = str(x.status, 40);
+  const doneLabel = x.kind === "time" ? line(x.doneLabel, 40) : null;
   return {
     id,
     need: x.kind === "time" ? "time" : "decision",
@@ -79,6 +81,7 @@ function item(x: Record<string, unknown>, closedList: boolean): LedgerItem | nul
     shortTitle: line(x.title, 80),
     summary: line(x.summary, 300),
     minutes: minutes(x.minutes),
+    ...(doneLabel === null ? {} : { doneLabel }),
     options: options(x.options),
     link: link(x.link),
     details: str(x.details, 4000),

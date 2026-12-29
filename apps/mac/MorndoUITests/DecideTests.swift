@@ -124,4 +124,91 @@ final class DecideTests: XCTestCase {
         try await hub.act(["type": "decision.approve", "decisionId": "d4"])
         waitText(app.el("decision.state"), contains: "Approved", timeout: 6)
     }
+
+    @MainActor func testSharedLaterAndOptionsFitANarrowDecisionColumn() async throws {
+        let gtm = try await Pool.fresh("gtm")
+        let app = XCUIApplication()
+        app.launchArguments = ["--hub-url", gtm.absoluteString, "--window-size", "960x700", "--reset-state",
+                               "--defaults-suite", "com.morndo.Morndo.ui-tests", "--open", "decision/d1"]
+        app.launch()
+        let later = app.el("decision.later")
+        assertButtonsFitPage(["decision.later", "decision.option.shift", "decision.option.half", "decision.option.keep"], in: app)
+
+        later.click()
+        waitExists(app.menuItems.matching(NSPredicate(format: "title BEGINSWITH %@", "In an hour")).firstMatch)
+        XCTAssertFalse(app.menuItems["Choose a date…"].exists)
+        app.typeKey(.escape, modifierFlags: [])
+
+        app.el("sidebar.pin.t-decide").click()
+        for kind in ["decisions", "tasks", "later"] { waitExists(app.el("decide.group.\(kind)")) }
+        let parked = app.el("decide.item.sample-cover--v1")
+        waitExists(parked)
+        parked.click()
+        waitExists(app.el("decision.bringBack"))
+    }
+
+    @MainActor func testFiledTaskSectionsAndActionsFitANarrowDecisionColumn() async throws {
+        let gtm = try await Pool.fresh("gtm")
+        let app = XCUIApplication()
+        app.launchArguments = ["--hub-url", gtm.absoluteString, "--window-size", "960x700", "--reset-state",
+                               "--defaults-suite", "com.morndo.Morndo.ui-tests", "--open", "decision/sample-owner-task--v1"]
+        app.launch()
+
+        assertButtonsFitPage(["decision.later", "decision.approve", "decision.change"], in: app)
+
+        for (id, label) in [("decision.section.1", "Why only you"), ("decision.section.2", "Steps"),
+                            ("decision.examples", "Examples"), ("decision.section.4", "If you do nothing")] {
+            let section = app.el(id)
+            waitExists(section)
+            XCTAssertEqual(section.label, label)
+        }
+    }
+
+    @MainActor private func assertButtonsFitPage(
+        _ ids: [String], in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        let page = app.el("shell.content")
+        waitExists(page, file: file, line: line)
+        var frames: [(id: String, frame: CGRect)] = []
+        for id in ids {
+            let button = app.el(id)
+            waitExists(button, file: file, line: line)
+            XCTAssertTrue(button.isHittable, "\(id) is hittable", file: file, line: line)
+            let frame = button.frame
+            XCTAssertTrue(page.frame.contains(frame), "\(id) fits inside the page", file: file, line: line)
+            for other in frames {
+                XCTAssertTrue(frame.intersection(other.frame).isEmpty, "\(id) overlaps \(other.id)", file: file, line: line)
+            }
+            frames.append((id, frame))
+        }
+    }
+
+    @MainActor func testTaskAndLaterPagesShowTheirDueAndTaskWords() async throws {
+        let gtm = try await Pool.fresh("gtm")
+        let app = launchApp(gtm: gtm)
+        app.el("sidebar.pin.t-decide").click()
+        let task = app.el("decide.item.sample-owner-task--v1")
+        waitExists(task)
+        XCTAssertEqual(task.value as? String, "Sample office · 3 min · Due Wednesday")
+        task.click()
+
+        waitText(app.el("decision.state"), contains: "Due Wednesday")
+        waitText(app.el("decision.approve"), contains: "I called")
+        waitText(app.el("decision.change"), contains: "Answer in my own words")
+        waitText(app.el("decision.note"), contains: "If you do nothing: The print slot goes to the next customer.")
+        let field = app.el("decision.questions.field")
+        let content = app.el("shell.content")
+        for _ in 0..<12 where !field.isHittable { content.scroll(byDeltaX: 0, deltaY: -180) }
+        waitExists(field)
+        XCTAssertEqual(field.placeholderValue, "Ask about this task")
+        waitText(app.el("decision.questions.note"), contains: "A question is not an answer. The task stays open.")
+
+        app.el("sidebar.pin.t-decide").click()
+        let parked = app.el("decide.item.sample-cover--v1")
+        waitExists(parked)
+        parked.click()
+        waitText(app.el("decision.state"), contains: "Due Wednesday")
+        waitExists(app.el("decision.bringBack"))
+    }
+
 }

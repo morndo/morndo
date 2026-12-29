@@ -517,3 +517,26 @@ describe("an answer #29's inbox left queued (no delivery row here)", () => {
     expect(backend.typed).toEqual([]);
   });
 });
+
+it("keeps a main-version time answer queued across a hub restart", async () => {
+  manager = [];
+  writeFileSync(ledgerPath, JSON.stringify({ needsYou: [
+    { id: "ny-7", kind: "time", question: "Call the sample shop", addedAt: new Date(T0 - 60_000).toISOString() },
+  ], needsYouClosed: [] }));
+  const first = await start();
+  expect(await first.answer(auth, "ny-7", { kind: "words", text: "Called." }, "sample-words")).toMatchObject({ ok: true });
+  const id = rig.fleet.deliveryCalls[0]!.id;
+  const row = store.managerDelivery(id)!;
+  // The saved answer contains the version computed by main for this exact list card.
+  store.db.prepare("UPDATE manager_deliveries SET choice = ? WHERE delivery_id = ?")
+    .run(JSON.stringify({ ...JSON.parse(row.choice!), version: "v556cdf5342" }), id);
+  for (const active of running.splice(0)) { active.queue.stop(); active.svc.stop(); }
+  store.close();
+  store = new Store(dir);
+  const after = await start();
+  expect(item(after)).toMatchObject({ status: "answered", decision: { delivery: { state: "queued" } } });
+  rig.fleet.moveDelivery(id, { state: "delivered", deliveredAt: T0 + 1000 });
+  await until(() => store.managerDelivery(id)?.state === "delivered");
+  expect(rig.fleet.cancels).toEqual([]);
+  expect(answers()).toHaveLength(1);
+});

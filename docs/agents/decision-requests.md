@@ -215,6 +215,47 @@ Manager · ≈4 min · Includes spend
 ★ Recommended: Extend the triage script      [Read and decide]
 ```
 
+## Something only the principal can do
+
+- File a task only when no agent can do it, such as calling a shop that needs the account holder.
+- One task, one thing.
+- Put the exact words to send under `Copy:` in Examples.
+
+Start with `morndo-decide template --task`. Use `morndo-decide lint task.md`, then
+`morndo-decide new task.md` to file it. A worker's task is a draft until the manager forwards it.
+The done button sends its words as the answer. The principal can also write an answer or ask a question.
+
+````markdown
+---
+kind: task
+topic: <the subject, a few words>
+due: <YYYY-MM-DD, or a time with its offset>
+minutes: <minutes to do it, 1 to 240>
+done: <button words, optional, defaults to Done>
+blocking: <true or false, optional>
+project: <optional>
+task: <a board task such as T-12, optional>
+ref: <your own id for this ask, optional>
+---
+
+# <What to do, starting with a verb>
+
+## Why only you
+<One to three sentences.>
+
+## Steps
+1. <One step per line, one to nine steps.>
+
+## If you do nothing
+<One or two sentences.>
+
+## Examples
+Copy: <optional title, drop this last section if unused>
+```
+<words to copy>
+```
+````
+
 ## Short cards
 
 The manager's everyday question to the principal is a card, not a brief: a few visible lines and a `[buttons …]` last
@@ -344,6 +385,7 @@ You ask the principal for a decision with `morndo-decide`. One brief, his format
 
 - File one when the decision is his: spending money, anything public or outside the team, an irreversible step, a product or taste call. Don't file one for something you can find out by running a command, or for a choice the team owns.
 - Start from the blank: `morndo-decide template`. Check it before you file: `morndo-decide lint brief.md`. A refusal is one line per problem; fix those and lint again. Warnings do not refuse.
+- For something only the principal can do, use `morndo-decide template --task` and file it with `morndo-decide new`.
 - A short question for his phone is a card, not a brief: `morndo-decide card --template`, then `morndo-decide card card.md`. It refuses a card with no recommendation or, with a live Risk named, options not marked stop or continue or a default that is not a stop, warns on ids he can't read (#12, a commit hash, ny-80), and prints the card to post, buttons line last.
 - File it: `morndo-decide new brief.md`. It prints an id, such as `d-12`. `morndo-decide show d-12` says where it stands.
 - The answer arrives in your conversation as `[tap d-12] b (…)` for an option, or `About d-12: …` when he answered in his own words. Act on it, then `morndo-decide settle d-12`.
@@ -361,6 +403,7 @@ You ask the principal for a decision with `morndo-decide`. One brief, his format
 When a decision is the principal's, write a brief and hand it to the manager. You don't file it to the principal yourself: yours is a draft until the manager forwards it.
 
 - Start from the blank: `morndo-decide template`. Check it: `morndo-decide lint brief.md`. A refusal is one line per problem. Fix those before you file.
+- For something only the principal can do, use `morndo-decide template --task` and file it with `morndo-decide new`.
 - File the draft: `morndo-decide new brief.md`. Tell the manager the id. `morndo-decide list` shows your drafts.
 - The facts changed before it is forwarded: `morndo-decide restate d-12 brief.md`.
 - The question went away: `morndo-decide withdraw d-12 --why "…"`.

@@ -30,6 +30,7 @@ export type Ask = {
   shortTitle: string | null;
   summary: string | null;
   minutes: number | null;
+  doneLabel?: string;
   link: string | null;
   details: string | null;
   context: string | null;               // the message that asked it (untrusted text), or a screen excerpt
@@ -130,10 +131,14 @@ const isOpen = (s: EscalationStatus) => s === "open" || s === "answered";
 // restated meanwhile (E12; review of PR #7, finding 5). FNV-1a over the fields: pure, with no hashing library.
 // The short form counts as shown when it is given (2026-10-04); without it the version is as before. A brief's
 // version number joins the hash when there is one (ADR-0023), so a restate counts even if the markdown reads the same.
-export function askVersion(a: Pick<Ask, "askedAt" | "messageId" | "title" | "context" | "options" | "recommendation" | "ifNoAnswer" | "deadline"> & Partial<Pick<Ask, "shortTitle" | "summary" | "minutes" | "link" | "details">> & { briefVersion?: number }): string {
+export function askVersion(a: Pick<Ask, "askedAt" | "messageId" | "title" | "context" | "options" | "recommendation" | "ifNoAnswer" | "deadline"> & Partial<Pick<Ask, "shortTitle" | "summary" | "minutes" | "link" | "details">> & { briefVersion?: number; need?: Ask["need"]; doneLabel?: string }): string {
   const form = [a.shortTitle ?? null, a.summary ?? null, a.minutes ?? null, a.link ?? null, a.details ?? null];
   const short = form.some(x => x !== null && x !== "") ? form : [];
   const shown = [a.askedAt, a.messageId, a.title, a.context, a.options.map(o => [o.key, o.label]), a.recommendation, a.ifNoAnswer, a.deadline, ...short];
+  // Existing time asks keep the same version as a pending answer on an older hub.
+  if (a.need === "time" && (a.doneLabel !== undefined || a.briefVersion !== undefined)) {
+    shown.push("time", a.doneLabel ?? null);
+  }
   if (a.briefVersion !== undefined) shown.push(a.briefVersion);
   const s = JSON.stringify(shown);
   let h = 0x811c9dc5;
@@ -289,6 +294,7 @@ export class Escalations {
       // An answer given before the new ask doesn't answer it (the asker asked again on purpose).
       const reopened = newer && (e.decision !== null || e.status === "settled" || e.status === "expired") && s.source.kind !== "settled";
       Object.assign(e, s.ask);
+      if (s.ask.doneLabel === undefined) delete e.doneLabel;
       if (reopened) {
         e.askedAgain = e.decision !== null;
         e.decision = null; e.status = "open"; e.resolution = null; e.settledAt = null;

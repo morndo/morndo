@@ -1,27 +1,40 @@
 import Charts
 import SwiftUI
 
-/// Decide: the queue of what waits for this reader (docs/design/cockpit/ui-inventory.md, section 8), as the mock-up's
-/// "Yours to decide" card draws it (look round 07, `#decide-sub`): its name, "4 open · about 10 minutes" and the count
-/// on the left; each decision with its topic, when it is due and why it is yours, its title and what it is about, then
-/// Open brief and Approve. The list is the hub's queue; a decision's card words come from the brief, which carries them.
+/// The hub's queue, with each open Ask in its own group and its original card style.
 struct DecidePage: View {
+    static let taskConsequenceLineLimit = 2
+
     let model: AppModel
+    @AccessibilityFocusState private var focused: Cockpit.DecisionId?
 
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.Space.sp7) {
             if let failure = model.queue.failure, model.queue.view == nil {
                 Prose(text: failure)
             }
-            BriefCard(first: true, title: "Yours to decide", sub: summary, subId: "decide.summary", icon: "decide", number: "\(model.queue.openCount)") {
-                VStack(alignment: .leading, spacing: 0) {
+            BriefCard(first: true, title: title, sub: summary, subId: "decide.summary", icon: "decide", number: "\(model.queue.openCount)") {
+                VStack(alignment: .leading, spacing: Tokens.Space.sp6) {
                     if model.queue.view != nil, model.queue.items.isEmpty {
                         Text("Nothing waits for you.").style(Styles.prose)
                     }
-                    ForEach(Array(model.queue.items.enumerated()), id: \.element.id) { index, item in
-                        DecideItem(model: model, item: item, card: model.brief.view?.decisions.first { $0.id == item.id })
-                            .padding(.top, index == 0 ? 0 : Tokens.Space.sp6)
-                            .padding(.bottom, index == model.queue.items.count - 1 ? 0 : Tokens.Space.sp6)
+                    ForEach(model.queue.groups) { group in
+                        VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
+                            if model.queue.showsGroupHeadings {
+                                Text("\(group.kind.title) · \(group.count)")
+                                    .style(Styles.cardTitle)
+                                    .accessibilityAddTraits(.isHeader)
+                            }
+                            VStack(alignment: .leading, spacing: 0) {
+                                ForEach(Array(group.items.enumerated()), id: \.element.id) { index, item in
+                                    DecideItem(model: model, item: item, card: model.brief.view?.decisions.first { $0.id == item.id })
+                                        .accessibilityFocused($focused, equals: item.id)
+                                        .padding(.top, index == 0 ? 0 : Tokens.Space.sp6)
+                                        .padding(.bottom, index == group.count - 1 ? 0 : Tokens.Space.sp6)
+                                }
+                            }
+                        }
+                        .landmark("decide.group.\(group.kind.rawValue)", label: "\(group.kind.title), \(group.count)")
                     }
                 }
             }
@@ -32,12 +45,24 @@ struct DecidePage: View {
         .padding(.bottom, Tokens.Space.sp7)
         .frame(maxWidth: .infinity)
         .landmark("decide.page", label: "Decide")
+        .modifier(LaterRefresh(at: model.queue.laterRefreshAt(in: model.workspaceZone), model: model, page: .decide))
+        .task(id: model.queue.nextFocus) {
+            guard let next = model.queue.nextFocus else { return }
+            focused = next
+            model.queue.nextFocus = nil
+        }
+    }
+
+    private var title: String {
+        let groups = model.queue.groups
+        if groups.count == 1, let group = groups.first, group.kind != .decisions { return group.kind.title }
+        return "Yours to decide"
     }
 
     /// "4 open · about 10 minutes" (the brief's reading time of its open decisions), or the all-clear.
     private var summary: String {
         guard model.queue.view != nil else { return "" }
-        if model.queue.openCount == 0 { return "All decided. Nothing waits for you." }
+        if model.queue.openCount == 0 { return model.queue.items.isEmpty ? "All decided. Nothing waits for you." : "Nothing waits now." }
         if let brief = model.brief.view, Int(brief.openCount) == model.queue.openCount, brief.minutes > 0 {
             return BriefModel.headline(open: model.queue.openCount, minutes: Int(brief.minutes))
         }
@@ -55,55 +80,112 @@ private struct DecideItem: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
-            Button { model.navigate(to: Page(target: item.target)) } label: {
-                VStack(alignment: .leading, spacing: Tokens.Space.sp1) {
-                    meta
-                    Text(item.title).style(Styles.itemTitle).multilineTextAlignment(.leading)
-                        .lineBox(size: Tokens.FontSize.fsTitle, multiple: Tokens.LineHeight.lhSnug)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if let context = card?.context, !context.isEmpty {
-                        Text(context).style(Styles.prose).multilineTextAlignment(.leading)
-                            .lineBox(size: Tokens.FontSize.fsLg, multiple: Tokens.LineHeight.lhRead)
+            if let until = item.laterUntil { laterRow(until) }
+            else {
+                Button { model.navigate(to: Page(target: item.target)) } label: {
+                    VStack(alignment: .leading, spacing: Tokens.Space.sp1) {
+                        meta
+                        Text(item.title).style(Styles.itemTitle).multilineTextAlignment(.leading)
+                            .lineBox(size: Tokens.FontSize.fsTitle, multiple: Tokens.LineHeight.lhSnug)
                             .fixedSize(horizontal: false, vertical: true)
+                        if let context = card?.context, !context.isEmpty, item.need != .task {
+                            Text(context).style(Styles.prose).multilineTextAlignment(.leading)
+                                .lineBox(size: Tokens.FontSize.fsLg, multiple: Tokens.LineHeight.lhRead)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        if item.need == .task, let consequence = DecisionModel.taskConsequence(item.ifNoAnswer) {
+                            Text(consequence).style(Styles.prose)
+                                .lineLimit(DecidePage.taskConsequenceLineLimit)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .opacity(item.state == .open ? 1 : 0.5)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-                .opacity(item.state == .open ? 1 : 0.5)
+                .buttonStyle(.plain)
+                .accessibilityLabel(item.title)
+                .accessibilityValue(accessibilityTime)
+                .accessibilityIdentifier("decide.item.\(item.id)")
+                acts.padding(.top, 2)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(item.title)
-            .accessibilityValue(stateWord)
-            .accessibilityIdentifier("decide.item.\(item.id)")
-            acts.padding(.top, 2)
-            // A refused or unreachable Approve is said on the item it was pressed for.
             if let words = model.brief.failure(at: .decision(item.id)) {
                 FailureLine(words: words, id: "decide.item.\(item.id).failure") { model.brief.dismissFailure() }
                     .clipShape(RoundedRectangle(cornerRadius: Tokens.Radius.rLg))
             }
         }
+        .accessibilityElement(children: .contain)
+    }
+
+    private var accessibilityTime: String {
+        guard item.state == .open else { return stateWord }
+        let now = model.brief.hubTime(at: .now) ?? .now
+        let instant = item.dueAt ?? card?.dueAt
+        let due = instant.map { Clock.dueDisplay($0, now: now, zone: model.workspaceZone).label }
+        if item.need == .task {
+            return [item.topicName, taskMinutes, due ?? "No deadline"].compactMap { $0 }.joined(separator: " · ")
+        }
+        return [stateWord, due].compactMap { $0 }.joined(separator: ", ")
+    }
+
+    private func laterRow(_ until: Cockpit.Timestamp) -> some View {
+        let back = Clock.back(until, now: model.brief.hubTime(at: .now) ?? .now, zone: model.workspaceZone)
+        return FlowLayout(spacing: 8, wrapLabels: true) {
+            Button { model.navigate(to: Page(target: item.target)) } label: {
+                HStack(spacing: 8) {
+                    Text(item.title).lineLimit(1)
+                    Text(back).fixedSize()
+                }
+                .style(Styles.meta)
+                .foregroundStyle(Palette.muted)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(item.title)
+            .accessibilityValue(back)
+            .accessibilityIdentifier("decide.item.\(item.id)")
+            Button("Bring back now") { Task { await model.bringBackFromQueue(item.id) } }
+                .buttonStyle(PillButtonStyle(kind: .quiet))
+                .disabled(model.brief.acting)
+                .accessibilityIdentifier("decision.bringBack")
+        }
+    }
+
+    private var taskMinutes: String? {
+        guard let minutes = item.minutes, minutes > 0 else { return nil }
+        return "\(minutes) min"
     }
 
     /// The topic, when it is due (or who proposed it, without the brief's card), and why it is the reader's.
     private var meta: some View {
         HStack(spacing: 6) {
             Text(item.topicName).style(Styles.source)
-            if let card {
+            if item.need == .task {
+                if let taskMinutes {
+                    metaSeparator
+                    Text(taskMinutes)
+                }
+                metaSeparator
+                if let due = item.dueAt {
+                    DueWords(due: due, zone: model.workspaceZone, hubNow: briefNow)
+                } else {
+                    Text("No deadline")
+                }
+            } else if let card {
                 if item.state == .open {
-                    Text("\u{B7}").foregroundStyle(Palette.muted)
-                    DueWords(brief: model.brief, due: card.dueAt)
+                    metaSeparator
+                    DueWords(due: item.dueAt ?? card.dueAt, zone: model.workspaceZone, hubNow: briefNow)
                 }
                 let why = DueWords.why(card)
                 if !why.isEmpty {
-                    Text("\u{B7}").foregroundStyle(Palette.muted)
+                    metaSeparator
                     Text(why)
                 }
             } else if let proposer = item.proposer {
-                Text("\u{B7}").foregroundStyle(Palette.muted)
+                metaSeparator
                 Text(proposer.name)
             }
             if !item.canDecide {
-                Text("\u{B7}").foregroundStyle(Palette.muted)
+                metaSeparator
                 Text("You may read this one")
             }
         }
@@ -111,22 +193,37 @@ private struct DecideItem: View {
         .lineBox(size: Tokens.FontSize.fsSm, multiple: Tokens.LineHeight.lhUi)
     }
 
+    private var metaSeparator: some View {
+        Text("·").foregroundStyle(Palette.muted)
+    }
+
+    private func briefNow(at device: Date) -> Date { model.brief.hubTime(at: device) ?? device }
+
     @ViewBuilder private var acts: some View {
         switch item.state {
         case .open:
-            HStack(spacing: 8) {
-                Button("Open brief") { model.navigate(to: Page(target: item.target)) }
+            FlowLayout(spacing: 8, wrapLabels: true) {
+                Button(item.need == .task ? "Open task" : "Open brief") { model.navigate(to: Page(target: item.target)) }
                     .buttonStyle(PillButtonStyle(kind: .quiet))
                     .accessibilityIdentifier("decide.item.\(item.id).open")
                 if let target = DecisionModel.laneTarget(canDecide: item.canDecide, laneId: card?.laneId) {
                     Button("Open the lane") { model.navigate(to: target) }
                         .buttonStyle(PillButtonStyle(kind: .quiet))
                         .accessibilityIdentifier("decide.item.\(item.id).lane")
-                } else if item.canDecide, !model.queue.approveLabel(for: item.id).isEmpty {
-                    Button(model.queue.approveLabel(for: item.id)) { Task { await model.approveFromQueue(item.id) } }
-                        .buttonStyle(PillButtonStyle(kind: .ink))
+                } else if item.canDecide {
+                    let label = model.queue.approveLabel(for: item.id)
+                    if !label.isEmpty {
+                        Button(label) { Task { await model.approveFromQueue(item.id) } }
+                            .buttonStyle(PillButtonStyle(kind: .ink))
+                            .disabled(model.brief.acting)
+                            .accessibilityIdentifier("decide.item.\(item.id).approve")
+                    }
+                    if item.need == .task, let detail = model.queue.detail(for: item.id), DecisionModel.offersLater(detail) {
+                        LaterMenu(decision: detail, zone: model.workspaceZone, hubNow: briefNow(at:)) {
+                            await model.laterFromQueue(item.id, choice: $0)
+                        }
                         .disabled(model.brief.acting)
-                        .accessibilityIdentifier("decide.item.\(item.id).approve")
+                    }
                 }
             }
         default:
@@ -156,6 +253,116 @@ private struct DecideItem: View {
     }
 }
 
+/// One wake-up for the visible page. When it becomes active again, a deadline
+/// passed in the background is handled before sleeping for another one.
+private struct LaterRefresh: ViewModifier {
+    @State private var activation = 0
+    let at: Date?
+    let model: AppModel
+    let page: Page
+
+    private struct Schedule: Equatable {
+        let page: Page
+        let at: Date?
+        let activation: Int
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in activation += 1 }
+            .task(id: Schedule(page: page, at: at, activation: activation)) {
+                guard let at else { return }
+                let device = Date.now
+                let now = model.hub.now(at: device) ?? device
+                let delay = at.timeIntervalSince(now)
+                if delay > 0 {
+                    do { try await Task.sleep(for: .seconds(delay)) }
+                    catch { return }
+                }
+                guard !Task.isCancelled else { return }
+                await model.refreshLaterOffers(on: page)
+            }
+    }
+}
+
+/// The date bounds and preset instants come from the hub. The picker sends a calendar date in that same zone.
+private struct LaterMenu: View {
+    let decision: Cockpit.DecisionView
+    let zone: TimeZone
+    let hubNow: (Date) -> Date
+    var height: CGFloat? = nil
+    let choose: @MainActor (Cockpit.LaterChoice) async -> Void
+    @State private var picking = false
+    @State private var selected = Date()
+
+    var body: some View {
+        Menu {
+            let now = hubNow(.now)
+            let offers = (decision.laterChoices ?? []).filter { ($0.until.date ?? .distantPast) > now }
+            let cutoff = decision.dueAt.date?.addingTimeInterval(-60 * Double(max(15, decision.minutes)))
+            ForEach(offers, id: \.choice) { offer in
+                Button(Clock.laterOffer(offer, now: now, zone: zone, cutoff: cutoff)) {
+                    Task { await choose(offer.choice) }
+                }
+            }
+            if let range {
+                Button("Choose a date…") {
+                    selected = range.lowerBound
+                    picking = true
+                }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Text("Later")
+                IconView(name: "down", size: 11)
+            }
+        }
+        .menuStyle(.button)
+        .menuIndicator(.hidden)
+        .buttonStyle(PillButtonStyle(kind: .quiet, height: height))
+        .fixedSize()
+        .accessibilityLabel("Later")
+        .accessibilityIdentifier("decision.later")
+        .popover(isPresented: $picking) {
+            if let range {
+                VStack(alignment: .trailing, spacing: Tokens.Space.sp3) {
+                    DatePicker("Choose a date", selection: $selected, in: range, displayedComponents: .date)
+                        .environment(\.calendar, calendar)
+                        .environment(\.timeZone, zone)
+                    Button("Later") {
+                        let parts = calendar.dateComponents([.year, .month, .day], from: selected)
+                        guard let year = parts.year, let month = parts.month, let day = parts.day else { return }
+                        picking = false
+                        let date = String(format: "%04d-%02d-%02d", year, month, day)
+                        Task { await choose(.date(.init(date: date))) }
+                    }
+                    .buttonStyle(PillButtonStyle(kind: .ink))
+                }
+                .padding(Tokens.Space.sp6)
+            }
+        }
+    }
+
+    private var calendar: Calendar {
+        var local = Calendar(identifier: .gregorian)
+        local.timeZone = zone
+        return local
+    }
+
+    private var range: ClosedRange<Date>? {
+        guard let dates = decision.laterDates, let first = calendarDate(dates.first), let last = calendarDate(dates.last),
+              let tomorrow = calendar.dateInterval(of: .day, for: hubNow(.now))?.end else { return nil }
+        let start = max(first, tomorrow)
+        return start <= last ? start...last : nil
+    }
+
+    private func calendarDate(_ date: String) -> Date? {
+        let parts = date.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3 else { return nil }
+        return calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2]))
+    }
+}
+
 // MARK: - One decision
 
 /// A decision on its own page: why, the numbers, what could happen, what is suggested, what follows. The buttons are in
@@ -179,6 +386,7 @@ struct DecisionPage: View {
             }
         }
         .landmark("decision.page", label: "Decision")
+        .modifier(LaterRefresh(at: decision.laterRefreshAt(in: model.workspaceZone), model: model, page: decision.page))
     }
 
     /// The mock-up's document (`.doc`): 832 points with 36 at each side, so a 760-point column.
@@ -207,10 +415,10 @@ struct DecisionPage: View {
                 Text(view.topicName)
                     .font(Fonts.sans(Tokens.FontSize.fsXs, weight: 500)).foregroundStyle(Palette.text)
                     .padding(.horizontal, 9).frame(height: 22).background(Capsule().fill(Palette.fill))
-                DecisionStanding(decision: decision, view: view)
+                DecisionStanding(decision: decision, view: view, zone: model.workspaceZone)
                 if view.minutes > 0 {
                     Text("\u{B7}")
-                    Text("\(view.minutes) min to read")
+                    Text(view.need == .task ? "\(view.minutes) min" : "\(view.minutes) min to read")
                 }
                 if view.state != .answered {
                     Text("\u{B7}")
@@ -307,7 +515,7 @@ struct DecisionPage: View {
         case .nextSteps:
             VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
                 SectionLabel(number: number, title: "Next steps")
-                StepsTable(decision: decision, steps: view.nextSteps)
+                StepsTable(decision: decision, steps: view.nextSteps, zone: model.workspaceZone)
             }
             .landmark("decision.section.nextSteps", label: "Next steps")
         }
@@ -482,9 +690,10 @@ private struct DecisionQuestionsSection: View {
                     }
                 }
             }
+            let prompt = "Ask about this \(decision.questionSubject)"
             CommentComposer(
-                placeholder: "Ask about this decision", draft: $questions.draft, field: $field,
-                fieldLabel: "Ask about this decision", fieldID: "decision.questions.field", onSubmit: send
+                placeholder: prompt, draft: $questions.draft, field: $field,
+                fieldLabel: prompt, fieldID: "decision.questions.field", onSubmit: send
             ) {
                 EmptyView()
             } tools: {
@@ -497,7 +706,8 @@ private struct DecisionQuestionsSection: View {
                                     onSend: send, onStop: {})
                 }
             }
-            Text("A question is not an answer. The decision stays open.")
+            Text("A question is not an answer. The \(decision.questionSubject) stays open.")
+                .accessibilityIdentifier("decision.questions.note")
                 .font(Fonts.sans(Tokens.FontSize.fsXs)).foregroundStyle(Palette.muted)
                 .fixedSize(horizontal: false, vertical: true)
             if let failure = questions.failure {
@@ -587,32 +797,29 @@ private struct StatGrid: Layout {
     }
 }
 
-/// Where the decision stands, in the chips row: open, its due time after the warning dot (the hub's words); settled, its
-/// state after a check or a quiet dot.
+/// The open Ask's due time, or its state after an answer.
 private struct DecisionStanding: View {
     let decision: DecisionModel
     let view: Cockpit.DecisionView
-
-    private var due: String {
-        view.contextLine.split(separator: "\u{B7}").dropFirst().first.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
-    }
+    let zone: TimeZone
 
     var body: some View {
-        HStack(spacing: 6) {
-            switch view.state {
-            case .open:
-                Dot(color: Palette.warn)
-                Text(due)
-            case .approved, .answered:
-                IconView(name: "check", size: 13).foregroundStyle(Palette.ok)
-                Text(decision.stateWord)
-            default:
-                Dot(color: Palette.muted)
-                Text(decision.stateWord)
+        Group {
+            if view.state == .open {
+                DueWords(due: view.dueAt, zone: zone, state: decision.stateWord, hubNow: decision.hubNow(at:))
+            } else {
+                HStack(spacing: 6) {
+                    if view.state == .approved || view.state == .answered {
+                        IconView(name: "check", size: 13).foregroundStyle(Palette.ok)
+                    } else {
+                        Dot(color: Palette.muted)
+                    }
+                    Text(decision.stateWord)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(decision.stateWord)
             }
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(view.state == .open ? [decision.stateWord, due].filter { !$0.isEmpty }.joined(separator: ", ") : decision.stateWord)
         .accessibilityIdentifier("decision.state")
     }
 }
@@ -788,6 +995,7 @@ private struct ScenarioCard: View {
 private struct StepsTable: View {
     let decision: DecisionModel
     let steps: [Cockpit.NextStep]
+    let zone: TimeZone
 
     var body: some View {
         // The words follow the hub's clock as time passes.
@@ -809,7 +1017,7 @@ private struct StepsTable: View {
                         .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
                     Text(step.who).font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.text2)
                         .frame(width: 130, alignment: .leading)
-                    Text(decision.dueWords(step, now: now)).font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.text2)
+                    Text(decision.dueWords(step, now: now, zone: zone)).font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.text2)
                         .frame(width: 130, alignment: .leading)
                 }
                 .padding(.horizontal, 16).padding(.vertical, 11)
@@ -864,12 +1072,26 @@ struct DecisionBar: View {
             if let target = decision.openLaneTarget {
                 HStack(spacing: 16) {
                     sentence(words).frame(maxWidth: .infinity, alignment: .leading)
-                    Button("Open the lane") { model.navigate(to: target) }
-                        .buttonStyle(PillButtonStyle(kind: .quiet, height: Tokens.Size.hCtlL))
-                        .accessibilityIdentifier("decision.lane")
+                    FlowLayout(spacing: 8, wrapLabels: true, alignTrailing: true) {
+                        laterControl
+                        Button("Open the lane") { model.navigate(to: target) }
+                            .buttonStyle(PillButtonStyle(kind: .quiet, height: Tokens.Size.hCtlL))
+                            .accessibilityIdentifier("decision.lane")
+                    }
                 }
             } else if decision.options.isEmpty {
-                actionRows(words)
+                if decision.offersLater || view.laterUntil != nil {
+                    VStack(alignment: .leading, spacing: 10) {
+                        if !words.isEmpty { sentence(words).padding(.horizontal, 10).padding(.top, 4) }
+                        FlowLayout(spacing: 8, wrapLabels: true, alignTrailing: placement.layout != .threeRows) {
+                            laterControl
+                            ForEach(actions, id: \.self) { button($0) }
+                        }
+                        .frame(maxWidth: .infinity, alignment: placement.layout == .threeRows ? .leading : .trailing)
+                    }
+                } else {
+                    actionRows(words)
+                }
             } else {
                 optionRows(words)
             }
@@ -908,9 +1130,24 @@ struct DecisionBar: View {
 
     private var optionButtons: some View {
         FlowLayout(spacing: 8, wrapLabels: true, alignTrailing: placement.layout != .threeRows) {
+            laterControl
             button(.change)
             ForEach(decision.options.filter { !$0.recommended }, id: \.key) { optionButton($0) }
             ForEach(decision.options.filter(\.recommended), id: \.key) { optionButton($0) }
+        }
+    }
+
+    @ViewBuilder private var laterControl: some View {
+        if let view = decision.view, view.state == .open {
+            if view.laterUntil != nil {
+                Button("Bring back now") { Task { await decision.bringBack() } }
+                    .buttonStyle(PillButtonStyle(kind: .quiet, height: Tokens.Size.hCtlL))
+                    .accessibilityIdentifier("decision.bringBack")
+            } else if decision.offersLater {
+                LaterMenu(decision: view, zone: model.workspaceZone, hubNow: decision.hubNow(at:), height: Tokens.Size.hCtlL) {
+                    await model.laterFromDecision(decision, choice: $0)
+                }
+            }
         }
     }
 
@@ -984,8 +1221,13 @@ struct DecisionBar: View {
 
     private func note(_ view: Cockpit.DecisionView) -> String {
         if view.state == .answered { return view.doneNote }
+        let taskConsequence = view.need == .task ? DecisionModel.taskConsequence(view.ifNoAnswer) : nil
+        if view.state == .open, let until = view.laterUntil {
+            let back = Clock.back(until, now: decision.hubNow(at: .now), zone: model.workspaceZone)
+            return [back, taskConsequence].compactMap { $0 }.joined(separator: "\n")
+        }
         if !decision.canDecide { return decision.whoDecides }
-        return view.state == .open ? (view.ifNoAnswer ?? "") : ""
+        return view.state == .open ? (taskConsequence ?? view.ifNoAnswer ?? "") : ""
     }
 
     private var buttonSides: CGFloat { placement.layout == .oneRow ? 17 : 14 }
@@ -1012,7 +1254,7 @@ struct DecisionBar: View {
                 .accessibilityIdentifier("decision.decline")
         case .change:
             Button { model.changeSomething(on: decision) } label: {
-                label(decision.options.isEmpty ? "Change something" : "Answer in my own words", fill: fill)
+                label(decision.changeLabel, fill: fill)
             }
                 .buttonStyle(quiet)
                 .fixedSize(horizontal: !fill, vertical: false)

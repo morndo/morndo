@@ -2,7 +2,7 @@
 // it. The hub lints a brief when it is filed (the domain's lintBrief), so this reads shape only, at no limits of its
 // own; a brief this app can't parse is null, never a half brief, and the card falls back to the plain fields. The
 // committed JSON Schema of this shape (schema/decision-brief.json) is what an engine files by tool call.
-import { lintBrief, lintExamples, type DecisionBrief } from "@morndo/domain";
+import { lintBrief, lintExamples, lintFiledBrief, type DecisionBrief } from "@morndo/domain";
 import { redactKeyMaterial } from "./redact.ts";
 import * as z from "./z.ts";
 
@@ -12,6 +12,7 @@ const orElse = z.catch;
 
 // The CLI, filing and dry runs must refuse any copy that would change on the way to the reader.
 export const lintExamplesForFiling = (draft: unknown) => lintExamples(draft, redactKeyMaterial);
+export const lintRequestForFiling = (draft: unknown, now: number) => lintFiledBrief(draft, now, redactKeyMaterial);
 export const lintForFiling = (draft: unknown, now: number) => lintBrief(draft, now, redactKeyMaterial);
 
 const picture = z.object({ kind: z.literal("picture"), id: text(), caption: text(), alt: text(), width: z.number(), height: z.number() });

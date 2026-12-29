@@ -536,20 +536,20 @@ struct BriefCard<Content: View>: View {
 /// When a decision is due, in its meta row: the warning dot only when it is due today, as the mock-up marks it ("● Due
 /// today, 14:00", then "Due tomorrow"), on the hub's clock, refreshed every 30 seconds.
 struct DueWords: View {
-    let brief: BriefModel
     let due: Cockpit.Timestamp
+    let zone: TimeZone
+    var state: String? = nil
+    let hubNow: (Date) -> Date
 
     var body: some View {
-        if due.rawValue == "1970-01-01T00:00:00.000Z" {
-            Text("No deadline")
-        } else {
-            TimelineView(.periodic(from: .now, by: 30)) { context in
-                let now = brief.hubTime(at: context.date) ?? context.date
-                HStack(spacing: 6) {
-                    if Clock.daysAhead(due, now: now) == 0 { Dot(color: Palette.warn) }
-                    Text(Clock.due(due, nowDate: now))
-                }
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            let display = Clock.dueDisplay(due, now: hubNow(context.date), zone: zone)
+            HStack(spacing: 6) {
+                if display.today { Dot(color: Palette.warn).accessibilityHidden(true) }
+                Text(display.label)
             }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel([state, display.label].compactMap { $0 }.joined(separator: ", "))
         }
     }
 
@@ -576,7 +576,9 @@ private struct DecisionCard: View {
                 HStack(spacing: 6) {
                     Text(decision.topicName).style(Styles.source)
                     Text("\u{B7}").foregroundStyle(Palette.muted)
-                    DueWords(brief: model.brief, due: decision.dueAt)
+                    DueWords(due: decision.dueAt, zone: model.workspaceZone) { device in
+                        model.brief.hubTime(at: device) ?? device
+                    }
                     let why = DueWords.why(decision)
                     if !why.isEmpty {
                         Text("\u{B7}").foregroundStyle(Palette.muted)
@@ -601,7 +603,7 @@ private struct DecisionCard: View {
             if expired {
                 HStack(spacing: 8) {
                     IconView(name: "moon", size: 16).foregroundStyle(Palette.muted)
-                    Text("Expired. It was due \(Clock.hourMinute(decision.dueAt) ?? "") and nobody decided.")
+                    Text("Expired. It was due \(Clock.hourMinute(decision.dueAt, zone: model.workspaceZone) ?? "") and nobody decided.")
                         .font(Fonts.sans(Tokens.FontSize.fsUi)).foregroundStyle(Palette.text2)
                         .accessibilityIdentifier("brief.decision.\(decision.id).expired")
                     Button("Open") { model.navigate(to: .decision(decision.id)) }

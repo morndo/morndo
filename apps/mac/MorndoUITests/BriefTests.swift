@@ -31,17 +31,18 @@ final class BriefTests: XCTestCase {
     @MainActor func testApproveAndUndoOnTheBrief() async throws {
         let gtm = try await Pool.fresh("gtm")
         let hub = Standin(base: gtm)
+        let open = try await openCount(on: hub)
         let app = launchApp(gtm: gtm)
         waitExists(app.el("brief.decision.d2.approve"))
         app.el("brief.decision.d2.approve").click()
         waitExists(app.el("brief.decision.d2.done"))
         waitExists(app.el("brief.decision.d2.undo"))
-        waitText(app.el("brief.decisions"), contains: "3 open")
+        waitText(app.el("brief.decisions"), contains: "\(open - 1) open")
         let after = try await hub.get("/decisions/d2")
         XCTAssertEqual(after["state"] as? String, "approved", "the hub records the approval")
         app.el("brief.decision.d2.undo").click()
         waitExists(app.el("brief.decision.d2.approve"))
-        waitText(app.el("brief.decisions"), contains: "4 open")
+        waitText(app.el("brief.decisions"), contains: "\(open) open")
         let undone = try await hub.get("/decisions/d2")
         XCTAssertEqual(undone["state"] as? String, "open", "Undo reopens it at the hub")
     }
@@ -84,12 +85,22 @@ final class BriefTests: XCTestCase {
     /// When everything is decided, the card says so.
     @MainActor func testAllDecided() async throws {
         let gtm = try await Pool.fresh("gtm")
+        let hub = Standin(base: gtm)
+        let taskId = "sample-owner-task--v1"
+        let task = try await hub.get("/decisions/\(taskId)")
+        let done = try XCTUnwrap(task["doneLabel"] as? String)
+        var open = try await openCount(on: hub)
+        try await hub.act(["type": "decision.change", "decisionId": taskId, "text": done])
+        open -= 1
         let app = launchApp(gtm: gtm)
+        waitText(app.el("brief.decisions"), contains: "\(open) open")
         for id in ["d1", "d2", "d3", "d4"] {
             let approve = app.el("brief.decision.\(id).approve")
             waitExists(approve)
             approve.click()
             waitExists(app.el("brief.decision.\(id).done"))
+            open -= 1
+            if open > 0 { waitText(app.el("brief.decisions"), contains: "\(open) open") }
         }
         waitText(app.el("brief.decisions"), contains: "All decided")
     }
@@ -98,11 +109,17 @@ final class BriefTests: XCTestCase {
     @MainActor func testLiveUpdateFromAnotherClient() async throws {
         let gtm = try await Pool.fresh("gtm")
         let hub = Standin(base: gtm)
+        let open = try await openCount(on: hub)
         let app = launchApp(gtm: gtm)
         waitExists(app.el("brief.decision.d3.approve"))
         try await hub.act(["type": "decision.approve", "decisionId": "d3"])
         waitExists(app.el("brief.decision.d3.done"), timeout: 6)
-        waitText(app.el("brief.decisions"), contains: "3 open")
+        waitText(app.el("brief.decisions"), contains: "\(open - 1) open")
+    }
+
+    @MainActor private func openCount(on hub: Standin) async throws -> Int {
+        let brief = try await hub.get("/brief")
+        return try XCTUnwrap(brief["openCount"] as? Int)
     }
 
     /// "Done while you slept" lists what agents decided overnight, each with Undo while it can still be undone: the row

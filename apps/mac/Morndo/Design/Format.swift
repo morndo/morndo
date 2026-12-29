@@ -13,22 +13,26 @@ enum Clock {
     /// the moment ("Z").
     static func wall(_ timestamp: Cockpit.Timestamp, here: TimeZone = .current) -> Wall? {
         let text = timestamp.rawValue
-        if namesOnlyTheMoment(timestamp), let moment = timestamp.date {
-            var local = Calendar(identifier: .gregorian)
-            local.timeZone = here
-            let parts = local.dateComponents([.year, .month, .day, .hour, .minute], from: moment)
-            guard let year = parts.year, let month = parts.month, let day = parts.day, let hour = parts.hour, let minute = parts.minute else { return nil }
-            return Wall(year: year, month: month, day: day, hour: hour, minute: minute)
-        }
+        if namesOnlyTheMoment(timestamp), let moment = timestamp.date { return wall(moment, in: here) }
         guard text.count >= 16 else { return nil }
         let parts = text.prefix(16).split(whereSeparator: { "-T:".contains($0) }).compactMap { Int($0) }
         guard parts.count == 5 else { return nil }
         return Wall(year: parts[0], month: parts[1], day: parts[2], hour: parts[3], minute: parts[4])
     }
 
+    static func wall(_ moment: Date, in zone: TimeZone) -> Wall? {
+        var local = calendar
+        local.timeZone = zone
+        let parts = local.dateComponents([.year, .month, .day, .hour, .minute], from: moment)
+        guard let year = parts.year, let month = parts.month, let day = parts.day,
+              let hour = parts.hour, let minute = parts.minute else { return nil }
+        return Wall(year: year, month: month, day: day, hour: hour, minute: minute)
+    }
+
     /// "07:15"
-    static func hourMinute(_ timestamp: Cockpit.Timestamp) -> String? {
-        wall(timestamp).map { String(format: "%02d:%02d", $0.hour, $0.minute) }
+    static func hourMinute(_ timestamp: Cockpit.Timestamp, zone: TimeZone? = nil) -> String? {
+        let local = zone.flatMap { zone in timestamp.date.flatMap { wall($0, in: zone) } } ?? wall(timestamp)
+        return local.map { String(format: "%02d:%02d", $0.hour, $0.minute) }
     }
 
     /// "07:15 AM"
@@ -91,6 +95,54 @@ enum Clock {
         namesOnlyTheMoment(timestamp) ? here : TimeZone(secondsFromGMT: offset(timestamp)) ?? .gmt
     }
 
+    static func laterRefreshAt(_ offers: [Cockpit.Timestamp], now: Date, zone: TimeZone) -> Date? {
+        var local = calendar
+        local.timeZone = zone
+        let first = offers.compactMap(\.date).filter { $0 > now }.min()
+        let midnight = local.dateInterval(of: .day, for: now)?.end
+        return [first, midnight].compactMap { $0 }.min()
+    }
+
+    /// The queue and menu describe the same instant in the workspace.
+    static func back(_ until: Cockpit.Timestamp, now: Date, zone: TimeZone) -> String {
+        guard let instant = until.date else { return "" }
+        let words = laterWords(instant, now: now, zone: zone)
+        return "Back \(words.day) at \(words.time)"
+    }
+
+    static func laterOffer(_ offer: Cockpit.LaterOffer, now: Date, zone: TimeZone, cutoff: Date?) -> String {
+        guard let instant = offer.until.date else { return "" }
+        let words = laterWords(instant, now: now, zone: zone)
+        // The hub names the day for date choices and for an uncut morning.
+        // Equality at the regular morning time still counts as that preset.
+        let namesDay: Bool
+        switch offer.choice {
+        case .date: namesDay = true
+        case .morning:
+            let atCutoff = cutoff.map { abs(instant.timeIntervalSince($0)) < 0.001 } ?? false
+            namesDay = !atCutoff || words.isTomorrowMorning
+        case .hour, .evening: namesDay = false
+        }
+        let detail = words.isToday || namesDay ? words.time : "\(words.day) \(words.time)"
+        return "\(offer.label), \(detail)"
+    }
+
+    private static func laterWords(_ instant: Date, now: Date, zone: TimeZone) -> (day: String, time: String, isToday: Bool, isTomorrowMorning: Bool) {
+        var local = calendar
+        local.timeZone = zone
+        let timeParts = local.dateComponents([.hour, .minute], from: instant)
+        let time = String(format: "%02d:%02d", timeParts.hour ?? 0, timeParts.minute ?? 0)
+        let days = local.dateComponents([.day], from: local.startOfDay(for: now), to: local.startOfDay(for: instant)).day ?? 0
+        let day: String
+        switch days {
+        case ...0: day = "today"
+        case 1: day = "tomorrow"
+        case 2...6: day = weekdays[local.component(.weekday, from: instant) - 1]
+        default: day = "\(local.component(.day, from: instant)) \(months[local.component(.month, from: instant) - 1])"
+        }
+        return (day, time, days == 0, days == 1 && timeParts.hour == 9 && timeParts.minute == 0)
+    }
+
     /// When something comes next, short enough to sit under a meter: "14:20" today, "Fri 08:40" in the next six days, "1 Dec"
     /// later.
     static func ahead(_ moment: Cockpit.Timestamp, now: Date) -> String? {
@@ -102,28 +154,44 @@ enum Clock {
         }
     }
 
-    /// A due time in words, judged against the hub's `now` and the clock the due time is written on:
-    /// "Today, 17:00", "Tomorrow", "Wednesday", "20 Nov", or "Overdue" once it has passed.
-    static func dueWords(_ due: Cockpit.Timestamp, now: Date) -> String {
-        guard let d = wall(due), let moment = due.date else { return "" }
-        if moment < now { return "Overdue" }
-        var zoned = Calendar(identifier: .gregorian)
-        zoned.timeZone = zone(of: due)
-        let today = zoned.dateComponents([.year, .month, .day], from: now)
-        let n = Wall(year: today.year ?? 0, month: today.month ?? 0, day: today.day ?? 0, hour: 0, minute: 0)
-        let days = calendar.dateComponents([.day], from: date(n), to: date(d)).day ?? 0
-        switch days {
-        case 0: return "Today, \(hourMinute(due) ?? "")"
-        case 1: return "Tomorrow"
-        case 2...6: return weekday(d)
-        default: return "\(d.day) \(months[d.month - 1])"
+    struct DueDisplay {
+        let words: String
+        let today: Bool
+
+        var label: String {
+            switch words {
+            case "", "No deadline", "Overdue": words
+            default: "Due " + Clock.inSentence(words)
+            }
         }
     }
 
-    /// The same for the brief's decision cards: "Due today, 14:00", "Due tomorrow", "Due Wednesday", "Due 20 Nov".
-    static func due(_ due: Cockpit.Timestamp, nowDate: Date) -> String {
-        let words = dueWords(due, now: nowDate)
-        return words == "Overdue" ? words : "Due " + inSentence(words)
+    /// The instant carries the same meaning whether the wire used Z or a numeric offset.
+    static func dueDisplay(_ due: Cockpit.Timestamp, now: Date, zone: TimeZone) -> DueDisplay {
+        guard let moment = due.date, moment.timeIntervalSince1970 != 0, let d = wall(moment, in: zone) else {
+            return DueDisplay(words: "No deadline", today: false)
+        }
+        var local = calendar
+        local.timeZone = zone
+        let today = local.isDate(moment, inSameDayAs: now)
+        if moment < now { return DueDisplay(words: "Overdue", today: today) }
+        let days = local.dateComponents([.day], from: local.startOfDay(for: now), to: local.startOfDay(for: moment)).day ?? 0
+        let words: String
+        switch days {
+        case 0: words = String(format: "Today, %02d:%02d", d.hour, d.minute)
+        case 1: words = "Tomorrow"
+        case 2...6: words = weekday(d)
+        default: words = "\(d.day) \(months[d.month - 1])"
+        }
+        return DueDisplay(words: words, today: today)
+    }
+
+    static func dueWords(_ due: Cockpit.Timestamp, now: Date, here: TimeZone? = nil) -> String {
+        dueDisplay(due, now: now, zone: here ?? zone(of: due)).words
+    }
+
+    static func due(_ due: Cockpit.Timestamp, nowDate: Date, here: TimeZone? = nil) -> String {
+        dueDisplay(due, now: nowDate, zone: here ?? zone(of: due)).label
     }
 
     /// Words that go on a sentence: "today, 18:00", "after your OK". A weekday keeps its capital ("Thu 19 Nov", "Thursday, when it ends").
@@ -174,10 +242,10 @@ enum Clock {
     }
 
     /// How many days ahead of the hub's now a moment falls, on the clock it is written in (0 today, 1 tomorrow).
-    static func daysAhead(_ moment: Cockpit.Timestamp, now: Date) -> Int? {
-        guard let wall = wall(moment) else { return nil }
+    static func daysAhead(_ moment: Cockpit.Timestamp, now: Date, here: TimeZone = .current) -> Int? {
+        guard let wall = wall(moment, here: here) else { return nil }
         var zoned = Calendar(identifier: .gregorian)
-        zoned.timeZone = zone(of: moment)
+        zoned.timeZone = zone(of: moment, here: here)
         let today = zoned.dateComponents([.year, .month, .day], from: now)
         let n = Wall(year: today.year ?? 0, month: today.month ?? 0, day: today.day ?? 0, hour: 0, minute: 0)
         return calendar.dateComponents([.day], from: date(n), to: date(wall)).day

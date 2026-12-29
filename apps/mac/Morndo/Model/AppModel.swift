@@ -882,9 +882,39 @@ final class AppModel {
     /// again, so a decision settled elsewhere shows as settled and Approve is not left live.
     func approveFromQueue(_ id: Cockpit.DecisionId) async {
         let session = self.session
-        await brief.approve(id)
+        await brief.approve(id, detail: queue.detail(for: id))
         guard self.session == session else { return }
         await refresh(.queue)
+    }
+
+    var workspaceZone: TimeZone {
+        TimeZone(identifier: workspace?.timezone ?? "UTC") ?? .gmt
+    }
+
+    func refreshLaterOffers(on shownPage: Page) async {
+        guard page == shownPage else { return }
+        await refresh(page == .decide ? .queue : .decision)
+    }
+
+    func laterFromQueue(_ id: Cockpit.DecisionId, choice: Cockpit.LaterChoice) async {
+        let session = self.session
+        await brief.putLater(id, choice: choice)
+        if self.session == session { await refresh([.queue, .sidebar]) }
+    }
+
+    func bringBackFromQueue(_ id: Cockpit.DecisionId) async {
+        let session = self.session
+        await brief.bringBack(id)
+        if self.session == session { await refresh([.queue, .sidebar]) }
+    }
+
+    func laterFromDecision(_ decision: DecisionModel, choice: Cockpit.LaterChoice) async {
+        let session = self.session
+        let position = Int(decision.view?.position.index ?? 1)
+        guard await decision.putLater(choice), self.session == session, page == decision.page else { return }
+        navigate(to: .decide)
+        await refresh(.queue)
+        if self.session == session, page == .decide { queue.focusAfterLater(decision.id, formerPosition: position) }
     }
 
     func retry() async {

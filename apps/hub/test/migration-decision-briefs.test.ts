@@ -33,3 +33,16 @@ describe("the decision-brief migration", () => {
     expect(tables(db)).toEqual(expect.arrayContaining(["manager_deliveries", "decision_briefs", "transcriptions"]));
   });
 });
+
+it("adds Later while an older hub can still open the database", () => {
+  const db = new Database(join(tempDir(), "morndo.db"));
+  try {
+    const older = MIGRATIONS.slice(0, 47);
+    migrate(db, older);
+    expect(migrate(db)).toEqual({ from: 47, to: 49 });
+    db.prepare("INSERT INTO decision_later (ask_id, version, until_at, set_at) VALUES (?, ?, ?, ?)")
+      .run("ny-sample", "v123", 7_200_000, 3_600_000);
+    expect(migrate(db, older)).toEqual({ from: 49, to: 49 });
+    expect(db.prepare("SELECT ask_id FROM decision_later").all()).toEqual([{ ask_id: "ny-sample" }]);
+  } finally { db.close(); }
+});

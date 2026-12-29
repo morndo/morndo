@@ -4,9 +4,9 @@
 // token, never the text. A refusal is a log line of its codes, not an audit row.
 import {
   HUB_TTL_MS, KEEP_SETTLED_MS,
-  briefPictures, type Asker, type BoardActor, type BriefProblem, type DecisionBrief,
+  briefPictures, type Asker, type BoardActor, type BriefProblem, type FiledBrief,
 } from "@morndo/domain";
-import { lintForFiling, parseBriefMarkdown } from "../adapters/brief-template.ts";
+import { lintRequestForFiling, parseBriefMarkdown } from "../adapters/brief-template.ts";
 import { preparePictures } from "../adapters/brief-pictures.ts";
 import { log } from "../adapters/log.ts";
 import type { BriefAudit, BriefRecord, BriefState, Store } from "../adapters/store.ts";
@@ -30,12 +30,12 @@ const hasControl = (text: string) => {
 export type BriefSighting = {
   id: string;
   ref: string | null;
-  brief: DecisionBrief;
+  brief: FiledBrief;
   version: number;
   at: number;
   asker: Asker;
   draftedBy: string | null;
-  closed: { resolution: string | null; at: number } | null;
+  closed: { state: "withdrawn" | "settled"; resolution: string | null; at: number } | null;
 };
 
 type Filer = { kind: "manager" | "worker"; name: string; token: string };
@@ -57,7 +57,7 @@ export type BriefSummary = {
   answer: BriefAnswer; draftedBy: string | null; asker: { kind: "manager" | "worker"; name: string };
   resolution: string | null;
 };
-export type BriefDetail = BriefSummary & { brief: DecisionBrief; picturesRemoved?: true };
+export type BriefDetail = BriefSummary & { brief: FiledBrief; picturesRemoved?: true };
 
 const filer = (actor: BoardActor): Filer | null =>
   actor.kind === "principal" ? null : { kind: actor.kind, name: actor.name, token: actor.token };
@@ -111,7 +111,7 @@ export class BriefService {
       ? { kind: "manager", name: "Manager", workerId: this.#managerWorkerId() }
       : { kind: "worker", name: row.askerName, workerId: null };
     const closed = row.state === "withdrawn" || row.state === "settled"
-      ? { resolution: row.resolution, at: row.closedAt ?? row.filedAt }
+      ? { state: row.state, resolution: row.resolution, at: row.closedAt ?? row.filedAt }
       : null;
     return {
       id: row.id, ref: row.ref, brief: row.brief, version: row.version, at: row.filedAt, asker,
@@ -139,7 +139,7 @@ export class BriefService {
 
   #accept(draft: unknown, adapterProblems: BriefProblem[], pictures: unknown, who: Filer, dry: boolean, previous: BriefRecord | null): FileResult {
     const now = this.#now();
-    const lint = lintForFiling(draft, now);
+    const lint = lintRequestForFiling(draft, now);
     const errors = [...adapterProblems.filter(p => p.level === "error"), ...lint.problems.filter(p => p.level === "error")];
     if (errors.length || !lint.brief) {
       log.info(`brief refused (${errors.length}): ${[...new Set(errors.map(p => p.code))].join(", ")}`);
@@ -243,7 +243,7 @@ export class BriefService {
     if (!row) return { ok: false, problem: "unknown" };
     if (row.state !== "draft") return { ok: false, problem: "not_open" };
     const now = this.#now();
-    if (lintForFiling(row.brief, now).problems.some(p => p.code === "due_past")) return { ok: false, problem: "due_past" };
+    if (row.brief.due <= now) return { ok: false, problem: "due_past" };
     const ref = row.brief.ref;
     if (ref !== null && !REF.test(ref)) return { ok: false, problem: "bad_ref" };
     if (ref !== null && !this.#hasLedger) return { ok: false, problem: "no_ledger" };
@@ -301,7 +301,7 @@ export class BriefService {
   }
 
   // The checks filing and a dry run share. A dry run returns after them and writes nothing.
-  #filingRefusal(brief: DecisionBrief, state: BriefState, ref: string | null, previous: BriefRecord | null, who: Filer): FileResult | null {
+  #filingRefusal(brief: FiledBrief, state: BriefState, ref: string | null, previous: BriefRecord | null, who: Filer): FileResult | null {
     if (brief.ref !== null && !REF.test(brief.ref)) return { ok: false, problem: "bad_ref" };
     if (brief.ref !== null && !this.#hasLedger) return { ok: false, problem: "no_ledger" };
     if (previous && brief.ref !== previous.brief.ref) return { ok: false, problem: "bad_ref" };

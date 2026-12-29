@@ -229,6 +229,15 @@ export type Command =
       type: "comment.reopen";
     }
   | {
+      choice: LaterChoice;
+      decisionId: DecisionId;
+      type: "decision.later";
+    }
+  | {
+      decisionId: DecisionId;
+      type: "decision.bringBack";
+    }
+  | {
       /**
        * Identifier of a decision.
        */
@@ -776,6 +785,26 @@ export type CommentItemKind =
  */
 export type CommentId = string;
 /**
+ * A local calendar date or one of the owner's presets.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "LaterChoice".
+ */
+export type LaterChoice =
+  | {
+      kind: "hour";
+    }
+  | {
+      kind: "evening";
+    }
+  | {
+      kind: "morning";
+    }
+  | {
+      date: string;
+      kind: "date";
+    };
+/**
  * Identifier of a selectable model.
  *
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
@@ -1256,6 +1285,13 @@ export type DecisionBlock =
  * via the `definition` "DecisionContextKind".
  */
 export type DecisionContextKind = "markdown" | "screen";
+/**
+ * What the owner is being asked for.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "DecisionNeed".
+ */
+export type DecisionNeed = "decision" | "task";
 /**
  * One side of a Today and After comparison. Added in 1.16.0.
  *
@@ -3617,6 +3653,10 @@ export interface BriefDecision {
    */
   context: string;
   /**
+   * The word an owner task sends as its answer.
+   */
+  doneLabel?: string | null;
+  /**
    * Done note for this record.
    */
   doneNote: string;
@@ -3633,9 +3673,17 @@ export interface BriefDecision {
    */
   laneId: LaneId | null;
   /**
+   * When this owner's row returns to the active queue.
+   */
+  laterUntil?: Timestamp | null;
+  /**
    * Minutes for this record.
    */
   minutes: number;
+  /**
+   * Older hubs had one queue of decisions.
+   */
+  need?: "decision" | "task";
   /**
    * The manager or agent that proposed this, or null when the reader did.
    */
@@ -5437,6 +5485,11 @@ export interface QueueItem {
    */
   canDecide: boolean;
   /**
+   * The word an owner task sends as its answer.
+   */
+  doneLabel?: string | null;
+  dueAt?: Timestamp | null;
+  /**
    * Goal change for this record.
    */
   goalChange: GoalChange | null;
@@ -5444,6 +5497,16 @@ export interface QueueItem {
    * Identifier of a decision.
    */
   id: string;
+  ifNoAnswer?: string | null;
+  /**
+   * When this owner's row returns to the active queue.
+   */
+  laterUntil?: Timestamp | null;
+  minutes?: number | null;
+  /**
+   * Older hubs had one queue of decisions.
+   */
+  need?: "decision" | "task";
   /**
    * The manager or agent that proposed this, or null when the reader did.
    */
@@ -5794,6 +5857,10 @@ export interface DecisionView {
    */
   contextLine: string;
   /**
+   * The word an owner task sends as its answer.
+   */
+  doneLabel?: string | null;
+  /**
    * Done note for this record.
    */
   doneNote: string;
@@ -5822,9 +5889,22 @@ export interface DecisionView {
    */
   laneId: LaneId | null;
   /**
+   * Absent on hubs that do not support shared Later.
+   */
+  laterChoices?: LaterOffer[] | null;
+  laterDates?: LaterDates | null;
+  /**
+   * When this owner's row returns to the active queue.
+   */
+  laterUntil?: Timestamp | null;
+  /**
    * Minutes for this record.
    */
   minutes: number;
+  /**
+   * Older hubs had one queue of decisions.
+   */
+  need?: "decision" | "task";
   /**
    * Next steps for this record.
    */
@@ -5899,6 +5979,27 @@ export interface DecisionView {
    * Why yours for this record.
    */
   whyYours: string | null;
+}
+/**
+ * A preset that the hub can currently accept and when it actually returns.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "LaterOffer".
+ */
+export interface LaterOffer {
+  choice: LaterChoice;
+  label: string;
+  until: Timestamp;
+}
+/**
+ * Inclusive bounds for a date choice, in the workspace zone.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "LaterDates".
+ */
+export interface LaterDates {
+  first: string;
+  last: string;
 }
 /**
  * Next step for the cockpit.

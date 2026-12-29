@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{ActionId, DecisionId, LaneId, Money, Target, Timestamp, TopicId};
 
-use crate::decision::DecisionState;
+use crate::decision::{DecisionNeed, DecisionState};
 use crate::present::Present;
 
 /// Artwork for the cockpit.
@@ -64,6 +64,15 @@ pub struct BriefTopic {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BriefDecision {
+    /// Older hubs had one queue of decisions.
+    #[serde(default, skip_serializing_if = "DecisionNeed::is_decision")]
+    pub need: DecisionNeed,
+    /// When this owner's row returns to the active queue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub later_until: Option<Timestamp>,
+    /// The word an owner task sends as its answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done_label: Option<String>,
     /// Whether this reader may decide. The owner always may. A reader with full topic access may
     /// decide through a decision right assigned to them for this rule, except on a goal change.
     /// When false, show the decision and name who decides, and hide Approve, Decline and Undo.

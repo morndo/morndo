@@ -71,6 +71,13 @@ pub enum Command {
     CommentResolve { comment_id: CommentId },
     #[serde(rename = "comment.reopen")]
     CommentReopen { comment_id: CommentId },
+    #[serde(rename = "decision.later")]
+    DecisionLater {
+        decision_id: DecisionId,
+        choice: crate::decision::LaterChoice,
+    },
+    #[serde(rename = "decision.bringBack")]
+    DecisionBringBack { decision_id: DecisionId },
     #[serde(rename = "decision.approve")]
     DecisionApprove {
         /// Identifier of the associated decision.

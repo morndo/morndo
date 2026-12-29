@@ -762,14 +762,20 @@ extension Cockpit {
         var canDecide: Bool
         /// Context for this record.
         var context: String
+        /// The word an owner task sends as its answer.
+        var doneLabel: String? = nil
         /// Done note for this record.
         var doneNote: String
         /// Time an answer or action is due.
         var dueAt: Timestamp
         /// Identifier of the associated lane.
         @Present var laneId: LaneId?
+        /// When this owner's row returns to the active queue.
+        var laterUntil: Timestamp? = nil
         /// Minutes for this record.
         var minutes: Int64
+        /// Older hubs had one queue of decisions.
+        var need: DecisionNeed? = nil
         /// The manager or agent that proposed this, or null when the reader did.
         @Present var proposer: Actor?
         /// Decision right that governs this request.
@@ -1012,6 +1018,13 @@ extension Cockpit {
     }
     struct CommandCommentReopen: Codable, Hashable, Sendable {
         var commentId: CommentId
+    }
+    struct CommandDecisionLater: Codable, Hashable, Sendable {
+        var choice: LaterChoice
+        var decisionId: DecisionId
+    }
+    struct CommandDecisionBringBack: Codable, Hashable, Sendable {
+        var decisionId: DecisionId
     }
     struct CommandDecisionApprove: Codable, Hashable, Sendable {
         /// Identifier of the associated decision.
@@ -1279,6 +1292,8 @@ extension Cockpit {
         case commentReply(CommandCommentReply)
         case commentResolve(CommandCommentResolve)
         case commentReopen(CommandCommentReopen)
+        case decisionLater(CommandDecisionLater)
+        case decisionBringBack(CommandDecisionBringBack)
         case decisionApprove(CommandDecisionApprove)
         case decisionDecline(CommandDecisionDecline)
         case decisionUndo(CommandDecisionUndo)
@@ -1331,6 +1346,8 @@ extension Cockpit {
             case "comment.reply": self = .commentReply(try CommandCommentReply(from: decoder))
             case "comment.resolve": self = .commentResolve(try CommandCommentResolve(from: decoder))
             case "comment.reopen": self = .commentReopen(try CommandCommentReopen(from: decoder))
+            case "decision.later": self = .decisionLater(try CommandDecisionLater(from: decoder))
+            case "decision.bringBack": self = .decisionBringBack(try CommandDecisionBringBack(from: decoder))
             case "decision.approve": self = .decisionApprove(try CommandDecisionApprove(from: decoder))
             case "decision.decline": self = .decisionDecline(try CommandDecisionDecline(from: decoder))
             case "decision.undo": self = .decisionUndo(try CommandDecisionUndo(from: decoder))
@@ -1391,6 +1408,12 @@ extension Cockpit {
                 try value.encode(to: encoder)
             case .commentReopen(let value):
                 try container.encode("comment.reopen", forKey: .tag)
+                try value.encode(to: encoder)
+            case .decisionLater(let value):
+                try container.encode("decision.later", forKey: .tag)
+                try value.encode(to: encoder)
+            case .decisionBringBack(let value):
+                try container.encode("decision.bringBack", forKey: .tag)
                 try value.encode(to: encoder)
             case .decisionApprove(let value):
                 try container.encode("decision.approve", forKey: .tag)
@@ -2108,6 +2131,32 @@ extension Cockpit {
         static func < (left: DecisionId, right: DecisionId) -> Bool { left.rawValue < right.rawValue }
     }
 
+    /// What the owner is being asked for.
+    enum DecisionNeed: Codable, Hashable, Sendable {
+        case decision
+        case task
+        /// A value a newer hub sends that this reader does not know.
+        case unknown(String)
+
+        init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            switch value {
+            case "decision": self = .decision
+            case "task": self = .task
+            default: self = .unknown(value)
+            }
+        }
+
+        func encode(to encoder: any Encoder) throws {
+            var container = encoder.singleValueContainer()
+            switch self {
+            case .decision: try container.encode("decision")
+            case .task: try container.encode("task")
+            case .unknown(let value): try container.encode(value)
+            }
+        }
+    }
+
     /// One answer of a decision, chosen with `decision.choose`.
     struct DecisionOption: Codable, Hashable, Sendable {
         /// What `decision.choose` names.
@@ -2313,6 +2362,8 @@ extension Cockpit {
         var contextKind: DecisionContextKind? = nil
         /// Context line for this record.
         var contextLine: String
+        /// The word an owner task sends as its answer.
+        var doneLabel: String? = nil
         /// Done note for this record.
         var doneNote: String
         /// Time an answer or action is due.
@@ -2325,8 +2376,15 @@ extension Cockpit {
         @Present var ifNoAnswer: String?
         /// Identifier of the associated lane.
         @Present var laneId: LaneId?
+        /// Absent on hubs that do not support shared Later.
+        var laterChoices: [LaterOffer]? = nil
+        var laterDates: LaterDates? = nil
+        /// When this owner's row returns to the active queue.
+        var laterUntil: Timestamp? = nil
         /// Minutes for this record.
         var minutes: Int64
+        /// Older hubs had one queue of decisions.
+        var need: DecisionNeed? = nil
         /// Next steps for this record.
         var nextSteps: [NextStep]
         /// Numbers for this record.
@@ -4522,6 +4580,67 @@ extension Cockpit {
         @Present var yours: String?
     }
 
+    struct LaterChoiceHour: Codable, Hashable, Sendable {
+    }
+    struct LaterChoiceEvening: Codable, Hashable, Sendable {
+    }
+    struct LaterChoiceMorning: Codable, Hashable, Sendable {
+    }
+    struct LaterChoiceDate: Codable, Hashable, Sendable {
+        var date: String
+    }
+    /// A local calendar date or one of the owner's presets.
+    enum LaterChoice: Codable, Hashable, Sendable {
+        case hour(LaterChoiceHour)
+        case evening(LaterChoiceEvening)
+        case morning(LaterChoiceMorning)
+        case date(LaterChoiceDate)
+
+        private enum TagKey: String, CodingKey { case tag = "kind" }
+
+        init(from decoder: any Decoder) throws {
+            let tag = try decoder.container(keyedBy: TagKey.self).decode(String.self, forKey: .tag)
+            switch tag {
+            case "hour": self = .hour(try LaterChoiceHour(from: decoder))
+            case "evening": self = .evening(try LaterChoiceEvening(from: decoder))
+            case "morning": self = .morning(try LaterChoiceMorning(from: decoder))
+            case "date": self = .date(try LaterChoiceDate(from: decoder))
+            default: throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "unknown LaterChoice \(tag)"))
+            }
+        }
+
+        func encode(to encoder: any Encoder) throws {
+            var container = encoder.container(keyedBy: TagKey.self)
+            switch self {
+            case .hour(let value):
+                try container.encode("hour", forKey: .tag)
+                try value.encode(to: encoder)
+            case .evening(let value):
+                try container.encode("evening", forKey: .tag)
+                try value.encode(to: encoder)
+            case .morning(let value):
+                try container.encode("morning", forKey: .tag)
+                try value.encode(to: encoder)
+            case .date(let value):
+                try container.encode("date", forKey: .tag)
+                try value.encode(to: encoder)
+            }
+        }
+    }
+
+    /// Inclusive bounds for a date choice, in the workspace zone.
+    struct LaterDates: Codable, Hashable, Sendable {
+        var first: String
+        var last: String
+    }
+
+    /// A preset that the hub can currently accept and when it actually returns.
+    struct LaterOffer: Codable, Hashable, Sendable {
+        var choice: LaterChoice
+        var label: String
+        var until: Timestamp
+    }
+
     /// Layout for the cockpit.
     struct Layout: Codable, Hashable, Sendable {
         /// Chat width for this record.
@@ -5485,8 +5604,17 @@ extension Cockpit {
         /// decide through a decision right assigned to them for this rule, except on a goal change.
         /// When false, show the decision and name who decides, and hide Approve, Decline and Undo.
         var canDecide: Bool
+        /// The word an owner task sends as its answer.
+        var doneLabel: String? = nil
+        var dueAt: Timestamp? = nil
         /// Goal change for this record.
         @Present var goalChange: GoalChange?
+        var ifNoAnswer: String? = nil
+        /// When this owner's row returns to the active queue.
+        var laterUntil: Timestamp? = nil
+        var minutes: Int64? = nil
+        /// Older hubs had one queue of decisions.
+        var need: DecisionNeed? = nil
         /// The manager or agent that proposed this, or null when the reader did.
         @Present var proposer: Actor?
         /// Current state of the record.

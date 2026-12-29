@@ -2,7 +2,7 @@ import { readerCopy } from "./viewer-copy.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   commentItemSource, commentPageFromQuery, commentPageKey, commentWordsText, compareComments,
-  loadFixtures, validCommentSelection, type CommentCommand, type CommentPageView,
+  laterEvents, laterOffers, laterTimes, loadFixtures, validCommentSelection, type CommentCommand, type CommentPageView,
 } from "@morndo/cockpit-api";
 import type {
   AccessView, AccountItem, Actor, ApiError, Ask, Attachment, BriefView, Command, CommandResult, CommentPage, CommentView, CommentsView, DailyLimit,
@@ -348,6 +348,7 @@ export class World {
         }
       }
     }
+    this.seedOwnerAsks();
     for (const thread of this.threads.values()) {
       if (!thread.id.startsWith("topic:")) continue;
       for (const message of thread.messages) {
@@ -521,6 +522,78 @@ export class World {
   }
 
   /** A command's effect, plus the events for what it changed without saying so: delegated counts and schedules. */
+  private seedOwnerAsks(): void {
+    const example = this.decisions.values().next().value;
+    if (!example) return;
+    const dueAt = new Date(Date.parse(DEMO_AT) + 2 * 86_400_000).toISOString();
+    const common: DecisionView = {
+      ...example, id: "sample-owner-task--v1", topicId: "owner-asks", topicName: "Sample office",
+      title: "Call the sample print shop", shortTitle: "Call the sample print shop", state: "open", dueAt,
+      minutes: 3, doneLabel: "I called", need: "task", laterUntil: null, options: [], approveLabel: "",
+      ifNoAnswer: "The print slot goes to the next customer.", context: null, contextKind: "markdown",
+      cardContext: "", contextLine: "", doneNote: "", numbers: [], nextSteps: [],
+      sections: [
+        { title: "Why only you", text: "The print shop can confirm the pickup with the person who placed the order." },
+        { title: "Steps", text: "1. Call the sample print shop.\n2. Read the pickup note and ask when the cover will be ready." },
+        { title: "If you do nothing", text: "The print slot goes to the next customer." },
+      ],
+      blocks: [
+        { kind: "copy", title: "Pickup note", text: "Can you confirm when I can collect the sample cover?" },
+        ...(this.module === "gtm" ? [{
+          kind: "picture" as const, id: "sample-pickup.png", caption: "Pickup slip", alt: "The slip shows where to find the pickup step.",
+          width: 560, height: 220,
+        }] : []),
+      ],
+      laneId: null, rule: null, release: null, goalChange: null, proposer: null, changeRequest: null,
+      opportunity: null, risk: null, suggestion: null, guardrail: null, proof: null, provenance: null,
+      whyYours: null, canDecide: true, canUndo: false,
+    };
+    this.decisions.set(common.id, common);
+    const parked: DecisionView = {
+      ...common, id: "sample-cover--v1", need: "decision", doneLabel: null, minutes: 2,
+      title: "Keep the sample cover blue?", shortTitle: "Sample cover", context: null, approveLabel: "Keep blue",
+      ifNoAnswer: "The cover stays blue.", sections: [], blocks: [], laterUntil: new Date(Date.parse(DEMO_AT) + 60 * 60_000).toISOString(),
+    };
+    this.decisions.set(parked.id, parked);
+  }
+
+  private ownerLater(command: Extract<Command, { type: "decision.later" | "decision.bringBack" }>, viewer: Actor): Effect {
+    const decision = this.decisions.get(command.decisionId);
+    if (viewer.id !== this.owner.id) throw missing("decision");
+    if (!decision) {
+      const match = /^(.*)--v[0-9a-f]+$/.exec(command.decisionId);
+      if (match && [...this.decisions.keys()].some(id => id.startsWith(`${match[1]}--v`))) {
+        throw new Problem("conflict", "That question changed. Read it again.");
+      }
+      throw missing("decision");
+    }
+    if (decision.state !== "open") throw new Problem("conflict", "This decision is no longer open.");
+    if (command.type === "decision.bringBack") {
+      const had = decision.laterUntil != null;
+      decision.laterUntil = null;
+      return done(laterEvents(had ? [decision.id] : []));
+    }
+    const until = laterTimes(this.laterTerms(decision), Date.parse(this.now), this.workspace.timezone).resolve(command.choice);
+    if (until === null) throw new Problem("conflict", "That time is no longer available.");
+    decision.laterUntil = new Date(until).toISOString();
+    return done(laterEvents([decision.id]));
+  }
+
+  private laterTerms(decision: DecisionView) {
+    return { deadline: Date.parse(decision.dueAt) || null, minutes: decision.minutes };
+  }
+
+  returnLater(at: string): Event[] {
+    const now = Date.parse(at);
+    const returned: string[] = [];
+    for (const decision of this.decisions.values()) {
+      if (!decision.laterUntil || Date.parse(decision.laterUntil) > now) continue;
+      decision.laterUntil = null;
+      if (decision.state === "open" && Date.parse(decision.dueAt) > now) returned.push(decision.id);
+    }
+    return laterEvents(returned);
+  }
+
   act(command: Command, viewer: Actor = this.owner): Effect {
     const used = this.usedTodayFingerprint();
     const schedules = this.scheduleSnapshot();
@@ -558,6 +631,8 @@ export class World {
       case "comment.reply":
       case "comment.resolve":
       case "comment.reopen": return this.commentCommand(command, viewer);
+      case "decision.later":
+      case "decision.bringBack": return this.ownerLater(command, viewer);
       case "decision.approve": return this.setDecision(command.decisionId, "approved", viewer);
       case "decision.decline": return this.setDecision(command.decisionId, "declined", viewer);
       case "decision.undo": return this.setDecision(command.decisionId, "open", viewer);
@@ -566,6 +641,12 @@ export class World {
         this.requireOwner(viewer);
         const decision = requireRecord(this.decisions.get(command.decisionId), "decision");
         if (decision.state !== "open") throw new Problem("conflict", "The decision is already settled.");
+        const wasLater = decision.laterUntil != null;
+        decision.laterUntil = null;
+        if (decision.need === "task" || wasLater) {
+          this.chosen.set(decision.id, decision.doneNote);
+          Object.assign(decision, { state: "answered", doneNote: "Sent: Written answer", canUndo: true });
+        }
         decision.changeRequest = command.text;
         return done(this.decisionEvents(decision));
       }
@@ -1248,11 +1329,17 @@ export class World {
   }
 
   private queue(viewer: Actor): DecisionQueueView {
+    const owner = viewer.id === this.owner.id;
     const items = [...this.decisions.values()].filter(d => this.fullTopic(d.topicId, viewer)).map(d => ({
       id: d.id, title: d.title, state: d.state, topicName: d.topicName, target: target("decision", d.id), goalChange: this.decisionGoalChange(d, viewer), proposer: d.proposer,
-      canDecide: this.hasDecisionRight(d, viewer),
+      canDecide: this.hasDecisionRight(d, viewer), need: d.need ?? "decision" as const,
+      laterUntil: owner ? d.laterUntil ?? null : null, doneLabel: d.doneLabel ?? null,
+      dueAt: d.dueAt, minutes: d.minutes, ifNoAnswer: d.ifNoAnswer,
     }));
-    return { items, total: items.length, open: items.filter(item => item.state === "open").length };
+    const group = (item: typeof items[number]) =>
+      item.state !== "open" ? 3 : item.laterUntil ? 2 : item.need === "task" ? 1 : 0;
+    items.sort((a, b) => group(a) - group(b) || (a.laterUntil ?? "").localeCompare(b.laterUntil ?? ""));
+    return { items, total: items.length, open: items.filter(item => item.state === "open" && !item.laterUntil).length };
   }
 
   private decisionView(id: string, viewer: Actor): DecisionView {
@@ -1268,7 +1355,11 @@ export class World {
       const state = same.kind === "ok" || same.kind === "now" || same.kind === "todo" ? same.kind : step.state;
       return { ...step, state, doneAt: same.doneAt };
     });
-    return { ...decision, ...this.decisionPermission(decision, viewer), goalChange: this.decisionGoalChange(decision, viewer),
+    return { ...decision, ...this.decisionPermission(decision, viewer),
+      laterUntil: viewer.id === this.owner.id ? decision.laterUntil ?? null : null,
+      ...(viewer.id === this.owner.id && decision.state === "open"
+        ? laterOffers(this.laterTerms(decision), Date.parse(this.now), this.workspace.timezone) : {}),
+      goalChange: this.decisionGoalChange(decision, viewer),
       cardContext: this.decisionDetail(decision, viewer, decision.cardContext), context: this.decisionDetail(decision, viewer, decision.context),
       nextSteps, position: { index: queue.items.findIndex(item => item.id === id) + 1, of: queue.total, open: queue.open } };
   }
@@ -1283,13 +1374,14 @@ export class World {
   private brief(viewer: Actor): BriefView {
     const prefs = this.prefsOf(viewer);
     const view = structuredClone(this.briefBase);
-    view.decisions = [...this.decisions.values()].filter(d => this.hasDecisionRight(d, viewer)).map(d => ({
+    view.decisions = [...this.decisions.values()].filter(d => this.hasDecisionRight(d, viewer) && (viewer.id !== this.owner.id || !d.laterUntil)).map(d => ({
       id: d.id, topicId: d.topicId, topicName: d.topicName, title: d.title, dueAt: d.dueAt, whyYours: d.whyYours ?? "",
       context: this.decisionDetail(d, viewer, d.cardContext), minutes: d.minutes, doneNote: d.doneNote, laneId: d.laneId, state: d.state, rule: d.rule, proposer: d.proposer,
-      canDecide: true,
+      canDecide: true, need: d.need ?? "decision", laterUntil: null, doneLabel: d.doneLabel ?? null,
     }));
-    view.openCount = view.decisions.filter(d => d.state === "open").length;
-    view.minutes = view.decisions.filter(d => d.state === "open").reduce((total, d) => total + d.minutes, 0);
+    const open = view.decisions.filter(d => d.state === "open");
+    view.openCount = open.length;
+    view.minutes = open.reduce((total, d) => total + d.minutes, 0);
     view.burns = view.burns.flatMap(burn => {
       const lane = this.lane(burn.laneId);
       const topic = lane?.topicId ? this.topics.get(lane.topicId) : undefined;
@@ -1318,10 +1410,16 @@ export class World {
       return lane && this.sharedLane(lane, viewer) && viewer.id === this.owner.id;
     });
     if (view.settledBurns.length && view.burns.length === 0) view.burnsSub = "Nothing else is stuck.";
-    const key = (["no", "one", "two", "three", "four"] as const)[view.openCount] ?? String(view.openCount);
+    const countWord = (count: number) => ["no", "one", "two", "three", "four"][count] ?? String(count);
+    const tasks = open.filter(d => d.need === "task").length;
+    const decisionCount = open.length - tasks;
+    const waiting: string[] = [];
+    if (decisionCount > 0 || tasks === 0) waiting.push(`${countWord(decisionCount)} ${decisionCount === 1 ? "decision" : "decisions"}`);
+    if (tasks > 0) waiting.push(`${countWord(tasks)} ${tasks === 1 ? "task" : "tasks"}`);
+    const lead = waiting.join(" and ");
     const burns = view.burns.length === 0 ? "" : view.burns.length === 1
       ? this.module === "dev" ? " and main is red in the web app" : " and one thing is stuck" : ` and ${view.burns.length} things are stuck`;
-    const decisions = `${key[0]?.toUpperCase() ?? ""}${key.slice(1)} ${view.openCount === 1 ? "decision needs" : "decisions need"} you`;
+    const decisions = `${lead.charAt(0).toUpperCase()}${lead.slice(1)} ${open.length === 1 ? "needs" : "need"} you`;
     view.lede = `${decisions}${burns}. ${this.module === "dev" ? "Everything else was built, reviewed and shipped while you slept." : "Everything else moved on its own while you slept."}`;
     view.nextBriefAt = this.nextBrief(prefs.briefsPerDay);
     const publishedToday = this.briefTimes(prefs.briefsPerDay).filter(time => Date.parse(this.atTime(this.localDay(), time)) <= Date.parse(this.now)).length;
@@ -3141,7 +3239,7 @@ export class World {
     if (!option) throw new Problem("conflict", "This question has no such option. Read it again.");
     if (decision.state !== "open") throw new Problem("conflict", "The decision is already settled.");
     const note = decision.doneNote;
-    Object.assign(decision, { state: "answered", doneNote: `Sent: ${option.label}`, canUndo: true });
+    Object.assign(decision, { state: "answered", doneNote: `Sent: ${option.label}`, canUndo: true, laterUntil: null });
     this.chosen.set(id, note);
     return done(this.decisionEvents(decision));
   }
@@ -3186,6 +3284,7 @@ export class World {
         decision.goalChange = this.currentPriorityChange(decision.goalChange);
       }
       decision.state = undone ? "open" : state;
+      decision.laterUntil = null;
       if (decision.state === "approved") this.approvedAt.set(id, this.now);
       else this.approvedAt.delete(id);
       if (decision.goalChange) {
@@ -3717,6 +3816,7 @@ export class World {
       }
       if (decision.state === "open" && Date.parse(decision.dueAt) <= now) {
         decision.state = "expired";
+        decision.laterUntil = null;
         events.push({ type: "decision.expired", decisionId: decision.id }, ...this.decisionEvents(decision));
       }
       const release = decision.release;

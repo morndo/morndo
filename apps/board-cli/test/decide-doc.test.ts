@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { lintBrief, lintCard } from "@morndo/domain";
-import { BRIEF_TEMPLATE, parseBriefMarkdown, CARD_TEMPLATE, parseCardMarkdown } from "@morndo/protocol";
+import { BRIEF_TEMPLATE, TASK_TEMPLATE, parseBriefMarkdown, CARD_TEMPLATE, parseCardMarkdown } from "@morndo/protocol";
 import { run } from "../src/decide.ts";
 import { DECIDE_MANAGER_PROMPT, DECIDE_WORKER_PROMPT } from "../src/prompt.ts";
 
@@ -17,7 +17,7 @@ const block = (doc: string, role: string) => {
 };
 const fence = (doc: string, heading: string) => {
   const at = doc.indexOf(`## ${heading}`);
-  const ticks = "`".repeat(heading === "The template" ? 4 : 3);
+  const ticks = "`".repeat(["The template", "Something only the principal can do"].includes(heading) ? 4 : 3);
   const marker = ticks + "markdown\n";
   const open = doc.indexOf(marker, at);
   const close = doc.indexOf("\n" + ticks, open + marker.length);
@@ -32,6 +32,12 @@ describe("the decision-request guide matches the command", () => {
     const out: string[] = [];
     expect(await run(["template"], {}, { fetch, lane: async () => null, read: async () => "", out: l => out.push(l), err: () => {} })).toBe(0);
     expect(`${out.join("\n")}\n`).toBe(BRIEF_TEMPLATE);
+  });
+  it("the owner task blank is the CLI's template", async () => {
+    expect(fence(doc, "Something only the principal can do")).toBe(TASK_TEMPLATE);
+    const out: string[] = [];
+    expect(await run(["template", "--task"], {}, { fetch, lane: async () => null, read: async () => "", out: l => out.push(l), err: () => {} })).toBe(0);
+    expect(`${out.join("\n")}\n`).toBe(TASK_TEMPLATE);
   });
   it("the example lints with no errors and no warnings at 2026-10-01", () => {
     const parsed = parseBriefMarkdown(fence(doc, "An example"));

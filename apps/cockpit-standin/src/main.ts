@@ -151,7 +151,9 @@ export async function start(
   const tick = (world: World) => {
     const at = now();
     const audience = world.hasTimedWorkChange(at) ? world.notificationAudience() : undefined;
+    const returned = world.returnLater(at);
     const events = world.advance(at);
+    if (returned.length) feed.publish(world, returned, at, { privateTo: () => world.owner.id });
     if (events.length) {
       for (const check of checkRelayAccess) check();
       feed.publish(world, events, at, audience ? { audience } : undefined);
@@ -243,8 +245,9 @@ export async function start(
             }
           }
           const settings = command.type.startsWith("pin.") || command.type === "prefs.set" || command.type === "topic.seen" || command.type === "since.edit";
+          const ownerLater = command.type === "decision.later" || command.type === "decision.bringBack";
           const privateTo = (event: (typeof effect.events)[number]) =>
-            settings || event.type === "drafts.changed" || (command.type === "decisionRight.set" && event.type === "prefs.changed") ? viewer.id : undefined;
+            ownerLater || settings || event.type === "drafts.changed" || (command.type === "decisionRight.set" && event.type === "prefs.changed") ? viewer.id : undefined;
           const events = feed.publish(world, effect.events, now(), {
             caller: viewer.id,
             audience,

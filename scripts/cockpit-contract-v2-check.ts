@@ -226,11 +226,14 @@ async function gtm() {
     ok(by(brief?.burns, "laneId", "webinar")?.target?.kind === "lane", "the stuck burn points at the webinar lane");
     const nextBriefBefore = brief?.nextBriefAt;
     ok(isTime(nextBriefBefore), "next brief is a time");
-    await view(url, "/decisions", "DecisionQueueView");
+    const initialQueue = await view(url, "/decisions", "DecisionQueueView");
+    const openBefore = brief?.openCount;
     for (const id of ["d1", "d2", "d3", "d4"]) await view(url, `/decisions/${id}`, "DecisionView");
     const d1 = await view(url, "/decisions/d1", "DecisionView");
     ok(isTime(d1?.dueAt), "d1 has a due time");
-    ok(d1?.position?.index === 1 && d1?.position?.of === 4 && d1?.position?.open === 4, "d1 is 1 of 4, 4 open");
+    ok(typeof openBefore === "number" && d1?.position?.index === 1 &&
+      d1?.position?.of === initialQueue?.total && d1?.position?.open === openBefore,
+      "d1 is first and its position agrees with the queue total and Brief count");
     const sc1 = [d1?.opportunity, d1?.risk].filter(Boolean);
     ok(sc1.length === 2 && sc1.every((s: any) => (s.series ?? []).length >= 2 && s.series.every((p: any) => typeof p.y === "number")), "d1's opportunity and risk carry chart series");
     let money = false;
@@ -309,9 +312,13 @@ async function gtm() {
     ok(await actionsResolve(url, withActions), "every chat button names a choice its lane has");
 
     // decisions recompute, expire and conflict
+    const ledeBefore = (await get(url, "/brief")).body?.lede;
     await act(url, { type: "decision.approve", decisionId: "d1" });
-    ok((await get(url, "/decisions/d2")).body?.position?.open === 3, "after approving d1, d2 reads 3 open");
-    ok(!/four decisions/i.test((await get(url, "/brief")).body?.lede ?? ""), "the brief's lede is recomputed");
+    ok(typeof openBefore === "number" && (await get(url, "/decisions/d2")).body?.position?.open === openBefore - 1,
+      "after approving d1, d2 reads one fewer item open");
+    const ledeAfter = (await get(url, "/brief")).body?.lede;
+    ok(typeof ledeBefore === "string" && typeof ledeAfter === "string" &&
+      ledeAfter !== ledeBefore && !/four decisions/i.test(ledeAfter), "the Brief lede changes after approving d1");
     await act(url, { type: "decision.approve", decisionId: "d2" });
     const conflict = await act(url, { type: "decision.decline", decisionId: "d2" });
     ok(conflict.status === 409 && conflict.body?.code === "conflict", "declining an approved decision is a 409 conflict");

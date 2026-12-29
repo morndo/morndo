@@ -1,15 +1,19 @@
+import { safeZone, zonedClock, utcAtLocal } from "@morndo/domain";
 import { createHash } from "node:crypto";
 import type { BriefTopic, BriefView, Burn, LaneState, OvernightAction } from "@morndo/cockpit-api";
 import type { EscalationView } from "../escalation-service.ts";
 import type { LaneStateMark } from "../lane-records.ts";
 import type { SessionLaneListing } from "../ports.ts";
 import { cockpitLaneId, stamp } from "./common.ts";
-import { briefDecisions } from "./decisions.ts";
+import { briefDecisions, type LaterFor } from "./decisions.ts";
 
-export function lede(openAsks: number): string {
+export function lede(questions: number, tasks = 0): string {
+  const openAsks = questions + tasks;
   if (!Number.isInteger(openAsks) || openAsks <= 0) return "Nothing waits for you.";
-  if (openAsks === 1) return "1 question waits for you.";
-  return `${openAsks} questions wait for you.`;
+  const waiting: string[] = [];
+  if (questions > 0) waiting.push(`${questions} ${questions === 1 ? "question" : "questions"}`);
+  if (tasks > 0) waiting.push(`${tasks} ${tasks === 1 ? "task" : "tasks"}`);
+  return `${waiting.join(" and ")} ${openAsks === 1 ? "waits" : "wait"} for you.`;
 }
 
 const NO_ARTWORK = { src: "", glass: "", position: "", index: 0, total: 0, title: "", manner: "", alt: "", credit: "" };
@@ -62,12 +66,13 @@ export type BriefFacts = {
 
 // The hub has no brief clock and no catalogue. `at` and `nextBriefAt` are this moment. With an office, the lists are
 // what the hub already records, and `overnightSinceAt` is the office's most recent 18:00, worked out on each read.
-export function briefView(asks: readonly EscalationView[], now: number, office?: BriefFacts): BriefView {
+export function briefView(asks: readonly EscalationView[], now: number, office?: BriefFacts, later?: LaterFor): BriefView {
   const at = stamp(now);
-  const decisions = briefDecisions(asks);
+  const decisions = briefDecisions(asks, later);
+  const tasks = decisions.filter(decision => decision.need === "task").length;
   const cut = office?.overnightSinceAt ?? now;
   return {
-    lede: lede(decisions.length),
+    lede: lede(decisions.length - tasks, tasks),
     decisions,
     openCount: decisions.length,
     minutes: decisions.reduce((sum, decision) => sum + decision.minutes, 0),
@@ -227,41 +232,7 @@ export function eveningCut(now: number, zone: string): number {
   return utcAtLocal(yesterday.year, yesterday.month, yesterday.day, EVENING_HOUR, timeZone);
 }
 
-function safeZone(zone: string): string {
-  try {
-    new Intl.DateTimeFormat("en-GB", { timeZone: zone });
-    return zone;
-  } catch {
-    return "UTC";
-  }
-}
-
-function zonedClock(ms: number, timeZone: string): { year: number; month: number; day: number; hour: number; minute: number; second: number } {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit",
-    hour: "2-digit", minute: "2-digit", second: "2-digit",
-  }).formatToParts(new Date(ms));
-  const bag = Object.fromEntries(parts.map(part => [part.type, part.value]));
-  const hour = Number(bag.hour);
-  return {
-    year: Number(bag.year), month: Number(bag.month), day: Number(bag.day),
-    hour: hour === 24 ? 0 : hour, minute: Number(bag.minute), second: Number(bag.second),
-  };
-}
-
 function previousDate(year: number, month: number, day: number): { year: number; month: number; day: number } {
   const date = new Date(Date.UTC(year, month - 1, day - 1));
   return { year: date.getUTCFullYear(), month: date.getUTCMonth() + 1, day: date.getUTCDate() };
-}
-
-function utcAtLocal(year: number, month: number, day: number, hour: number, timeZone: string): number {
-  const want = Date.UTC(year, month - 1, day, hour, 0, 0);
-  let utc = want;
-  for (let pass = 0; pass < 4; pass += 1) {
-    const shown = zonedClock(utc, timeZone);
-    const have = Date.UTC(shown.year, shown.month - 1, shown.day, shown.hour, shown.minute, shown.second);
-    if (have === want) return utc;
-    utc += want - have;
-  }
-  return utc;
 }

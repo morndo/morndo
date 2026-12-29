@@ -317,3 +317,140 @@ it("removes JPEG location and binds bytes to the picture row", async () => {
   hub.store.db.exec("UPDATE brief_pictures SET bytes = (SELECT bytes FROM brief_pictures WHERE position=2) WHERE position=1");
   expect((await read()).status).toBe(404);
 });
+
+const ownerTask = () => `---
+kind: task
+topic: Sample cover pickup
+due: 2026-10-02T18:00:00Z
+minutes: 3
+---
+# Call the print shop
+
+## Why only you
+The shop needs to hear from the person who placed the order.
+
+## Steps
+1. Call the shop.
+2. Read the pickup note.
+
+## If you do nothing
+The shop gives the slot away.
+
+## Examples
+Copy: Pickup note
+\`\`\`
+Please hold the sample cover.
+\`\`\`
+`;
+
+it("prints a task template and forwards a worker task with its default done word", async () => {
+  expect((await cli(["template", "--task"], null)).out).toContain("## Why only you");
+  const source = ownerTask();
+  expect(await cli(["new", "task.md", "--dry"], manager, { files: { "task.md": source } }))
+    .toMatchObject({ code: 0, out: "Would file" });
+  expect(hub.store.currentBriefs()).toEqual([]);
+  const draft = await cli(["new", "task.md"], workers, { lane: "builder", files: { "task.md": source } });
+  expect(draft).toMatchObject({ code: 0, out: "d-1" });
+  expect((await cli(["list"], manager)).out).not.toContain("d-1");
+  expect((await cli(["forward", "d-1"], manager)).code).toBe(0);
+  const shown = await cli(["show", "d-1"], manager);
+  expect(shown.out).toContain("done: Done");
+  expect(shown.out).toContain("Copy: Pickup note");
+  const lint = await cli(["lint", "task.md"], null, { files: { "task.md": ownerTask().replace("Call the shop.", "Send the password.") } });
+  expect(lint.code).toBe(0);
+  expect(lint.err).toContain("secret request");
+});
+
+it.each([
+  ["kind: task", "kind: other", /task.*decision/],
+  ["topic: Sample cover pickup\n", "", /topic/],
+  ["due: 2026-10-02T18:00:00Z\n", "", /due/],
+  ["minutes: 3", "minutes: 0", /minutes/],
+  ["minutes: 3", "minutes: 241", /minutes/],
+  ["minutes: 3", "minutes: 3\ndone: ", /done/],
+  ["minutes: 3", "minutes: 3\ndone: A word that is much too long", /done/],
+  ["minutes: 3", "minutes: 3\nrecommend: a", /recommend/],
+  ["# Call the print shop", "", /headline/],
+  ["# Call the print shop", "# Call the print shop\n\n## Options compared\nChoose one.", /Options compared/],
+  ["# Call the print shop", "# Call the print shop\n\n## Options\nChoose one.", /Options/],
+  ["## Why only you", "## Notes", /Notes/],
+  ["The shop needs to hear from the person who placed the order.", "", /why/i],
+  ["The shop needs to hear from the person who placed the order.", "a".repeat(1201), /why/i],
+  ["## Steps", "## Instructions", /Steps/],
+  ["1. Call the shop.\n2. Read the pickup note.", "", /Steps/i],
+  ["1. Call the shop.", "- Call the shop.", /numbered/],
+  ["2. Read the pickup note.", Array.from({ length: 10 }, (_, n) => `${n + 2}. Check the sample.`).join("\n"), /steps/i],
+  ["## If you do nothing", "## Fallback", /If you do nothing/],
+  ["The shop gives the slot away.", "", /if you do nothing/i],
+  ["The shop gives the slot away.", "a".repeat(301), /if you do nothing/i],
+  [ownerTask().split("## Examples")[1]!, "\n", /Examples/],
+])("refuses malformed task content at %j", async (from, to, message) => {
+  const result = await cli(["lint", "task.md"], null, { files: { "task.md": ownerTask().replace(from, to) } });
+  expect(result.code).toBe(1);
+  expect(result.err).toMatch(message);
+});
+
+it("warns when the owner has less time than the task needs", async () => {
+  const due = new Date(NOW + 60_000).toISOString();
+  const lint = await cli(["lint", "task.md"], null, {
+    files: { "task.md": ownerTask().replace("2026-10-02T18:00:00Z", due) },
+  });
+  expect(lint).toMatchObject({ code: 0, err: expect.stringMatching(/warning .*minutes/i) });
+});
+
+it("leaves decision filing bytes unchanged and shows an older hub's task refusal", async () => {
+  const err: string[] = [];
+  let body: RequestInit["body"];
+  const io: Io = {
+    fetch: async (_url, init) => {
+      body = init?.body;
+      return body === example() ? Response.json({ id: "d-1" }) : Response.json({
+        problems: [{ level: "error", code: "unknown_section", where: "kind", text: "the template has no section by that name; check its spelling" }],
+      }, { status: 422 });
+    },
+    lane: async () => null, read: async path => path === "task.md" ? ownerTask() : example(),
+    now: () => NOW, out: () => {}, err: line => err.push(line),
+  };
+  const env = { MORNDO_HUB: hub.base, MORNDO_AGENT_TOKEN: manager };
+  expect(await run(["new", "decision.md"], env, io)).toBe(0);
+  expect(body).toBe(example());
+  expect(await run(["new", "task.md"], env, io)).toBe(1);
+  expect(body).toBe(ownerTask());
+  expect(err).toEqual(["This hub does not support owner tasks yet. Update it before filing."]);
+});
+
+it("files task prose with honorifics in both sections", async () => {
+  const prose = "Mr. Hale cancels the order. The slot goes to Ms. Reed.";
+  const markdown = ownerTask().replace("The shop needs to hear from the person who placed the order.", prose)
+    .replace("The shop gives the slot away.", prose);
+  expect(await cli(["new", "task.md"], manager, { files: { "task.md": markdown } })).toMatchObject({ code: 0 });
+});
+
+it("restates the JSON brief from show and refuses conflicting done words", async () => {
+  const filed = await cli(["new", "task.md"], manager, { files: { "task.md": ownerTask().replace("minutes: 3", "minutes: 3\ndone: I called") } });
+  expect(filed.code, filed.err).toBe(0);
+  const shown = await cli(["show", filed.out, "--json"], manager);
+  const shownTask = JSON.parse(shown.out);
+  const draft = shownTask.brief;
+  expect(draft.doneLabel).toBe("I called");
+  draft.steps[1] = "Read the revised pickup note.";
+  const restated = await cli(["restate", filed.out, "task.json", "--json"], manager, { files: { "task.json": JSON.stringify(shownTask) } });
+  expect(restated).toMatchObject({ code: 0, out: "d-1  v2" });
+  expect((await cli(["show", filed.out], manager)).out).toContain("2. Read the revised pickup note.");
+  draft.done = "Called again";
+  const conflict = await cli(["lint", "task.json", "--json"], null, { files: { "task.json": JSON.stringify(draft) } });
+  expect(conflict.code).toBe(1);
+  expect(conflict.err).toMatch(/done.*doneLabel|doneLabel.*done/);
+});
+
+it("refuses stored picture descriptors in task JSON as in decision JSON", async () => {
+  const doc = await post(files());
+  expect(doc.status).toBe(201);
+  const task = await post(files(), ownerTask() + "\n" + line + "\n");
+  expect(task.status).toBe(201);
+  for (const id of ["d-1", "d-2"]) {
+    const shown = JSON.parse((await cli(["show", id, "--json"], manager)).out);
+    const restated = await cli(["restate", id, "shown.json", "--json"], manager, { files: { "shown.json": JSON.stringify(shown.brief) } });
+    expect(restated).toMatchObject({ code: 1, err: expect.stringContaining("give only a file, caption and alt") });
+  }
+});
