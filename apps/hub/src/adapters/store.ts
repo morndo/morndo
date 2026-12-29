@@ -35,10 +35,12 @@ export type TakeBack = {
   id: string; count: number; at: number;
   taps: string[];                       // tap messages that answer nothing
   lines: string[];                      // the tap lines taken back
-  told: number;                         // [untap] lines accepted for the asker
+  told: string[];                       // askings whose [untap] line was accepted for the asker, or counted as standing
+  lost: string[];                       // those whose delivery ended uncertain: not waited for
+  found: number;                        // how many of `lost` were read after all
   untaps: [string[], string[]];         // the ones read, per conversation source (window, session)
-  untold: boolean;                      // one was given up, and no answer was given since
-  blocked: boolean;                     // one was given up: `lines` count only after a later [untap] line
+  untold: boolean;                      // one was given up or ended uncertain, and no answer was given since
+  blocked: boolean;                     // one is not waited for: `lines` count only after a later [untap] line
 };
 export type AuditEvent = TakeBackAudit | AccessEvent | NotificationEvent | (EscalationAnswered & { length?: number; digest?: string }) | EnginesChanged | BoardChanged | BriefAudit | UpdateCommanded | SignInAudit | PersonChange;
 
@@ -459,14 +461,15 @@ CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF bo
     });
   }
   saveTakeBack(t: TakeBack) {
-    this.db.prepare(`INSERT OR REPLACE INTO answer_takebacks (escalation_id, count, at, taps, lines, told, untaps, untold, blocked)
-      VALUES (@id, @count, @at, @taps, @lines, @told, @untaps, @untold, @blocked)`).run({
-      ...t, taps: JSON.stringify(t.taps), lines: JSON.stringify(t.lines), untaps: JSON.stringify(t.untaps), untold: Number(t.untold), blocked: Number(t.blocked),
+    this.db.prepare(`INSERT OR REPLACE INTO answer_takebacks (escalation_id, count, at, taps, lines, told, lost, found, untaps, untold, blocked)
+      VALUES (@id, @count, @at, @taps, @lines, @told, @lost, @found, @untaps, @untold, @blocked)`).run({
+      ...t, taps: JSON.stringify(t.taps), lines: JSON.stringify(t.lines), told: JSON.stringify(t.told), lost: JSON.stringify(t.lost), untaps: JSON.stringify(t.untaps), untold: Number(t.untold), blocked: Number(t.blocked),
     });
   }
   takeBacks(): TakeBack[] {
     return (this.db.prepare("SELECT * FROM answer_takebacks").all() as Row[]).map(r => ({
-      id: r.escalation_id as string, count: r.count as number, at: r.at as number, told: r.told as number,
+      id: r.escalation_id as string, count: r.count as number, at: r.at as number, found: r.found as number,
+      told: JSON.parse(r.told as string) as string[], lost: JSON.parse(r.lost as string) as string[],
       taps: JSON.parse(r.taps as string) as string[], lines: JSON.parse(r.lines as string) as string[],
       untaps: JSON.parse(r.untaps as string) as [string[], string[]], untold: r.untold === 1, blocked: r.blocked === 1,
     }));

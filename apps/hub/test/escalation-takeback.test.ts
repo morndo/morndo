@@ -462,6 +462,20 @@ describe("a take-back line in doubt", () => {
     expect(audit("AnswerTakenBack")).toEqual([]);
   });
 
+  it("taken back again after it was counted as standing: one line is waited for, not two", async () => {
+    const { svc } = await doubted();
+    list(true);
+    svc.poll();
+    store.setManagerDeliveryState("hub:untap:ny-7:m1", "delivered", clock);
+    svc.poll();
+    list(false);
+    svc.poll();
+    const again = await restart({});
+    expect(await takeBack(again, "u3")).toEqual({ ok: true });
+    see(again, untapped("m2", T0 + 50_000), tapped("m3", T0 + 60_000));
+    expect(item(again)).toMatchObject({ status: "answered", decision: { via: "elsewhere" } });
+  });
+
   it("heard inside the running call: completed once", async () => {
     const line = untapLine((_d, hear) => { hear("queued"); return inDoubt(); });
     const svc = await start({ deliveries: line.deliveries });

@@ -55,8 +55,8 @@ export type AnswerResult =
   | { ok: false; problem: AnswerRefusal | SendProblem | SendRefused | "node_offline" | "lane_conflict" | "step_up" | "in_progress" | "too_long" | "changed" | "uncertain" | "answer_in_doubt" | "not_delivered"; item: EscalationView | null; rpcCode?: number; message?: string };
 export type TakeBackResult =
   | { ok: true }
-  | { ok: false; problem: TakeBackRefusal | "step_up" | "in_progress" | "changed" | "not_withdrawn" | "not_told"; message: string };
-const TAKE_BACK_WORDS: Record<TakeBackRefusal | "step_up" | "in_progress" | "changed" | "not_withdrawn" | "not_told", string> = {
+  | { ok: false; problem: TakeBackRefusal | "step_up" | "in_progress" | "changed" | "not_withdrawn" | "not_told" | "in_doubt"; message: string };
+const TAKE_BACK_WORDS: Record<TakeBackRefusal | "step_up" | "in_progress" | "changed" | "not_withdrawn" | "not_told" | "in_doubt", string> = {
   unknown: "This decision is no longer available.",
   acted: "The asker has already acted on this answer, so it can't be taken back.",
   no_answer: "There is no answer to take back.",
@@ -68,6 +68,7 @@ const TAKE_BACK_WORDS: Record<TakeBackRefusal | "step_up" | "in_progress" | "cha
   changed: "That question changed. Read it again.",
   not_withdrawn: "The queued answer could not be withdrawn, so it stands. Try again.",
   not_told: "The hub can't tell whether the asker was told, so the answer stands. Try again.",
+  in_doubt: "The hub can't tell yet whether the asker was told. Your answer stands until it knows.",
 };
 const takeBackRefused = (problem: Extract<TakeBackResult, { ok: false }>["problem"]): TakeBackResult => ({ ok: false, problem, message: TAKE_BACK_WORDS[problem] });
 // How a row in doubt is settled with its node: SteeringService's settle (a duplicate, uncertain, or null: the node never
@@ -126,6 +127,8 @@ function decisionOf(row: ManagerDeliveryRow): Decision {
     endpointId: endpointId(row.endpointId), sessionId: sessionId(row.sessionId), delivery: { state: "queued", at: null },
   };
 }
+// [untap] lines accepted and still to be read in the asker's conversation.
+const awaited = (back: TakeBack) => Math.max(0, back.told.length - Math.max(...back.untaps.map(ids => ids.length)) - (back.lost.length - back.found));
 const takeBacksOf = (row: ManagerDeliveryRow): number => (JSON.parse(row.choice ?? "{}") as StoredChoice).takeBacks ?? 0;
 const wordsOf = (row: ManagerDeliveryRow) => {
   const c = JSON.parse(row.choice ?? "{}") as StoredChoice;
@@ -212,6 +215,7 @@ export class EscalationService {
   #paneTaps = new Map<string, PaneTap>();
   // The tap messages in view per id, and the answers taken back (E15): a tap typed by then never answers that ask again.
   #tapMessages = new Map<string, string[]>();
+  #noticeRead = false;                    // an [untap] line read took a notice off: listeners are told
   #takenBack = new Map<string, TakeBack>();
   // Memory's pending Notes, when the hub has Memory (ADR-0031): their Asks ride the board like any hub-held ask.
   #memory: (() => MemoryAsks | null) | null;
@@ -378,8 +382,11 @@ export class EscalationService {
     const sightings = [...this.#managerSightings(ledger, now), ...this.#workerSightings(now), ...this.#hubSightings(), ...this.#memorySightings(), ...this.#signinSightings()];
     const changed = this.#x.reconcile(sightings, now, ledger?.ok ?? true);
     for (const id of this.#buttons.keys()) if (!this.#x.get(id)) this.#buttons.delete(id);   // kept as long as its ask
+    this.#followTakeBacks();
     this.#withdrawStale();
     if (changed) this.#notify();
+    else if (this.#noticeRead) this.#notify();
+    this.#noticeRead = false;
   }
 
   // A queued answer whose ask closed (settled, expired) or was asked again meanwhile answers a question the principal no
@@ -406,7 +413,7 @@ export class EscalationService {
   // is kept and applied once that answer returns (#queueAnswer), so an older delivery is recorded even when this ask
   // holds that Decision no more.
   #onDelivery(row: ManagerDeliveryRow, view: QueueView) {
-    if (row.deliveryId.startsWith("hub:untap:")) { if (view.state === "given_up") this.#untold(row.deliveryId.split(":")[2] ?? ""); return; }
+    if (row.deliveryId.startsWith("hub:untap:")) { this.#followTakeBacks(); return; }
     if (row.kind !== "answer" || row.escalationId === null) return;
     if (this.#inFlight.has(row.escalationId)) { this.#held.push({ row, view }); return; }
     this.#applyDelivery(row, view);
@@ -454,13 +461,36 @@ export class EscalationService {
     const q = this.#x.queue(id, choice, { endpointId: endpointId(row.endpointId), sessionId: sessionId(row.sessionId) }, expected.at);
     if (q.ok) this.#store.saveDecision(id, q.value);
   }
-  // The line that tells the asker of a take-back was given up: none is coming, the card says so, and the lines taken
-  // back keep answering nothing.
-  #untold(id: string): void {
-    const back = this.#takenBack.get(id);
-    if (!back) return;
-    this.#keep({ ...back, told: Math.max(0, back.told - 1), untold: true, blocked: true });
-    this.#notify();
+  // The queue's word on the lines that tell of a take-back (E15). A line that was in doubt may land all the same, and the
+  // asker is then told: the take-back is completed the moment it is heard of, as if accepted at once, unless the asker
+  // settled meanwhile. One given up was never typed, and one that ends uncertain may never be read: neither is waited for,
+  // and the card says so. Read from the rows, so an event heard during a call, or before a restart, is not lost; and each
+  // step is kept, so it happens once.
+  #followTakeBacks(): void {
+    for (const { name, row } of this.#queue?.takeBackLines() ?? []) {
+      const [, id = "", ...rest] = name.split(":");
+      const asking = rest.join(":");
+      if (row.state === "sending" || this.#inFlight.has(id)) continue;
+      const e = this.#x.get(id);
+      if (row.state !== "given_up" && e?.decision && askIdentity(e) === asking && !this.#takenBack.get(id)?.told.includes(asking)) {
+        if (e.status === "answered") {
+          this.#takenBackNow({ endpointId: endpointId(row.endpointId), sessionId: sessionId(row.sessionId) }, id, { ...e.decision }, asking);
+        } else if (e.status === "settled" || e.status === "expired") {
+          const back = this.#takeBackRecord(id);
+          this.#keep({ ...back, told: [...back.told, asking] });
+        }
+      }
+      const back = this.#takenBack.get(id);
+      if (!back?.told.includes(asking)) continue;
+      if (row.state === "given_up") {
+        this.#keep({ ...back, told: back.told.filter(other => other !== asking), untold: true, blocked: true });
+        this.#notify();
+      } else if (row.state === "uncertain" && !back.lost.includes(asking)) {
+        const unread = awaited(back) > 0;
+        this.#keep({ ...back, lost: [...back.lost, asking], blocked: true, ...(unread ? { untold: true } : { found: back.found + 1 }) });
+        this.#notify();
+      }
+    }
   }
   #keep(back: TakeBack): void {
     this.#takenBack.set(back.id, back);
@@ -537,7 +567,13 @@ export class EscalationService {
     for (const [id, back] of this.#takenBack) {
       const taps = [...new Set([...back.taps, ...passed.get(id) ?? []])];
       const untaps = back.untaps.map((known, at) => [...new Set([...known, ...read.get(id)?.[at] ?? []])]) as TakeBack["untaps"];
-      if (taps.length !== back.taps.length || untaps.some((ids, at) => ids.length !== back.untaps[at]!.length)) this.#keep({ ...back, taps, untaps });
+      if (taps.length === back.taps.length && untaps.every((ids, at) => ids.length === back.untaps[at]!.length)) continue;
+      // A line that was given no more wait, read after all: the asker was told.
+      const gained = Math.max(...untaps.map(ids => ids.length)) - Math.max(...back.untaps.map(ids => ids.length));
+      const found = Math.min(back.lost.length, back.found + Math.max(0, gained));
+      const told = back.untold && found > back.found && found === back.lost.length;
+      if (told) this.#noticeRead = true;
+      this.#keep({ ...back, taps, untaps, found, ...(told ? { untold: false } : {}) });
     }
     return { followed };
   }
@@ -547,7 +583,7 @@ export class EscalationService {
     if (!back) return false;
     if (back.taps.includes(m.id)) return true;
     // An [untap] line still unread comes after whatever is in view.
-    if (back.told > Math.max(...back.untaps.map(ids => ids.length))) return true;
+    if (awaited(back) > 0) return true;
     return !order.followed.has(m.id) && (m.at <= back.at || (back.blocked && back.lines.includes(m.text.trim())));
   }
 
@@ -934,6 +970,7 @@ export class EscalationService {
     if (held.length > 0) this.#held = this.#held.filter(c => c.row.escalationId !== id);
     for (const c of held) this.#applyDelivery(c.row, c.view);
     if (held.length > 0) this.#notify();
+    this.#followTakeBacks();
   }
 
   // The principal takes his answer back (E15), under the same access policy and one-at-a-time guard as an answer. One
@@ -950,11 +987,12 @@ export class EscalationService {
       const why = this.#takeBackRefusal(e);
       if (why || !e?.decision) return takeBackRefused(why ?? "no_answer");
       const decision = { ...e.decision };
+      const by = { endpointId: a.endpoint.id, sessionId: a.session.id };
       if (decision.delivery?.state === "queued") {
         const row = this.#queue?.answerRow(id, decision.at) ?? null;
         if (!this.#queue || !row) return takeBackRefused("not_withdrawn");
         const cancelled = await this.#queue.cancel(row.deliveryId);
-        if (cancelled.ok && cancelled.view.state === "given_up") return this.#takenBackNow(a, id, decision);
+        if (cancelled.ok && cancelled.view.state === "given_up") return this.#takenBackNow(by, id, decision);
         if (cancelled.ok || cancelled.problem !== "already_typed") return takeBackRefused("not_withdrawn");
       }
       const asking = askIdentity(e);
@@ -964,10 +1002,11 @@ export class EscalationService {
       const now = this.#x.get(id);
       // Settled while the line was on its way: the asker acted first, and the answer stands. The line is still to be read.
       if (now && askIdentity(now) === asking && (now.status === "settled" || now.status === "expired")) {
-        this.#keep({ ...this.#takeBackRecord(id), told: this.#takeBackRecord(id).told + 1 });
+        const back = this.#takeBackRecord(id);
+        if (!back.told.includes(asking)) this.#keep({ ...back, told: [...back.told, asking] });
         return takeBackRefused("acted");
       }
-      return this.#takenBackNow(a, id, decision, true);
+      return this.#takenBackNow(by, id, decision, asking);
     } finally { this.#release(id); }
   }
 
@@ -981,6 +1020,10 @@ export class EscalationService {
         deliveryId: this.#queue.idFor(name), kind: "answer", escalationId: null, ask: null, choice: null,
         endpointId: a.endpoint.id, sessionId: a.session.id, requestId, queuedAt: this.#now(),
       }, line);
+      if (!r.ok && r.problem === "uncertain") {
+        log.warn(`answer to ${id}: the line that takes it back may be queued; it is followed`);
+        return takeBackRefused("in_doubt");
+      }
       if (!r.ok || r.view.state === "given_up") {
         log.warn(`answer to ${id} not taken back: the manager's queue did not take the line that says so`);
         return takeBackRefused("not_told");
@@ -1013,23 +1056,25 @@ export class EscalationService {
   }
 
   #takeBackRecord(id: string): TakeBack {
-    return this.#takenBack.get(id) ?? { id, count: 0, at: 0, taps: [], lines: [], told: 0, untaps: [[], []], untold: false, blocked: false };
+    return this.#takenBack.get(id) ?? { id, count: 0, at: 0, taps: [], lines: [], untaps: [[], []], untold: false, blocked: false, told: [], lost: [], found: 0 };
   }
 
-  // The Decision goes, here and in the store, and the ask is open again. `told`: a line that says so is on its way to the
-  // asker (a queued answer that was cancelled typed nothing, and has none).
-  #takenBackNow(a: Authenticated, id: string, decision: Decision, told = false): TakeBackResult {
+  // The Decision goes, here and in the store, and the ask is open again. `told`: the asking whose line says so, on its way
+  // to the asker (a queued answer that was cancelled typed nothing, and has none). Lines no longer waited for are done
+  // with from here on.
+  #takenBackNow(by: { endpointId: EndpointId; sessionId: SessionId }, id: string, decision: Decision, told?: string): TakeBackResult {
     const at = this.#now();
     this.#x.takeBack(id, decision);
     const back = this.#takeBackRecord(id);
     const line = decision.choice.kind === "option" ? [tapLine(id, decision.choice)] : [];
     const record: TakeBack = {
-      ...back, count: this.#x.takeBacks(id), at, told: back.told + Number(told), untold: false,
+      ...back, count: this.#x.takeBacks(id), at, untold: false, found: back.lost.length,
+      told: [...new Set([...back.told.filter(asking => !back.lost.includes(asking)), ...told === undefined ? [] : [told]])],
       taps: [...new Set([...back.taps, ...this.#tapMessages.get(id) ?? []])], lines: [...new Set([...back.lines, ...line])],
     };
     this.#takenBack.set(id, record);
     this.#store.takeBack(record);
-    this.#store.record([{ type: "AnswerTakenBack", escalationId: id, endpointId: a.endpoint.id, sessionId: a.session.id, at }]);
+    this.#store.record([{ type: "AnswerTakenBack", escalationId: id, ...by, at }]);
     log.info(`answer to ${id} taken back`);
     this.poll();
     this.#notify();
