@@ -19,7 +19,86 @@
     "checkedBy": "the Manager",
     "checkedAt": "2026-11-16T07:05:00+01:00"
   },
+  "contextKind": "markdown",
   "context": "Exports for accounts with more than 200,000 shipments stop after 30 seconds. Fenwick Freight reported it on Thursday. 14 accounts are affected, and 23 of about 580 exports failed yesterday. The fix writes the file in chunks of 5,000 rows instead of building it in memory.",
+  "blocks": [
+    {
+      "kind": "example",
+      "title": "Export log",
+      "text": "  18:04   3 rows\n  18:05   9 rows"
+    },
+    {
+      "kind": "comparison",
+      "title": "Export status",
+      "today": {
+        "kind": "text",
+        "text": "Preparing file"
+      },
+      "after": {
+        "kind": "text",
+        "text": "9 rows written. 12 remain."
+      }
+    },
+    {
+      "kind": "copy",
+      "title": "Reply to the trial group",
+      "text": "Your export is ready. Please check the row count before importing."
+    },
+    {
+      "kind": "picture",
+      "id": "sample-dev-preview",
+      "caption": "The last step needs one action.",
+      "alt": "One wide button fills the row.",
+      "width": 560,
+      "height": 220
+    },
+    {
+      "kind": "comparison",
+      "title": "Confirming the choice",
+      "today": {
+        "kind": "picture",
+        "id": "sample-dev-today",
+        "caption": "A second step slows the handoff.",
+        "alt": "Two buttons sit side by side under Two steps.",
+        "width": 560,
+        "height": 220
+      },
+      "after": {
+        "kind": "picture",
+        "id": "sample-dev-after",
+        "caption": "One step finishes the handoff.",
+        "alt": "One wide button sits under One step.",
+        "width": 560,
+        "height": 220
+      }
+    }
+  ],
+  "sections": [
+    {
+      "title": "Why now",
+      "text": "Yesterday **23 of 580 exports** timed out. The next large batch runs tonight."
+    },
+    {
+      "title": "Options compared",
+      "text": "| Factor | Hold it for a day | Approve the release · recommended | Release to everyone |\n|---|---|---|---|\n| First group | None | 10% | All accounts |\n| Start | No change | 22:00 | 22:00 |\n| Watch time | None | 30 min | 30 min |\n| Rollback | None | 2 min | 2 min |\n| Exposure | 14 accounts still blocked | One group at first | All accounts at once |\n\n**Note:** Times include the first checks after release."
+    },
+    {
+      "title": "Why the recommendation",
+      "text": "A small group can confirm that large files finish before everyone gets the change.\n\n**Assumptions:**\n- The first group includes a large export.\n\n**Downside case:** A slower job delays the batch.\n\nWait if the first group cannot run a large export."
+    },
+    {
+      "title": "Risk and control",
+      "text": "**Risk:** A file could lose rows.\n\n**Control:** Compare row counts before expanding the release."
+    },
+    {
+      "title": "What your approval allows",
+      "text": "- Release in stages tonight.\n- Stop if a count differs.\n\n**Needs fresh approval:** Changing the file format.\n\n**Review point:** Check the failure count tomorrow."
+    },
+    {
+      "title": "Evidence",
+      "text": "- [Trial export counts](https://exports.example/counts)"
+    }
+  ],
   "numbers": [],
   "proof": {
     "items": [
@@ -291,7 +370,8 @@
   },
   "options": [
     { "key": "approve", "label": "Approve the release", "recommended": true },
-    { "key": "hold", "label": "Hold it for a day", "recommended": false }
+    { "key": "hold", "label": "Hold it for a day", "recommended": false },
+    { "key": "all", "label": "Release to everyone", "recommended": false }
   ],
   "canUndo": false
 }

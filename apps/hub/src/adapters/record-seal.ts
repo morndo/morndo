@@ -1,7 +1,7 @@
-// Sealing text (H35, ADR-0047). AES-256-GCM from node:crypto (createCipheriv with getAuthTag, setAAD; createDecipheriv
+// Sealing text and picture bytes (H35, ADR-0047). AES-256-GCM from node:crypto (createCipheriv with getAuthTag, setAAD; createDecipheriv
 // with setAuthTag; https://nodejs.org/api/crypto.html), a fresh random 96-bit nonce per value, and additional data that
 // binds the table, the row id, the column and the key id, so a value moved to another place, or re-labelled with another
-// key id, does not open. The stored form is one text value `s1.<keyId>.<nonce>.<ciphertext and tag>`, base64url.
+// key id, does not open. The stored form is one ASCII envelope (a BLOB for pictures) `s1.<keyId>.<nonce>.<ciphertext and tag>`, base64url.
 // NIST SP 800-38D: random 96-bit nonces, rotate long before 2^32 seals under one key.
 import { createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes } from "node:crypto";
 import { Keyring, KeyNotFound } from "./record-keys.ts";
@@ -27,19 +27,32 @@ export class Sealer {
   constructor(ring: Keyring, onUse?: (keyId: string) => void) { this.#ring = ring; this.#onUse = onUse; }
 
   seal(plain: string, ctx: SealContext): string {
+    return this.sealBytes(Buffer.from(plain, "utf8"), ctx).toString("ascii");
+  }
+
+  // The quota includes the key id, nonce, authentication tag and base64 expansion.
+  sealedSize(length: number): number {
+    return 5 + this.#ring.current.length + 16 + Math.ceil((length + TAG) * 4 / 3);
+  }
+
+  sealBytes(plain: Uint8Array, ctx: SealContext): Buffer {
     const id = this.#ring.current;
     this.#onUse?.(id);
     const nonce = randomBytes(12);
     const cipher = createCipheriv("aes-256-gcm", this.#ring.key(id), nonce, { authTagLength: TAG });
     cipher.setAAD(aad(ctx, id));
-    const body = Buffer.concat([cipher.update(plain, "utf8"), cipher.final(), cipher.getAuthTag()]);
-    return `s1.${id}.${nonce.toString("base64url")}.${body.toString("base64url")}`;
+    const body = Buffer.concat([cipher.update(plain), cipher.final(), cipher.getAuthTag()]);
+    return Buffer.from(`s1.${id}.${nonce.toString("base64url")}.${body.toString("base64url")}`, "ascii");
   }
 
   /** The text, or a SealError: "no-key" when the key is not in the keyring, "changed" when the value or its place is not
    * the one sealed. */
   open(value: string, ctx: SealContext): string {
-    const m = FORM.exec(value);
+    return this.openBytes(Buffer.from(value, "utf8"), ctx).toString("utf8");
+  }
+
+  openBytes(value: Uint8Array, ctx: SealContext): Buffer {
+    const m = FORM.exec(Buffer.from(value).toString("latin1"));
     if (!m) throw new SealError("changed", "not a sealed value");
     const [, id = "", n = "", b = ""] = m;
     let key: Buffer;
@@ -51,7 +64,7 @@ export class Sealer {
       const decipher = createDecipheriv("aes-256-gcm", key, nonce, { authTagLength: TAG });
       decipher.setAAD(aad(ctx, id));
       decipher.setAuthTag(body.subarray(body.length - TAG));
-      return Buffer.concat([decipher.update(body.subarray(0, body.length - TAG)), decipher.final()]).toString("utf8");
+      return Buffer.concat([decipher.update(body.subarray(0, body.length - TAG)), decipher.final()]);
     } catch {
       throw new SealError("changed", "a sealed value did not open: it was changed or moved");
     }

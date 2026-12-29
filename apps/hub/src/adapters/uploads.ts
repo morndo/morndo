@@ -30,7 +30,7 @@ function ffmpegOnPath(): Promise<boolean> {
 // A recording cannot: an mp4 chunk offset, an Ogg page and a Matroska element size all count the bytes around them,
 // so those three are remuxed (ffmpeg -map 0:a -map_chapters -1 -map_metadata -1 -c copy) or stored unchanged. A wav's RIFF size and an mp3's
 // tags are the fields this file rewrites itself. The choice is written in docs/design/transcription (section 8).
-export async function stripMetadata(b: Uint8Array, mime: ImageMime | AudioContainer, timeoutMs = 30_000): Promise<Uint8Array> {
+export function stripPictureMetadata(b: Uint8Array, mime: "image/jpeg" | "image/png"): Uint8Array {
   if (mime === "image/jpeg") {
     const out: Uint8Array[] = [b.subarray(0, 2)];
     let i = 2;
@@ -57,6 +57,11 @@ export async function stripMetadata(b: Uint8Array, mime: ImageMime | AudioContai
     }
     return Buffer.concat(out);
   }
+  return b;
+}
+
+export async function stripMetadata(b: Uint8Array, mime: ImageMime | AudioContainer, timeoutMs = 30_000): Promise<Uint8Array> {
+  if (mime === "image/jpeg" || mime === "image/png") return stripPictureMetadata(b, mime);
   // Audio (a gif or webp passes through as before), and only when the bytes are what the name claimed (the sniff
   // already ran before the save): a strip never walks bytes of another shape than the container it was told.
   if (sniffAudio(b) !== mime) return b;

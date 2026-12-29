@@ -8,6 +8,7 @@ import { log } from "./log.ts";
 import { migrate } from "./migrations.ts";
 import { foldPlacements } from "./placement-fold.ts";
 import { Keyring } from "./record-keys.ts";
+import type { PictureRow } from "./brief-pictures.ts";
 import { SealError, Sealer } from "./record-seal.ts";
 import { sealHead, sealMessage } from "./comment-seal.ts";
 import { FINAL_DELIVERY_STATES, type DeliveryState } from "@morndo/protocol";
@@ -285,7 +286,11 @@ CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF bo
   private learnKeyIds(): void {
     if (this.setting<string[]>(KEY_IDS) !== null) return;
     const ids = new Set<string>();
-    for (const r of this.db.prepare("SELECT DISTINCT text FROM record_entries").pluck().all() as string[]) {
+    const prefixes = this.db.prepare(`
+      SELECT DISTINCT substr(text, 1, 80) FROM record_entries
+      UNION SELECT DISTINCT CAST(substr(bytes, 1, 80) AS TEXT) FROM brief_pictures
+    `).pluck().all() as string[];
+    for (const r of prefixes) {
       const id = /^s1\.([A-Za-z0-9_-]+)\./.exec(r)?.[1];
       if (id) ids.add(id);
     }
@@ -1269,6 +1274,62 @@ CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF bo
     this.db.prepare("UPDATE job_notices SET acked = 1 WHERE id = ?").run(id);
   }
 
+  pictureSpace(lane: string | null, replacing: string | null) {
+    // Count only current draft versions. Closed and replaced rows still
+    // occupy space while their retention period runs.
+    const usage = this.db.prepare(`
+      SELECT COALESCE(SUM(size), 0) AS bytes,
+        COUNT(DISTINCT CASE WHEN b.state='draft' AND b.asker_name=? THEN p.brief_id END) AS drafts
+      FROM brief_pictures p
+      LEFT JOIN decision_briefs b ON b.id=p.brief_id AND b.version=p.version
+      WHERE p.brief_id IS NOT ?
+    `).get(lane, replacing) as { bytes: number; drafts: number };
+    return usage;
+  }
+
+  saveBriefPictures(id: string, version: number, rows: PictureRow[]) {
+    if (!rows.length) return;
+    const insert = this.db.prepare("INSERT INTO brief_pictures VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
+    for (const [i, { picture, mime, bytes }] of rows.entries()) {
+      const sealed = this.seals.sealBytes(bytes, { table: "brief_pictures", row: picture.id, column: "bytes" });
+      insert.run(picture.id, id, version, i + 1, mime, picture.width, picture.height, sealed, sealed.byteLength);
+    }
+  }
+
+  briefPicture(id: string, version: number, position: number | string) {
+    const key = typeof position === "number" ? "position" : "id";
+    const row = this.db.prepare("SELECT id, mime, bytes FROM brief_pictures WHERE brief_id=? AND version=? AND " + key + "=?")
+      .get(id, version, position) as { id: string; mime: string; bytes: Buffer } | undefined;
+    if (!row) return null;
+    try {
+      const bytes = this.seals.openBytes(row.bytes, { table: "brief_pictures", row: row.id, column: "bytes" });
+      return { id: row.id, mime: row.mime, bytes };
+    } catch (error) {
+      if (!(error instanceof SealError)) throw error;
+      log.warn("brief picture unavailable: " + error.reason);
+      return null;
+    }
+  }
+
+  pruneBriefPictures(cutoff: number) {
+    // Older drafts may have no successor at this id after the manager claimed a ref.
+    return this.db.prepare(`DELETE FROM brief_pictures AS p WHERE
+      NOT EXISTS (SELECT 1 FROM decision_briefs WHERE id=p.brief_id AND version=p.version)
+      OR EXISTS (
+        SELECT 1 FROM decision_briefs AS b WHERE b.id=p.brief_id AND
+          ((b.version=p.version AND (b.closed_at<=? OR (b.state='draft' AND b.filed_at<=?)))
+            OR (b.version=p.version+1 AND b.filed_at<=?))
+      )`).run(cutoff, cutoff, cutoff).changes;
+  }
+
+  removeDraftPictures(id: string, version: number) {
+    this.db.prepare("DELETE FROM brief_pictures WHERE brief_id=? AND version=?").run(id, version);
+  }
+
+  hasBriefPictures(id: string, version: number) {
+    return !!this.db.prepare("SELECT 1 FROM brief_pictures WHERE brief_id=? AND version=?").get(id, version);
+  }
+
   // Decision briefs (ADR-0023). The counter only grows, and is taken in the same transaction as the insert, only once
   // the brief is accepted (a refusal burns no number, as the board's counter, B7). A ref id (ny-…) takes none.
   peekBriefNumber(): number { return (this.setting<number>("brief_counter") ?? 0) + 1; }
@@ -1292,6 +1353,10 @@ CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF bo
   }
   // Forwarding a draft that names a list item: the open brief's id becomes that ref, so it joins the list item.
   // A withdrawn or declined row already at that id does not block; the open brief is the next version.
+  private movePictures(oldId: string, version: number, ref: string, next: number) {
+    this.db.prepare("UPDATE brief_pictures SET brief_id=?, version=? WHERE brief_id=? AND version=?").run(ref, next, oldId, version);
+  }
+
   claimForward(oldId: string, version: number, ref: string, askerName: string, tokenId: string, draftedBy: string): { id: string; version: number } {
     const clash = this.brief(ref);
     if (clash && clash.id !== oldId) {
@@ -1303,10 +1368,12 @@ CREATE TRIGGER IF NOT EXISTS manager_deliveries_body_unsealed AFTER UPDATE OF bo
         draftedBy, resolution: null, closedAt: null,
       });
       this.setBriefState(oldId, old.version, "withdrawn", null, old.filedAt);
+      this.movePictures(oldId, version, ref, next);
       return { id: ref, version: next };
     }
     this.db.prepare(`UPDATE decision_briefs SET id = ?, ref = ?, state = 'open', asker_kind = 'manager', asker_name = ?, token_id = ?, drafted_by = ?, closed_at = NULL, resolution = NULL WHERE id = ? AND version = ?`)
       .run(ref, ref, askerName, tokenId, draftedBy, oldId, version);
+    this.movePictures(oldId, version, ref, version);
     return { id: ref, version };
   }
   brief(id: string): BriefRecord | null {

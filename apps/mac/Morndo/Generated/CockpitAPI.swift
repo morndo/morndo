@@ -1992,6 +1992,110 @@ extension Cockpit {
         }
     }
 
+    /// An example shown as written.
+    struct DecisionBlockExample: Codable, Hashable, Sendable {
+        /// Selectable plain text.
+        var text: String
+        /// Optional heading for this block.
+        var title: String? = nil
+    }
+    /// A passage to paste elsewhere.
+    struct DecisionBlockCopy: Codable, Hashable, Sendable {
+        /// The exact words put on the pasteboard.
+        var text: String
+        /// Optional heading for this block.
+        var title: String? = nil
+    }
+    /// One change, in reading order.
+    struct DecisionBlockComparison: Codable, Hashable, Sendable {
+        /// The proposed words.
+        var after: DecisionSide
+        /// Optional heading for this block.
+        var title: String? = nil
+        /// The current words.
+        var today: DecisionSide
+    }
+    /// One still image. Fetch its bytes inside this decision. Added in 1.17.0.
+    struct DecisionBlockPicture: Codable, Hashable, Sendable {
+        /// The opaque picture id.
+        var id: String
+        /// What the reader learns from it.
+        var alt: String
+        /// Why the picture matters.
+        var caption: String
+        /// Original height in pixels.
+        var height: UInt32
+        /// Original width in pixels.
+        var width: UInt32
+    }
+    /// A literal part of the decision case. Added in 1.16.0.
+    enum DecisionBlock: Codable, Hashable, Sendable {
+        case example(DecisionBlockExample)
+        case copy(DecisionBlockCopy)
+        case comparison(DecisionBlockComparison)
+        case picture(DecisionBlockPicture)
+        /// A tag a newer hub sends that this reader does not know.
+        case unknown(String)
+
+        private enum TagKey: String, CodingKey { case tag = "kind" }
+
+        init(from decoder: any Decoder) throws {
+            let tag = try decoder.container(keyedBy: TagKey.self).decode(String.self, forKey: .tag)
+            switch tag {
+            case "example": self = .example(try DecisionBlockExample(from: decoder))
+            case "copy": self = .copy(try DecisionBlockCopy(from: decoder))
+            case "comparison": self = .comparison(try DecisionBlockComparison(from: decoder))
+            case "picture": self = .picture(try DecisionBlockPicture(from: decoder))
+            default: self = .unknown(tag)
+            }
+        }
+
+        func encode(to encoder: any Encoder) throws {
+            var container = encoder.container(keyedBy: TagKey.self)
+            switch self {
+            case .example(let value):
+                try container.encode("example", forKey: .tag)
+                try value.encode(to: encoder)
+            case .copy(let value):
+                try container.encode("copy", forKey: .tag)
+                try value.encode(to: encoder)
+            case .comparison(let value):
+                try container.encode("comparison", forKey: .tag)
+                try value.encode(to: encoder)
+            case .picture(let value):
+                try container.encode("picture", forKey: .tag)
+                try value.encode(to: encoder)
+            case .unknown(let tag): try container.encode(tag, forKey: .tag)
+            }
+        }
+    }
+
+    /// How to display the question. An unrecognized or missing format must preserve every character.
+    enum DecisionContextKind: Codable, Hashable, Sendable {
+        case markdown
+        case screen
+        /// A value a newer hub sends that this reader does not know.
+        case unknown(String)
+
+        init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            switch value {
+            case "markdown": self = .markdown
+            case "screen": self = .screen
+            default: self = .unknown(value)
+            }
+        }
+
+        func encode(to encoder: any Encoder) throws {
+            var container = encoder.singleValueContainer()
+            switch self {
+            case .markdown: try container.encode("markdown")
+            case .screen: try container.encode("screen")
+            case .unknown(let value): try container.encode(value)
+            }
+        }
+    }
+
     /// Identifier of a decision.
     struct DecisionId: RawRepresentable, Codable, Hashable, Sendable, Comparable, ExpressibleByStringLiteral, CustomStringConvertible {
         var rawValue: String
@@ -2091,6 +2195,64 @@ extension Cockpit {
         }
     }
 
+    /// A numbered part of the case on the decision page. Added in 1.16.0.
+    struct DecisionSection: Codable, Hashable, Sendable {
+        /// Markdown for the reader, including lists and tables. Added in 1.16.0.
+        var text: String
+        /// Heading without its page number. Added in 1.16.0.
+        var title: String
+    }
+
+    /// A literal passage.
+    struct DecisionSideText: Codable, Hashable, Sendable {
+        /// Plain text, with whitespace intact.
+        var text: String
+    }
+    /// One still image. Fetch its bytes inside this decision. Added in 1.17.0.
+    struct DecisionSidePicture: Codable, Hashable, Sendable {
+        /// The opaque picture id.
+        var id: String
+        /// What the reader learns from it.
+        var alt: String
+        /// Why the picture matters.
+        var caption: String
+        /// Original height in pixels.
+        var height: UInt32
+        /// Original width in pixels.
+        var width: UInt32
+    }
+    /// One side of a Today and After comparison. Added in 1.16.0.
+    enum DecisionSide: Codable, Hashable, Sendable {
+        case text(DecisionSideText)
+        case picture(DecisionSidePicture)
+        /// A tag a newer hub sends that this reader does not know.
+        case unknown(String)
+
+        private enum TagKey: String, CodingKey { case tag = "kind" }
+
+        init(from decoder: any Decoder) throws {
+            let tag = try decoder.container(keyedBy: TagKey.self).decode(String.self, forKey: .tag)
+            switch tag {
+            case "text": self = .text(try DecisionSideText(from: decoder))
+            case "picture": self = .picture(try DecisionSidePicture(from: decoder))
+            default: self = .unknown(tag)
+            }
+        }
+
+        func encode(to encoder: any Encoder) throws {
+            var container = encoder.container(keyedBy: TagKey.self)
+            switch self {
+            case .text(let value):
+                try container.encode("text", forKey: .tag)
+                try value.encode(to: encoder)
+            case .picture(let value):
+                try container.encode("picture", forKey: .tag)
+                try value.encode(to: encoder)
+            case .unknown(let tag): try container.encode(tag, forKey: .tag)
+            }
+        }
+    }
+
     /// Decision state for the cockpit.
     enum DecisionState: Codable, Hashable, Sendable {
         case open
@@ -2132,6 +2294,8 @@ extension Cockpit {
         var id: DecisionId
         /// Approve label for this record.
         var approveLabel: String
+        /// Literal examples, in filing order, directly after Context. Added in 1.16.0.
+        var blocks: [DecisionBlock]? = nil
         /// Whether this reader may decide. The owner always may. A reader with full topic access may
         /// decide through a decision right assigned to them for this rule, except on a goal change.
         /// When false, show the decision and name who decides, and hide Approve, Decline and Undo.
@@ -2145,6 +2309,8 @@ extension Cockpit {
         @Present var changeRequest: String?
         /// Context for this record.
         @Present var context: String?
+        /// Interpret context only when this is markdown. Otherwise show it literally. Added in 1.16.0.
+        var contextKind: DecisionContextKind? = nil
         /// Context line for this record.
         var contextLine: String
         /// Done note for this record.
@@ -2184,6 +2350,8 @@ extension Cockpit {
         @Present var risk: Scenario?
         /// Decision right that governs approval, decline and Undo.
         @Present var rule: DecisionRule?
+        /// The filed case after Context, in reading order. Empty on older hubs. Added in 1.16.0.
+        var sections: [DecisionSection]? = nil
         /// Short title for this record.
         var shortTitle: String
         /// Current state of the record.

@@ -37,3 +37,19 @@ it("a repeated decision.undo with the same key answers the same and types nothin
     expect(sent.map(line => line.split(" ")[0])).toEqual(["[tap", "[untap"]);
   } finally { await hub.close(); }
 });
+
+it.each([null, "Ready to print.", "Check the margins."])("keeps the summary and only adds distinct details (%s)", async details => {
+  const hub = await startInProcessHub({
+    ledger: () => ({ ok: true, items: [{ ...item, summary: "Ready to print.", details }], at: Date.now() }),
+    watch: { workers: () => [{ id: MANAGER, name: "manager" }], history: () => [], openQuestions: () => [], screen: () => undefined },
+  });
+  try {
+    hub.escalations.poll();
+    const cookie = await signedCookie(hub);
+    const queue = await readCockpit(hub, "/api/cockpit/decisions", cookie);
+    const id = expectContract<DecisionQueueView>("DecisionQueueView", queue.status, queue.body).items[0]!.id;
+    const view = await readCockpit(hub, "/api/cockpit/decisions/" + id, cookie);
+    expect(view.body).toMatchObject({ context: "Ready to print.",
+      sections: details === "Check the margins." ? [{ title: "Details", text: details }] : [] });
+  } finally { await hub.close(); }
+});

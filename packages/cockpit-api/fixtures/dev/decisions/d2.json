@@ -13,7 +13,10 @@
   "laneId": "tax-rates",
   "approveLabel": "Approve",
   "provenance": null,
+  "contextKind": "markdown",
   "context": "It adds 2 columns and fills 48,000 invoices. A backup comes first. The dry run on a copy took 41 seconds.",
+  "blocks": [],
+  "sections": [],
   "numbers": [
     {
       "label": "Columns added",

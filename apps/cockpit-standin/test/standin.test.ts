@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { WebSocket as NodeSocket } from "ws";
+import { validate, type DecisionView } from "@morndo/cockpit-api";
 import { World } from "../src/world.ts";
 
 const BASE = "/api/cockpit";
@@ -353,4 +354,25 @@ describe("choosing an option in the stand-in", () => {
       expect((await get(url, "/decisions/d1")).body).toMatchObject({ state: "open", doneNote: open.doneNote, canUndo: false });
     } finally { await stop(); }
   });
+});
+
+it.each(["gtm", "dev"] as const)("serves the complete case for %s", async module => {
+  const { url, stop } = await boot(module);
+  try {
+    const { status, body } = await get(url, "/decisions/d1");
+    expect(status).toBe(200);
+    const result = validate<DecisionView>("DecisionView", body);
+    if (!result.ok) throw new Error(result.errors.join(", "));
+    expect(result.value.blocks?.map(block => block.kind)).toEqual(["example", "comparison", "copy", "picture", "comparison"]);
+    expect(result.value.blocks?.[1]).toMatchObject({ today: { kind: "text" }, after: { kind: "text" } });
+    const sections = result.value.sections ?? [];
+    expect(sections.map(s => s.title)).toEqual(["Why now", "Options compared", "Why the recommendation",
+      "Risk and control", "What your approval allows", "Evidence"]);
+    const rows = sections[1]!.text.split("\n").filter(line => line.startsWith("|"));
+    const options = result.value.options!;
+    const headings = options.map(o => o.label + (o.recommended ? " · recommended" : ""));
+    expect(rows[0]!.split("|").slice(2, -1).map(s => s.trim()).sort()).toEqual(headings.sort());
+    expect(rows).toHaveLength(7);
+    expect(rows.every(line => line.split("|").length === 6)).toBe(true);
+  } finally { await stop(); }
 });

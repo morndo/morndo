@@ -13,7 +13,10 @@
   "laneId": "new-sign-in",
   "approveLabel": "Approve",
   "provenance": null,
+  "contextKind": "markdown",
   "context": "Both are built behind a switch and passed QA. Passkeys take 2 screens, the email link takes 4. The lane suggests passkeys.",
+  "blocks": [],
+  "sections": [],
   "numbers": [
     {
       "label": "Passkeys",

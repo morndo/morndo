@@ -3,9 +3,9 @@
 // §7). The example itself is the fixture; every mutation is one rule broken.
 import { describe, expect, it } from "vitest";
 import {
-  askFromBrief, askVersion, briefMarkdown, cardOf, Escalations, escalationId, endpointId, hasMoney, HUB_TTL_MS,
+  askFromBrief, briefPictures, askVersion, briefMarkdown, briefSections, cardOf, Escalations, escalationId, endpointId, hasMoney, HUB_TTL_MS,
   KEEP_SETTLED_MS, lintBrief, refusal, sessionId,
-  type Ask, type BriefProblem, type DecisionBrief, type Sighting, type SourceState,
+  type Ask, type BriefProblem, type DecisionBrief, type PictureFile, type Sighting, type SourceState,
 } from "../src/index.ts";
 
 // The guide's example is dated: `now` is fixed at 2026-10-01, its due is the end of 2026-10-14 (a date alone is the end
@@ -288,8 +288,8 @@ describe("DB5: money needs its assumptions, every brief a downside case", () => 
     expect(lines(d => { delete (d.why as { downside?: string }).downside; })).toEqual(["error no_downside (why.downside)"]);
     expect(lines(d => { (d.why as { downside: string }).downside = " "; })).toEqual(["error no_downside (why.downside)"]);
   });
-  it("assumptions may be empty when no money appears", () => {
-    expect(lines(d => {
+  it("a figure in literal words also needs an assumption", () => {
+    const noMoney = (d: Record<string, unknown>) => {
       (d.why as { assumptions: string[] }).assumptions = [];
       (d.ask as { text: string; alternative: string }).text = "Approve **6 agent-days** to extend the in-house triage script. It pays back in about **3 weeks**.";
       (d.ask as { text: string; alternative: string }).alternative = "buy the hosted add-on (C); it starts faster and costs more from month 14.";
@@ -300,7 +300,12 @@ describe("DB5: money needs its assumptions, every brief a downside case", () => 
       (d.authorizes as { limits: string[] }).limits = ["Up to 6 agent-days on the script and its tests."];
       (d.authorizes as { freshApproval: string }).freshApproval = "a new vendor, or sending ticket text outside our systems.";
       (d.why as { downside: string }).downside = "if the saving is only 2 hours a week, B still beats A; we would stop at the review point.";
-    })).toEqual([]);
+    };
+    expect(lines(noMoney)).toEqual([]);
+    expect(lines(d => {
+      noMoney(d);
+      d.blocks = [{ kind: "copy", text: "$36" }];
+    })).toEqual(["error money_without_assumption (why.assumptions)"]);
   });
 });
 
@@ -502,9 +507,9 @@ describe("warnings: a weak brief comes back with its brief (DB10)", () => {
 });
 
 describe("the compact card, derived for every Ask (§4.4)", () => {
-  const brief = (): DecisionBrief => lintBrief(example(), NOW).brief!;      // the guide's example, money in it
+  const brief = (): DecisionBrief<PictureFile> => lintBrief(example(), NOW).brief!;      // the guide's example, money in it
   // The example with every money figure scrubbed out: the same brief, without spend.
-  const noMoney = (): DecisionBrief => {
+  const noMoney = (): DecisionBrief<PictureFile> => {
     const b = brief();
     const row = (i: number, cells: string[]) => ({ factor: b.comparison.rows[i]!.factor, cells });
     return {
@@ -527,6 +532,11 @@ describe("the compact card, derived for every Ask (§4.4)", () => {
       topic: "Support inbox triage", headline: "Approve option B: extend the in-house triage script",
       recommended: "Extend the triage script", due: DUE, minutes: 4, spend: true, quickAnswers: [], hasBrief: true,
     });
+  });
+  it("an example needs a read even when the words carry no money", () => {
+    const b = noMoney();
+    b.blocks = [{ kind: "example", text: "Two shipments fit." }];
+    expect(cardOf({ ...ask(), brief: b })).toMatchObject({ spend: false, quickAnswers: [] });
   });
   it("a brief without spend: the quick answers are its options, the recommended one first", () => {
     expect(cardOf({ ...ask(), brief: noMoney() })).toEqual({
@@ -707,7 +717,7 @@ describe("DB9: restating a brief makes the next version and a new ask", () => {
   const by = { endpointId: endpointId("e1"), sessionId: sessionId("s1") };
   const seen = (a: Ask, source: SourceState = { kind: "open" }): Sighting => ({ ask: a, source, answered: null });
   // The example restated: two other options, so an answer for v1 names no option v2 has.
-  const restated = (): DecisionBrief => {
+  const restated = (): DecisionBrief<PictureFile> => {
     const draft = example();
     draft.options = [{ key: "c", label: "Buy a hosted add-on" }, { key: "d", label: "Do nothing" }];
     draft.recommend = "c";
@@ -812,4 +822,81 @@ describe("askVersion: a restated brief changes it, with or without the markdown 
     });
     expect(v).toBe("vd53659b59b");                           // pinned before briefVersion joined the hash
   });
+});
+
+describe("the case on the decision page", () => {
+  it("keeps the ask, the option order, the figures and the terms of approval", () => {
+    const b = lintBrief(example(), NOW).brief!;
+    const { context, sections } = briefSections(b);
+    expect(context).toBe([b.ask.text, "**Alternative:** " + b.ask.alternative, "**Main uncertainty:** " + b.ask.uncertainty].join("\n\n"));
+    expect(context).toContain("**$2,400**");
+    expect(sections.map(s => s.title)).toEqual(["Why now", "Options compared", "Why the recommendation",
+      "Risk and control", "What your approval allows", "Evidence"]);
+    const body = sections.map(s => s.text).join("\n");
+    expect(sections[1]!.text).toContain("| Factor | Keep manual triage | Extend the triage script · recommended | Buy a hosted add-on |");
+    expect(sections[1]!.text).toContain("| Year-one cost | $0 | $2,400 | $2,160 |");
+    for (const word of [b.whyNow, b.comparison.note, b.why.text, ...b.why.assumptions, b.why.downside,
+      b.changeIf, b.risk.risk, b.risk.control, ...b.authorizes.limits, b.authorizes.freshApproval,
+      b.authorizes.reviewPoint, ...b.evidence.map(e => "[" + e.label + "](" + e.url + ")")]) expect(body).toContain(word);
+    for (const label of ["Assumptions", "Downside case", "What would change the recommendation", "Risk", "Control",
+      "Needs fresh approval", "Review point", "Note"]) expect(body).toContain("**" + label + ":**");
+    expect(body).not.toContain(b.ifNoAnswer);
+  });
+
+  it("omits empty evidence and assumptions, and keeps one row and one cell per value", () => {
+    const b = lintBrief(example(), NOW).brief!;
+    b.evidence = [];
+    b.why.assumptions = [];
+    b.comparison.rows[0]!.cells[0] = "one | two\r\nthree";
+    const { sections } = briefSections(b);
+    expect(sections).toHaveLength(5);
+    expect(sections[2]!.text).not.toContain("Assumptions");
+    const table = sections[1]!.text.split("\n\n")[0]!.split("\n");
+    expect(table).toHaveLength(b.comparison.rows.length + 2);
+    expect(table[2]).toContain("one &#124; two three");
+    expect(table.every(row => row.split("|").length === b.options.length + 3)).toBe(true);
+  });
+});
+
+describe("literal blocks", () => {
+  const block = { kind: "example", text: "  # Route\n\n\t**wait**  " };
+  const draft = (blocks: unknown) => ({ ...example(), blocks });
+  it("keeps literal words and prints a longer fence for a fence in the words", () => {
+    const b = lintBrief(draft([block, { kind: "copy", title: "Line", text: "start\n```\nend" }]), NOW).brief!;
+    expect(b.blocks?.[0]).toEqual(block);
+    const out = briefMarkdown(b);
+    expect(out).toContain("## Examples\nExample:\n```\n" + block.text + "\n```");
+    expect(out).toContain("Copy: Line\n````\nstart\n```\nend\n````");
+  });
+  it("limits the list, both sides, the title and the whole brief", () => {
+    for (const blocks of [[], Array(7).fill(block), [{ ...block, title: "x".repeat(81) }],
+      [{ ...block, text: " " }], [{ ...block, text: "a".repeat(2001) }], [{ ...block, extra: true }],
+      [{ kind: "comparison", today: { kind: "text", text: "x" } }],
+      [{ kind: "comparison", today: { kind: "text", text: "x" }, after: { kind: "text", text: "" } }],
+      [{ kind: "example", text: "a\u0000b" }], [{ kind: "image", text: "x" }]]) {
+      const result = lintBrief(draft(blocks), NOW);
+      expect(result.brief).toBeNull();
+      expect(result.problems[0]!.where).toMatch(/^blocks/);
+    }
+    const full = { ...block, title: "a".repeat(80), text: "a".repeat(2000) };
+    expect(lintBrief(draft([full]), NOW).brief).not.toBeNull();
+    expect(lintBrief(draft(Array(6).fill({ ...full, text: "\t".repeat(1999) + "x" })), NOW).problems.some(p => p.where === "brief")).toBe(true);
+    expect(lintBrief(draft(Array(6).fill(block)), NOW).brief?.blocks).toHaveLength(6);
+  });
+});
+
+it("skips newer example kinds while keeping the readable case", () => {
+  const brief = lintBrief(example(), NOW).brief!;
+  const newer = { kind: "later" };
+  const manager = { kind: "manager", name: "Manager", workerId: null } as const;
+  const before = askFromBrief("d-1", brief, manager, 1, NOW);
+  Object.assign(brief, { blocks: [newer, { kind: "comparison", today: newer, after: newer }] });
+  expect(briefMarkdown(brief)).not.toContain("## Examples");
+  expect(briefPictures(brief)).toEqual([]);
+  expect(briefSections(brief).sections.length).toBeGreaterThan(0);
+  const ask = askFromBrief("d-1", brief, manager, 1, NOW);
+  expect(cardOf({ ...ask, brief }).quickAnswers).toEqual(cardOf({ ...before, brief: { ...brief, blocks: [] } }).quickAnswers);
+  Object.assign(brief, { blocks: [{ kind: "comparison", today: newer, after: { kind: "text", text: "One stop" } }] });
+  expect(briefMarkdown(brief)).toContain("Example: After");
+  expect(briefMarkdown(brief)).toContain("One stop");
 });

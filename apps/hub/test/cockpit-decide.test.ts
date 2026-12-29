@@ -47,8 +47,8 @@ afterEach(async () => {
   hub = undefined;
 });
 
-async function start({ items = [pricing, colour], screen = false, signIn = false }: {
-  items?: LedgerItem[]; screen?: boolean; signIn?: boolean;
+async function start({ items = [pricing, colour], screen = false, signIn = false, prompt = screenAsk }: {
+  items?: LedgerItem[]; screen?: boolean; signIn?: boolean; prompt?: SessionAsk;
 } = {}) {
   let now = NOW;
   const history: Message[] = [{
@@ -72,7 +72,7 @@ async function start({ items = [pricing, colour], screen = false, signIn = false
     },
     send: async (lane, text) => { sent.push({ lane, text }); return { problem: null, typedAt: now }; },
   });
-  started.escalations.bindSessions({ asks: id => screen && id === WORKER ? [screenAsk] : [], answerAsk: vi.fn() });
+  started.escalations.bindSessions({ asks: id => screen && id === WORKER ? [prompt] : [], answerAsk: vi.fn() });
   started.escalations.poll();
   const owner = await signedCookie(started);
   const read = (path: string, cookie = owner) => readCockpit(started, `/api/cockpit/${path}`, cookie);
@@ -193,6 +193,15 @@ describe("cockpit decisions from the escalation board", () => {
     expect(s.sent).toEqual([]);
     expect(s.ask(pricing.id)).toMatchObject({ status: "open", decision: null });
     expect(s.ask(colour.id)).toMatchObject({ status: "open", decision: null });
+  });
+
+  it("carries a permission command literally even when its words look like markdown", async () => {
+    const command = "rm -rf **/build/** ./__pycache__\n`echo dry` \\*\n# Check the path";
+    const prompt: SessionAsk = { ...screenAsk, kind: "permission", title: "Bash", toolName: "Bash",
+      input: { command }, questions: [] };
+    const s = await start({ screen: true, prompt });
+    const id = await s.idFor(s.ask(SCREEN)!.title);
+    expect(await s.detail(id)).toMatchObject({ contextKind: "screen", context: command, sections: [] });
   });
 
   it("an ask answered on its own screen cannot be decided here and names its lane", async () => {

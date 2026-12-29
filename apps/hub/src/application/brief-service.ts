@@ -3,14 +3,16 @@
 // service sights (`tracking: "hub"`, or the list item a `ref` names). The audit records the id, version, asker and
 // token, never the text. A refusal is a log line of its codes, not an audit row.
 import {
-  HUB_TTL_MS, KEEP_SETTLED_MS, lintBrief,
-  type Asker, type BoardActor, type BriefProblem, type DecisionBrief,
+  HUB_TTL_MS, KEEP_SETTLED_MS,
+  briefPictures, type Asker, type BoardActor, type BriefProblem, type DecisionBrief,
 } from "@morndo/domain";
-import { parseBriefMarkdown } from "../adapters/brief-template.ts";
+import { lintForFiling, parseBriefMarkdown } from "../adapters/brief-template.ts";
+import { preparePictures } from "../adapters/brief-pictures.ts";
 import { log } from "../adapters/log.ts";
 import type { BriefAudit, BriefRecord, BriefState, Store } from "../adapters/store.ts";
 import type { EscalationService } from "./escalation-service.ts";
 
+export type Filing = ({ kind: "markdown"; text: string } | { kind: "json"; value: unknown }) & { pictures?: unknown };
 const MAX_OPEN = 20;
 const WHY_CAP = 300;
 const REF = /^ny-[A-Za-z0-9_-]{1,29}$/;
@@ -55,10 +57,14 @@ export type BriefSummary = {
   answer: BriefAnswer; draftedBy: string | null; asker: { kind: "manager" | "worker"; name: string };
   resolution: string | null;
 };
-export type BriefDetail = BriefSummary & { brief: DecisionBrief };
+export type BriefDetail = BriefSummary & { brief: DecisionBrief; picturesRemoved?: true };
 
 const filer = (actor: BoardActor): Filer | null =>
   actor.kind === "principal" ? null : { kind: actor.kind, name: actor.name, token: actor.token };
+
+function refusePictures(text: string) {
+  return { ok: "refused" as const, problems: [{ level: "error" as const, code: "bad_block", where: "blocks", text }] };
+}
 
 export class BriefService {
   #store: Store;
@@ -113,14 +119,14 @@ export class BriefService {
     };
   }
 
-  file(body: { kind: "markdown"; text: string } | { kind: "json"; value: unknown }, actor: BoardActor, dry: boolean): FileResult {
+  file(body: Filing, actor: BoardActor, dry: boolean): FileResult {
     const who = filer(actor);
     if (!who) return { ok: false, problem: "not_allowed" };
     const { draft, problems } = body.kind === "markdown" ? parseBriefMarkdown(body.text, this.#zone()) : { draft: body.value, problems: [] as BriefProblem[] };
-    return this.#accept(draft, problems, who, dry, null);
+    return this.#accept(draft, problems, body.pictures, who, dry, null);
   }
 
-  restate(id: string, body: { kind: "markdown"; text: string } | { kind: "json"; value: unknown }, actor: BoardActor, dry: boolean): FileResult | { ok: false; problem: "unknown" | "not_allowed" | "not_open" } {
+  restate(id: string, body: Filing, actor: BoardActor, dry: boolean): FileResult | { ok: false; problem: "unknown" | "not_allowed" | "not_open" } {
     const who = filer(actor);
     if (!who) return { ok: false, problem: "not_allowed" };
     const row = this.#store.brief(id);
@@ -128,26 +134,36 @@ export class BriefService {
     if (!this.#isAsker(row, who)) return { ok: false, problem: "not_allowed" };
     if (row.state !== "open" && row.state !== "draft") return { ok: false, problem: "not_open" };
     const { draft, problems } = body.kind === "markdown" ? parseBriefMarkdown(body.text, this.#zone()) : { draft: body.value, problems: [] as BriefProblem[] };
-    return this.#accept(draft, problems, who, dry, row);
+    return this.#accept(draft, problems, body.pictures, who, dry, row);
   }
 
-  #accept(draft: unknown, adapterProblems: BriefProblem[], who: Filer, dry: boolean, previous: BriefRecord | null): FileResult {
+  #accept(draft: unknown, adapterProblems: BriefProblem[], pictures: unknown, who: Filer, dry: boolean, previous: BriefRecord | null): FileResult {
     const now = this.#now();
-    const lint = lintBrief(draft, now);
+    const lint = lintForFiling(draft, now);
     const errors = [...adapterProblems.filter(p => p.level === "error"), ...lint.problems.filter(p => p.level === "error")];
     if (errors.length || !lint.brief) {
       log.info(`brief refused (${errors.length}): ${[...new Set(errors.map(p => p.code))].join(", ")}`);
       return { ok: "refused", problems: errors };
     }
     const warnings = lint.problems.filter(p => p.level === "warning");
-    const brief = lint.brief;
+    let prepared;
+    try { prepared = preparePictures(lint.brief, pictures === undefined ? {} : pictures); }
+    catch (e) { return refusePictures((e as Error).message); }
+    const { brief, rows } = prepared;
     const state: BriefState = previous ? previous.state : who.kind === "worker" ? "draft" : "open";
     // Only an open brief claims a ref. A draft keeps the ref in its text for a later forward, and holds no id.
     const ref = state === "open" ? brief.ref : null;
     const early = this.#filingRefusal(brief, state, ref, previous, who);
     if (early) return early;
-    if (dry) return { ok: "dry", warnings };
     const result = this.#store.transaction(() => {
+      if (rows.length) {
+        const replacing = previous?.state === "draft" ? previous.id : null;
+        const usage = this.#store.pictureSpace(state === "draft" ? who.name : null, replacing);
+        const size = rows.reduce((total, row) => total + this.#store.seals.sealedSize(row.bytes.byteLength), 0);
+        if (usage.drafts >= 5) return refusePictures("this lane has five drafts with pictures; forward one or remove its pictures and restate it");
+        if (usage.bytes + size > 512 * 1024 * 1024) return refusePictures("picture storage is full; wait for space or file the decision without pictures");
+      }
+      if (dry) return { ok: "dry" as const, warnings };
       const taken = ref !== null && !previous ? this.#store.brief(ref) : null;
       if (taken && this.#holdsRef(taken)) return { ok: false as const, problem: "ref_taken" as const };
       const askerKind = previous?.askerKind ?? who.kind;
@@ -161,7 +177,9 @@ export class BriefService {
         filedByKind: previous?.filedByKind ?? who.kind, filedByName: previous?.filedByName ?? who.name,
         brief, state, filedAt: now, resolution: null, draftedBy: previous?.draftedBy ?? null, closedAt: null,
       };
+      if (previous?.state === "draft") this.#store.removeDraftPictures(previous.id, previous.version);
       this.#store.insertBrief(row);
+      this.#store.saveBriefPictures(id, version, rows);
       if (n !== null) this.#store.takeBriefNumber(n);
       this.#audit(previous ? "BriefRestated" : "BriefFiled", row, who, now);
       return { ok: "filed" as const, id, version, warnings };
@@ -180,13 +198,21 @@ export class BriefService {
     return { ok: true, requests };
   }
 
+  picture(actor: BoardActor, id: string, position: number) {
+    const shown = this.show(actor, id);
+    if (!shown.ok) return null;
+    return this.#store.briefPicture(id, shown.request.version, position);
+  }
+
   show(actor: BoardActor, id: string): { ok: true; request: BriefDetail } | { ok: false; problem: "unknown" | "not_allowed" } {
     const who = filer(actor);
     if (!who) return { ok: false, problem: "not_allowed" };
     this.#refresh();
     const row = this.#store.brief(id);
     if (!row || !this.#canSee(row, who)) return { ok: false, problem: "unknown" };
-    return { ok: true, request: { ...this.#summary(row, this.#escalations.board()), brief: row.brief } };
+    const removed = briefPictures(row.brief).length > 0 && !this.#store.hasBriefPictures(row.id, row.version);
+    return { ok: true, request: { ...this.#summary(row, this.#escalations.board()), brief: row.brief,
+      ...(removed ? { picturesRemoved: true as const } : {}) } };
   }
 
   withdraw(actor: BoardActor, id: string, why: string): BriefAction {
@@ -217,7 +243,7 @@ export class BriefService {
     if (!row) return { ok: false, problem: "unknown" };
     if (row.state !== "draft") return { ok: false, problem: "not_open" };
     const now = this.#now();
-    if (lintBrief(row.brief, now).problems.some(p => p.code === "due_past")) return { ok: false, problem: "due_past" };
+    if (lintForFiling(row.brief, now).problems.some(p => p.code === "due_past")) return { ok: false, problem: "due_past" };
     const ref = row.brief.ref;
     if (ref !== null && !REF.test(ref)) return { ok: false, problem: "bad_ref" };
     if (ref !== null && !this.#hasLedger) return { ok: false, problem: "no_ledger" };
@@ -226,10 +252,11 @@ export class BriefService {
       if (taken && this.#holdsRef(taken)) return { ok: false, problem: "ref_taken" };
     }
     if (this.#openCount("manager", this.#managerName) >= MAX_OPEN) return { ok: false, problem: "too_many_open" };
-    const claimed = ref === null
-      ? { id, version: row.version }
-      : this.#store.claimForward(id, row.version, ref, this.#managerName, who.token, row.askerName);
-    if (ref === null) this.#store.forwardBrief(id, row.version, this.#managerName, who.token, row.askerName);
+    const claimed = this.#store.transaction(() => {
+      if (ref !== null) return this.#store.claimForward(id, row.version, ref, this.#managerName, who.token, row.askerName);
+      this.#store.forwardBrief(id, row.version, this.#managerName, who.token, row.askerName);
+      return { id, version: row.version };
+    });
     this.#audit("BriefForwarded", { ...row, id: claimed.id, version: claimed.version }, who, this.#now());
     this.#refresh();
     return { ok: true, id: claimed.id, version: claimed.version, status: "open" };

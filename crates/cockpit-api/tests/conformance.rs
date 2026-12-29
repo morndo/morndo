@@ -238,3 +238,50 @@ fn a_decision_from_before_1_15_reads_with_no_options_and_nothing_to_take_back() 
     assert!(read.options.is_empty());
     assert!(!read.can_undo);
 }
+
+#[test]
+fn a_decision_from_1_15_has_no_filed_sections() {
+    let mut old: Value = serde_json::from_str(include_str!(
+        "../../../packages/cockpit-api/fixtures/gtm/decisions/d1.json"
+    ))
+    .unwrap();
+    old.as_object_mut().unwrap().remove("sections");
+    old.as_object_mut().unwrap().remove("blocks");
+    old.as_object_mut().unwrap().remove("contextKind");
+    let view: DecisionView = serde_json::from_value(old).unwrap();
+    assert!(view.sections.is_empty());
+    assert!(view.blocks.is_empty());
+    assert_eq!(view.context_kind, cockpit_api::DecisionContextKind::Screen);
+}
+
+#[test]
+fn an_unknown_context_kind_cannot_opt_in_to_markdown() {
+    let kind: cockpit_api::DecisionContextKind = serde_json::from_value(json!("future")).unwrap();
+    assert_eq!(kind, cockpit_api::DecisionContextKind::Unknown);
+}
+
+#[test]
+fn unknown_blocks_and_sides_leave_the_rest_readable() {
+    let extra = json!({"kind": "later", "value": 7});
+    let block: cockpit_api::DecisionBlock = serde_json::from_value(extra.clone()).unwrap();
+    let side: cockpit_api::DecisionSide = serde_json::from_value(extra).unwrap();
+    assert_eq!(block, cockpit_api::DecisionBlock::Unknown);
+    assert_eq!(side, cockpit_api::DecisionSide::Unknown);
+}
+
+#[test]
+fn words_from_1_16_and_both_picture_positions_decode() {
+    let mut old: Value = serde_json::from_str(include_str!(
+        "../../../packages/cockpit-api/fixtures/gtm/decisions/d1.json"
+    ))
+    .unwrap();
+    let text = json!({"kind": "text", "text": "Ready"});
+    old["blocks"] = json!([{"kind": "comparison", "today": text, "after": text}]);
+    let read: DecisionView = serde_json::from_value(old).unwrap();
+    assert_eq!(read.blocks.len(), 1);
+    let sample = json!({"kind":"picture", "id":"sample", "caption":"Fewer steps", "alt":"One step", "width":400, "height":200});
+    let block: cockpit_api::DecisionBlock = serde_json::from_value(sample.clone()).unwrap();
+    let side: cockpit_api::DecisionSide = serde_json::from_value(sample.clone()).unwrap();
+    assert_eq!(serde_json::to_value(block).unwrap(), sample);
+    assert_eq!(serde_json::to_value(side).unwrap(), sample);
+}

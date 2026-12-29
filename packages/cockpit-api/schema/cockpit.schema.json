@@ -3992,6 +3992,143 @@
       ],
       "type": "string"
     },
+    "DecisionBlock": {
+      "$comment": "cockpit-reader:tag:kind",
+      "description": "A literal part of the decision case. Added in 1.16.0.",
+      "oneOf": [
+        {
+          "description": "An example shown as written.",
+          "properties": {
+            "kind": {
+              "const": "example",
+              "type": "string"
+            },
+            "text": {
+              "description": "Selectable plain text.",
+              "type": "string"
+            },
+            "title": {
+              "description": "Optional heading for this block.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A passage to paste elsewhere.",
+          "properties": {
+            "kind": {
+              "const": "copy",
+              "type": "string"
+            },
+            "text": {
+              "description": "The exact words put on the pasteboard.",
+              "type": "string"
+            },
+            "title": {
+              "description": "Optional heading for this block.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "One change, in reading order.",
+          "properties": {
+            "after": {
+              "$ref": "#/$defs/DecisionSide",
+              "description": "The proposed words."
+            },
+            "kind": {
+              "const": "comparison",
+              "type": "string"
+            },
+            "title": {
+              "description": "Optional heading for this block.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "today": {
+              "$ref": "#/$defs/DecisionSide",
+              "description": "The current words."
+            }
+          },
+          "required": [
+            "kind",
+            "today",
+            "after"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "One still image. Fetch its bytes inside this decision. Added in 1.17.0.",
+          "properties": {
+            "alt": {
+              "description": "What the reader learns from it.",
+              "type": "string"
+            },
+            "caption": {
+              "description": "Why the picture matters.",
+              "type": "string"
+            },
+            "height": {
+              "description": "Original height in pixels.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "id": {
+              "description": "The opaque picture id.",
+              "type": "string"
+            },
+            "kind": {
+              "const": "picture",
+              "type": "string"
+            },
+            "width": {
+              "description": "Original width in pixels.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "caption",
+            "alt",
+            "width",
+            "height"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "DecisionContextKind": {
+      "$comment": "cockpit-reader:enum",
+      "description": "How to display the question. An unrecognized or missing format must preserve every character.",
+      "enum": [
+        "markdown",
+        "screen"
+      ],
+      "type": "string"
+    },
     "DecisionId": {
       "description": "Identifier of a decision.",
       "pattern": "^[a-z0-9][a-z0-9-]{0,199}$",
@@ -4168,6 +4305,90 @@
       ],
       "type": "string"
     },
+    "DecisionSection": {
+      "description": "A numbered part of the case on the decision page. Added in 1.16.0.",
+      "properties": {
+        "text": {
+          "description": "Markdown for the reader, including lists and tables. Added in 1.16.0.",
+          "type": "string"
+        },
+        "title": {
+          "description": "Heading without its page number. Added in 1.16.0.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "text"
+      ],
+      "type": "object"
+    },
+    "DecisionSide": {
+      "$comment": "cockpit-reader:tag:kind",
+      "description": "One side of a Today and After comparison. Added in 1.16.0.",
+      "oneOf": [
+        {
+          "description": "A literal passage.",
+          "properties": {
+            "kind": {
+              "const": "text",
+              "type": "string"
+            },
+            "text": {
+              "description": "Plain text, with whitespace intact.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "One still image. Fetch its bytes inside this decision. Added in 1.17.0.",
+          "properties": {
+            "alt": {
+              "description": "What the reader learns from it.",
+              "type": "string"
+            },
+            "caption": {
+              "description": "Why the picture matters.",
+              "type": "string"
+            },
+            "height": {
+              "description": "Original height in pixels.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "id": {
+              "description": "The opaque picture id.",
+              "type": "string"
+            },
+            "kind": {
+              "const": "picture",
+              "type": "string"
+            },
+            "width": {
+              "description": "Original width in pixels.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "caption",
+            "alt",
+            "width",
+            "height"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "DecisionState": {
       "$comment": "cockpit-reader:enum",
       "description": "Decision state for the cockpit.",
@@ -4186,6 +4407,14 @@
         "approveLabel": {
           "description": "Approve label for this record.",
           "type": "string"
+        },
+        "blocks": {
+          "default": [],
+          "description": "Literal examples, in filing order, directly after Context. Added in 1.16.0.",
+          "items": {
+            "$ref": "#/$defs/DecisionBlock"
+          },
+          "type": "array"
         },
         "canDecide": {
           "description": "Whether this reader may decide. The owner always may. A reader with full topic access may\ndecide through a decision right assigned to them for this rule, except on a goal change.\nWhen false, show the decision and name who decides, and hide Approve, Decline and Undo.",
@@ -4221,6 +4450,11 @@
             }
           ],
           "description": "Context for this record."
+        },
+        "contextKind": {
+          "$ref": "#/$defs/DecisionContextKind",
+          "default": "screen",
+          "description": "Interpret context only when this is markdown. Otherwise show it literally. Added in 1.16.0."
         },
         "contextLine": {
           "description": "Context line for this record.",
@@ -4389,6 +4623,14 @@
             }
           ],
           "description": "Decision right that governs approval, decline and Undo."
+        },
+        "sections": {
+          "default": [],
+          "description": "The filed case after Context, in reading order. Empty on older hubs. Added in 1.16.0.",
+          "items": {
+            "$ref": "#/$defs/DecisionSection"
+          },
+          "type": "array"
         },
         "shortTitle": {
           "description": "Short title for this record.",
@@ -14555,5 +14797,5 @@
   },
   "$id": "urn:morndo:cockpit-api:1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "x-contract-version": "1.15.0"
+  "x-contract-version": "1.17.0"
 }

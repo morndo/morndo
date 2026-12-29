@@ -11,6 +11,8 @@ import { parseBriefMarkdown } from "../src/adapters/brief-template.ts";
 import { ledgerReader } from "../src/adapters/ledger.ts";
 import { EscalationService, type Watch } from "../src/application/escalation-service.ts";
 import { ORIGIN, startInProcessHub, type InProcessHub } from "./inprocess-hub.ts";
+import { addPerson, PEOPLE } from "./helpers/rights.ts";
+import { readCockpit, signedCookie } from "./helpers/cockpit.ts";
 import { frameText } from "./http-crash-fixture.ts";
 import type { RawData, WebSocket } from "ws";
 
@@ -81,7 +83,101 @@ const briefJson = () => {
   return lint.brief;
 };
 
+
+it("restricts PNG GET and HEAD to the owner of the exact decision version", async () => {
+  await boot();
+  const token = manager();
+  const owner = await signedCookie(hub);
+  const member = await addPerson(hub, { ...PEOPLE.ben, grants: {} });
+  async function file(path: string) {
+    const encoded = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    const part = { kind: "picture", file: "dot", caption: "First pass", alt: "A dot" };
+    const response = await fetch(hub.base + "/api/agent/decisions" + path, {
+      method: path ? "PUT" : "POST", headers: { authorization: "Bearer " + token, "content-type": "application/vnd.morndo.brief+json" },
+      body: JSON.stringify({ brief: { json: { ...briefJson(), blocks: [part, { kind: "comparison", today: part, after: part }] } }, pictures: { dot: encoded } }),
+    });
+    expect(response.status).toBe(201);
+    hub.escalations.poll();
+    const queue = await readCockpit(hub, "/api/cockpit/decisions", owner);
+    const id = (queue.body as { items: { id: string }[] }).items.find(i => i.id.startsWith((path.slice(1) || "d-1") + "--"))!.id;
+    const detail = await readCockpit(hub, "/api/cockpit/decisions/" + id, owner);
+    expect(detail.body).toMatchObject({ blocks: [{ kind: "picture" }, { today: { kind: "picture" }, after: { kind: "picture" } }] });
+    const first = (detail.body as { blocks: { id: string }[] }).blocks[0]!;
+    return { base: hub.base + "/api/cockpit/decisions/" + id + "/pictures/", picture: first.id };
+  }
+  const one = await file("");
+  const path = one.base + one.picture;
+  const stored = hub.store.brief("d-1")!.brief;
+  const known = stored.blocks![0]!;
+  const future = { kind: "diagram" };
+  hub.store.db.prepare("UPDATE decision_briefs SET brief=? WHERE id='d-1'").run(JSON.stringify({
+    ...stored, blocks: [future, { kind: "comparison", today: future, after: future }, known],
+  }));
+  hub.escalations.poll();
+  const queue = await readCockpit(hub, "/api/cockpit/decisions", owner);
+  const current = (queue.body as { items: { id: string }[] }).items[0]!.id;
+  const compatible = await readCockpit(hub, "/api/cockpit/decisions/" + current, owner);
+  expect(compatible.body).toMatchObject({ blocks: [known] });
+  hub.store.db.prepare("UPDATE decision_briefs SET brief=? WHERE id='d-1'").run(JSON.stringify(stored));
+  hub.escalations.poll();
+  const get = (url: string, method = "GET", cookie = owner) => fetch(url, { method, headers: { cookie: "__Host-morndo=" + cookie } });
+  expect((await fetch(path)).status).toBe(401);
+  expect((await get(path, "GET", member)).status).toBe(404);
+  const head = await get(path, "HEAD");
+  expect(head.status).toBe(200);
+  expect(head.headers.get("content-type")).toBe("image/png");
+  expect(head.headers.get("cockpit-contract")).toBe("1.17.0");
+  expect(head.headers.get("cache-control")).toBe("private, no-store");
+  expect(head.headers.get("x-content-type-options")).toBe("nosniff");
+  expect(head.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox");
+  expect((await head.arrayBuffer()).byteLength).toBe(0);
+  expect((await (await get(path)).arrayBuffer()).byteLength).toBeGreaterThan(0);
+  const two = await file("/d-1");
+  expect((await get(path)).status).toBe(404);
+  expect((await get(two.base + one.picture)).status).toBe(404);
+  expect((await get(two.base + two.picture)).status).toBe(200);
+  expect((await agent(token).call("POST", "/api/agent/decisions", { markdown: example() })).status).toBe(201);
+  expect((await get(path.replace("d-1--", "d-2--"))).status).toBe(404);
+  // Simulate a key that is no longer in the keyring.
+  const row = hub.store.db.prepare("SELECT bytes FROM brief_pictures WHERE id = ?").get(two.picture) as { bytes: Buffer };
+  const lost = row.bytes.toString("ascii").replace(/^s1\.[^.]+/, "s1.absent");
+  hub.store.db.prepare("UPDATE brief_pictures SET bytes = ? WHERE id = ?").run(Buffer.from(lost), two.picture);
+  const missing = await get(two.base + two.picture);
+  expect(missing.status).toBe(404);
+  expect(await missing.text()).not.toContain(two.picture);
+});
+
 describe("filing a brief", () => {
+  it("opens the whole case, redacts the new words and leaves the headline on the card", async () => {
+    await boot();
+    const brief = briefJson();
+    const sample = "sk-ant-" + "z".repeat(30);
+    brief.whyNow = "Review " + sample;
+    const blocks = [{ kind: "example", text: "  **check** " + sample }, { kind: "copy", text: "  Ready.  " }];
+    const api = agent(manager());
+    const refused = await api.call("POST", "/api/agent/decisions", { json: { ...brief, blocks: [{ kind: "copy", text: sample }] } });
+    expect(refused.status).toBe(422);
+    expect(await json(refused)).toMatchObject({ problems: [expect.objectContaining({ where: "blocks[0].text" })] });
+    expect((await api.call("POST", "/api/agent/decisions", { json: { ...brief, blocks } })).status).toBe(201);
+    hub.escalations.poll();
+    const cookie = await signedCookie(hub);
+    const queue = await readCockpit(hub, "/api/cockpit/decisions", cookie);
+    const id = (queue.body as { items: { id: string }[] }).items[0]!.id;
+    const result = await readCockpit(hub, "/api/cockpit/decisions/" + id, cookie);
+    expect(result.status).toBe(200);
+    expect(result.body).toMatchObject({
+      contextKind: "markdown",
+      context: [brief.ask.text, "**Alternative:** " + brief.ask.alternative, "**Main uncertainty:** " + brief.ask.uncertainty].join("\n\n"),
+      blocks: [{ kind: "example", text: "  **check** [redacted]" }, blocks[1]],
+      cardContext: brief.headline, ifNoAnswer: brief.ifNoAnswer,
+      sections: ["Why now", "Options compared", "Why the recommendation", "Risk and control",
+        "What your approval allows", "Evidence"].map(title => expect.objectContaining({ title })),
+    });
+    expect(JSON.stringify(result.body)).toContain("Review [redacted]");
+    expect(JSON.stringify(queue.body)).not.toContain(brief.ask.text);
+    expect(JSON.stringify(queue.body)).not.toContain("**check**");
+  });
+
   it("accepts the guide's markdown and the same brief as JSON, and a dry run stores nothing", async () => {
     await boot();
     const token = manager();

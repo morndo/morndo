@@ -1123,6 +1123,177 @@ export type ConnectionState = "connected" | "signedIn" | "addKey" | "signIn";
  */
 export type Decider = "you" | "agent";
 /**
+ * A literal part of the decision case. Added in 1.16.0.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "DecisionBlock".
+ */
+export type DecisionBlock =
+  | {
+      kind: "example";
+      /**
+       * Selectable plain text.
+       */
+      text: string;
+      /**
+       * Optional heading for this block.
+       */
+      title?: string | null;
+    }
+  | {
+      kind: "copy";
+      /**
+       * The exact words put on the pasteboard.
+       */
+      text: string;
+      /**
+       * Optional heading for this block.
+       */
+      title?: string | null;
+    }
+  | {
+      /**
+       * The proposed words.
+       */
+      after:
+        | {
+            kind: "text";
+            /**
+             * Plain text, with whitespace intact.
+             */
+            text: string;
+          }
+        | {
+            /**
+             * What the reader learns from it.
+             */
+            alt: string;
+            /**
+             * Why the picture matters.
+             */
+            caption: string;
+            /**
+             * Original height in pixels.
+             */
+            height: number;
+            /**
+             * The opaque picture id.
+             */
+            id: string;
+            kind: "picture";
+            /**
+             * Original width in pixels.
+             */
+            width: number;
+          };
+      kind: "comparison";
+      /**
+       * Optional heading for this block.
+       */
+      title?: string | null;
+      /**
+       * The current words.
+       */
+      today:
+        | {
+            kind: "text";
+            /**
+             * Plain text, with whitespace intact.
+             */
+            text: string;
+          }
+        | {
+            /**
+             * What the reader learns from it.
+             */
+            alt: string;
+            /**
+             * Why the picture matters.
+             */
+            caption: string;
+            /**
+             * Original height in pixels.
+             */
+            height: number;
+            /**
+             * The opaque picture id.
+             */
+            id: string;
+            kind: "picture";
+            /**
+             * Original width in pixels.
+             */
+            width: number;
+          };
+    }
+  | {
+      /**
+       * What the reader learns from it.
+       */
+      alt: string;
+      /**
+       * Why the picture matters.
+       */
+      caption: string;
+      /**
+       * Original height in pixels.
+       */
+      height: number;
+      /**
+       * The opaque picture id.
+       */
+      id: string;
+      kind: "picture";
+      /**
+       * Original width in pixels.
+       */
+      width: number;
+    };
+/**
+ * How to display the question. An unrecognized or missing format must preserve every character.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "DecisionContextKind".
+ */
+export type DecisionContextKind = "markdown" | "screen";
+/**
+ * One side of a Today and After comparison. Added in 1.16.0.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "DecisionSide".
+ */
+export type DecisionSide =
+  | {
+      kind: "text";
+      /**
+       * Plain text, with whitespace intact.
+       */
+      text: string;
+    }
+  | {
+      /**
+       * What the reader learns from it.
+       */
+      alt: string;
+      /**
+       * Why the picture matters.
+       */
+      caption: string;
+      /**
+       * Original height in pixels.
+       */
+      height: number;
+      /**
+       * The opaque picture id.
+       */
+      id: string;
+      kind: "picture";
+      /**
+       * Original width in pixels.
+       */
+      width: number;
+    };
+/**
  * Decision state for the cockpit.
  *
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
@@ -5561,6 +5732,22 @@ export interface DecisionRight {
   who: "you" | "agent";
 }
 /**
+ * A numbered part of the case on the decision page. Added in 1.16.0.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "DecisionSection".
+ */
+export interface DecisionSection {
+  /**
+   * Markdown for the reader, including lists and tables. Added in 1.16.0.
+   */
+  text: string;
+  /**
+   * Heading without its page number. Added in 1.16.0.
+   */
+  title: string;
+}
+/**
  * The evidence, consequences and next steps for a decision.
  *
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
@@ -5571,6 +5758,10 @@ export interface DecisionView {
    * Approve label for this record.
    */
   approveLabel: string;
+  /**
+   * Literal examples, in filing order, directly after Context. Added in 1.16.0.
+   */
+  blocks?: DecisionBlock[];
   /**
    * Whether this reader may decide. The owner always may. A reader with full topic access may
    * decide through a decision right assigned to them for this rule, except on a goal change.
@@ -5594,6 +5785,10 @@ export interface DecisionView {
    * Context for this record.
    */
   context: string | null;
+  /**
+   * Interpret context only when this is markdown. Otherwise show it literally. Added in 1.16.0.
+   */
+  contextKind?: "markdown" | "screen";
   /**
    * Context line for this record.
    */
@@ -5672,6 +5867,10 @@ export interface DecisionView {
    * Decision right that governs approval, decline and Undo.
    */
   rule: DecisionRule | null;
+  /**
+   * The filed case after Context, in reading order. Empty on older hubs. Added in 1.16.0.
+   */
+  sections?: DecisionSection[];
   /**
    * Short title for this record.
    */

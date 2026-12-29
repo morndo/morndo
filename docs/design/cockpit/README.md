@@ -12,6 +12,14 @@ Contract 1.6.0 adds [page comments](comments.md): comments on an item, on words 
 
 Contract 1.7.0 is additive over 1.6.0. The error code `unavailable` (503 with `Retry-After`) is what a hub answers a write while it updates: the same request is sent again with the same key after the wait, at most five seconds each and a minute in all; on the session relay the same is JSON-RPC -32053 (and -32052 for a step-up). `CommandResult.invitation` carries the link and code of a new invitation, once. The link sign-in routes (`POST /auth/link`, `POST /auth/link/{id}/collect`) start a Mac's sign-in from a device that is signed in. `GoalDecision.canDecide` says whether this reader may decide what Needs you shows; the Mac offers Undo only then. It is optional on the wire, so a 1.6.0 writer's `TopicView` still decodes: a reader takes an absent `canDecide` as true (Approve and Undo shown, as in 1.6.0), and the hub refuses a decision the reader may not make either way. A field a later minor adds is never required: `packages/cockpit-api/scripts/compat.ts` fails when a 1.x reader's schema requires a response field that an older 1.x writer's schema did not. The stand-in's test controls: `POST` and `DELETE /__hold`, and in auth mode `POST /__auth/link-approve`.
 
+In 1.16.0 only `DecisionView.contextKind` set to `markdown` allows formatting Context. Display `screen`, missing and unfamiliar kinds literally. Filed sections such as Details use Markdown independently.
+
+Contract 1.16.0 adds `DecisionView.sections` after Context. Each has a title and Markdown text. A 1.15.0 decision reads with an empty list.
+
+The same version adds optional `DecisionView.blocks`. Examples, Today and After pairs and copy text are literal. A missing list is empty. The Mac app shows a muted upgrade notice in place of each unfamiliar block or side. The other side stays visible.
+
+Contract 1.17.0 lets an example or either side of a comparison carry a picture. The decision names the picture and its dimensions. Only an authorized reader of that version can fetch its PNG or JPEG with GET or HEAD.
+
 Contract 1.15.0 is additive over 1.14.0. `DecisionView.options` lists every answer a decision can be given by choosing it (`key`, `label`, `recommended`), the recommended one first, and the command `decision.choose` sends one of them. `DecisionView.canUndo` says whether the answer given can still be taken back with `decision.undo`: it is on its way or delivered, and the asker has not acted on it. Both fields are optional on the wire, so a 1.14.0 `DecisionView` still decodes, with no options and nothing to take back. A comment on an open decision reaches the asker as a question, not as an answer, and stays with the decision when it is restated.
 
 Open the mockups in any browser. Each is one self-contained file:

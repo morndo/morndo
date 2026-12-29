@@ -26,7 +26,7 @@ export function matchRoute(path: string) {
 }
 
 export function definitionFor(operation: Operation): string | undefined {
-  return operation.responses["200"]?.content["application/json"]?.schema.$ref.split("/").at(-1);
+  return operation.responses["200"]?.content?.["application/json"]?.schema.$ref.split("/").at(-1);
 }
 
 const problems = {

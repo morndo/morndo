@@ -148,6 +148,19 @@ pub struct DecisionQueueView {
     pub total: i64,
 }
 
+/// How to display the question. An unrecognized or missing format must preserve every character.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(extend("$comment" = "cockpit-reader:enum"))]
+pub enum DecisionContextKind {
+    Markdown,
+    #[default]
+    Screen,
+    #[serde(other)]
+    #[schemars(skip)]
+    Unknown,
+}
+
 /// The evidence, consequences and next steps for a decision.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -198,6 +211,15 @@ pub struct DecisionView {
     pub provenance: Present<Provenance>,
     /// Context for this record.
     pub context: Present<String>,
+    /// Interpret context only when this is markdown. Otherwise show it literally. Added in 1.16.0.
+    #[serde(default)]
+    pub context_kind: DecisionContextKind,
+    /// The filed case after Context, in reading order. Empty on older hubs. Added in 1.16.0.
+    #[serde(default)]
+    pub sections: Vec<DecisionSection>,
+    /// Literal examples, in filing order, directly after Context. Added in 1.16.0.
+    #[serde(default)]
+    pub blocks: Vec<DecisionBlock>,
     /// Numbers for this record.
     pub numbers: Vec<Stat>,
     /// Proof for this record.
@@ -224,6 +246,93 @@ pub struct DecisionView {
     /// has not acted on it. Added in 1.15.0.
     #[serde(default)]
     pub can_undo: bool,
+}
+
+/// A literal part of the decision case. Added in 1.16.0.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+#[schemars(extend("$comment" = "cockpit-reader:tag:kind"))]
+pub enum DecisionBlock {
+    /// An example shown as written.
+    Example {
+        /// Optional heading for this block.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        /// Selectable plain text.
+        text: String,
+    },
+    /// A passage to paste elsewhere.
+    Copy {
+        /// Optional heading for this block.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        /// The exact words put on the pasteboard.
+        text: String,
+    },
+    /// One change, in reading order.
+    Comparison {
+        /// Optional heading for this block.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        /// The current words.
+        today: DecisionSide,
+        /// The proposed words.
+        after: DecisionSide,
+    },
+    /// One still image. Fetch its bytes inside this decision. Added in 1.17.0.
+    Picture {
+        /// The opaque picture id.
+        id: String,
+        /// Why the picture matters.
+        caption: String,
+        /// What the reader learns from it.
+        alt: String,
+        /// Original width in pixels.
+        width: u32,
+        /// Original height in pixels.
+        height: u32,
+    },
+    #[serde(other)]
+    #[schemars(skip)]
+    Unknown,
+}
+
+/// One side of a Today and After comparison. Added in 1.16.0.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+#[schemars(extend("$comment" = "cockpit-reader:tag:kind"))]
+pub enum DecisionSide {
+    /// A literal passage.
+    Text {
+        /// Plain text, with whitespace intact.
+        text: String,
+    },
+    /// One still image. Fetch its bytes inside this decision. Added in 1.17.0.
+    Picture {
+        /// The opaque picture id.
+        id: String,
+        /// Why the picture matters.
+        caption: String,
+        /// What the reader learns from it.
+        alt: String,
+        /// Original width in pixels.
+        width: u32,
+        /// Original height in pixels.
+        height: u32,
+    },
+    #[serde(other)]
+    #[schemars(skip)]
+    Unknown,
+}
+
+/// A numbered part of the case on the decision page. Added in 1.16.0.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DecisionSection {
+    /// Heading without its page number. Added in 1.16.0.
+    pub title: String,
+    /// Markdown for the reader, including lists and tables. Added in 1.16.0.
+    pub text: String,
 }
 
 /// One answer of a decision, chosen with `decision.choose`.

@@ -2,12 +2,28 @@
 // it. The hub lints a brief when it is filed (the domain's lintBrief), so this reads shape only, at no limits of its
 // own; a brief this app can't parse is null, never a half brief, and the card falls back to the plain fields. The
 // committed JSON Schema of this shape (schema/decision-brief.json) is what an engine files by tool call.
-import type { DecisionBrief } from "@morndo/domain";
+import { lintBrief, lintExamples, type DecisionBrief } from "@morndo/domain";
+import { redactKeyMaterial } from "./redact.ts";
 import * as z from "./z.ts";
 
 const text = () => z.string();                                           // hub → app: any length
 // zod's catch, named so it isn't taken for Promise.catch: a value this build doesn't know reads as the fallback.
 const orElse = z.catch;
+
+// The CLI, filing and dry runs must refuse any copy that would change on the way to the reader.
+export const lintExamplesForFiling = (draft: unknown) => lintExamples(draft, redactKeyMaterial);
+export const lintForFiling = (draft: unknown, now: number) => lintBrief(draft, now, redactKeyMaterial);
+
+const picture = z.object({ kind: z.literal("picture"), id: text(), caption: text(), alt: text(), width: z.number(), height: z.number() });
+const example = z.object({ kind: z.literal("example"), title: z.exactOptional(text()), text: text() });
+const copy = z.object({ kind: z.literal("copy"), title: z.exactOptional(text()), text: text() });
+const words = z.object({ kind: z.literal("text"), text: text() });
+const title = z.exactOptional(text());
+const side = z.discriminatedUnion("kind", [words, picture]);
+const block = z.discriminatedUnion("kind", [
+  example, copy, picture,
+  z.object({ kind: z.literal("comparison"), title, today: side, after: side }),
+]);
 
 export const DecisionBriefSchema = z.object({
   topic: text(),
@@ -27,6 +43,7 @@ export const DecisionBriefSchema = z.object({
   risk: z.object({ risk: text(), control: text() }),
   authorizes: z.object({ limits: z.array(text()), freshApproval: text(), reviewPoint: text() }),
   ifNoAnswer: z.nullable(text()),
+  blocks: z.exactOptional(z.array(block)),
   evidence: z.array(z.object({ label: text(), url: text() })),
   // A hub from before a part, or a value this build doesn't know: the safe reading.
   blocking: orElse(z.boolean(), false),
@@ -34,6 +51,15 @@ export const DecisionBriefSchema = z.object({
   task: orElse(z.nullable(text()), null),
   ref: orElse(z.nullable(text()), null),
 });
+
+// A filing names a local file. Only the hub can supply the id and dimensions.
+const file = z.object({ kind: z.literal("picture"), file: text(), caption: text(), alt: text() });
+const inputSide = z.discriminatedUnion("kind", [words, file]);
+const inputBlock = z.discriminatedUnion("kind", [
+  example, copy, file,
+  z.object({ kind: z.literal("comparison"), title, today: inputSide, after: inputSide }),
+]);
+export const DecisionDraftSchema = z.extend(DecisionBriefSchema, { blocks: z.exactOptional(z.array(inputBlock)) });
 
 // The decoded shape is the domain's own (checked at compile time): a decoded brief is used as it is.
 type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;

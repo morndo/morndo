@@ -53,6 +53,7 @@ export type CockpitHttp = {
   asks: () => readonly EscalationView[];
   /** The topics, lanes and history the reader may see, by the topic page's own rule. */
   briefFacts: (person: string, since: number) => BriefFacts;
+  decisionPicture: (id: string, picture: string) => { mime: string; bytes: Uint8Array } | null;
   decision: (id: string) => DecisionView | null;
   headers: Record<string, string>;
   /** The command pipeline (application/cockpit-commands.ts): the body as read, the caller, the Idempotency-Key. */
@@ -112,6 +113,18 @@ function serve(req: IncomingMessage, res: ServerResponse, path: string, http: Co
   if (reader.kind !== "owner" && (parts[0] === "comments" || (parts.length === 3 && parts[0] === "topics" && parts[2] === "access")
     || (parts.length === 1 && OWNER_VIEWS.has(parts[0] ?? "")))) {
     return refuse(res, http.headers, 403, "forbidden", "This is the owner's.");
+  }
+  if (parts.length === 4 && parts[0] === "decisions" && parts[2] === "pictures") {
+    if (method !== "GET" && method !== "HEAD") return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET or HEAD for a picture.");
+    const file = reader.kind === "owner" ? http.decisionPicture(parts[1]!, parts[3]!) : null;
+    if (!file) return refuse(res, http.headers, 404, "notFound", "No such decision picture.");
+    res.writeHead(200, {
+      ...http.headers, "cockpit-contract": COCKPIT_CONTRACT_VERSION,
+      "Content-Type": file.mime, "Content-Length": file.bytes.length, "X-Content-Type-Options": "nosniff",
+      "Cache-Control": "private, no-store", "Content-Security-Policy": "default-src 'none'; sandbox",
+    });
+    res.end(method === "HEAD" ? undefined : file.bytes);
+    return;
   }
   if (parts[0] === "comments" && parts.length <= 2) {
     if (method !== "GET" && method !== "HEAD") return refuse(res, http.headers, 405, "methodNotAllowed", "Use GET for comments.");

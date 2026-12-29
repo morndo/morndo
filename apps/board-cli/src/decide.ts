@@ -1,10 +1,12 @@
 // morndo-decide, the agents' way to file a decision brief (ADR-0023): a thin client of the hub's /api/agent/decisions
-// routes, plus `card`, `lint` and `template`, which need no hub: `lint` calls the same lintBrief the hub does, and
+// routes, plus `card`, `lint` and `template`, which need no hub: `lint` calls the same lintForFiling the hub does, and
 // `card` lints a short card and prints the lines to post. Pure of I/O: `run` takes the arguments, the environment,
 // a fetch, a file reader and a way to learn this lane's name.
 // Exit codes, as morndo-board: 0 done, 1 the hub (or the lint) refused, 2 usage, 3 the hub can't be reached.
-import { lintBrief, briefMarkdown, lintCard, cardText, type BriefProblem, type DecisionBrief } from "@morndo/domain";
-import { BRIEF_TEMPLATE, parseBriefMarkdown, CARD_TEMPLATE, parseCardMarkdown } from "@morndo/protocol";
+import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join, relative, resolve, sep } from "node:path";
+import { briefPictures, pictureName, pictureHeader, PICTURE_LIMIT, PICTURE_TOTAL, briefMarkdown, lintCard, cardText, type BriefProblem, type DecisionBrief, type PictureFile } from "@morndo/domain";
+import { lintExamplesForFiling, lintForFiling, BRIEF_TEMPLATE, parseBriefMarkdown, CARD_TEMPLATE, parseCardMarkdown } from "@morndo/protocol";
 import { parseArgs } from "./cli.ts";
 import { decidePromptFor } from "./prompt.ts";
 
@@ -27,7 +29,7 @@ export const HELP = `morndo-decide: a decision brief for the principal.
   card --template                         print the blank card
   new <file.md|-> [--json]                file it; prints the id and any warnings
   restate <id> <file.md|-> [--json]       the next version; answers to the old one are refused
-  show <id> [--json]                      the brief as filed, its status, and the answer once given
+  show <id> [--json] [--pictures <folder>]     the brief as filed, its status, and the answer once given
   list [--open] [--drafts] [--json]       your requests (the manager: --drafts adds the lanes' drafts)
   forward <id>                            manager: send a lane's draft to the principal
   decline <id> --why "…"                  manager: turn a lane's draft down
@@ -39,9 +41,54 @@ Environment: MORNDO_HUB (the hub's address), MORNDO_AGENT_TOKEN (from \`morndo a
 lane's name; without it, the tmux window's name). With none of them in the environment, the settings are read from
 ~/.config/morndo: agent-hub (the hub's address), agent-node (this machine's name), agent-lanes.token (the token the
 lanes share) and agent-manager.token (used only for the window named manager); an environment setting always wins.
+After Evidence add optional ## Examples with literal Example:, Today: and After:, or Copy: blocks.
+Use Picture: file | caption | alt alone or under Today: or After: in place of a fence.
+Crop to what matters. Remove names and secrets first because the hub cannot hide them in a picture.
+The caption says why it matters. The alt says what the reader learns from it.
 A worker's brief is a draft until the manager forwards it.
 \`[untap <id>]\` in the manager's conversation: the principal took the answer back. Do not act on it; the question is
 open again. A question he writes under a decision is answered with its \`[reply …]\` line, never by settling.`;
+
+function picturesOf(draft: unknown, path: string) {
+  const { blocks, problems } = lintExamplesForFiling(draft);
+  if (problems.length) throw new Refused(problems.map(problemLine).join("\n"));
+  if (blocks) return readPictures({ blocks }, path);
+}
+
+function readPictures(brief: Pick<DecisionBrief<PictureFile>, "blocks">, path: string) {
+  const pictures: Record<string, string> = Object.create(null);
+  let total = 0;
+  for (const picture of briefPictures(brief)) {
+    const index = brief.blocks!.findIndex(b =>
+      b === picture || (b.kind === "comparison" && (b.today === picture || b.after === picture)));
+    const where = "blocks[" + index + "]";
+    let bytes: Buffer;
+    try {
+      const root = path === "-" ? realpathSync(".") : dirname(realpathSync(path));
+      const file = realpathSync(resolve(root, picture.file));
+      const local = relative(root, file);
+      if (local === ".." || local.startsWith(".." + sep) || !statSync(file).isFile()) throw new Error();
+      const fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+      try {
+        const info = fstatSync(fd);
+        if (!info.isFile()) throw new Error();
+        bytes = Buffer.alloc(Math.min(info.size, PICTURE_LIMIT + 1));
+        let offset = 0;
+        while (offset < bytes.length) {
+          const n = readSync(fd, bytes, offset, bytes.length - offset, null);
+          if (!n) throw new Error();
+          offset += n;
+        }
+      } finally { closeSync(fd); }
+    } catch { throw new Refused(where + ": give a readable regular file inside the brief folder"); }
+    try { pictureHeader(bytes); }
+    catch (e) { throw new Refused(where + ": " + (e as Error).message); }
+    total += bytes.length;
+    if (total > PICTURE_TOTAL) throw new Refused(where + ": keep pictures within 8 MiB together");
+    pictures[picture.file] = bytes.toString("base64");
+  }
+  return Object.keys(pictures).length ? pictures : undefined;
+}
 
 const ID = /^[A-Za-z0-9_-]{1,32}$/;
 
@@ -75,6 +122,7 @@ class Unreachable extends Error { constructor(message: string) { super(message);
 
 type Answer = { kind: "option"; key: string; label: string } | { kind: "words" } | null;
 type Summary = {
+  picturesRemoved?: boolean;
   id: string; version: number; topic: string; headline: string; status: string;
   answer: Answer; draftedBy: string | null; asker: { kind: string; name: string }; resolution: string | null;
 };
@@ -117,10 +165,11 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
       if (!path) throw new Usage("usage: morndo-decide lint <file.md|->");
       const raw = await io.read(path);
       const parsed = flags.json === true ? { draft: JSON.parse(raw) as unknown, problems: [] as BriefProblem[] } : parseBriefMarkdown(raw, io.timeZone ?? "UTC");
-      const lint = lintBrief(parsed.draft, (io.now ?? Date.now)());
+      const lint = lintForFiling(parsed.draft, (io.now ?? Date.now)());
       const errors = [...parsed.problems.filter(p => p.level === "error"), ...lint.problems.filter(p => p.level === "error")];
       const warnings = errors.length ? [] : lint.problems.filter(p => p.level === "warning");
       for (const p of [...errors, ...warnings]) io.err(problemLine(p));
+      if (!errors.length && lint.brief) readPictures(lint.brief, path);
       return errors.length ? 1 : 0;
     }
     if (cmd === "card") {
@@ -142,14 +191,19 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
     const token = env.MORNDO_AGENT_TOKEN ?? "";
     if (!hub || !token) throw new Usage("set MORNDO_HUB (the hub's address) and MORNDO_AGENT_TOKEN (from `morndo agent-token new`)");
     const lane = env.MORNDO_LANE?.trim() || (await io.lane());
-    const call = async (method: "GET" | "POST" | "PUT", path: string, body?: { json?: unknown; markdown?: string }): Promise<{ status: number; data: Record<string, unknown> }> => {
+    const call = async (method: "GET" | "POST" | "PUT", path: string, body?: { json?: unknown; markdown?: string; pictures?: Record<string, string> }): Promise<{ status: number; data: Record<string, unknown> }> => {
       let res: Response;
       const headers: Record<string, string> = { authorization: `Bearer ${token}`, ...(lane ? { "x-morndo-lane": lane } : {}) };
       let payload: string | undefined;
-      if (body?.markdown !== undefined) { headers["content-type"] = "text/markdown"; payload = body.markdown; }
+      if (body?.pictures) {
+        headers["content-type"] = "application/vnd.morndo.brief+json";
+        const { pictures, ...brief } = body;
+        payload = JSON.stringify({ brief, pictures });
+      } else if (body?.markdown !== undefined) { headers["content-type"] = "text/markdown"; payload = body.markdown; }
       else if (body?.json !== undefined) { headers["content-type"] = "application/json"; payload = JSON.stringify(body.json); }
       try { res = await io.fetch(`${hub}${path}`, { method, headers, ...(payload === undefined ? {} : { body: payload }) }); }
       catch (e) { throw new Unreachable(`can't reach the hub at ${hub}: ${(e as Error).message}`); }
+      if (res.status === 415 && body?.pictures) throw new Refused("This hub cannot take pictures yet. Update it, or file the decision without them.");
       const type = res.headers.get("content-type") ?? "";
       if (type.startsWith("text/markdown")) return { status: res.status, data: { text: await res.text() } };
       let data: unknown;
@@ -171,10 +225,15 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
       if (!path) throw new Usage("which file? give a path, or - for stdin");
       const raw = await io.read(path);
       if (flags.json === true) {
-        try { return { json: JSON.parse(raw) as unknown }; }
-        catch { throw new Usage("the file is not JSON"); }
+        const json: unknown = JSON.parse(raw);
+        const pictures = picturesOf(json, path);
+        return pictures ? { json, pictures } : { json };
       }
-      return { markdown: raw };
+      const parsed = parseBriefMarkdown(raw, io.timeZone ?? "UTC");
+      const errors = parsed.problems.filter(p => p.level === "error" && p.where.startsWith("blocks"));
+      if (errors.length) throw new Refused(errors.map(problemLine).join("\n"));
+      const pictures = picturesOf(parsed.draft, path);
+      return pictures ? { markdown: raw, pictures } : { markdown: raw };
     };
     const warn = (data: Record<string, unknown>) => {
       if (!Array.isArray(data.warnings)) return;
@@ -188,6 +247,7 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
       io.out(request.headline);
       if (request.resolution) io.out(`  ${request.resolution}`);
       if (request.brief) { io.out(""); io.out(briefMarkdown(request.brief)); }
+      if (request.picturesRemoved) io.out("picture no longer stored");
       io.out("");
       io.out(`Answer: ${answerText(request.answer)}`);
     };
@@ -213,7 +273,30 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
       case "show": {
         const { status, data } = await call("GET", `/api/agent/decisions/${idOf(rest[0])}`);
         if (status !== 200) refused(data);
-        showText(data.request as Summary & { brief: DecisionBrief });
+        const request = data.request as Summary & { brief: DecisionBrief };
+        if (flags.pictures === true || flags.pictures === "") throw new Usage("give an existing folder after --pictures");
+        const folder = text("pictures");
+        if (folder) {
+          if (request.picturesRemoved) throw new Refused("picture no longer stored");
+          try {
+            if (!statSync(folder).isDirectory()) throw new Error();
+          } catch { throw new Refused("choose an existing folder for --pictures"); }
+          for (const [index, picture] of briefPictures(request.brief).entries()) {
+            const name = pictureName(index + 1, picture);
+            const url = hub + "/api/agent/decisions/" + request.id + "/pictures/" + (index + 1);
+            const headers = { authorization: "Bearer " + token, ...(lane ? { "x-morndo-lane": lane } : {}) };
+            let response: Response;
+            try { response = await io.fetch(url, { headers }); }
+            catch { throw new Unreachable("cannot download " + name); }
+            if (!response.ok || response.headers.get("x-picture-id") !== picture.id) throw new Refused("cannot read " + name);
+            let bytes: Buffer;
+            try { bytes = Buffer.from(await response.arrayBuffer()); }
+            catch { throw new Unreachable("download interrupted for " + name); }
+            try { writeFileSync(join(folder, name), bytes, { flag: "wx", mode: 0o600 }); }
+            catch { throw new Refused("choose an existing folder without " + name); }
+          }
+        }
+        showText(request);
         return 0;
       }
       case "list": {
@@ -260,7 +343,7 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
     }
   } catch (e) {
     if (e instanceof Usage) { io.err(e.message); return 2; }
-    if (e instanceof Refused) { io.err(e.message.startsWith("error ") || e.message.startsWith("warning ") ? e.message : `refused: ${e.message}`); return 1; }
+    if (e instanceof Refused) { io.err(e.message.startsWith("This hub ") || e.message.startsWith("error ") || e.message.startsWith("warning ") ? e.message : `refused: ${e.message}`); return 1; }
     if (e instanceof Unreachable) { io.err(e.message); return 3; }
     if (e instanceof SyntaxError) { io.err("the file is not JSON"); return 2; }
     throw e;

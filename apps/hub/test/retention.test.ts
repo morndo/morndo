@@ -67,14 +67,14 @@ describe("pruning", () => {
     expect(store.endpoint("e1")?.pairedWith).toBe("t-old-redeemed");
   });
   it("uses the limits the brief sets, and a day past their life for Link requests", () => {
-    expect(RETENTION).toEqual({ tokensMs: 30 * DAY, sessionsMs: 90 * DAY, linksMs: DAY, everyMs: DAY });
+    expect(RETENTION).toEqual({ picturesMs: 30 * DAY, tokensMs: 30 * DAY, sessionsMs: 90 * DAY, linksMs: DAY, everyMs: DAY });
   });
 });
 
 describe("a prune that fails (review L1)", () => {
   it("is reported, never thrown: the hub keeps running and tries again next time", () => {
     vi.useFakeTimers();
-    const broken = { pruneTokens: () => { throw new Error("SQLITE_BUSY: database is locked"); }, pruneSessions: () => 0 } as unknown as Store;
+    const broken = { pruneBriefPictures: () => 0, pruneTokens: () => { throw new Error("SQLITE_BUSY: database is locked"); }, pruneSessions: () => 0 } as unknown as Store;
     const failures: unknown[] = [];
     const stop = startRetention(broken, () => NOW, () => {}, e => failures.push(e));
     expect(failures).toHaveLength(1);

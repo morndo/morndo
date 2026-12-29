@@ -716,6 +716,26 @@ export const MIGRATIONS: readonly Migration[] = [
       );
     `),
   },
+  {
+    // Each byte value is sealed under its own row id. Only a forward can change its brief id.
+    version: 48,
+    name: "decision brief pictures",
+    compat: "additive",
+    up: db => db.exec(`
+      CREATE TABLE IF NOT EXISTS brief_pictures (
+        id TEXT PRIMARY KEY NOT NULL,
+        brief_id TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        position INTEGER NOT NULL,
+        mime TEXT NOT NULL,
+        width INTEGER NOT NULL,
+        height INTEGER NOT NULL,
+        bytes BLOB NOT NULL,
+        size INTEGER NOT NULL,
+        UNIQUE (brief_id, version, position)
+      );
+    `),
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

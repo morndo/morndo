@@ -104,6 +104,12 @@ pub const ROUTES: &[Route] = &[
     read!("/topics/{id}/status", TopicStatusView, id("TopicId")),
     read!("/decisions", DecisionQueueView),
     read!("/decisions/{id}", DecisionView, id("DecisionId")),
+    read!(
+        "/decisions/{id}/pictures/{picture}",
+        DecisionView,
+        id("DecisionId"),
+        parameter("picture", "path", json!({"type": "string"}))
+    ),
     read!("/topics/{id}", TopicView, id("TopicId")),
     read!("/topics/{id}/access", AccessView, id("TopicId")),
     Route {
@@ -287,6 +293,12 @@ pub fn openapi_paths() -> Value {
                 "content": {"application/octet-stream": {}},
                 "headers": response_headers(false)
             });
+        } else if route.path == "/decisions/{id}/pictures/{picture}" {
+            responses["200"] = json!({
+                "description": "Decision picture",
+                "content": {"image/png": {}, "image/jpeg": {}},
+                "headers": response_headers(false)
+            });
         } else if route.path == "/brief/artwork/{index}/{variant}" {
             responses["200"] = json!({
                 "description": "Brief artwork image",
@@ -349,7 +361,18 @@ pub fn openapi_paths() -> Value {
                 "content": {"application/json": {"schema": reference(schema)}}
             });
         }
-        paths[format!("{BASE}{}", route.path)] = json!({ route.method: operation });
+        let mut methods = json!({ route.method: operation });
+        if route.path == "/decisions/{id}/pictures/{picture}" {
+            methods["head"] = methods["get"].clone();
+            for response in methods["head"]["responses"]
+                .as_object_mut()
+                .unwrap()
+                .values_mut()
+            {
+                response.as_object_mut().unwrap().remove("content");
+            }
+        }
+        paths[format!("{BASE}{}", route.path)] = methods;
     }
     paths
 }

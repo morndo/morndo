@@ -232,9 +232,24 @@ struct DecisionPage: View {
         case .context:
             VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
                 SectionLabel(number: number, title: "Context")
-                Prose(text: view.context ?? "").frame(maxWidth: Tokens.Size.wRead, alignment: .leading)
+                DecisionContext(view)
             }
             .landmark("decision.section.context", label: "Context")
+        case .examples:
+            VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
+                SectionLabel(number: number, title: "Examples")
+                DecisionExamples(blocks: decision.examples, hub: model.hub, decision: view.id)
+                    .id(view.id)
+            }
+            .landmark("decision.examples", label: "Examples")
+        case .filed(let index):
+            if let part = view.sections?[index] {
+                VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
+                    SectionLabel(number: number, title: part.title)
+                    DecisionMarkdown(text: part.text)
+                }
+                .landmark("decision.section.\(number)", label: part.title)
+            }
         case .proof:
             if let proof = view.proof {
                 VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
@@ -296,6 +311,153 @@ struct DecisionPage: View {
             }
             .landmark("decision.section.nextSteps", label: "Next steps")
         }
+    }
+}
+
+private extension Cockpit.DecisionSide {
+    var pictureCount: Int {
+        if case .picture = self { return 1 }
+        return 0
+    }
+}
+
+struct DecisionExamples: View {
+    let blocks: [Cockpit.DecisionBlock]
+    let hub: any Hub
+    let decision: Cockpit.DecisionId
+    private static let gap = Tokens.Space.sp4
+    @State private var width: CGFloat = 0
+
+    static let notice = "This part needs a newer version of Morndo."
+
+    enum Side: Equatable {
+        case words(String)
+        case notice
+    }
+
+    static func side(_ value: Cockpit.DecisionSide) -> Side {
+        switch value {
+        case .text(let text): .words(text.text)
+        // A picture draws itself and does not come here.
+        case .picture, .unknown: .notice
+        }
+    }
+
+    static func sideBySide(width: CGFloat) -> Bool { width >= 2 * 280 + gap }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Self.gap) {
+            ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
+                switch block {
+                case .example(let example):
+                    words(.words(example.text), title: example.title)
+                        .landmark("decision.example.\(index)", label: example.title ?? "Example")
+                case .copy(let copy):
+                    CodeBlock(language: nil, text: copy.text, title: copy.title, literal: true)
+                        .landmark("decision.example.\(index)", label: copy.title ?? "Text to copy")
+                case .picture(let item):
+                    DecisionPicture(item, label: nil, number: number(before: index), hub: hub, decision: decision)
+                case .comparison(let pair):
+                    let first = number(before: index)
+                    VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
+                        if let title = pair.title { heading(title) }
+                        let layout = Self.sideBySide(width: width)
+                            ? AnyLayout(HStackLayout(alignment: .top, spacing: Self.gap))
+                            : AnyLayout(VStackLayout(alignment: .leading, spacing: Self.gap))
+                        let column: CGFloat? = Self.sideBySide(width: width) ? (width - Self.gap) / 2 : nil
+                        layout {
+                            side(pair.today, label: "Today", number: first).frame(width: column)
+                            side(pair.after, label: "After", number: first + pair.today.pictureCount).frame(width: column)
+                        }
+                    }
+                    .landmark("decision.example.\(index)", label: pair.title ?? "Today and After")
+                case .unknown:
+                    unavailable
+                        .landmark("decision.example.\(index)", label: Self.notice)
+                }
+            }
+        }
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .textSelection(.enabled)
+    }
+
+    private func number(before index: Int) -> Int {
+        blocks.prefix(index).reduce(1) { count, block in
+            switch block {
+            case .picture: count + 1
+            case .comparison(let pair): count + pair.today.pictureCount + pair.after.pictureCount
+            default: count
+            }
+        }
+    }
+
+    @ViewBuilder private func side(_ part: Cockpit.DecisionSide, label: String, number: Int) -> some View {
+        if case .picture(let item) = part {
+            DecisionPicture(item, label: label, number: number, hub: hub, decision: decision)
+        } else {
+            words(Self.side(part), title: label)
+        }
+    }
+
+    private func heading(_ title: String) -> some View {
+        Text(verbatim: title).style(Styles.itemTitle)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private var unavailable: some View {
+        Text(verbatim: Self.notice).style(Styles.meta)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func words(_ content: Side, title: String?) -> some View {
+        VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
+            if let title { heading(title) }
+            switch content {
+            case .words(let text):
+                Text(verbatim: text).style(Styles.prose)
+                    .lineBox(size: Tokens.FontSize.fsLg, multiple: Tokens.LineHeight.lhRead)
+                    .fixedSize(horizontal: false, vertical: true)
+            case .notice:
+                unavailable
+            }
+        }
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        .padding(Tokens.Space.sp4)
+        .background(BoxGround())
+        .accessibilityElement(children: .contain)
+    }
+}
+
+/// A screen can contain commands. Only an explicit markdown tag permits interpreting their punctuation.
+enum DecisionContext: View, Equatable {
+    case screen(String)
+    case markdown(String)
+
+    init(_ view: Cockpit.DecisionView) {
+        let words = view.context ?? ""
+        self = view.contextKind == .markdown ? .markdown(words) : .screen(words)
+    }
+
+    var body: some View {
+        switch self {
+        case .screen(let words):
+            Prose(text: words).frame(maxWidth: Tokens.Size.wRead, alignment: .leading)
+        case .markdown(let words):
+            DecisionMarkdown(text: words)
+        }
+    }
+}
+
+struct DecisionMarkdown: View {
+    let text: String
+
+    static func allows(_ url: URL) -> Bool {
+        url.scheme?.lowercased() == "https" && url.host != nil
+    }
+
+    var body: some View {
+        LaneMarkdown(source: text, readingWidth: Tokens.Size.wRead, allowsLink: Self.allows)
     }
 }
 
