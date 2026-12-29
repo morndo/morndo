@@ -1858,7 +1858,7 @@ export function startHttp(p: {
     const lane = namedManager();
     return lane && !parseSessionLaneId(lane.id) ? lane.id : null;
   };
-  const readManagerThread = async (id: ManagerThread, cursor: string | null, limit: number | null) => {
+  const readManagerThread = async (id: ManagerThread, cursor: string | null, limit: number | null): Promise<ReturnType<ManagerChat["view"]> | null> => {
     const manager = namedManager();
     const worker = windowManager();
     const session = worker ? observation.session(worker)?.sessionId ?? null : null;
@@ -1871,8 +1871,11 @@ export function startHttp(p: {
       return managerChat.view(id, [], sub, null, !manager || !!sessionManager, count);
     }
     const encode = (before: string | undefined) => before ? Buffer.from(JSON.stringify([worker, session, before])).toString("base64url") : null;
-    let page = observation.managerTail(worker);
-    if (cursor !== null) {
+    let page: Awaited<ReturnType<ObservationService["managerTail"]>>;
+    if (cursor === null) {
+      page = await observation.managerTail(worker, MANAGER_PAGE_ENTRIES, MANAGER_PAGE_MESSAGES, managerMessageCount);
+      if (observation.session(worker)?.sessionId !== session) return readManagerThread(id, null, limit);
+    } else {
       try {
         const decoded: unknown = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));
         if (!Array.isArray(decoded) || decoded.length !== 3 || decoded[0] !== worker || decoded[1] !== session || typeof decoded[2] !== "string") return null;
@@ -1886,7 +1889,7 @@ export function startHttp(p: {
     const emptyAnchor = page.before;
     let earlierBudget = MANAGER_PAGE_ENTRIES - entries.length;
     let words = entries.reduce((sum, entry) => sum + managerMessageCount(entry), 0);
-    while (!done && words <= count && earlierBudget > 0) {
+    while (cursor !== null && !done && words <= count && earlierBudget > 0) {
       const before = entries[0]?.id ?? emptyAnchor;
       if (!before) break;
       const older = await observation.older(worker, before, earlierBudget);

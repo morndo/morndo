@@ -272,7 +272,7 @@ const merge = (into: Parsed, p: Parsed) => { into.entries.push(...p.entries); in
 // MAX_LINE_BYTES (`shown`: it becomes a message too large to show). `latest`: the latest time among the lines read so
 // far (parseLine's `notBefore`).
 export type TranscriptCursor = {
-  offset: number; pending: Set<string>; skippedHeadAt?: number; machineTags?: ReadonlySet<string>; sends?: Map<string, (string | null)[]>; latest?: number;
+  offset: number; pending: Set<string>; skippedHeadAt?: number; generation?: number; machineTags?: ReadonlySet<string>; sends?: Map<string, (string | null)[]>; latest?: number;
   carry?: Uint8Array[]; skip?: { from: number; shown: boolean };
 };
 
@@ -322,7 +322,16 @@ async function followSteps(src: TranscriptBytes, cursor: TranscriptCursor, agent
   const out: Parsed = { entries: [], title: null, files: [] };
   const size = await src.size();
   if (size === null) throw gone();
-  if (size < cursor.offset) { cursor.offset = 0; delete cursor.skippedHeadAt; cursor.latest = 0; delete cursor.carry; delete cursor.skip; }   // truncated or replaced
+  if (size < cursor.offset) {
+    cursor.offset = 0;
+    cursor.generation = (cursor.generation ?? 0) + 1;
+    delete cursor.skippedHeadAt;
+    cursor.latest = 0;
+    cursor.pending.clear();
+    cursor.sends?.clear();
+    delete cursor.carry;
+    delete cursor.skip;
+  }
   if (cursor.offset === 0 && size > tail) { cursor.offset = size - tail; cursor.skippedHeadAt = cursor.offset; cursor.skip = { from: cursor.offset, shown: false }; }
   for (let got = 0; cursor.offset < size && got < budget;) {
     const r = await src.read(cursor.offset, Math.min(chunk, budget - got));
@@ -348,7 +357,7 @@ export async function followTranscript(src: TranscriptBytes, cursor: TranscriptC
   try {
     return await followSteps(src, cursor, agent, o);
   } catch (e) {
-    delete cursor.skippedHeadAt; delete cursor.sends; delete cursor.latest; delete cursor.carry; delete cursor.skip;
+    delete cursor.generation; delete cursor.skippedHeadAt; delete cursor.sends; delete cursor.latest; delete cursor.carry; delete cursor.skip;
     Object.assign(cursor, before);
     throw e;
   }

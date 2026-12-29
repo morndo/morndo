@@ -15,7 +15,20 @@ import { SourceUnavailable, type LaneReport, type LaneStatuses, type NodeStates,
 // How many of one node's transcripts are asked at once: each is a round trip to the node through the fleet.
 const FOLLOW_PARALLEL = 4;
 
-type Followed = { sessionId: string; cursor: TranscriptCursor; conversation: Conversation; title: string | null; evicted?: boolean };
+type Followed = {
+  sessionId: string; cursor: TranscriptCursor; conversation: Conversation; title: string | null;
+  evicted?: boolean; managerPage?: ManagerPage;
+};
+type ManagerTail = OlderResult & { before?: string };
+type ManagerPage = ManagerTail & { limit: number; inFlight: Promise<void> | null; retryAt: number };
+const MANAGER_BACKFILL_RETRY_MS = 30_000;
+
+function joinManagerPage(older: readonly Message[], newer: readonly Message[], limit: number) {
+  const unique = new Map(older.map(message => [message.id, message]));
+  for (const message of newer) unique.set(message.id, message);
+  const ordered = [...unique.values()].sort((a, b) => a.at - b.at);
+  return { messages: ordered.slice(-limit), evicted: ordered.length > limit };
+}
 
 // What one node's round brought: its screens, the messages its transcripts added (with the follow they went into, so a
 // follow rebuilt meanwhile doesn't take another's), and the follows that are new this round.
@@ -114,14 +127,43 @@ export class ObservationService {
   get completeLook(): boolean { return this.#completeLook; }
 
   history(id: string, n = 150): Message[] { return this.#followed.get(id)?.conversation.latest(n) ?? []; }
-  managerTail(id: string): OlderResult & { before?: string } {
+  // The newest Manager page shares one bounded tail across its two threads and all readers. A follow owns the
+  // tail so moving to another session or rebuilding the transcript drops the backfill and its retry deadline.
+  async managerTail(id: string, limit: number, words: number, weight: (entry: Message) => number): Promise<ManagerTail> {
     const follow = this.#followed.get(id);
-    const start = follow?.cursor.skippedHeadAt;
-    return {
-      messages: follow?.conversation.latest() ?? [], done: start === undefined && !follow?.evicted,
+    if (!follow) return { messages: [], done: true };
+    const start = follow.cursor.skippedHeadAt;
+    const tail = follow.managerPage ??= {
+      messages: follow.conversation.latest(), done: start === undefined && !follow.evicted,
       ...(start === undefined ? {} : { before: `too-large-${start}` }),
+      limit, inFlight: null, retryAt: 0,
     };
+    if (!tail.inFlight && !tail.done && tail.messages.length < limit && this.#now() >= tail.retryAt
+        && tail.messages.reduce((total, entry) => total + weight(entry), 0) <= words) {
+      tail.inFlight = this.#fillManagerTail(id, follow, tail, words, weight).finally(() => { tail.inFlight = null; });
+    }
+    await tail.inFlight;
+    if (this.#followed.get(id) !== follow || follow.managerPage !== tail) return this.managerTail(id, limit, words, weight);
+    return tail;
   }
+
+  async #fillManagerTail(id: string, follow: Followed, tail: ManagerPage, words: number, weight: (entry: Message) => number) {
+    while (!tail.done && tail.messages.length < tail.limit
+      && tail.messages.reduce((total, entry) => total + weight(entry), 0) <= words) {
+      const before = tail.messages[0]?.id ?? tail.before;
+      if (!before) return;
+      const older = await this.older(id, before, tail.limit - tail.messages.length);
+      if (this.#followed.get(id) !== follow || follow.managerPage !== tail) return;
+      if (older.missing || (!older.done && !older.messages.length)) {
+        tail.retryAt = this.#now() + MANAGER_BACKFILL_RETRY_MS;
+        return;
+      }
+      const merged = joinManagerPage(older.messages, tail.messages, tail.limit);
+      tail.messages = merged.messages;
+      tail.done = older.done && !merged.evicted;
+    }
+  }
+
   // A session lane is not transcript-followed: the board reads its open actions from the session lanes themselves.
   openQuestions(id: string): Message[] { return this.#followed.get(id)?.conversation.openQuestionMessages() ?? []; }
   sessionOf(id: string): SessionLaneListing | null { return this.#sessionMeta.get(id) ?? null; }
@@ -380,12 +422,28 @@ export class ObservationService {
       rebuilt = true;                              // its first read is the whole tail again, never new messages (O5)
     }
     try {
+      const initial = f.cursor.offset === 0;
+      const generation = f.cursor.generation;
       const parsed = await followTranscript(this.#bytes(transcripts, f.sessionId), f.cursor, name);
+      if (generation !== f.cursor.generation) {
+        f.conversation = new Conversation();
+        f.title = null;
+        delete f.evicted;
+        delete f.managerPage;
+        rebuilt = true;
+      }
       if (parsed.title) f.title = parsed.title;
       void this.#attachCopies(id, parsed.entries, parsed.files);      // in the background: the round doesn't wait
       const before = f.conversation.latest().length;
       const fresh = f.conversation.add(parsed.entries);
       if (before + fresh.length > f.conversation.latest().length) f.evicted = true;
+      if (f.managerPage) {
+        const tail = f.managerPage;
+        const joined = joinManagerPage(tail.messages, fresh, tail.limit);
+        tail.messages = joined.messages;
+        if (joined.evicted || (initial && f.cursor.skippedHeadAt !== undefined)) tail.done = false;
+        if (initial && f.cursor.skippedHeadAt !== undefined) tail.before = `too-large-${f.cursor.skippedHeadAt}`;
+      }
       return fresh.length ? { rebuilt, added: { follow: f, messages: fresh } } : { rebuilt };
     } catch (e) {
       // Can't be read now (SourceUnavailable: its node offline, the fleet slow): the follow keeps its place and its
