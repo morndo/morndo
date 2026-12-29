@@ -4079,6 +4079,15 @@
           }
         ]
       },
+      "DecisionContextKind": {
+        "$comment": "cockpit-reader:enum",
+        "description": "How to display the question. An unrecognized or missing format must preserve every character.",
+        "enum": [
+          "markdown",
+          "screen"
+        ],
+        "type": "string"
+      },
       "DecisionId": {
         "description": "Identifier of a decision.",
         "pattern": "^[a-z0-9][a-z0-9-]{0,199}$",
@@ -4358,6 +4367,11 @@
               }
             ],
             "description": "Context for this record."
+          },
+          "contextKind": {
+            "$ref": "#/components/schemas/DecisionContextKind",
+            "default": "screen",
+            "description": "Interpret context only when this is markdown. Otherwise show it literally. Added in 1.16.0."
           },
           "contextLine": {
             "description": "Context line for this record.",

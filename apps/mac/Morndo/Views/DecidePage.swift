@@ -232,11 +232,7 @@ struct DecisionPage: View {
         case .context:
             VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
                 SectionLabel(number: number, title: "Context")
-                if view.sections == nil {
-                    Prose(text: view.context ?? "").frame(maxWidth: Tokens.Size.wRead, alignment: .leading)
-                } else {
-                    DecisionMarkdown(text: view.context ?? "")
-                }
+                DecisionContext(view)
             }
             .landmark("decision.section.context", label: "Context")
         case .examples:
@@ -374,6 +370,26 @@ struct DecisionExamples: View {
         .padding(Tokens.Space.sp4)
         .background(BoxGround())
         .accessibilityElement(children: .contain)
+    }
+}
+
+/// A screen can contain commands. Only an explicit markdown tag permits interpreting their punctuation.
+enum DecisionContext: View, Equatable {
+    case screen(String)
+    case markdown(String)
+
+    init(_ view: Cockpit.DecisionView) {
+        let words = view.context ?? ""
+        self = view.contextKind == .markdown ? .markdown(words) : .screen(words)
+    }
+
+    var body: some View {
+        switch self {
+        case .screen(let words):
+            Prose(text: words).frame(maxWidth: Tokens.Size.wRead, alignment: .leading)
+        case .markdown(let words):
+            DecisionMarkdown(text: words)
+        }
     }
 }
 

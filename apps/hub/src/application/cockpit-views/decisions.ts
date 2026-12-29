@@ -103,7 +103,8 @@ function decisionView(asks: readonly EscalationView[], id: string, answered: Esc
     ...card, ...detail, shortTitle: card.title, state: decisionState(ask),
     canDecide: card.canDecide && ask.decision === null, doneNote: answerNote(ask),
     position: { index: index + 1, of: open.length, open: open.length },
-    ...body, blocks: ask.brief?.blocks ?? [], cardContext: ask.summary ?? ask.context ?? "",
+    ...body, contextKind: ask.brief ? "markdown" : ask.contextKind,
+    blocks: ask.brief?.blocks ?? [], cardContext: ask.summary ?? ask.context ?? "",
     contextLine: `${card.topicName} · ${due}`,
     // The cockpit shows no notice of its own: this one goes where the decision's bar is read.
     ifNoAnswer: ask.notice === TAKE_BACK_NOT_TOLD ? [ask.notice, ask.ifNoAnswer].filter(Boolean).join(" ") : ask.ifNoAnswer,

@@ -13,6 +13,7 @@
   "laneId": "sequence-b",
   "approveLabel": "Approve",
   "provenance": null,
+  "contextKind": "markdown",
   "context": "The pilot of 30 emails got 6 replies and 2 meetings. Sending stays at 60 a day.",
   "blocks": [],
   "sections": [],

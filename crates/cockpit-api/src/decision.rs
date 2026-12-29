@@ -148,6 +148,19 @@ pub struct DecisionQueueView {
     pub total: i64,
 }
 
+/// How to display the question. An unrecognized or missing format must preserve every character.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(extend("$comment" = "cockpit-reader:enum"))]
+pub enum DecisionContextKind {
+    Markdown,
+    #[default]
+    Screen,
+    #[serde(other)]
+    #[schemars(skip)]
+    Unknown,
+}
+
 /// The evidence, consequences and next steps for a decision.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -198,6 +211,9 @@ pub struct DecisionView {
     pub provenance: Present<Provenance>,
     /// Context for this record.
     pub context: Present<String>,
+    /// Interpret context only when this is markdown. Otherwise show it literally. Added in 1.16.0.
+    #[serde(default)]
+    pub context_kind: DecisionContextKind,
     /// The filed case after Context, in reading order. Empty on older hubs. Added in 1.16.0.
     #[serde(default)]
     pub sections: Vec<DecisionSection>,

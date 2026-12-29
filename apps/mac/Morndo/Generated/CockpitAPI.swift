@@ -2052,6 +2052,32 @@ extension Cockpit {
         }
     }
 
+    /// How to display the question. An unrecognized or missing format must preserve every character.
+    enum DecisionContextKind: Codable, Hashable, Sendable {
+        case markdown
+        case screen
+        /// A value a newer hub sends that this reader does not know.
+        case unknown(String)
+
+        init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            switch value {
+            case "markdown": self = .markdown
+            case "screen": self = .screen
+            default: self = .unknown(value)
+            }
+        }
+
+        func encode(to encoder: any Encoder) throws {
+            var container = encoder.singleValueContainer()
+            switch self {
+            case .markdown: try container.encode("markdown")
+            case .screen: try container.encode("screen")
+            case .unknown(let value): try container.encode(value)
+            }
+        }
+    }
+
     /// Identifier of a decision.
     struct DecisionId: RawRepresentable, Codable, Hashable, Sendable, Comparable, ExpressibleByStringLiteral, CustomStringConvertible {
         var rawValue: String
@@ -2247,6 +2273,8 @@ extension Cockpit {
         @Present var changeRequest: String?
         /// Context for this record.
         @Present var context: String?
+        /// Interpret context only when this is markdown. Otherwise show it literally. Added in 1.16.0.
+        var contextKind: DecisionContextKind? = nil
         /// Context line for this record.
         var contextLine: String
         /// Done note for this record.

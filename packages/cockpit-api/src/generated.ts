@@ -1179,6 +1179,13 @@ export type DecisionBlock =
       };
     };
 /**
+ * How to display the question. An unrecognized or missing format must preserve every character.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "DecisionContextKind".
+ */
+export type DecisionContextKind = "markdown" | "screen";
+/**
  * One side of a Today and After comparison. Added in 1.16.0.
  *
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
@@ -5683,6 +5690,10 @@ export interface DecisionView {
    * Context for this record.
    */
   context: string | null;
+  /**
+   * Interpret context only when this is markdown. Otherwise show it literally. Added in 1.16.0.
+   */
+  contextKind?: "markdown" | "screen";
   /**
    * Context line for this record.
    */

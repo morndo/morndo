@@ -13,6 +13,7 @@
   "laneId": "fenwick",
   "approveLabel": "Approve",
   "provenance": null,
+  "contextKind": "markdown",
   "context": "Fenwick signed off the quote. The claim of 38% fewer manual hand-offs still needs your OK.",
   "blocks": [],
   "sections": [],
