@@ -4168,6 +4168,24 @@
       ],
       "type": "string"
     },
+    "DecisionSection": {
+      "description": "A numbered part of the case on the decision page. Added in 1.16.0.",
+      "properties": {
+        "text": {
+          "description": "Markdown for the reader, including lists and tables. Added in 1.16.0.",
+          "type": "string"
+        },
+        "title": {
+          "description": "Heading without its page number. Added in 1.16.0.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "text"
+      ],
+      "type": "object"
+    },
     "DecisionState": {
       "$comment": "cockpit-reader:enum",
       "description": "Decision state for the cockpit.",
@@ -4389,6 +4407,14 @@
             }
           ],
           "description": "Decision right that governs approval, decline and Undo."
+        },
+        "sections": {
+          "default": [],
+          "description": "The filed case after Context, in reading order. Empty on older hubs. Added in 1.16.0.",
+          "items": {
+            "$ref": "#/$defs/DecisionSection"
+          },
+          "type": "array"
         },
         "shortTitle": {
           "description": "Short title for this record.",
@@ -14555,5 +14581,5 @@
   },
   "$id": "urn:morndo:cockpit-api:1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "x-contract-version": "1.15.0"
+  "x-contract-version": "1.16.0"
 }

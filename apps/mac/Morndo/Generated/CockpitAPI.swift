@@ -2091,6 +2091,14 @@ extension Cockpit {
         }
     }
 
+    /// A numbered part of the case on the decision page. Added in 1.16.0.
+    struct DecisionSection: Codable, Hashable, Sendable {
+        /// Markdown for the reader, including lists and tables. Added in 1.16.0.
+        var text: String
+        /// Heading without its page number. Added in 1.16.0.
+        var title: String
+    }
+
     /// Decision state for the cockpit.
     enum DecisionState: Codable, Hashable, Sendable {
         case open
@@ -2184,6 +2192,8 @@ extension Cockpit {
         @Present var risk: Scenario?
         /// Decision right that governs approval, decline and Undo.
         @Present var rule: DecisionRule?
+        /// The filed case after Context, in reading order. Empty on older hubs. Added in 1.16.0.
+        var sections: [DecisionSection]? = nil
         /// Short title for this record.
         var shortTitle: String
         /// Current state of the record.

@@ -24,6 +24,8 @@ struct LaneMarkdown: View {
     /// The reading size: 14 in the chat panel, where a lane's conversation lives; 16 is the page's reading size.
     var size: CGFloat = Tokens.FontSize.fsLg
     var color: Color = Palette.prose
+    var readingWidth: CGFloat? = nil
+    var allowsLink: (URL) -> Bool = { ["https", "http"].contains($0.scheme?.lowercased() ?? "") }
 
     static func blocks(_ source: String) -> [Block] {
         let lines = source.components(separatedBy: .newlines)
@@ -153,12 +155,20 @@ struct LaneMarkdown: View {
         let blocks = Self.blocks(source)
         VStack(alignment: .leading, spacing: size * 0.75) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
-                view(block).padding(.top, index > 0 && Self.isHeading(block) ? size * 0.4 : 0)
+                if readingWidth != nil, case .table = block {
+                    ScrollView(.horizontal) {
+                        view(block).fixedSize(horizontal: true, vertical: false)
+                    }
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                } else {
+                    view(block).frame(maxWidth: readingWidth, alignment: .leading)
+                        .padding(.top, index > 0 && Self.isHeading(block) ? size * 0.4 : 0)
+                }
             }
         }
         .textSelection(.enabled)
         .environment(\.openURL, OpenURLAction { url in
-            ["https", "http"].contains(url.scheme?.lowercased() ?? "") ? .systemAction : .discarded
+            allowsLink(url) ? .systemAction : .discarded
         })
     }
 

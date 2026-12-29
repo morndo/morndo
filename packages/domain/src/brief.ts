@@ -517,6 +517,36 @@ export function cardOf(item: Ask & { brief: DecisionBrief | null }): CompactCard
   };
 }
 
+// The full decision page keeps the headline on the card, the answers on the buttons and the deadline in the bar.
+export function briefSections(brief: DecisionBrief): { context: string; sections: { title: string; text: string }[] } {
+  const sections: { title: string; text: string }[] = [];
+  function section(title: string, ...paragraphs: string[]) {
+    const text = paragraphs.filter(p => p.trim()).join("\n\n");
+    if (text) sections.push({ title, text });
+  }
+  const list = (items: string[]) => items.map(item => "- " + item).join("\n");
+  // The reader splits on literal pipes before interpreting inline markdown.
+  const cell = (value: string) => value.replace(/\r\n?|\n|\u0085|\u2028|\u2029/g, " ").replaceAll("|", "&#124;");
+  const row = (cells: string[]) => "| " + cells.map(cell).join(" | ") + " |";
+  const { ask, why, comparison, risk, authorizes } = brief;
+  const context = [ask.text, "Alternative: " + ask.alternative, "Main uncertainty: " + ask.uncertainty].join("\n\n");
+  section("Why now", brief.whyNow);
+  const table = [
+    row(["Factor", ...brief.options.map(o => o.label)]),
+    row(["---", ...brief.options.map(() => "---")]),
+    ...comparison.rows.map(r => row([r.factor, ...r.cells])),
+  ];
+  section("Options compared", table.join("\n"), "Note: " + comparison.note);
+  section("Why the recommendation", why.text,
+    why.assumptions.length ? "Assumptions:\n" + list(why.assumptions) : "",
+    "Downside case: " + why.downside, "What would change the recommendation: " + brief.changeIf);
+  section("Risk and control", "Risk: " + risk.risk, "Control: " + risk.control);
+  section("What your approval allows", list(authorizes.limits),
+    "Needs fresh approval: " + authorizes.freshApproval, "Review point: " + authorizes.reviewPoint);
+  section("Evidence", list(brief.evidence.map(e => '[' + e.label + '](' + e.url + ')')));
+  return { context, sections };
+}
+
 // The brief as one text (§4.5): the guide's own headings, in the guide's order, so an old app behind "More" and the
 // CLI's `show` print the case the same way the template writes it. A section the brief leaves out is left out here
 // too. Pure derivation: the value is the source, this is one reading of it.

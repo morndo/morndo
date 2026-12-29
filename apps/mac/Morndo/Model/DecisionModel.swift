@@ -32,7 +32,7 @@ final class QueueModel {
 
 @MainActor @Observable
 final class DecisionModel {
-    enum Section: Hashable, Sendable { case context, proof, numbers, scenarios, suggestion, nextSteps }
+    enum Section: Hashable, Sendable { case context, filed(Int), proof, numbers, scenarios, suggestion, nextSteps }
     enum Action: Hashable, Sendable { case approve, decline, change, undo }
 
     let id: Cockpit.DecisionId
@@ -125,6 +125,7 @@ final class DecisionModel {
     nonisolated static func sections(of view: Cockpit.DecisionView) -> [Section] {
         var found: [Section] = []
         if view.context != nil { found.append(.context) }
+        for index in (view.sections ?? []).indices { found.append(.filed(index)) }
         // A development decision's proof (tests, a fresh review, the staging run, checks), from the decision's own data.
         if let proof = view.proof, !proof.items.isEmpty || !proof.meta.isEmpty || proof.unchecked != nil { found.append(.proof) }
         if !view.numbers.isEmpty { found.append(.numbers) }

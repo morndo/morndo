@@ -198,6 +198,9 @@ pub struct DecisionView {
     pub provenance: Present<Provenance>,
     /// Context for this record.
     pub context: Present<String>,
+    /// The filed case after Context, in reading order. Empty on older hubs. Added in 1.16.0.
+    #[serde(default)]
+    pub sections: Vec<DecisionSection>,
     /// Numbers for this record.
     pub numbers: Vec<Stat>,
     /// Proof for this record.
@@ -224,6 +227,16 @@ pub struct DecisionView {
     /// has not acted on it. Added in 1.15.0.
     #[serde(default)]
     pub can_undo: bool,
+}
+
+/// A numbered part of the case on the decision page. Added in 1.16.0.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DecisionSection {
+    /// Heading without its page number. Added in 1.16.0.
+    pub title: String,
+    /// Markdown for the reader, including lists and tables. Added in 1.16.0.
+    pub text: String,
 }
 
 /// One answer of a decision, chosen with `decision.choose`.

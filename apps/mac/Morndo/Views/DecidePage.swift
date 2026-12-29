@@ -232,9 +232,21 @@ struct DecisionPage: View {
         case .context:
             VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
                 SectionLabel(number: number, title: "Context")
-                Prose(text: view.context ?? "").frame(maxWidth: Tokens.Size.wRead, alignment: .leading)
+                if view.sections == nil {
+                    Prose(text: view.context ?? "").frame(maxWidth: Tokens.Size.wRead, alignment: .leading)
+                } else {
+                    DecisionMarkdown(text: view.context ?? "")
+                }
             }
             .landmark("decision.section.context", label: "Context")
+        case .filed(let index):
+            if let part = view.sections?[index] {
+                VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
+                    SectionLabel(number: number, title: part.title)
+                    DecisionMarkdown(text: part.text)
+                }
+                .landmark("decision.section.\(number)", label: part.title)
+            }
         case .proof:
             if let proof = view.proof {
                 VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
@@ -296,6 +308,18 @@ struct DecisionPage: View {
             }
             .landmark("decision.section.nextSteps", label: "Next steps")
         }
+    }
+}
+
+struct DecisionMarkdown: View {
+    let text: String
+
+    static func allows(_ url: URL) -> Bool {
+        url.scheme?.lowercased() == "https" && url.host != nil
+    }
+
+    var body: some View {
+        LaneMarkdown(source: text, readingWidth: Tokens.Size.wRead, allowsLink: Self.allows)
     }
 }
 

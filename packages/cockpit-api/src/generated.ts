@@ -5561,6 +5561,22 @@ export interface DecisionRight {
   who: "you" | "agent";
 }
 /**
+ * A numbered part of the case on the decision page. Added in 1.16.0.
+ *
+ * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
+ * via the `definition` "DecisionSection".
+ */
+export interface DecisionSection {
+  /**
+   * Markdown for the reader, including lists and tables. Added in 1.16.0.
+   */
+  text: string;
+  /**
+   * Heading without its page number. Added in 1.16.0.
+   */
+  title: string;
+}
+/**
  * The evidence, consequences and next steps for a decision.
  *
  * This interface was referenced by `CockpitSchemaRoot`'s JSON-Schema
@@ -5672,6 +5688,10 @@ export interface DecisionView {
    * Decision right that governs approval, decline and Undo.
    */
   rule: DecisionRule | null;
+  /**
+   * The filed case after Context, in reading order. Empty on older hubs. Added in 1.16.0.
+   */
+  sections?: DecisionSection[];
   /**
    * Short title for this record.
    */

@@ -361,8 +361,9 @@ it.each(["gtm", "dev"] as const)("serves the complete case for %s", async module
   try {
     const { status, body } = await get(url, "/decisions/d1");
     expect(status).toBe(200);
-    expect(validate("DecisionView", body).ok).toBe(true);
-    const sections = (body as DecisionView).sections!;
+    const result = validate<DecisionView>("DecisionView", body);
+    if (!result.ok) throw new Error(result.errors.join(", "));
+    const sections = result.value.sections ?? [];
     expect(sections.map(s => s.title)).toEqual(["Why now", "Options compared", "Why the recommendation",
       "Risk and control", "What your approval allows", "Evidence"]);
     const rows = sections[1]!.text.split("\n").filter(line => line.startsWith("|"));

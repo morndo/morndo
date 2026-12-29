@@ -20,6 +20,32 @@
     "checkedAt": "2026-11-16T07:05:00+01:00"
   },
   "context": "In the last 14 days LinkedIn brought 24 leads and Google Search brought 40, for less money. Search leads also take a sales call more often. The weekly budget is €4,000: €2,400 on LinkedIn and €1,600 on Search.",
+  "sections": [
+    {
+      "title": "Why now",
+      "text": "The next **three weeks** of spending start tomorrow. The last two weeks give us a baseline."
+    },
+    {
+      "title": "Options compared",
+      "text": "| Factor | Keep the split | Move half | Move the full amount |\n|---|---|---|---|\n| Weekly shift | €0 | €600 | €1,200 |\n| Search | €1,600 | €2,200 | €2,800 |\n| LinkedIn | €2,400 | €1,800 | €1,200 |\n| Total | €4,000 | €4,000 | €4,000 |\n| Trial | None | 3 weeks | 3 weeks |\n\nNote: Each column covers one week of paid ads."
+    },
+    {
+      "title": "Why the recommendation",
+      "text": "The full shift buys more leads at the current price.\n\nAssumptions:\n- Search has room for the extra spend.\n\nDownside case: More bids drive the price up.\n\nReverse the shift if a lead costs over €110 for five days."
+    },
+    {
+      "title": "Risk and control",
+      "text": "Risk: Leads may miss calls.\n\nControl: Check attended calls every morning."
+    },
+    {
+      "title": "What your approval allows",
+      "text": "- Move up to €1,200 a week for three weeks.\n- Keep total weekly spend at €4,000.\n\nNeeds fresh approval: Any increase.\n\nReview point: Compare calls after week three."
+    },
+    {
+      "title": "Evidence",
+      "text": "- [Two weeks of paid leads](https://leads.example/weekly)"
+    }
+  ],
   "numbers": [
     {
       "label": "Cost per lead, LinkedIn",

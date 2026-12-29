@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { BriefDecision, DecisionQueueView, DecisionState, DecisionView, Event } from "@morndo/cockpit-api";
-import { TAKE_BACK_NOT_TOLD, type Ask } from "@morndo/domain";
+import { briefSections, TAKE_BACK_NOT_TOLD, type Ask } from "@morndo/domain";
 import type { EscalationService, EscalationView } from "../escalation-service.ts";
 import { cockpitLaneId, stamp } from "./common.ts";
 
@@ -92,12 +92,18 @@ function decisionView(asks: readonly EscalationView[], id: string, answered: Esc
   if (!ask) return null;
   const card = openCard(ask);
   const detail = cardDetails(ask);
+  const context = ask.context ?? ask.summary;
+  const details = ask.details?.trim();
+  const body = ask.brief ? briefSections(ask.brief) : {
+    context,
+    sections: details && details !== context?.trim() ? [{ title: "Details", text: details }] : [],
+  };
   const due = ask.deadline === null ? "No deadline" : `Due ${dueWords.format(ask.deadline)} UTC`;
   return {
     ...card, ...detail, shortTitle: card.title, state: decisionState(ask),
     canDecide: card.canDecide && ask.decision === null, doneNote: answerNote(ask),
     position: { index: index + 1, of: open.length, open: open.length },
-    context: ask.context ?? ask.summary, cardContext: ask.summary ?? ask.context ?? "",
+    ...body, cardContext: ask.summary ?? ask.context ?? "",
     contextLine: `${card.topicName} · ${due}`,
     // The cockpit shows no notice of its own: this one goes where the decision's bar is read.
     ifNoAnswer: ask.notice === TAKE_BACK_NOT_TOLD ? [ask.notice, ask.ifNoAnswer].filter(Boolean).join(" ") : ask.ifNoAnswer,

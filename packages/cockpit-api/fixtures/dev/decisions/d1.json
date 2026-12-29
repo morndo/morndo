@@ -20,6 +20,32 @@
     "checkedAt": "2026-11-16T07:05:00+01:00"
   },
   "context": "Exports for accounts with more than 200,000 shipments stop after 30 seconds. Fenwick Freight reported it on Thursday. 14 accounts are affected, and 23 of about 580 exports failed yesterday. The fix writes the file in chunks of 5,000 rows instead of building it in memory.",
+  "sections": [
+    {
+      "title": "Why now",
+      "text": "Yesterday **23 of 580 exports** timed out. The next large batch runs tonight."
+    },
+    {
+      "title": "Options compared",
+      "text": "| Factor | Keep the old export | Release in stages | Release to everyone |\n|---|---|---|---|\n| First group | None | 10% | All accounts |\n| Start | No change | 22:00 | 22:00 |\n| Watch time | None | 30 min | 30 min |\n| Rollback | None | 2 min | 2 min |\n| Exposure | 14 accounts still blocked | One group at first | All accounts at once |\n\nNote: Times include the first checks after release."
+    },
+    {
+      "title": "Why the recommendation",
+      "text": "A small group can confirm that large files finish before everyone gets the change.\n\nAssumptions:\n- The first group includes a large export.\n\nDownside case: A slower job delays the batch.\n\nWait if the first group cannot run a large export."
+    },
+    {
+      "title": "Risk and control",
+      "text": "Risk: A file could lose rows.\n\nControl: Compare row counts before expanding the release."
+    },
+    {
+      "title": "What your approval allows",
+      "text": "- Release in stages tonight.\n- Stop if a count differs.\n\nNeeds fresh approval: Changing the file format.\n\nReview point: Check the failure count tomorrow."
+    },
+    {
+      "title": "Evidence",
+      "text": "- [Trial export counts](https://exports.example/counts)"
+    }
+  ],
   "numbers": [],
   "proof": {
     "items": [
