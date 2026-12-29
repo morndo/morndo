@@ -185,6 +185,26 @@ describe("askVersion and the short form (code review #7)", () => {
   });
 });
 
+it("keeps the versions main gave decisions, time asks and filed decision briefs", () => {
+  const decision = ask("ny-sample");
+  const task = { ...decision, need: "time" as const, options: [] };
+  expect(askVersion(decision)).toBe("v6211b19e78");
+  expect(askVersion(task)).toBe("v492567b556");
+  expect(askVersion({ ...decision, briefVersion: 3, shortTitle: "Sample release" })).toBe("v07e248a49f");
+  expect(askVersion({ ...task, doneLabel: "Called" })).not.toBe(askVersion(task));
+});
+
+it("clears a done word when the next sighting omits it", () => {
+  const x = new Escalations();
+  const task = ask("ny-sample", { need: "time", options: [], answerBy: "words" });
+  x.reconcile([seen({ ...task, doneLabel: "Called" })], T0, true);
+  expect(x.get(task.id)?.doneLabel).toBe("Called");
+  x.reconcile([seen(task)], T0 + MIN, true);
+  const updated = x.get(task.id)!;
+  expect(updated.doneLabel).toBeUndefined();
+  expect(askVersion(updated)).toBe("v492567b556");
+});
+
 describe("askVersion (E12)", () => {
   const base = { askedAt: 1000, messageId: "m1", title: "Ship it?", context: "CI is green.", options: [{ key: "ship", label: "Ship it", detail: null }], recommendation: null, ifNoAnswer: "hold", deadline: null };
   it("is the same for the same ask, and changes when it is restated, reworded or given other options", () => {

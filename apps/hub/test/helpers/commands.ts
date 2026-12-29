@@ -74,4 +74,4 @@ export const CARRIED_OUT = new Set([
   "decision.later", "decision.bringBack",
 ]);
 // A reader's own view state: a valid session is enough for these, no fresh passkey (H5).
-export const VIEW_STATE = ["prefs.set", "pin.add", "pin.remove", "pin.move", "recent.visit", "topic.seen", "since.edit", "module.switch"] as const;
+export const VIEW_STATE = ["decision.later", "decision.bringBack", "prefs.set", "pin.add", "pin.remove", "pin.move", "recent.visit", "topic.seen", "since.edit", "module.switch"] as const;

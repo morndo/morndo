@@ -223,9 +223,52 @@ final class DecideRealAsksTests: XCTestCase {
         XCTAssertEqual(DecisionModel.inlineLabel(for: try XCTUnwrap(decision.view)), "I called")
     }
 
+    func testLaterReadsAgainAtTheFirstOfferOrWorkspaceMidnight() throws {
+        let zone = try XCTUnwrap(TimeZone(identifier: "Europe/Berlin"))
+        let now = try XCTUnwrap(Cockpit.Timestamp("2026-03-29T21:30:00Z").date)
+        let beforeMidnight = Cockpit.Timestamp("2026-03-29T21:50:00Z")
+        let afterMidnight = Cockpit.Timestamp("2026-03-29T22:10:00Z")
+        let midnight = Cockpit.Timestamp("2026-03-29T22:00:00Z")
+        let expired = Cockpit.Timestamp("2026-03-29T21:29:00Z")
+        XCTAssertEqual(Clock.laterRefreshAt([afterMidnight, expired, beforeMidnight], now: now, zone: zone), beforeMidnight.date)
+        XCTAssertEqual(Clock.laterRefreshAt([afterMidnight], now: now, zone: zone), midnight.date)
+        XCTAssertEqual(Clock.laterRefreshAt([], now: now, zone: zone), midnight.date)
+    }
+
+    func testLaterMenuNamesTheDayWhenTheChoiceDoesNot() throws {
+        let zone = try XCTUnwrap(TimeZone(identifier: "Europe/Berlin"))
+        let now = try XCTUnwrap(Cockpit.Timestamp("2026-10-01T21:45:00Z").date)
+        let examples: [(Cockpit.LaterChoice, String, String, Bool, String)] = [
+            (.hour(.init()), "Before it is due", "2026-10-01T22:15:00Z", true, "Before it is due, tomorrow 00:15"),
+            (.morning(.init()), "Before it is due", "2026-10-02T06:15:00Z", true, "Before it is due, tomorrow 08:15"),
+            (.morning(.init()), "Tomorrow morning", "2026-10-02T06:00:00Z", false, "Tomorrow morning, 08:00"),
+            (.morning(.init()), "Tomorrow morning", "2026-10-02T07:00:00Z", true, "Tomorrow morning, 09:00"),
+            (.date(.init(date: "2026-10-05")), "Monday", "2026-10-05T06:00:00Z", false, "Monday, 08:00"),
+            (.hour(.init()), "Before it is due", "2026-10-05T06:15:00Z", true, "Before it is due, Monday 08:15")
+        ]
+        for (choice, label, until, atCutoff, word) in examples {
+            let time = Cockpit.Timestamp(until)
+            let offer = Cockpit.LaterOffer(choice: choice, label: label, until: time)
+            XCTAssertEqual(Clock.laterOffer(offer, now: now, zone: zone, cutoff: atCutoff ? time.date : nil), word)
+        }
+    }
+
     @MainActor
-    func testTaskQueueConsequenceUsesTwoLines() {
-        XCTAssertEqual(DecidePage.taskConsequenceLineLimit, 2)
+    func testARefusedLaterChoiceReadsTheOffersAgain() async throws {
+        let hub = MockHub()
+        let path = "/decisions/d1"
+        hub.reply(path, fixture: "decision-d1") { reply in
+            reply["laterChoices"] = [["choice": ["kind": "hour"], "label": "In an hour", "until": "2026-10-01T16:00:00Z"]]
+        }
+        let decision = DecisionModel(hub: hub, id: "d1")
+        await decision.load()
+        XCTAssertTrue(decision.offersLater)
+        hub.reply(path, fixture: "decision-d1") { reply in reply["laterChoices"] = [] }
+        hub.failCommands(HubFailure.http(status: 409, problem: nil))
+        let accepted = await decision.putLater(.hour(.init()))
+        XCTAssertFalse(accepted)
+        XCTAssertEqual(hub.reads.filter { $0 == path }.count, 2)
+        XCTAssertFalse(decision.offersLater)
     }
 
     func testReturnWordsUseTheWorkspaceClockAcrossDays() throws {

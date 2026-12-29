@@ -375,14 +375,14 @@ it.each([
   ["# Call the print shop", "# Call the print shop\n\n## Options\nChoose one.", /Options/],
   ["## Why only you", "## Notes", /Notes/],
   ["The shop needs to hear from the person who placed the order.", "", /why/i],
-  ["The shop needs to hear from the person who placed the order.", "One. Two. Three. Four.", /why/i],
+  ["The shop needs to hear from the person who placed the order.", "a".repeat(1201), /why/i],
   ["## Steps", "## Instructions", /Steps/],
   ["1. Call the shop.\n2. Read the pickup note.", "", /Steps/i],
   ["1. Call the shop.", "- Call the shop.", /numbered/],
   ["2. Read the pickup note.", Array.from({ length: 10 }, (_, n) => `${n + 2}. Check the sample.`).join("\n"), /steps/i],
   ["## If you do nothing", "## Fallback", /If you do nothing/],
   ["The shop gives the slot away.", "", /if you do nothing/i],
-  ["The shop gives the slot away.", "One. Two. Three.", /if you do nothing/i],
+  ["The shop gives the slot away.", "a".repeat(301), /if you do nothing/i],
   [ownerTask().split("## Examples")[1]!, "\n", /Examples/],
 ])("refuses malformed task content at %j", async (from, to, message) => {
   const result = await cli(["lint", "task.md"], null, { files: { "task.md": ownerTask().replace(from, to) } });
@@ -417,4 +417,40 @@ it("leaves decision filing bytes unchanged and shows an older hub's task refusal
   expect(await run(["new", "task.md"], env, io)).toBe(1);
   expect(body).toBe(ownerTask());
   expect(err).toEqual(["This hub does not support owner tasks yet. Update it before filing."]);
+});
+
+it("files task prose with honorifics in both sections", async () => {
+  const prose = "Mr. Hale cancels the order. The slot goes to Ms. Reed.";
+  const markdown = ownerTask().replace("The shop needs to hear from the person who placed the order.", prose)
+    .replace("The shop gives the slot away.", prose);
+  expect(await cli(["new", "task.md"], manager, { files: { "task.md": markdown } })).toMatchObject({ code: 0 });
+});
+
+it("restates the JSON brief from show and refuses conflicting done words", async () => {
+  const filed = await cli(["new", "task.md"], manager, { files: { "task.md": ownerTask().replace("minutes: 3", "minutes: 3\ndone: I called") } });
+  expect(filed.code, filed.err).toBe(0);
+  const shown = await cli(["show", filed.out, "--json"], manager);
+  const shownTask = JSON.parse(shown.out);
+  const draft = shownTask.brief;
+  expect(draft.doneLabel).toBe("I called");
+  draft.steps[1] = "Read the revised pickup note.";
+  const restated = await cli(["restate", filed.out, "task.json", "--json"], manager, { files: { "task.json": JSON.stringify(shownTask) } });
+  expect(restated).toMatchObject({ code: 0, out: "d-1  v2" });
+  expect((await cli(["show", filed.out], manager)).out).toContain("2. Read the revised pickup note.");
+  draft.done = "Called again";
+  const conflict = await cli(["lint", "task.json", "--json"], null, { files: { "task.json": JSON.stringify(draft) } });
+  expect(conflict.code).toBe(1);
+  expect(conflict.err).toMatch(/done.*doneLabel|doneLabel.*done/);
+});
+
+it("refuses stored picture descriptors in task JSON as in decision JSON", async () => {
+  const doc = await post(files());
+  expect(doc.status).toBe(201);
+  const task = await post(files(), ownerTask() + "\n" + line + "\n");
+  expect(task.status).toBe(201);
+  for (const id of ["d-1", "d-2"]) {
+    const shown = JSON.parse((await cli(["show", id, "--json"], manager)).out);
+    const restated = await cli(["restate", id, "shown.json", "--json"], manager, { files: { "shown.json": JSON.stringify(shown.brief) } });
+    expect(restated).toMatchObject({ code: 1, err: expect.stringContaining("give only a file, caption and alt") });
+  }
 });

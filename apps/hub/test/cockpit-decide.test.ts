@@ -1,5 +1,5 @@
 import { once } from "node:events";
-import { mkdtempSync, copyFileSync, rmSync } from "node:fs";
+import { mkdtempSync, copyFileSync, readFileSync, rmSync } from "node:fs";
 import Database from "better-sqlite3";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -52,11 +52,11 @@ afterEach(async () => {
   hub = undefined;
 });
 
-async function start({ items = [pricing, colour], screen = false, signIn = false, prompt = screenAsk, at = NOW, seed, laterTimers }: {
-  items?: LedgerItem[]; screen?: boolean; signIn?: boolean; prompt?: SessionAsk; at?: number; seed?: (dir: string) => void; laterTimers?: Pick<typeof globalThis, "setTimeout" | "clearTimeout">;
+async function start({ items = [pricing, colour], screen = false, signIn = false, prompt = screenAsk, at = NOW, seed, laterTimers, firstHistory }: {
+  items?: LedgerItem[]; screen?: boolean; signIn?: boolean; prompt?: SessionAsk; at?: number; seed?: (dir: string) => void; firstHistory?: Message[]; laterTimers?: Pick<typeof globalThis, "setTimeout" | "clearTimeout">;
 } = {}) {
   let now = at;
-  const history: Message[] = [{
+  const history: Message[] = firstHistory ?? [{
     id: "sample-pricing-message", at: pricing.addedAt!, author: { kind: "agent", name: "manager" }, kind: "text",
     text: `${CONTEXT}\n\n[buttons ny-pricing] ship=Yes, ship it | wait=Wait a day`,
   }];
@@ -517,6 +517,63 @@ describe("shared Later", () => {
     });
   }
 
+  it.each(["ledger", "ref", "missing"] as const)("keeps Later across a partial first poll (%s)", async mode => {
+    let wake: (() => void) | undefined;
+    const laterTimers = {
+      setTimeout: ((callback: () => void) => { wake = callback; return { unref() {} }; }) as typeof setTimeout,
+      clearTimeout: () => { wake = undefined; },
+    };
+    const first = await start({ firstHistory: [{
+      id: "sample-late-buttons", at: NOW - 30_000, author: { kind: "agent", name: "manager" }, kind: "text",
+      text: `${CONTEXT}\n\n[buttons ny-pricing] ship=Yes, ship it | wait=Wait a day`,
+    }] });
+    if (mode === "ref") {
+      const guide = readFileSync(new URL("../../../docs/agents/decision-requests.md", import.meta.url), "utf8");
+      const example = guide.split("## An example")[1]!.split("```markdown\n")[1]!.split("\n```")[0]!;
+      const result = first.started.briefs.file({ kind: "markdown", text: example.replace("project: support", "project: support\nref: ny-pricing") },
+        { kind: "manager", name: "manager", token: "sample-manager" }, false);
+      expect(result.ok).toBe("filed");
+    }
+    const titled = mode === "ref" ? "Support inbox triage" : pricing.shortTitle!;
+    const id = await first.idFor(titled);
+    accepted(await first.post(later(id), "sample-restart-later"));
+    const saved = mkdtempSync(join(tmpdir(), "sample-partial-later-"));
+    try {
+      await first.started.store.db.backup(join(saved, "morndo.db"));
+      await first.started.close();
+      hub = undefined;
+      const after = await start({ firstHistory: [], at: NOW + HOUR - 1, laterTimers, seed: dir => {
+        const path = join(dir, "morndo.db");
+        copyFileSync(join(saved, "morndo.db"), path);
+        const db = new Database(path);
+        try { db.exec("UPDATE endpoints SET credential_id = 'old-' || credential_id"); }
+        finally { db.close(); }
+      } });
+      expect(await after.idFor(titled)).not.toBe(id);
+      expect(after.started.store.db.prepare("SELECT count(*) AS n FROM decision_later").get()).toEqual({ n: 1 });
+      if (mode !== "missing") {
+        after.history.push(...first.history);
+        after.started.escalations.poll();
+        expect((await after.detail(id)).laterUntil).toBe(new Date(NOW + HOUR).toISOString());
+      }
+      const feed = await openFeed(after.started, "/api/cockpit/feed?after=999999", after.owner);
+      feeds.push(feed);
+      after.advance(1);
+      expect(wake).toBeDefined();
+      wake?.();
+      expect(after.started.store.db.prepare("SELECT count(*) AS n FROM decision_later").get()).toEqual({ n: 0 });
+      if (mode === "missing") {
+        // An event published by the timer would arrive before this visible change.
+        after.history.push(...first.history);
+        after.started.escalations.poll();
+        await vi.waitFor(() => expect(changes(feed).some(event => event.type === "brief.changed")).toBe(true));
+        expect(changes(feed).filter(event => event.type === "brief.changed")).toHaveLength(1);
+      } else {
+        await vi.waitFor(() => expect(changes(feed).map(event => event.type)).toEqual(["decision.changed", "brief.changed"]));
+      }
+    } finally { rmSync(saved, { recursive: true, force: true }); }
+  });
+
   it("keeps a board wait open while its ledger card is put off", async () => {
     const card = { ...pricing, id: "ny-530" };
     const s = await start({ items: [card] });
@@ -789,4 +846,35 @@ Picture: sample.png | Order slip | One mark
     expect.stringMatching(/^\[untap ny-pricing\]/),
     "About ny-pricing: I called",
   ]);
+});
+
+it("drops a withdrawn owner task's done word when its list item is shown again", async () => {
+  const item: LedgerItem = { ...pricing, need: "time", options: [], recommendation: null };
+  const s = await start({ items: [item], firstHistory: [] });
+  const actor = { kind: "manager" as const, name: "manager", token: "sample-manager" };
+  expect(s.started.briefs.file({ kind: "markdown", text: `---
+kind: task
+topic: Sample cover pickup
+due: 2026-10-02
+minutes: 3
+done: I called
+ref: ny-pricing
+---
+# Call the sample print shop
+
+## Why only you
+You placed the order.
+
+## Steps
+1. Call the shop.
+
+## If you do nothing
+The shop gives the slot away.
+` }, actor, false).ok).toBe("filed");
+  expect(s.ask(item.id)?.doneLabel).toBe("I called");
+  expect(s.started.briefs.withdraw(actor, item.id, "The list has the current instructions.").ok).toBe(true);
+  expect(s.ask(item.id)).toMatchObject({ title: item.title, status: "open" });
+  expect(s.ask(item.id)?.doneLabel).toBeUndefined();
+  const id = await s.idFor(item.shortTitle!);
+  expect((await s.detail(id)).doneLabel).toBe("Done");
 });
