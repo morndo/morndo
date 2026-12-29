@@ -79,6 +79,7 @@ export type InProcessHub = {
 // as the projector would flag them.
 export async function startInProcessHub(o: {
   seed?: (dir: string) => void;
+  dataDir?: string;
   laterTimers?: Pick<typeof globalThis, "setTimeout" | "clearTimeout">;
   limits?: Limits; heartbeatMs?: number; cockpitPingMs?: number; now?: () => number; observation?: ObservationService;
   // `passkeys`: the ceremony adapter (a test's own). Absent: the fake that accepts every ceremony.
@@ -125,9 +126,9 @@ export async function startInProcessHub(o: {
   signin?: SignInService | null;
   signInAsks?: SignInAsks;
 } = {}): Promise<InProcessHub> {
-  const dir = mkdtempSync(join(tmpdir(), "morndo-inproc-"));
+  const dir = o.dataDir ?? mkdtempSync(join(tmpdir(), "morndo-inproc-"));
   const web = join(dir, "web");
-  mkdirSync(web);
+  mkdirSync(web, { recursive: true });
   writeFileSync(join(web, "200.html"), "<!doctype html><html><body>shell</body></html>");
   o.seed?.(dir);
   const store = new Store(dir);
@@ -261,6 +262,6 @@ export async function startInProcessHub(o: {
       ws.on("unexpected-response", (_q, res) => reject(new Error(`upgrade refused: ${res.statusCode}`)));
       ws.on("error", () => {});
     }),
-    close: async () => { transcription.close(); notifications.stop(); board.stop(); await http.close(); store.close(); rmSync(dir, { recursive: true, force: true }); },
+    close: async () => { transcription.close(); notifications.stop(); board.stop(); await http.close(); store.close(); if (o.dataDir === undefined) rmSync(dir, { recursive: true, force: true }); },
   };
 }

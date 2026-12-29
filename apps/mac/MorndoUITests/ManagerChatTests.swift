@@ -70,6 +70,26 @@ final class ManagerChatTests: XCTestCase {
         XCTAssertEqual(app.el("lane.composer").value as? String ?? "", "", "the composer is empty once it was sent")
     }
 
+    @MainActor func testManagerWindowSendAndFoldedNotes() async throws {
+        let gtm = try await Pool.fresh("gtm")
+        let app = launchApp(gtm: gtm)
+        openManagerChat(app)
+        let disclosure = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "chat.notes.")).firstMatch
+        waitExists(disclosure)
+        disclosure.click()
+        waitExists(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Orchard")).firstMatch)
+        disclosure.click()
+        let words = "Check the orchard gate."
+        let composer = app.el("chat.composer")
+        composer.click()
+        composer.typeText(words)
+        app.el("chat.send").click()
+        let row = app.all(prefix: "chat.message.").first { $0.label.contains(words) }
+        XCTAssertNotNil(row)
+        waitText(app.el("chat.delivery"), contains: "Arrived")
+        waitExists(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "I’ll check the orchard gate.")).firstMatch)
+    }
+
     /// The Manager as a window: the chat is the hub's thread, as it was.
     @MainActor func testTheManagersWindowKeepsTheThread() async throws {
         let gtm = try await Pool.fresh("gtm")

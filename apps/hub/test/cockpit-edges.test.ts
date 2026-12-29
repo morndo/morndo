@@ -90,14 +90,14 @@ describe("cockpit edges", () => {
     expect(view.lede).toBe("1 question waits for you.");
   });
 
-  it("answers 404 for a second missing decision and for the general thread", async () => {
+  it("answers 404 for a second missing decision and for an unsupported thread", async () => {
     const started = await startInProcessHub();
     close = () => started.close();
     const cookie = await signedCookie(started);
     const decision = await readCockpit(started, "/api/cockpit/decisions/also-missing", cookie);
     expect(decision.status).toBe(404);
     expectApiError(404, decision.body);
-    const thread = await readCockpit(started, "/api/cockpit/threads/general", cookie);
+    const thread = await readCockpit(started, "/api/cockpit/threads/topic:orchard", cookie);
     expect(thread.status).toBe(404);
     expectApiError(404, thread.body);
   });
