@@ -249,12 +249,10 @@ final class ChatModel {
         guard id.count == 32, id.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return }
         do {
             let data = try await hub.get("/files/\(id)")
-            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-            let name = (file.name as NSString).lastPathComponent
-            let local = folder.appendingPathComponent(name.isEmpty || name == "." || name == ".." ? "File" : name)
-            try data.write(to: local, options: .atomic)
-            if !NSWorkspace.shared.open(local) { actionFailure = "The file could not be opened." }
+            let used = try HubChatFiles.shared.present(data, named: file.name,
+                open: { NSWorkspace.shared.open($0) },
+                reveal: { NSWorkspace.shared.activateFileViewerSelecting([$0]) })
+            if !used { actionFailure = "The file could not be opened." }
         } catch {
             actionFailure = "The file could not be opened."
         }
