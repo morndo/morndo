@@ -55,12 +55,12 @@ function withoutCode(line: string): string {
 /** Quote a fact title as a single safe Markdown label, even if it originally contained markup. */
 export function briefFactLine(title: string, link: string): string {
   const clean = Array.from(title, char => controlCharacter(char) ? " " : char).join("")
-    .replace(/[\][\\|`]/g, " ").replace(BARE_ADDRESS, " ").replace(HTML, " ")
+    .replace(/[\][\\|`<>]/g, " ").replace(BARE_ADDRESS, " ")
     .trim().split(/\s+/);
   const words = clean.length > 48 ? [...clean.slice(0, 36), "…", ...clean.slice(-12)] : clean;
   const chars = Array.from(words.join(" "));
   const label = (chars.length > 512 ? chars.slice(0, 360).join("") + " … " + chars.slice(-120).join("") : chars.join(""))
-    .replace(HTML, " ").trim() || "Work item";
+    .trim() || "Work item";
   return /^[^\s()<>|`]+$/.test(link) && allowedLink(link) ? `- [${label}](${link})` : `- ${label}`;
 }
 
