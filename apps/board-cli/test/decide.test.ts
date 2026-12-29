@@ -1,8 +1,9 @@
 // morndo-decide against a hub in this process: lint refuses the blank, the example files, a lane's brief is a draft
 // the manager forwards, and the exit codes match the board CLI (0 done, 1 refused, 2 usage, 3 unreachable).
-import { readFileSync } from "node:fs";
+import { mkdirSync, symlinkSync, writeFileSync, readFileSync, statSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { startInProcessHub, type InProcessHub } from "../../hub/test/inprocess-hub.ts";
+import { join } from "node:path";
 import { run, type Io } from "../src/decide.ts";
 
 const NOW = new Date(2026, 9, 1, 12).getTime();
@@ -18,7 +19,7 @@ let hub: InProcessHub;
 let manager: string;
 let workers: string;
 beforeEach(async () => {
-  hub = await startInProcessHub({ now: () => NOW });
+  hub = await startInProcessHub({ now: () => NOW, ledger: () => ({ ok: true, items: [], at: NOW }) });
   manager = hub.agents.issue("manager", "manager").secret;
   workers = hub.agents.issue("lanes", "worker").secret;
 });
@@ -101,4 +102,110 @@ it("lints, files, restates and shows literal words through the CLI", async () =>
   const unsafe = { "notice.md": source.replace("**Use**", "sk-ant-" + "z".repeat(30)) };
   expect((await cli(["lint", "notice.md"], null, { files: unsafe })).err).toContain("blocks[0]");
   expect((await cli(["new", "notice.md"], manager, { files: unsafe })).code).toBe(1);
+});
+
+const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
+const line = "Picture: sample.jpg | Why \\| now | One dot";
+const illustrated = (blocks = line) => example() + "\n## Examples\n" + blocks + "\n";
+const type = "application/vnd.morndo.brief+json";
+function post(pictures: unknown, markdown = illustrated(), token = manager, path = "", method = "POST") {
+  return fetch(hub.base + "/api/agent/decisions" + path, {
+    method, headers: { authorization: "Bearer " + token, "content-type": type },
+    body: JSON.stringify({ brief: { markdown }, pictures }),
+  });
+}
+const files = () => ({ "sample.jpg": png.toString("base64") });
+const rows = () => hub.store.db.prepare("SELECT * FROM brief_pictures").all();
+
+it("lint checks each field, count, folder boundary and image header offline", async () => {
+  const dir = join(hub.dir, "draft");
+  mkdirSync(dir);
+  const lint = (block: string) => cli(["lint", join(dir, "case.md")], null, { files: { [join(dir, "case.md")]: illustrated(block) } });
+  writeFileSync(join(hub.dir, "outside"), png);
+  symlinkSync("../outside", join(dir, "link"));
+  symlinkSync("/dev/null", join(dir, "device"));
+  for (const name of ["", ".", "../outside", "link", "device", "missing", "/dev/null"]) {
+    expect((await lint(line.replace("sample.jpg", name))).err).toContain("blocks[0]");
+  }
+  writeFileSync(join(dir, "sample.jpg"), png);
+  for (const bad of ["Picture: sample.jpg | | alt", "Picture: sample.jpg | cap |", line + " | more",
+    line.replace("Why", "a".repeat(121)), line.replace("One", "a".repeat(301)), Array(5).fill(line).join("\n")]) {
+    expect((await lint(bad)).code).toBe(1);
+  }
+  expect((await lint("Today: Sample\n" + line + "\nAfter:\n\`\`\`\nDone\n\`\`\`")).code).toBe(0);
+  const wide = Buffer.from(png), large = Buffer.from(png);
+  wide.writeUInt32BE(8193, 16);
+  large.writeUInt32BE(5000, 16);
+  large.writeUInt32BE(3400, 20);
+  for (const bad of [Buffer.from("GIF89a"), png.subarray(0, -1), Buffer.from(png.toString("latin1").replace("IDAT", "acTL"), "latin1"), wide, large, Buffer.alloc(4194305)]) {
+    writeFileSync(join(dir, "sample.jpg"), bad);
+    expect((await lint(line)).err).toContain("blocks[0]");
+    expect((await post({ "sample.jpg": bad.toString("base64") })).status).toBe(422);
+  }
+});
+
+it("keeps the plain request and explains 415 without a fallback", async () => {
+  const sent: RequestInit[] = [];
+  writeFileSync(join(hub.dir, "sample.jpg"), png);
+  const errors: string[] = [];
+  for (const raw of [example(), illustrated()]) {
+    await run(["new", join(hub.dir, "case")], { MORNDO_HUB: hub.base, MORNDO_AGENT_TOKEN: manager }, {
+      fetch: async (_, init) => { sent.push(init!); return new Response("", { status: 415 }); },
+      lane: async () => null, read: async () => raw, out: () => {}, err: e => errors.push(e),
+    });
+  }
+  expect(sent.map(s => s.body)).toEqual([example(), JSON.stringify({ brief: { markdown: illustrated() }, pictures: files() })]);
+  expect(errors.at(-1)).toBe("This hub cannot take pictures yet. Update it, or file the decision without them.");
+});
+
+it("checks authorization, size and exact canonical attachments before filing", async () => {
+  const huge = { x: "a".repeat(12 * 1024 * 1024) };
+  expect((await post(huge, example(), "unknown")).status).toBe(401);
+  expect((await post(huge)).status).toBe(413);
+  for (const bad of [{}, { ...files(), other: "AA==" }, { other: files()["sample.jpg"] }, { "sample.jpg": files()["sample.jpg"] + "!" }]) {
+    expect((await post(bad)).status).toBe(422);
+  }
+  expect((await post(files(), illustrated(), manager, "?dry=1")).status).toBe(200);
+  expect(rows()).toHaveLength(0);
+  hub.store.db.exec("CREATE TRIGGER stop_picture BEFORE INSERT ON brief_pictures BEGIN SELECT RAISE(ABORT, 'stop'); END");
+  expect((await post(files())).status).toBe(500);
+  expect(hub.store.currentBriefs()).toHaveLength(0);
+  expect(rows()).toHaveLength(0);
+});
+
+it("keeps sealed bytes through forward, refuses incomplete replacement, prunes versions after 30 days", async () => {
+  writeFileSync(join(hub.dir, "sample.jpg"), png);
+  for (const ref of ["", "ref: ny-410\n"]) {
+    const source = illustrated("Today:\n" + line + "\nAfter:\n" + line).replace("project: support\n", "project: support\n" + ref);
+    const path = join(hub.dir, "case");
+    const draft = await cli(["new", path], workers, { lane: "violet", files: { [path]: source } });
+    expect(draft.code, draft.err).toBe(0);
+    expect((await cli(["forward", draft.out], manager)).code).toBe(0);
+    const id = ref ? "ny-410" : draft.out;
+    const folder = join(hub.dir, id);
+    mkdirSync(folder);
+    const show = await cli(["show", id, "--pictures", folder], manager);
+    expect(show.out).toContain("Picture: picture-1.png | Why \\| now | One dot");
+    expect(readFileSync(join(folder, "picture-1.png"))).toEqual(png);
+    expect(statSync(join(folder, "picture-1.png")).mode & 0o777).toBe(0o600);
+    expect((await cli(["show", id, "--pictures", folder], manager)).code).toBe(1);
+    expect(JSON.stringify(hub.store.brief(id))).not.toContain("sample.jpg");
+    expect((await post({}, source, manager, "/" + id, "PUT")).status).toBe(422);
+    expect(hub.store.brief(id)?.version).toBe(1);
+    expect((await post(files(), source, manager, "/" + id, "PUT")).status).toBe(201);
+    expect((await cli(["withdraw", id, "--why", "Done"], manager)).code).toBe(0);
+    expect(hub.store.pruneBriefPictures(NOW + 29 * 86400000)).toBe(0);
+    expect(hub.store.pruneBriefPictures(NOW + 30 * 86400000)).toBe(4);
+  }
+});
+
+it("removes JPEG location and binds bytes to the picture row", async () => {
+  const jpeg = Buffer.from("ffd8ffe1000947505320686572ffc0000b080001000101011100ffda0008010100003f0001ffd9", "hex");
+  const response = await post({ "sample.jpg": jpeg.toString("base64") }, illustrated(line + "\n" + line));
+  expect(response.status).toBe(201);
+  const { id } = await response.json();
+  const read = () => fetch(hub.base + "/api/agent/decisions/" + id + "/pictures/1", { headers: { authorization: "Bearer " + manager } });
+  expect(Buffer.from(await (await read()).arrayBuffer()).toString("latin1")).not.toContain("GPS");
+  hub.store.db.exec("UPDATE brief_pictures SET bytes = (SELECT bytes FROM brief_pictures WHERE position=2) WHERE position=1");
+  expect((await read()).status).toBe(404);
 });
