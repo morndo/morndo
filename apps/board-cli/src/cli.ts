@@ -42,6 +42,8 @@ export const HELP = `morndo-board: the team's board, for the manager and the lan
                                         manager which way to go: it is due an answer in 24 h and inbox lists it
   resume T-12                           back in progress
   review T-12 [--note "…"]              you say it is done; the manager checks and marks it done
+  brief start|stop|facts                 manage scheduled workspace briefs (manager only; facts takes --json)
+  brief file <file|->                    file the scheduled brief in Markdown (manager only)
   brief T-12 --summary "…" --left-out "…" --limit "…" [--decision "…"] [--pr owner/repo#42@sha]… [--ci owner/repo@sha:ci,lint]… [--test "…"]… [--manual|--ui|--data|--infra "…"]… [--no-code "…"] | --file brief.json   [--out-json]
   brief T-12 --show [--out-json] [--from-last]   the brief the hub holds and how each reference checked out
   merged T-12 <sha> [--repo owner/name]   record the commit its PR merged as (default repo morndo/morndo; manager, or the task's lane)
@@ -252,13 +254,14 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
   // output is --out-json (T-873). The command is the first word that is not a flag (no flag of this CLI that may come
   // before it takes a value), so the set is picked before the line is parsed.
   const word = argv.find(a => !a.startsWith("--"));
-  const { positional, flags } = parseArgs(argv, word === "brief" ? ["out-json"] : ["json", "out-json"]);
+  const scheduled = word === "brief" && ["start", "stop", "facts", "file"].includes(argv.filter(a => !a.startsWith("--"))[1] ?? "");
+  const { positional, flags } = parseArgs(argv, word === "brief" && !scheduled ? ["out-json"] : ["json", "out-json"]);
   const [cmd = "help", ...rest] = positional;
   const text = (f: string) => (typeof flags[f] === "string" ? (flags[f] as string) : undefined);
   // Under --json, stdout is exactly one JSON document (jq reads it), so every sentence that is not that document goes
   // to stderr instead — the notice helper is the one way each of them is written. brief's old `--show --json` still
   // prints JSON.
-  const asJson = cmd === "brief" ? flags["out-json"] === true || (flags.show === true && flags.json === true) : flags.json === true;
+  const asJson = cmd === "brief" && !scheduled ? flags["out-json"] === true || (flags.show === true && flags.json === true) : flags.json === true;
   const notice = (l: string) => (asJson ? io.err : io.out)(l);
   try {
     if (cmd === "help" || flags.help === true) { io.out(HELP); return 0; }
@@ -275,14 +278,15 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
     const token = env.MORNDO_AGENT_TOKEN ?? "";
     if (!hub || !token) throw new Usage("set MORNDO_HUB (the hub's address) and MORNDO_AGENT_TOKEN (from `morndo agent-token new`)");
     const lane = env.MORNDO_LANE?.trim() || (await io.lane());
-    const call = async (method: "GET" | "POST", path: string, body?: unknown): Promise<Record<string, unknown>> => {
+    const call = async (method: "GET" | "POST", path: string, body?: unknown, markdown?: string): Promise<Record<string, unknown>> => {
       let res: Response;
       try {
         res = await io.fetch(`${hub}${path}`, {
-          method, headers: { authorization: `Bearer ${token}`, ...(lane ? { "x-morndo-lane": lane } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }) },
-          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+          method, headers: { authorization: `Bearer ${token}`, ...(lane ? { "x-morndo-lane": lane } : {}), ...(markdown !== undefined ? { "content-type": "text/markdown" } : body === undefined ? {} : { "content-type": "application/json" }) },
+          ...(markdown !== undefined ? { body: markdown } : body === undefined ? {} : { body: JSON.stringify(body) }),
         });
       } catch (e) { throw new Unreachable(`can't reach the hub at ${hub}: ${(e as Error).message}`); }
+      if (scheduled && res.status === 404) throw new Refused("This hub does not know scheduled briefs yet.", 404);
       let data: unknown;
       try { data = await res.json(); } catch { throw new Unreachable(`the hub at ${hub} answered ${res.status} without JSON`); }
       if (typeof data !== "object" || data === null) throw new Unreachable(`the hub answered ${res.status} in a shape this CLI doesn't know`);
@@ -587,6 +591,27 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
       }
       // B13 (ADR-0035): the brief, the lane's word on what it did, with the references the board checks itself.
       case "brief": {
+        if (scheduled) {
+          const [action, file] = rest;
+          if (!action || rest.length !== (action === "file" ? 2 : 1)
+            || Object.keys(flags).some(flag => flag !== "json") || typeof flags.json === "string") {
+            throw new Usage("usage: morndo-board brief start|stop|facts [--json] | brief file <file|->");
+          }
+          if (file !== undefined && !io.readFile) throw new Usage("cannot read the Markdown file");
+          const d = await call(action === "facts" ? "GET" : "POST", `/api/agent/brief/${action}`, undefined,
+            file === undefined ? undefined : await io.readFile!(file));
+          if (asJson) io.out(JSON.stringify(d));
+          else if (action === "facts") {
+            if (typeof d.since === "string") io.out(`Since ${d.since}`);
+            if (typeof d.slot === "string") io.out(`Brief ${d.slot}`);
+            if (typeof d.next === "string") io.out(`Next brief ${d.next}`);
+            if (Array.isArray(d.lines)) for (const line of d.lines) io.out(String(line));
+            if (typeof d.more === "number" && d.more > 0) io.out(`and ${d.more} more`);
+          } else if (action === "file") io.out(`Filed the ${String(d.slot)} brief.`);
+          else io.out(action === "start" ? "Brief schedule started." : "Brief schedule stopped.");
+          if (Array.isArray(d.warnings)) for (const warning of d.warnings) io.err(String(warning));
+          return 0;
+        }
         const k = key(rest[0]);
         // A word after the key that no flag took is refused for what it is, most often a flag value that was not quoted.
         if (rest[1] !== undefined) throw new Usage(`unexpected word ${JSON.stringify(rest[1])} after the task key; quote a flag value that has spaces, like --summary "…"`);
@@ -704,7 +729,7 @@ export async function run(argv: readonly string[], env: Env, io: Io): Promise<nu
     }
   } catch (e) {
     if (e instanceof Usage) { io.err(e.message); return 2; }
-    if (e instanceof Refused) { io.err(`refused: ${e.message}`); return 1; }
+    if (e instanceof Refused) { io.err(scheduled ? e.message : `refused: ${e.message}`); return 1; }
     if (e instanceof Unreachable) { io.err(e.message); return 3; }
     throw e;
   }

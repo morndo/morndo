@@ -114,7 +114,7 @@ export function workViews(input: {
     history,
     topic,
     // The topics, lanes and history lines the reader may see. Visibility is `topic`'s, the topic page's own rule.
-    briefFacts: (person: string, overnightSinceAt: number): BriefFacts => {
+    briefFacts: (person: string, overnightSinceAt: number, allEvents = false): BriefFacts => {
       const live = roster();
       const byLane = new Map(live.map(lane => [cockpitLaneId(lane.id), lane]));
       const liveIds = historyIds(live);
@@ -124,7 +124,7 @@ export function workViews(input: {
         const view = topic(row.id, person);
         if (!view) return [];
         const latest = view.history?.days.flatMap(day => day.entries).find(entry => entry.kind === "event");
-        const lines = view.history && words ? work.overnightLaneLines(row.id, overnightSinceAt).map(line => ({
+        const lines = view.history && words ? work.overnightLaneLines(row.id, overnightSinceAt, allEvents).map(line => ({
           ...line, text: words(line.text), laneId: historyLaneId(line.laneId, liveIds),
         })) : [];
         const lanes = view.lanes.flatMap(lane => {

@@ -103,7 +103,7 @@ it("makes a quiet edition visible at the slot without asking", async () => {
   f.move("2026-03-29T12:50:00+02:00");
   await f.service.tick();
   expect(f.sent).toHaveLength(0);
-  expect(f.service.current()?.slot).not.toContain("13:00");
+  expect(f.service.current()?.slot ?? "").not.toContain("13:00");
   f.move("2026-03-29T13:00:00+02:00");
   await f.service.tick();
   expect(f.service.current()).toMatchObject({ state: "quiet", lede: "Nothing new since 08:00." });
@@ -116,7 +116,7 @@ it("files early, publishes once, accepts late updates, dedupes and seals the bod
   expect(f.service.file(text)).toMatchObject({ ok: false });
   f.move("2026-03-29T12:50:00+02:00");
   expect(f.service.file(text)).toMatchObject({ ok: true, warnings: [expect.stringContaining("line 4")] });
-  expect(f.service.current()?.lede).not.toContain("sample cover");
+  expect(f.service.current()?.lede ?? "").not.toContain("sample cover");
   f.move("2026-03-29T13:00:00+02:00");
   await f.service.tick();
   expect(f.service.current()).toMatchObject({ state: "here", lede: "The sample cover is ready." });

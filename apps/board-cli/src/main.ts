@@ -18,8 +18,15 @@ if (argvWantsVersion(process.argv)) {
 const settings = agentSettingsIo(process.env);
 const env = runsOffline(process.argv.slice(2)) ? process.env : await withAgentSettings(process.env, settings, { skip: ["node"] });
 
+async function readInput(path: string): Promise<string> {
+  if (path !== "-") return readFile(path, "utf8");
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
+  return Buffer.concat(chunks).toString("utf8");
+}
+
 const code = await run(process.argv.slice(2), env, {
-  fetch, lane: settings.lane, readFile: p => readFile(p, "utf8"),
+  fetch, lane: settings.lane, readFile: readInput,
   out: line => process.stdout.write(`${line}\n`),
   err: line => process.stderr.write(`${line}\n`),
 });

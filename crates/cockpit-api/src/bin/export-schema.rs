@@ -88,6 +88,7 @@ fn export() -> Value {
         ApiKeyRules,
         UsageView,
         BriefView,
+        BriefArchive,
         DecisionQueueView,
         DecisionView,
         TopicView,

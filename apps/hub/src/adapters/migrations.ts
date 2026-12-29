@@ -749,6 +749,26 @@ export const MIGRATIONS: readonly Migration[] = [
       );
     `),
   },
+  {
+    version: 50,
+    name: "scheduled workspace briefs",
+    compat: "additive",
+    up: db => db.exec(`
+      CREATE TABLE brief_editions (
+        slot TEXT PRIMARY KEY NOT NULL,
+        due_at INTEGER NOT NULL,
+        asked_at INTEGER,
+        filed_at INTEGER,
+        updated_at INTEGER,
+        published_at INTEGER,
+        facts_at INTEGER,
+        covered_at INTEGER,
+        sealed_text TEXT,
+        quiet INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX brief_editions_due ON brief_editions (due_at);
+    `),
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

@@ -752,6 +752,12 @@ extension Cockpit {
         @Present var why: String?
     }
 
+    /// Earlier editions in descending order of their scheduled times.
+    struct BriefArchive: Codable, Hashable, Sendable {
+        /// The editions kept for the owner.
+        var items: [WrittenBrief]
+    }
+
     /// Brief decision for the cockpit.
     struct BriefDecision: Codable, Hashable, Sendable {
         /// Stable identifier for this record.
@@ -850,6 +856,8 @@ extension Cockpit {
         var title: String
         /// Topics for this record.
         var topics: [BriefTopic]
+        /// The owner’s written edition, if the hub runs the brief schedule.
+        var written: WrittenBrief? = nil
     }
 
     /// A proposed change to a topic's spend cap.
@@ -7469,5 +7477,63 @@ extension Cockpit {
         var timezone: String
         /// Workspace for this record.
         var workspace: WorkspaceInfo
+    }
+
+    /// The hub's edition times and the manager's words.
+    struct WrittenBrief: Codable, Hashable, Sendable {
+        /// The sections of the brief.
+        var blocks: [WrittenBriefBlock]
+        /// The slot with its original workspace offset.
+        var dueAt: Timestamp
+        /// When the first version was filed, if the manager filed one.
+        @Present var filedAt: Timestamp?
+        /// The result in one sentence.
+        var lede: String
+        /// The local date and hour of the workspace slot.
+        var slot: String
+        /// Whether this edition has words to read.
+        var state: WrittenBriefState
+        /// When the latest replacement was filed.
+        @Present var updatedAt: Timestamp?
+    }
+
+    /// One section of the manager's words.
+    struct WrittenBriefBlock: Codable, Hashable, Sendable {
+        /// The section's fixed heading.
+        var heading: String
+        /// The body in Markdown.
+        var markdown: String
+    }
+
+    /// State of the written edition at its scheduled time.
+    enum WrittenBriefState: Codable, Hashable, Sendable {
+        case waiting
+        case here
+        case quiet
+        case unknown
+        /// A value a newer hub sends that this reader does not know.
+        case unrecognized(String)
+
+        init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer().decode(String.self)
+            switch value {
+            case "waiting": self = .waiting
+            case "here": self = .here
+            case "quiet": self = .quiet
+            case "unknown": self = .unknown
+            default: self = .unrecognized(value)
+            }
+        }
+
+        func encode(to encoder: any Encoder) throws {
+            var container = encoder.singleValueContainer()
+            switch self {
+            case .waiting: try container.encode("waiting")
+            case .here: try container.encode("here")
+            case .quiet: try container.encode("quiet")
+            case .unknown: try container.encode("unknown")
+            case .unrecognized(let value): try container.encode(value)
+            }
+        }
     }
 }

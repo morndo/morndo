@@ -588,6 +588,7 @@ switch (cmd) {
     shutdown.onStop(() => transcription.close());
     void transcription.start().then(() => {}, e => log.warn("transcription: probe failed", e));
     const http = startHttp({
+      deferBriefSchedule: true,
       config, identity, access, observation, steering, escalations, remote, store, files, inbox, reading, presence,
       push: { publicKey: vapid.publicKey, notifications }, engines, connections, board: { service: board, agents, proof }, usage, jobs, queue, alerts,
       transcription, briefs, memory: memory ? { service: memory, agents } : null, signin, updates: { holdPath: holdFile(process.env.HOME || homedir()) }, updatesService,
@@ -627,6 +628,7 @@ switch (cmd) {
       } catch (e) { log.warn(`first look failed (${i + 1} of 5)`, e); }
       await running(new Promise(r => setTimeout(r, 2000)));
     }
+    http.startBriefSchedule();
     notifications.board(escalations.board().items);
     for (const w of observation.snapshot().workers) notifications.worker(w.id, w.needsYou, w.waitingOn, true);
     escalations.subscribe(b => notifications.board(b.items));

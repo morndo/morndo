@@ -39,7 +39,7 @@ it("adds Later while an older hub can still open the database", () => {
   try {
     const older = MIGRATIONS.slice(0, 47);
     migrate(db, older);
-    expect(migrate(db)).toEqual({ from: 47, to: 49 });
+    expect(migrate(db, MIGRATIONS.slice(0, 49))).toEqual({ from: 47, to: 49 });
     db.prepare("INSERT INTO decision_later (ask_id, version, until_at, set_at) VALUES (?, ?, ?, ?)")
       .run("ny-sample", "v123", 7_200_000, 3_600_000);
     expect(migrate(db, older)).toEqual({ from: 49, to: 49 });

@@ -68,11 +68,11 @@ export class RecordStore {
   }
 
   /** Filing and removal lines in the brief's time window. The caller checks the topic's history rights. */
-  overnightLaneLines(topic: string, since: number) {
+  overnightLaneLines(topic: string, since: number, allEvents = false) {
     const { db, seals } = this.#store;
     const rows = db.prepare(`SELECT id, at, lane, text FROM record_entries
-      WHERE topic = ? AND at >= ? AND lane IS NOT NULL AND kind IN ('lane.filed', 'lane.removed')
-      ORDER BY seq DESC`).all(topic, since) as { id: string; at: number; lane: string; text: string }[];
+      WHERE topic = ? AND at >= ? AND lane IS NOT NULL AND (? OR kind IN ('lane.filed', 'lane.removed'))
+      ORDER BY seq DESC`).all(topic, since, allEvents ? 1 : 0) as { id: string; at: number; lane: string; text: string }[];
     return rows.map(({ id, at, lane, text }) => ({ id, at, laneId: lane, text: seals.reveal(text, ctx(id, "text")) }));
   }
 

@@ -471,6 +471,13 @@ export class World {
       case "SignInState": return this.signInState(key, viewer);
       case "UsageView": this.requireOwner(viewer); return this.usage;
       case "BriefView": return this.brief(viewer);
+      case "BriefArchive": this.requireOwner(viewer); return { items: this.earlierBriefs() };
+      case "WrittenBrief": {
+        this.requireOwner(viewer);
+        const row = [this.writtenBrief(), ...this.earlierBriefs()].find(item => item.slot === key);
+        if (!row) throw missing("brief");
+        return row;
+      }
       case "Artwork": return artwork(Number(query.get("index") ?? this.briefBase.artwork.index));
       case "DecisionQueueView": return this.queue(viewer);
       case "DecisionView": return this.decisionView(key, viewer);
@@ -1424,7 +1431,8 @@ export class World {
     view.nextBriefAt = this.nextBrief(prefs.briefsPerDay);
     const publishedToday = this.briefTimes(prefs.briefsPerDay).filter(time => Date.parse(this.atTime(this.localDay(), time)) <= Date.parse(this.now)).length;
     view.edition = { used: publishedToday, of: prefs.briefsPerDay };
-    view.cadence = prefs.interruptOnlyUrgent ? "Until then you hear only about what cannot wait." : "Until then you hear about changes as they happen.";
+    view.cadence = "";
+    view.written = viewer.id === this.owner.id ? this.writtenBrief() : null;
     if (viewer.id === this.owner.id) {
       const drafts = this.draftsView();
       if (view.drafts.count !== drafts.count) {
@@ -1455,10 +1463,32 @@ export class World {
     return view;
   }
 
+  private writtenBrief(): NonNullable<BriefView["written"]> {
+    const hours = this.briefTimes(this.prefsOf(this.owner).briefsPerDay);
+    const dueAt = hours.map(hour => this.occurrence(hour, "last")).sort().at(-1)!;
+    return {
+      slot: dueAt.slice(0, 16), dueAt, state: "here", filedAt: dueAt, updatedAt: null,
+      lede: this.module === "dev" ? "The sample preview is ready." : "The sample brochure is ready to print.",
+      blocks: [
+        { heading: "Since the last brief", markdown: "- Checked the sample with the team." },
+        { heading: "Next", markdown: "- Send the sample for a final check." },
+      ],
+    };
+  }
+
+  private earlierBriefs(): NonNullable<BriefView["written"]>[] {
+    const earlier = this.atTime(this.localDay(-1), "18:00");
+    const missed = this.atTime(this.localDay(-1), "13:00");
+    return [
+      { ...this.writtenBrief(), slot: earlier.slice(0, 16), dueAt: earlier, filedAt: earlier, lede: "The sample is ready for review." },
+      { slot: missed.slice(0, 16), dueAt: missed, state: "unknown", filedAt: null, updatedAt: null, lede: "", blocks: [] },
+    ];
+  }
+
   private briefTimes(count: number): string[] {
-    if (count <= 1) return ["07:15"];
-    if (count === 2) return ["07:15", "16:00"];
-    return ["07:15", "13:00", "18:00"];
+    if (count <= 1) return ["08:00"];
+    if (count === 2) return ["08:00", "18:00"];
+    return ["08:00", "13:00", "18:00"];
   }
 
   private localDay(offset = 0): string {

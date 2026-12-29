@@ -92,7 +92,7 @@ export class WorkModel {
     return this.#records.history(query);
   }
 
-  overnightLaneLines(topic: string, since: number) { return this.#records.overnightLaneLines(topic, since); }
+  overnightLaneLines(topic: string, since: number, allEvents = false) { return this.#records.overnightLaneLines(topic, since, allEvents); }
 
   /** A line in a topic's record, for a change the topic's own commands made (access, S9). */
   record(input: RecordInput): { id: string; seq: number } { return this.#records.append(input); }

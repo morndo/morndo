@@ -212,10 +212,66 @@ pub struct DraftsSummary {
     pub detail: String,
 }
 
+/// State of the written edition at its scheduled time.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(extend("$comment" = "cockpit-reader:enum"))]
+pub enum WrittenBriefState {
+    /// The current edition has not been filed.
+    Waiting,
+    /// The manager filed text for this edition.
+    Here,
+    /// The hub found no work to report.
+    Quiet,
+    /// The filing window has closed without text.
+    #[serde(other)]
+    Unknown,
+}
+
+/// One section of the manager's words.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WrittenBriefBlock {
+    /// The section's fixed heading.
+    pub heading: String,
+    /// The body in Markdown.
+    pub markdown: String,
+}
+
+/// The hub's edition times and the manager's words.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WrittenBrief {
+    /// The local date and hour of the workspace slot.
+    pub slot: String,
+    /// The slot with its original workspace offset.
+    pub due_at: Timestamp,
+    /// Whether this edition has words to read.
+    pub state: WrittenBriefState,
+    /// When the first version was filed, if the manager filed one.
+    pub filed_at: Present<Timestamp>,
+    /// When the latest replacement was filed.
+    pub updated_at: Present<Timestamp>,
+    /// The result in one sentence.
+    pub lede: String,
+    /// The sections of the brief.
+    pub blocks: Vec<WrittenBriefBlock>,
+}
+
+/// Earlier editions in descending order of their scheduled times.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct BriefArchive {
+    /// The editions kept for the owner.
+    pub items: Vec<WrittenBrief>,
+}
+
 /// The current briefing and items that need attention.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BriefView {
+    /// The owner’s written edition, if the hub runs the brief schedule.
+    #[serde(default)]
+    pub written: Option<WrittenBrief>,
     /// Settled items retained for the reader’s receipt and Undo.
     pub settled_burns: Vec<SettledBurn>,
     /// Shared progress visible without topic spending or private records.
