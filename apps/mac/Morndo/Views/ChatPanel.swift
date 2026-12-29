@@ -37,12 +37,22 @@ struct ChatPanel: View {
             } else {
                 VStack(alignment: .leading, spacing: 14) {
                     ChatHeader(model: model, docked: docked, title: title, sub: sub)
-                    reading
-                    messages
+                    if chat.pointsToManager {
+                        Button("Open Manager chat") {
+                            model.navigate(to: .manager)
+                            if !model.chatOpen { model.toggleChat() }
+                        }
+                        .buttonStyle(PillButtonStyle(kind: .quiet, small: true))
+                        .accessibilityIdentifier("chat.openManager")
+                        Spacer(minLength: 0)
+                    } else {
+                        reading
+                        messages
+                    }
                     if let words = chat.actionFailure {
                         FailureLine(words: words, id: "chat.failure") { chat.dismissFailure() }
                     }
-                    composer
+                    if !chat.pointsToManager { composer }
                 }
                 .onAppear { takeKeyboard() }
                 .onChange(of: chat.focusRequest) { _, _ in takeKeyboard() }
@@ -152,8 +162,12 @@ struct ChatPanel: View {
             .scrollIndicators(.never)
             // To someone else's new message in 180 ms; to the person's own, and to their change request, at once (LD7).
             .onChange(of: chat.messages.last?.id) { previous, last in
-                guard let last, previous == nil || chat.shouldFollowNewest(nearBottom: scroller.nearBottom) else { return }
-                scroller.scroll(to: last, .scroll(toOwn: chat.newestIsMine(me: model.workspace?.me.id)), motion)
+                let mine = chat.newestIsMine(me: model.workspace?.me.id)
+                guard let last, mine || previous == nil || chat.shouldFollowNewest(nearBottom: scroller.nearBottom) else { return }
+                scroller.scroll(to: last, .scroll(toOwn: mine), motion)
+            }
+            .onChange(of: chat.sentMessage.flatMap { id in chat.messages.contains(where: { $0.id == id }) ? id : nil }) { _, id in
+                if let id { scroller.scroll(to: id, .sentScroll, motion) }
             }
             .onChange(of: changeRequest) { _, request in
                 if request != nil { Motion.perform(.sentScroll, motion) { proxy.scrollTo(ChangeRequestRow.id, anchor: .bottom) } }
@@ -171,6 +185,12 @@ struct ChatPanel: View {
         } else {
             VStack(alignment: .leading, spacing: 5) {
                 MessageRow(message: message, mine: message.author.id == model.workspace?.me.id)
+                if let file = message.attachment {
+                    Button(file.name) { Task { await chat.openFile(file) } }
+                        .buttonStyle(.link)
+                        .padding(.leading, 34)
+                        .accessibilityIdentifier("chat.file.\(message.id.rawValue)")
+                }
                 if let delivery = message.delivery {
                     ChatDeliveryLine(delivery: delivery, sending: chat.sending) { Task { await chat.retry(message) } }
                 }

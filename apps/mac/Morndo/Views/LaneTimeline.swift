@@ -154,10 +154,18 @@ struct LaneTimeline: View {
         var holdingWait = 0
     }
 
+    private func scrollToSend(_ id: String?, in ids: [String]) {
+        guard let id else { return }
+        toNewest(ids)
+        Motion.perform(.sentScroll, motion) { position.scrollTo(id: id, anchor: .bottom) }
+    }
+
     var body: some View {
         let ids = conversation.groups.map(\.id)
         let span = TimelineWindow.span(ids, first: firstShown, last: lastShown)
         let start = span.start
+        let sentId = managerChat?.sentMessage?.rawValue
+        let shownSend = sentId.flatMap { ids.contains($0) ? $0 : nil }
         ScrollView {
             // An eager stack: a lazy one estimates the rows it has not drawn, and with a few very tall turns (a long
             // message) beside short ones its estimate never settled once the reader scrolled: its height flipped
@@ -203,6 +211,7 @@ struct LaneTimeline: View {
             if firstShown == nil, start < ids.count { firstShown = ids[start] }
             if followsEnd, lastShown == nil, ids.count - start > TimelineWindow.most { firstShown = ids[max(0, ids.count - TimelineWindow.initial)] }
         }
+        .onChange(of: shownSend) { _, id in scrollToSend(id, in: ids) }
         .onChange(of: lane.answerNonce) { _, _ in
             toNewest(ids)
             Motion.perform(.askScroll, motion) { position.scrollTo(edge: .bottom) }

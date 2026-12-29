@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Observation
 
@@ -7,10 +8,12 @@ final class ChatModel {
     private(set) var place: ChatPlace?
     private(set) var thread: Cockpit.ThreadView?
     private var expandedNotes: [Cockpit.ThreadId: Set<Cockpit.MessageId>] = [:]
+    private var expandedNoteIds: [Cockpit.ThreadId: Set<String>] = [:]
     private var olderMessages: [Cockpit.Message] = []
     private var olderCursor: String?
     private var loadedOlder = false
     private(set) var paging = false
+    private(set) var sentMessage: Cockpit.MessageId?
     private var sendAttempts: [Cockpit.ThreadId: (text: String, key: String)] = [:]
     private var retryKeys: [Cockpit.MessageId: String] = [:]
     private(set) var readFailure: String?
@@ -48,6 +51,7 @@ final class ChatModel {
         if next != place {
             place = next
             thread = nil
+            sentMessage = nil
             olderMessages = []
             olderCursor = nil
             loadedOlder = false
@@ -102,6 +106,13 @@ final class ChatModel {
             let loaded = try await hub.read(Cockpit.ThreadView.self, "/threads/\(place.threadId)")
             // The answer may arrive after the person moved on.
             if self.place == place {
+                if let before = thread, !before.messages.isEmpty {
+                    if !loadedOlder {
+                        olderCursor = before.nextCursor
+                        loadedOlder = true
+                    }
+                    olderMessages = merge(olderMessages, before.messages)
+                }
                 thread = loaded
                 readFailure = nil
             }
@@ -134,7 +145,7 @@ final class ChatModel {
             query.queryItems = [URLQueryItem(name: "cursor", value: cursor)]
             let earlier = try await hub.read(Cockpit.ThreadView.self, "/threads/\(place.threadId)\(query.string ?? "")")
             guard self.place == place else { return }
-            olderMessages = earlier.messages + olderMessages
+            olderMessages = merge(olderMessages, earlier.messages)
             loadedOlder = true
             olderCursor = earlier.nextCursor
         } catch {
@@ -147,16 +158,27 @@ final class ChatModel {
         return expandedNotes[threadId, default: []]
     }
 
-    func notesOpen(_ id: Cockpit.MessageId) -> Bool { openNotes.contains(id) }
+    func notesOpen(_ id: Cockpit.MessageId) -> Bool {
+        guard let threadId = place?.threadId else { return false }
+        let notes = messages.first { $0.id == id }?.notes?.compactMap(\.id) ?? []
+        if !notes.isEmpty { return !(expandedNoteIds[threadId, default: []].isDisjoint(with: notes)) }
+        return openNotes.contains(id)
+    }
 
     func toggleNotes(_ id: Cockpit.MessageId) {
         guard let threadId = place?.threadId else { return }
-        if notesOpen(id) { expandedNotes[threadId]?.remove(id) }
-        else { expandedNotes[threadId, default: []].insert(id) }
+        let notes = messages.first { $0.id == id }?.notes?.compactMap(\.id) ?? []
+        if notesOpen(id) {
+            expandedNotes[threadId]?.remove(id)
+            expandedNoteIds[threadId]?.subtract(notes)
+        } else {
+            expandedNotes[threadId, default: []].insert(id)
+            expandedNoteIds[threadId, default: []].formUnion(notes)
+        }
     }
 
     func shouldFollowNewest(nearBottom: Bool) -> Bool {
-        nearBottom && (openNotes.isEmpty || !messages.contains { notesOpen($0.id) })
+        nearBottom && !messages.contains { $0.notes?.isEmpty == false && notesOpen($0.id) }
     }
 
     var managerMessages: [Cockpit.Message] { messages.filter { $0.delivery != nil } }
@@ -177,16 +199,65 @@ final class ChatModel {
         if self.place == place { await load() }
     }
 
-    /// Oldest first.
+    private func merge(_ kept: [Cockpit.Message], _ updated: [Cockpit.Message]) -> [Cockpit.Message] {
+        let fresh = Set(updated.map(\.id))
+        return kept.filter { !fresh.contains($0.id) } + updated
+    }
+
+    /// The latest copy of each row wins. Adjacent runs of notes can meet at a page boundary.
     var messages: [Cockpit.Message] {
         guard let thread else { return [] }
-        let current = Set(thread.messages.map(\.id))
-        var seen = Set<Cockpit.MessageId>()
-        let combined = olderMessages.filter { !current.contains($0.id) && seen.insert($0.id).inserted } + thread.messages
-        return combined.enumerated().sorted { left, right in
+        let ordered = merge(olderMessages, thread.messages).enumerated().sorted { left, right in
             if let a = left.element.at.date, let b = right.element.at.date, a != b { return a < b }
             return left.offset < right.offset
         }.map(\.element)
+        var rows: [Cockpit.Message] = []
+        var noteIds = Set<String>()
+        for message in ordered {
+            guard let notes = message.notes, !notes.isEmpty else {
+                rows.append(message)
+                continue
+            }
+            let unique = notes.filter { note in
+                guard let id = note.id else { return true }
+                return noteIds.insert(id).inserted
+            }
+            guard !unique.isEmpty else { continue }
+            if var previous = rows.last, let preceding = previous.notes, preceding.allSatisfy({ $0.id != nil }),
+               unique.allSatisfy({ $0.id != nil }) {
+                let combined = preceding + unique
+                previous.notes = combined
+                previous.text = "\(combined.count) notes between agents"
+                rows[rows.count - 1] = previous
+            } else {
+                var row = message
+                row.notes = unique
+                if unique.count != notes.count {
+                    row.text = "\(unique.count) \(unique.count == 1 ? "note" : "notes") between agents"
+                }
+                rows.append(row)
+            }
+        }
+        return rows
+    }
+
+    var pointsToManager: Bool { place?.threadId.rawValue == "general" && thread?.sub == "The Manager answers on its page." }
+
+    func openFile(_ file: Cockpit.Attachment) async {
+        guard let url = URL(string: file.url), url.path.hasPrefix("/api/files/") else { return }
+        let id = url.lastPathComponent
+        guard id.count == 32, id.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return }
+        do {
+            let data = try await hub.get("/files/\(id)")
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            let name = (file.name as NSString).lastPathComponent
+            let local = folder.appendingPathComponent(name.isEmpty || name == "." || name == ".." ? "File" : name)
+            try data.write(to: local, options: .atomic)
+            if !NSWorkspace.shared.open(local) { actionFailure = "The file could not be opened." }
+        } catch {
+            actionFailure = "The file could not be opened."
+        }
     }
 
     /// Whether the newest message is the reader's own: the chat is at it at once (LD7).
@@ -219,7 +290,8 @@ final class ChatModel {
             if let decision {
                 try await hub.send(.decisionChange(.init(decisionId: decision, text: text)))
             } else {
-                try await hub.send(.messageSend(.init(model: engine, page: place.page, text: text, threadId: place.threadId)), key: attempt)
+                let result = try await hub.send(.messageSend(.init(model: engine, page: place.page, text: text, threadId: place.threadId)), key: attempt)
+                if self.place == place { sentMessage = result?.message?.id }
                 sendAttempts[place.threadId] = nil
             }
         } catch {

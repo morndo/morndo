@@ -747,7 +747,8 @@ struct ManagerNotesRow: View {
             .help(open ? "Hide notes" : "Show notes")
             .accessibilityIdentifier("chat.notes.\(message.id.rawValue)")
             if open {
-                ForEach(Array(notes.enumerated()), id: \.offset) { _, note in
+                ForEach(notes.indices, id: \.self) { index in
+                    let note = notes[index]
                     VStack(alignment: .leading, spacing: 3) {
                         Text([note.sender, note.kind, Clock.local(note.at)].compactMap { $0 }.joined(separator: " · "))
                             .font(Fonts.sans(Tokens.FontSize.fsSm)).foregroundStyle(Palette.muted)
@@ -757,6 +758,7 @@ struct ManagerNotesRow: View {
                             .textSelection(.enabled)
                     }
                     .padding(.leading, 24)
+                    .id(note.id ?? String(index))
                 }
             }
         }

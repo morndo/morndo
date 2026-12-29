@@ -616,7 +616,8 @@ extension LaneModel {
             if let by, PersonNames.looksLikePerson(by) { return .person(people.name(by)) }
             return requester
         }
-        let items = Self.withManagerSends(transcript.items, messages: managerMessages, me: me?.id.rawValue)
+        let items = Self.withManagerSends(transcript.items, messages: managerMessages, me: me?.id.rawValue,
+                                          time: { [weak self] in self?.time(of: $0) })
         return LaneConversation(items, folder: folder, agent: agent, person: author,
                                 time: { [weak self] entry in (entry.managerMessage?.at.date ?? self?.time(of: entry)).map(Clock.localTime) },
                                 active: state == .running || state == .waiting, summaries: toolSummaries,
@@ -626,7 +627,8 @@ extension LaneModel {
     }
 
     /// The hub owns the row for each send. The relay continues to supply the surrounding conversation.
-    static func withManagerSends(_ source: [LaneTranscript.Entry], messages: [Cockpit.Message], me: String?) -> [LaneTranscript.Entry] {
+    static func withManagerSends(_ source: [LaneTranscript.Entry], messages: [Cockpit.Message], me: String?,
+                                 time: (LaneTranscript.Entry) -> Date? = { _ in nil }) -> [LaneTranscript.Entry] {
         guard !messages.isEmpty else { return source }
         var byEcho: [String: Cockpit.Message] = [:]
         var byTag: [String: Cockpit.Message] = [:]
@@ -651,7 +653,17 @@ extension LaneModel {
             guard let message = byEcho[item.id] ?? marked, joined.insert(message.id).inserted else { return item }
             return row(message)
         }
-        items.append(contentsOf: messages.filter { !joined.contains($0.id) }.map(row))
+        for message in messages where !joined.contains(message.id) {
+            guard message.delivery?.state != "arrived" else { continue }
+            let entry = row(message)
+            let at = message.at.date
+            let position = items.firstIndex { item in
+                guard item.parent == nil, let at,
+                      let other = item.managerMessage?.at.date ?? time(item) else { return false }
+                return other > at
+            } ?? items.endIndex
+            items.insert(entry, at: position)
+        }
         return items
     }
 }
