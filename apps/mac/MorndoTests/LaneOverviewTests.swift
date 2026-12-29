@@ -269,6 +269,46 @@ struct LaneOverviewTests {
         #expect(standingHeight(status, width: 320) > short)
     }
 
+    @Test func laneHeaderUsesNoFittingCandidates() throws {
+        let page = try #require(MotionGuard.sources().first { $0.path == "Views/LanePage.swift" })
+        let start = try #require(page.text.range(of: "struct LaneHeader: View"))
+        let end = try #require(page.text[start.upperBound...].range(of: "\n}"))
+        let header = page.text[start.lowerBound..<end.upperBound]
+        #expect(!header.contains("ViewThatFits"), "Nested fitting passes multiplied the cost of opening terminal lanes.")
+    }
+
+    @Test func headerShapesFollowTheAvailableColumn() {
+        let opened = "Opened today at 09:12"
+        let agent = LaneHeaderLayout(topic: "Harvest planning", state: "Working", mark: .dot(.ok),
+                                     lead: "Notetaker leads", opened: opened)
+        let planned = LaneHeaderLayout(topic: "Pears", state: "Idle", mark: .dot(.muted),
+                                       lead: "Orchard coordinator leads", opened: opened)
+        let terminal = LaneHeaderLayout(topic: "Harvest planning", state: "Working", mark: .dot(.ok),
+                                        engine: "Terminal", program: String(repeating: "pear-count ", count: 30),
+                                        opened: opened)
+        let widths: [CGFloat] = [260, 320, 700, 860, 1100]
+        for lane in [agent, planned, terminal] {
+            let measured = lane.measured()
+            #expect(measured.fit(width: 0).shape == .oneLine)
+            let expected: [LaneHeaderLayout.Shape] = [
+                .shortTopic, lane == planned ? .withoutLead : .shortTopic, .oneLine, .oneLine, .oneLine,
+            ]
+            #expect(widths.map { measured.fit(width: $0).shape } == expected)
+            let shapes = (240...1200).map { measured.fit(width: CGFloat($0)).shape }
+            let runs = shapes.indices.filter { $0 == 0 || shapes[$0] != shapes[$0 - 1] }.map { shapes[$0] }
+            #expect(Set(runs).count == runs.count, "A header shape returned as the page grew: \(runs)")
+            if lane != terminal {
+                #expect(runs == [.shortTopic, .withoutLead, .openedBelow, .oneLine])
+            }
+        }
+        let measured = terminal.measured()
+        let at700 = measured.fit(width: 700)
+        #expect(at700.programWidth > 0)
+        #expect(at700.programWidth < measured.programWidth)
+        #expect(measured.fit(width: 860).programWidth > at700.programWidth)
+        #expect(measured.fit(width: 1100) == measured.fit(width: 860), "The column stops growing at its maximum.")
+    }
+
     @Test func narrowHeaderKeepsEachStateOnOneLine() async throws {
         let hub = MockHub()
         hub.reply("/lanes/lane-orchard-call", fixture: "lane-session") { lane in
@@ -290,7 +330,7 @@ struct LaneOverviewTests {
         #expect(states.map { $0.status.word } == ["Working", "Waits for you", "Starting", "Stopped", "Done", "Idle", "Failed"])
         for overview in states {
             let header = LaneHeader(lane: lane, topic: "Orchard harvest planning and fruit deliveries",
-                                    overview: overview, narrow: true, closeLane: {})
+                                    overview: overview, width: 320, closeLane: {})
             // The short title fits. Keep the opened date's own row in both measurements.
             let oneLine = height(of: header.lineLimit(1), width: 320)
             try #require(oneLine > 0)
