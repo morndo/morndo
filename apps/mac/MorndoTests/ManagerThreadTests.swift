@@ -253,4 +253,35 @@ struct ManagerThreadTests {
         let both = LaneModel.withManagerSends([other, relay, firstRelay], messages: [confirmedFirst, confirmedSecond], me: "owner")
         #expect(both.map(\.id) == ["other-input", "spruce-send", "orchard-send"])
     }
+
+    @Test func arrivedSendsStayVisibleBeforeTheRelayEchoInTheCurrentSession() async throws {
+        let hub = MockHub()
+        let chat = ChatModel(hub: hub)
+        var row = try message("orchard-send", "Check the gate.", second: 2)
+        row["delivery"] = ["state": "arrived", "at": "2026-01-01T09:41:03.000Z", "reason": NSNull(), "echoId": "orchard-echo"]
+        hub.scriptCommands([["ok": true, "message": row, "events": [], "receipt": NSNull(), "laneId": NSNull()]])
+        hub.scriptGet("/threads/manager", thread([]))
+        chat.open(.manager)
+        chat.draft = "Check the gate."
+        #expect(await chat.sendReporting(managerSession: "orchard-session"))
+        let sends = chat.managerSends(for: "orchard-session")
+        #expect(sends.messages.map(\.id.rawValue) == ["orchard-send"])
+        #expect(sends.local == [Cockpit.MessageId("orchard-send")])
+        #expect(chat.managerSends(for: "spruce-session").messages.isEmpty)
+
+        let send = try #require(sends.messages.first)
+        let sentAt = try #require(send.at.date)
+        let entry = LaneTranscript.Entry(id: "answer", kind: .assistant, text: "The path is open.")
+        let local = LaneModel.withManagerSends([entry], messages: [send], me: "owner", locallySent: sends.local,
+                                               sessionStart: sentAt.addingTimeInterval(-30), time: { _ in sentAt.addingTimeInterval(1) })
+        #expect(local.map(\.id) == ["orchard-send", "answer"])
+        let recent = LaneModel.withManagerSends([entry], messages: [send], me: "owner",
+                                                sessionStart: sentAt.addingTimeInterval(-30), time: { _ in sentAt.addingTimeInterval(-1) })
+        #expect(recent.map(\.id) == ["answer", "orchard-send"])
+        let restarted = LaneModel.withManagerSends([], messages: [send], me: "owner", sessionStart: sentAt.addingTimeInterval(30))
+        #expect(restarted.isEmpty)
+        let echo = LaneTranscript.Entry(id: "orchard-echo", kind: .user, text: "Check the gate.", by: "owner")
+        let confirmed = LaneModel.withManagerSends([entry, echo], messages: [send], me: "owner", locallySent: sends.local)
+        #expect(confirmed.map(\.id) == ["answer", "orchard-send"])
+    }
 }

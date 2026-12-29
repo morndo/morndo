@@ -74,8 +74,10 @@ final class ManagerChatTests: XCTestCase {
         let gtm = try await Pool.fresh("gtm")
         let app = launchApp(gtm: gtm)
         openManagerChat(app)
-        let disclosure = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "chat.notes.", "1 note between agents")).firstMatch
-        let detail = app.staticTexts["I left the checklist with Orchard."]
+        let disclosure = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "chat.notes.", "3 notes between agents")).firstMatch
+        let detail = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "chat.note.", "I left the checklist with Orchard."
+        )).firstMatch
         waitExists(disclosure)
         disclosure.click()
         waitExists(detail)
@@ -134,5 +136,97 @@ final class ManagerChatTests: XCTestCase {
         )).firstMatch
         waitExists(row)
         XCTAssertTrue(row.isHittable)
+    }
+
+    @MainActor private func visible(_ row: XCUIElement, in scroll: XCUIElement) {
+        let shows = NSPredicate { _, _ in
+            row.exists && scroll.exists && scroll.frame.contains(CGPoint(x: row.frame.midX, y: row.frame.midY))
+        }
+        let wait = XCTNSPredicateExpectation(predicate: shows, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [wait], timeout: 8), .completed, "The newest row is inside the chat.")
+    }
+
+    @MainActor func testOpensAtTheNewestMessageInBothChatPositions() async throws {
+        let gtm = try await Pool.fresh("gtm")
+        let hub = Standin(base: gtm)
+        for index in 1...14 {
+            try await hub.act(["type": "message.send", "threadId": "manager", "text": "Check orchard gate \(index)."])
+        }
+        let thread = try await hub.get("/threads/manager")
+        let rows = try XCTUnwrap(thread["messages"] as? [[String: Any]])
+        let newest = try XCTUnwrap(rows.last?["id"] as? String)
+        let app = launchApp(gtm: gtm)
+        openManagerChat(app)
+        let scroll = app.el("chat.messages")
+        let last = app.el("chat.message.\(newest)")
+        visible(last, in: scroll)
+        scroll.scroll(byDeltaX: 0, deltaY: 5_000)
+        app.el("chat.close").click()
+        waitGone(app.el("chat.panel"))
+        app.el("toolbar.chat").click()
+        visible(last, in: scroll)
+        app.el("chat.dock").click()
+        waitGone(app.el("chat.close"))
+        visible(last, in: scroll)
+        scroll.scroll(byDeltaX: 0, deltaY: 5_000)
+        app.el("sidebar.pin.t-brief").click()
+        waitExists(app.el("brief.page"))
+        app.el("sidebar.manager").click()
+        waitExists(app.el("manager.page"))
+        visible(last, in: scroll)
+    }
+
+    @MainActor func testOnlyNewestArrivalShowsBeneathTheRightBubble() async throws {
+        let gtm = try await Pool.fresh("gtm")
+        let hub = Standin(base: gtm)
+        let first = try await hub.act(["type": "message.send", "threadId": "manager", "text": "Check the north gate."])
+        let second = try await hub.act(["type": "message.send", "threadId": "manager", "text": "Check the east gate."])
+        let firstId = try XCTUnwrap((first["message"] as? [String: Any])?["id"] as? String)
+        let secondId = try XCTUnwrap((second["message"] as? [String: Any])?["id"] as? String)
+        let app = launchApp(gtm: gtm)
+        openManagerChat(app)
+        let delivery = app.el("chat.delivery")
+        waitText(delivery, contains: "Arrived")
+        let earlier = app.el("chat.message.\(firstId)")
+        let newest = app.el("chat.message.\(secondId)")
+        waitExists(earlier)
+        waitExists(newest)
+        XCTAssertEqual(app.all(prefix: "chat.delivery").count, 1)
+        XCTAssertGreaterThanOrEqual(delivery.frame.minY, newest.frame.maxY)
+        XCTAssertEqual(delivery.frame.maxX, newest.frame.maxX, accuracy: 3)
+    }
+
+    @MainActor func testFileNameIsInThePillAndTheBubbleHasOnlyTheCaption() async throws {
+        let gtm = try await Pool.fresh("gtm")
+        let reply = try await Standin(base: gtm).act([
+            "type": "message.send", "threadId": "manager", "text": "orchard.pdf — Gate plans",
+            "attachment": ["name": "orchard.pdf", "url": "https://office.example/api/files/11111111111111111111111111111111"],
+        ])
+        let id = try XCTUnwrap((reply["message"] as? [String: Any])?["id"] as? String)
+        let app = launchApp(gtm: gtm)
+        openManagerChat(app)
+        let pill = app.buttons.matching(identifier: "chat.file.\(id)").firstMatch
+        waitText(pill, contains: "orchard.pdf")
+        let caption = app.el("chat.message.\(id)")
+        waitText(caption, contains: "Gate plans")
+        XCTAssertFalse(caption.label.contains("orchard.pdf"))
+    }
+
+    @MainActor func testOpenedNotesGiveSenderTimeAndSummarizeTools() async throws {
+        let gtm = try await Pool.fresh("gtm")
+        let app = launchApp(gtm: gtm)
+        openManagerChat(app)
+        let group = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@",
+                                                    "chat.notes.", "4 notes between agents")).firstMatch
+        waitExists(group)
+        group.click()
+        let section = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "chat.note.", "Used Bash 2 times, Read"
+        )).firstMatch
+        waitText(section, contains: "Manager ·")
+        XCTAssertTrue(section.label.contains("The checklist is ready."))
+        XCTAssertEqual(section.label.components(separatedBy: "Manager ·").count, 2)
+        XCTAssertFalse(section.label.contains("activity"))
+        XCTAssertFalse(section.label.contains("lane-event"))
     }
 }
