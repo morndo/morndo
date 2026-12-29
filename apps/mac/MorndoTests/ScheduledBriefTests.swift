@@ -22,6 +22,23 @@ import Testing
         return view
     }
 
+    @Test("the spoken masthead includes an edition only once a brief is due")
+    func mastheadLabel() {
+        var brief = view()
+        brief.title = "Morning brief"
+        brief.at = .init("2026-03-29T07:45:00+02:00")
+        let titleAndTime = "Morning brief, 29 Mar 2026 07:45 AM"
+
+        brief.edition = .init(of: 3, used: 0)
+        #expect(ScheduledBriefWords.mastheadLabel(brief) == titleAndTime)
+
+        brief.edition = .init(of: 3, used: 1)
+        #expect(ScheduledBriefWords.mastheadLabel(brief) == titleAndTime + ", edition 1 of 3")
+
+        brief.edition = nil
+        #expect(ScheduledBriefWords.mastheadLabel(brief) == titleAndTime)
+    }
+
     @Test("a written result comes before the live counts at a narrow width")
     func result() {
         let home = ScheduledBriefWords.home(view(), zone: zone)
