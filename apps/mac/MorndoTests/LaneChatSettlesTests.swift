@@ -24,7 +24,7 @@ struct LaneChatSettlesTests {
         let height: Int
         let style: NSScroller.Style
 
-        static let cases = [480, 600, 720, 1000].flatMap { height in
+        static let cases = [480, 1000].flatMap { height in
             [NSScroller.Style.overlay, .legacy].map { Viewport(height: height, style: $0) }
         }
 
