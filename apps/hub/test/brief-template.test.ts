@@ -9,10 +9,12 @@ const NOW = Date.parse("2026-10-01T00:00:00Z");
 const doc = readFileSync(new URL("../../../docs/agents/decision-requests.md", import.meta.url), "utf8");
 const fence = (heading: string) => {
   const at = doc.indexOf(`## ${heading}`);
-  const open = doc.indexOf("```markdown\n", at);
-  const close = doc.indexOf("\n```", open + 12);
+  const ticks = "`".repeat(heading === "The template" ? 4 : 3);
+  const marker = ticks + "markdown\n";
+  const open = doc.indexOf(marker, at);
+  const close = doc.indexOf("\n" + ticks, open + marker.length);
   if (at < 0 || open < 0 || close < 0) throw new Error(`no ${heading} fence`);
-  return doc.slice(open + "```markdown\n".length, close + 1);
+  return doc.slice(open + marker.length, close + 1);
 };
 const example = () => fence("An example");
 

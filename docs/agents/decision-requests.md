@@ -50,7 +50,7 @@ How to write well within the rules:
 
 `morndo-decide template` prints it.
 
-```markdown
+````markdown
 ---
 topic: <the subject, a few words>
 due: <YYYY-MM-DD, or a time with its offset>
@@ -120,10 +120,10 @@ Review point: <when and on what you report back>
 
 ## Examples
 Example: <optional title, drop this last section if unused>
-  ```
-<literal text>
-  ```
 ```
+<literal text>
+```
+````
 
 ## An example
 
@@ -287,6 +287,7 @@ Please hold box 4 on shelf C until Friday.
 
 Write one to six blocks in order. A pair counts as one. Use one optional title of up to 80 characters per block.
 Put a fence of at least three backticks on its own line before and after each text. Close with the same count.
+Each fence may start with up to three spaces. Four or more spaces make an interior line literal text.
 Use a longer fence if the text contains a fence. Keep each text to 2,000 characters, with some visible text.
 Spaces, tabs, blank lines and markdown stay literal. Line endings become LF. An extra blank line before the closing
 fence gives a final newline. The whole brief still has a 16,384 character JSON cap. Money still needs an assumption.

@@ -273,15 +273,18 @@ function examplesOf(raw: string, problems: BriefProblem[]) {
   function skipBlank() {
     while (at < lines.length && !lines[at]!.trim()) at++;
   }
+  function fenceOf(line: string) {
+    return /^ {0,3}(`{3,})[ \t]*$/.exec(line)?.[1];
+  }
   function words(label: string): string {
     skipBlank();
-    const fence = lines[at++]?.trim();
-    if (!fence || !/^`{3,}$/.test(fence)) {
+    const fence = fenceOf(lines[at++] ?? "");
+    if (!fence) {
       fail(label + " needs a fence of at least three backticks on its own line");
       return "";
     }
     const from = at;
-    while (at < lines.length && lines[at]!.trimEnd() !== fence) at++;
+    while (at < lines.length && fenceOf(lines[at]!) !== fence) at++;
     if (at === lines.length) {
       fail("close " + label + " with the same number of backticks");
       return "";
