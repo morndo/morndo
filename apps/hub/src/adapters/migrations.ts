@@ -731,17 +731,9 @@ export const MIGRATIONS: readonly Migration[] = [
         width INTEGER NOT NULL,
         height INTEGER NOT NULL,
         bytes BLOB NOT NULL,
+        size INTEGER NOT NULL,
         UNIQUE (brief_id, version, position)
       );
-    `),
-  },
-  {
-    version: 49,
-    name: "decision picture storage size",
-    compat: "additive",
-    up: db => db.exec(`
-      ALTER TABLE brief_pictures ADD COLUMN size INTEGER NOT NULL DEFAULT 0;
-      UPDATE brief_pictures SET size = length(bytes);
     `),
   },
 ];
