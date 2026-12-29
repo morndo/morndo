@@ -9,22 +9,44 @@ import Foundation
         var blocks: [Cockpit.WrittenBriefBlock] = []
     }
 
-    static func home(_ view: Cockpit.BriefView, zone: TimeZone) -> Home {
-        let next = nextLine(view, zone: zone)
-        guard let edition = view.written, let now = view.at.date, let due = edition.dueAt.date else {
+    static func home(_ view: Cockpit.BriefView, zone: TimeZone, now: Date? = nil) -> Home {
+        let now = now ?? view.at.date
+        let next = nextLine(view, zone: zone, now: now)
+        guard let edition = view.written, let now, let due = edition.dueAt.date else {
             return Home(lede: view.lede, next: next)
         }
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = zone
-        guard due <= now, calendar.isDate(now, inSameDayAs: due),
-              view.nextBriefAt.date.map({ now < $0 }) ?? true else {
+        guard due <= now, view.nextBriefAt.date.map({ now < $0 }) ?? true else {
             return Home(lede: view.lede, next: next)
         }
+        let prefix = dayPrefix(due: due, now: now, zone: zone)
         switch edition.state {
         case .here, .quiet:
-            return Home(lede: edition.lede, live: view.lede, line: stamp(edition), next: next, blocks: edition.blocks)
+            return Home(lede: edition.lede, live: view.lede, line: prefix + stamp(edition), next: next, blocks: edition.blocks)
         default:
-            return Home(lede: view.lede, line: "The \(hour(edition)) brief is not here yet.", next: next)
+            let label = prefix.isEmpty ? "The " : prefix
+            return Home(lede: view.lede, line: "\(label)\(hour(edition)) brief is not here yet.", next: next)
+        }
+    }
+
+    private static func dayPrefix(due: Date, now: Date, zone: TimeZone) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.locale = Locale(identifier: "en_US_POSIX")
+        calendar.timeZone = zone
+        if calendar.isDate(due, inSameDayAs: now) { return "" }
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
+           calendar.isDate(due, inSameDayAs: yesterday) { return "Yesterday, " }
+        return calendar.weekdaySymbols[calendar.component(.weekday, from: due) - 1] + ", "
+    }
+
+    struct ArchiveDay: Identifiable {
+        let id: String
+        let editions: [Cockpit.WrittenBrief]
+    }
+
+    static func archiveDays(_ editions: [Cockpit.WrittenBrief]) -> [ArchiveDay] {
+        let days = Dictionary(grouping: editions) { String($0.slot.prefix(10)) }
+        return days.keys.sorted(by: >).map { day in
+            ArchiveDay(id: day, editions: (days[day] ?? []).sorted { $0.slot > $1.slot })
         }
     }
 
@@ -51,9 +73,12 @@ import Foundation
         return "Your \(hour(edition)) brief is here"
     }
 
-    private static func nextLine(_ view: Cockpit.BriefView, zone: TimeZone) -> String? {
-        guard view.cadence.isEmpty, let now = view.at.date, let next = view.nextBriefAt.date, next > now,
-              let time = Clock.hourMinute(view.nextBriefAt) else { return BriefModel.nextBriefLine(view) }
+    private static func nextLine(_ view: Cockpit.BriefView, zone: TimeZone, now: Date?) -> String? {
+        guard view.cadence.isEmpty, view.nextBriefAt != view.at, let now,
+              let next = view.nextBriefAt.date, let time = Clock.hourMinute(view.nextBriefAt) else {
+            return BriefModel.nextBriefLine(view)
+        }
+        guard next > now else { return nil }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = zone
         let day = calendar.isDate(now, inSameDayAs: next) ? "" : " tomorrow"

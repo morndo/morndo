@@ -36,17 +36,20 @@ struct EarlierBriefsPage: View {
             PageHead(title: "Earlier briefs", intro: failure, titleID: "brief.archive.title")
             if let archive {
                 if archive.items.isEmpty { Prose(text: "There are no earlier briefs.") }
-                ForEach(archive.items, id: \.slot) { edition in
-                    BriefCard(first: true, title: Clock.longDay(edition.dueAt) ?? edition.slot,
-                              sub: ScheduledBriefWords.stamp(edition), icon: "brief", number: "") {
-                        if edition.state == .unknown || edition.state == .waiting {
-                            Prose(text: ScheduledBriefWords.missing(edition))
-                        } else {
-                            lede(edition, model: model)
-                            Button("Open brief") { model.navigate(to: .earlierBrief(edition.slot)) }
-                                .buttonStyle(PillButtonStyle(kind: .quiet))
+                ForEach(ScheduledBriefWords.archiveDays(archive.items)) { day in
+                    VStack(alignment: .leading, spacing: Tokens.Space.sp3) {
+                        Text(day.editions.first.flatMap { Clock.longDay($0.dueAt) } ?? day.id)
+                            .style(Styles.cardTitle)
+                            .accessibilityAddTraits(.isHeader)
+                        VStack(alignment: .leading, spacing: 0) {
+                            ForEach(day.editions, id: \.slot) { edition in
+                                row(edition)
+                            }
                         }
                     }
+                    .padding(Tokens.Space.sp6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(BoxGround())
                 }
             } else if failure == nil {
                 Prose(text: "Loading earlier briefs…")
@@ -55,6 +58,32 @@ struct EarlierBriefsPage: View {
         .task {
             do { archive = try await model.hub.read(Cockpit.BriefArchive.self, "/briefs") }
             catch { failure = "Earlier briefs could not be opened." }
+        }
+    }
+
+    @ViewBuilder private func row(_ edition: Cockpit.WrittenBrief) -> some View {
+        if edition.state == .here || edition.state == .quiet {
+            Button { model.navigate(to: .earlierBrief(edition.slot)) } label: {
+                HStack(alignment: .firstTextBaseline, spacing: Tokens.Space.sp3) {
+                    Text(ScheduledBriefWords.hour(edition))
+                        .font(Fonts.sans(Tokens.FontSize.fsXs))
+                        .foregroundStyle(Palette.muted)
+                        .frame(width: 44, alignment: .leading)
+                    Text(String(LaneMarkdown.inline(edition.lede).characters))
+                        .style(Styles.prose)
+                        .lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.vertical, Tokens.Space.sp2)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("brief.archive.\(edition.slot)")
+        } else {
+            Text(ScheduledBriefWords.missing(edition))
+                .style(Styles.prose)
+                .foregroundStyle(Palette.muted)
+                .padding(.vertical, Tokens.Space.sp2)
         }
     }
 }

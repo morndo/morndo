@@ -27,8 +27,7 @@ struct BriefPage: View {
     }
 
     private func sheet(_ view: Cockpit.BriefView) -> some View {
-        let words = ScheduledBriefWords.home(view, zone: model.workspaceZone)
-        return VStack(spacing: 0) {
+        VStack(spacing: 0) {
             // The picture, between the date and the time set in vertical rails: the picture is 940 points at most and
             // each rail stands in the middle of the room left beside it, 72 points at least (`.sheet`).
             if BriefModel.hasPicture(view) {
@@ -54,10 +53,12 @@ struct BriefPage: View {
             }
 
             column {
-                under(view, words: words)
-                if !words.blocks.isEmpty {
-                    WrittenBriefCard(blocks: words.blocks, model: model)
-                        .padding(.top, Tokens.Space.sp5)
+                if view.written != nil {
+                    TimelineView(.periodic(from: .now, by: 60)) { context in
+                        edition(view, now: brief.hubTime(at: context.date))
+                    }
+                } else {
+                    edition(view, now: nil)
                 }
                 // The composer, where the mock-up's frame shows it at rest (its dock floats at the window's foot there,
                 // under the summary): here it stands in the page, so it covers no card and moves with the page.
@@ -105,6 +106,15 @@ struct BriefPage: View {
     }
 
     // MARK: Under the picture
+
+    @ViewBuilder private func edition(_ view: Cockpit.BriefView, now: Date?) -> some View {
+        let words = ScheduledBriefWords.home(view, zone: model.workspaceZone, now: now)
+        under(view, words: words)
+        if !words.blocks.isEmpty {
+            WrittenBriefCard(blocks: words.blocks, model: model)
+                .padding(.top, Tokens.Space.sp5)
+        }
+    }
 
     private func under(_ view: Cockpit.BriefView, words: ScheduledBriefWords.Home) -> some View {
         HStack(alignment: .top, spacing: 32) {
