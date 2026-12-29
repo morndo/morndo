@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import {
   askFromBrief, askVersion, briefMarkdown, briefSections, cardOf, Escalations, escalationId, endpointId, hasMoney, HUB_TTL_MS,
   KEEP_SETTLED_MS, lintBrief, refusal, sessionId,
-  type Ask, type BriefProblem, type DecisionBrief, type Sighting, type SourceState,
+  type Ask, type BriefProblem, type DecisionBrief, type PictureFile, type Sighting, type SourceState,
 } from "../src/index.ts";
 
 // The guide's example is dated: `now` is fixed at 2026-10-01, its due is the end of 2026-10-14 (a date alone is the end
@@ -507,9 +507,9 @@ describe("warnings: a weak brief comes back with its brief (DB10)", () => {
 });
 
 describe("the compact card, derived for every Ask (§4.4)", () => {
-  const brief = (): DecisionBrief => lintBrief(example(), NOW).brief!;      // the guide's example, money in it
+  const brief = (): DecisionBrief<PictureFile> => lintBrief(example(), NOW).brief!;      // the guide's example, money in it
   // The example with every money figure scrubbed out: the same brief, without spend.
-  const noMoney = (): DecisionBrief => {
+  const noMoney = (): DecisionBrief<PictureFile> => {
     const b = brief();
     const row = (i: number, cells: string[]) => ({ factor: b.comparison.rows[i]!.factor, cells });
     return {
@@ -717,7 +717,7 @@ describe("DB9: restating a brief makes the next version and a new ask", () => {
   const by = { endpointId: endpointId("e1"), sessionId: sessionId("s1") };
   const seen = (a: Ask, source: SourceState = { kind: "open" }): Sighting => ({ ask: a, source, answered: null });
   // The example restated: two other options, so an answer for v1 names no option v2 has.
-  const restated = (): DecisionBrief => {
+  const restated = (): DecisionBrief<PictureFile> => {
     const draft = example();
     draft.options = [{ key: "c", label: "Buy a hosted add-on" }, { key: "d", label: "Do nothing" }];
     draft.recommend = "c";

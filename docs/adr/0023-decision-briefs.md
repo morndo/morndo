@@ -23,7 +23,8 @@
    - a comparison of 3 to 10 factors with exactly one column per option and a note on what the numbers include;
    - a money figure anywhere needs a stated assumption, and every brief states a downside case;
    - every required section present and within its cap, and no unknown section;
-   - prose in a markdown subset (no headings, raw HTML or images; `https:` links only);
+   - PNG and JPEG pictures only in Examples, sealed per version with the record keyring and removed 30 days after closure or replacement;
+   - prose in a markdown subset (no headings, raw HTML or inline images; `https:` links only);
    - a brief grants nothing: an answer is a Decision under E8 to E13, never a Mandate, and "What approval authorizes" is the asker's commitment, which the hub records and does not enforce;
    - a restated brief is a new version, so an answer to the old one is refused (E11, E12).
 2. **An ask filed through the hub stays answerable until its asker withdraws or settles it, or 7 days after it is due** (E14). Overdue is not expired.

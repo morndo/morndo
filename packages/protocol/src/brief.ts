@@ -13,11 +13,14 @@ const orElse = z.catch;
 // The CLI, filing and dry runs must refuse any copy that would change on the way to the reader.
 export const lintForFiling = (draft: unknown, now: number) => lintBrief(draft, now, redactKeyMaterial);
 
-const side = z.object({ kind: z.literal("text"), text: text() });
+const picture = z.object({ kind: z.literal("picture"), id: text(), caption: text(), alt: text(), width: z.number(), height: z.number() });
+const example = z.object({ kind: z.literal("example"), title: z.exactOptional(text()), text: text() });
+const copy = z.object({ kind: z.literal("copy"), title: z.exactOptional(text()), text: text() });
+const words = z.object({ kind: z.literal("text"), text: text() });
 const title = z.exactOptional(text());
+const side = z.discriminatedUnion("kind", [words, picture]);
 const block = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("example"), title, text: text() }),
-  z.object({ kind: z.literal("copy"), title, text: text() }),
+  example, copy, picture,
   z.object({ kind: z.literal("comparison"), title, today: side, after: side }),
 ]);
 
@@ -47,6 +50,15 @@ export const DecisionBriefSchema = z.object({
   task: orElse(z.nullable(text()), null),
   ref: orElse(z.nullable(text()), null),
 });
+
+// A filing names a local file. Only the hub can supply the id and dimensions.
+const file = z.object({ kind: z.literal("picture"), file: text(), caption: text(), alt: text() });
+const inputSide = z.discriminatedUnion("kind", [words, file]);
+const inputBlock = z.discriminatedUnion("kind", [
+  example, copy, file,
+  z.object({ kind: z.literal("comparison"), title, today: inputSide, after: inputSide }),
+]);
+export const DecisionDraftSchema = z.extend(DecisionBriefSchema, { blocks: z.exactOptional(z.array(inputBlock)) });
 
 // The decoded shape is the domain's own (checked at compile time): a decoded brief is used as it is.
 type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;

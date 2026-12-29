@@ -11,13 +11,17 @@ export type Md = string;              // prose in the brief's markdown subset (D
 
 export type BriefOption = { key: string; label: string };            // the manager protocol's grammar, so a tap line answers
 
-export type BriefSide = { kind: "text"; text: string };
-export type BriefBlock =
+type Picture = { kind: "picture"; caption: string; alt: string };
+export type PictureFile = Picture & { file: string };
+export type BriefPicture = Picture & { id: string; width: number; height: number };
+export type BriefSide<P = BriefPicture> = { kind: "text"; text: string } | P;
+export type BriefBlock<P = BriefPicture> =
+  | P
   | { kind: "example" | "copy"; title?: string; text: string }
-  | { kind: "comparison"; title?: string; today: BriefSide; after: BriefSide };
+  | { kind: "comparison"; title?: string; today: BriefSide<P>; after: BriefSide<P> };
 
-export type DecisionBrief = {
-  blocks?: BriefBlock[];
+export type DecisionBrief<P = BriefPicture> = {
+  blocks?: BriefBlock<P>[];
   topic: string;                      // ≤ 60, one line
   due: number;                        // ms; the template adapter reads a date alone as the end of that day
   minutes: number;                    // 1–30: time to read and decide
@@ -173,26 +177,53 @@ function unknownKeys(lint: Lint, draft: Record<string, unknown>) {
 
 // Literal text is never interpreted as markdown. Keep its exact whitespace and report paths
 // without echoing any content, including field names supplied by a JSON caller.
-function readBlocks(raw: unknown, lint: Lint, redact?: (words: string) => string): BriefBlock[] | undefined {
+function readBlocks(raw: unknown, lint: Lint, redact?: (words: string) => string): BriefBlock<PictureFile>[] | undefined {
   if (raw === undefined) return undefined;
   if (!Array.isArray(raw) || !raw.length || raw.length > 6) {
     lint.error("block_count", "blocks", "write 1 to 6 blocks or omit Examples");
     return;
   }
-  const blocks: BriefBlock[] = [];
+  const blocks: BriefBlock<PictureFile>[] = [];
+  let count = 0;
+  function picture(part: Record<string, unknown>, path: string): PictureFile | null {
+    if (++count > 4) { lint.error("bad_block", path, "keep at most four pictures"); return null; }
+    if (Object.keys(part).some(k => !["kind", "file", "caption", "alt"].includes(k))) {
+      lint.error("bad_block", path, "give only a file, caption and alt");
+      return null;
+    }
+    const file = lint.string(path + ".file", part.file, 4096);
+    const caption = lint.string(path + ".caption", part.caption, 120);
+    const alt = lint.string(path + ".alt", part.alt, 300);
+    if (!file || !caption || !alt) return null;
+    if (redact && [caption, alt].some(s => redact(s) !== s)) {
+      lint.error("bad_block", path, "remove sensitive words from the caption and alt");
+      return null;
+    }
+    if (/[\r\n]/.test(file + caption + alt) || /^(?:[/\\]|[a-z]:)|(?:^|[/\\])\.\.(?:[/\\]|$)/i.test(file)) {
+      lint.error("bad_block", path, "use a relative file inside the brief folder");
+      return null;
+    }
+    return { kind: "picture", file, caption, alt };
+  }
   for (const [i, block] of raw.entries()) {
     const path = `blocks[${i}]`;
     const fail = (why: string) => lint.error("bad_block", path, why);
     if (!isObj(block)) { fail("write an example, a comparison or a copy block"); continue; }
     const kind = block.kind;
+    if (kind === "picture") {
+      const part = picture(block, path);
+      if (part) blocks.push(part);
+      continue;
+    }
     const allowed = kind === "comparison" ? ["kind", "title", "today", "after"] : ["kind", "title", "text"];
     if (Object.keys(block).some(k => !allowed.includes(k))) { fail("unexpected field on this block"); continue; }
     const title = block.title === undefined ? undefined : lint.string(path + ".title", block.title, 80);
     if (title === null) continue;
     const heading = title === undefined ? {} : { title };
     if (kind === "comparison") {
-      const side = (name: "today" | "after"): BriefSide | null => {
+      const side = (name: "today" | "after"): BriefSide<PictureFile> | null => {
         const part = block[name];
+        if (isObj(part) && part.kind === "picture") return picture(part, path + "." + name);
         if (!isObj(part) || part.kind !== "text" || Object.keys(part).some(k => k !== "kind" && k !== "text")) {
           fail("the " + name + " side needs a text block");
           return null;
@@ -218,7 +249,7 @@ function readBlocks(raw: unknown, lint: Lint, redact?: (words: string) => string
   return blocks;
 }
 
-export function lintBrief(draft: unknown, now: number, redact?: (words: string) => string): { brief: DecisionBrief | null; problems: BriefProblem[] } {
+export function lintBrief(draft: unknown, now: number, redact?: (words: string) => string): { brief: DecisionBrief<PictureFile> | null; problems: BriefProblem[] } {
   const lint = new Lint();
   if (!isObj(draft)) {
     lint.error("missing_section", "root", "a brief is one object with the template's sections");
@@ -478,7 +509,7 @@ export function lintBrief(draft: unknown, now: number, redact?: (words: string) 
 
   // No errors: the draft is the brief. The fields lint doesn't type itself (due, minutes) are checked where their
   // rules are (DB3); the optionals default as the wire schema reads them.
-  const brief: DecisionBrief = {
+  const brief: DecisionBrief<PictureFile> = {
     topic: topic!, headline: headline!,
     due, minutes,
     recommend,
@@ -536,7 +567,7 @@ export type CompactCard = {
   hasBrief: boolean;
 };
 
-export function cardOf(item: Ask & { brief: DecisionBrief | null }): CompactCard {
+export function cardOf(item: Ask & { brief: DecisionBrief<Picture> | null }): CompactCard {
   const { brief } = item;
   if (brief) {
     // Money and examples both call for a read before deciding. The badge reports spend alone.
@@ -573,7 +604,7 @@ export function cardOf(item: Ask & { brief: DecisionBrief | null }): CompactCard
 }
 
 // The full decision page keeps the headline on the card, the answers on the buttons and the deadline in the bar.
-export function briefSections(brief: DecisionBrief): { context: string; sections: { title: string; text: string }[] } {
+export function briefSections(brief: DecisionBrief<Picture>): { context: string; sections: { title: string; text: string }[] } {
   const sections: { title: string; text: string }[] = [];
   function section(title: string, ...paragraphs: string[]) {
     const text = paragraphs.filter(p => p.trim()).join("\n\n");
@@ -605,7 +636,23 @@ export function briefSections(brief: DecisionBrief): { context: string; sections
 // The brief as one text (§4.5): the guide's own headings, in the guide's order, so an old app behind "More" and the
 // CLI's `show` print the case the same way the template writes it. A section the brief leaves out is left out here
 // too. Pure derivation: the value is the source, this is one reading of it.
-export function briefMarkdown(brief: DecisionBrief): string {
+export function pictureName(n: number, p: BriefPicture) {
+  return "picture-" + n + (p.id.endsWith(".jpg") ? ".jpg" : ".png");
+}
+
+export function briefPictures<P extends Picture>(brief: DecisionBrief<P>): P[] {
+  const pictures: P[] = [];
+  for (const block of brief.blocks ?? []) {
+    if (block.kind === "picture") pictures.push(block);
+    if (block.kind === "comparison") {
+      if (block.today.kind === "picture") pictures.push(block.today);
+      if (block.after.kind === "picture") pictures.push(block.after);
+    }
+  }
+  return pictures;
+}
+
+export function briefMarkdown(brief: DecisionBrief<BriefPicture | PictureFile>): string {
   const table = [
     `| Factor | ${brief.options.map(o => `${o.key.toUpperCase()} · ${o.label}`).join(" | ")} |`,
     `|---|${brief.options.map(() => "---").join("|")}|`,
@@ -616,8 +663,17 @@ export function briefMarkdown(brief: DecisionBrief): string {
     const fence = "`".repeat(longest + 1);
     return [label + ":" + (title ? " " + title : ""), fence, text, fence].join("\n");
   }
+  let n = 0;
+  function picture(p: BriefPicture | PictureFile) {
+    const escape = (s: string) => s.replaceAll("|", "\\|");
+    return "Picture: " + ("file" in p ? escape(p.file) : pictureName(++n, p)) + " | " + escape(p.caption) + " | " + escape(p.alt);
+  }
+  function side(label: string, part: BriefSide<BriefPicture | PictureFile>, title?: string) {
+    return part.kind === "picture" ? label + ":" + (title ? " " + title : "") + "\n" + picture(part) : literal(label, part.text, title);
+  }
   const examples = (brief.blocks ?? []).map(b => {
-    if (b.kind === "comparison") return [literal("Today", b.today.text, b.title), literal("After", b.after.text)].join("\n");
+    if (b.kind === "picture") return picture(b);
+    if (b.kind === "comparison") return [side("Today", b.today, b.title), side("After", b.after)].join("\n");
     return literal(b.kind === "copy" ? "Copy" : "Example", b.text, b.title);
   });
   const blocks: string[][] = [
@@ -645,7 +701,7 @@ export function briefMarkdown(brief: DecisionBrief): string {
 // The Ask a filed brief becomes (§4.5): everything an app that doesn't know `brief` reads is filled from the brief, so
 // an old phone shows the whole case behind More and an old desktop under "Why the manager asks". The recommended
 // option comes first (the manager's protocol); the hub tracks it (E14). `briefVersion` rides along for the wire.
-export function askFromBrief(id: string, brief: DecisionBrief, asker: Asker, version: number, at: number): Ask & { briefVersion: number } {
+export function askFromBrief(id: string, brief: DecisionBrief<BriefPicture | PictureFile>, asker: Asker, version: number, at: number): Ask & { briefVersion: number } {
   const recommended = brief.options.find(o => o.key === brief.recommend) ?? brief.options[0]!;
   const options = [recommended, ...brief.options.filter(o => o !== recommended)]
     .map(o => ({ key: o.key, label: o.label, detail: null }));

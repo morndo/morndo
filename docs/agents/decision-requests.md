@@ -260,6 +260,11 @@ Risk: the migration has no rollback yet
 
 ## Examples in a decision
 
+Use Picture: file | caption | alt alone or in place of a Today or After fence. Escape a pipe as \|.
+Crop to what matters. Remove names and secrets first because the hub cannot hide them in a picture.
+The caption says why it matters. The alt says what the reader learns from it.
+Use up to four PNGs or JPEGs from the brief folder. Run morndo-decide show d-1 --pictures folder to save them in an existing folder.
+
 Add one optional `## Examples` at the very end after Evidence. Drop that section from the template if unused.
 
 A real `Example:` beats a description. Show `Today:` and `After:` together for a change in how something looks or reads.

@@ -10,7 +10,8 @@ export const RETENTION = { tokensMs: 30 * DAY, sessionsMs: 90 * DAY, linksMs: DA
 
 export type Pruned = { tokens: number; sessions: number; sends: number; links: number };
 
-export function pruneOnce(store: Pick<Store, "pruneTokens" | "pruneSessions" | "pruneSends" | "pruneLinks">, now: number): Pruned {
+export function pruneOnce(store: Pick<Store, "pruneTokens" | "pruneSessions" | "pruneSends" | "pruneLinks"> & Partial<Pick<Store, "pruneBriefPictures">>, now: number): Pruned {
+  store.pruneBriefPictures?.(now - 30 * DAY);
   return {
     tokens: store.pruneTokens(now - RETENTION.tokensMs),
     sessions: store.pruneSessions(now - RETENTION.sessionsMs),
@@ -22,7 +23,7 @@ export function pruneOnce(store: Pick<Store, "pruneTokens" | "pruneSessions" | "
 // Prunes now and every day after; returns the stop function. `done` hears each run's counts (for the log); a run that
 // fails (a locked database, say) is reported to `failed` and tried again the next day, never thrown (review L1).
 export function startRetention(
-  store: Pick<Store, "pruneTokens" | "pruneSessions" | "pruneSends" | "pruneLinks">, now: () => number = Date.now,
+  store: Pick<Store, "pruneTokens" | "pruneSessions" | "pruneSends" | "pruneLinks"> & Partial<Pick<Store, "pruneBriefPictures">>, now: () => number = Date.now,
   done: (r: Pruned) => void = () => {}, failed: (e: unknown) => void = () => {},
 ): () => void {
   const run = () => {

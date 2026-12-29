@@ -55,6 +55,8 @@ directory, a disk image) therefore holds words people wrote, in the clear.
    same environment as its data folder, and is refused with that path named when it is not there, so it never seals under
    a key the hub lacks. Tests, the e2e hubs and the demo office set `MORNDO_RECORD_KEYS` to a file in their own temporary
    folder; a test run that would open the real path is refused.
+   Decision pictures use the same sealer and key id tracking. The BLOB in `brief_pictures.bytes` is bound to the picture id.
+
 6. **A missing key.** The ids of the keys the sealed values name are kept in one settings row. While one of them is not in
    the keyring, the hub starts with the keys it has (a new one, when the file was gone), and every start logs one line that
    names the keyring's path and raises one alert (`record_keyring_missing`, urgent, so it is pushed, and named in the web's

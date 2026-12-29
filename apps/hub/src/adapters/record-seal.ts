@@ -27,19 +27,27 @@ export class Sealer {
   constructor(ring: Keyring, onUse?: (keyId: string) => void) { this.#ring = ring; this.#onUse = onUse; }
 
   seal(plain: string, ctx: SealContext): string {
+    return this.sealBytes(Buffer.from(plain, "utf8"), ctx).toString("ascii");
+  }
+
+  sealBytes(plain: Uint8Array, ctx: SealContext): Buffer {
     const id = this.#ring.current;
     this.#onUse?.(id);
     const nonce = randomBytes(12);
     const cipher = createCipheriv("aes-256-gcm", this.#ring.key(id), nonce, { authTagLength: TAG });
     cipher.setAAD(aad(ctx, id));
-    const body = Buffer.concat([cipher.update(plain, "utf8"), cipher.final(), cipher.getAuthTag()]);
-    return `s1.${id}.${nonce.toString("base64url")}.${body.toString("base64url")}`;
+    const body = Buffer.concat([cipher.update(plain), cipher.final(), cipher.getAuthTag()]);
+    return Buffer.from(`s1.${id}.${nonce.toString("base64url")}.${body.toString("base64url")}`, "ascii");
   }
 
   /** The text, or a SealError: "no-key" when the key is not in the keyring, "changed" when the value or its place is not
    * the one sealed. */
   open(value: string, ctx: SealContext): string {
-    const m = FORM.exec(value);
+    return this.openBytes(Buffer.from(value), ctx).toString("utf8");
+  }
+
+  openBytes(value: Uint8Array, ctx: SealContext): Buffer {
+    const m = FORM.exec(Buffer.from(value).toString("latin1"));
     if (!m) throw new SealError("changed", "not a sealed value");
     const [, id = "", n = "", b = ""] = m;
     let key: Buffer;
@@ -51,7 +59,7 @@ export class Sealer {
       const decipher = createDecipheriv("aes-256-gcm", key, nonce, { authTagLength: TAG });
       decipher.setAAD(aad(ctx, id));
       decipher.setAuthTag(body.subarray(body.length - TAG));
-      return Buffer.concat([decipher.update(body.subarray(0, body.length - TAG)), decipher.final()]).toString("utf8");
+      return Buffer.concat([decipher.update(body.subarray(0, body.length - TAG)), decipher.final()]);
     } catch {
       throw new SealError("changed", "a sealed value did not open: it was changed or moved");
     }

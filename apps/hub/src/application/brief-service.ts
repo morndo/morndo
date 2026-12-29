@@ -7,10 +7,12 @@ import {
   type Asker, type BoardActor, type BriefProblem, type DecisionBrief,
 } from "@morndo/domain";
 import { lintForFiling, parseBriefMarkdown } from "../adapters/brief-template.ts";
+import { preparePictures } from "../adapters/brief-pictures.ts";
 import { log } from "../adapters/log.ts";
 import type { BriefAudit, BriefRecord, BriefState, Store } from "../adapters/store.ts";
 import type { EscalationService } from "./escalation-service.ts";
 
+export type Filing = ({ kind: "markdown"; text: string } | { kind: "json"; value: unknown }) & { pictures?: unknown };
 const MAX_OPEN = 20;
 const WHY_CAP = 300;
 const REF = /^ny-[A-Za-z0-9_-]{1,29}$/;
@@ -113,14 +115,14 @@ export class BriefService {
     };
   }
 
-  file(body: { kind: "markdown"; text: string } | { kind: "json"; value: unknown }, actor: BoardActor, dry: boolean): FileResult {
+  file(body: Filing, actor: BoardActor, dry: boolean): FileResult {
     const who = filer(actor);
     if (!who) return { ok: false, problem: "not_allowed" };
     const { draft, problems } = body.kind === "markdown" ? parseBriefMarkdown(body.text, this.#zone()) : { draft: body.value, problems: [] as BriefProblem[] };
-    return this.#accept(draft, problems, who, dry, null);
+    return this.#accept(draft, problems, body.pictures, who, dry, null);
   }
 
-  restate(id: string, body: { kind: "markdown"; text: string } | { kind: "json"; value: unknown }, actor: BoardActor, dry: boolean): FileResult | { ok: false; problem: "unknown" | "not_allowed" | "not_open" } {
+  restate(id: string, body: Filing, actor: BoardActor, dry: boolean): FileResult | { ok: false; problem: "unknown" | "not_allowed" | "not_open" } {
     const who = filer(actor);
     if (!who) return { ok: false, problem: "not_allowed" };
     const row = this.#store.brief(id);
@@ -128,10 +130,10 @@ export class BriefService {
     if (!this.#isAsker(row, who)) return { ok: false, problem: "not_allowed" };
     if (row.state !== "open" && row.state !== "draft") return { ok: false, problem: "not_open" };
     const { draft, problems } = body.kind === "markdown" ? parseBriefMarkdown(body.text, this.#zone()) : { draft: body.value, problems: [] as BriefProblem[] };
-    return this.#accept(draft, problems, who, dry, row);
+    return this.#accept(draft, problems, body.pictures, who, dry, row);
   }
 
-  #accept(draft: unknown, adapterProblems: BriefProblem[], who: Filer, dry: boolean, previous: BriefRecord | null): FileResult {
+  #accept(draft: unknown, adapterProblems: BriefProblem[], pictures: unknown, who: Filer, dry: boolean, previous: BriefRecord | null): FileResult {
     const now = this.#now();
     const lint = lintForFiling(draft, now);
     const errors = [...adapterProblems.filter(p => p.level === "error"), ...lint.problems.filter(p => p.level === "error")];
@@ -140,7 +142,12 @@ export class BriefService {
       return { ok: "refused", problems: errors };
     }
     const warnings = lint.problems.filter(p => p.level === "warning");
-    const brief = lint.brief;
+    let prepared;
+    try { prepared = preparePictures(lint.brief, pictures === undefined ? {} : pictures); }
+    catch (e) {
+      return { ok: "refused", problems: [{ level: "error", code: "bad_block", where: "blocks", text: (e as Error).message }] };
+    }
+    const { brief, rows } = prepared;
     const state: BriefState = previous ? previous.state : who.kind === "worker" ? "draft" : "open";
     // Only an open brief claims a ref. A draft keeps the ref in its text for a later forward, and holds no id.
     const ref = state === "open" ? brief.ref : null;
@@ -162,6 +169,7 @@ export class BriefService {
         brief, state, filedAt: now, resolution: null, draftedBy: previous?.draftedBy ?? null, closedAt: null,
       };
       this.#store.insertBrief(row);
+      this.#store.saveBriefPictures(id, version, rows);
       if (n !== null) this.#store.takeBriefNumber(n);
       this.#audit(previous ? "BriefRestated" : "BriefFiled", row, who, now);
       return { ok: "filed" as const, id, version, warnings };
@@ -178,6 +186,12 @@ export class BriefService {
     const rows = this.#store.currentBriefs().filter(r => this.#listed(r, who, o.drafts));
     const requests = rows.filter(r => !o.open || r.state === "open").map(r => this.#summary(r, board));
     return { ok: true, requests };
+  }
+
+  picture(actor: BoardActor, id: string, position: number) {
+    const shown = this.show(actor, id);
+    if (!shown.ok) return null;
+    return this.#store.briefPicture(id, shown.request.version, position);
   }
 
   show(actor: BoardActor, id: string): { ok: true; request: BriefDetail } | { ok: false; problem: "unknown" | "not_allowed" } {
@@ -226,9 +240,9 @@ export class BriefService {
       if (taken && this.#holdsRef(taken)) return { ok: false, problem: "ref_taken" };
     }
     if (this.#openCount("manager", this.#managerName) >= MAX_OPEN) return { ok: false, problem: "too_many_open" };
-    const claimed = ref === null
+    const claimed = this.#store.transaction(() => ref === null
       ? { id, version: row.version }
-      : this.#store.claimForward(id, row.version, ref, this.#managerName, who.token, row.askerName);
+      : this.#store.claimForward(id, row.version, ref, this.#managerName, who.token, row.askerName));
     if (ref === null) this.#store.forwardBrief(id, row.version, this.#managerName, who.token, row.askerName);
     this.#audit("BriefForwarded", { ...row, id: claimed.id, version: claimed.version }, who, this.#now());
     this.#refresh();

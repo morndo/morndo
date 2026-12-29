@@ -7,6 +7,7 @@ export * from "./observation.ts";
 export * from "./conversation.ts";
 export * from "./escalation.ts";
 export * from "./brief.ts";
+export * from "./brief-picture.ts";
 export * from "./card.ts";
 export * from "./steering.ts";
 export * from "./reading.ts";

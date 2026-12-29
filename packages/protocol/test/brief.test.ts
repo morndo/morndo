@@ -4,7 +4,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { DecisionBriefSchema, DecisionItemSchema } from "../src/index.ts";
+import { DecisionDraftSchema, DecisionBriefSchema, DecisionItemSchema } from "../src/index.ts";
 import * as z from "../src/z.ts";
 
 // The guide's example, as the hub stores it (the domain's lint passed it; here it is only wire JSON).
@@ -110,7 +110,7 @@ describe("a decision item's brief on the wire (§4.5)", () => {
     expect(r.success).toBe(true);
   });
   it("the committed JSON Schema equals the generated one (MORNDO_WRITE_SCHEMA=1 to rewrite it)", () => {
-    const generated = `${JSON.stringify(z.toJSONSchema(DecisionBriefSchema), null, 2)}\n`;
+    const generated = `${JSON.stringify(z.toJSONSchema(DecisionDraftSchema), null, 2)}\n`;
     const path = join(import.meta.dirname, "../schema/decision-brief.json");
     if (process.env.MORNDO_WRITE_SCHEMA === "1") writeFileSync(path, generated);
     expect(readFileSync(path, "utf8")).toBe(generated);

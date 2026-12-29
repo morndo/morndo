@@ -64,7 +64,7 @@ import type { JobsService } from "../application/jobs-service.ts";
 import type { AlertsService } from "../application/alerts-service.ts";
 import type { UsageService } from "../application/usage-service.ts";
 import type { TranscriptionService } from "../application/transcription-service.ts";
-import type { BriefService } from "../application/brief-service.ts";
+import type { BriefService, Filing } from "../application/brief-service.ts";
 import type { MemoryService } from "../application/memory-service.ts";
 import type { SignInService } from "../application/signin-service.ts";
 import type { UpdatesCommandOutcome, UpdatesService } from "../application/updates-service.ts";
@@ -708,8 +708,18 @@ export function startHttp(p: {
   // ADR-0023: file, restate, list and close a decision brief. Same door as the board (a bearer token, no cookie).
   const briefStatus = (problem: string) =>
     problem === "unknown" ? 404 : problem === "not_allowed" ? 403 : problem === "ref_taken" || problem === "too_many_open" ? 409 : 400;
-  async function readBriefBody(req: IncomingMessage): Promise<{ kind: "markdown"; text: string } | { kind: "json"; value: unknown }> {
+  async function readBriefBody(req: IncomingMessage): Promise<Filing> {
     const type = req.headers["content-type"] ?? "";
+    if (type.split(";")[0]?.trim() === "application/vnd.morndo.brief+json") {
+      const raw = await readRaw(req, 12 * 1024 * 1024);
+      try {
+        const { brief, pictures } = JSON.parse(raw.toString("utf8"));
+        if (pictures === undefined || Object.keys(brief).length !== 1) throw new Error();
+        if (typeof brief.markdown === "string") return { kind: "markdown", text: brief.markdown, pictures };
+        if (Object.hasOwn(brief, "json")) return { kind: "json", value: brief.json, pictures };
+      } catch { throw new HttpError(400, "send a brief and its pictures"); }
+      throw new HttpError(400, "send a brief and its pictures");
+    }
     if (type.startsWith("text/markdown")) return { kind: "markdown", text: (await readRaw(req, MAX_BODY)).toString("utf8") };
     if (type.startsWith("application/json")) return { kind: "json", value: await readJson(req) };
     throw new HttpError(415, "send markdown or JSON");
@@ -735,6 +745,15 @@ export function startHttp(p: {
       return listed.ok ? json(res, 200, { requests: listed.requests }) : json(res, briefStatus(listed.problem), { error: listed.problem });
     }
     if (path === "/api/agent/decisions" && method === "POST") return briefAnswer(res, briefs.file(await readBriefBody(req), actor, q.get("dry") === "1"));
+    const download = /^\/api\/agent\/decisions\/([A-Za-z0-9_-]{1,32})\/pictures\/([1-4])$/.exec(path);
+    if (download && method === "GET") {
+      const picture = briefs.picture(actor, download[1]!, Number(download[2]));
+      if (!picture) return json(res, 404, { error: "unknown" });
+      res.writeHead(200, { ...secureHeaders(), "X-Content-Type-Options": "nosniff", "Content-Type": picture.mime, "X-Picture-Id": picture.id,
+        "Cache-Control": "private, no-store", "Content-Security-Policy": "default-src 'none'; sandbox" });
+      res.end(picture.bytes);
+      return;
+    }
     const one = /^\/api\/agent\/decisions\/([A-Za-z0-9_-]{1,32})(?:\/(withdraw|settle|forward|decline))?$/.exec(path);
     if (!one) throw new HttpError(404, "no such route");
     const id = one[1] ?? "";

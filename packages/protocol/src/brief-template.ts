@@ -2,7 +2,7 @@
 // GFM table. It reads only that template, by hand. It is not a general markdown parser. A heading it doesn't know
 // is left on the draft so lintBrief reports unknown_section (DB6), and the domain then lints the result. JSON
 // callers skip this adapter. The blank itself is brief-template-text.ts, the guide's fence byte for byte.
-import type { BriefBlock, BriefProblem } from "@morndo/domain";
+import type { BriefBlock, BriefProblem, BriefSide, PictureFile } from "@morndo/domain";
 import { BRIEF_TEMPLATE } from "./brief-template-text.ts";
 
 export { BRIEF_TEMPLATE };
@@ -263,7 +263,7 @@ function labelsFor(title: string): ReadonlySet<string> {
 // never pass through the prose reader, which trims and folds continuations.
 function examplesOf(raw: string, problems: BriefProblem[]) {
   const lines = raw.split("\n");
-  const blocks: BriefBlock[] = [];
+  const blocks: BriefBlock<PictureFile>[] = [];
   let at = 0;
   let error = false;
   function fail(text: string, index = blocks.length) {
@@ -275,6 +275,18 @@ function examplesOf(raw: string, problems: BriefProblem[]) {
   }
   function fenceOf(line: string) {
     return /^ {0,3}(`{3,})[ \t]*$/.exec(line)?.[1];
+  }
+  function picture(line: string): PictureFile {
+    const fields = line.split(/(?<!\\)\|/).map(s => s.trim().replaceAll("\\|", "|"));
+    if (fields.length !== 3) fail("write Picture: file | caption | alt");
+    const [file = "", caption = "", alt = ""] = fields;
+    return { kind: "picture", file, caption, alt };
+  }
+  function side(label: string): BriefSide<PictureFile> {
+    skipBlank();
+    const line = /^Picture:[ \t]*(.*)$/.exec(lines[at] ?? "");
+    if (line) { at++; return picture(line[1]!); }
+    return { kind: "text", text: words(label) };
   }
   function words(label: string): string {
     skipBlank();
@@ -293,7 +305,7 @@ function examplesOf(raw: string, problems: BriefProblem[]) {
   }
   skipBlank();
   while (at < lines.length) {
-    const label = /^(Example|Copy|Today|After):[ \t]*(.*)$/.exec(lines[at++]!);
+    const label = /^(Example|Copy|Picture|Today|After):[ \t]*(.*)$/.exec(lines[at++]!);
     if (!label || label[1] === "After") {
       const previous = blocks.at(-1);
       if (label && previous?.kind === "comparison") fail("this pair already has an After side", blocks.length - 1);
@@ -301,19 +313,23 @@ function examplesOf(raw: string, problems: BriefProblem[]) {
       break;
     }
     let title = label[2]!.trim();
-    const text = words(label[1]!);
-    if (error) break;
-    if (label[1] === "Today") {
+    if (label[1] === "Picture") {
+      blocks.push(picture(title));
+    } else if (label[1] === "Today") {
+      const today = side("Today");
+      if (error) break;
       skipBlank();
       const after = /^After:[ \t]*(.*)$/.exec(lines[at++] ?? "");
       if (!after) { fail("Today needs one After side immediately after it"); break; }
       if (title && after[1]!.trim()) { fail("give the pair only one title"); break; }
       title ||= after[1]!.trim();
-      const next = words("After");
+      const next = side("After");
       if (error) break;
       blocks.push({ kind: "comparison", ...(title ? { title } : {}),
-        today: { kind: "text", text }, after: { kind: "text", text: next } });
+        today, after: next });
     } else {
+      const text = words(label[1]!);
+      if (error) break;
       blocks.push({ kind: label[1] === "Copy" ? "copy" : "example", ...(title ? { title } : {}), text });
     }
     skipBlank();
